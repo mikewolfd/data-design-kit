@@ -1,6 +1,6 @@
 ---
 id: ddk-p6kl
-status: open
+status: closed
 deps: []
 links: [ddk-arnm, ddk-zxlb]
 created: 2026-11-13T19:44:54Z
@@ -27,3 +27,6 @@ Greenfield scope, priorities and evidence: [work backlog](/Users/mikewolfd/Work/
 - Distinguish successful empty, incomplete crawl, unavailable period, explicit deletion and failed refresh; preserve original attempt and source-version identities on recovery.
 - Check publisher meaning/units against bounded visual review of retained originals when adding a source, retaining source hash/locator, findings and limits.
 - Measure unchanged refreshes, small corrections/deletions and interruption/resume; keep completed capture/check work reusable and implement no new scheduler or recovery database.
+
+## Wave 2 closure note (2026-11-14)
+Merged `spicy-docs` Wave 2 (`6a53d6bf`, `19,358 passed`) and DDK `wt/w2-p6kl` (`acebaae`) onto `main`: implemented `ddk.acquisition` composition (contracts, custody, declared inputs, HTTP Range client, readers, pipeline) and verified in the full zero-skip DDK gate (`1,399 passed, 0 failed, 0 skipped`).

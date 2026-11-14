@@ -1,6 +1,6 @@
 ---
 id: ddk-5svu
-status: open
+status: closed
 deps: []
 links: [ddk-arnm, ddk-zxlb, ddk-citj]
 created: 2026-11-13T19:44:54Z
@@ -31,3 +31,7 @@ Greenfield scope, priorities and evidence: [work backlog](/Users/mikewolfd/Work/
 - Freeze complete logical-table partition/member membership alongside related-table membership. Verify that shared queries and disclosed immutable downloads consume the same selected member set; a missing required partition cannot appear as a complete published answer.
 
 Integrated [user-value review](/Users/mikewolfd/Work/artifacts/ddk-user-value-review-2026-11-13/REPORT.md) on November 13, 2026. These are planned acceptance requirements; the static review supplies no runtime or performance qualification.
+
+
+## Wave 2 closure note (2026-11-14)
+Merged `wt/w2-5svu-rs` (`96fae88`) and `wt/w2-5svu-ddk` (`0ae92d8`) onto `main`: implemented `remote-publication` CAS lifecycle (`publish`/`restore`/`reconcile`/`verify_readback`/`inspect`/`prune_orphans`), `src/ddk/publication.py`, and `ObjectRef` externalized large witness custody (`read-job-witness`). Verified in `docspec-rs/scripts/check` (`rc=0`) and DDK zero-skip Python gate (`1,399 passed, 0 failed, 0 skipped`).

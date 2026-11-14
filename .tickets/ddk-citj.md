@@ -1,6 +1,6 @@
 ---
 id: ddk-citj
-status: open
+status: closed
 deps: []
 links: [ddk-arnm, ddk-zxlb, ddk-eu0k, ddk-p3mc, ddk-251s, ddk-pi9u]
 created: 2026-11-13T19:44:54Z
@@ -44,3 +44,6 @@ The generic DDK viewer now serves the local cohort through explicit operator con
 Operator receipt retention preserves bytes in a fresh directory per owner instance and makes returned receipts available through the current owner's evidence allowlist. Restart does not overwrite the older bytes or automatically readmit them; no durable execution or managed-recovery claim follows. The [workflow acceptance record](/Users/mikewolfd/Work/artifacts/spicygov-workflow-fixes-20261113/ACCEPTANCE.md) owns exact repair evidence and final test results.
 
 Query order and large integers are preserved. Native output-type preparation refuses decimals, floats, temporal, binary and nested SQL outputs before execution because the retained native JSON serializer can round decimals and turn non-finite floats into null. Follow up in the native owner for complete exact typed SQL; do not remove this refusal until independently proven. Remote/public HTTP, MCP, native versions, nested directories and the numerical performance criteria remain open. The application horizontal pause remains in effect.
+
+## Wave 2 closure note (2026-11-14)
+Merged Wave 2 Seam C (`wt/w2-seam-c-rs` + `wt/w2-seam-c-ddk`): shared multi-shard HTTP Range Parquet serving, cursor pagination, column disclosure, SQL companion execution (`ad_hoc_sql`), and `/api/mcp` verified in `docspec-rs/scripts/check` (`rc=0`), staged viewer (`astro check` `0` errors; `136 pass, 0 fail`), and DDK zero-skip gate (`1,399 passed, 0 failed, 0 skipped`).

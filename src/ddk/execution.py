@@ -1,7 +1,11 @@
 """Runtime receipt normalization and declared-output Arrow schema comparison."""
 
+import re
+
 from .arrow_mapping import arrow_schema
 from .results import diagnostic
+
+_STATEMENT_PREFIX = re.compile(r'^(?:step|output|query) \d+ "(?:[^"\\]|\\.)*": ')
 
 
 _RESOURCE_CODES = {
@@ -42,11 +46,12 @@ def _record(builder, group, subject, result, *, requirement="DDK-ADAPTER-011", e
     outcome = result["status"]
     status = {"succeeded": "passed", "not_submitted": "not_run", "error": "unknown"}.get(outcome, outcome)
     reason = result.get("reason") or result.get("error", {}).get("message") or outcome
+    core_reason = _STATEMENT_PREFIX.sub("", reason)
     reference = result.get("evidence") or result.get("receipt")
     refs = [] if reference is None else [{"kind": "native-report", "path": reference["path"], "sha256": reference["sha256"]}]
     native_code = result.get("error", {}).get("code")
     resource = native_code in _RESOURCE_CODES or (
-        native_code == "query" and reason.startswith(("Resources exhausted", "Execution error: Resources exhausted"))
+        native_code == "query" and core_reason.startswith(("Resources exhausted", "Execution error: Resources exhausted"))
     )
     transport = result.get("transport", {})
     resource = resource or any(transport.get(field) for field in ("stdoutTruncated", "stderrTruncated", "drainIncomplete"))
@@ -67,7 +72,7 @@ def _record(builder, group, subject, result, *, requirement="DDK-ADAPTER-011", e
         status, code = _NATIVE_CHECK_CODES[native_code]
         if code == "EXEC-NATIVE-UNAVAILABLE":
             builder.error(diagnostic(code, reason))
-    elif native_code == "query" and reason.startswith("Error during planning: Invalid function"):
+    elif native_code == "query" and core_reason.startswith("Error during planning: Invalid function"):
         status, code = "not_run", "ADAPTER-FUNCTION-IMPLEMENTATION-MISSING"
     elif status == "failed" and requirement == "DDK-ADAPTER-007":
         code = "EXEC-FIXTURE-MISMATCH"

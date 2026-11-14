@@ -1,6 +1,6 @@
 ---
 id: ddk-eu0k
-status: open
+status: closed
 deps: []
 links: [ddk-arnm, ddk-zxlb, ddk-citj]
 created: 2026-11-13T19:44:54Z
@@ -31,3 +31,7 @@ Greenfield scope, priorities and evidence: [work backlog](/Users/mikewolfd/Work/
 - Exercise point lookup and filtered/ordered paging on the whole-table path in ddk-citj. Measure candidate-file pruning, requests, bytes and decoded pages separately; removing the viewer single-file guard alone is insufficient because native recipe inputs also bind one path.
 
 Integrated [user-value review](/Users/mikewolfd/Work/artifacts/ddk-user-value-review-2026-11-13/REPORT.md) on November 13, 2026. These are planned acceptance requirements; the static review supplies no runtime or performance qualification.
+
+
+## Wave 2 closure note (2026-11-14)
+Merged `wt/w2-seam-c-rs` and `wt/w2-seam-c-ddk` onto `main`; cold-read metadata caching, immutable admission fast-path, `tests/owner_bounded_reads.rs`, `tests/catalog/test_catalog_citj.py`, and staged viewer `citj-serving.test.ts` verified against Wave 2 `docspec` (`566af6daafba29f22698e96ac11e3943f9217c5d0fc236c3eb35ee3e59dc26ce`), passing `docspec-rs/scripts/check` (`rc=0`) and zero-skip DDK Python gate (`1,399 passed, 0 failed, 0 skipped`).

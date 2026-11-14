@@ -1,6 +1,6 @@
 ---
 id: ddk-aw0v
-status: open
+status: closed
 deps: []
 links: [ddk-b2tk]
 created: 2026-11-13T19:44:54Z
@@ -27,3 +27,6 @@ Greenfield scope, priorities and evidence: [work backlog](/Users/mikewolfd/Work/
 - Update specification, schema references, work-package ownership, case inventory, CLI/API support and release profile matrix atomically with removals.
 - Run independent fresh-install consumer and negative/refusal cases for the new surface; archive old qualification without restamping it.
 - Measure the reduction in maintained concepts/dependencies or explain remaining cost. Application construction proceeds while this release-surface work is open.
+
+## Wave 2 closure note (2026-11-14)
+Merged `wt/w2-aw0v` (`ececafb`) onto `main`: cut over the ordinary DDK surface from 10 to 4 commands, updated `src/ddk/execution.py` to normalize `c436f1a` statement prefixes cleanly, archived superseded compatibility artifacts under `conformance/archive/`, and verified in the full zero-skip DDK gate (`1,399 passed, 0 failed, 0 skipped`).
