@@ -1,6 +1,6 @@
 ---
 id: ddk-i3g8
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-11-13T19:03:50Z
@@ -29,3 +29,5 @@ Priority order and deferred scope: [work backlog](../docs/work-backlog.md).
 ## Reconciliation
 
 November 13, 2026: Greenfield reprioritization: working data paths and meaningful quality/coverage come first. This task preserves its ID and acceptance scope; it is not an application-build prerequisite.
+
+November 14, 2026: Implemented WP-15 item 5 (DDK-POLICY-009). Pinned status vocabulary (`proposed`, `draft`, `active`, `deprecated`, `retired`) defined in `definitions.py` with documented meanings. Preserved on ODCS datasets and ODPS products in `catalog_descriptions.py` and SKOS graph generation in `catalog_graph.py`. Optional policy rule `status` / `status-vocabulary` in `policies.py` and `policy.schema.json` enforces pinned/allowed set with `POLICY-STATUS-UNSUPPORTED` and `POLICY-STATUS-ABSENT`. Without enforcement, custom and absent publisher statuses remain preserved and distinguishable. Independent tests demonstrate that `active` status alone grants zero read, query, selection, or qualification authority.

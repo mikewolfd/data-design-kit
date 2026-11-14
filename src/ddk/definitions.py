@@ -14,6 +14,18 @@ REFERENCE_PRECEDENCE = ("semantics", "semantic", "definition", "businessDefiniti
 LOCAL_SUFFIXES = {".json", ".yaml", ".yml"}
 LOCAL_FIELDS = {"id", "name", "authoritativeDefinitions", "properties", "items"}
 
+# Comparable dataset and product status vocabulary (WP-15 item 5, DDK-POLICY-009).
+PINNED_STATUSES = ("proposed", "draft", "active", "deprecated", "retired")
+PINNED_STATUS_SET = frozenset(PINNED_STATUSES)
+
+STATUS_DEFINITIONS = {
+    "proposed": "Envisioned or submitted for design review; no contract commitment or stable interface.",
+    "draft": "In active development or trial; interface may change and is not intended for operational production use.",
+    "active": "Available and supported for production use under its declared contract or data product interface.",
+    "deprecated": "Planned for retirement; supported only for transition and consumers should migrate to alternatives.",
+    "retired": "No longer maintained or supported; must not be used for new dependencies.",
+}
+
 
 def remote_reference(reference):
     """True when Data Contract CLI would fetch the link rather than read a local file."""
