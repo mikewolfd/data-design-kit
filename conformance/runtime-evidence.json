@@ -121,27 +121,12 @@
       ]
     },
     {
-      "id": "CASE-ADAPTER-006",
-      "coverage": "unexercised",
-      "gap": "The pinned consumer ran the saved plan. No compatible independent loose-mode validator ran on those bytes."
-    },
-    {
       "id": "CASE-ADAPTER-008",
       "coverage": "exercised",
       "tests": [
         "tests/test_cli.py::test_declared_custom_function_without_runtime_implementation_is_not_run"
       ],
       "scopeNote": "An authored unavailable custom function yields the registered not-run diagnostic."
-    },
-    {
-      "id": "CASE-ADAPTER-009",
-      "coverage": "exercised",
-      "tests": [
-        "tests/test_cli.py::test_bundle_interruption_after_native_binary_preserves_previous_outputs",
-        "tests/test_cli.py::test_cli_004_two_exports_preserve_previous_complete_bundle",
-        "tests/test_cli.py::test_build_preserves_unmanaged_and_modified_prior_bundle_contents"
-      ],
-      "scopeNote": "A create-only collision interrupts the native export after writing its first staged output. The prior complete bundle remains byte-identical."
     },
     {
       "id": "CASE-PREPARE-SCHEMA-ONLY",
@@ -161,7 +146,7 @@
       "id": "CASE-SQL-WITHOUT-SUBSTRAIT",
       "coverage": "exercised",
       "tests": [
-        "tests/test_cli.py::test_sql_only_runtime_executes_authored_fixture"
+        "tests/test_cli.py::test_sql_only_runtime_executes_job_without_substrait"
       ],
       "evidencePaths": [
         "/Users/mikewolfd/Work/artifacts/ddk-stack-20261105/runtime/sql-without-substrait-ox7mx_ms/result.json",
@@ -667,6 +652,13 @@
       "evidencePaths": [
         "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/process-ownership-source-01/run-01/handoff.json",
         "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/sdk3-complete-release-01/run-01/handoff.json"
+      ]
+    },
+    {
+      "id": "CASE-SUBSTRAIT-STEP-PLAN-REFUSAL",
+      "coverage": "exercised",
+      "tests": [
+        "tests/test_connected_workflow.py::test_substrait_execution_requires_matching_step_plan"
       ]
     }
   ]

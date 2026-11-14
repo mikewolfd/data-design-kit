@@ -45,8 +45,7 @@
       },
       "additionalProperties": {
         "$ref": "common.schema.json#/$defs/artifactRef"
-      },
-      "minProperties": 1
+      }
     },
     "outOfCatalogOutputs": {
       "type": "array",

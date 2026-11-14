@@ -92,11 +92,12 @@
     {
       "id": "WP-03",
       "title": "Component interfaces and bounded parameter reasoning",
-      "status": "qualified-local",
+      "status": "archived-phase2",
       "dependsOn": [
         "WP-02"
       ],
-      "requirements": [
+      "requirements": [],
+      "archivedRequirements": [
         "DDK-CALL-001",
         "DDK-CALL-002",
         "DDK-CALL-003",
@@ -113,11 +114,12 @@
     {
       "id": "WP-04",
       "title": "Dataset compatibility, design graphs, and exports",
-      "status": "qualified-local",
+      "status": "archived-phase2",
       "dependsOn": [
         "WP-03"
       ],
-      "requirements": [
+      "requirements": [],
+      "archivedRequirements": [
         "DDK-DATA-001",
         "DDK-DATA-002",
         "DDK-DATA-003",
@@ -138,7 +140,7 @@
       "title": "Shared definitions, project policies, and provenance",
       "status": "qualified-local",
       "dependsOn": [
-        "WP-04"
+        "WP-02"
       ],
       "requirements": [
         "DDK-POLICY-001",
@@ -166,7 +168,6 @@
       "requirements": [
         "DDK-IMPACT-001",
         "DDK-IMPACT-002",
-        "DDK-IMPACT-003",
         "DDK-IMPACT-004",
         "DDK-LOCK-001",
         "DDK-LOCK-002",
@@ -174,6 +175,9 @@
         "DDK-LOCK-004",
         "DDK-LOCK-005",
         "DDK-CATALOG-010"
+      ],
+      "archivedRequirements": [
+        "DDK-IMPACT-003"
       ],
       "planSection": "WP-06 \u2014 Locks, dependency-aware impact, and non-weakening",
       "owners": [
@@ -198,11 +202,12 @@
     {
       "id": "WP-08",
       "title": "Frictionless files and dlt staging",
-      "status": "qualified-local",
+      "status": "archived-phase2",
       "dependsOn": [
         "WP-02"
       ],
-      "requirements": [
+      "requirements": [],
+      "archivedRequirements": [
         "DDK-ADAPTER-004"
       ],
       "planSection": "WP-08 \u2014 Frictionless files and dlt staging",
@@ -220,9 +225,11 @@
       ],
       "requirements": [
         "DDK-ADAPTER-002",
-        "DDK-ADAPTER-009",
         "DDK-ADAPTER-011",
         "DDK-ADAPTER-012"
+      ],
+      "archivedRequirements": [
+        "DDK-ADAPTER-009"
       ],
       "planSection": "WP-09A \u2014 DocSpec SQL preparation, jobs, and native bindings",
       "owners": [
@@ -240,8 +247,10 @@
       ],
       "requirements": [
         "DDK-ADAPTER-005",
-        "DDK-ADAPTER-006",
         "DDK-ADAPTER-014"
+      ],
+      "archivedRequirements": [
+        "DDK-ADAPTER-006"
       ],
       "planSection": "WP-09B \u2014 Saved Substrait through DocSpec",
       "owners": [
@@ -259,15 +268,14 @@
         "WP-09B"
       ],
       "requirements": [
-        "DDK-ADAPTER-007",
         "DDK-ADAPTER-008",
-        "DDK-ADAPTER-010",
         "DDK-SAFE-004"
       ],
-      "planSection": "WP-10 \u2014 Fixture tests, native output checks, and portability",
-      "optionalDependsOn": [
-        "WP-08"
+      "archivedRequirements": [
+        "DDK-ADAPTER-007",
+        "DDK-ADAPTER-010"
       ],
+      "planSection": "WP-10 \u2014 Fixture tests, native output checks, and portability",
       "owners": [
         "DDK"
       ]
@@ -383,19 +391,18 @@
       "impact",
       "catalog",
       "catalog.dcat",
+      "catalog.graph",
+      "catalog.rml",
       "lineage.openlineage",
       "odcs-cli",
       "plan.docspec-sql",
-      "execute.docspec-job",
-      "plan.datafusion",
-      "test.fixtures"
+      "execute.docspec-job"
     ]
   },
   "buildStrategy": {
     "document": "docs/build-strategy-without-pilots.md",
     "requiredWorkPackages": [
       "WP-11",
-      "WP-08",
       "WP-12"
     ],
     "pilotWorkExcluded": true

@@ -1134,6 +1134,26 @@ class Assembly:
 
     def bind_recipes(self, docspec_adapter):
         """Bind each recipe's SQL to its declared inputs and result through the DocSpec SQL gate."""
+        if docspec_adapter is None:
+            if not self.queries:
+                self.report.add(
+                    CHECK_IDS["recipes"], RECIPE_GROUP, "recipes", "not_run",
+                    applicable=False, evidence="inferred", reason="The loaded scope declares no recipes.",
+                )
+                return
+            self.report.missing_capabilities.add(RECIPE_GROUP)
+            for identifier in sorted(self.queries):
+                self.check(
+                    "recipes", identifier,
+                    CatalogError(
+                        "ADAPTER-CAPABILITY-MISSING",
+                        "Recipe SQL binding requires an explicitly selected DocSpec executable (--docspec).",
+                        status="not_run",
+                    ),
+                    path=self.recipe_sources[identifier],
+                    required=True,
+                )
+            return
         from .docspec_recipe_gate import bind_recipes_with_docspec
 
         bind_recipes_with_docspec(self, docspec_adapter)
@@ -1208,14 +1228,14 @@ class Assembly:
 
     def check_jobs(self, docspec_adapter):
         """Run the whole-job DocSpec schema + 0-row SQL gate for declared job productions."""
-        from .docspec_recipe_gate import evaluate_job_spec
-
         had_jobs = any(artifact.kind == "job" for artifact in self.inventory.artifacts.values())
         if not had_jobs:
             if JOB_GROUP in self.report.required_groups:
                 self.report.add(CHECK_IDS["jobs"], JOB_GROUP, "jobs", "not_run", applicable=False,
                                 evidence="declared", reason="The loaded scope declares no DocSpec job productions.")
             return
+        if docspec_adapter is not None:
+            from .docspec_recipe_gate import evaluate_job_spec
         for alias, (artifact, spec_doc, in_map, out_map) in sorted(self.job_specs.items()):
             if docspec_adapter is not None:
                 res = evaluate_job_spec(
@@ -1261,23 +1281,6 @@ class Assembly:
                     self._admit_job_production(artifact)
                 except CatalogError as err:
                     self.check("jobs", artifact.alias, err, path=artifact.path, required=True, evidence="declared")
-                continue
-            if artifact.kind == "component":
-                inputs, outputs = artifact.value["inputs"], artifact.value["outputs"]
-            elif artifact.kind == "design":
-                inputs, outputs = artifact.value["sources"], artifact.value["exports"]
-            else:
-                continue
-            aliases = []
-            for members in (inputs, outputs):
-                aliases.append(sorted({self.inventory.resolve(member["dataset"], artifact.namespace, "dataset").alias
-                                       for member in members.values()}))
-            if not set((*aliases[0], *aliases[1])) <= self.datasets.keys() or not aliases[1]:
-                continue
-            self.productions[artifact.alias] = {
-                "alias": artifact.alias, "identity": {"id": artifact.identity, "version": artifact.version},
-                "definition": owner_record(artifact.document), "inputs": aliases[0], "outputs": aliases[1],
-            }
 
     def create(self, products):
         project = self.inventory.root
@@ -1572,11 +1575,10 @@ def assemble_catalog(project_path, *, metadata=None, metadata_adapter=None, expo
     An admitted view remains inspectable when qualification is incomplete or
     failed. Only a passed report permits atomic publication to ``output``.
     """
-    from .adapters.docspec import DocSpecAdapter
-    from .docspec_recipe_gate import make_docspec_gate_adapter
-
-    if docspec is None and isinstance(recipe_tools, DocSpecAdapter):
-        docspec = recipe_tools
+    if docspec is None and recipe_tools is not None:
+        from .adapters.docspec import DocSpecAdapter
+        if isinstance(recipe_tools, DocSpecAdapter):
+            docspec = recipe_tools
     if isinstance(exports, str):
         exports = (exports,)
     profiles = sorted({EXPORTS.get(name, name) for name in exports})
@@ -1614,6 +1616,7 @@ def assemble_catalog(project_path, *, metadata=None, metadata_adapter=None, expo
     try:
         docspec_adapter = None
         if docspec is not None and (RECIPE_GROUP in report.required_groups or JOB_GROUP in report.required_groups or has_jobs):
+            from .docspec_recipe_gate import make_docspec_gate_adapter
             docspec_adapter = make_docspec_gate_adapter(
                 docspec, docspec_limits, evidence_dir=docspec_evidence_dir, timeout=timeout,
             )
@@ -1709,9 +1712,8 @@ def assemble_catalog(project_path, *, metadata=None, metadata_adapter=None, expo
         definitions_checks = [
             item for item in report.checks
             if item["group"] in {
-                "core.documents", "core.references", "core.graph", "core.calls",
-                "core.datasets", "core.policies", "catalog.assembly",
-                "catalog.imports", "catalog.relationships",
+                "core.documents", "core.references", "core.datasets", "core.policies",
+                "catalog.assembly", "catalog.imports", "catalog.relationships",
             } and item["applicable"]
         ]
         if definitions_checks and all(item["status"] == "passed" for item in definitions_checks):

@@ -519,11 +519,11 @@ def test_docspec_capture_error_preserves_native_execution_without_observed_consu
     registered = {"path": str(tmp_path / "orders.parquet"), "sha256": "3" * 64,
                   "name": "orders", "format": "parquet"}
     output = {"path": str(tmp_path / "revenue.parquet"), "sha256": "4" * 64,
-              "attributes": {"name": "result", "rows": 1, "size": 123}}
-    request = write(tmp_path / "job.json", {
-        "inputs": [{"name": "orders", "path": registered["path"], "kind": "parquet"}],
-        "outputs": [{"name": "result", "path": output["path"]}],
-    })
+              "attributes": {"name": "daily_revenue", "rows": 1, "size": 123}}
+    job_spec = deepcopy(read_json(COMMERCE / "transforms/summarize.job.json").value)
+    job_spec["inputs"][0]["path"] = registered["path"]
+    job_spec["outputs"][0]["path"] = output["path"]
+    request = write(tmp_path / "job.json", job_spec)
     wrapper = tmp_path / "job-receipt.json"
     receipt = {
         "request": request, "status": "error", "nativeOutcome": "succeeded", "stderrTruncated": True,
@@ -537,7 +537,8 @@ def test_docspec_capture_error_preserves_native_execution_without_observed_consu
     write(wrapper, receipt)
     metadata = tmp_path / "metadata.json"
     write(metadata, {"executions": [{"path": wrapper.name, "production": "summarize",
-                                    "inputs": {"orders": "orders"}, "outputs": {"result": "daily-revenue"}}]})
+                                    "inputs": {"orders": "orders", "customers": "customers"},
+                                    "outputs": {"daily_revenue": "daily-revenue"}}]})
     output_set = tmp_path / "generated"
     report = build_catalog(COMMERCE_PROJECT, metadata=metadata, metadata_adapter="local", output=output_set)
     assert report["decision"] == "error"

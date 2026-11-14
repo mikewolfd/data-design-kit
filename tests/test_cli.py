@@ -14,18 +14,15 @@ LAYERED_PROJECT = ROOT / "examples/layered/project.ddk.json"
 
 
 def invoke(*args, env=None):
-    base_env = os.environ
-    if args and (args[0] == "lock" or "--lock" in args or "--locked" in args):
-        base_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
     return subprocess.run([sys.executable, "-m", "ddk", *map(str, args), "--format", "json"],
                           capture_output=True, text=True,
-                          env={**base_env, **(env or {}), "PYTHONDONTWRITEBYTECODE": "1"})
+                          env={**os.environ, **(env or {}), "PYTHONDONTWRITEBYTECODE": "1"})
 
 
 def test_cli_has_one_json_report_and_distinct_exit_codes(tmp_path):
     good = invoke("check", PROJECT)
     assert good.returncode == 0 and json.loads(good.stdout)["decision"] == "passed"
-    missing = invoke("check", PROJECT, "--require", "test.portability")
+    missing = invoke("check", PROJECT, "--require", "execute.docspec-job")
     assert missing.returncode == 2 and json.loads(missing.stdout)["decision"] == "incomplete"
     malformed = tmp_path / "project.json"
     malformed.write_text('{"id": "a", "id": "b"}')
@@ -33,8 +30,25 @@ def test_cli_has_one_json_report_and_distinct_exit_codes(tmp_path):
     assert bad.returncode == 1 and json.loads(bad.stdout)["decision"] == "failed"
     absent = invoke("check", tmp_path / "absent.json")
     assert absent.returncode == 3 and json.loads(absent.stdout)["decision"] == "error"
-    usage = invoke("build", PROJECT)
+    usage = invoke("check", PROJECT, "--unknown-flag")
     assert usage.returncode == 64 and json.loads(usage.stdout)["decision"] == "error"
+
+
+def test_cli_help_exposes_only_greenfield_subcommands():
+    help_run = subprocess.run([sys.executable, "-m", "ddk", "--help"], capture_output=True, text=True)
+    assert help_run.returncode == 0
+    assert "{check,impact,catalog,managed}" in help_run.stdout
+
+
+@pytest.mark.parametrize("command", ("build", "test", "lock", "files", "stage", "quality"))
+def test_dropped_cli_commands_refuse_as_unrecognized(tmp_path, command):
+    output = tmp_path / "out"
+    refused = invoke(command, PROJECT, "--output", output)
+    report = json.loads(refused.stdout)
+    assert refused.returncode == 64 and report["decision"] == "error"
+    assert report["operationalErrors"][0]["code"] == "CLI-USAGE"
+    assert "invalid choice" in report["operationalErrors"][0]["message"]
+    assert not output.exists()
 
 
 @pytest.mark.parametrize("option", [("--locked",), ("--lock", "catalog.lock.json")])
@@ -65,55 +79,71 @@ raise SystemExit(main(['check',sys.argv[1],'--format','json']))
 
 
 def test_explicit_missing_execution_adapter_is_incomplete(tmp_path):
-    result = invoke("test", PROJECT, "--fixture", ROOT / "examples/commerce/tests/revenue.fixture.ddk.json", "--output", tmp_path / "run")
-    report = json.loads(result.stdout)
-    assert result.returncode == 2
-    assert any(c["status"] == "not_run" and c["group"] == "runtime.job" for c in report["checks"])
+    cat = invoke("catalog", PROJECT, "--require", "catalog.recipes", "--output", tmp_path / "cat")
+    cat_report = json.loads(cat.stdout)
+    assert cat.returncode == 2
+    assert cat_report["decision"] == "incomplete"
+    assert any(c["status"] == "not_run" and c["group"] == "catalog.recipes" for c in cat_report["checks"])
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    request = tmp_path / "req.json"
+    request.write_text(json.dumps({"action": "inspect", "dataset": "orders", "operation": "op-1"}))
+    man = invoke("managed", PROJECT, "--workspace", workspace, "--request", request)
+    man_report = json.loads(man.stdout)
+    assert man.returncode == 2
+    assert man_report["decision"] == "incomplete"
+    assert any(c["status"] == "not_run" and c["group"] == "runtime.managed" for c in man_report["checks"])
 
 
-def test_locked_core_and_failed_output_preservation(tmp_path):
+def test_locked_core_and_failed_output_preservation(tmp_path, monkeypatch):
+    from ddk import cli, locks
+    from ddk.results import VERSION
+
+    monkeypatch.setattr(locks, "distribution_identity",
+                        lambda: {"version": VERSION, "commit": "1" * 40, "distributionSha256": "a" * 64})
     lock = tmp_path / "lock.json"
-    assert invoke("lock", PROJECT, "--output", lock).returncode == 0
-    assert invoke("check", PROJECT, "--lock", lock, "--locked").returncode == 0
+    result, _ = locks.lock_project(PROJECT, output=lock)
+    assert result["decision"] == "passed"
+    assert cli.main(["check", str(PROJECT), "--lock", str(lock), "--locked", "--format", "json"]) == 0
     output = tmp_path / "report.json"
     assert invoke("check", PROJECT, "--output", output).returncode == 0
     preserved = output.read_bytes()
-    assert invoke("check", PROJECT, "--require", "plan.standard", "--output", output).returncode == 2
+    assert invoke("check", PROJECT, "--require", "plan.docspec-sql", "--output", output).returncode == 2
     assert output.read_bytes() == preserved
 
 
-def _invalid_call(tmp_path):
+def _invalid_job(tmp_path):
     import shutil
 
     commerce = tmp_path / "commerce"
     shutil.copytree(PROJECT.parent, commerce)
-    path = commerce / "designs" / "order-preview.ddk.json"
-    design = json.loads(path.read_text())
-    del design["steps"]["read"]["arguments"]["year"]
-    path.write_text(json.dumps(design))
+    path = commerce / "transforms" / "summarize.ddk.json"
+    job = json.loads(path.read_text())
+    job["inputs"]["orders"] = "missing-orders"
+    path.write_text(json.dumps(job))
     return commerce / PROJECT.name
 
 
-def test_cli_003_progress_is_stderr_and_invalid_call_is_one_json_report(tmp_path):
+def test_cli_003_progress_is_stderr_and_invalid_job_is_one_json_report(tmp_path):
     from ddk.documents import validate_document
 
-    result = invoke("check", _invalid_call(tmp_path), "--progress")
+    result = invoke("check", _invalid_job(tmp_path), "--progress")
     report = json.loads(result.stdout)
     assert result.returncode == 1 and report["decision"] == "failed"
     assert not validate_document(report)
-    assert "CALL-ARGUMENT-MISSING" in result.stdout
+    assert "REF-ARTIFACT-MISSING" in result.stdout
     assert result.stderr == "DDK check started\n"
 
 
 def test_result_003_human_severity_filter_keeps_failed_decision(tmp_path):
-    project = _invalid_call(tmp_path)
+    project = _invalid_job(tmp_path)
     visible = subprocess.run([sys.executable, "-m", "ddk", "check", str(project)],
                              text=True, capture_output=True)
     hidden = subprocess.run([sys.executable, "-m", "ddk", "check", str(project), "--severity", "info"],
                             text=True, capture_output=True)
     machine = invoke("check", project, "--severity", "info")
     assert visible.returncode == hidden.returncode == machine.returncode == 1
-    assert "CALL-ARGUMENT-MISSING" in visible.stdout
+    assert "REF-ARTIFACT-MISSING" in visible.stdout
     assert hidden.stdout == "DDK failed\n"
     report = json.loads(machine.stdout)
     assert report["decision"] == "failed"
@@ -129,24 +159,42 @@ def _native_limits(tmp_path):
     return path
 
 
-def test_cli_004_two_exports_preserve_previous_complete_bundle(tmp_path):
+def test_cli_004_unavailable_export_and_incomplete_catalog_preserve_prior_output(tmp_path):
+    from ddk.adapters.docspec import DocSpecAdapter
+    from ddk.execution import _record
+    from ddk.results import ReportBuilder
+
     binary = os.environ.get("DDK_DOCSPEC_SQL_ONLY_BINARY")
     if not binary:
         pytest.skip("Set DDK_DOCSPEC_SQL_ONLY_BINARY to the pinned build without Substrait")
-    output = tmp_path / "bundle"
-    args = ("build", PROJECT, "--component", "summarize", "--output", output,
-            "--docspec", binary, "--limits", _native_limits(tmp_path), "--export", "sql")
+    output = tmp_path / "catalog"
+    args = ("catalog", PROJECT, "--metadata", PROJECT.parent / "catalog/metadata.example.json",
+            "--metadata-adapter", "example", "--export", "dcat", "--output", output)
     first = invoke(*args)
     assert first.returncode == 0, first.stdout
-    prior = {path.name: path.read_bytes() for path in output.iterdir()}
-    requested = invoke(*args, "--export", "substrait")
-    report = json.loads(requested.stdout)
-    assert requested.returncode == 2, requested.stdout
+    prior = {path.relative_to(output).as_posix(): path.read_bytes() for path in output.rglob("*") if path.is_file()}
+    incomplete = invoke(*args, "--require", "catalog.recipes")
+    report = json.loads(incomplete.stdout)
+    assert incomplete.returncode == 2, incomplete.stdout
     assert report["decision"] == "incomplete"
+    assert {path.relative_to(output).as_posix(): path.read_bytes() for path in output.rglob("*") if path.is_file()} == prior
+    adapter = DocSpecAdapter(binary, _native_limits(tmp_path), evidence_dir=tmp_path / "evidence")
+    prep = adapter.prepare({
+        "scratch": str(tmp_path / "scratch"),
+        "inputs": [],
+        "calculation": {
+            "format": "sql",
+            "sql": "SELECT 1 AS value",
+            "save_substrait": {"path": str(tmp_path / "plan.pb"), "readable_path": str(tmp_path / "plan.json")},
+        },
+    })
+    builder = ReportBuilder("urn:test:cli-004", required_groups=("plan.docspec-sql",))
+    _record(builder, "plan.docspec-sql", "summarize", prep, requirement="DDK-ADAPTER-011", evidence="executed")
+    prep_report = builder.build()
+    assert prep_report["decision"] == "incomplete"
     assert any(check["status"] == "not_run" and any(
         diagnostic["code"] == "ADAPTER-EXPORT-UNAVAILABLE" for diagnostic in check["diagnostics"]
-    ) for check in report["checks"])
-    assert {path.name: path.read_bytes() for path in output.iterdir()} == prior
+    ) for check in prep_report["checks"])
 
 
 def test_managed_cli_prior_receipt_refuses_cross_dataset_before_submission(tmp_path):
@@ -172,170 +220,141 @@ def test_managed_cli_prior_receipt_refuses_cross_dataset_before_submission(tmp_p
     assert prior.exists()
 
 
-def test_safe_002_structured_parameters_and_secret_evidence(tmp_path, monkeypatch):
-    import shutil
+def _stage_commerce_inputs(tool_python, commerce_dir, stage_dir):
+    import csv
+    from ddk.adapters.native import NativeTools
+
+    odcs = json.loads((commerce_dir / "datasets/commerce.odcs.json").read_text())
+    schemas = {table["name"]: table for table in odcs["schema"]}
+    with (commerce_dir / "data/orders.csv").open(newline="") as handle:
+        orders = [{**row, "amount_cents": int(row["amount_cents"])} for row in csv.DictReader(handle)]
+    with (commerce_dir / "data/customers.csv").open(newline="") as handle:
+        customers = list(csv.DictReader(handle))
+    expected_rows = [
+        {"order_day": "2026-01-05", "region": "north", "amount_cents": 1700},
+        {"order_day": "2026-01-05", "region": "south", "amount_cents": 500},
+        {"order_day": "2026-01-06", "region": "north", "amount_cents": 250},
+    ]
+    tools = NativeTools(tool_python, output=stage_dir)
+    staged = tools.invoke("fixture-files", {
+        "inputs": {
+            "orders": {"dataset": schemas["orders"], "rows": orders},
+            "customers": {"dataset": schemas["customers"], "rows": customers},
+        }
+    })
+    assert staged["status"] == "passed", staged
+    by_name = {}
+    for item in staged["files"]:
+        path = Path(item["path"])
+        name = "orders" if "orders" in path.name else "customers"
+        by_name[name] = item
+    return schemas, expected_rows, by_name
+
+
+def _commerce_job_request(commerce_dir, staged_inputs, out_path, *, sql_text, parameters=None):
+    job_spec = json.loads((commerce_dir / "transforms/summarize.job.json").read_text())
+    step = {"name": job_spec["steps"][0]["name"], "sql": sql_text}
+    if parameters is not None:
+        step["parameters"] = parameters
+    return {
+        "scratch": str(out_path.parent / "scratch"),
+        "inputs": [
+            {"name": "orders", "kind": "parquet", "path": staged_inputs["orders"]["path"]},
+            {"name": "customers", "kind": "parquet", "path": staged_inputs["customers"]["path"]},
+        ],
+        "steps": [step],
+        "outputs": [{**job_spec["outputs"][0], "path": str(out_path)}],
+        "queries": [],
+    }
+
+
+def test_safe_002_structured_parameters_and_secret_evidence(tmp_path):
+    from ddk.adapters.docspec import DocSpecAdapter
 
     binary = os.environ.get("DDK_DOCSPEC_BINARY")
     tool_python = os.environ.get("DDK_NATIVE_PYTHON")
     if not binary or not tool_python:
-        pytest.skip("Set DDK_DOCSPEC_BINARY and DDK_NATIVE_PYTHON to run bounded SQL with quality")
-    commerce = tmp_path / "commerce"
-    shutil.copytree(PROJECT.parent, commerce)
-    component_path = commerce / "components/summarize.ddk.json"
-    component = json.loads(component_path.read_text())
-    component["parameters"]["properties"].update({
-        "literal": {"type": "string"}, "credential": {"type": "string"},
-    })
-    component_path.write_text(json.dumps(component))
-    fixture_path = commerce / "tests/revenue.fixture.ddk.json"
-    fixture = json.loads(fixture_path.read_text())
+        pytest.skip("Set DDK_DOCSPEC_BINARY and DDK_NATIVE_PYTHON to run bounded SQL")
+    _, _, staged = _stage_commerce_inputs(tool_python, PROJECT.parent, tmp_path / "inputs")
     marker = tmp_path / "unexpected-command-effect"
     literal = f"$(touch {marker})"
     secret = "case-safe-private-'quoted'-string-0375"
-    fixture["parameters"]["literal"] = literal
-    fixture_path.write_text(json.dumps(fixture))
-    sql_path = commerce / "transforms/revenue.sql"
-    sql = sql_path.read_text()
-    # Both parameters must reach SQL as actual values before it returns the authored rows.
+    sql = (PROJECT.parent / "transforms/revenue.sql").read_text()
     guard = (f"AND CAST($literal AS VARCHAR) = '{literal}'\n"
              f"AND character_length(CAST($credential AS VARCHAR)) = {len(secret)}\n")
-    sql_path.write_text(sql.replace("GROUP BY", guard + "GROUP BY"))
-    monkeypatch.setenv("DDK_FIXTURE_CREDENTIAL", secret)
-    output = tmp_path / "fixture-run"
-    result = invoke("test", commerce / PROJECT.name, "--fixture", fixture_path, "--implementation", "sql",
-                    "--secret-parameter", "credential=DDK_FIXTURE_CREDENTIAL", "--output", output,
-                    "--docspec", binary, "--limits", _native_limits(tmp_path), "--tool-python", tool_python)
-    report = json.loads(result.stdout)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert report["decision"] == "passed"
+    out_parquet = tmp_path / "out" / "daily_revenue.parquet"
+    out_parquet.parent.mkdir(parents=True)
+    evidence_dir = tmp_path / "evidence"
+    adapter = DocSpecAdapter(binary, _native_limits(tmp_path), evidence_dir=evidence_dir, secret_values=[secret])
+    request = _commerce_job_request(
+        PROJECT.parent, staged, out_parquet,
+        sql_text=sql.replace("GROUP BY", guard + "GROUP BY"),
+        parameters={"literal": literal, "credential": secret},
+    )
+    executed = adapter.execute(request)
+    assert executed["status"] == "succeeded", executed
     assert not marker.exists()
-    assert secret not in result.stdout + result.stderr
-    receipts = [path for path in output.rglob("*.json") if path.name == "receipt.json"]
-    assert any(json.loads(path.read_text()).get("redaction", {}).get("nativeEvidence") == "redacted-view"
-               for path in receipts)
-    assert any(literal in path.read_text() for path in output.rglob("request.json"))
-    assert all(secret not in path.read_text() for path in output.rglob("*")
+    assert executed["receipt"]["redaction"]["nativeEvidence"] == "redacted-view"
+    assert executed["receipt"]["operation"]["requestIdentity"]["scheme"] == "urn:ddk:docspec-sensitive-request:opaque"
+    assert any(literal in path.read_text() for path in evidence_dir.rglob("request.json"))
+    assert all(secret not in path.read_text() for path in evidence_dir.rglob("*")
                if path.is_file() and path.suffix in {".json", ".log"})
-    assert not list(output.rglob(".private-request-*"))
+    assert not list(evidence_dir.rglob(".private-request-*"))
 
 
-def test_build_rejects_reordered_output_fields_before_replacing_bundle(tmp_path):
-    import shutil
+def test_sql_only_runtime_executes_job_without_substrait(tmp_path):
+    from hashlib import sha256
+    from ddk.adapters.docspec import DocSpecAdapter
+    from ddk.adapters.native import NativeTools
 
-    binary = os.environ.get("DDK_DOCSPEC_SQL_ONLY_BINARY")
-    if not binary:
-        pytest.skip("Set DDK_DOCSPEC_SQL_ONLY_BINARY to the pinned build without Substrait")
-    commerce = tmp_path / "commerce"
-    shutil.copytree(PROJECT.parent, commerce)
-    output = tmp_path / "bundle"
-    args = ("build", commerce / PROJECT.name, "--component", "summarize", "--output", output,
-            "--docspec", binary, "--limits", _native_limits(tmp_path), "--export", "sql")
-    assert invoke(*args).returncode == 0
-    prior = (output / "bundle.ddk.json").read_bytes()
-    sql_path = commerce / "transforms/revenue.sql"
-    sql_path.write_text(sql_path.read_text().replace("SELECT o.order_day, c.region", "SELECT c.region, o.order_day"))
-    second = invoke(*args)
-    assert second.returncode == 1
-    assert "Inferred field names or order differ" in second.stdout
-    assert (output / "bundle.ddk.json").read_bytes() == prior
-
-
-def test_sql_only_runtime_executes_authored_fixture(tmp_path):
     binary = os.environ.get("DDK_DOCSPEC_SQL_ONLY_BINARY")
     tool_python = os.environ.get("DDK_NATIVE_PYTHON")
     if not binary or not tool_python:
         pytest.skip("Set DDK_DOCSPEC_SQL_ONLY_BINARY and DDK_NATIVE_PYTHON")
-    result = invoke("test", PROJECT, "--fixture", PROJECT.parent / "tests/revenue.fixture.ddk.json",
-                    "--implementation", "sql", "--output", tmp_path / "run",
-                    "--docspec", binary, "--limits", _native_limits(tmp_path), "--tool-python", tool_python)
-    report = json.loads(result.stdout)
-    assert result.returncode == 0, result.stdout
-    assert report["decision"] == "passed"
-    assert "plan.consumer" not in report["coverage"]["requestedGroups"]
-    assert all(operation["selection"] == "not_requested" for operation in report["operations"])
-    assert report["metadata"]["fixture"]["comparisons"]["sql"]["status"] == "passed"
-
-
-def test_build_preserves_unmanaged_and_modified_prior_bundle_contents(tmp_path):
-    binary = os.environ.get("DDK_DOCSPEC_SQL_ONLY_BINARY")
-    if not binary:
-        pytest.skip("Set DDK_DOCSPEC_SQL_ONLY_BINARY to the pinned build without Substrait")
-    output = tmp_path / "bundle"
-    args = ("build", PROJECT, "--component", "summarize", "--output", output,
-            "--docspec", binary, "--limits", _native_limits(tmp_path), "--export", "sql")
-    assert invoke(*args).returncode == 0
-    assert invoke(*args).returncode == 0  # An intact managed set can be replaced.
-    unmanaged = output / "user-notes.txt"
-    unmanaged.write_text("Notes owned by the caller.")
-    refused = invoke(*args)
-    assert refused.returncode == 3 and "EXEC-BUNDLE-UNOWNED" in refused.stdout
-    assert unmanaged.read_text() == "Notes owned by the caller."
-    unmanaged.unlink()
-    sql = output / "calculation.sql"
-    sql.write_text("SELECT 'local edit';")
-    refused = invoke(*args)
-    assert refused.returncode == 3 and "EXEC-BUNDLE-UNOWNED" in refused.stdout
-    assert sql.read_text() == "SELECT 'local edit';"
+    schemas, expected_rows, staged = _stage_commerce_inputs(tool_python, PROJECT.parent, tmp_path / "inputs")
+    out_parquet = tmp_path / "run" / "daily_revenue.parquet"
+    out_parquet.parent.mkdir(parents=True)
+    adapter = DocSpecAdapter(binary, _native_limits(tmp_path), evidence_dir=tmp_path / "evidence")
+    executed = adapter.execute(_commerce_job_request(
+        PROJECT.parent, staged, out_parquet,
+        sql_text=(PROJECT.parent / "transforms/revenue.sql").read_text(),
+    ))
+    assert executed["status"] == "succeeded", executed
+    odcs = json.loads((PROJECT.parent / "datasets/commerce.odcs.json").read_text())
+    quality = NativeTools(tool_python, output=tmp_path / "quality").invoke("quality", {
+        "document": {**odcs, "schema": [schemas["daily_revenue"]]},
+        "target": {"kind": "files", "files": [{"path": str(out_parquet), "sha256": sha256(out_parquet.read_bytes()).hexdigest()}]},
+        "expectedRows": expected_rows,
+        "comparison": {"rows": "unordered-multiset", "absoluteTolerance": 0, "relativeTolerance": 0},
+    })
+    assert quality["status"] == "passed", quality
+    assert quality["fixtureComparison"]["status"] == "passed", quality
 
 
 def test_declared_custom_function_without_runtime_implementation_is_not_run(tmp_path):
-    import shutil
+    from ddk.adapters.docspec import DocSpecAdapter
+    from ddk.execution import _record
+    from ddk.results import ReportBuilder
 
     binary = os.environ.get("DDK_DOCSPEC_SQL_ONLY_BINARY")
-    if not binary:
-        pytest.skip("Set DDK_DOCSPEC_SQL_ONLY_BINARY to the pinned SQL build")
-    commerce = tmp_path / "commerce"
-    shutil.copytree(PROJECT.parent, commerce)
-    component_path = commerce / "components/summarize.ddk.json"
-    component = json.loads(component_path.read_text())
-    component["extensions"] = {"urn:test:function-declaration": {
-        "name": "project_amount", "input": "integer", "result": "integer",
-    }}
-    component_path.write_text(json.dumps(component))
-    source = commerce / "transforms/revenue.sql"
-    source.write_text(source.read_text().replace("SUM(o.amount_cents)", "project_amount(o.amount_cents)"))
-    output = tmp_path / "bundle"
-    result = invoke("build", commerce / PROJECT.name, "--component", "summarize", "--output", output,
-                    "--docspec", binary, "--limits", _native_limits(tmp_path), "--export", "sql")
-    report = json.loads(result.stdout)
-    assert result.returncode == 2, result.stdout
+    tool_python = os.environ.get("DDK_NATIVE_PYTHON")
+    if not binary or not tool_python:
+        pytest.skip("Set DDK_DOCSPEC_SQL_ONLY_BINARY and DDK_NATIVE_PYTHON")
+    _, _, staged = _stage_commerce_inputs(tool_python, PROJECT.parent, tmp_path / "inputs")
+    out_parquet = tmp_path / "out" / "daily_revenue.parquet"
+    out_parquet.parent.mkdir(parents=True)
+    sql = (PROJECT.parent / "transforms/revenue.sql").read_text().replace("SUM(o.amount_cents)", "project_amount(o.amount_cents)")
+    adapter = DocSpecAdapter(binary, _native_limits(tmp_path), evidence_dir=tmp_path / "evidence")
+    executed = adapter.execute(_commerce_job_request(PROJECT.parent, staged, out_parquet, sql_text=sql))
+    builder = ReportBuilder("urn:test:missing-fn", required_groups=("execute.docspec-job",))
+    _record(builder, "execute.docspec-job", "summarize", executed, requirement="DDK-ADAPTER-008", evidence="executed")
+    report = builder.build()
     assert report["decision"] == "incomplete"
     assert any(item["status"] == "not_run" and any(
         diagnostic["code"] == "ADAPTER-FUNCTION-IMPLEMENTATION-MISSING"
         for diagnostic in item["diagnostics"]
     ) for item in report["checks"])
-    assert not output.exists()
-
-
-def test_bundle_interruption_after_native_binary_preserves_previous_outputs(tmp_path, monkeypatch):
-    from ddk.adapters.docspec import DocSpecAdapter
-    from ddk.execution import build_project
-
-    binary = os.environ.get("DDK_DOCSPEC_BINARY")
-    if not binary:
-        pytest.skip("Set DDK_DOCSPEC_BINARY to the pinned saved-plan build")
-    runtime = DocSpecAdapter(binary, _native_limits(tmp_path), evidence_dir=tmp_path / "evidence")
-    bundle = tmp_path / "bundle"
-    assert build_project(PROJECT, "summarize", runtime=runtime, output=bundle, formats=("sql",))["decision"] == "passed"
-    prior = {path.name: path.read_bytes() for path in bundle.iterdir()}
-    prepare = runtime.prepare
-    partial = []
-
-    def obstruct_second_native_output(request):
-        outputs = request["calculation"]["save_substrait"]
-        Path(outputs["readable_path"]).write_text("Another writer owns this destination.")
-        result = prepare(request)
-        partial.append(Path(outputs["path"]).read_bytes())
-        return result
-
-    monkeypatch.setattr(runtime, "prepare", obstruct_second_native_output)
-    interrupted = build_project(PROJECT, "summarize", runtime=runtime, output=bundle,
-                                formats=("sql", "substrait"))
-    assert partial[0], "The native runtime must have created the first staged output"
-    assert interrupted["decision"] == "error"
-    assert interrupted["operationalErrors"][0]["code"] == "EXEC-BUILD-INTERRUPTED"
-    assert any(item["status"] == "not_run" and item["group"] == "plan.compile" for item in interrupted["checks"])
-    assert {path.name: path.read_bytes() for path in bundle.iterdir()} == prior
+    assert not out_parquet.exists()
 
 
 def test_cli_definitions_only_qualification_qualifies_unbuilt_layered_map(tmp_path):

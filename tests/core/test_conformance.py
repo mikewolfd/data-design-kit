@@ -10,17 +10,17 @@ from xml.etree import ElementTree
 
 import pytest
 
-from ddk.conformance import FIRST_RELEASE_PROFILES, PROFILES, _pytest_outcomes, _selector_status, qualify_release, verify_reference_workflow
-from ddk.documents import json_dumps, schema_registry, validate_document
-from ddk.results import exit_code
+from ddk.conformance import FIRST_RELEASE_PROFILES, PROFILES, _catalog, _pytest_outcomes, _selector_status, qualify_release, verify_reference_workflow
+from ddk.documents import REPOSITORY, json_dumps, read_json, schema_registry, validate_document
+from ddk.results import CORE_GROUPS, exit_code
 
 from test_core import codes
 
 REGISTERED = {
     "cases": [
         {"id": "CASE-TEST-CORE", "profile": "core", "tests": ["test_qualified.py::test_core"]},
-        {"id": "CASE-TEST-SAVED", "profile": "plan.datafusion", "tests": ["test_qualified.py::test_saved"]},
-        {"id": "CASE-TEST-FIXTURE", "profile": "test.fixtures", "tests": ["test_qualified.py::test_fixture"]},
+        {"id": "CASE-TEST-SAVED", "profile": "execute.docspec-job", "tests": ["test_qualified.py::test_saved"]},
+        {"id": "CASE-TEST-PLAN", "profile": "plan.docspec-sql", "tests": ["test_qualified.py::test_plan"]},
     ],
 }
 
@@ -48,10 +48,10 @@ def release_evidence(tmp_path):
     ElementTree.SubElement(properties, "property", name="ddk.source.sha256", value=source["sha256"])
     ElementTree.SubElement(properties, "property", name="ddk.tools.sha256",
                            value=sha256(json_dumps(tools).encode()).hexdigest())
-    for name in ("test_core", "test_saved", "test_fixture"):
+    for name in ("test_core", "test_saved", "test_plan"):
         ElementTree.SubElement(xml, "testcase", classname="test_qualified", name=name)
     for name in ("test_connected_staged_saved_plan_quality_catalog_reader", *(
-        f"test_fixture_boundary_expectations_are_independent[{scenario}]" for scenario in ("empty", "integer", "wrong-join")
+        f"test_job_boundary_expectations_are_independent[{scenario}]" for scenario in ("empty", "integer", "wrong-join")
     )):
         ElementTree.SubElement(xml, "testcase", classname="tests.test_connected_workflow", name=name)
     observed = _retain(tmp_path, "junit.xml", ElementTree.tostring(xml))
@@ -90,8 +90,8 @@ def _runtime_expectations(root, evidence):
         "source": {"path": str(path), "sha256": sha256(path.read_bytes()).hexdigest()},
         "expected": {"path": str(path), "sha256": sha256(path.read_bytes()).hexdigest()},
     } for identity, path in (("commerce-revenue", source), ("commerce-boundary-expectations", boundary))]
-    fixture_report = {"metadata": {"fixture": {"source": evidence["fixtureExpectations"][0]["source"]}}}
-    evidence["referenceWorkflow"] = {"fixtureReport": _retain(root, "fixture-report.json", json.dumps(fixture_report).encode())}
+    job_report = {"metadata": {"job": {"source": evidence["fixtureExpectations"][0]["source"]}}}
+    evidence["referenceWorkflow"] = {"jobReport": _retain(root, "job-report.json", json.dumps(job_report).encode())}
 
 
 def _check(claim, evidence, path, decision, diagnostic=None, **kwargs):
@@ -121,15 +121,15 @@ def test_definitions_only_profiles_are_known_profiles():
 def test_core_only_claim_rejects_transformation_success_in_summary(release_evidence, tmp_path):
     claim, evidence = release_evidence
     claim["summary"] = "All transformation tests passed."
-    claim["summaryClaims"].append({"profile": "test.fixtures", "status": "passed"})
+    claim["summaryClaims"].append({"profile": "execute.docspec-job", "status": "passed"})
     _check(claim, evidence, tmp_path, "failed", "DOC-CONFORMANCE-CLAIM")
 
 
 def test_schema_that_allows_missing_output_blocks_qualification(release_evidence, tmp_path):
     claim, evidence = release_evidence
-    altered = deepcopy(schema_registry()[1]["component"])
+    altered = deepcopy(schema_registry()[1]["job"])
     altered["required"].remove("outputs")
-    _check(claim, evidence, tmp_path, "failed", "DOC-SPECIFICATION-CONFLICT", component_schema=altered)
+    _check(claim, evidence, tmp_path, "failed", "DOC-SPECIFICATION-CONFLICT", job_schema=altered)
 
 
 def test_release_rejects_reassigning_a_diagnostic_code(release_evidence, tmp_path):
@@ -188,19 +188,19 @@ def test_first_release_requires_observed_saved_substrait_execution(release_evide
     evidence["profileTools"] = {profile: ["ddk", "python"] for profile in claim["profiles"]}
     _runtime_expectations(tmp_path, evidence)
     evidence["caseResults"].extend([
-        {**evidence["caseResults"][0], "caseId": "CASE-TEST-SAVED", "profile": "plan.datafusion"},
-        {**evidence["caseResults"][0], "caseId": "CASE-TEST-FIXTURE", "profile": "test.fixtures"},
+        {**evidence["caseResults"][0], "caseId": "CASE-TEST-SAVED", "profile": "execute.docspec-job"},
+        {**evidence["caseResults"][0], "caseId": "CASE-TEST-PLAN", "profile": "plan.docspec-sql"},
     ])
     report = _check(claim, evidence, tmp_path, "incomplete", "ADAPTER-CAPABILITY-MISSING")
-    check = next(check for check in report["checks"] if check["subject"] == "plan.datafusion")
+    check = next(check for check in report["checks"] if check["subject"] == "execute.docspec-job")
     assert check["status"] == "not_run"
     assert "saved Substrait bytes" in check["reason"]
 
 
-def test_disconnected_catalog_and_fixture_reports_do_not_qualify_workflow(tmp_path):
-    fixture_report = _retain(tmp_path, "fixture.json", json.dumps({"decision": "passed"}).encode())
+def test_disconnected_catalog_and_job_reports_do_not_qualify_workflow(tmp_path):
+    job_report = _retain(tmp_path, "job.json", json.dumps({"decision": "passed"}).encode())
     catalog_report = _retain(tmp_path, "catalog-report.json", json.dumps({"decision": "passed"}).encode())
-    report = verify_reference_workflow({"fixtureReport": fixture_report, "catalogReport": catalog_report},
+    report = verify_reference_workflow({"jobReport": job_report, "catalogReport": catalog_report},
                                        evidence_root=tmp_path)
     assert report["decision"] == "incomplete" and exit_code(report) == 2
     assert "TEST-WORKFLOW-INCOMPLETE" in codes(report)
@@ -226,8 +226,8 @@ def test_unrelated_admitted_expectation_cannot_replace_executed_bytes(release_ev
 def test_executed_fixture_source_must_match_expectation_reference(release_evidence, tmp_path):
     claim, evidence = release_evidence
     _runtime_expectations(tmp_path, evidence)
-    fixture_report = {"metadata": {"fixture": {"source": evidence["fixtureExpectations"][1]["source"]}}}
-    evidence["referenceWorkflow"]["fixtureReport"] = _retain(tmp_path, "fixture-report.json", json.dumps(fixture_report).encode())
+    job_report = {"metadata": {"job": {"source": evidence["fixtureExpectations"][1]["source"]}}}
+    evidence["referenceWorkflow"]["jobReport"] = _retain(root := tmp_path, "job-report.json", json.dumps(job_report).encode())
     _check(claim, evidence, tmp_path, "failed", "DOC-EXPECTATION-PROVENANCE")
 
 
@@ -261,13 +261,13 @@ def test_release_retains_required_case_outcomes(release_evidence, tmp_path, stat
 
 def test_optional_failed_case_stays_visible_without_gating_core(release_evidence, tmp_path):
     claim, evidence = release_evidence
-    evidence["requestedProfiles"].append("plan.datafusion")
-    evidence["profileTools"]["plan.datafusion"] = ["ddk", "python"]
-    evidence["caseResults"].append({"caseId": "CASE-TEST-SAVED", "profile": "plan.datafusion", "kind": "executed",
+    evidence["requestedProfiles"].append("execute.docspec-job")
+    evidence["profileTools"]["execute.docspec-job"] = ["ddk", "python"]
+    evidence["caseResults"].append({"caseId": "CASE-TEST-SAVED", "profile": "execute.docspec-job", "kind": "executed",
                                     "status": "failed", "runs": ["core-run"]})
     _junit_status(tmp_path, evidence, "test_saved", "failure")
     report = _check(claim, evidence, tmp_path, "passed")
-    case = next(item for item in report["checks"] if item["subject"] == "plan.datafusion/CASE-TEST-SAVED")
+    case = next(item for item in report["checks"] if item["subject"] == "execute.docspec-job/CASE-TEST-SAVED")
     assert case["status"] == "failed" and not case["required"]
 
 
@@ -282,7 +282,7 @@ def test_reported_uncertainty_cannot_hide_an_observed_runner_failure(release_evi
 def test_skipped_parameter_is_not_a_passing_expectation_test(release_evidence, tmp_path):
     claim, evidence = release_evidence
     _runtime_expectations(tmp_path, evidence)
-    _junit_status(tmp_path, evidence, "test_fixture_boundary_expectations_are_independent[wrong-join]", "skipped")
+    _junit_status(tmp_path, evidence, "test_job_boundary_expectations_are_independent[wrong-join]", "skipped")
     _check(claim, evidence, tmp_path, "failed", "DOC-EXPECTATION-PROVENANCE")
 
 
@@ -341,7 +341,7 @@ def test_graph_and_rml_profiles_qualify_independently_of_base_catalog(release_ev
             *REGISTERED["cases"],
             {"id": "CASE-TEST-CATALOG", "profile": "catalog", "tests": ["test_qualified.py::test_core"]},
             {"id": "CASE-TEST-GRAPH", "profile": "catalog.graph", "tests": ["test_qualified.py::test_saved"]},
-            {"id": "CASE-TEST-RML", "profile": "catalog.rml", "tests": ["test_qualified.py::test_fixture"]},
+            {"id": "CASE-TEST-RML", "profile": "catalog.rml", "tests": ["test_qualified.py::test_plan"]},
         ],
     }
     claim, evidence = release_evidence
@@ -414,5 +414,76 @@ def test_federation_and_cross_product_requirements_and_cases_stay_traceable():
     for case_id in expected_cases:
         assert case_id in merged, case_id
         assert merged[case_id].get("tests"), f"{case_id} must bind maintained test selectors"
+
+
+def test_greenfield_conformance_surface_reduction_and_zero_unexercised(capsys):
+    from ddk.cli import main
+
+    retired_profiles = {
+        "files.frictionless",
+        "ingest.dlt",
+        "plan.datafusion",
+        "plan.substrait-validator",
+        "test.fixtures",
+        "test.portability",
+    }
+    expected_first_release = {
+        "core",
+        "impact",
+        "catalog",
+        "catalog.dcat",
+        "catalog.graph",
+        "catalog.rml",
+        "lineage.openlineage",
+        "odcs-cli",
+        "plan.docspec-sql",
+        "execute.docspec-job",
+    }
+    assert FIRST_RELEASE_PROFILES == expected_first_release
+    assert PROFILES.isdisjoint(retired_profiles)
+    assert len(PROFILES) == 15
+    assert CORE_GROUPS == ("core.documents", "core.references", "core.datasets", "core.policies")
+
+    active_schemas = sorted(p.name for p in (REPOSITORY / "schemas/0.1").glob("*.schema.json"))
+    archived_schemas = sorted(p.name for p in (REPOSITORY / "conformance/archive/schemas/0.1").glob("*.schema.json"))
+    assert len(active_schemas) == 8
+    assert archived_schemas == ["bindings.schema.json", "bundle.schema.json", "component.schema.json", "design.schema.json", "fixture.schema.json"]
+    assert set(active_schemas).isdisjoint(archived_schemas)
+
+    active_reqs = read_json(REPOSITORY / "conformance/requirements.json").value
+    archived_reqs = read_json(REPOSITORY / "conformance/archive/requirements.json").value
+    active_req_ids = {r["id"] for r in active_reqs}
+    archived_req_ids = {r["id"] for r in archived_reqs}
+    assert len(active_reqs) == 82 and len(archived_reqs) == 22
+    assert active_req_ids.isdisjoint(archived_req_ids)
+
+    active_cases = read_json(REPOSITORY / "conformance/cases.json").value["cases"]
+    archived_cases = read_json(REPOSITORY / "conformance/archive/cases.json").value["cases"]
+    assert len(active_cases) == 317 and len(archived_cases) == 27
+    merged = _catalog(None)
+    for case in active_cases:
+        assert case["profile"] in (PROFILES | {"integration", "product-release"})
+        assert set(case["requirements"]) <= active_req_ids
+        assert merged[case["id"]].get("tests"), case["id"]
+
+    for ev_name in ("core-evidence.json", "runtime-evidence.json", "integration-evidence.json"):
+        rows = read_json(REPOSITORY / "conformance" / ev_name).value["cases"]
+        assert rows and all(row.get("coverage") == "exercised" for row in rows), ev_name
+
+    caps = read_json(REPOSITORY / "conformance/adapter-capabilities.json").value["adapters"]
+    archived_caps = read_json(REPOSITORY / "conformance/archive/adapter-capabilities.json").value["adapters"]
+    assert len(caps) == 4
+    assert all(set(a["profiles"]).isdisjoint(retired_profiles) for a in caps)
+    assert any(a["id"] == "urn:ddk:adapter:local-intake" for a in archived_caps)
+
+    wp = read_json(REPOSITORY / "implementation/work-packages.json").value
+    assert set(wp["firstRelease"]["requiredProfiles"]) == expected_first_release
+    assert wp["qualification"]["version"] == "0.1.0-dev.2"
+    assert wp["historicalQualifications"][0]["version"] == "0.1.0-dev.1"
+
+    for dropped in ("build", "test", "lock", "files", "stage", "quality"):
+        assert main([dropped, "--format", "json"]) == 64
+        out = json.loads(capsys.readouterr().out)
+        assert out["operationalErrors"][0]["code"] == "CLI-USAGE"
 
 

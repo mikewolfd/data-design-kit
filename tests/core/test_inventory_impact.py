@@ -14,7 +14,7 @@ from test_core import check, codes, commerce, edit, selected_development_identit
 
 PROJECT = "project.ddk.json"
 DATASET = "datasets/commerce.odcs.json"
-READER = "components/read-orders.ddk.json"
+JOB = "transforms/summarize.ddk.json"
 DEFINITION = "definitions/amount-cents.json"
 
 
@@ -105,8 +105,12 @@ def test_definition_failures_keep_dependent_comparison_not_run(commerce, mode, e
     _inherit_definition(commerce, reference)
     report = check(commerce, expected)
     assert code in codes(report)
-    assert any(item["subject"] == "order-preview-design/export/orders" and item["status"] == "not_run"
+    assert any(item["subject"] == "orders" and item["status"] == ("unknown" if expected == "incomplete" else "failed")
                for item in report["checks"])
+    from ddk.datasets import compare_datasets
+    inventory = load_project(commerce / PROJECT)
+    assert compare_datasets(inventory.artifacts["orders"], inventory.artifacts["daily-revenue"], True,
+                            path=DATASET, pointer="/schema/0").status == "not_run"
 
 
 @pytest.mark.parametrize("reference", [
@@ -166,31 +170,10 @@ def test_lock_pins_selected_objects_and_followed_bytes(commerce, tmp_path, selec
 def test_failed_lock_build_does_not_replace_prior_file(commerce, tmp_path):
     lock_path = tmp_path / "locked.json"
     lock_path.write_text("previous successful artifact")
-    (commerce / READER).write_text("malformed")
+    (commerce / JOB).write_text("malformed")
     report, lock = lock_project(commerce / PROJECT, lock_path)
     assert report["decision"] == "failed" and lock is None
     assert lock_path.read_text() == "previous successful artifact"
-
-
-def test_local_schema_reference_fragments_enter_lock(commerce):
-    schema = commerce / "components" / "limits.json"
-    schema.write_text('{"$defs":{"year":{"type":"integer","minimum":1900},"month":{"type":"integer","minimum":1}}}')
-    def change(component):
-        props = component["parameters"]["properties"]
-        props["year"] = {"$ref": "limits.json#/$defs/year"}
-        props["month"] = {"$ref": "limits.json#/$defs/month"}
-    edit(commerce / READER, change)
-    report = check(commerce, "incomplete")
-    assert "CALL-PARAMETER-CONTAINMENT-UNKNOWN" in codes(report)
-    # A literal-only selection can validate and lock both fragments.
-    inventory = load_project(commerce / PROJECT)
-    from ddk.core import check_inventory
-    from ddk.locks import build_lock
-
-    check_inventory(inventory, selection="order-preview-design")
-    lock = build_lock(inventory)
-    fragments = {item.get("selection") for item in lock["files"] if item["path"] == "components/limits.json"}
-    assert fragments == {"/$defs/year", "/$defs/month"}
 
 
 @pytest.fixture
@@ -200,42 +183,41 @@ def snapshots(commerce, tmp_path):
     return commerce, candidate
 
 
-def test_impact_reader_change_lists_three_consumers_and_direction(snapshots):
+def test_impact_definition_change_lists_downstream_consumers_and_obligations(snapshots):
     base, candidate = snapshots
-    def rename(document):
-        document["version"] = "2.0.0"
-        parameters = document["parameters"]
-        parameters["properties"]["fiscal-year"] = parameters["properties"].pop("year")
-        parameters["required"] = ["fiscal-year"]
-    edit(candidate / READER, rename)
+    edit(candidate / DEFINITION, lambda d: d.update(description="Revised revenue unit rule."))
     report = impact_projects(base / PROJECT, candidate / PROJECT)
     assert not validate_document(report)
-    assert report["decision"] == "failed"
-    assert {"CALL-ARGUMENT-MISSING", "CALL-ARGUMENT-UNKNOWN", "IMPACT-BREAKING-INTERFACE"} <= codes(report)
+    assert report["decision"] == "passed"
     affected = {entry["consumer"]: entry["paths"] for entry in report["impact"]["affected"]}
-    assert set(affected) == {"daily-revenue-design", "order-preview-design", "reviewed-revenue-design"}
-    assert all(paths == [["read-orders", alias]] for alias, paths in affected.items())
-    directions = next(iter(report["metadata"]["compatibilityDirections"].values()))
-    assert directions == {"parameters/base-to-candidate": "failed", "output/rows/candidate-to-base": "passed"}
+    assert {"orders", "summarize", "commerce-product", "commerce-policy"} <= set(affected)
+    obligations = report["metadata"]["affectedObligations"]
+    assert obligations["summarize"] == "review-computation-and-requalification"
+    assert obligations["commerce-policy"] == "requalification"
+    assert obligations["commerce-product"] == "review-metadata-and-requalification"
 
 
-def test_impact_keeps_removed_edge_and_same_version_bytes(snapshots):
+def test_impact_keeps_same_version_bytes_and_formatting(snapshots):
     base, candidate = snapshots
-    source = candidate / READER
+    edit(candidate / DEFINITION, lambda value: value.update(description="Changed shared definition bytes."))
+    clean = impact_projects(base / PROJECT, candidate / PROJECT)
+    assert clean["decision"] == "passed"
+    assert "IMPACT-VERSION-REUSE" not in codes(clean)
+
+    source = candidate / JOB
     source.write_bytes(source.read_bytes() + b" ")
-    design = candidate / "designs" / "order-preview.ddk.json"
-    def remove_step(value):
-        value["version"] = "2.0.0"
-        value["steps"].clear()
-        value["sources"]["orders"] = {"dataset": "orders"}
-        value["exports"]["orders"]["from"] = {"source": "orders"}
-    edit(design, remove_step)
     report = impact_projects(base / PROJECT, candidate / PROJECT)
     assert report["decision"] == "failed"
     assert "IMPACT-VERSION-REUSE" in codes(report)
-    assert {"consumer": "order-preview-design", "paths": [["read-orders", "order-preview-design"]]} in report["impact"]["affected"]
-    assert any(item["identity"] == "urn:example:read-orders" and item["kinds"] == ["formatting"]
+    assert any(item["identity"] == "urn:example:summarize" and item["kinds"] == ["formatting"]
                for item in report["impact"]["changed"])
+
+    edit(candidate / JOB, lambda value: value.update(extensions={"urn:test:note": "same-version-change"}))
+    reuse = impact_projects(base / PROJECT, candidate / PROJECT)
+    assert reuse["decision"] == "failed"
+    assert "IMPACT-VERSION-REUSE" in codes(reuse)
+    assert any(item["identity"] == "urn:example:summarize" and "content" in item["kinds"]
+               for item in reuse["impact"]["changed"])
 
 
 def test_effective_override_weakening_and_external_scope(snapshots):
@@ -266,26 +248,8 @@ def test_impact_retains_native_definition_versions_verbatim(snapshots):
 
 
 def test_native_impact_versions_do_not_relax_ddk_document_version(commerce):
-    edit(commerce / READER, lambda value: value.update(version="FY2026-Q1"))
+    edit(commerce / JOB, lambda value: value.update(version="FY2026-Q1"))
     assert "DOC-SCHEMA" in codes(check(commerce, "failed"))
-
-
-def test_impact_detects_new_required_argument_and_weaker_output(snapshots):
-    base, candidate = snapshots
-    def change(component):
-        component["version"] = "2.0.0"
-        component["parameters"]["properties"]["region"] = {"type": "string"}
-        component["parameters"]["required"].append("region")
-    edit(candidate / READER, change)
-    def nullable(contract):
-        contract["version"] = "2.0.0"
-        contract["schema"][0]["properties"][1]["required"] = False
-    edit(candidate / DATASET, nullable)
-    report = impact_projects(base / PROJECT, candidate / PROJECT)
-    directions = report["metadata"]["compatibilityDirections"]["urn:example:read-orders/version/1.0.0/2.0.0"]
-    assert directions == {"parameters/base-to-candidate": "failed", "output/rows/candidate-to-base": "failed"}
-    assert report["decision"] == "failed"
-    assert "IMPACT-BREAKING-INTERFACE" in codes(report)
 
 
 def test_unsupported_definition_nonweakening_remains_unknown(snapshots):

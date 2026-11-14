@@ -1,0 +1,136 @@
+{
+  "adapters": [
+    {
+      "id": "urn:ddk:adapter:core",
+      "archivedCapabilities": [
+        {
+          "evidence": [],
+          "facets": {
+            "caseSensitiveNames": "checked",
+            "symbolicCoverage": "checked"
+          },
+          "group": "core.calls",
+          "limitations": [
+            "Unsupported symbolic constraints remain unknown."
+          ],
+          "operations": [
+            "named-ports",
+            "parameter-containment",
+            "independent-exports"
+          ],
+          "standards": {
+            "ddk": "0.1"
+          }
+        },
+        {
+          "evidence": [],
+          "facets": {
+            "knownConsumers": "checked"
+          },
+          "group": "core.graph",
+          "limitations": [],
+          "operations": [
+            "cycles",
+            "dependencies",
+            "exports"
+          ],
+          "standards": {
+            "ddk": "0.1"
+          }
+        }
+      ]
+    },
+    {
+      "id": "urn:ddk:adapter:docspec",
+      "archivedProfiles": [
+        "plan.datafusion",
+        "test.fixtures"
+      ],
+      "archivedCapabilities": [
+        {
+          "evidence": [],
+          "facets": {
+            "dateBoundaries": "checked",
+            "emptyInputs": "checked",
+            "integerMoney": "checked",
+            "portability": "unsupported",
+            "wrongJoin": "checked"
+          },
+          "group": "test.fixtures",
+          "limitations": [],
+          "operations": [
+            "independent-row-expectations",
+            "unordered-multisets",
+            "exact-output-quality",
+            "owned-cleanup"
+          ],
+          "standards": {
+            "ddk": "0.1"
+          }
+        }
+      ]
+    },
+    {
+      "capabilities": [
+        {
+          "evidence": [],
+          "facets": {
+            "compositeKeys": "checked",
+            "missingValues": "checked",
+            "nested": "unsupported",
+            "nulls": "checked",
+            "precision": "unsupported"
+          },
+          "group": "files.structure",
+          "limitations": [
+            "Misconfigured native checks preserve incomplete coverage; no DPv2 uniqueKeys claim."
+          ],
+          "operations": [
+            "csv-parse",
+            "scalar-constraints",
+            "composite-primary-key",
+            "check-inventory"
+          ],
+          "standards": {
+            "table-schema": "Frictionless 5.21.0"
+          }
+        },
+        {
+          "evidence": [],
+          "facets": {
+            "emptyVsAbsent": "checked",
+            "exactLoadFiles": "checked",
+            "nameNormalization": "unsupported",
+            "nested": "unsupported",
+            "quarantine": "unsupported",
+            "rowCounts": "checked"
+          },
+          "group": "ingest.receipt",
+          "limitations": [
+            "Only names unchanged by native normalization; an all-discarded load with no file creates no queryable version."
+          ],
+          "operations": [
+            "local-stage",
+            "freeze",
+            "discard-accounting",
+            "empty-schema-materialization"
+          ],
+          "standards": {
+            "dlt": "1.32.0",
+            "parquet": "native filesystem destination"
+          }
+        }
+      ],
+      "id": "urn:ddk:adapter:local-intake",
+      "kind": "adapter",
+      "profiles": [
+        "files.frictionless",
+        "ingest.dlt"
+      ],
+      "specVersion": "0.1",
+      "status": "experimental-unverified",
+      "tools": {},
+      "version": "0.1.0-dev.6"
+    }
+  ]
+}

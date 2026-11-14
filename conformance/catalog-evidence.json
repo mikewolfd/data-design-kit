@@ -1385,7 +1385,7 @@
       "expectedDecision": "passed",
       "expectedDiagnostic": null,
       "tests": [
-        "tests/catalog/test_layered_catalog.py::test_catalog_only_map_needs_no_component_or_design"
+        "tests/catalog/test_layered_catalog.py::test_catalog_only_map_needs_no_job_declaration"
       ],
       "evidence": "Checks and exports a layered catalog-only map without components, designs, bindings or fixtures."
     },

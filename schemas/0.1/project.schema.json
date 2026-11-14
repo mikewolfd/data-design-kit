@@ -134,8 +134,6 @@
             "properties": {
               "kind": {
                 "enum": [
-                  "component",
-                  "design",
                   "definition",
                   "policy",
                   "product",

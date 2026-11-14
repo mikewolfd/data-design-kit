@@ -115,11 +115,11 @@ Published validator 0.1.4 documents a 0.57.x standard baseline. GitHub main at `
 
 Default loose-mode acceptance does not prove full validity. DDK must preserve unresolved validity as unknown. A missing compatible validator affects `plan.standard`, independently of DataFusion consumer acceptance. There is no automatic downgrade to an older plan format.
 
-## 7. Fixture runner and second engine
+## 7. Project SQL expectations (historical framework runner archived)
 
-**Responsibility:** execute independently specified cases using the identified implementation artifact. SQL cases can execute SQL through DocSpec; Substrait cases consume saved plan bytes.
+*Note: the standalone `test.fixtures` and `test.portability` CLI profiles and `ddk test` / `ddk build` commands are archived under [DDK-CONF-005](specification.md#DDK-CONF-005). Project tests bind SQL and saved Substrait DocSpec job executions directly against independent row expectations.*
 
-Fixtures use the [fixture schema](../schemas/0.1/fixture.schema.json), with explicit input rows, expected rows, and comparison settings. The default comparison is an unordered multiset, not a set: duplicate rows matter. Optional numeric tolerances are zero unless explicitly configured. Time zones and date semantics must be stated in type mappings.
+The historical fixture schema is preserved in [conformance/archive/schemas/0.1/fixture.schema.json](../conformance/archive/schemas/0.1/fixture.schema.json). Independent row comparisons use unordered multisets (not sets) so duplicate rows matter, with zero numeric tolerance unless configured explicitly.
 
 The opt-in [Arrow declaration profile](arrow-declaration-profile.md) supplies exact
 integer widths, explicit float and temporal formats, and recursive object/list

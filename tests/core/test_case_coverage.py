@@ -32,23 +32,9 @@ from ddk.results import CORE_GROUPS, ReportBuilder
 from test_core import check, codes, commerce, edit
 
 DATASET = "datasets/commerce.odcs.json"
-READER = "components/read-orders.ddk.json"
-DAILY = "designs/daily-revenue.ddk.json"
-PREVIEW = "designs/order-preview.ddk.json"
+JOB = "transforms/summarize.ddk.json"
+JOBSPEC = "transforms/summarize.job.json"
 POLICY = "policies/commerce.ddk.json"
-
-
-def _compare_view(commerce, mutate):
-    def change(document):
-        selected = deepcopy(document["schema"][0])
-        selected["id"] = selected["name"] = "order-view"
-        mutate(selected)
-        document["schema"].append(selected)
-    edit(commerce / DATASET, change)
-    edit(commerce / "project.ddk.json", lambda p: p["artifacts"].update({
-        "order-view": {"kind": "dataset", "path": DATASET, "object": "order-view"},
-    }))
-    edit(commerce / PREVIEW, lambda d: d["exports"]["orders"].update(dataset="order-view"))
 
 
 def test_pinned_odcs_combined_operators_differ_from_release(commerce):
@@ -105,84 +91,25 @@ def test_odcs_schema_reconstruction_and_provenance():
 
 
 def test_unknown_property_and_legacy_runtime_configuration_are_rejected(commerce):
-    edit(commerce / READER, lambda component: component.update(retryMagic=True))
+    edit(commerce / JOB, lambda job: job.update(retryMagic=True))
     report = check(commerce, "failed")
     assert "DOC-UNKNOWN-PROPERTY" in codes(report)
-    def legacy(component):
-        component.pop("retryMagic")
-        component["implementation"] = {"adapter": "runtime", "endpoint": "https://example.invalid"}
-    edit(commerce / READER, legacy)
+    def legacy(job):
+        job.pop("retryMagic")
+        job["jobSpec"] = {"adapter": "runtime", "endpoint": "https://example.invalid"}
+    edit(commerce / JOB, legacy)
     assert "DOC-SCHEMA" in codes(check(commerce, "failed"))
 
 
-def test_named_ports_missing_and_unexpected(commerce):
-    def change(design):
-        ports = design["steps"]["summarize"]["inputs"]
-        ports["unexpected"] = ports.pop("customers")
-    edit(commerce / DAILY, change)
-    report = check(commerce, "failed")
-    assert {"CALL-INPUT-MISSING", "CALL-INPUT-UNKNOWN"} <= codes(report)
-
-
-def test_symbolic_bounds_are_checked_at_a_call(commerce):
-    edit(commerce / READER, lambda c: c["parameters"]["properties"]["year"].update(minimum=2000))
-    edit(commerce / DAILY, lambda d: d["parameters"]["properties"]["year"].update(minimum=1999, maximum=2026))
-    report = check(commerce, "failed")
-    assert "CALL-PARAMETER-INCOMPATIBLE" in codes(report)
-
-
-def test_nullable_consumer_column_still_has_to_be_present(commerce):
-    edit(commerce / DATASET, lambda d: d["schema"][0]["properties"].pop(1))
-    def target(view):
-        view["properties"].insert(1, {"name": "customer_id", "logicalType": "string", "required": False})
-    _compare_view(commerce, target)
-    report = check(commerce, "failed")
-    assert "DATA-FIELD-MISSING" in codes(report)
-
-
-def test_declared_nullability_and_enum_values_outweigh_enum_labels(commerce):
-    edit(commerce / DATASET, lambda d: d["schema"][0]["properties"][1].update(
-        required=False, enum=[{"value": "ID-1", "label": "Customer"}]
+def test_unknown_policy_rule_sets_reason_required_applicable_and_declared_evidence(commerce):
+    edit(commerce / POLICY, lambda p: p["rules"].append(
+        {"id": "external", "check": "urn:test:unavailable-policy", "configuration": {}}
     ))
-    _compare_view(commerce, lambda view: view["properties"][1].update(
-        required=True, enum=[{"value": "ID-2", "label": "Customer"}]
-    ))
-    report = check(commerce, "failed")
-    assert {"DATA-NULLABILITY", "DATA-ENUM-INCOMPATIBLE"} <= codes(report)
-
-
-@pytest.mark.parametrize(("field", "physical_type"), [(3, "decimal(18,4)"), (2, "TIMESTAMPTZ")])
-def test_required_physical_type_is_unknown_with_declared_evidence(commerce, field, physical_type):
-    _compare_view(commerce, lambda view: view["properties"][field].update(physicalType=physical_type))
     report = check(commerce, "incomplete")
-    target = next(check for check in report["checks"] if check["subject"] == "order-preview-design/export/orders")
+    target = next(c for c in report["checks"] if c["subject"] == "commerce-policy/rule/external")
     assert target["status"] == "unknown" and target["reason"] and target["required"] and target["applicable"]
     assert target["evidence"] == "declared"
-    assert "DATA-MAPPING-UNKNOWN" in codes(report)
-
-
-def test_uniqueness_stays_a_declared_assumption(commerce):
-    edit(commerce / DATASET, lambda d: d["schema"][0]["properties"][1].update(unique=True))
-    report = check(commerce, "passed")
-    fields = report["metadata"]["datasetMappings"]["order-preview-design/export/orders"]["fields"]
-    customer, = (field for field in fields if field["field"] == "customer_id")
-    assert customer["assumptions"] == [
-        {"side": "available", "claim": "unique", "evidence": "declared"},
-        {"side": "required", "claim": "unique", "evidence": "declared"},
-    ]
-
-
-def test_two_exports_get_separate_results_in_one_design(commerce):
-    _compare_view(commerce, lambda view: view["properties"].append({"name": "extra_expected", "logicalType": "string"}))
-    def change(design):
-        design["sources"]["raw"] = {"dataset": "orders"}
-        design["exports"]["direct"] = {"from": {"source": "raw"}, "dataset": "orders"}
-    edit(commerce / PREVIEW, change)
-    report = check(commerce, "failed")
-    statuses = {item["subject"]: item["status"] for item in report["checks"] if item["group"] == "core.datasets"}
-    assert statuses["order-preview-design/export/orders"] == "failed"
-    assert statuses["order-preview-design/export/direct"] == "passed"
-    assert "DATA-EXPORT-MISMATCH" in codes(report)
+    assert "POLICY-RULE-UNKNOWN" in codes(report)
 
 
 def test_unknown_rule_and_explicit_vocabulary_policy(commerce):
@@ -205,10 +132,11 @@ def test_explicit_quality_dependency_must_reference_a_real_field(commerce):
 
 
 def test_invalid_prerequisite_blocks_dependents_and_keeps_independent_checks(commerce):
-    (commerce / READER).write_text('{"invalid":')
+    (commerce / "datasets" / "customers.odcs.json").write_text('{"invalid":')
+    edit(commerce / "project.ddk.json", lambda p: p["artifacts"]["customers"].update(path="datasets/customers.odcs.json"))
     report = check(commerce, "failed")
     assert "DOC-PREREQUISITE-INVALID" in codes(report)
-    assert any(record["status"] == "not_run" and record["subject"] == "order-preview-design/step/read"
+    assert any(record["status"] == "not_run" and record["subject"] == "summarize/inputs/customers"
                for record in report["checks"])
     assert any(record["status"] == "passed" and record["subject"] == "commerce-policy/rule/revenue-grain"
                for record in report["checks"])
@@ -244,11 +172,11 @@ def test_development_tool_identity_distinguishes_equal_version_strings(commerce,
 
 
 def test_optional_uri_extension_and_unsupported_ddk_version(commerce):
-    edit(commerce / READER, lambda c: c.update(extensions={"urn:test:annotation": {"mode": "optional"}}))
+    edit(commerce / JOB, lambda j: j.update(extensions={"urn:test:annotation": {"mode": "optional"}}))
     check(commerce, "passed")
     inventory = load_project(commerce / "project.ddk.json")
-    assert inventory.artifacts["read-orders"].value["extensions"] == {"urn:test:annotation": {"mode": "optional"}}
-    edit(commerce / READER, lambda c: c.update(specVersion="7.0"))
+    assert inventory.artifacts["summarize"].value["extensions"] == {"urn:test:annotation": {"mode": "optional"}}
+    edit(commerce / JOB, lambda j: j.update(specVersion="7.0"))
     assert "DOC-VERSION-UNSUPPORTED" in codes(check(commerce, "failed"))
 
 
@@ -278,34 +206,22 @@ def test_selected_import_leaves_other_consumer_namespace_uncovered(commerce):
     assert "excluded/orders" in report["scope"]["excludedConsumers"]
 
 
-def test_two_step_cycle_and_nonexistent_output_are_independently_reported(commerce):
-    def change(design):
-        design["steps"]["read"]["inputs"]["cycle"] = {"step": "summarize", "output": "rows"}
-        design["exports"]["missing"] = {
-            "from": {"step": "summarize", "output": "does-not-exist"}, "dataset": "daily-revenue",
-        }
-    edit(commerce / DAILY, change)
-    report = check(commerce, "failed")
-    assert {"GRAPH-CYCLE", "REF-OUTPUT-MISSING"} <= codes(report)
-    assert report["metadata"]["stepOrder"]["daily-revenue-design"] == []
-
-
 def test_result_keeps_evidence_levels_and_missing_optional_capability(commerce):
-    builder = ReportBuilder("urn:test:report", ["core.documents", "plan.output", "test.fixtures"])
+    builder = ReportBuilder("urn:test:report", ["core.documents", "catalog.jobs", "execute.docspec-job"])
     builder.add("DDK-SYNTAX-001", "core.documents", "document", "passed")
-    builder.add("DDK-GRAPH-003", "plan.output", "declared export", "passed", evidence="inferred")
+    builder.add("DDK-CATALOG-012", "catalog.jobs", "declared job output", "passed", evidence="inferred")
     snapshot = commerce / "data" / "orders.csv"
-    builder.add("DDK-ADAPTER-007", "test.fixtures", "fixture evidence", "passed", evidence="executed",
+    builder.add("DDK-ADAPTER-005", "execute.docspec-job", "saved plan evidence", "passed", evidence="executed",
                 evidence_records=[{"kind": "dataset-snapshot", "path": str(snapshot),
                                    "sha256": sha256(snapshot.read_bytes()).hexdigest()}])
-    builder.missing_capabilities.add("test.portability")
-    builder.add("DDK-ADAPTER-001", "test.portability", "other engine", "not_run", required=False,
+    builder.missing_capabilities.add("plan.docspec-sql")
+    builder.add("DDK-ADAPTER-001", "plan.docspec-sql", "other engine", "not_run", required=False,
                 reason="No second engine was selected.")
     report = builder.build()
     assert not validate_document(report)
     assert report["decision"] == "passed"
     assert {item["evidence"] for item in report["checks"]} == {"declared", "inferred", "executed"}
-    assert report["coverage"]["missingCapabilities"] == ["test.portability"]
+    assert report["coverage"]["missingCapabilities"] == ["plan.docspec-sql"]
     assert any(item.get("evidenceRecords", [{}])[0].get("path") == str(snapshot) for item in report["checks"])
 
 
@@ -322,10 +238,10 @@ def test_cli_uses_decision_exit_codes_and_one_json_object(commerce, capsys):
         assert captured.err == ""
         return report
     invoke(["check", project], 0, "passed")
-    invoke(["check", project, "--require", "test.portability"], 2, "incomplete")
-    edit(commerce / PREVIEW, lambda d: d["steps"]["read"]["arguments"].pop("year"))
-    assert "CALL-ARGUMENT-MISSING" in codes(invoke(["check", project], 1, "failed"))
-    (commerce / READER).unlink()
+    invoke(["check", project, "--require", "execute.docspec-job"], 2, "incomplete")
+    edit(commerce / JOB, lambda j: j["inputs"].update(orders="missing-orders"))
+    assert "REF-ARTIFACT-MISSING" in codes(invoke(["check", project], 1, "failed"))
+    (commerce / JOB).unlink()
     invoke(["check", project], 3, "error")
     invoke(["check"], 64, "error")
 
@@ -337,10 +253,7 @@ def test_cli_does_not_import_a_reader_entrypoint(commerce, monkeypatch, capsys):
     module = commerce / "ddk_reader_trap.py"
     module.write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()\n")
     monkeypatch.syspath_prepend(str(commerce))
-    edit(commerce / READER, lambda c: c.update(implementation={
-        "format": "python", "entrypoint": "ddk_reader_trap:read",
-        "semantics": {"id": "urn:test:python-reader", "revision": "1"},
-    }))
+    edit(commerce / JOB, lambda j: j.update(extensions={"urn:test:python-hook": {"entrypoint": "ddk_reader_trap:read"}}))
     assert main(["check", str(commerce / "project.ddk.json"), "--format", "json"]) == 0
     assert json.loads(capsys.readouterr().out)["decision"] == "passed"
     assert not marker.exists()

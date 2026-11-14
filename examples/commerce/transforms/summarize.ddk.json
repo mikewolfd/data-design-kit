@@ -1,0 +1,17 @@
+{
+  "specVersion": "0.1",
+  "kind": "job",
+  "id": "urn:example:summarize",
+  "version": "1.0.0",
+  "jobSpec": "summarize.job.json",
+  "inputs": {
+    "orders": "orders",
+    "customers": "customers"
+  },
+  "outputs": {
+    "daily_revenue": "daily-revenue"
+  },
+  "steps": {
+    "revenue": "urn:example:commerce:recipe:daily-revenue"
+  }
+}
