@@ -1,6 +1,6 @@
 ---
 id: ddk-arnm
-status: open
+status: closed
 deps: []
 links: [ddk-p6kl, ddk-5svu, ddk-citj, ddk-251s, ddk-pi9u, ddk-z8mp, ddk-h9l3, ddk-zxlb]
 created: 2026-11-13T19:03:49Z
@@ -37,3 +37,5 @@ Integrated [user-value review](/Users/mikewolfd/Work/artifacts/ddk-user-value-re
 ## November 13 bounded vertical progress
 
 The fresh regulatory application is named SpicyGov. Its initial selected journey is one historical docket, one rule and two comments with browser reading, source inspection, bounded content search and exploratory SQL. Pause after vertical validation for user review; the complete required family/mode/consumer inventory remains open. [Scope and evidence](../docs/local-spicygov-slice.md).
+
+November 14, 2026: User authorized lifting the vertical pause and proceeding horizontally. Wave 1 Seam A–D deliverables (`docs/workload-budgets.md`, `docs/greenfield-surface-map.md`, `src/ddk/keys.py` RFC 8141 + ODCS shared definitions `RegulatoryDocketKey`/`RegulatoryDocumentKey`/`RegulatoryCommentKey`, `status_vocabulary.py`, `dcat_series`, `catalog.definitions`) verified against Wave 1 unified binary (`a414da5437170f3f176980e57c73b27eaac4c478238dc82c54043bededeb0b5a`), SFAR Seam A–D addendum sign-off, `astro check` (`0` errors), `134` viewer unit tests, and `1,347/1,347` Python tests. Closed scope definition phase; horizontal execution continues under `ddk-z8mp`, `ddk-h9l3`, `ddk-zxlb`, `ddk-p6kl`, `ddk-eu0k`, `ddk-citj`, `ddk-5svu`, `ddk-251s`, and `ddk-pi9u`.

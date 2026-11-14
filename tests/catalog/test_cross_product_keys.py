@@ -31,7 +31,9 @@ from ddk.keys import (
     URI_PREFIX_BILL,
     URI_PREFIX_MEMBER,
     URI_PREFIX_ROLL_CALL,
+    URI_PREFIX_SPICYGOV_COMMENT,
     URI_PREFIX_SPICYGOV_DOCKET,
+    URI_PREFIX_SPICYGOV_DOCUMENT,
     WIKIDATA_BIOGUIDE_ID,
     WIKIDATA_BILL_ID,
     BillKey,
@@ -40,7 +42,9 @@ from ddk.keys import (
     FecCommitteeKey,
     GovInfoPackageKey,
     KeyErrorDiagnostic,
+    RegulatoryCommentKey,
     RegulatoryDocketKey,
+    RegulatoryDocumentKey,
     RollCallKey,
 )
 
@@ -605,3 +609,16 @@ def test_formal_uri_schemes_and_regulatory_keys():
     docket_raw = RegulatoryDocketKey.parse("EPA-HQ-OAR-2021-0317")
     assert docket_raw.canonical_id == "EPA-HQ-OAR-2021-0317"
     assert docket_raw.uri == "urn:spicygov:docket:EPA-HQ-OAR-2021-0317"
+
+    # Case-insensitive URN scheme/NID per RFC 8141 and regulatory document/comment keys
+    assert BillKey.parse("URN:CONGRESS:BILL:119-HR-1").canonical_id == "119-hr-1"
+    assert BioguideKey.parse("URN:CONGRESS:MEMBER:BIOGUIDE:p000197").canonical_id == "P000197"
+    assert GovInfoPackageKey.parse("URN:GPO:PACKAGE:bills:119hr1ih").canonical_id == "BILLS-119hr1ih"
+    doc_key = RegulatoryDocumentKey.parse("URN:SPICYGOV:DOCUMENT:acf-2026-0595-0001")
+    assert doc_key.canonical_id == "ACF-2026-0595-0001"
+    assert doc_key.docket_id == "ACF-2026-0595"
+    assert doc_key.uri == f"{URI_PREFIX_SPICYGOV_DOCUMENT}ACF-2026-0595-0001"
+    comment_key = RegulatoryCommentKey.parse(f"{URI_PREFIX_SPICYGOV_COMMENT}EPA-HQ-OAR-2021-0317-0002")
+    assert comment_key.canonical_id == "EPA-HQ-OAR-2021-0317-0002"
+    assert comment_key.docket_id == "EPA-HQ-OAR-2021-0317"
+    assert comment_key.uri == f"{URI_PREFIX_SPICYGOV_COMMENT}EPA-HQ-OAR-2021-0317-0002"

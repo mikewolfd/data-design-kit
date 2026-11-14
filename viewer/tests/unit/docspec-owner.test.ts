@@ -14,10 +14,7 @@ import {
   DEFAULT_DOCSPEC_BINARY,
   DEFAULT_DOCSPEC_SHA256,
 } from '../../src/server/commerce-native';
-import {
-  congressRegistration,
-  createCongressAdapter,
-} from '../../src/server/congress-registration';
+import { congressRegistration } from '../../src/server/congress-registration';
 import {
   createDocSpecCatalogOwner,
   loadOperatorOwnerConfig,
@@ -827,49 +824,33 @@ pq.write_table(pa.Table.from_pylist(rows, schema=schema), sys.argv[1])
         });
         assert.equal(typeof queryRes.execution.elapsedMs, 'number');
         assert.equal(queryRes.execution.record, undefined);
+
+        // Run 50 sequential read operations (> old 36-click self-bricking quota!)
+        const started = Date.now();
+        for (let i = 0; i < 50; i++) {
+          const res = await paramAccess.read({
+            catalogId: 'param-docspec',
+            catalogSha256: paramSnap.identity.catalogSha256,
+            datasetId: 'urn:test:docspec:dataset:orders',
+            versionId: 'urn:test:docspec:version:orders:1',
+            representationId: 'urn:test:docspec:rep:orders:1',
+            releaseId: 'urn:test:docspec:release:r1',
+            limit: 2,
+          });
+          assert.equal(res.status, 'ok');
+          assert.equal(res.returned, 2);
+          assert.equal(res.total, 4);
+        }
+        const totalElapsedMs = Date.now() - started;
+        assert.ok(
+          totalElapsedMs < 5000,
+          `Expected 50 reads to finish rapidly without re-hashing binary, took ${totalElapsedMs}ms`,
+        );
       } finally {
         await paramOwner.close();
       }
     } finally {
       await rm(tmp, { recursive: true, force: true });
-    }
-
-    // Run 50 sequential Congress read operations (> old 36-click self-bricking quota!)
-    const store = new CatalogStore([congressRegistration], 'local');
-    const snapshot = await store.snapshot(congressRegistration.id);
-    const owner = await createCongressAdapter({
-      snapshot,
-      docspecBinary: DEFAULT_DOCSPEC_BINARY,
-      docspecSha256: DEFAULT_DOCSPEC_SHA256,
-    });
-
-    try {
-      const access = new CatalogAccess(store, new Map([[congressRegistration.id, owner]]));
-      const listDataset = snapshot.catalog.datasets.find((d) => d.alias === 'list')!;
-      const listVersion = snapshot.catalog.versions.find((v) => v.dataset === 'list')!;
-      const listRep = snapshot.catalog.representations.find((r) => r.version === listVersion.id)!;
-
-      const started = Date.now();
-      for (let i = 0; i < 50; i++) {
-        const res = await access.read({
-          catalogId: congressRegistration.id,
-          catalogSha256: snapshot.identity.catalogSha256,
-          datasetId: listDataset.id,
-          versionId: listVersion.id,
-          representationId: listRep.id,
-          limit: 5,
-        });
-        assert.equal(res.status, 'ok');
-        assert.equal(res.returned, 5);
-        assert.equal(res.total, 7);
-      }
-      const totalElapsedMs = Date.now() - started;
-      assert.ok(
-        totalElapsedMs < 5000,
-        `Expected 50 reads to finish rapidly without re-hashing binary, took ${totalElapsedMs}ms`,
-      );
-    } finally {
-      await owner.close();
     }
   },
 );

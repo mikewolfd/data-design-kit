@@ -667,12 +667,8 @@ def test_compile_graph_quads_job_selective_zero_scan_and_public_withholding(tmp_
 
 
 def test_native_datafusion_and_rust_quad_materialization_and_federated_sql_join(tmp_path):
-    docspec_bin = (
-        os.environ.get("DDK_DOCSPEC_BIN")
-        or os.environ.get("DDK_DOCSPEC_BINARY")
-        or "/Users/mikewolfd/Work/artifacts/docspec-runtime/darwin-arm64/b3a5d49dc951f4cb2826df10f5bd5eeff5c3f7526f553858ffcd6be09ed09a47/docspec"
-    )
-    if not Path(docspec_bin).is_file():
+    docspec_bin = os.environ.get("DDK_DOCSPEC_BIN") or os.environ.get("DDK_DOCSPEC_BINARY")
+    if not docspec_bin or not Path(docspec_bin).is_file():
         pytest.skip(f"docspec binary unavailable at {docspec_bin}")
 
     pa = pytest.importorskip("pyarrow")

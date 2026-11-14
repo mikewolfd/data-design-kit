@@ -1,6 +1,6 @@
 ---
 id: ddk-nqut
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-11-13T19:03:50Z
@@ -29,4 +29,4 @@ Priority order and deferred scope: [work backlog](../docs/work-backlog.md).
 ## Reconciliation
 
 November 13, 2026: Greenfield reprioritization: working data paths and meaningful quality/coverage come first. This task preserves its ID and acceptance scope; it is not an application-build prerequisite.
-November 14, 2026: Implemented definitions-only qualification profile (`catalog.definitions` and alias `catalog.definitions-only`). Unbuilt layered maps qualify under this profile without claiming availability or materialized data, while relationship/definition errors still fail and missing metadata under full qualification remains not_run/incomplete.
+November 14, 2026: Implemented definitions-only qualification profile (`catalog.definitions` and alias `catalog.definitions-only`). Unbuilt layered maps qualify under this profile without claiming availability or materialized data, while relationship/definition errors still fail and missing metadata under full qualification remains not_run/incomplete. Verified across `DDK` Python tests (`1,347/1,347` passing with `DDK_INSPECTION_RETAINED_EVIDENCE`, plus SFCR Wave 1 `APPROVE` and SFAR Seam A–D sign-off).

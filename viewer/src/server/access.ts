@@ -942,10 +942,9 @@ export class CatalogAccess {
         );
     }
     const limit = pageLimit(request.limit);
-    const sql = await this.store.companion(snapshot.id, request.catalogSha256, recipe.sql);
-    const native = this.adapters.get(snapshot.id)?.query;
+    const nativeQuery = this.adapters.get(snapshot.id)?.query;
     if (loaded.registration.mode !== 'fixture') {
-      if (!native)
+      if (!nativeQuery)
         return {
           status: 'refused',
           reason: unavailableReason(
@@ -958,12 +957,13 @@ export class CatalogAccess {
           returned: 0,
           transport: TRANSPORT,
         };
+      const sql = await this.store.companion(snapshot.id, request.catalogSha256, recipe.sql);
       let result: QueryResult;
       let attempt: RecordRef | undefined;
       try {
         result = await this.callOwner(
           (signal) =>
-            native.query({
+            nativeQuery.query({
               snapshot,
               recipeId: recipe.id,
               bindings,
@@ -1029,6 +1029,7 @@ export class CatalogAccess {
         fail('adapter_receipt', 'The owner query result has an invalid execution receipt.', 409);
       return resultBudget({ ...result, columns: rowColumns(result.rows) });
     }
+    const sql = await this.store.companion(snapshot.id, request.catalogSha256, recipe.sql);
     const registered = FIXTURE_RECIPES[recipe.id as keyof typeof FIXTURE_RECIPES];
     if (
       !registered ||

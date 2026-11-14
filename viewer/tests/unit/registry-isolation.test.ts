@@ -478,29 +478,108 @@ test('malformed configuration: fails configuration checks immediately', async ()
   }
 });
 
-test('end-to-end registry: local_with_missing_owner leaves registry loaded and independent discovery working', () => {
-  const probePath = '/Users/mikewolfd/Work/artifacts/ddk-lessons-response-20261113/registry-probe.mjs';
-  const badOwnerConfig = '/Users/mikewolfd/Work/artifacts/ddk-lessons-response-20261113/unavailable-owner.json';
-  const registryPath = resolve(process.cwd(), 'src/server/registry.ts');
+test('local mode: omitted docspecBinary with absent default/env binary records unavailableOwners cleanly', async () => {
+  const tmp = await mkdtemp(join(tmpdir(), 'ddk-iso-omitted-'));
+  const priorEnv = process.env.DDK_VIEWER_DOCSPEC_BINARY;
+  try {
+    const configPath = join(tmp, 'owners.json');
+    const grantsDir = resolve(process.cwd(), 'fixtures/grants');
+    const grantsLockSha = '38012075f96f84c8f5db64e629e4654b395670c948c464c3f38c2e5505929f76';
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        catalogs: [
+          {
+            id: 'omitted-binary-owner',
+            directory: grantsDir,
+            lockSha256: grantsLockSha,
+            permittedRoots: [grantsDir],
+          },
+        ],
+      }),
+      'utf8',
+    );
+    process.env.DDK_VIEWER_DOCSPEC_BINARY = join(tmp, 'deliberately-absent-docspec');
+    const loaded = await loadOperatorOwnerConfig(configPath, 'local');
+    assert.equal(loaded.registrations.length, 1);
+    assert.equal(loaded.owners.size, 0);
+    assert.equal(loaded.unavailableOwners.get('omitted-binary-owner')?.code, 'owner_unavailable');
+  } finally {
+    if (priorEnv === undefined) {
+      delete process.env.DDK_VIEWER_DOCSPEC_BINARY;
+    } else {
+      process.env.DDK_VIEWER_DOCSPEC_BINARY = priorEnv;
+    }
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
 
-  const run = spawnSync(
-    process.execPath,
-    ['--import', resolve('node_modules/tsx/dist/loader.mjs'), probePath],
-    {
-      cwd: process.cwd(),
-      env: {
-        ...process.env,
-        DDK_VIEWER_AUDIENCE: 'local',
-        DDK_VIEWER_OWNER_CONFIG: badOwnerConfig,
-        PROBE_REGISTRY: registryPath,
+test('end-to-end registry: local_with_missing_owner leaves registry loaded and independent discovery working', async () => {
+  const tmp = await mkdtemp(join(tmpdir(), 'ddk-iso-e2e-'));
+  try {
+    const grantsDir = resolve(process.cwd(), 'fixtures/grants');
+    const badOwnerConfig = join(tmp, 'unavailable-owner.json');
+    await writeFile(
+      badOwnerConfig,
+      JSON.stringify({
+        catalogs: [
+          {
+            id: 'unavailable-owner',
+            directory: grantsDir,
+            lockSha256: '38012075f96f84c8f5db64e629e4654b395670c948c464c3f38c2e5505929f76',
+            docspecBinary: join(tmp, 'deliberately-absent-docspec'),
+            permittedRoots: [grantsDir],
+          },
+        ],
+      }),
+      'utf8',
+    );
+    const probePath = join(tmp, 'registry-probe.mjs');
+    await writeFile(
+      probePath,
+      [
+        "import { pathToFileURL } from 'node:url';",
+        'try {',
+        '  const registry = await import(pathToFileURL(process.env.PROBE_REGISTRY).href);',
+        "  const snapshot = await registry.store.snapshot('watershed');",
+        '  console.log(JSON.stringify({',
+        "    registry: 'loaded',",
+        '    independentCatalog: snapshot.catalog.id,',
+        '    datasets: snapshot.catalog.datasets.length,',
+        '  }));',
+        '} catch (error) {',
+        '  console.log(JSON.stringify({',
+        "    registry: 'rejected',",
+        '    code: error?.code,',
+        '    message: error?.message,',
+        '  }));',
+        '}',
+      ].join('\n'),
+      'utf8',
+    );
+    const registryPath = resolve(process.cwd(), 'src/server/registry.ts');
+
+    const run = spawnSync(
+      process.execPath,
+      ['--import', resolve('node_modules/tsx/dist/loader.mjs'), probePath],
+      {
+        cwd: process.cwd(),
+        env: {
+          ...process.env,
+          DDK_VIEWER_AUDIENCE: 'local',
+          DDK_VIEWER_OWNER_CONFIG: badOwnerConfig,
+          PROBE_REGISTRY: registryPath,
+        },
+        encoding: 'utf8',
       },
-      encoding: 'utf8',
-    },
-  );
+    );
 
-  assert.equal(run.status, 0, `stderr: ${run.stderr}`);
-  const result = JSON.parse(run.stdout.trim());
-  assert.equal(result.registry, 'loaded');
-  assert.equal(result.independentCatalog, 'urn:ddk-viewer:fixture:watershed:catalog');
-  assert.equal(result.datasets, 2);
+    assert.equal(run.status, 0, `stderr: ${run.stderr}`);
+    const result = JSON.parse(run.stdout.trim());
+    assert.equal(result.registry, 'loaded');
+    assert.equal(result.independentCatalog, 'urn:ddk-viewer:fixture:watershed:catalog');
+    assert.equal(result.datasets, 2);
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
 });

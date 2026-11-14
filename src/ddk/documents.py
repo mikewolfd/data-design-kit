@@ -302,9 +302,9 @@ def verify_upstream_artifacts(repo_root=None) -> list[dict]:
         digest = sha256(raw).hexdigest()
         blob = git_blob_sha1(raw)
         if digest != item["sha256"]:
-            raise AssertionError(f"SHA-256 mismatch for {target_path}: got {digest}, expected {item['sha256']}")
+            raise RegistryError(f"SHA-256 mismatch for {target_path}: got {digest}, expected {item['sha256']}")
         if blob != item["gitBlob"]:
-            raise AssertionError(f"Git blob mismatch for {target_path}: got {blob}, expected {item['gitBlob']}")
+            raise RegistryError(f"Git blob mismatch for {target_path}: got {blob}, expected {item['gitBlob']}")
         verified.append({"path": item["path"], "target": target_path, "sha256": digest, "gitBlob": blob, "verified": True})
     return verified
 
@@ -325,8 +325,11 @@ def read_json(path, *, max_bytes=DEFAULT_LIMITS["maxDocumentBytes"], max_nesting
         except ValueError:
             pass
         if rel == ODCS_RELEASE_SCHEMA:
-            return odcs_release_schema(max_nesting=max_nesting,
-                                       preserve_integral_decimals=preserve_integral_decimals)
+            doc = odcs_release_schema(max_nesting=max_nesting,
+                                      preserve_integral_decimals=preserve_integral_decimals)
+            if len(doc.data) > max_bytes:
+                raise ResourceLimit(f"Document exceeds {max_bytes} bytes.")
+            return doc
         raise
     if len(data) > max_bytes:
         raise ResourceLimit(f"Document exceeds {max_bytes} bytes.")

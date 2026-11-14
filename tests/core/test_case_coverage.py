@@ -17,6 +17,7 @@ from ddk.documents import (
     ODCS_SCHEMA,
     PINNED_SCHEMA_DIGESTS,
     REPOSITORY,
+    ResourceLimit,
     odcs_release_schema,
     read_json,
     reconstruct_odcs_pinned_bytes,
@@ -86,10 +87,12 @@ def test_odcs_schema_reconstruction_and_provenance():
     for doc in (pinned_doc, rel_doc):
         assert doc.value["properties"]["apiVersion"]["default"] == "v3.2.0"
 
-    # Transparent read_json reconstruction
+    # Transparent read_json reconstruction and max_bytes guard
     transparent_doc = read_json(REPOSITORY / ODCS_RELEASE_SCHEMA)
     assert transparent_doc.sha256 == ODCS_RELEASE_DIGEST
     assert transparent_doc.data == rel_doc.data
+    with pytest.raises(ResourceLimit):
+        read_json(REPOSITORY / ODCS_RELEASE_SCHEMA, max_bytes=1000)
 
     # Reverse reconstruction reproduces pinned bytes identically
     reversed_bytes = reconstruct_odcs_pinned_bytes(rel_doc.data)

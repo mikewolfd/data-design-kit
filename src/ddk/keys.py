@@ -27,7 +27,8 @@ GOVINFO_PACKAGE_PATTERN = r"^[A-Z]{3,8}-[0-9]{3,4}[a-z0-9_.-]+$"
 FEC_CANDIDATE_PATTERN = r"^[HSP][0-9][A-Z0-9]{2}[0-9]{5}$"
 FEC_COMMITTEE_PATTERN = r"^C[0-9]{8}$"
 REGULATORY_DOCKET_PATTERN = r"^[A-Z0-9]+(-[A-Z0-9]+)*-[0-9]{4}-[A-Z0-9_.-]+$"
-REGULATORY_DOCUMENT_PATTERN = r"^[A-Z0-9]+-[0-9]{4}-[0-9]{4,}-[0-9]{4,}$"
+REGULATORY_DOCUMENT_PATTERN = r"^[A-Z0-9]+(-[A-Z0-9]+)*-[0-9]{4}-[0-9]{4,}-[0-9]{4,}$"
+REGULATORY_COMMENT_PATTERN = REGULATORY_DOCUMENT_PATTERN
 
 # Concept URNs and external authority links
 WIKIDATA_BILL_ID = "https://www.wikidata.org/entity/P1157"
@@ -41,6 +42,7 @@ CONCEPT_FEC_CANDIDATE_ID = "urn:ddk:fec:concept:candidate-id"
 CONCEPT_FEC_COMMITTEE_ID = "urn:ddk:fec:concept:committee-id"
 CONCEPT_REGULATORY_DOCKET_ID = "urn:ddk:regulatory:concept:docket-id"
 CONCEPT_REGULATORY_DOCUMENT_ID = "urn:ddk:regulatory:concept:document-id"
+CONCEPT_REGULATORY_COMMENT_ID = "urn:ddk:regulatory:concept:comment-id"
 
 # Formal URI Namespace prefixes (Finding 10)
 URI_PREFIX_BILL = "urn:congress:bill:"
@@ -55,6 +57,14 @@ URI_PREFIX_SPICYGOV_COMMENT = "urn:spicygov:comment:"
 
 VALID_BILL_TYPES = frozenset({"hr", "s", "hjres", "sjres", "hconres", "sconres", "hres", "sres"})
 VALID_CHAMBERS = frozenset({"house", "senate"})
+
+
+def _strip_uri_prefix(raw: str, prefix: str) -> str:
+    """Trim whitespace and remove a case-insensitive URN prefix per RFC 8141 §3.1."""
+    cleaned = raw.strip()
+    if cleaned.lower().startswith(prefix.lower()):
+        return cleaned[len(prefix):]
+    return cleaned
 
 
 class KeyErrorDiagnostic(ValueError):
@@ -100,10 +110,7 @@ class BillKey:
     @classmethod
     def parse(cls, raw: str) -> BillKey:
         """Parse either canonical (`119-hr-1`), inverted (`hr1-119`), or formal URI (`urn:congress:bill:119-hr-1`)."""
-        cleaned = raw.strip()
-        if cleaned.startswith(URI_PREFIX_BILL):
-            cleaned = cleaned[len(URI_PREFIX_BILL):]
-        cleaned = cleaned.lower()
+        cleaned = _strip_uri_prefix(raw, URI_PREFIX_BILL).lower()
 
         # Try canonical: ^(\d+)-([a-z]+)-(\d+)$
         canonical_match = re.match(r"^([0-9]+)-([a-z]+)-([0-9]+)$", cleaned)
@@ -157,10 +164,7 @@ class RollCallKey:
 
     @classmethod
     def parse(cls, raw: str) -> RollCallKey:
-        cleaned = raw.strip()
-        if cleaned.startswith(URI_PREFIX_ROLL_CALL):
-            cleaned = cleaned[len(URI_PREFIX_ROLL_CALL):]
-        cleaned = cleaned.lower()
+        cleaned = _strip_uri_prefix(raw, URI_PREFIX_ROLL_CALL).lower()
         parts = cleaned.split("-")
         if len(parts) != 4 or not parts[0].isdigit() or not parts[2].isdigit() or not parts[3].isdigit():
             raise KeyErrorDiagnostic("KEY-ROLL-FORMAT", "Roll-call key must match '<congress>-<chamber>-<session>-<roll>'", raw)
@@ -180,10 +184,7 @@ class BioguideKey:
     bioguide_id: str
 
     def __post_init__(self):
-        norm = self.bioguide_id.strip()
-        if norm.startswith(URI_PREFIX_MEMBER):
-            norm = norm[len(URI_PREFIX_MEMBER):]
-        norm = norm.upper()
+        norm = _strip_uri_prefix(self.bioguide_id, URI_PREFIX_MEMBER).upper()
         if not re.match(r"^[A-Z][0-9]{6}$", norm):
             raise KeyErrorDiagnostic("KEY-BIOGUIDE-FORMAT", "Bioguide ID must be 1 uppercase letter followed by 6 digits", self.bioguide_id)
         object.__setattr__(self, "bioguide_id", norm)
@@ -228,12 +229,11 @@ class GovInfoPackageKey:
 
     @classmethod
     def parse(cls, raw: str) -> GovInfoPackageKey:
-        cleaned = raw.strip()
-        if cleaned.startswith(URI_PREFIX_GPO_PACKAGE):
-            cleaned = cleaned[len(URI_PREFIX_GPO_PACKAGE):]
-            parts = cleaned.split(":", 1)
+        stripped = _strip_uri_prefix(raw, URI_PREFIX_GPO_PACKAGE)
+        if stripped != raw.strip():
+            parts = stripped.split(":", 1)
         else:
-            parts = cleaned.split("-", 1)
+            parts = stripped.split("-", 1)
         if len(parts) != 2:
             raise KeyErrorDiagnostic("KEY-GOVINFO-PARTS", "GovInfo package key must contain a collection prefix and body separated by '-' or ':'", raw)
         return cls(collection=parts[0], package_id=parts[1])
@@ -249,10 +249,7 @@ class FecCandidateKey:
     candidate_id: str
 
     def __post_init__(self):
-        norm = self.candidate_id.strip()
-        if norm.startswith(URI_PREFIX_FEC_CANDIDATE):
-            norm = norm[len(URI_PREFIX_FEC_CANDIDATE):]
-        norm = norm.upper()
+        norm = _strip_uri_prefix(self.candidate_id, URI_PREFIX_FEC_CANDIDATE).upper()
         if not re.match(FEC_CANDIDATE_PATTERN, norm):
             raise KeyErrorDiagnostic("KEY-FEC-CANDIDATE-FORMAT", "FEC Candidate ID must be [HSP] + 1 digit + 2 state/alphanumeric + 5 digits", self.candidate_id)
         object.__setattr__(self, "candidate_id", norm)
@@ -286,10 +283,7 @@ class FecCommitteeKey:
     committee_id: str
 
     def __post_init__(self):
-        norm = self.committee_id.strip()
-        if norm.startswith(URI_PREFIX_FEC_COMMITTEE):
-            norm = norm[len(URI_PREFIX_FEC_COMMITTEE):]
-        norm = norm.upper()
+        norm = _strip_uri_prefix(self.committee_id, URI_PREFIX_FEC_COMMITTEE).upper()
         if not re.match(FEC_COMMITTEE_PATTERN, norm):
             raise KeyErrorDiagnostic("KEY-FEC-COMMITTEE-FORMAT", "FEC Committee ID must be 'C' followed by 8 digits", self.committee_id)
         object.__setattr__(self, "committee_id", norm)
@@ -314,10 +308,7 @@ class RegulatoryDocketKey:
     docket_id: str
 
     def __post_init__(self):
-        norm = self.docket_id.strip()
-        if norm.startswith(URI_PREFIX_SPICYGOV_DOCKET):
-            norm = norm[len(URI_PREFIX_SPICYGOV_DOCKET):]
-        norm = norm.upper()
+        norm = _strip_uri_prefix(self.docket_id, URI_PREFIX_SPICYGOV_DOCKET).upper()
         if not re.match(REGULATORY_DOCKET_PATTERN, norm):
             raise KeyErrorDiagnostic("KEY-DOCKET-FORMAT", "Regulatory docket ID must match agency-year-sequence", self.docket_id)
         object.__setattr__(self, "docket_id", norm)
@@ -333,6 +324,62 @@ class RegulatoryDocketKey:
     @classmethod
     def parse(cls, raw: str) -> RegulatoryDocketKey:
         return cls(docket_id=raw)
+
+
+@dataclass(frozen=True)
+class RegulatoryDocumentKey:
+    """Regulations.gov document identifier (e.g. ACF-2026-0595-0001)."""
+    document_id: str
+
+    def __post_init__(self):
+        norm = _strip_uri_prefix(self.document_id, URI_PREFIX_SPICYGOV_DOCUMENT).upper()
+        if not re.match(REGULATORY_DOCUMENT_PATTERN, norm):
+            raise KeyErrorDiagnostic("KEY-REGULATORY-DOCUMENT-FORMAT", "Regulatory document ID must match docket-document sequence", self.document_id)
+        object.__setattr__(self, "document_id", norm)
+
+    @property
+    def canonical_id(self) -> str:
+        return self.document_id
+
+    @property
+    def docket_id(self) -> str:
+        return self.document_id.rsplit("-", 1)[0]
+
+    @property
+    def uri(self) -> str:
+        return f"{URI_PREFIX_SPICYGOV_DOCUMENT}{self.canonical_id}"
+
+    @classmethod
+    def parse(cls, raw: str) -> RegulatoryDocumentKey:
+        return cls(document_id=raw)
+
+
+@dataclass(frozen=True)
+class RegulatoryCommentKey:
+    """Regulations.gov public comment identifier (e.g. ACF-2026-0595-0002)."""
+    comment_id: str
+
+    def __post_init__(self):
+        norm = _strip_uri_prefix(self.comment_id, URI_PREFIX_SPICYGOV_COMMENT).upper()
+        if not re.match(REGULATORY_COMMENT_PATTERN, norm):
+            raise KeyErrorDiagnostic("KEY-REGULATORY-COMMENT-FORMAT", "Regulatory comment ID must match docket-comment sequence", self.comment_id)
+        object.__setattr__(self, "comment_id", norm)
+
+    @property
+    def canonical_id(self) -> str:
+        return self.comment_id
+
+    @property
+    def docket_id(self) -> str:
+        return self.comment_id.rsplit("-", 1)[0]
+
+    @property
+    def uri(self) -> str:
+        return f"{URI_PREFIX_SPICYGOV_COMMENT}{self.canonical_id}"
+
+    @classmethod
+    def parse(cls, raw: str) -> RegulatoryCommentKey:
+        return cls(comment_id=raw)
 
 
 # Standard ODCS Shared Property Definition Objects for Canonical Keys
@@ -420,5 +467,41 @@ FEC_COMMITTEE_DEFINITION = {
         {"vendor": "ddk", "property": "concept", "value": CONCEPT_FEC_COMMITTEE_ID},
         {"vendor": "ddk", "property": "conceptKind", "value": "identifier"},
         {"vendor": "ddk", "property": "iriTemplate", "value": "https://www.fec.gov/data/committee/{value}"},
+    ],
+}
+
+REGULATORY_DOCKET_DEFINITION = {
+    "logicalType": "string",
+    "required": True,
+    "logicalTypeOptions": {"pattern": REGULATORY_DOCKET_PATTERN},
+    "description": "Regulations.gov docket identifier formatted as agency-year-sequence.",
+    "customProperties": [
+        {"vendor": "ddk", "property": "concept", "value": CONCEPT_REGULATORY_DOCKET_ID},
+        {"vendor": "ddk", "property": "conceptKind", "value": "identifier"},
+        {"vendor": "ddk", "property": "iriTemplate", "value": "https://www.regulations.gov/docket/{value}"},
+    ],
+}
+
+REGULATORY_DOCUMENT_DEFINITION = {
+    "logicalType": "string",
+    "required": True,
+    "logicalTypeOptions": {"pattern": REGULATORY_DOCUMENT_PATTERN},
+    "description": "Regulations.gov docket document identifier formatted as docket-sequence.",
+    "customProperties": [
+        {"vendor": "ddk", "property": "concept", "value": CONCEPT_REGULATORY_DOCUMENT_ID},
+        {"vendor": "ddk", "property": "conceptKind", "value": "identifier"},
+        {"vendor": "ddk", "property": "iriTemplate", "value": "https://www.regulations.gov/document/{value}"},
+    ],
+}
+
+REGULATORY_COMMENT_DEFINITION = {
+    "logicalType": "string",
+    "required": True,
+    "logicalTypeOptions": {"pattern": REGULATORY_COMMENT_PATTERN},
+    "description": "Regulations.gov public comment identifier formatted as docket-sequence.",
+    "customProperties": [
+        {"vendor": "ddk", "property": "concept", "value": CONCEPT_REGULATORY_COMMENT_ID},
+        {"vendor": "ddk", "property": "conceptKind", "value": "identifier"},
+        {"vendor": "ddk", "property": "iriTemplate", "value": "https://www.regulations.gov/comment/{value}"},
     ],
 }

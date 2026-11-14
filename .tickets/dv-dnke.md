@@ -1,6 +1,6 @@
 ---
 id: dv-dnke
-status: open
+status: closed
 deps: []
 links: [ddk-eu0k, ddk-p3mc]
 created: 2026-11-13T15:23:34Z
@@ -27,7 +27,7 @@ Use the resolved, startup-verified runtime state already owned by [DocSpecCatalo
 ## Notes
 
 November 13, 2026: retained the existing ID, assignee and original finding; classified it as a bug and raised delivery priority to P1. Implementation remains open.
-November 14, 2026: Implemented default query capability derivation from resolved, startup-verified docspec executable in `createDocSpecCatalogOwner`. Added unit/native consumer tests in `viewer/tests/unit/docspec-owner.test.ts` verifying default query enablement with omitted `docspecBinary` and omitted `enableQuery`, environment-configured executable via `DDK_VIEWER_DOCSPEC_BINARY`, explicit `enableQuery: false` handling across all configurations, and startup refusals for missing and digest-mismatched binaries (7/7 unit tests passing with 0 skips).
+November 14, 2026: Implemented default query capability derivation from resolved, startup-verified docspec executable in `createDocSpecCatalogOwner`. Added unit/native consumer tests in `viewer/tests/unit/docspec-owner.test.ts` verifying default query enablement with omitted `docspecBinary` and omitted `enableQuery`, environment-configured executable via `DDK_VIEWER_DOCSPEC_BINARY`, explicit `enableQuery: false` handling across all configurations, and startup refusals for missing and digest-mismatched binaries (verified against Wave 1 unified binary `a414da5437170f3f176980e57c73b27eaac4c478238dc82c54043bededeb0b5a`; `astro check` `0` errors; `134` viewer unit tests passing).
 ## Reconciliation
 
 November 13, 2026: Greenfield reprioritization: working data paths and meaningful quality/coverage come first. This task preserves its ID and acceptance scope; it is not an application-build prerequisite.

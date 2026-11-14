@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { createReadStream, existsSync } from 'node:fs';
+import { createReadStream } from 'node:fs';
 import { opendir, readFile, realpath, stat } from 'node:fs/promises';
 import { extname, isAbsolute, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -28,9 +28,9 @@ import { fail, LIMITS, sha256, ViewerError, type CatalogRegistration } from './c
 import { createLocalCatalogSql, type LocalSqlConfig } from './local-sql';
 
 export const DEFAULT_DOCSPEC_BINARY =
-  '/Users/mikewolfd/Work/artifacts/docspec-runtime/darwin-arm64/b3a5d49dc951f4cb2826df10f5bd5eeff5c3f7526f553858ffcd6be09ed09a47/docspec';
+  '/Users/mikewolfd/Work/artifacts/docspec-runtime/darwin-arm64/a414da5437170f3f176980e57c73b27eaac4c478238dc82c54043bededeb0b5a/docspec';
 export const DEFAULT_DOCSPEC_SHA256 =
-  'b3a5d49dc951f4cb2826df10f5bd5eeff5c3f7526f553858ffcd6be09ed09a47';
+  'a414da5437170f3f176980e57c73b27eaac4c478238dc82c54043bededeb0b5a';
 
 /** Native paths sort by UTF-8 bytes, including non-BMP Unicode names. */
 export function parquetMemberInventorySha256(inventory: readonly [string, string, number][]): string {
@@ -1298,11 +1298,7 @@ export async function loadOperatorOwnerConfig(
             process.env.DDK_DOCSPEC_BINARY ??
             DEFAULT_DOCSPEC_BINARY,
         );
-    if (
-      audience === 'local' &&
-      entry.permittedRoots?.length &&
-      (entry.docspecBinary || existsSync(resolvedEntryBinary))
-    ) {
+    if (audience === 'local' && entry.permittedRoots?.length) {
       let owner: DocSpecCatalogOwner | undefined;
       try {
         owner = await createDocSpecCatalogOwner({

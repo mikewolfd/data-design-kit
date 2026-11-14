@@ -16,7 +16,7 @@ Owner roles identify responsibility; an unassigned role does not mean a person a
 
 ## Active work in user-value order
 
-Current execution is the [SpicyGov vertical slice](local-spicygov-slice.md). Pause after its zero-skip validation and local site handoff for user review; horizontal expansion has not started. This bounded local result supplies evidence toward the tickets below without closing their complete product/public/remote requirements.
+Following the November 13, 2026 [SpicyGov vertical slice](local-spicygov-slice.md) milestone and the November 14, 2026 user review authorizing full greenfield execution, development now proceeds across the prioritized backlog below (executed locally with emulated remote fault-injection and zero live cloud side effects). Historical local-slice evidence remains preserved in the November 13 artifact directory.
 
 P0 covers the whole-table access and cold-read blockers. P1 covers the remaining data paths, usable coverage answers and dependable delivery, P2 covers release simplification and adoption, and P3 covers optional metadata and maintenance. The numbered order also identifies scope and measurement work that starts alongside implementation. Required meaning, quality and disclosure accompany each path. Readers can develop against exact retained or published inputs while acquisition and publication work proceeds.
 
