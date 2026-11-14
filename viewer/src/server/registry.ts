@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { CatalogAccess, type OwnerAdapters, type OwnerEvidenceReader } from './access';
-import { CatalogStore, fail, type CatalogRegistration } from './catalog-store';
+import { CatalogStore, fail, ViewerError, type CatalogRegistration } from './catalog-store';
 import { fixturePins } from './fixture-pins';
 import {
   commerceRegistration,
@@ -48,7 +48,7 @@ const builtinRegistrations = [
 const operatorConfigPath = process.env.DDK_VIEWER_OWNER_CONFIG?.trim();
 const operatorLoaded = operatorConfigPath
   ? await loadOperatorOwnerConfig(operatorConfigPath, audience)
-  : { registrations: [], owners: new Map() };
+  : { registrations: [], owners: new Map(), unavailableOwners: new Map<string, ViewerError>() };
 const operatorIds = new Set(operatorLoaded.registrations.map((row) => row.id));
 
 const selected = (process.env.DDK_VIEWER_APPLICATIONS ?? '')
@@ -83,6 +83,11 @@ export const store = new CatalogStore(
   audience,
 );
 
+export const unavailableOwners = new Map<string, ViewerError>();
+for (const [id, error] of operatorLoaded.unavailableOwners ?? []) {
+  unavailableOwners.set(id, error);
+}
+
 const adapters = new Map<string, OwnerAdapters>();
 for (const [id, owner] of operatorLoaded.owners) {
   adapters.set(id, owner);
@@ -93,13 +98,22 @@ if (
   selected.includes(commerceRegistration.id) &&
   !adapters.has(commerceRegistration.id)
 ) {
-  const commerceEvidence: OwnerEvidenceReader = ({ record, deadline, signal }) =>
-    readCommerceEvidence(record, { deadline, signal });
-  const commerceOwner = await createCommerceAdapter();
-  adapters.set(commerceRegistration.id, {
-    ...commerceOwner,
-    evidence: commerceEvidence,
-  });
+  try {
+    const commerceEvidence: OwnerEvidenceReader = ({ record, deadline, signal }) =>
+      readCommerceEvidence(record, { deadline, signal });
+    const commerceOwner = await createCommerceAdapter();
+    adapters.set(commerceRegistration.id, {
+      ...commerceOwner,
+      evidence: commerceEvidence,
+    });
+  } catch (error: any) {
+    unavailableOwners.set(
+      commerceRegistration.id,
+      error instanceof ViewerError
+        ? error
+        : new ViewerError('owner_unavailable', String(error?.message ?? error), 503),
+    );
+  }
 }
 
 if (
@@ -107,14 +121,23 @@ if (
   selected.includes(congressRegistration.id) &&
   !adapters.has(congressRegistration.id)
 ) {
-  const snapshot = await store.snapshot(congressRegistration.id);
-  adapters.set(
-    congressRegistration.id,
-    await createCongressAdapter({
-      snapshot,
-      supportedDatasetIds: congressSupportedDatasetIds(snapshot),
-    }),
-  );
+  try {
+    const snapshot = await store.snapshot(congressRegistration.id);
+    adapters.set(
+      congressRegistration.id,
+      await createCongressAdapter({
+        snapshot,
+        supportedDatasetIds: congressSupportedDatasetIds(snapshot),
+      }),
+    );
+  } catch (error: any) {
+    unavailableOwners.set(
+      congressRegistration.id,
+      error instanceof ViewerError
+        ? error
+        : new ViewerError('owner_unavailable', String(error?.message ?? error), 503),
+    );
+  }
 }
 
-export const access = new CatalogAccess(store, adapters);
+export const access = new CatalogAccess(store, adapters, { unavailableOwners });

@@ -589,6 +589,13 @@
       ]
     },
     {
+      "id": "CASE-LAYERED-ORDER-JOB",
+      "coverage": "exercised",
+      "tests": [
+        "tests/core/test_layered_imports.py::test_layer_order_job_production_inputs_respect_layers"
+      ]
+    },
+    {
       "id": "CASE-REF-004-REMOTE-REFERENCE",
       "coverage": "exercised",
       "tests": [

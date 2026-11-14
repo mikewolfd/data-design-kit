@@ -4594,7 +4594,7 @@
       ],
       "profile": "core",
       "runtimeStatus": "planned",
-      "scenario": "Separately, a capture product port, a source relationship, a source recipe input and a capture component input point to higher layers.",
+      "scenario": "Separately, a capture product port, a source relationship, a source recipe input, a capture component input, and a capture job input point to higher layers.",
       "expected": {
         "decision": "failed",
         "checkStatus": "failed",
@@ -4630,6 +4630,21 @@
         "checkStatus": "failed",
         "exitCode": 1,
         "diagnostic": "POLICY-LAYER-INVALID"
+      }
+    },
+    {
+      "id": "CASE-LAYERED-ORDER-JOB",
+      "requirements": [
+        "DDK-POLICY-006"
+      ],
+      "profile": "core",
+      "runtimeStatus": "planned",
+      "scenario": "A job production input in a layered map resolves datasets in lower layers, the same layer, and across imported aliases cleanly, while inputs pointing upward to higher layers fail and endpoints outside every layer are reported unassigned.",
+      "expected": {
+        "decision": "passed",
+        "checkStatus": "passed",
+        "exitCode": 0,
+        "diagnostic": null
       }
     },
     {

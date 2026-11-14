@@ -879,7 +879,7 @@ export async function createDocSpecCatalogOwner(
   }
 
   const enableReader = config.enableReader ?? true;
-  const enableQuery = config.enableQuery ?? Boolean(config.docspecBinary);
+  const enableQuery = config.enableQuery ?? Boolean(docspecResolved);
   const enableEvidence = config.enableEvidence ?? true;
 
   const reader: OwnerReader | undefined = enableReader
@@ -1189,6 +1189,7 @@ export async function loadOperatorOwnerConfig(
 ): Promise<{
   registrations: CatalogRegistration[];
   owners: Map<string, DocSpecCatalogOwner>;
+  unavailableOwners: Map<string, ViewerError>;
 }> {
   const resolvedConfigPath = resolve(configPath);
   const info = await stat(resolvedConfigPath).catch(() => null);
@@ -1210,6 +1211,7 @@ export async function loadOperatorOwnerConfig(
 
   const registrations: CatalogRegistration[] = [];
   const owners = new Map<string, DocSpecCatalogOwner>();
+  const unavailableOwners = new Map<string, ViewerError>();
   const seenIds = new Set<string>();
 
   for (const item of rawEntries) {
@@ -1235,6 +1237,27 @@ export async function loadOperatorOwnerConfig(
 
     if (!/^[a-f0-9]{64}$/.test(selectedLockSha))
       fail('invalid_registration', `Entry ${entry.id} requires a 64-hex lockSha256.`);
+
+    if (entry.permittedRoots !== undefined) {
+      if (
+        !Array.isArray(entry.permittedRoots) ||
+        entry.permittedRoots.some((r) => typeof r !== 'string' || !isAbsolute(r))
+      )
+        fail('invalid_registration', 'Every permittedRoot must be an absolute directory path.');
+    }
+
+    if (entry.docspecSha256 !== undefined && !/^[a-f0-9]{64}$/.test(entry.docspecSha256))
+      fail('invalid_registration', 'docspecSha256 must be a 64-hex SHA-256 digest.');
+
+    if (entry.docspecBinary !== undefined && (typeof entry.docspecBinary !== 'string' || !isAbsolute(entry.docspecBinary)))
+      fail('invalid_registration', 'DocSpecCatalogOwner docspecBinary must be an absolute path.');
+
+    if (entry.localSql) {
+      for (const val of [entry.localSql.python, entry.localSql.evidenceDirectory, ...(entry.localSql.pythonPath ?? [])]) {
+        if (typeof val !== 'string' || !isAbsolute(val))
+          fail('invalid_registration', 'Local SQL placement requires absolute operator paths.');
+      }
+    }
 
     let selectedCatalogId = usePairedLocal
       ? (entry.pairedLocalCatalogId ?? entry.catalogId)
@@ -1280,43 +1303,56 @@ export async function loadOperatorOwnerConfig(
       entry.permittedRoots?.length &&
       (entry.docspecBinary || existsSync(resolvedEntryBinary))
     ) {
-      const owner = await createDocSpecCatalogOwner({
-        directory: selectedDir,
-        lockSha256: selectedLockSha,
-        docspecBinary: resolvedEntryBinary,
-        ...(entry.docspecSha256 ? { docspecSha256: entry.docspecSha256 } : {}),
-        ...(entry.docspecLimits ? { docspecLimits: entry.docspecLimits } : {}),
-        permittedRoots: entry.permittedRoots.map((r) => resolve(r)),
-        ...(entry.supportedDatasetIds ? { supportedDatasetIds: entry.supportedDatasetIds } : {}),
-        ...(entry.supportedRecipeIds ? { supportedRecipeIds: entry.supportedRecipeIds } : {}),
-        ...(entry.description ? { description: entry.description } : {}),
-        enableEvidence: entry.enableEvidence ?? true,
-        ...(entry.retainReceiptsDir ? { retainReceiptsDir: entry.retainReceiptsDir } : {}),
-      });
-      if (entry.localSql) {
-        const local = await createLocalCatalogSql(entry.localSql, {
-          directory: selectedDir, lockSha256: selectedLockSha, docspecBinary: resolvedEntryBinary,
-          docspecSha256: entry.docspecSha256 ?? DEFAULT_DOCSPEC_SHA256,
-          docspecLimits: entry.docspecLimits ?? { compute_threads: 2, memory_bytes: 268435456,
-            scratch_bytes: 67108864, batch_rows: 8192, max_batch_bytes: 8388608, max_metadata_bytes: 4194304 },
-          permittedRoots: entry.permittedRoots.map(r => resolve(r)),
+      let owner: DocSpecCatalogOwner | undefined;
+      try {
+        owner = await createDocSpecCatalogOwner({
+          directory: selectedDir,
+          lockSha256: selectedLockSha,
+          docspecBinary: resolvedEntryBinary,
+          ...(entry.docspecSha256 ? { docspecSha256: entry.docspecSha256 } : {}),
+          ...(entry.docspecLimits ? { docspecLimits: entry.docspecLimits } : {}),
+          permittedRoots: entry.permittedRoots.map((r) => resolve(r)),
+          ...(entry.supportedDatasetIds ? { supportedDatasetIds: entry.supportedDatasetIds } : {}),
+          ...(entry.supportedRecipeIds ? { supportedRecipeIds: entry.supportedRecipeIds } : {}),
+          ...(entry.description ? { description: entry.description } : {}),
+          enableEvidence: entry.enableEvidence ?? true,
+          ...(entry.retainReceiptsDir ? { retainReceiptsDir: entry.retainReceiptsDir } : {}),
         });
-        const originalQuery = owner.query;
-        const originalEvidence = owner.evidence;
-        owner.sql = local.sql;
-        owner.query = { ...originalQuery, query: input => Object.keys(input.parameters).length && originalQuery
-          ? originalQuery.query(input) : local.query.query(input) };
-        owner.evidence = async input => {
-          try { return await local.evidence(input); } catch (error) {
-            if (error instanceof ViewerError && error.code === 'evidence_refused' && originalEvidence)
-              return originalEvidence(input);
-            throw error;
-          }
-        };
+        if (entry.localSql) {
+          const local = await createLocalCatalogSql(entry.localSql, {
+            directory: selectedDir, lockSha256: selectedLockSha, docspecBinary: resolvedEntryBinary,
+            docspecSha256: entry.docspecSha256 ?? DEFAULT_DOCSPEC_SHA256,
+            docspecLimits: entry.docspecLimits ?? { compute_threads: 2, memory_bytes: 268435456,
+              scratch_bytes: 67108864, batch_rows: 8192, max_batch_bytes: 8388608, max_metadata_bytes: 4194304 },
+            permittedRoots: entry.permittedRoots.map(r => resolve(r)),
+          });
+          const originalQuery = owner.query;
+          const originalEvidence = owner.evidence;
+          owner.sql = local.sql;
+          owner.query = { ...originalQuery, query: input => Object.keys(input.parameters).length && originalQuery
+            ? originalQuery.query(input) : local.query.query(input) };
+          owner.evidence = async input => {
+            try { return await local.evidence(input); } catch (error) {
+              if (error instanceof ViewerError && error.code === 'evidence_refused' && originalEvidence)
+                return originalEvidence(input);
+              throw error;
+            }
+          };
+        }
+        owners.set(entry.id, owner);
+      } catch (error: any) {
+        if (owner) {
+          await owner.close().catch(() => {});
+        }
+        unavailableOwners.set(
+          entry.id,
+          error instanceof ViewerError
+            ? error
+            : new ViewerError('owner_unavailable', String(error?.message ?? error), 503),
+        );
       }
-      owners.set(entry.id, owner);
     }
   }
 
-  return { registrations, owners };
+  return { registrations, owners, unavailableOwners };
 }
