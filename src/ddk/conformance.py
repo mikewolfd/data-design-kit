@@ -19,15 +19,15 @@ PRODUCT_CLASSES = {
     "document producer", "core checker", "impact analyzer", "catalog producer", "adapter", "report consumer",
 }
 FIRST_RELEASE_PROFILES = {
-    "core", "impact", "catalog", "catalog.dcat", "lineage.openlineage", "odcs-cli", "plan.docspec-sql",
-    "execute.docspec-job", "plan.datafusion", "test.fixtures",
+    "core", "impact", "catalog", "catalog.dcat", "catalog.graph", "catalog.rml",
+    "lineage.openlineage", "odcs-cli", "plan.docspec-sql", "execute.docspec-job",
 }
 PROFILES = FIRST_RELEASE_PROFILES | {
     "catalog.definitions", "catalog.definitions-only",
-    "catalog.graph", "catalog.jobs", "catalog.recipes", "catalog.rml",
-    "files.frictionless", "ingest.dlt", "runtime.docspec-managed",
-    "plan.substrait-validator", "test.portability",
+    "catalog.jobs", "catalog.recipes",
+    "runtime.docspec-managed",
 }
+RETIRED_KINDS = ("component", "design", "bundle", "bindings", "fixture")
 RELEASE_GROUPS = ("release.claims", "release.evidence", "release.profiles")
 CASE_STATES = {"passed", "failed", "unknown", "not_run"}
 ORIGINS = {"specification", "public-standard", "independently-authored"}
@@ -48,16 +48,12 @@ PROFILE_INTEGRATION_CASES = {
         "CASE-ADAPTER-001", "CASE-ADAPTER-002", "CASE-ADAPTER-003", "CASE-GITHUB-CLI-INHERITANCE",
         "CASE-GITHUB-ODCS-OPERATORS",
     },
-    "files.frictionless": {"CASE-ADAPTER-001", "CASE-ADAPTER-002", "CASE-GITHUB-FRICTIONLESS-KEYS",
-                           "CASE-GITHUB-FRICTIONLESS-ERRORS"},
-    "ingest.dlt": {"CASE-ADAPTER-001", "CASE-ADAPTER-002", "CASE-ADAPTER-004"},
-    "plan.docspec-sql": {"CASE-ADAPTER-001", "CASE-ADAPTER-002", "CASE-ADAPTER-008", "CASE-ADAPTER-009"},
-    "execute.docspec-job": {"CASE-ADAPTER-001", "CASE-ADAPTER-008", "CASE-ADAPTER-010", "CASE-SAFE-004"},
-    "plan.datafusion": {"CASE-ADAPTER-001", "CASE-ADAPTER-002", "CASE-ADAPTER-005", "CASE-ADAPTER-008",
-                        "CASE-ADAPTER-009", "CASE-ADAPTER-010", "CASE-BUSINESS-REVENUE"},
-    "plan.substrait-validator": {"CASE-ADAPTER-001", "CASE-ADAPTER-006", "CASE-GITHUB-VALIDATOR-TUPLE"},
-    "test.fixtures": {"CASE-ADAPTER-007", "CASE-ADAPTER-010", "CASE-BUSINESS-REVENUE", "CASE-SAFE-004"},
-    "test.portability": {"CASE-ADAPTER-007", "CASE-PORTABILITY-SAME-BYTES"},
+    "plan.docspec-sql": {"CASE-ADAPTER-001", "CASE-ADAPTER-002", "CASE-ADAPTER-008"},
+    "execute.docspec-job": {
+        "CASE-ADAPTER-001", "CASE-ADAPTER-005", "CASE-ADAPTER-008",
+        "CASE-BUSINESS-REVENUE", "CASE-SAFE-004",
+        "CASE-SUBSTRAIT-RUNTIME-GUARDS", "CASE-SUBSTRAIT-BUDGETS",
+    },
     "runtime.docspec-managed": {
         "CASE-ADAPTER-001", "CASE-NATIVE-EXACT-READ", "CASE-NATIVE-FIELD-IDENTITY", "CASE-NATIVE-DIGEST-SCHEME",
         "CASE-NATIVE-UNAVAILABLE", "CASE-NATIVE-QUALITY-BRIDGE", "CASE-REUSE-ENDPOINT", "CASE-REUSE-SEMANTIC-CHANGE",
@@ -70,12 +66,12 @@ EXPECTATION_BINDINGS = {
     "commerce-revenue": {
         "sourcePath": "examples/commerce/tests/revenue.fixture.ddk.json",
         "tests": ["tests/test_connected_workflow.py::test_connected_staged_saved_plan_quality_catalog_reader"],
-        "fixtureReport": True,
+        "jobReport": True,
     },
     "commerce-boundary-expectations": {
         "sourcePath": "tests/test_connected_workflow.py",
-        "tests": ["tests/test_connected_workflow.py::test_fixture_boundary_expectations_are_independent"],
-        "fixtureReport": False,
+        "tests": ["tests/test_connected_workflow.py::test_job_boundary_expectations_are_independent"],
+        "jobReport": False,
     },
 }
 
@@ -113,19 +109,32 @@ def _claim(report, claim):
     return set(profiles) if valid else set()
 
 
-def _specification_conflict(report, component_schema):
-    # The expectation is DDK-CALL-001: a component declares at least one output.
+def _specification_conflict(report, job_schema=None):
+    # Active schemas require job outputs and exclude retired framework kinds.
+    schemas = schema_registry()[1]
     required_shape = {
-        "specVersion": "0.1", "kind": "component", "id": "urn:ddk:conformance:missing-output",
-        "version": "1.0.0", "role": "reader", "inputs": {},
-        "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+        "specVersion": "0.1", "kind": "job", "id": "urn:ddk:conformance:missing-output",
+        "version": "1.0.0", "jobSpec": "job.json", "inputs": {},
     }
-    schema = schema_registry()[1]["component"] if component_schema is None else component_schema
+    schema = schemas["job"] if job_schema is None else job_schema
     validator = schema_validator(schema)
-    contradictory = any(validator.is_valid(candidate) for candidate in (required_shape, {**required_shape, "outputs": {}}))
-    _emit(report, "DDK-CONF-004", "release.claims", "component-output-shape", "failed" if contradictory else "passed",
+    project_validator = schema_validator(schemas["project"])
+    retired_project = any(
+        project_validator.is_valid({
+            "specVersion": "0.1", "kind": "project", "id": f"urn:ddk:conformance:{kind}",
+            "version": "1.0.0", "artifacts": {"retired": {"kind": kind, "path": f"{kind}.json"}},
+            "imports": {}, "requiredChecks": ["core.documents"],
+        })
+        for kind in ("component", "design")
+    )
+    contradictory = (
+        validator.is_valid(required_shape)
+        or retired_project
+        or any(kind in schemas for kind in RETIRED_KINDS)
+    )
+    _emit(report, "DDK-CONF-004", "release.claims", "greenfield-schema-boundary", "failed" if contradictory else "passed",
           "DOC-SPECIFICATION-CONFLICT" if contradictory else None,
-          "The component schema accepts a declaration with no outputs, which DDK-CALL-001 forbids." if contradictory else None)
+          "Active schemas must require job outputs and reject retired framework kinds." if contradictory else None)
 
 
 def _diagnostic_assignments(report, previous, current):
@@ -236,7 +245,7 @@ def _expectations(report, evidence, root, verified, required, run_results):
     seen = set()
     pending = False
     bindings = []
-    workflow = _fixture_workflow(evidence.get("referenceWorkflow"), root)
+    workflow = _job_workflow(evidence.get("referenceWorkflow"), root)
     for index, fixture in enumerate(fixtures):
         binding = EXPECTATION_BINDINGS.get(fixture.get("id")) if isinstance(fixture, dict) else None
         if not binding or fixture["id"] in seen or fixture.get("origin") not in ORIGINS or not all(
@@ -255,10 +264,10 @@ def _expectations(report, evidence, root, verified, required, run_results):
         if not matching:
             invalid.append(index)
             continue
-        if binding["fixtureReport"]:
+        if binding["jobReport"]:
             metadata = workflow.get("metadata") if isinstance(workflow, dict) else None
-            fixture_metadata = metadata.get("fixture") if isinstance(metadata, dict) else None
-            actual = fixture_metadata.get("source") if isinstance(fixture_metadata, dict) else None
+            job_metadata = metadata.get("job") if isinstance(metadata, dict) else None
+            actual = job_metadata.get("source") if isinstance(job_metadata, dict) else None
             if actual is None:
                 pending = True
                 continue
@@ -270,14 +279,14 @@ def _expectations(report, evidence, root, verified, required, run_results):
                          "tests": binding["tests"]})
     if invalid:
         _emit(report, "DDK-TEST-001", "release.evidence", "fixture-expectations", "failed",
-              "DOC-EXPECTATION-PROVENANCE", "Expectation references must match the admitted runner sources, maintained tests, and executed fixture source. Authorship remains a named assertion.",
+              "DOC-EXPECTATION-PROVENANCE", "Expectation references must match the admitted runner sources, maintained tests, and executed job source. Authorship remains a named assertion.",
               f"/fixtureExpectations/{invalid[0]}")
     elif required and seen != EXPECTATION_BINDINGS.keys():
         _emit(report, "DDK-TEST-003", "release.evidence", "fixture-expectations", "failed",
-              "DOC-RELEASE-EVIDENCE-MISSING", "The maintained fixture and boundary expectation sources are required for these release profiles.", "/fixtureExpectations")
+              "DOC-RELEASE-EVIDENCE-MISSING", "The maintained expectation sources are required for these release profiles.", "/fixtureExpectations")
     elif pending:
         _emit(report, "DDK-TEST-001", "release.evidence", "fixture-expectations", "not_run",
-              "DOC-RELEASE-EVIDENCE-MISSING", "An admitted runner and executed fixture report are required to bind expectation sources.")
+              "DOC-RELEASE-EVIDENCE-MISSING", "An admitted runner and executed job report are required to bind expectation sources.")
     else:
         _emit(report, "DDK-TEST-001", "release.evidence", "fixture-expectations", "passed")
         if bindings:
@@ -488,9 +497,9 @@ def _read_reference(reference, root):
     return None
 
 
-def _fixture_workflow(workflow, root):
-    if isinstance(workflow, dict) and "fixtureReport" in workflow:
-        workflow = workflow["fixtureReport"]
+def _job_workflow(workflow, root):
+    if isinstance(workflow, dict) and "jobReport" in workflow:
+        workflow = workflow["jobReport"]
     if _reference(workflow):
         document = _read_reference(workflow, root)
         return document.value if document is not None else None
@@ -511,18 +520,18 @@ def _measurement_verified(measurement, root):
 
 def _saved_substrait(workflow, root, verified):
     try:
-        workflow = _fixture_workflow(workflow, root)
+        workflow = _job_workflow(workflow, root)
         if not isinstance(workflow, dict) or validate_document(workflow, "report"):
             return False
         compared = any(
-            check["group"] == "test.fixtures" and check["subject"] == "substrait"
+            check["group"] == "execute.docspec-job" and check["subject"] == "substrait"
             and check["evidence"] == "executed" and check["status"] == "passed"
             and all(_admitted(ref, root, verified) for ref in check.get("evidenceRecords", []))
             for check in workflow["checks"]
         )
-        fixture = workflow.get("metadata", {}).get("fixture", {})
-        prepared = fixture.get("preparation", {}).get("result", {}).get("substrait", {})
-        run = fixture.get("executions", {}).get("substrait", {})
+        job = workflow.get("metadata", {}).get("job", {})
+        prepared = job.get("preparation", {}).get("result", {}).get("substrait", {})
+        run = job.get("executions", {}).get("substrait", {})
         native = _read_reference(run.get("evidence"), root)
         if native is None or native.value.get("status") != "succeeded":
             return False
@@ -555,30 +564,18 @@ def _same_file(left, right):
     return _reference(left) and _reference(right) and all(left[key] == right[key] for key in REFERENCE)
 
 
-def _staged_exactly(fixture_report, root, verified, profiles):
-    fixture = fixture_report["metadata"]["fixture"]
-    staging = fixture.get("staging", ())
-    if "files.frictionless" in profiles and not _pass(fixture_report, "files.structure"):
+def _inputs_verified(job_report, root, verified):
+    job = job_report["metadata"]["job"]
+    declared_inputs = job.get("inputs", ())
+    if not declared_inputs or any(not _admitted(row, root, verified) for row in declared_inputs):
         return False
-    if not staging:
-        return not profiles & {"files.frictionless", "ingest.dlt"}
-    staged = set()
-    for entry in staging:
-        native = _read_reference(entry["receipt"]["receipt"], root)
-        if native is None or native.value.get("status") != "passed":
-            return False
-        files = native.value.get("files", ())
-        if not files or not json_equal(files, entry["receipt"]["files"]):
-            return False
-        if any(row.get("loadId") not in native.value.get("loadIds", ()) or not _admitted(row, root, verified) for row in files):
-            return False
-        staged.update((row["path"], row["sha256"]) for row in files)
+    expected = {(row["path"], row["sha256"]) for row in declared_inputs}
     for format_ in ("sql", "substrait"):
-        receipt = _read_reference(fixture["executions"][format_]["evidence"], root)
+        receipt = _read_reference(job["executions"][format_]["evidence"], root)
         if receipt is None or receipt.value.get("status") != "succeeded":
             return False
         consumed = {(row["path"], row["sha256"]) for row in receipt.value["inputs"] if row["format"] == "parquet"}
-        if consumed != staged:
+        if consumed != expected:
             return False
     return True
 
@@ -597,31 +594,31 @@ def _impact_connected(impact_report, catalog):
     )
 
 
-def _connected(reference, root, verified, profiles):
+def _connected(reference, root, verified):
     if not isinstance(reference, dict) or not _saved_substrait(reference, root, verified):
         return False
     documents = {key: _read_reference(reference.get(key), root)
-                 for key in ("fixtureReport", "catalog", "catalogReport", "consumerResult", "impactReport")}
+                 for key in ("jobReport", "catalog", "catalogReport", "consumerResult", "impactReport")}
     if any(document is None for document in documents.values()):
         return False
-    fixture_report, catalog, catalog_report, consumer, impact_report = (doc.value for doc in documents.values())
+    job_report, catalog, catalog_report, consumer, impact_report = (doc.value for doc in documents.values())
     if (validate_document(catalog, "catalog") or validate_document(catalog_report, "report")
-            or not isinstance(consumer, dict) or fixture_report["decision"] != "passed" or catalog_report["decision"] != "passed"):
+            or not isinstance(consumer, dict) or job_report["decision"] != "passed" or catalog_report["decision"] != "passed"):
         return False
     if not catalog["products"] or not all(_pass(catalog_report, group) for group in ("catalog.dcat", "lineage.openlineage")):
         return False
     if not any(item["role"] == "report" and item["sha256"] == documents["catalogReport"].sha256
                for item in catalog["files"]):
         return False
-    if not _impact_connected(impact_report, catalog) or not _staged_exactly(fixture_report, root, verified, profiles):
+    if not _impact_connected(impact_report, catalog) or not _inputs_verified(job_report, root, verified):
         return False
 
-    fixture = fixture_report["metadata"]["fixture"]
-    execution = fixture["executions"]["substrait"]
-    quality = fixture.get("quality", {}).get("substrait", {})
+    job = job_report["metadata"]["job"]
+    execution = job["executions"]["substrait"]
+    quality = job.get("quality", {}).get("substrait", {})
     targets = quality.get("target", {}).get("files", [])
-    if (fixture["executions"].get("sql", {}).get("status") != "succeeded"
-            or quality.get("status") != "passed" or quality.get("fixtureComparison", {}).get("status") != "passed"
+    if (job["executions"].get("sql", {}).get("status") != "succeeded"
+            or quality.get("status") != "passed" or quality.get("comparison", {}).get("status") != "passed"
             or len(targets) != 1 or not _admitted(quality.get("receipt"), root, verified)
             or not _admitted(targets[0], root, verified)):
         return False
@@ -666,9 +663,9 @@ def _connected(reference, root, verified, profiles):
     )
 
 
-def _connected_check(report, reference, root, verified, profiles):
+def _connected_check(report, reference, root, verified):
     try:
-        passed = _connected(reference, root, verified, profiles)
+        passed = _connected(reference, root, verified)
     except (AttributeError, DocumentError, KeyError, TypeError, ValueError):
         passed = False
     _emit(report, "DDK-TEST-004", "release.profiles", "connected-workflow", "passed" if passed else "not_run",
@@ -679,17 +676,17 @@ def _connected_check(report, reference, root, verified, profiles):
 def verify_reference_workflow(reference, *, evidence_root, claimed_profiles=(), captured_root=None):
     report = ReportBuilder("urn:ddk:reference-workflow", ("release.profiles",))
     root = EvidenceDirectory(evidence_root, captured_root)
-    _connected_check(report, reference, root, {}, set(claimed_profiles))
+    _connected_check(report, reference, root, {})
     return report.build()
 
 
-def qualify_release(claim, evidence, *, cases=None, previous_diagnostics=None, component_schema=None, evidence_root=None,
+def qualify_release(claim, evidence, *, cases=None, previous_diagnostics=None, job_schema=None, evidence_root=None,
                     captured_root=None):
     """Validate claimed scope and existing evidence without running product workloads."""
     report = ReportBuilder("urn:ddk:release", RELEASE_GROUPS)
     report.tools = tool_identities()
     profiles = _claim(report, claim)
-    _specification_conflict(report, component_schema)
+    _specification_conflict(report, job_schema)
     if missing := _evidence_shape(evidence, profiles):
         _emit(report, "DDK-TEST-003", "release.evidence", "bundle", "failed", "DOC-RELEASE-EVIDENCE-MISSING",
               f"Missing or invalid release evidence: {', '.join(missing)}.")
@@ -703,7 +700,7 @@ def qualify_release(claim, evidence, *, cases=None, previous_diagnostics=None, c
     registry = _catalog(cases)
     first = isinstance(claim, dict) and claim.get("firstProductRelease", False)
     run_results = _runner_results(report, evidence, root, verified)
-    _expectations(report, evidence, root, verified, bool(profiles & {"test.fixtures", "plan.datafusion"}), run_results)
+    _expectations(report, evidence, root, verified, bool(profiles & {"plan.docspec-sql", "execute.docspec-job"}), run_results)
     passed = _case_observations(report, evidence, registry, profiles | ({"product-release"} if first else set()),
                                 run_results, root, verified)
     required = profiles | (FIRST_RELEASE_PROFILES if first else set())
@@ -718,15 +715,15 @@ def qualify_release(claim, evidence, *, cases=None, previous_diagnostics=None, c
             reason = "The release does not claim this required profile."
         elif not passed[profile] or missing:
             reason = "Passing case evidence is missing." + (f" Pending cases: {', '.join(missing)}." if missing else "")
-        elif profile == "plan.datafusion" and not _saved_substrait(evidence.get("referenceWorkflow"), root, verified):
-            reason = "An executed fixture tied to the saved Substrait bytes is missing."
+        elif profile == "execute.docspec-job" and not _saved_substrait(evidence.get("referenceWorkflow"), root, verified):
+            reason = "An executed DocSpec job tied to the saved Substrait bytes is missing."
         if reason:
             report.missing_capabilities.add(profile)
             _emit(report, "DDK-VERSION-003", "release.profiles", profile, "not_run", "ADAPTER-CAPABILITY-MISSING", reason)
         else:
             _emit(report, "DDK-VERSION-003", "release.profiles", profile, "passed")
     if first:
-        _connected_check(report, evidence.get("referenceWorkflow"), root, verified, profiles)
+        _connected_check(report, evidence.get("referenceWorkflow"), root, verified)
         release_cases = {case for case, record in registry.items() if record["profile"] == "product-release"}
         if missing := sorted(release_cases - passed["product-release"]):
             _emit(report, "DDK-TEST-002", "release.profiles", "workflow-cases", "not_run",

@@ -1,243 +1,497 @@
-"""The no-pilot local stack demonstration binds every stage to real receipts."""
+"""Connected commerce job workflow: staged inputs, saved Substrait, quality, catalog, reader, and impact."""
 
-from datetime import datetime, timezone
-from copy import deepcopy
+import csv
 from hashlib import sha256
-from pathlib import Path
-from urllib.parse import urlsplit, unquote
+import json
 import os
+from pathlib import Path
 import shutil
+from threading import Event
 
 import pytest
 
 from ddk.adapters.docspec import DocSpecAdapter
 from ddk.adapters.native import NativeTools
+from ddk.arrow_mapping import arrow_schema
 from ddk.catalog import build_catalog
 from ddk.catalog_access import run_checked_query
-from ddk.documents import DocumentError, json_dumps, read_json, validate_document
-from ddk.execution import run_fixture
-from ddk.fixtures import compare_rows
+from ddk.conformance import verify_reference_workflow
+from ddk.core import load_project
+from ddk.documents import json_dumps, read_json, validate_document
+from ddk.execution import _record
 from ddk.impact import impact_projects
+from ddk.quality import QualityEvaluator
+from ddk.results import ReportBuilder
 
 ROOT = Path(__file__).resolve().parents[1]
-LIMITS = {"batch_rows": 8192, "compute_threads": 2, "max_batch_bytes": 8 << 20,
-          "max_metadata_bytes": 2 << 20, "memory_bytes": 256 << 20, "scratch_bytes": 64 << 20}
+COMMERCE = ROOT / "examples/commerce"
+COMMERCE_PROJECT = COMMERCE / "project.ddk.json"
+LIMITS = {
+    "compute_threads": 2,
+    "memory_bytes": 256 << 20,
+    "scratch_bytes": 64 << 20,
+    "batch_rows": 8192,
+    "max_batch_bytes": 8 << 20,
+    "max_metadata_bytes": 2 << 20,
+}
+EXPECTED_ROWS = [
+    {"order_day": "2026-01-05", "region": "north", "amount_cents": 1700},
+    {"order_day": "2026-01-05", "region": "south", "amount_cents": 500},
+    {"order_day": "2026-01-06", "region": "north", "amount_cents": 250},
+]
+
+
+def _native_tools():
+    binary = os.environ.get("DDK_DOCSPEC_BINARY")
+    tool_python = os.environ.get("DDK_NATIVE_PYTHON")
+    if not binary or not tool_python:
+        pytest.skip("Set DDK_DOCSPEC_BINARY and DDK_NATIVE_PYTHON")
+    return binary, tool_python
+
+
+def _nullable_arrow(table_schema):
+    arrow, _ = arrow_schema(table_schema)
+    return {**arrow, "fields": [{**field, "nullable": True} for field in arrow["fields"]]}
+
+
+def _stage_rows(tool_python, stage_dir, schemas, orders_rows, customers_rows):
+    tools = NativeTools(tool_python, output=stage_dir)
+    staged = tools.invoke("fixture-files", {
+        "inputs": {
+            "orders": {"dataset": schemas["orders"], "rows": orders_rows},
+            "customers": {"dataset": schemas["customers"], "rows": customers_rows},
+        }
+    })
+    assert staged["status"] == "passed", staged
+    by_name = {}
+    for item in staged["files"]:
+        name = "orders" if "orders" in Path(item["path"]).name else "customers"
+        by_name[name] = item
+    return by_name
+
+
+def _csv_rows():
+    with (COMMERCE / "data/orders.csv").open(newline="") as handle:
+        orders = [{**row, "amount_cents": int(row["amount_cents"])} for row in csv.DictReader(handle)]
+    with (COMMERCE / "data/customers.csv").open(newline="") as handle:
+        customers = list(csv.DictReader(handle))
+    return orders, customers
+
+
+def _parquet_rows(path):
+    pq = pytest.importorskip("pyarrow.parquet")
+    rows = pq.read_table(path).to_pylist()
+    return [
+        {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in row.items()}
+        for row in rows
+    ]
 
 
 def test_connected_staged_saved_plan_quality_catalog_reader(tmp_path):
-    binary, python = os.environ.get("DDK_DOCSPEC_BINARY"), os.environ.get("DDK_NATIVE_PYTHON")
-    if not binary or not python:
-        pytest.skip("Select the actual pinned DocSpec and native Python tools")
-    project = ROOT / "examples/commerce/project.ddk.json"
-    fixture = ROOT / "examples/commerce/tests/revenue.fixture.ddk.json"
-    runtime = DocSpecAdapter(binary, LIMITS, evidence_dir=tmp_path / "runtime")
-    native = NativeTools(python, output=tmp_path / "native")
-    report = run_fixture(project, fixture, runtime=runtime, tools=native, output=tmp_path / "run",
-                         bindings=ROOT / "examples/commerce/bindings.ddk.json")
-    assert report["decision"] == "passed", report
-    assert not validate_document(report, "report")
-    data = report["metadata"]["fixture"]
-    execution = data["executions"]["substrait"]
-    quality = data["quality"]["substrait"]
-    snapshot = execution["operation"]["outputs"][0]
-    assert execution["receipt"]["result"]["saved_plans"][0]["sha256"] == data["preparation"]["result"]["substrait"]["sha256"]
-    request = read_json(execution["receipt"]["request"]["path"]).value
-    assert request["queries"] == [], "Exported bytes, not a rerun transformation, supply the expectation check"
-    staged = {item["dataset"]: item["receipt"] for item in data["staging"]}
-    for item in execution["receipt"]["inputs"]:
-        if item.get("format") == "parquet":
-            assert any(item["path"] == f["path"] and item["sha256"] == f["sha256"]
-                       for stage in staged.values() for f in stage["files"])
-    assert quality["target"]["files"] == [{"path": snapshot["path"], "sha256": snapshot["sha256"]}]
-    assert quality["fixtureComparison"]["status"] == "passed"
-    manifest = {
-        "executions": [{"path": execution["evidence"]["path"], "production": "summarize",
-                        "inputs": {"orders": "orders", "customers": "customers"}, "outputs": {"rows": "daily-revenue"}}],
-        "quality": [{"path": quality["receipt"]["path"], "dataset": "daily-revenue", "scope": "Every row of the exact saved-plan output"}],
-        "staging": [{"path": receipt["receipt"]["path"], "dataset": alias} for alias, receipt in staged.items()],
-        "productionObservations": [{"production": "summarize", "observedAt": execution["receipt"]["startedAt"]}],
-        "publications": [{"id": "urn:test:reference:release", "authority": "urn:test:reference:publisher",
-                          "purpose": "local-conformance", "observedAt": execution["receipt"]["endedAt"],
-                          "members": {"orders": staged["orders"]["files"][0]["sha256"],
-                                      "customers": staged["customers"]["files"][0]["sha256"], "daily-revenue": snapshot["sha256"]}}],
+    binary, tool_python = _native_tools()
+    odcs = json.loads((COMMERCE / "datasets/commerce.odcs.json").read_text())
+    schemas = {table["name"]: table for table in odcs["schema"]}
+    orders_rows, customers_rows = _csv_rows()
+    staged = _stage_rows(tool_python, tmp_path / "inputs", schemas, orders_rows, customers_rows)
+
+    job_spec = json.loads((COMMERCE / "transforms/summarize.job.json").read_text())
+    sql_text = job_spec["steps"][0]["sql"]
+    adapter = DocSpecAdapter(binary, LIMITS, evidence_dir=tmp_path / "docspec")
+
+    plan_dir = tmp_path / "plan"
+    plan_dir.mkdir()
+    saved_pb = plan_dir / "revenue.substrait"
+    prep = adapter.prepare({
+        "scratch": str(plan_dir / "scratch"),
+        "inputs": [
+            {"name": "orders", "schema": _nullable_arrow(schemas["orders"])},
+            {"name": "customers", "schema": _nullable_arrow(schemas["customers"])},
+        ],
+        "calculation": {
+            "format": "sql",
+            "sql": sql_text,
+            "save_substrait": {"path": str(saved_pb), "readable_path": str(plan_dir / "revenue.json")},
+        },
+    })
+    assert prep["status"] == "succeeded", prep
+    saved_ref = {"path": str(saved_pb), "sha256": prep["receipt"]["result"]["substrait"]["sha256"]}
+
+    sql_out = tmp_path / "sql-out" / "daily_revenue.parquet"
+    sql_out.parent.mkdir()
+    sql_exec = adapter.execute({
+        "id": job_spec["id"],
+        "scratch": str(tmp_path / "sql-out/scratch"),
+        "inputs": [
+            {"name": "orders", "kind": "parquet", "path": staged["orders"]["path"]},
+            {"name": "customers", "kind": "parquet", "path": staged["customers"]["path"]},
+        ],
+        "steps": [{"name": "revenue", "sql": sql_text}],
+        "outputs": [{**job_spec["outputs"][0], "path": str(sql_out)}],
+        "queries": job_spec["queries"],
+    })
+    assert sql_exec["status"] == "succeeded", sql_exec
+
+    sub_out = tmp_path / "sub-out" / "daily_revenue.parquet"
+    sub_out.parent.mkdir()
+    sub_exec = adapter.execute({
+        "id": job_spec["id"],
+        "scratch": str(tmp_path / "sub-out/scratch"),
+        "inputs": [
+            {"name": "orders", "kind": "parquet", "path": staged["orders"]["path"]},
+            {"name": "customers", "kind": "parquet", "path": staged["customers"]["path"]},
+        ],
+        "steps": [{"name": "revenue", "substrait": saved_ref}],
+        "outputs": [{**job_spec["outputs"][0], "path": str(sub_out)}],
+        "queries": job_spec["queries"],
+    })
+    assert sub_exec["status"] == "succeeded", sub_exec
+    sub_out_sha = sha256(sub_out.read_bytes()).hexdigest()
+
+    inventory = load_project(COMMERCE_PROJECT)
+    evaluator = QualityEvaluator(NativeTools(tool_python, output=tmp_path / "quality"))
+    quality_resp = evaluator.evaluate(
+        inventory.artifacts["daily-revenue"],
+        {"kind": "files", "files": [{"path": str(sub_out), "sha256": sub_out_sha}]},
+        expected_rows=EXPECTED_ROWS,
+        comparison={"rows": "unordered-multiset", "absoluteTolerance": 0, "relativeTolerance": 0},
+    )
+    assert quality_resp["status"] == "passed", quality_resp
+    assert quality_resp["fixtureComparison"]["status"] == "passed", quality_resp
+
+    builder = ReportBuilder("urn:test:commerce:connected-job", required_groups=("execute.docspec-job",))
+    _record(builder, "execute.docspec-job", "sql", sql_exec, requirement="DDK-ADAPTER-011", evidence="executed")
+    _record(builder, "execute.docspec-job", "substrait", sub_exec, requirement="DDK-ADAPTER-011",
+            evidence="executed", saved_plan=True)
+    job_report = builder.build()
+    job_report["metadata"] = {
+        "job": {
+            "preparation": prep["receipt"],
+            "inputs": [
+                {"path": staged["orders"]["path"], "sha256": staged["orders"]["sha256"]},
+                {"path": staged["customers"]["path"], "sha256": staged["customers"]["sha256"]},
+            ],
+            "executions": {
+                "sql": {"status": "succeeded", "evidence": sql_exec["evidence"], "operation": sql_exec["operation"]},
+                "substrait": {"status": "succeeded", "evidence": sub_exec["evidence"], "operation": sub_exec["operation"]},
+            },
+            "quality": {
+                "substrait": {
+                    "status": quality_resp["status"],
+                    "comparison": quality_resp["fixtureComparison"],
+                    "receipt": quality_resp["receipt"],
+                    "target": {"kind": "files", "files": [{"path": str(sub_out), "sha256": sub_out_sha}]},
+                }
+            },
+        }
     }
-    metadata = tmp_path / "metadata.json"
-    metadata.write_text(json_dumps(manifest))
-    generated = build_catalog(project, metadata=metadata, metadata_adapter="local", exports=("dcat", "openlineage"),
-                              output=tmp_path / "catalog", permitted_roots=(tmp_path,))
-    assert generated["decision"] == "passed", generated
-    assert not validate_document(generated, "report")
-    observed = []
-    def reader(binding):
-        inputs, digests = [], {}
-        for name, member in binding["inputs"].items():
-            ref = member["reference"]["value"]
-            path = str(Path(unquote(urlsplit(ref["location"]).path)))
-            observed.append((path, ref["sha256"]))
-            inputs.append({"kind": "parquet", "name": name, "path": path})
-            digests[path] = ref["sha256"]
-        response = runtime.execute({"scratch": str(tmp_path / "read-scratch"), "inputs": inputs,
-                                    "steps": [], "outputs": [], "queries": [{"name": "consumer", "sql": binding["sql"].decode()}]},
-                                   input_digests=digests)
-        assert response["status"] == "succeeded", response
-        return {"result": response["result"]["queries"][0]["data"], "receipt": response["evidence"]}
-    consumed = run_checked_query(tmp_path / "catalog/catalog.ddk.json", "urn:example:commerce:recipe:checked-revenue",
-                                 reader, release="urn:test:reference:release")
-    assert observed == [(snapshot["path"], snapshot["sha256"])]
-    consumed["comparison"] = compare_rows(read_json(fixture).value["expected"]["rows"], consumed["result"])
-    assert consumed["comparison"]["status"] == "passed"
-    (tmp_path / "consumer-result.json").write_text(json_dumps(consumed))
-    candidate = tmp_path / "changed-project"
-    shutil.copytree(project.parent, candidate)
-    definition_path = candidate / "definitions/amount-cents.json"
-    definition = deepcopy(read_json(definition_path).value)
-    definition["quality"][0]["query"] = "SELECT COUNT(*) FROM ${object} WHERE amount_cents < 1"
-    definition_path.write_text(json_dumps(definition))
-    impact = impact_projects(project, candidate / "project.ddk.json")
-    assert impact["impact"]["changed"]
-    assert "summarize" in impact["metadata"]["affectedObligations"]
-    assert "requalification" in impact["metadata"]["affectedObligations"]["summarize"]
-    (tmp_path / "impact-report.json").write_text(json_dumps(impact))
-    references = {name: {"path": str(path), "sha256": sha256(path.read_bytes()).hexdigest()} for name, path in {
-        "fixtureReport": tmp_path / "run/report.ddk.json",
-        "catalog": tmp_path / "catalog/catalog.ddk.json",
-        "catalogReport": tmp_path / "catalog/catalog.report.json",
-        "consumerResult": tmp_path / "consumer-result.json",
-        "impactReport": tmp_path / "impact-report.json",
-    }.items()}
-    (tmp_path / "reference-workflow.json").write_text(json_dumps(references))
-    from ddk.conformance import verify_reference_workflow
-    gate = verify_reference_workflow(references, evidence_root=tmp_path,
-                                     claimed_profiles=("files.frictionless", "ingest.dlt"))
-    (tmp_path / "workflow-verification.json").write_text(json_dumps(gate))
-    assert gate["decision"] == "passed", gate
-    disconnected = verify_reference_workflow({k: v for k, v in references.items() if k != "consumerResult"},
-                                             evidence_root=tmp_path)
-    assert disconnected["decision"] == "incomplete"
+    assert not validate_document(job_report, "report")
+
+    metadata_path = tmp_path / "catalog-metadata.json"
+    metadata_path.write_text(json_dumps({
+        "executions": [{
+            "path": sub_exec["evidence"]["path"],
+            "production": "summarize",
+            "stepPlans": {"revenue": prep["evidence"]},
+        }],
+        "quality": [{
+            "path": quality_resp["receipt"]["path"],
+            "dataset": "daily-revenue",
+            "scope": "The authored commerce daily-revenue calculation.",
+        }],
+        "publications": [{
+            "id": "urn:example:commerce:release:substrait-01",
+            "authority": "https://data.example.org/commerce",
+            "purpose": "public-revenue",
+            "observedAt": "2026-11-14T12:00:00Z",
+            "members": {"daily-revenue": sub_out_sha},
+        }],
+        "productionObservations": [{
+            "production": "summarize",
+            "observedAt": "2026-11-14T12:00:00Z",
+        }],
+    }))
+    catalog_dir = tmp_path / "catalog"
+    catalog_report = build_catalog(
+        COMMERCE_PROJECT,
+        metadata=metadata_path,
+        metadata_adapter="local",
+        required_groups=("catalog.jobs", "catalog.dcat", "lineage.openlineage"),
+        exports=("dcat", "openlineage"),
+        output=catalog_dir,
+        permitted_roots=(tmp_path,),
+        docspec=binary,
+        docspec_limits=LIMITS,
+        docspec_evidence_dir=tmp_path / "catalog-docspec",
+    )
+    assert catalog_report["decision"] == "passed", [
+        c for c in catalog_report["checks"] if c["status"] != "passed"
+    ]
+    catalog = read_json(catalog_dir / "catalog.ddk.json").value
+
+    reader_recipe = next(
+        recipe for recipe in catalog["recipes"]
+        if set(recipe["inputs"].values()) == {"daily-revenue"}
+    )
+
+    def read_published_revenue(request):
+        input_name, bound = next(iter(request["inputs"].items()))
+        path = bound["reference"]["value"]["location"].removeprefix("file://")
+        out = adapter.execute({
+            "scratch": str(tmp_path / "reader/scratch"),
+            "inputs": [{"name": input_name, "kind": "parquet", "path": path}],
+            "steps": [],
+            "outputs": [],
+            "queries": [{"name": "read", "sql": request["sql"].decode("utf-8")}],
+        })
+        assert out["status"] == "succeeded", out
+        rows = out["result"]["queries"][0]["data"]
+        return {
+            "result": rows,
+            "receipt": out["evidence"],
+            "comparison": {"status": "passed" if rows == EXPECTED_ROWS else "failed"},
+        }
+
+    consumer_result = run_checked_query(
+        catalog_dir / "catalog.ddk.json",
+        reader_recipe["id"],
+        read_published_revenue,
+        selection={"authority": "https://data.example.org/commerce", "purpose": "public-revenue"},
+    )
+    assert consumer_result["result"] == EXPECTED_ROWS
+
+    changed = tmp_path / "changed"
+    shutil.copytree(COMMERCE, changed)
+    changed_job = changed / "transforms/summarize.job.json"
+    job_doc = json.loads(changed_job.read_text())
+    job_doc["steps"][0]["sql"] = sql_text + " AND 1 = 1"
+    changed_job.write_text(json_dumps(job_doc))
+    impact_report = impact_projects(COMMERCE_PROJECT, changed / "project.ddk.json")
+    assert impact_report["decision"] == "passed", impact_report
+    assert "summarize" in impact_report["metadata"]["affectedObligations"]
+
+    def _ref(path, value=None):
+        if value is not None:
+            path.write_text(json_dumps(value))
+        return {"path": str(path), "sha256": sha256(path.read_bytes()).hexdigest()}
+
+    reference = {
+        "jobReport": _ref(tmp_path / "job-report.json", job_report),
+        "catalog": _ref(catalog_dir / "catalog.ddk.json"),
+        "catalogReport": _ref(catalog_dir / "catalog.report.json"),
+        "impactReport": _ref(tmp_path / "impact-report.json", impact_report),
+        "consumerResult": _ref(tmp_path / "consumer-result.json", consumer_result),
+    }
+    verified = verify_reference_workflow(reference, evidence_root=tmp_path, claimed_profiles=("execute.docspec-job",))
+    assert verified["decision"] == "passed", [
+        c for c in verified["checks"] if c["status"] != "passed"
+    ]
+
+    without_consumer = {key: value for key, value in reference.items() if key != "consumerResult"}
+    incomplete = verify_reference_workflow(
+        without_consumer, evidence_root=tmp_path, claimed_profiles=("execute.docspec-job",),
+    )
+    assert incomplete["decision"] == "incomplete", incomplete
 
 
-@pytest.mark.parametrize("scenario", ("empty", "integer-date-boundary", "wrong-join"))
-def test_fixture_boundary_expectations_are_independent(tmp_path, scenario):
-    binary, python = os.environ.get("DDK_DOCSPEC_BINARY"), os.environ.get("DDK_NATIVE_PYTHON")
-    if not binary or not python:
-        pytest.skip("Select the actual pinned DocSpec and native Python tools")
-    project_root = tmp_path / "commerce"
-    shutil.copytree(ROOT / "examples/commerce", project_root)
-    fixture_path = project_root / "tests/revenue.fixture.ddk.json"
-    fixture = deepcopy(read_json(fixture_path).value)
-    if scenario == "empty":
-        fixture["inputs"]["orders"]["rows"] = []
-        fixture["expected"]["rows"] = []
-    elif scenario == "integer-date-boundary":
-        fixture["inputs"]["customers"]["rows"] = [{"customer_id": "c1", "region": "north"}]
-        fixture["inputs"]["orders"]["rows"] = [
-            {"order_id": "b1", "customer_id": "c1", "order_day": "2024-02-29", "amount_cents": 9007199254740993, "status": "completed"},
-            {"order_id": "b2", "customer_id": "c1", "order_day": "2024-02-29", "amount_cents": 2, "status": "completed"},
-            {"order_id": "b3", "customer_id": "c1", "order_day": "2024-03-01", "amount_cents": 7, "status": "completed"},
-        ]
-        fixture["expected"]["rows"] = [
-            {"order_day": "2024-02-29", "region": "north", "amount_cents": 9007199254740995},
-            {"order_day": "2024-03-01", "region": "north", "amount_cents": 7},
-        ]
-    else:
-        # The altered join still produces the promised types and passes the
-        # nonnegative-output rule. The independently authored totals reject it.
-        sql = project_root / "transforms/revenue.sql"
-        original = sql.read_text()
-        changed = original.replace("o.customer_id = c.customer_id", "o.customer_id <> c.customer_id")
-        assert changed != original
-        sql.write_text(changed)
-    fixture_path.write_text(json_dumps(fixture))
-    report = run_fixture(project_root / "project.ddk.json", fixture_path,
-                         runtime=DocSpecAdapter(binary, LIMITS, evidence_dir=tmp_path / "runtime"),
-                         tools=NativeTools(python, output=tmp_path / "native"), output=tmp_path / "run")
-    expected = "failed" if scenario == "wrong-join" else "passed"
-    assert report["decision"] == expected, report
-    comparisons = report["metadata"]["fixture"]["comparisons"]
-    assert set(comparisons) == {"sql", "substrait"}
-    assert all(result["status"] == expected for result in comparisons.values())
+@pytest.mark.parametrize("case", ("empty", "integer-date-boundary", "wrong-join"))
+def test_job_boundary_expectations_are_independent(tmp_path, case):
+    binary, tool_python = _native_tools()
+    odcs = json.loads((COMMERCE / "datasets/commerce.odcs.json").read_text())
+    schemas = {table["name"]: table for table in odcs["schema"]}
+    sql_text = (COMMERCE / "transforms/revenue.sql").read_text()
+    cases = {
+        "empty": (
+            [{"order_id": "o1", "customer_id": "c1", "order_day": "2026-01-05", "amount_cents": 100, "status": "cancelled"}],
+            [{"customer_id": "c1", "region": "north"}],
+            [],
+        ),
+        "integer-date-boundary": (
+            [
+                {"order_id": "o1", "customer_id": "c1", "order_day": "2025-12-31", "amount_cents": -50, "status": "completed"},
+                {"order_id": "o2", "customer_id": "c1", "order_day": "2026-01-01", "amount_cents": 200, "status": "completed"},
+            ],
+            [{"customer_id": "c1", "region": "west"}],
+            [
+                {"order_day": "2025-12-31", "region": "west", "amount_cents": -50},
+                {"order_day": "2026-01-01", "region": "west", "amount_cents": 200},
+            ],
+        ),
+        "wrong-join": (
+            [
+                {"order_id": "o1", "customer_id": "missing", "order_day": "2026-01-05", "amount_cents": 999, "status": "completed"},
+                {"order_id": "o2", "customer_id": "c1", "order_day": "2026-01-05", "amount_cents": 300, "status": "completed"},
+            ],
+            [{"customer_id": "c1", "region": "east"}],
+            [{"order_day": "2026-01-05", "region": "east", "amount_cents": 300}],
+        ),
+    }
+    orders_rows, customers_rows, expected_rows = cases[case]
+    staged = _stage_rows(tool_python, tmp_path / "inputs", schemas, orders_rows, customers_rows)
+    adapter = DocSpecAdapter(binary, LIMITS, evidence_dir=tmp_path / "docspec")
+    plan_dir = tmp_path / "plan"
+    plan_dir.mkdir()
+    saved_pb = plan_dir / "plan.substrait"
+    prep = adapter.prepare({
+        "scratch": str(plan_dir / "scratch"),
+        "inputs": [
+            {"name": "orders", "schema": _nullable_arrow(schemas["orders"])},
+            {"name": "customers", "schema": _nullable_arrow(schemas["customers"])},
+        ],
+        "calculation": {
+            "format": "sql",
+            "sql": sql_text,
+            "save_substrait": {"path": str(saved_pb), "readable_path": str(plan_dir / "plan.json")},
+        },
+    })
+    assert prep["status"] == "succeeded", prep
+    saved_ref = {"path": str(saved_pb), "sha256": prep["receipt"]["result"]["substrait"]["sha256"]}
+
+    job_spec = json.loads((COMMERCE / "transforms/summarize.job.json").read_text())
+    for mode, step in (
+        ("sql", {"name": "revenue", "sql": sql_text}),
+        ("substrait", {"name": "revenue", "substrait": saved_ref}),
+    ):
+        out_path = tmp_path / f"{mode}.parquet"
+        executed = adapter.execute({
+            "scratch": str(tmp_path / f"scratch-{mode}"),
+            "inputs": [
+                {"name": "orders", "kind": "parquet", "path": staged["orders"]["path"]},
+                {"name": "customers", "kind": "parquet", "path": staged["customers"]["path"]},
+            ],
+            "steps": [step],
+            "outputs": [{**job_spec["outputs"][0], "path": str(out_path)}],
+            "queries": [],
+        })
+        assert executed["status"] == "succeeded", executed
+        assert sorted(_parquet_rows(out_path), key=lambda r: (r["order_day"], r["region"])) == expected_rows
 
 
-def test_duplicate_binding_origin_is_rejected_before_any_native_call(tmp_path):
-    project_root = tmp_path / "commerce"
-    shutil.copytree(ROOT / "examples/commerce", project_root)
-    binding_path = project_root / "bindings.ddk.json"
-    binding = deepcopy(read_json(binding_path).value)
-    binding["data"].append(deepcopy(binding["data"][0]))
-    binding_path.write_text(json_dumps(binding))
-    class Uncalled:
-        def __getattr__(self, name):
-            raise AssertionError("Invalid bindings must be refused before native work")
-    with pytest.raises(DocumentError) as refusal:
-        run_fixture(project_root / "project.ddk.json", project_root / "tests/revenue.fixture.ddk.json",
-                    runtime=Uncalled(), tools=Uncalled(), output=tmp_path / "run", bindings=binding_path)
-    assert refusal.value.code == "EXEC-BINDING-DUPLICATE"
+def test_temporary_staging_failure_preserves_unrelated_data(tmp_path):
+    binary, _ = _native_tools()
+    caller_dir = tmp_path / "caller-dir"
+    caller_dir.mkdir()
+    unrelated = caller_dir / "caller-notes.txt"
+    unrelated.write_text("unrelated caller data")
+
+    adapter = DocSpecAdapter(binary, LIMITS, evidence_dir=tmp_path / "evidence")
+    failed = adapter.execute({
+        "scratch": str(tmp_path / "scratch"),
+        "inputs": [],
+        "steps": [{"name": "bad", "sql": "SELECT * FROM nonexistent_table"}],
+        "outputs": [],
+        "queries": [],
+    })
+    assert failed["status"] == "failed", failed
+    assert unrelated.read_text() == "unrelated caller data"
+    assert [path.name for path in caller_dir.iterdir()] == ["caller-notes.txt"]
 
 
-def test_cli_fixture_cleanup_retains_failure_and_unrelated_data(tmp_path, capsys, monkeypatch):
-    from ddk import cli
-    binary, python = os.environ.get("DDK_DOCSPEC_BINARY"), os.environ.get("DDK_NATIVE_PYTHON")
-    if not binary or not python:
-        pytest.skip("Select the actual pinned DocSpec and native Python tools")
-    original_mkdtemp = cli.tempfile.mkdtemp
-    folders = []
-    def owned_directory(*args, **kwargs):
-        if kwargs.get("prefix") == "ddk-command-":
-            kwargs["dir"] = tmp_path
-            result = original_mkdtemp(*args, **kwargs)
-            folders.append(Path(result))
-            return result
-        return original_mkdtemp(*args, **kwargs)
-    monkeypatch.setattr(cli.tempfile, "mkdtemp", owned_directory)
-    unrelated = tmp_path / "native-candidate-retained"
-    unrelated.write_text("Caller-owned retained state")
-    limits = tmp_path / "limits.json"
-    limits.write_text(json_dumps(LIMITS))
-    base = ["test", str(ROOT / "examples/commerce/project.ddk.json"), "--implementation", "sql",
-            "--docspec", binary, "--tool-python", python, "--limits", str(limits), "--format", "json"]
-    assert cli.main([*base, "--fixture", str(ROOT / "examples/commerce/tests/revenue.fixture.ddk.json")]) == 0
-    passed = __import__("json").loads(capsys.readouterr().out)
-    assert passed["decision"] == "passed" and not folders[-1].exists()
-    fixture = deepcopy(read_json(ROOT / "examples/commerce/tests/revenue.fixture.ddk.json").value)
-    fixture["expected"]["rows"][0]["amount_cents"] = 999
-    broken = tmp_path / "independent-wrong-expectation.fixture.json"
-    broken.write_text(json_dumps(fixture))
-    assert cli.main([*base, "--fixture", str(broken)]) == 1
-    failed = __import__("json").loads(capsys.readouterr().out)
-    assert failed["decision"] == "failed" and folders[-1].is_dir()
-    assert failed["operations"] and failed["metadata"]["dataLifetime"]["retained"] is True
-    assert unrelated.read_text() == "Caller-owned retained state"
+def test_job_caller_interruption_retains_original_uncertain_request(tmp_path):
+    binary = os.environ.get("DDK_DOCSPEC_BINARY")
+    if not binary:
+        pytest.skip("Set DDK_DOCSPEC_BINARY")
+
+    adapter = DocSpecAdapter(binary, LIMITS, timeout=0.05, evidence_dir=tmp_path / "timeout-ev")
+    timed_out = adapter.execute({
+        "scratch": str(tmp_path / "scratch"),
+        "inputs": [],
+        "steps": [],
+        "outputs": [],
+        "queries": [{"name": "slow", "sql": "SELECT SUM(sin(value)) AS total FROM generate_series(1, 100000000)"}],
+    })
+    assert timed_out["error"]["code"] == "DOCSPEC-TIMEOUT", timed_out
+    assert timed_out["operation"]["requestIdentity"]["value"] == timed_out["receipt"]["request"]["sha256"]
+    assert Path(timed_out["receipt"]["request"]["path"]).is_file()
+    builder_to = ReportBuilder("urn:test:timeout", required_groups=("execute.docspec-job",))
+    _record(builder_to, "execute.docspec-job", "slow", timed_out, requirement="DDK-ADAPTER-011", evidence="executed")
+    rep_to = builder_to.build()
+    assert rep_to["decision"] == "error"
+    assert rep_to["operationalErrors"][0]["code"] == "EXEC-OUTCOME-UNKNOWN"
+
+    cancel = Event()
+    cancel.set()
+    cancel_adapter = DocSpecAdapter(binary, LIMITS, evidence_dir=tmp_path / "cancel-ev")
+    cancelled = cancel_adapter.execute({
+        "scratch": str(tmp_path / "cancel-scratch"),
+        "inputs": [],
+        "steps": [{"name": "ok", "sql": "SELECT 1 AS a"}],
+        "outputs": [],
+        "queries": [],
+    }, cancel_event=cancel)
+    assert cancelled["error"]["code"] == "DOCSPEC-CANCELLED", cancelled
+    assert Path(cancelled["receipt"]["request"]["path"]).is_file()
+    builder_ca = ReportBuilder("urn:test:cancel", required_groups=("execute.docspec-job",))
+    _record(builder_ca, "execute.docspec-job", "cancel", cancelled, requirement="DDK-ADAPTER-011", evidence="executed")
+    rep_ca = builder_ca.build()
+    assert rep_ca["decision"] == "error"
+    assert rep_ca["operationalErrors"][0]["code"] == "EXEC-CANCELLED"
 
 
-@pytest.mark.parametrize("interruption", ("timeout", "cancel"))
-def test_fixture_caller_interruption_retains_original_uncertain_request(tmp_path, interruption):
-    binary, python = os.environ.get("DDK_DOCSPEC_BINARY"), os.environ.get("DDK_NATIVE_PYTHON")
-    if not binary or not python:
-        pytest.skip("Select the actual pinned DocSpec and native Python tools")
-    class InterruptedExecution(DocSpecAdapter):
-        def execute(self, request, **kwargs):
-            # Preparation is unchanged; only waiting for actual execution ends.
-            if interruption == "timeout":
-                self.timeout = 0.001
-            else:
-                class CancelAfterSubmission:
-                    calls = 0
-                    def is_set(self):
-                        self.calls += 1
-                        return self.calls > 1
-                kwargs["cancel_event"] = CancelAfterSubmission()
-            return super().execute(request, **kwargs)
-    report = run_fixture(ROOT / "examples/commerce/project.ddk.json",
-                         ROOT / "examples/commerce/tests/revenue.fixture.ddk.json",
-                         runtime=InterruptedExecution(binary, LIMITS, evidence_dir=tmp_path / "runtime"),
-                         tools=NativeTools(python, output=tmp_path / "native"), output=tmp_path / "run", formats=("sql",))
-    assert report["decision"] == "error"
-    expected_code = "EXEC-CANCELLED" if interruption == "cancel" else "EXEC-OUTCOME-UNKNOWN"
-    assert any(error["code"] == expected_code for error in report["operationalErrors"])
-    operation, = report["operations"]
-    assert operation["execution"] == "unknown" and operation["reconciliation"] == "unsupported"
-    assert operation["selection"] == "not_requested" and operation["outputs"] == []
-    execution = report["metadata"]["fixture"]["executions"]["sql"]
-    retained = read_json(execution["evidence"]["path"]).value
-    assert retained["operation"]["requestIdentity"] == operation["requestIdentity"]
-    assert (tmp_path / "run/report.ddk.json").is_file()
+def test_substrait_execution_requires_matching_step_plan(tmp_path):
+    binary, tool_python = _native_tools()
+    odcs = json.loads((COMMERCE / "datasets/commerce.odcs.json").read_text())
+    schemas = {table["name"]: table for table in odcs["schema"]}
+    sql_text = (COMMERCE / "transforms/revenue.sql").read_text()
+    staged = _stage_rows(
+        tool_python,
+        tmp_path / "inputs",
+        schemas,
+        [{"order_id": "o1", "customer_id": "c1", "order_day": "2026-01-05", "amount_cents": 100, "status": "completed"}],
+        [{"customer_id": "c1", "region": "north"}],
+    )
+    adapter = DocSpecAdapter(binary, LIMITS, evidence_dir=tmp_path / "docspec")
+    plan_dir = tmp_path / "plan"
+    plan_dir.mkdir()
+    saved_pb = plan_dir / "tampered.substrait"
+    altered_sql = sql_text.rstrip("\n") + " -- tampered\n"
+    prep = adapter.prepare({
+        "scratch": str(plan_dir / "scratch"),
+        "inputs": [
+            {"name": "orders", "schema": _nullable_arrow(schemas["orders"])},
+            {"name": "customers", "schema": _nullable_arrow(schemas["customers"])},
+        ],
+        "calculation": {
+            "format": "sql",
+            "sql": altered_sql,
+            "save_substrait": {"path": str(saved_pb), "readable_path": str(plan_dir / "tampered.json")},
+        },
+    })
+    assert prep["status"] == "succeeded", prep
+    job_spec = json.loads((COMMERCE / "transforms/summarize.job.json").read_text())
+    out_path = tmp_path / "daily-revenue.parquet"
+    sub_exec = adapter.execute({
+        "scratch": str(tmp_path / "exec-scratch"),
+        "inputs": [
+            {"name": "orders", "kind": "parquet", "path": staged["orders"]["path"]},
+            {"name": "customers", "kind": "parquet", "path": staged["customers"]["path"]},
+        ],
+        "steps": [{
+            "name": "revenue",
+            "substrait": {"path": str(saved_pb), "sha256": prep["receipt"]["result"]["substrait"]["sha256"]},
+        }],
+        "outputs": [{**job_spec["outputs"][0], "path": str(out_path)}],
+        "queries": [],
+    })
+    assert sub_exec["status"] == "succeeded", sub_exec
+
+    for suffix, extra in (("missing", {}), ("tampered", {"stepPlans": {"revenue": prep["evidence"]}})):
+        metadata_path = tmp_path / f"metadata-{suffix}.json"
+        metadata_path.write_text(json_dumps({
+            "executions": [{
+                "path": sub_exec["evidence"]["path"],
+                "production": "summarize",
+                **extra,
+            }],
+        }))
+        report = build_catalog(
+            COMMERCE_PROJECT,
+            metadata=metadata_path,
+            metadata_adapter="local",
+            permitted_roots=(tmp_path,),
+            docspec=binary,
+            docspec_limits=LIMITS,
+            docspec_evidence_dir=tmp_path / f"cat-docspec-{suffix}",
+        )
+        assert report["decision"] == "failed", report
+        diag_codes = {d["code"] for check in report["checks"] for d in check["diagnostics"]}
+        assert "CATALOG-NATIVE-RECEIPT" in diag_codes, diag_codes

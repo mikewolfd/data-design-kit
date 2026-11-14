@@ -1,0 +1,134 @@
+[
+  {
+    "id": "DDK-CALL-001",
+    "title": "Interface-only components",
+    "specification": "docs/specification.md#DDK-CALL-001",
+    "owner": "WP-03"
+  },
+  {
+    "id": "DDK-CALL-002",
+    "title": "Named inputs",
+    "specification": "docs/specification.md#DDK-CALL-002",
+    "owner": "WP-03"
+  },
+  {
+    "id": "DDK-CALL-003",
+    "title": "Tagged arguments",
+    "specification": "docs/specification.md#DDK-CALL-003",
+    "owner": "WP-03"
+  },
+  {
+    "id": "DDK-CALL-004",
+    "title": "Literal validation",
+    "specification": "docs/specification.md#DDK-CALL-004",
+    "owner": "WP-03"
+  },
+  {
+    "id": "DDK-CALL-005",
+    "title": "Symbolic parameter compatibility",
+    "specification": "docs/specification.md#DDK-CALL-005",
+    "owner": "WP-03"
+  },
+  {
+    "id": "DDK-CALL-006",
+    "title": "Correlated arguments",
+    "specification": "docs/specification.md#DDK-CALL-006",
+    "owner": "WP-03"
+  },
+  {
+    "id": "DDK-CALL-007",
+    "title": "Implementation meaning and runtime placement",
+    "specification": "docs/specification.md#DDK-CALL-007",
+    "owner": "WP-03"
+  },
+  {
+    "id": "DDK-DATA-001",
+    "title": "Direction of comparison",
+    "specification": "docs/specification.md#DDK-DATA-001",
+    "owner": "WP-04"
+  },
+  {
+    "id": "DDK-DATA-002",
+    "title": "Supported field relations",
+    "specification": "docs/specification.md#DDK-DATA-002",
+    "owner": "WP-04"
+  },
+  {
+    "id": "DDK-DATA-003",
+    "title": "Unknown restrictions and physical types",
+    "specification": "docs/specification.md#DDK-DATA-003",
+    "owner": "WP-04"
+  },
+  {
+    "id": "DDK-DATA-004",
+    "title": "Defaults and claims",
+    "specification": "docs/specification.md#DDK-DATA-004",
+    "owner": "WP-04"
+  },
+  {
+    "id": "DDK-DATA-005",
+    "title": "Aggregating field decisions",
+    "specification": "docs/specification.md#DDK-DATA-005",
+    "owner": "WP-04"
+  },
+  {
+    "id": "DDK-GRAPH-001",
+    "title": "Reference and cycle checks",
+    "specification": "docs/specification.md#DDK-GRAPH-001",
+    "owner": "WP-04"
+  },
+  {
+    "id": "DDK-GRAPH-002",
+    "title": "Multiple outputs",
+    "specification": "docs/specification.md#DDK-GRAPH-002",
+    "owner": "WP-04"
+  },
+  {
+    "id": "DDK-GRAPH-003",
+    "title": "Declared and inferred outputs",
+    "specification": "docs/specification.md#DDK-GRAPH-003",
+    "owner": "WP-04"
+  },
+  {
+    "id": "DDK-GRAPH-004",
+    "title": "Determinate failures and dependent checks",
+    "specification": "docs/specification.md#DDK-GRAPH-004",
+    "owner": "WP-04"
+  },
+  {
+    "id": "DDK-IMPACT-003",
+    "title": "Compatibility direction",
+    "specification": "docs/specification.md#DDK-IMPACT-003",
+    "owner": "WP-06"
+  },
+  {
+    "id": "DDK-ADAPTER-004",
+    "title": "Files and ingestion",
+    "specification": "docs/specification.md#DDK-ADAPTER-004",
+    "owner": "WP-08"
+  },
+  {
+    "id": "DDK-ADAPTER-006",
+    "title": "Independent plan checks",
+    "specification": "docs/specification.md#DDK-ADAPTER-006",
+    "owner": "WP-09B"
+  },
+  {
+    "id": "DDK-ADAPTER-007",
+    "title": "Fixture and portability testing",
+    "specification": "docs/specification.md#DDK-ADAPTER-007",
+    "owner": "WP-10"
+  },
+  {
+    "id": "DDK-ADAPTER-009",
+    "title": "Generated bundles",
+    "specification": "docs/specification.md#DDK-ADAPTER-009",
+    "owner": "WP-09A"
+  },
+  {
+    "id": "DDK-ADAPTER-010",
+    "title": "Bindings and fixture values",
+    "specification": "docs/specification.md#DDK-ADAPTER-010",
+    "owner": "WP-10"
+  }
+]

@@ -45,33 +45,8 @@
       "role": "recipe"
     },
     {
-      "uri": "urn:example:daily-revenue-design",
-      "sha256": "de196b3f2222f79054f326a440118de168b631871248d9e2a98329b5c2123b29",
-      "role": "definition"
-    },
-    {
-      "uri": "urn:example:order-preview-design",
-      "sha256": "973fe2a6e4c6cab1db83dcaad95ef97eca9a3917264cf942d00cf987c1c18470",
-      "role": "definition"
-    },
-    {
-      "uri": "urn:example:read-orders",
-      "sha256": "848ff9005edadaf36e363c9945a9ff42bd38e40e2dc84701da7c1fb71b3f27a6",
-      "role": "definition"
-    },
-    {
-      "uri": "urn:example:review-adjustments",
-      "sha256": "f02b7a56051ee384d9b48582ec73b82af4d373b3d0d6152145e855b08d667ec0",
-      "role": "definition"
-    },
-    {
-      "uri": "urn:example:reviewed-revenue-design",
-      "sha256": "20e8ae6ca21a67b4bde13eb966ad5f2510fceb37a5d5b88184d10ece21bbcf60",
-      "role": "definition"
-    },
-    {
       "uri": "urn:example:summarize",
-      "sha256": "467a65f3185d47aabf0c322fd1c8a772ac3edf92701a06010faea5024f1fa98b",
+      "sha256": "73d4ef981948b5762ab1c92c1e83c71cd717fa533a19013c3a9c229e48324386",
       "role": "definition"
     }
   ],
@@ -477,7 +452,7 @@
       },
       "definition": {
         "uri": "urn:example:summarize",
-        "sha256": "467a65f3185d47aabf0c322fd1c8a772ac3edf92701a06010faea5024f1fa98b"
+        "sha256": "bad816a4a3fd33d78bece97a38c9115982d0608d629cd3157cc611a78ad260a0"
       },
       "inputs": [
         "orders",
@@ -485,7 +460,8 @@
       ],
       "outputs": [
         "daily-revenue"
-      ]
+      ],
+      "kind": "job"
     }
   ],
   "currentSelection": {

@@ -344,31 +344,32 @@ def _authored_project(tmp_path):
                     "properties": [{"name": "id", "logicalType": "integer", "physicalType": "int64", "required": True}]}
                    for name in ("source", "result")],
     }
-    component = {
-        "specVersion": "0.1", "kind": "component", "id": "urn:test:managed:production", "version": "1.0.0", "role": "transform",
-        "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
-        "inputs": {"source": {"dataset": "orders"}}, "outputs": {"result": {"dataset": "daily-revenue"}},
-        "implementation": {"format": "sql", "dialect": "datafusion-sql", "path": "identifiers.sql",
-                           "semantics": {"id": "urn:test:managed:identifier-semantics", "revision": "1"}},
+    job = {
+        "specVersion": "0.1", "kind": "job", "id": "urn:test:managed:production", "version": "1.0.0",
+        "jobSpec": "job.spec.json",
+        "inputs": {"source": "orders"},
+        "outputs": {"public.parquet": "daily-revenue"},
+        "outOfCatalogOutputs": ["private.parquet"],
     }
+    job_spec = _original_job(tmp_path)
     project = {
         "specVersion": "0.1", "kind": "project", "id": "urn:test:managed:project", "version": "1.0.0",
         "artifacts": {
             "orders": {"kind": "dataset", "path": "definitions.json", "object": "source", "catalogId": "urn:test:managed:source"},
             "daily-revenue": {"kind": "dataset", "path": "definitions.json", "object": "result", "catalogId": "urn:test:managed:result"},
-            "summarize": {"kind": "component", "path": "component.json"},
+            "summarize": {"kind": "job", "path": "job.json"},
             "product": {"kind": "product", "path": "product.json"},
         },
         "imports": {},
-        "requiredChecks": ["core.documents", "core.references", "core.graph", "core.calls", "core.datasets", "core.policies"],
+        "requiredChecks": ["core.documents", "core.references", "core.datasets", "core.policies"],
         "catalog": {"id": "urn:test:managed:catalog", "ports": [
             {"product": "product", "direction": "input", "port": "source", "version": "1.0.0", "dataset": "orders"},
             {"product": "product", "direction": "output", "port": "result", "version": "1.0.0", "dataset": "daily-revenue"},
         ]},
     }
-    for name, value in (("project.json", project), ("product.json", product), ("definitions.json", definitions), ("component.json", component)):
+    for name, value in (("project.json", project), ("product.json", product), ("definitions.json", definitions),
+                        ("job.json", job), ("job.spec.json", job_spec)):
         (folder / name).write_bytes(_raw(value))
-    (folder / "identifiers.sql").write_text("SELECT id FROM source\n", encoding="utf-8")
     return folder / "project.json"
 
 
@@ -410,8 +411,12 @@ def native_snapshot_job(native_job, tmp_path):
     manifest.update(profile=SNAPSHOT_COMPLETION_PROFILE, inputs=[deepcopy(source)])
     views.update(profile=SNAPSHOT_VIEW_PROFILE, inputs=[deepcopy(source)])
     request = json.loads(base64.b64decode(manifest["admitted_request"]["bytes_base64"]))
-    request.update(file_inputs=[], snapshot_inputs=[{"name": "source", "metadata_sha256": metadata["sha256"],
-                                                   "metadata_size": metadata["size"]}], prerequisites=[])
+    project = _authored_project(tmp_path)
+    (project.parent / "job.spec.json").write_bytes(_raw(job))
+    definition = managed_job_definition(assemble_catalog(project), **_mapping_kwargs())
+    request.update(definition=definition, file_inputs=[],
+                   snapshot_inputs=[{"name": "source", "metadata_sha256": metadata["sha256"],
+                                     "metadata_size": metadata["size"]}], prerequisites=[])
     manifest["admitted_request"] = _witness(Path(manifest["admitted_request"]["reference"]["path"]), request)
     return _reseal_completion(row, manifest, views)
 
@@ -1575,6 +1580,15 @@ def test_proof_only_catalog_preserves_known_empty_outputs_and_required_evidence(
                "out_of_catalog": {"inputs": [], "outputs": []}}
     row = _producer_job(native_snapshot_job, tmp_path, "proof")
     manifest, views, request, body = _producer_parts(row)
+    proof_job = _original_job(tmp_path)
+    proof_job["inputs"] = [deepcopy(views["inputs"][0]["selector"])]
+    proof_job["outputs"] = []
+    proof_job["queries"][0]["sql"] = "SELECT COUNT(*) AS orphan_count FROM shared_join WHERE id IS NULL"
+    (project.parent / "job.spec.json").write_bytes(_raw(proof_job))
+    proof_decl = json.loads((project.parent / "job.json").read_bytes())
+    proof_decl.pop("outOfCatalogOutputs", None)
+    proof_decl["outputs"] = {}
+    (project.parent / "job.json").write_bytes(_raw(proof_decl))
     request["definition"] = managed_job_definition(assemble_catalog(project), **mapping)
     row = _reseal_producer(row, manifest, views, request, body)
     metadata, _entry, _receipt = _metadata(tmp_path, row, accepted=condition != "missing_acceptance", mapping=mapping)
@@ -1687,7 +1701,7 @@ def test_old_native_acceptance_cannot_qualify_changed_authored_definitions(nativ
     metadata, _entry, _receipt = _metadata(tmp_path, native_job)
     project = _authored_project(tmp_path)
     if change == "production":
-        path = project.parent / "component.json"
+        path = project.parent / "job.json"
         value = deepcopy(read_json(path).value)
         value["version"] = "1.0.1"
     else:
@@ -2169,7 +2183,7 @@ def test_incomplete_native_observation_never_invents_a_current_production_bindin
     row.update(status=status, candidate=None, completion_manifest=None, accepted_qualification=None)
     row["completed_outputs"] = row["completed_outputs"][:1]
     metadata, _entry, _receipt = _metadata(tmp_path, row)
-    path = project.parent / "component.json"
+    path = project.parent / "job.json"
     production = deepcopy(read_json(path).value)
     production["version"] = "99.0.0"
     path.write_bytes(_raw(production))

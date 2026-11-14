@@ -24,8 +24,6 @@
   "requiredChecks": [
     "core.documents",
     "core.references",
-    "core.graph",
-    "core.calls",
     "core.datasets",
     "core.policies"
   ],

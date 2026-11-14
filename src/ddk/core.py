@@ -1,32 +1,19 @@
 """Offline checking of project declarations."""
 
 from collections import defaultdict
-import heapq
 
 from .capabilities import discover_capabilities
-from .datasets import record_comparison
 from .documents import DocumentError, RegistryError, ResourceLimit, json_pointer, resolve_path, schema_registry
-from .interfaces import check_arguments, check_interface
 from .inventory import ProjectInventory
 from .policies import check_policy, record_definition_uses
-from .results import CORE_GROUPS, DESIGN_GROUPS, diagnostic, location
+from .results import CORE_GROUPS, diagnostic
 
-PLAN_GROUPS = {"plan.compile", "plan.output", "plan.consumer", "plan.standard"}
+RETIRED_DESIGN_GROUPS = frozenset({"core.graph", "core.calls"})
 
 
 def _reference_sites(artifact):
     value = artifact.value
-    if artifact.kind == "component":
-        for group in ("inputs", "outputs"):
-            for name, binding in sorted(value[group].items()):
-                yield (group, name, "dataset"), binding["dataset"], "dataset"
-    elif artifact.kind == "design":
-        for group in ("sources", "exports"):
-            for name, binding in sorted(value[group].items()):
-                yield (group, name, "dataset"), binding["dataset"], "dataset"
-        for name, step in sorted(value["steps"].items()):
-            yield ("steps", name, "component"), step["component"], "component"
-    elif artifact.kind == "job":
+    if artifact.kind == "job":
         for group in ("inputs", "outputs"):
             for name, reference in sorted(value[group].items()):
                 yield (group, name), reference, "dataset"
@@ -140,13 +127,6 @@ def load_project(path, permitted_roots=(), limits=None):
     return inventory
 
 
-def _resolve(inventory, reference, artifact, kind):
-    try:
-        return inventory.resolve(reference, artifact.namespace, kind)
-    except DocumentError:
-        return None
-
-
 def _select(inventory, selection):
     if not selection:
         return set(inventory.registrations), set()
@@ -211,176 +191,19 @@ def _selection_scope(inventory, selection, excluded):
     return namespaces
 
 
-def _graph(inventory, design, edge_count):
-    report = inventory.report
-    value = design.value
-    steps = value["steps"]
-    path = inventory.display_path(design.path)
-    components = {name: _resolve(inventory, step["component"], design, "component") for name, step in steps.items()}
-    sources = {name: _resolve(inventory, item["dataset"], design, "dataset") for name, item in value["sources"].items()}
-    children = {name: set() for name in steps}
-    indegree = dict.fromkeys(steps, 0)
-    used = set()
-
-    def inspect(origin, subject, parts, consumer=None):
-        nonlocal edge_count
-        pointer = json_pointer(parts)
-        where = {"path": path, "pointer": pointer}
-        if "source" in origin:
-            name = origin["source"]
-            if name not in sources:
-                report.add("DDK-GRAPH-001", "core.graph", subject, "failed", diagnostics=[
-                    diagnostic("REF-SOURCE-MISSING", f"Design source {name!r} does not exist.", **where)
-                ])
-            elif sources[name] is None:
-                report.add("DDK-GRAPH-001", "core.graph", subject, "not_run",
-                           reason="The source dataset declaration did not resolve.")
-            else:
-                return ("source", name, None)
-            return None
-
-        name, output = origin["step"], origin["output"]
-        if name not in steps:
-            report.add("DDK-GRAPH-001", "core.graph", subject, "failed", diagnostics=[
-                diagnostic("REF-STEP-MISSING", f"Producing step {name!r} does not exist.", **where)
-            ])
-            return None
-        used.add(name)
-        if consumer is not None and consumer not in children[name]:
-            children[name].add(consumer)
-            indegree[consumer] += 1
-            edge_count += 1
-            if edge_count > inventory.limits["maxGraphEdges"]:
-                raise ResourceLimit(f"Design step edges exceed {inventory.limits['maxGraphEdges']}.")
-        producer = components[name]
-        if producer is None:
-            report.add("DDK-GRAPH-001", "core.graph", subject, "not_run",
-                       reason="The producing component did not resolve.")
-            return None
-        if output not in producer.value["outputs"]:
-            report.add("DDK-GRAPH-001", "core.graph", subject, "failed", diagnostics=[
-                diagnostic("REF-OUTPUT-MISSING", f"Output port {output!r} is not declared.", **where,
-                           related=[location(inventory.display_path(producer.path), "/outputs")])
-            ])
-            return None
-        return ("step", name, output)
-
-    inputs = {}
-    for name, step in sorted(steps.items()):
-        inputs[name] = {port: inspect(origin, f"{design.alias}/step/{name}/input/{port}",
-                                      ("steps", name, "inputs", port), name)
-                        for port, origin in sorted(step["inputs"].items())}
-    exports = {name: inspect(item["from"], f"{design.alias}/export/{name}", ("exports", name, "from"))
-               for name, item in sorted(value["exports"].items())}
-    ready = [name for name, count in indegree.items() if count == 0]
-    heapq.heapify(ready)
-    order = []
-    while ready:
-        name = heapq.heappop(ready)
-        order.append(name)
-        for child in children[name]:
-            indegree[child] -= 1
-            if indegree[child] == 0:
-                heapq.heappush(ready, child)
-    blocked = {name for name, count in indegree.items() if count}
-    disconnected = sorted(steps.keys() - used)
-    details = [diagnostic("GRAPH-STEP-UNCONNECTED", f"Step {name!r} has no consuming step or export.",
-                          path=path, pointer=json_pointer(("steps", name)), severity="warning")
-               for name in disconnected]
-    if blocked:
-        details.append(diagnostic("GRAPH-CYCLE", f"A step cycle blocks {', '.join(sorted(blocked))}.",
-                                  path=path, pointer="/steps"))
-    report.add("DDK-GRAPH-001", "core.graph", design.alias, "failed" if blocked else "passed", diagnostics=details)
-    report.metadata.setdefault("stepOrder", {})[design.alias] = order
-    return components, sources, inputs, exports, blocked, edge_count
-
-
-def _check_design(inventory, design, validators, edge_count):
-    report = inventory.report
-    path = inventory.display_path(design.path)
-    components, sources, inputs, exports, blocked, edge_count = _graph(inventory, design, edge_count)
-    invalid_producers = {name for name, component in components.items() if component is None}
-    invalid_producers.update(name for name, origins in inputs.items() if None in origins.values())
-    for name in report.metadata["stepOrder"][design.alias]:
-        if any(origin and origin[0] == "step" and origin[1] in invalid_producers for origin in inputs[name].values()):
-            invalid_producers.add(name)
-
-    def dataset_for(origin):
-        if origin is None:
-            return None
-        group, name, output = origin
-        if group == "source":
-            return sources[name]
-        if name in blocked or name in invalid_producers:
-            return None
-        component = components[name]
-        return _resolve(inventory, component.value["outputs"][output]["dataset"], component, "dataset")
-
-    for name, step in sorted(design.value["steps"].items()):
-        component = components[name]
-        subject = f"{design.alias}/step/{name}"
-        if component is None or name in blocked:
-            report.add("DDK-CALL-002", "core.calls", subject, "not_run",
-                       reason="The step component or its acyclic dependencies did not resolve.")
-            for port in sorted(step["inputs"]):
-                record_comparison(inventory, f"{subject}/input/{port}", None, None, True,
-                                  path, json_pointer(("steps", name, "inputs", port)))
-            continue
-
-        check_arguments(inventory, design, name, step, component,
-                        validators.get(component.alias), validators.get(design.alias))
-        ports = component.value["inputs"]
-        supplied = step["inputs"]
-        related = [location(inventory.display_path(component.path), "/inputs")]
-        kwargs = {"path": path, "pointer": json_pointer(("steps", name, "inputs")), "related": related}
-        missing = sorted(port for port, declaration in ports.items() if not declaration.get("optional", False)
-                         and port not in supplied)
-        extra = sorted(supplied.keys() - ports.keys())
-        diagnostics = [diagnostic("CALL-INPUT-MISSING", f"Required input port {port!r} is absent.", **kwargs)
-                       for port in missing]
-        diagnostics.extend(diagnostic("CALL-INPUT-UNKNOWN", f"Input port {port!r} is undeclared.", **kwargs)
-                           for port in extra)
-        report.add("DDK-CALL-002", "core.calls", subject, "failed" if diagnostics else "passed", diagnostics=diagnostics)
-        for port in sorted(supplied.keys() & ports.keys()):
-            declaration = ports[port]
-            required = _resolve(inventory, declaration["dataset"], component, "dataset")
-            record_comparison(inventory, f"{subject}/input/{port}", dataset_for(inputs[name][port]), required,
-                              declaration.get("allowAdditionalFields", True), path,
-                              json_pointer(("steps", name, "inputs", port)))
-    for name, export in sorted(design.value["exports"].items()):
-        required = _resolve(inventory, export["dataset"], design, "dataset")
-        record_comparison(inventory, f"{design.alias}/export/{name}", dataset_for(exports[name]), required,
-                          export.get("allowAdditionalFields", False), path, json_pointer(("exports", name)), export=True)
-    return edge_count
-
-
 def _inventory_unavailable(inventory, handled_groups):
     report = inventory.report
     for group in report.required_groups:
         if group in CORE_GROUPS or group in handled_groups:
             continue
         report.missing_capabilities.add(group)
-        inventory_subjects = []
-        if group in PLAN_GROUPS:
-            for alias in sorted(inventory.selected_aliases):
-                design = inventory.artifacts.get(alias)
-                if design is None or design.kind != "design":
-                    continue
-                for name, export in sorted(design.value["exports"].items()):
-                    origin = export["from"]
-                    step = design.value["steps"].get(origin.get("step"))
-                    component = _resolve(inventory, step["component"], design, "component") if step else None
-                    code = "ADAPTER-IMPLEMENTATION-MISSING" if component and "implementation" not in component.value else "ADAPTER-CAPABILITY-MISSING"
-                    inventory_subjects.append((f"{alias}/export/{name}", code))
-        if not inventory_subjects:
-            inventory_subjects = [("project", "ADAPTER-CAPABILITY-MISSING")]
-        for subject, code in inventory_subjects:
-            reason = "No supported implementation is declared." if code == "ADAPTER-IMPLEMENTATION-MISSING" else (
-                "The requested check group has no explicitly selected adapter."
-            )
-            report.add("DDK-ADAPTER-001", group, subject, "not_run", evidence="inferred" if group in PLAN_GROUPS else "declared",
-                       reason=reason, diagnostics=[diagnostic(code, reason, path=inventory.display_path(inventory.path),
-                                                              severity="warning")])
+        reason = "The requested check group has no explicitly selected adapter."
+        report.add(
+            "DDK-ADAPTER-001", group, "project", "not_run", evidence="declared",
+            reason=reason,
+            diagnostics=[diagnostic("ADAPTER-CAPABILITY-MISSING", reason, path=inventory.display_path(inventory.path),
+                                    severity="warning")],
+        )
 
 
 def check_inventory(inventory, required_groups=(), *, selection=None, handled_groups=(), lock=None, locked=False,
@@ -394,29 +217,20 @@ def check_inventory(inventory, required_groups=(), *, selection=None, handled_gr
     namespaces = _selection_scope(inventory, selection, excluded) if selection else inventory.projects.keys()
     report.scope = inventory.scope
     report.scope["excludedConsumers"] = sorted(excluded)
-    requested = [group for namespace, doc in inventory.projects.items() if namespace in namespaces
-                 for group in doc.value["requiredChecks"]]
-    designs = any(artifact.kind in {"component", "design"} for artifact in inventory.artifacts.values())
-    core = [group for group in CORE_GROUPS if designs or group not in DESIGN_GROUPS]
-    report.required_groups = list(dict.fromkeys([*core, *requested, *required_groups]))
-    validators = {}
+    requested = [
+        group
+        for namespace, doc in inventory.projects.items()
+        if namespace in namespaces
+        for group in doc.value["requiredChecks"]
+        if group not in RETIRED_DESIGN_GROUPS
+    ]
+    report.required_groups = list(dict.fromkeys([*CORE_GROUPS, *requested, *required_groups]))
     try:
-        # These references are additional lock inputs. Build their inventory
-        # before evaluating call arguments or reading a supplied lock.
-        for alias in sorted(inventory.selected_aliases):
-            artifact = inventory.artifacts.get(alias)
-            if artifact and artifact.kind in {"component", "design"}:
-                validators[alias] = check_interface(inventory, artifact)
         if adapter_manifests:
             discover_capabilities(inventory, adapter_manifests, verified_release)
         if locked or lock is not None:
             from .locks import verify_lock
             verify_lock(inventory, lock, locked=locked)
-        edge_count = 0
-        for alias in sorted(inventory.selected_aliases):
-            artifact = inventory.artifacts.get(alias)
-            if artifact and artifact.kind == "design":
-                edge_count = _check_design(inventory, artifact, validators, edge_count)
         for alias in sorted(inventory.selected_aliases):
             artifact = inventory.artifacts.get(alias)
             if artifact and artifact.kind == "policy":

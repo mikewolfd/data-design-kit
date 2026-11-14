@@ -25,29 +25,9 @@
       "catalogId": "urn:example:commerce:dataset:daily-revenue",
       "role": "derived"
     },
-    "read-orders": {
-      "kind": "component",
-      "path": "components/read-orders.ddk.json"
-    },
     "summarize": {
-      "kind": "component",
-      "path": "components/summarize.ddk.json"
-    },
-    "review-adjustments": {
-      "kind": "component",
-      "path": "components/review-adjustments.ddk.json"
-    },
-    "daily-revenue-design": {
-      "kind": "design",
-      "path": "designs/daily-revenue.ddk.json"
-    },
-    "order-preview-design": {
-      "kind": "design",
-      "path": "designs/order-preview.ddk.json"
-    },
-    "reviewed-revenue-design": {
-      "kind": "design",
-      "path": "designs/reviewed-revenue.ddk.json"
+      "kind": "job",
+      "path": "transforms/summarize.ddk.json"
     },
     "amount-cents": {
       "kind": "definition",
@@ -66,8 +46,6 @@
   "requiredChecks": [
     "core.documents",
     "core.references",
-    "core.graph",
-    "core.calls",
     "core.datasets",
     "core.policies"
   ],

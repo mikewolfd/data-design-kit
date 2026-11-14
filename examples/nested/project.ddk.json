@@ -4,7 +4,10 @@
   "id": "urn:example:register:project",
   "version": "1.0.0",
   "requiredChecks": [
-    "core.documents", "core.references", "core.graph", "core.calls", "core.datasets", "core.policies",
+    "core.documents",
+    "core.references",
+    "core.datasets",
+    "core.policies",
     "catalog.relationships"
   ],
   "artifacts": {
@@ -28,8 +31,24 @@
         "kind": "key",
         "scope": "dataset_version",
         "fields": [
-          {"path": [{"field": "record.id"}], "virtual": false, "physicalType": "binary"},
-          {"path": [{"field": "issued_on"}], "virtual": false, "physicalType": "date"}
+          {
+            "path": [
+              {
+                "field": "record.id"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "binary"
+          },
+          {
+            "path": [
+              {
+                "field": "issued_on"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "date"
+          }
         ],
         "meaning": "The publisher can reuse the binary record number on different dates."
       },
@@ -38,7 +57,15 @@
         "kind": "row_position",
         "scope": "release",
         "fields": [
-          {"path": [{"field": "$position"}], "virtual": true, "physicalType": "integer"}
+          {
+            "path": [
+              {
+                "field": "$position"
+              }
+            ],
+            "virtual": true,
+            "physicalType": "integer"
+          }
         ],
         "meaning": "The release reader assigns a position in this exact release."
       }
@@ -49,15 +76,43 @@
         "source": {
           "dataset": "register",
           "paths": [
-            [{"field": "citations"}, {"each": true}, {"field": "record.id"}],
-            [{"field": "citations"}, {"each": true}, {"field": "issued_on"}]
+            [
+              {
+                "field": "citations"
+              },
+              {
+                "each": true
+              },
+              {
+                "field": "record.id"
+              }
+            ],
+            [
+              {
+                "field": "citations"
+              },
+              {
+                "each": true
+              },
+              {
+                "field": "issued_on"
+              }
+            ]
           ]
         },
         "target": {
           "dataset": "register",
           "paths": [
-            [{"field": "record.id"}],
-            [{"field": "issued_on"}]
+            [
+              {
+                "field": "record.id"
+              }
+            ],
+            [
+              {
+                "field": "issued_on"
+              }
+            ]
           ]
         },
         "match": "equal",
@@ -69,8 +124,26 @@
       },
       {
         "id": "urn:example:register:relationship:next",
-        "source": {"dataset": "register", "paths": [[{"field": "next_position"}]]},
-        "target": {"dataset": "register", "paths": [[{"field": "$position"}]]},
+        "source": {
+          "dataset": "register",
+          "paths": [
+            [
+              {
+                "field": "next_position"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "register",
+          "paths": [
+            [
+              {
+                "field": "$position"
+              }
+            ]
+          ]
+        },
         "match": "equal",
         "cardinality": "unknown",
         "scope": "same_release",

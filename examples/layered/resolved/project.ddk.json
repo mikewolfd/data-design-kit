@@ -20,7 +20,7 @@
       }
     },
     "resolve-stations": {
-      "kind": "component",
+      "kind": "job",
       "path": "resolve-stations.ddk.json"
     },
     "stations-product": {
@@ -36,8 +36,6 @@
   "requiredChecks": [
     "core.documents",
     "core.references",
-    "core.graph",
-    "core.calls",
     "core.datasets",
     "core.policies"
   ],

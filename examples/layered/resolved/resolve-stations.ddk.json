@@ -1,22 +1,13 @@
 {
   "specVersion": "0.1",
-  "kind": "component",
+  "kind": "job",
   "id": "urn:example:layered:resolve-stations",
   "version": "1.0.0",
-  "role": "transform",
-  "parameters": {
-    "type": "object",
-    "properties": {},
-    "additionalProperties": false
-  },
+  "jobSpec": "resolve-stations.job.json",
   "inputs": {
-    "readings": {
-      "dataset": "source/readings"
-    }
+    "readings": "source/readings"
   },
   "outputs": {
-    "stations": {
-      "dataset": "stations"
-    }
+    "rows": "stations"
   }
 }

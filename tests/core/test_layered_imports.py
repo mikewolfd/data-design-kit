@@ -116,16 +116,6 @@ def _upward_recipe(root):
     return "source/project.ddk.json", "/catalog/recipes/0/inputs/stations"
 
 
-def _upward_production(root):
-    component = json.loads((root / "resolved/resolve-stations.ddk.json").read_bytes())
-    component.update(id="urn:test:upward-component", inputs={"summary": {"dataset": "/product/station-summary"}},
-                     outputs={"files": {"dataset": "station-files"}})
-    (root / "capture/upward.ddk.json").write_text(json.dumps(component))
-    edit(root / "capture/project.ddk.json", lambda project: project["artifacts"].update(
-        upward={"kind": "component", "path": "upward.ddk.json"}))
-    return "capture/upward.ddk.json", "/inputs/summary"
-
-
 def _upward_job(root):
     job = {
         "specVersion": "0.1", "kind": "job", "id": "urn:test:upward-job", "version": "1.0.0",
@@ -139,7 +129,7 @@ def _upward_job(root):
     return "capture/upward-job.ddk.json", "/inputs/summary"
 
 
-@pytest.mark.parametrize("mutate", [_upward_port, _upward_relationship, _upward_recipe, _upward_production, _upward_job])
+@pytest.mark.parametrize("mutate", [_upward_port, _upward_relationship, _upward_recipe, _upward_job])
 def test_layer_order_fails_each_dependency_kind_that_points_upward(layered, mutate):
     path, pointer = mutate(layered)
     report = check(layered, "failed")

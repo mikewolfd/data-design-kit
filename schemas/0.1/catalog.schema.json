@@ -1772,8 +1772,6 @@
         },
         "kind": {
           "enum": [
-            "component",
-            "design",
             "job"
           ]
         },

@@ -1,0 +1,57 @@
+{
+  "id": "urn:example:summarize",
+  "scratch": "scratch",
+  "inputs": [
+    {
+      "kind": "parquet",
+      "name": "orders",
+      "path": "inputs/orders.parquet"
+    },
+    {
+      "kind": "parquet",
+      "name": "customers",
+      "path": "inputs/customers.parquet"
+    }
+  ],
+  "steps": [
+    {
+      "name": "revenue",
+      "sql": "-- Independently authored example. Compile this through the chosen producer;\n-- fixture tests must consume the saved plan rather than rerun this SQL.\nSELECT o.order_day, c.region, COALESCE(SUM(o.amount_cents), CAST(0 AS BIGINT)) AS amount_cents\nFROM orders AS o\nINNER JOIN customers AS c ON o.customer_id = c.customer_id\nWHERE o.status <> 'cancelled'\nGROUP BY o.order_day, c.region\n",
+      "materialize": true
+    }
+  ],
+  "outputs": [
+    {
+      "name": "daily_revenue",
+      "path": "outputs/daily_revenue.parquet",
+      "sql": "SELECT order_day, region, amount_cents FROM revenue",
+      "settings": {
+        "profile": "whole",
+        "row_group_rows": 8192,
+        "order_by": [
+          {
+            "field": "order_day",
+            "direction": "asc",
+            "nulls": "nulls_last"
+          },
+          {
+            "field": "region",
+            "direction": "asc",
+            "nulls": "nulls_last"
+          }
+        ],
+        "columns": [
+          "order_day",
+          "region",
+          "amount_cents"
+        ],
+        "dictionary_columns": [],
+        "delta_columns": [],
+        "key_column": null,
+        "created_by": "ddk-commerce-example",
+        "footer_limit": 1048576
+      }
+    }
+  ],
+  "queries": []
+}

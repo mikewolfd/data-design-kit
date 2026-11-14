@@ -10,8 +10,8 @@ import pytest
 
 from ddk.capabilities import read_capability_manifests
 from ddk.capability_evidence import admit_release_capabilities
+from ddk.catalog import assemble_catalog
 from ddk.core import check_project
-from ddk.execution import build_project
 from ddk.evidence_locations import EvidenceDirectory
 from ddk.locks import lock_project
 
@@ -155,20 +155,10 @@ def test_offline_manifest_discovery_does_not_import_native_tools_and_adapter_inj
     assert any(item["role"] == "capability" and item["path"] == manifest.name for item in lock["files"])
     assert check_project(project, lock=lock, locked=True, adapter_manifests=[manifest])["decision"] == "passed"
 
-    class InjectedPlanService:
-        evidence_dir = tmp_path
-
-        def __init__(self):
-            self.requests = []
-
-        def prepare(self, request):
-            self.requests.append(request)
-            return {"status": "not_submitted", "reason": "Deliberate injected adapter refusal."}
-
-    injected = InjectedPlanService()
-    output = tmp_path / "bundle"
-    result = build_project(project, "summarize", runtime=injected, output=output, formats=("sql",))
-    assert len(injected.requests) == 1
-    assert injected.requests[0]["calculation"]["format"] == "sql"
-    assert result["decision"] == "incomplete"
-    assert not output.exists()
+    # Missing explicit --docspec keeps execution and recipe SQL checking incomplete without importing native adapters.
+    unconfigured_exec = check_project(project, required_groups=("execute.docspec-job",))
+    assert unconfigured_exec["decision"] == "incomplete"
+    assert any(c["group"] == "execute.docspec-job" and c["status"] == "not_run" for c in unconfigured_exec["checks"])
+    unconfigured = assemble_catalog(project, required_groups=("catalog.recipes", "catalog.jobs"))
+    assert unconfigured.report["decision"] == "incomplete"
+    assert any(c["group"] == "catalog.recipes" and c["status"] == "not_run" for c in unconfigured.report["checks"])

@@ -252,15 +252,6 @@ def _layer_edges(inventory):
                 yield ("production input", f"job {alias} input {name}", artifact.namespace, target.alias,
                        site(artifact.path, ("inputs", name)))
             continue
-        group = {"component": "inputs", "design": "sources"}.get(artifact.kind)
-        for name, member in sorted(artifact.value.get(group, {}).items()) if group else ():
-            try:
-                target = inventory.resolve(member["dataset"], artifact.namespace, "dataset")
-            except DocumentError as exc:
-                yield f"Production {alias}: {exc}"
-                continue
-            yield ("production input", f"{artifact.kind} {alias} input {name}", artifact.namespace, target.alias,
-                   site(artifact.path, (group, name)))
 
 
 def _layer_order(inventory, artifact, rule, subject, where):

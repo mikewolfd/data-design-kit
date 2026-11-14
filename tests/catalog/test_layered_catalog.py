@@ -228,36 +228,25 @@ def test_public_extension_values_are_checked_by_their_path_like_parts(layered, t
     assert result.report["decision"] == decision, result.local_report
 
 
-DESIGN_GROUPS = {"core.graph", "core.calls"}
-
-
-def _drop_design_groups(layered):
-    for path in layered.glob("**/project.ddk.json"):
-        _edit(path, lambda value: value.update(requiredChecks=[
-            group for group in value["requiredChecks"] if group not in DESIGN_GROUPS]))
-
-
-def test_catalog_only_map_needs_no_component_or_design(layered):
-    """DDK-CONF-005 and DDK-CHECK-002: without components or designs, a map lists only the groups it uses."""
+def test_catalog_only_map_needs_no_job_declaration(layered):
+    """DDK-CONF-005 and DDK-CHECK-002: without jobs, a layered map checks only the 4 core groups."""
     _edit(layered / "resolved" / "project.ddk.json", lambda value: value["artifacts"].pop("resolve-stations"))
     (layered / "resolved" / "resolve-stations.ddk.json").unlink()
-    _drop_design_groups(layered)
     report = check_project(layered / "project.ddk.json")
     assert report["decision"] == "passed"
     assert {"core.documents", "core.policies"} <= {item["group"] for item in report["checks"]}
-    assert not DESIGN_GROUPS & {item["group"] for item in report["checks"]}
-    assert not DESIGN_GROUPS & set(report["coverage"]["requestedGroups"])
+    assert not ({"core.graph", "core.calls"} & {item["group"] for item in report["checks"]})
+    assert not ({"core.graph", "core.calls"} & set(report["coverage"]["requestedGroups"]))
     result = assemble_catalog(layered / "project.ddk.json", exports=("dcat",), required_groups=("catalog.dcat",))
     assert result.report["decision"] == "passed"
 
 
-def test_design_groups_stay_required_while_a_component_is_declared(layered):
-    """DDK-CHECK-002: omitting core.graph and core.calls does not skip them while the scope declares a component."""
-    _drop_design_groups(layered)
+def test_greenfield_layered_map_rejects_retired_component_kind(layered):
+    """DDK-CONF-005 and DDK-VERSION-003: retired component artifacts are rejected cleanly in greenfield."""
+    _edit(layered / "resolved" / "project.ddk.json", lambda value: value["artifacts"]["resolve-stations"].update(kind="component"))
     report = check_project(layered / "project.ddk.json")
-    assert report["decision"] == "passed"
-    assert DESIGN_GROUPS <= set(report["coverage"]["requestedGroups"])
-    assert any(item["group"] == "core.calls" and item["required"] for item in report["checks"])
+    assert report["decision"] == "failed"
+    assert any("DOC-SCHEMA" == d["code"] for c in report["checks"] for d in c["diagnostics"])
 
 
 def test_run_naming_its_docspec_job_has_no_production_yet(tmp_path):

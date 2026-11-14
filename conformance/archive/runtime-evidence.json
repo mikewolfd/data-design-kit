@@ -1,0 +1,22 @@
+{
+  "specification": "DDK 0.1",
+  "scope": "DocSpec preparation, bounded SQL, saved Substrait, exact native reads, local source-only managed Build and Update, retained whole-job execution, input custody and producer prerequisites. SDK3 installed qualification covers the exact current local tuple, including host process placement via POSIX stand-ins. Prior source, SDK2 and dev5 results retain their original identities.",
+  "status": "archived-phase2",
+  "cases": [
+    {
+      "id": "CASE-ADAPTER-006",
+      "coverage": "unexercised",
+      "gap": "The pinned consumer ran the saved plan. No compatible independent loose-mode validator ran on those bytes."
+    },
+    {
+      "id": "CASE-ADAPTER-009",
+      "coverage": "exercised",
+      "tests": [
+        "tests/test_cli.py::test_bundle_interruption_after_native_binary_preserves_previous_outputs",
+        "tests/test_cli.py::test_cli_004_two_exports_preserve_previous_complete_bundle",
+        "tests/test_cli.py::test_build_preserves_unmanaged_and_modified_prior_bundle_contents"
+      ],
+      "scopeNote": "A create-only collision interrupts the native export after writing its first staged output. The prior complete bundle remains byte-identical."
+    }
+  ]
+}

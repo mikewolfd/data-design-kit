@@ -1,0 +1,53 @@
+{
+  "specification": "DDK 0.1",
+  "scope": "Native quality, local file intake and ingestion, independent fixtures, and the connected local stack demonstration.",
+  "status": "archived-phase2",
+  "cases": [
+    {
+      "id": "CASE-ADAPTER-004",
+      "coverage": "exercised",
+      "tests": [
+        "tests/test_native_tools.py::test_dlt_empty_schema_and_discard_counts",
+        "tests/test_native_tools.py::test_dlt_freeze_and_exact_native_job_inventory"
+      ]
+    },
+    {
+      "id": "CASE-ADAPTER-007",
+      "coverage": "exercised",
+      "tests": [
+        "tests/test_fixtures.py::test_duplicate_rows_and_boolean_identity",
+        "tests/test_fixtures.py::test_tolerance_requires_a_complete_multiset_assignment"
+      ]
+    },
+    {
+      "id": "CASE-ADAPTER-010",
+      "coverage": "exercised",
+      "tests": [
+        "tests/test_connected_workflow.py::test_connected_staged_saved_plan_quality_catalog_reader",
+        "tests/test_connected_workflow.py::test_duplicate_binding_origin_is_rejected_before_any_native_call"
+      ]
+    },
+    {
+      "id": "CASE-GITHUB-FRICTIONLESS-ERRORS",
+      "coverage": "exercised",
+      "tests": [
+        "tests/test_native_tools.py::test_frictionless_check_start_errors_never_claim_complete_coverage"
+      ]
+    },
+    {
+      "id": "CASE-GITHUB-DLT-NESTED",
+      "coverage": "unexercised",
+      "gap": "Nested dlt ingestion is not a claimed mapping; required nested requests remain unavailable."
+    },
+    {
+      "id": "CASE-GITHUB-VALIDATOR-TUPLE",
+      "coverage": "unexercised",
+      "gap": "No compatible standalone validator tuple is claimed. Standard validity remains unknown."
+    },
+    {
+      "id": "CASE-PORTABILITY-SAME-BYTES",
+      "coverage": "unexercised",
+      "gap": "Only the named DocSpec/DataFusion consumer is claimed. Second-engine saved-byte portability remains not_run."
+    }
+  ]
+}

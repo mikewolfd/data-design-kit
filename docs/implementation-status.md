@@ -53,22 +53,20 @@ The [SDK3 guide](local-release-integrated-3.md) binds its installed claims to so
 
 ## Commands
 
-The CLI exposes `check`, `impact`, `lock`, `build`, `test`, and `catalog`. The additional `files`, `stage`, `quality`, and `managed` commands require explicit requests and tool selection. `--format json` returns one report; exit codes are 0 passed, 1 failed, 2 incomplete, 3 operational error, and 64 invalid usage.
+Following the `ddk-aw0v` Phase 2 greenfield cutover ([greenfield-surface-map.md](greenfield-surface-map.md)), the CLI exposes `check`, `impact`, `catalog`, and `managed` (`build`, `test`, `lock`, `files`, `stage`, and `quality` are retired and fail with exit `64` / `CLI-USAGE`). `--format json` returns one report; exit codes are 0 passed, 1 failed, 2 incomplete, 3 operational error, and 64 invalid usage.
 
-Invoke the source checkout with its `src` directory on `PYTHONPATH`, or use the independently built local wheel. The offline environment needs the pinned JSON Schema libraries. Development lock creation additionally requires the installed source commit and wheel digest: a checkout or installation without those records returns incomplete without writing a lock. Ordinary unlocked checks remain available. Native tools run in a separately selected environment through `--tool-python`; DocSpec requires `--docspec` and an explicit `--limits` file.
+Invoke the source checkout with its `src` directory on `PYTHONPATH`, or use the independently built local wheel. The offline environment needs the pinned JSON Schema libraries. Ordinary unlocked checks remain available. Native tools run in a separately selected environment through `--tool-python`; DocSpec requires `--docspec` and an explicit `--limits` file.
 
-The [current portable instructions](local-release-integrated-3.md#portable-package) use the bundled installer, captured dependency locks and a separate verified wheelhouse. The installer retains the wheel identity needed by development locks. The bundled native executables are qualified on macOS arm64 with Python 3.12.13; other platforms require separate builds and qualification.
+The [current portable instructions](local-release-integrated-3.md#portable-package) use the bundled installer, captured dependency locks and a separate verified wheelhouse. The installer retains the wheel identity needed by catalog locks. The bundled native executables are qualified on macOS arm64 with Python 3.12.13; other platforms require separate builds and qualification.
 
 ```sh
 ddk check examples/commerce/project.ddk.json --format json
-ddk lock examples/commerce/project.ddk.json --output /outside/repository/project.lock.json
-ddk check examples/commerce/project.ddk.json --lock /outside/repository/project.lock.json --locked
 ddk impact --base /baseline/project.ddk.json --candidate /candidate/project.ddk.json
+ddk catalog examples/commerce/project.ddk.json --metadata examples/commerce/catalog/metadata.example.json --metadata-adapter local --current-selection https://data.example.org/commerce public-revenue --export dcat --export openlineage --output /outside/repository/catalog
+ddk managed --help
 ```
 
-`test --fixture` materializes independent fixture rows as typed Parquet. `test --bindings` checks the selected local file bindings, validates and stages CSV, and records injected reader outputs. Use `--output` to retain the entire run outside the repository. Successful default fixture runs remove their own temporary files; failed runs retain evidence and report its location.
-
-`build --component summarize` prepares declared schemas and produces an identified SQL/Substrait bundle without running the transformation. `catalog --metadata ... --metadata-adapter local` reads owner receipts and generates the explicitly requested `dcat` and `openlineage` exports. Catalog refresh does not open data payloads.
+`catalog --metadata ... --metadata-adapter local` reads owner receipts (including `stepPlans` for saved Substrait steps) and generates `catalog.ddk.json`, `catalog.lock.json`, and requested `dcat`, `graph`, `rml`, and `openlineage` exports without opening data payloads.
 
 Portable evidence rechecking requires disjoint captured and copied roots and preserves the original receipt bytes. The acceptance check opened zero files from the original tree and regenerated an identical qualification report. Use `ddk.documents.read_json` for programmatic evidence loading so exact JSON numbers retain their values. This historical recheck and the fresh four-case native replay establish separate results.
 

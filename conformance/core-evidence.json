@@ -65,8 +65,7 @@
     {
       "id": "CASE-SYNTAX-003",
       "tests": [
-        "tests/core/test_case_coverage.py::test_unknown_property_and_legacy_runtime_configuration_are_rejected",
-        "tests/core/test_core.py::test_defaults_are_not_arguments_and_independent_exports_continue"
+        "tests/core/test_case_coverage.py::test_unknown_property_and_legacy_runtime_configuration_are_rejected"
       ],
       "coverage": "exercised"
     },
@@ -74,7 +73,7 @@
       "id": "CASE-SYNTAX-004",
       "tests": [
         "tests/core/test_core.py::test_symbolic_containment",
-        "tests/core/test_core.py::test_missing_producer_blocks_dependent_export_only"
+        "tests/core/test_core.py::test_value_comparison_exact_numeric_and_boolean_semantics"
       ],
       "coverage": "exercised"
     },
@@ -110,113 +109,6 @@
       "id": "CASE-REF-005",
       "tests": [
         "tests/core/test_case_coverage.py::test_selected_import_leaves_other_consumer_namespace_uncovered"
-      ],
-      "coverage": "exercised"
-    },
-    {
-      "id": "CASE-CALL-001",
-      "tests": [
-        "tests/core/test_core.py::test_offline_core_does_not_open_implementation"
-      ],
-      "coverage": "exercised"
-    },
-    {
-      "id": "CASE-CALL-002",
-      "tests": [
-        "tests/core/test_case_coverage.py::test_named_ports_missing_and_unexpected"
-      ],
-      "coverage": "exercised"
-    },
-    {
-      "id": "CASE-CALL-003",
-      "tests": [
-        "tests/core/test_core.py::test_literal_objects_keep_reserved_looking_keys_as_data"
-      ],
-      "coverage": "exercised"
-    },
-    {
-      "id": "CASE-CALL-004",
-      "tests": [
-        "tests/core/test_core.py::test_defaults_are_not_arguments_and_independent_exports_continue"
-      ],
-      "coverage": "exercised"
-    },
-    {
-      "id": "CASE-CALL-005",
-      "tests": [
-        "tests/core/test_case_coverage.py::test_symbolic_bounds_are_checked_at_a_call",
-        "tests/core/test_core.py::test_symbolic_containment"
-      ],
-      "coverage": "exercised"
-    },
-    {
-      "id": "CASE-CALL-006",
-      "tests": [
-        "tests/core/test_core.py::test_literal_condition_and_symbolic_whole_object_are_distinct"
-      ],
-      "coverage": "exercised"
-    },
-    {
-      "id": "CASE-DATA-001",
-      "tests": [
-        "tests/core/test_case_coverage.py::test_nullable_consumer_column_still_has_to_be_present"
-      ],
-      "coverage": "exercised"
-    },
-    {
-      "id": "CASE-DATA-002",
-      "tests": [
-        "tests/core/test_case_coverage.py::test_declared_nullability_and_enum_values_outweigh_enum_labels"
-      ],
-      "coverage": "exercised"
-    },
-    {
-      "id": "CASE-DATA-003",
-      "tests": [
-        "tests/core/test_case_coverage.py::test_required_physical_type_is_unknown_with_declared_evidence"
-      ],
-      "coverage": "exercised"
-    },
-    {
-      "id": "CASE-DATA-004",
-      "tests": [
-        "tests/core/test_case_coverage.py::test_uniqueness_stays_a_declared_assumption"
-      ],
-      "coverage": "exercised"
-    },
-    {
-      "id": "CASE-DATA-005",
-      "tests": [
-        "tests/core/test_core.py::test_dataset_aggregates_independent_failure_and_unknown"
-      ],
-      "coverage": "exercised"
-    },
-    {
-      "id": "CASE-GRAPH-001",
-      "tests": [
-        "tests/core/test_case_coverage.py::test_two_step_cycle_and_nonexistent_output_are_independently_reported",
-        "tests/core/test_core.py::test_graph_cycle_preserves_independent_work"
-      ],
-      "coverage": "exercised"
-    },
-    {
-      "id": "CASE-GRAPH-002",
-      "tests": [
-        "tests/core/test_case_coverage.py::test_two_exports_get_separate_results_in_one_design"
-      ],
-      "coverage": "exercised"
-    },
-    {
-      "id": "CASE-GRAPH-003",
-      "tests": [
-        "tests/core/test_core.py::test_unknown_required_profile_has_independent_instances"
-      ],
-      "coverage": "exercised"
-    },
-    {
-      "id": "CASE-GRAPH-004",
-      "tests": [
-        "tests/core/test_core.py::test_missing_producer_blocks_dependent_export_only"
       ],
       "coverage": "exercised"
     },
@@ -273,8 +165,9 @@
     {
       "id": "CASE-CHECK-002-CATALOG-ONLY-GROUPS",
       "tests": [
-        "tests/catalog/test_layered_catalog.py::test_catalog_only_map_needs_no_component_or_design",
-        "tests/catalog/test_layered_catalog.py::test_design_groups_stay_required_while_a_component_is_declared"
+        "tests/catalog/test_layered_catalog.py::test_catalog_only_map_needs_no_job_declaration",
+        "tests/core/test_core.py::test_greenfield_rejects_retired_artifact_kinds",
+        "tests/catalog/test_layered_catalog.py::test_greenfield_layered_map_rejects_retired_component_kind"
       ],
       "coverage": "exercised"
     },
@@ -288,21 +181,14 @@
     {
       "id": "CASE-IMPACT-001",
       "tests": [
-        "tests/core/test_inventory_impact.py::test_impact_keeps_removed_edge_and_same_version_bytes"
+        "tests/core/test_inventory_impact.py::test_impact_keeps_same_version_bytes_and_formatting"
       ],
       "coverage": "exercised"
     },
     {
       "id": "CASE-IMPACT-002",
       "tests": [
-        "tests/core/test_inventory_impact.py::test_impact_reader_change_lists_three_consumers_and_direction"
-      ],
-      "coverage": "exercised"
-    },
-    {
-      "id": "CASE-IMPACT-003",
-      "tests": [
-        "tests/core/test_inventory_impact.py::test_impact_detects_new_required_argument_and_weaker_output"
+        "tests/core/test_inventory_impact.py::test_impact_definition_change_lists_downstream_consumers_and_obligations"
       ],
       "coverage": "exercised"
     },
@@ -349,7 +235,8 @@
     {
       "id": "CASE-RESULT-001",
       "tests": [
-        "tests/core/test_case_coverage.py::test_required_physical_type_is_unknown_with_declared_evidence"
+        "tests/core/test_case_coverage.py::test_unknown_policy_rule_sets_reason_required_applicable_and_declared_evidence",
+        "tests/core/test_core.py::test_dataset_compare_aggregates_independent_failure_and_unknown"
       ],
       "coverage": "exercised"
     },
@@ -402,7 +289,7 @@
     {
       "id": "CASE-CLI-003",
       "tests": [
-        "tests/test_cli.py::test_cli_003_progress_is_stderr_and_invalid_call_is_one_json_report"
+        "tests/test_cli.py::test_cli_003_progress_is_stderr_and_invalid_job_is_one_json_report"
       ],
       "coverage": "exercised"
     },
@@ -410,7 +297,7 @@
       "id": "CASE-CLI-004",
       "coverage": "exercised",
       "tests": [
-        "tests/test_cli.py::test_cli_004_two_exports_preserve_previous_complete_bundle"
+        "tests/test_cli.py::test_cli_004_unavailable_export_and_incomplete_catalog_preserve_prior_output"
       ]
     },
     {
@@ -492,20 +379,6 @@
       "id": "CASE-ARCH-OFFLINE-INJECTION",
       "tests": [
         "tests/core/test_capabilities.py::test_offline_manifest_discovery_does_not_import_native_tools_and_adapter_injection_is_explicit"
-      ],
-      "coverage": "exercised"
-    },
-    {
-      "id": "CASE-IMPLEMENTATION-SEPARATION",
-      "tests": [
-        "tests/core/test_core.py::test_offline_core_does_not_open_implementation"
-      ],
-      "coverage": "exercised"
-    },
-    {
-      "id": "CASE-IMPLEMENTATION-LEGACY-CONFIG",
-      "tests": [
-        "tests/core/test_case_coverage.py::test_unknown_property_and_legacy_runtime_configuration_are_rejected"
       ],
       "coverage": "exercised"
     },
@@ -706,6 +579,22 @@
       "coverage": "exercised",
       "tests": [
         "tests/core/test_status_vocabulary.py::test_active_status_grants_zero_read_query_selection_or_qualification_authority"
+      ]
+    },
+    {
+      "id": "CASE-CLI-DROPPED-REFUSAL",
+      "coverage": "exercised",
+      "tests": [
+        "tests/test_cli.py::test_cli_help_exposes_only_greenfield_subcommands",
+        "tests/test_cli.py::test_dropped_cli_commands_refuse_as_unrecognized"
+      ]
+    },
+    {
+      "id": "CASE-SCHEMA-RETIRED-REFUSAL",
+      "coverage": "exercised",
+      "tests": [
+        "tests/core/test_core.py::test_greenfield_rejects_retired_artifact_kinds",
+        "tests/catalog/test_layered_catalog.py::test_greenfield_layered_map_rejects_retired_component_kind"
       ]
     }
   ]

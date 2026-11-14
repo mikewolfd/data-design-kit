@@ -87,9 +87,9 @@ A conforming product MUST identify its specification version and claimed product
 <a id="DDK-CONF-002"></a>
 ### DDK-CONF-002 — Required profiles
 
-`core` is mandatory for a core checker. Command-selected profiles are `impact`, `catalog`, `catalog.dcat`, `catalog.graph`, `catalog.rml`, `lineage.openlineage`, `odcs-cli`, `files.frictionless`, `ingest.dlt`, `plan.docspec-sql`, `execute.docspec-job`, `runtime.docspec-managed`, `plan.datafusion`, `plan.substrait-validator`, `test.fixtures`, and `test.portability`. The `catalog` profile includes ODPS resolution and the checks in Section 19. `plan.datafusion` covers saved Substrait production and consumption through DocSpec. The first product release has a separate profile requirement in DDK-VERSION-003.
+`core` is mandatory for a core checker. Command-selected active profiles are `impact`, `catalog`, `catalog.dcat`, `catalog.definitions`, `catalog.definitions-only`, `catalog.graph`, `catalog.jobs`, `catalog.recipes`, `catalog.rml`, `lineage.openlineage`, `odcs-cli`, `plan.docspec-sql`, `execute.docspec-job`, and `runtime.docspec-managed`. The `catalog` profile includes ODPS resolution and the checks in Section 19. Saved Substrait production and consumption qualify through `plan.docspec-sql` and `execute.docspec-job` via DocSpec job runs ([DDK-CATALOG-012](#DDK-CATALOG-012)). The first product release has a separate profile requirement in [DDK-VERSION-003](#DDK-VERSION-003).
 
-`core` operates on local declarations and a local schema registry. A checker MUST complete it without selecting an execution engine, importing component implementation modules, contacting databases, reading production rows, or using network access. `catalog` MUST support local generation from explicit metadata inputs without opening the data payloads they describe.
+`core` operates on local declarations and a local schema registry. A checker MUST complete it without selecting an execution engine, importing implementation modules, contacting databases, reading production rows, or using network access. `catalog` MUST support local generation from explicit metadata inputs without opening the data payloads they describe.
 
 <a id="DDK-CONF-003"></a>
 ### DDK-CONF-003 — Partial support
@@ -104,9 +104,9 @@ The schemas in `schemas/0.1/` define DDK document shapes. This specification def
 <a id="DDK-CONF-005"></a>
 ### DDK-CONF-005 — Product boundary
 
-DDK is an evidence-bound catalog: it resolves ODCS and ODPS definitions to exact versions and reports their origin, disclosure and check evidence, keeping `unknown` and `not_run` explicit. Project code owns transformations as SQL files that run as DocSpec job steps. DDK reads their declarations, job definitions and run records; it does not author transformations. Definition, policy, reference, result and run checks MUST NOT require a component, design, binding or fixture: DDK-CATALOG-005 binds each run to a component, design, or DocSpec job declaration under [DDK-CATALOG-012](#DDK-CATALOG-012).
+DDK is an evidence-bound catalog: it resolves ODCS and ODPS definitions to exact versions and reports their origin, disclosure and check evidence, keeping `unknown` and `not_run` explicit. Project code owns transformations as SQL files that run as DocSpec job steps. DDK reads their declarations, job definitions and run records; it does not author transformations. Definition, policy, reference, result and run checks MUST NOT require a component, design, binding or fixture: [DDK-CATALOG-005](#DDK-CATALOG-005) binds each run to a DocSpec job declaration under [DDK-CATALOG-012](#DDK-CATALOG-012).
 
-Sections 6, 8, 11 and 12, DDK-DATA-001 through DDK-DATA-005, DDK-ADAPTER-004 through DDK-ADAPTER-007, DDK-ADAPTER-009 and DDK-ADAPTER-010, and the `build` and `test` commands are frozen, with the profiles they define: `files.frictionless`, `ingest.dlt`, `plan.datafusion`, `plan.substrait-validator`, `test.fixtures` and `test.portability`. A frozen requirement keeps its text, cases and existing qualification and gains no new requirements. It is removed only after the replacement that [ADR-015](architecture-decisions.md#adr-015--keep-ddk-to-the-evidence-bound-catalog) names for it is live and qualified.
+Effective with the greenfield cutover ([ADR-015](architecture-decisions.md#adr-015--keep-ddk-to-the-evidence-bound-catalog)), the superseded framework surface is **archived** under `conformance/archive/`: Sections 6 and 8, `DDK-CALL-001` through `DDK-CALL-007`, `DDK-DATA-001` through `DDK-DATA-005`, `DDK-GRAPH-001` through `DDK-GRAPH-004`, `DDK-IMPACT-003`, `DDK-ADAPTER-004`, `DDK-ADAPTER-006`, `DDK-ADAPTER-007`, `DDK-ADAPTER-009`, `DDK-ADAPTER-010`, retired document kinds (`component`, `design`, `bundle`, `bindings`, `fixture`), dropped CLI subcommands (`build`, `test`, `lock`, `files`, `stage`, `quality`), and retired profiles (`files.frictionless`, `ingest.dlt`, `plan.datafusion`, `plan.substrait-validator`, `test.fixtures`, `test.portability`). Removed CLI subcommands MUST fail cleanly as unsupported usage (`CLI-USAGE` / exit `64`), and retired artifact kinds MUST be rejected by document and schema validation (`DOC-SCHEMA` / `DOC-KIND-UNSUPPORTED`). Saved Substrait production and consumption ([DDK-ADAPTER-005](#DDK-ADAPTER-005)) remain active through `plan.docspec-sql`, `execute.docspec-job`, and `DDK-CATALOG-012`.
 
 <a id="model"></a>
 ## 3. Terms and data model
@@ -114,7 +114,7 @@ Sections 6, 8, 11 and 12, DDK-DATA-001 through DDK-DATA-005, DDK-ADAPTER-004 thr
 | Term | Meaning |
 | --- | --- |
 | Project | An explicitly enumerated set of artifacts, imported projects, and requested checks. |
-| Artifact | A registered dataset, ODPS product, component, design, property definition, or policy document. |
+| Artifact | A registered dataset, ODPS product, property definition, policy, or DocSpec job document (`kind: dataset`, `definition`, `policy`, `product`, `job`). |
 | Dataset definition | One selected schema object from an ODCS document. |
 | Dataset identity | A stable catalog identifier shared by revisions of the same logical dataset. |
 | Data product | An ODPS definition with named ports linked to dataset definitions. |
@@ -216,11 +216,11 @@ A root project imports `shared/project.ddk.json` as `shared`. A design in the ro
 <a id="interfaces"></a>
 ## 6. Component interfaces and arguments
 
-*Frozen under [DDK-CONF-005](#DDK-CONF-005).*
+*Archived under [DDK-CONF-005](#DDK-CONF-005); preserved in `conformance/archive/` for historical record.*
 
 ### 6.1 Component document
 
-The component schema is [component.schema.json](../schemas/0.1/component.schema.json). `role` is `reader` or `transform`. `parameters` contains a JSON Schema object. `inputs` and `outputs` map named ports to dataset references. Inputs may be optional and may accept additional fields. Outputs describe promised datasets. `implementation` is optional and is interpreted only by explicitly invoked adapter profiles.
+The archived component schema is preserved at [conformance/archive/schemas/0.1/component.schema.json](../conformance/archive/schemas/0.1/component.schema.json). `role` was `reader` or `transform`. `parameters` contained a JSON Schema object. `inputs` and `outputs` mapped named ports to dataset references.
 
 <a id="DDK-CALL-001"></a>
 ### DDK-CALL-001 — Interface-only components
@@ -294,7 +294,7 @@ A dataset comparison MUST fail when any field relation is disproved or forbidden
 <a id="graphs"></a>
 ## 8. Design graphs and outputs
 
-*Frozen under [DDK-CONF-005](#DDK-CONF-005).* The design schema is [design.schema.json](../schemas/0.1/design.schema.json). A design declares its parameters, external `sources`, component `steps`, and named `exports`. A source is a dataset declaration, not evidence that actual rows exist. A step refers to a component and supplies named inputs and tagged arguments.
+*Archived under [DDK-CONF-005](#DDK-CONF-005).* The archived design schema is preserved at [conformance/archive/schemas/0.1/design.schema.json](../conformance/archive/schemas/0.1/design.schema.json). Transformations now execute as declared `job` productions under [DDK-CATALOG-012](#DDK-CATALOG-012).
 
 <a id="DDK-GRAPH-001"></a>
 ### DDK-GRAPH-001 — Reference and cycle checks
@@ -398,7 +398,7 @@ A stage MUST NOT consume an invalid prerequisite as if it were a valid empty obj
 <a id="DDK-CHECK-002"></a>
 ### DDK-CHECK-002 — Check inventory and selection
 
-The core groups are `core.documents`, `core.references`, `core.graph`, `core.calls`, `core.datasets`, and `core.policies`. A root project's `requiredChecks` MUST include `core.documents`, `core.references`, `core.datasets`, and `core.policies`. `core.graph` and `core.calls` are required whenever the loaded scope declares a component or design, whether or not a project lists them; a scope without either need not list them, and its report does not request them. Optional groups are listed in Section 15. A selection filter MUST include transitive prerequisites, MUST report excluded consumers, and MUST NOT be used to claim full-project coverage. An artifact with no applicable policy rules has a completed zero-rule inventory, not fabricated policy successes.
+The active core groups are `core.documents`, `core.references`, `core.datasets`, and `core.policies`. A root project's `requiredChecks` MUST include those four core groups (`core.graph` and `core.calls` are retired under [DDK-CONF-005](#DDK-CONF-005)). Optional groups are listed in Section 15 and Section 19. A selection filter MUST include transitive prerequisites, MUST report excluded consumers, and MUST NOT be used to claim full-project coverage. An artifact with no applicable policy rules has a completed zero-rule inventory, not fabricated policy successes.
 
 <a id="DDK-CHECK-003"></a>
 ### DDK-CHECK-003 — Bounded repeated work
@@ -427,7 +427,7 @@ The analyzer MUST find direct and transitive consumers of changed components, da
 <a id="DDK-IMPACT-003"></a>
 ### DDK-IMPACT-003 — Compatibility direction
 
-For component parameters and inputs, a backward-compatible candidate accepts at least the values and datasets accepted by the base. For promised outputs, candidate values MUST satisfy base consumer requirements. The analyzer MUST name the comparison direction and MUST apply its supported subset relation accordingly. Dataset-version classification delegated to Data Contract CLI MUST preserve the selected producer or consumer perspective and its original evidence. Unsupported general schema containment MUST remain `unknown`.
+*Archived under [DDK-CONF-005](#DDK-CONF-005).* Dataset and definition change-impact rules (`DDK-IMPACT-001`, `DDK-IMPACT-002`, `DDK-IMPACT-004`, and `DDK-CATALOG-010`) remain active.
 
 <a id="DDK-IMPACT-004"></a>
 ### DDK-IMPACT-004 — Overrides and scope limits
@@ -437,7 +437,7 @@ When non-weakening is requested for a shared definition or override, the analyze
 <a id="locks"></a>
 ## 12. Locks and reproducibility
 
-*Frozen under [DDK-CONF-005](#DDK-CONF-005).* The catalog lock is specified by [DDK-CATALOG-007](#DDK-CATALOG-007). The lock schema is [lock.schema.json](../schemas/0.1/lock.schema.json). Locks describe exact inputs; they are not a package registry or a secret store.
+*Active under [DDK-CATALOG-007](#DDK-CATALOG-007) for catalog locks (`catalog.lock.json`) and locked core verification; standalone `ddk lock` CLI subcommand is retired under [DDK-CONF-005](#DDK-CONF-005).* The lock schema is [lock.schema.json](../schemas/0.1/lock.schema.json). Locks describe exact inputs; they are not a package registry or a secret store.
 
 <a id="DDK-LOCK-001"></a>
 ### DDK-LOCK-001 — Byte inventory
@@ -542,7 +542,7 @@ The executable name is `ddk`. The source implementation exposes these commands; 
 <a id="DDK-CLI-001"></a>
 ### DDK-CLI-001 — Core commands
 
-An initial CLI MUST expose `check`, `impact`, `lock`, `build`, `test`, and `catalog`. `catalog` resolves product definitions and explicit native metadata inputs, then writes the requested catalog outputs and check report. `check` defaults to `core`. `impact` adds the impact profile and requires explicit base and candidate projects. Both `catalog` and `impact` accept repeatable `--peer-catalog <alias>=<dir>` bindings for imported peer catalogs ([DDK-CATALOG-015](#DDK-CATALOG-015)). `build` generates explicitly requested supported artifacts. `test` executes only explicitly selected tests and bindings. The default command path MUST NOT run ingestion or production transformations. Core invocation MUST accept a project path, optional lock path, `--locked`, output format, selection filter, and explicit additional permitted roots.
+The greenfield CLI MUST expose `check`, `impact`, `catalog`, and `managed`. Retired framework verbs (`build`, `test`, `lock`, `files`, `stage`, `quality`) MUST NOT be exposed and MUST fail cleanly as invalid usage (`CLI-USAGE` / exit `64`). `catalog` resolves product definitions, recipes/jobs, and explicit native metadata inputs, then writes the requested catalog outputs, `catalog.lock.json`, and check report. `check` defaults to `core`. `impact` adds the impact profile and requires explicit base and candidate projects. Both `catalog` and `impact` accept repeatable `--peer-catalog <alias>=<dir>` bindings for imported peer catalogs ([DDK-CATALOG-015](#DDK-CATALOG-015)). `managed` exposes DocSpec-managed dataset operation inspection and reconciliation. The default command path MUST NOT run ingestion or production transformations. Core invocation MUST accept a project path, optional lock path, `--locked`, output format, selection filter, and explicit additional permitted roots.
 
 <a id="DDK-CLI-002"></a>
 ### DDK-CLI-002 — Exit codes
@@ -563,12 +563,9 @@ Commands MUST allow additional required check groups without editing project fil
 
 ```sh
 ddk check examples/commerce/project.ddk.json --format json
-ddk lock examples/commerce/project.ddk.json --output project.ddk.lock.json
-ddk check examples/commerce/project.ddk.json --locked --lock project.ddk.lock.json
 ddk impact --base base/project.ddk.json --candidate candidate/project.ddk.json
-ddk build examples/commerce/project.ddk.json --require plan.output --output build/revenue
-ddk test examples/commerce/project.ddk.json --bindings examples/commerce/bindings.ddk.json --require test.fixtures
-ddk catalog examples/commerce/project.ddk.json --metadata examples/commerce/catalog/metadata.example.json --metadata-adapter example-commerce-metadata --current-selection https://data.example.org/commerce public-revenue --export dcat --export openlineage --output build/catalog
+ddk catalog examples/commerce/project.ddk.json --metadata examples/commerce/catalog/metadata.example.json --metadata-adapter local --current-selection https://data.example.org/commerce public-revenue --export dcat --export openlineage --output build/catalog
+ddk managed --help
 ```
 
 <a id="integrations"></a>
@@ -616,37 +613,37 @@ The initial ODCS adapter MUST use the public ODCS 3.2.0 schema and preserve Data
 <a id="DDK-ADAPTER-004"></a>
 ### DDK-ADAPTER-004 — Files and ingestion
 
-*Frozen under [DDK-CONF-005](#DDK-CONF-005).* The Frictionless adapter MUST keep structural file checks separate from transformations and preserve its missing-value and constraint semantics. The dlt adapter MUST distinguish column declarations from schema-evolution policies and MUST identify the dataset stage to which each applies. A discard policy MUST record discarded counts when available and MUST NOT claim to have quarantined rows unless an explicit implementation saved them. Staged outputs MUST be associated with the load identifier and exact snapshot used by subsequent checks.
+*Archived under [DDK-CONF-005](#DDK-CONF-005).* Standalone `files.frictionless` and `ingest.dlt` framework profiles (`files`, `stage`) are retired and preserved in `conformance/archive/`.
 
 <a id="DDK-ADAPTER-005"></a>
 ### DDK-ADAPTER-005 — Substrait production and consumption
 
-*Frozen under [DDK-CONF-005](#DDK-CONF-005).* An adapter claiming Substrait support MUST identify its authoring input, producer version, encoded Substrait version, function-extension identifiers and algorithm-tagged digests, consumer version, and supported operations. DataFusion through DocSpec is the initial proposed producer and consumer. Tests claiming Substrait execution MUST consume the saved plan bytes rather than rerun original SQL. Ordinary SQL preparation and execution MUST NOT require a Substrait intermediate or imply Substrait support. Logical input bindings MUST resolve before consumer planning. Field order, names, nullability, and physical-type mappings MUST be explicit.
+An adapter claiming Substrait support MUST identify its authoring input, producer version, encoded Substrait version, function-extension identifiers and algorithm-tagged digests, consumer version, and supported operations. DataFusion through DocSpec (`plan.docspec-sql` and `execute.docspec-job`) is the qualified producer and consumer. Tests and catalog job executions claiming Substrait execution MUST bind and consume the saved plan bytes via matching `stepPlans` receipts (`CATALOG-NATIVE-RECEIPT`) rather than silently rerunning original SQL. Ordinary SQL preparation and execution MUST NOT require a Substrait intermediate or imply Substrait support. Logical input bindings MUST resolve before consumer planning. Field order, names, nullability, and physical-type mappings MUST be explicit.
 
 <a id="DDK-ADAPTER-006"></a>
 ### DDK-ADAPTER-006 — Independent plan checks
 
-*Frozen under [DDK-CONF-005](#DDK-CONF-005).* `plan.compile`, `plan.consumer`, `plan.standard`, and `plan.output` MUST be separate check groups. Successful consumer planning MUST NOT be reported as successful standalone Substrait validation. A validator's loose mode MUST NOT convert indeterminate validity into a passed DDK standard check; unresolved validity MUST remain `unknown`. Unsupported format versions MUST NOT trigger silent conversion or downgrade. A required unavailable compatible validator MUST yield an incomplete result.
+*Archived under [DDK-CONF-005](#DDK-CONF-005).* External `plan.substrait-validator` is archived in `conformance/archive/`.
 
 <a id="DDK-ADAPTER-007"></a>
 ### DDK-ADAPTER-007 — Fixture and portability testing
 
-*Frozen under [DDK-CONF-005](#DDK-CONF-005).* Fixture tests MUST specify independently authored input rows, expected outputs, dataset bindings, implementation format, and comparison rules. SQL fixtures MAY execute the identified SQL artifact directly; Substrait fixtures MUST consume the identified saved bytes. Unless specified otherwise, rows are compared as an unordered multiset, preserving duplicates; column names and values are compared exactly. Numeric tolerances, sort keys, and null behavior MUST be explicit. Portability tests MUST consume the same saved plan on at least two identified engines, compare each result with independent expectations, and name the tested operation subset. Agreement between two engines alone MUST NOT establish correct business results.
+*Archived under [DDK-CONF-005](#DDK-CONF-005).* Framework `test.fixtures` and `test.portability` profiles are archived in `conformance/archive/`. Project test suites own SQL fixtures beside project code and bind DocSpec job outputs against independent business expectations under [DDK-TEST-004](#DDK-TEST-004).
 
 <a id="DDK-ADAPTER-008"></a>
 ### DDK-ADAPTER-008 — Execution boundary
 
-Execution adapters MUST run only after explicit invocation of an execution profile with explicit bindings. Readers, SQL, custom functions, policy executables, and ingestion implementations are executable code, not ordinary document parsing. A custom function declaration MUST NOT be treated as an implementation. Fixture execution MUST default to local test data and a temporary output location. Publication or changes to production destinations require a separate caller-controlled workflow; a passed DDK report MUST NOT publish automatically.
+Execution adapters MUST run only after explicit invocation of an execution profile with explicit bindings. Readers, SQL, custom functions, policy executables, and ingestion implementations are executable code, not ordinary document parsing. A custom function declaration MUST NOT be treated as an implementation. Execution runs MUST use local explicit scratch/output paths. Publication or changes to production destinations require a separate caller-controlled workflow; a passed DDK report MUST NOT publish automatically.
 
 <a id="DDK-ADAPTER-009"></a>
 ### DDK-ADAPTER-009 — Generated bundles
 
-*Frozen under [DDK-CONF-005](#DDK-CONF-005).* A successful build MUST produce a manifest conforming to [bundle.schema.json](../schemas/0.1/bundle.schema.json), identifying source document digests, requested exports and their implementation artifacts/formats, generated job or plan and configuration digests where applicable, logical input schemas, native inputs where used, mapping coverage, adapter versions, and missing obligations. An SQL export MUST NOT require a fictitious saved plan. Generated ODCS views MUST retain source provenance and distinguish inherited content from derived runtime configuration. They MUST NOT masquerade as independently published versions of the original dataset definition. A consumer MUST be able to verify the bundle before using cached results.
+*Archived under [DDK-CONF-005](#DDK-CONF-005).* Legacy `bundle.schema.json` and `ddk build` are archived; `catalog.ddk.json` and `catalog.lock.json` are the sole maintained release manifests.
 
 <a id="DDK-ADAPTER-010"></a>
 ### DDK-ADAPTER-010 — Bindings and fixture values
 
-*Frozen under [DDK-CONF-005](#DDK-CONF-005).* Bindings MUST follow [bindings.schema.json](../schemas/0.1/bindings.schema.json), resolve their design and origins, and choose exactly one data kind: `files` or `native`. File bindings MUST verify every supplied file digest before execution; native bindings MUST follow DDK-ADAPTER-012. Duplicate bindings for one origin MUST fail. A supplied binding for a reader's output is an injected dataset and MUST NOT be reported as execution of that reader. Fixture rows MUST follow [fixture.schema.json](../schemas/0.1/fixture.schema.json) and be converted using explicit input mappings; scalar dates use ISO calendar-date strings, numeric tolerances default to zero, and unsupported temporal or decimal conversions MUST remain unknown. Each expected output MUST name an existing output port. Fixture data and binding paths resolve from their declaring files. Binding `execution` settings are operational configuration, not component meaning; adapter-owned connection and limit shapes MUST be checked by the explicitly selected profile. Managed execution settings MUST identify `operationId`, `requestKind`, and `qualificationRequired`; required qualification MUST also identify the resolved `rules` artifact. Equivalent caller configuration MUST preserve the same information before submission. These settings do not authorize an unsupported request kind or production selection.
+*Archived under [DDK-CONF-005](#DDK-CONF-005).* Legacy `bindings.schema.json` and `fixture.schema.json` are archived; native execution inputs are declared on DocSpec `JobSpec` requests and catalog metadata records.
 
 <a id="DDK-ADAPTER-011"></a>
 ### DDK-ADAPTER-011 — Execution responsibilities and modes
@@ -713,7 +710,7 @@ DDK document extensions MUST live in the `extensions` object, keyed by an absolu
 <a id="DDK-VERSION-003"></a>
 ### DDK-VERSION-003 — Profiles and release claims
 
-A release MUST publish its supported profile matrix, exact dependency tuples, conformance results, and unresolved limits. The first DDK product release MUST qualify `core`, `impact`, `catalog`, `catalog.dcat`, `lineage.openlineage`, `odcs-cli`, `plan.docspec-sql`, `execute.docspec-job`, `plan.datafusion`, and `test.fixtures`. It MUST demonstrate ODPS resolution, DCAT discovery, OpenLineage design and run events, and execution of saved Substrait bytes. Users MAY install or invoke the offline checker independently. File intake, dlt ingestion, standalone Substrait validation, managed selection, and additional-engine portability qualify separately. An experimental capability MUST be reported with its actual coverage.
+A release MUST publish its supported profile matrix, exact dependency tuples, conformance results, and unresolved limits. Reconciled with [DDK-CONF-005](#DDK-CONF-005), the first DDK product release MUST qualify `core`, `impact`, `catalog`, `catalog.dcat`, `catalog.graph`, `catalog.rml`, `lineage.openlineage`, `odcs-cli`, `plan.docspec-sql`, and `execute.docspec-job`. It MUST demonstrate ODPS resolution, DCAT discovery, OpenLineage design and run events, and execution of saved Substrait bytes via DocSpec job runs (`stepPlans` bound under [DDK-CATALOG-012](#DDK-CATALOG-012)). Users MAY install or invoke the offline checker independently (`core`, `catalog.definitions` / `catalog.definitions-only`). Managed dataset operations (`runtime.docspec-managed`) and recipe/job zero-row gates (`catalog.recipes`, `catalog.jobs`) qualify as declared optional profiles. An experimental capability MUST be reported with its actual coverage.
 
 <a id="evidence"></a>
 ## 18. Conformance evidence
@@ -726,17 +723,17 @@ A conformance claim MUST identify the requirement IDs and independently written 
 <a id="DDK-TEST-002"></a>
 ### DDK-TEST-002 — Required case families
 
-A core checker MUST pass the core families in [cases.json](../conformance/cases.json): syntax, namespace resolution, imports, interfaces, parameter containment, dataset compatibility, multiple exports, policy references, lock verification, result aggregation, and execution isolation. An impact analyzer MUST additionally pass shared-interface and shared-definition change cases. Each claimed catalog or integration profile MUST pass its listed cases for the published tuple. Documentation-shape validation MUST NOT be reported as any of these runtime passes.
+A core checker MUST pass the active core families in [cases.json](../conformance/cases.json): syntax, namespace resolution, imports, parameter containment, policy references, lock verification, result aggregation, and execution isolation (retired framework cases remain archived in [conformance/archive/cases.json](../conformance/archive/cases.json)). An impact analyzer MUST additionally pass shared-definition change cases. Each claimed catalog or integration profile MUST pass its listed cases for the published tuple. Documentation-shape validation MUST NOT be reported as any of these runtime passes.
 
 <a id="DDK-TEST-003"></a>
 ### DDK-TEST-003 — Release evidence
 
-A release evidence bundle MUST include tool and dependency versions, test-case results, requested profiles, unknown/not-run inventory, fixture provenance, and measured resource results. Runtime claims MUST be reproducible from the released code and pinned public dependencies. A draft document or schema alone MUST NOT claim to be a conforming implementation.
+A release evidence bundle MUST include tool and dependency versions, test-case results, requested profiles, unknown/not-run inventory, expectation provenance, and measured resource results. Runtime claims MUST be reproducible from the released code and pinned public dependencies. A draft document or schema alone MUST NOT claim to be a conforming implementation.
 
 <a id="DDK-TEST-004"></a>
 ### DDK-TEST-004 — Local stack demonstration
 
-The first product release MUST demonstrate a connected local reference workflow using independently authored bounded inputs and expected rows. Resolve its ODPS product and ODCS datasets, check the design and the impact of a definition change, and bind a transformation to exact inputs. Execute SQL and replay the saved Substrait bytes through the qualified DocSpec path; compare each result with the independent expectations. Apply supported ODCS checks to the exact saved-plan output. Generate DCAT discovery and OpenLineage observations from actual retained execution and check records. A reader MUST use the generated DDK catalog to resolve that output before running a checked query. The evidence MUST form one connected path from input to reader.
+The first product release MUST demonstrate a connected local reference workflow using independently authored bounded inputs and expected rows. Resolve its ODPS product and ODCS datasets, check the job declaration and the impact of a definition change, and bind transformation inputs to exact staged snapshots. Execute SQL and replay the saved Substrait bytes through the qualified DocSpec path; compare each result with the independent expectations. Apply supported ODCS checks to the exact saved-plan output. Generate DCAT discovery and OpenLineage observations from actual retained execution (including `stepPlans`) and check records. A reader MUST use the generated DDK catalog to resolve that output before running a checked query. The evidence MUST form one connected path from input to reader.
 
 Independent companion cases MUST cover nested/list paths, native binary values, composite keys, release-scoped identities, declared versus observed lineage, and version-bound checks. Wrong versions, incomplete keys, and missing required evidence MUST fail or remain incomplete as applicable. An unchanged metadata refresh MUST preserve reproducible outputs without reopening data payloads or rerunning their checks. A definition change MUST identify affected consumer outputs and check obligations.
 

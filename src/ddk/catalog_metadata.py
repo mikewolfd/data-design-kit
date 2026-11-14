@@ -281,7 +281,43 @@ class LocalMetadata:
                 facts.append(observation)
         return version
 
-    def _verify_job_request(self, alias, production, request, result, request_sha256, *, exact_spec=False):
+    def _verify_substrait_step_plan(self, receipt_doc, result, req_row, spec_row, plan_ref):
+        if "sql" in req_row or "materialize" in req_row or not isinstance(plan_ref, dict) or not {"path", "sha256"} <= plan_ref.keys():
+            raise CatalogError("CATALOG-NATIVE-RECEIPT",
+                               "A Substrait job step requires a pinned job-plan receipt and no inline SQL or materialization override.",
+                               step="jobs")
+        sub_ref = req_row.get("substrait")
+        if (not isinstance(sub_ref, dict) or not isinstance(sub_ref.get("path"), str)
+                or not _digest(sub_ref.get("sha256"))):
+            raise CatalogError("CATALOG-NATIVE-RECEIPT",
+                               "A Substrait job step requires an explicit saved plan path and SHA-256.",
+                               step="jobs")
+        prep_doc = self.read_pinned_owner(receipt_doc, plan_ref, "DocSpec job-plan receipt")
+        prep = _need(prep_doc.value, {"status", "request", "tool", "result"}, "DocSpec job-plan receipt")
+        if prep["status"] != "succeeded" or prep.get("nativeOutcome", "succeeded") != "succeeded":
+            raise CatalogError("CATALOG-NATIVE-RECEIPT",
+                               "The pinned job-plan receipt did not succeed.", step="jobs")
+        self._record_tool(prep["tool"], "DocSpec preparation tool")
+        prep_req = self.read_pinned_owner(
+            prep_doc, _need(prep["request"], {"path", "sha256"}, "DocSpec prepare request reference"),
+            "DocSpec job-plan request",
+        ).value
+        calc = prep_req.get("calculation") if isinstance(prep_req, dict) else None
+        prep_sub = prep["result"].get("substrait") if isinstance(prep["result"], dict) else None
+        if (not isinstance(calc, dict) or calc.get("format") != "sql"
+                or calc.get("sql") != spec_row["sql"] or calc.get("parameters") != spec_row.get("parameters")
+                or not isinstance(prep_sub, dict) or prep_sub.get("sha256") != sub_ref["sha256"]):
+            raise CatalogError("CATALOG-NATIVE-RECEIPT",
+                               "The pinned Substrait plan disagrees with the declared job step SQL or parameters.",
+                               step="jobs")
+        if result and not any(isinstance(item, dict) and item.get("sha256") == sub_ref["sha256"]
+                              for item in result.get("saved_plans", ())):
+            raise CatalogError("CATALOG-NATIVE-RECEIPT",
+                               "The execution receipt did not record the pinned Substrait plan digest.",
+                               step="jobs")
+
+    def _verify_job_request(self, alias, production, request, result, request_sha256, *,
+                            exact_spec=False, step_plans=None, receipt_doc=None):
         _, spec_doc, _, _ = self.job_specs[alias]
         spec = spec_doc.value
         expected_id = production["identity"]["id"]
@@ -313,18 +349,32 @@ class LocalMetadata:
                 or {row.get("name") for row in req_inputs if isinstance(row, dict)} != {row["name"] for row in spec_inputs}):
             raise CatalogError("CATALOG-NATIVE-RECEIPT",
                                "The pinned job request inputs differ from the declared job production.", step="jobs")
-        req_steps = [
-            (row.get("name"), row.get("sql"), row.get("parameters"), bool(row.get("materialize", False)))
-            for row in request.get("steps", ()) if isinstance(row, dict)
-        ]
-        spec_steps = [
-            (row["name"], row["sql"], row.get("parameters"), bool(row.get("materialize", False)))
-            for row in spec.get("steps", ())
-        ]
-        if len(req_steps) != len(request.get("steps", ())) or req_steps != spec_steps:
+        raw_req_steps = request.get("steps", ())
+        raw_spec_steps = spec.get("steps", ())
+        if not isinstance(raw_req_steps, list) or len(raw_req_steps) != len(raw_spec_steps):
             raise CatalogError("CATALOG-NATIVE-RECEIPT",
                                "The pinned job request steps differ in order, SQL, parameters, or materialization from the job production.",
                                step="jobs")
+        if step_plans is not None:
+            if not isinstance(step_plans, dict) or not step_plans.keys() <= {row["name"] for row in raw_spec_steps}:
+                raise CatalogError("CATALOG-NATIVE-RECEIPT",
+                                   "Execution stepPlans names unknown or malformed steps.", step="jobs")
+        for req_row, spec_row in zip(raw_req_steps, raw_spec_steps):
+            if not isinstance(req_row, dict) or req_row.get("name") != spec_row["name"]:
+                raise CatalogError("CATALOG-NATIVE-RECEIPT",
+                                   "The pinned job request steps differ in order, SQL, parameters, or materialization from the job production.",
+                                   step="jobs")
+            if "substrait" in req_row:
+                if step_plans is None or req_row["name"] not in step_plans or receipt_doc is None:
+                    raise CatalogError("CATALOG-NATIVE-RECEIPT",
+                                       "A Substrait job step requires a matching pinned entry in stepPlans.",
+                                       step="jobs")
+                self._verify_substrait_step_plan(receipt_doc, result, req_row, spec_row, step_plans[req_row["name"]])
+            elif (req_row.get("sql") != spec_row["sql"] or req_row.get("parameters") != spec_row.get("parameters")
+                  or bool(req_row.get("materialize", False)) != bool(spec_row.get("materialize", False))):
+                raise CatalogError("CATALOG-NATIVE-RECEIPT",
+                                   "The pinned job request steps differ in order, SQL, parameters, or materialization from the job production.",
+                                   step="jobs")
         req_outputs = [
             (row.get("name"), row.get("sql"), row.get("settings"))
             for row in request.get("outputs", ()) if isinstance(row, dict)
@@ -517,7 +567,7 @@ class LocalMetadata:
             _, spec_doc, default_in, default_out = self.job_specs[alias]
             exact_spec = (request_doc.path == spec_doc.path) or bool(entry.get("requireExactJobSpec"))
             self._verify_job_request(alias, production, request, receipt["result"] or {}, request_record["sha256"],
-                                     exact_spec=exact_spec)
+                                     exact_spec=exact_spec, step_plans=entry.get("stepPlans"), receipt_doc=receipt_doc)
             raw_in_map = entry.get("inputs", default_in)
             raw_out_map = entry.get("outputs", default_out)
         else:

@@ -4,20 +4,18 @@ These declarations and rows are an independently authored example. They describe
 
 ## What goes in
 
-- `orders` contains six orders, including one cancellation and one unmatched customer.
-- `customers` contains three customer-to-region records.
-- `read-orders` is a shared reader interface requiring an integer year.
+- `orders` contains six orders, including one cancellation and one unmatched customer (`data/orders.csv`).
+- `customers` contains three customer-to-region records (`data/customers.csv`).
+- `summarize` (`transforms/summarize.ddk.json` and `transforms/summarize.job.json`) declares the DocSpec job production consuming `orders` and `customers` via `transforms/revenue.sql` to emit `daily_revenue`.
 - `amount-cents` is a shared ODCS property definition carrying a quality declaration.
 
-Three designs consume the shared reader. The revenue designs also call the summarization component. The reviewed-revenue design adds an interface-only adjustment component, so its output can be checked as a declaration while plan inference remains unavailable.
+*Note: archived pre-cutover `components/`, `designs/`, and `bindings.ddk.json` artifacts are preserved in [conformance/archive/examples/commerce/](../../conformance/archive/examples/commerce/).*
 
 ## What happens
 
 The authored SQL excludes cancelled orders, matches each remaining order to a customer, and sums integer amounts by date and region. An order without a matching customer is excluded. Duplicate customer keys can multiply totals while preserving a valid output shape. The shared amount definition specifies minor currency units; currency, scale, tax treatment and gross or net basis are unspecified. Region labels do not define geographic boundaries.
 
-The component identifies SQL format, dialect, and semantic requirements. The separate bindings select the proposed DocSpec bounded-job adapter and limits. The first product release tests SQL directly and executes saved Substrait bytes against the same expectations. Managed dataset selection qualifies separately. Binding the orders reader's output supplies test data and does not execute the reader.
-
-The CSV bindings also describe the file-intake example. Current ordinary DocSpec jobs do not directly establish CSV input support. The first fixture runner can encode the explicitly authored fixture rows as temporary JSON Lines with a recorded schema. Running the CSV bindings themselves requires a separately qualified read/conversion path; no such runtime support is claimed here.
+The DocSpec `JobSpec` (`transforms/summarize.job.json`) and catalog recipe (`project.ddk.json`) identify the SQL calculation and output schema. Execution tests compile SQL into saved Substrait bytes (`plan.docspec-sql`), execute SQL and saved Substrait jobs directly against staged Parquet tables from `data/*.csv` (`execute.docspec-job`), and bind execution plus pinned `stepPlans` receipts into `ddk catalog`. Managed dataset selection qualifies separately.
 
 ## What comes out
 

@@ -1,0 +1,46 @@
+{
+  "id": "urn:example:layered:resolve-stations",
+  "scratch": "scratch",
+  "inputs": [
+    {
+      "kind": "parquet",
+      "name": "readings",
+      "path": "inputs/readings.parquet"
+    }
+  ],
+  "steps": [
+    {
+      "name": "resolve",
+      "sql": "SELECT DISTINCT station_code, station_code AS site_name FROM readings",
+      "materialize": true
+    }
+  ],
+  "outputs": [
+    {
+      "name": "rows",
+      "path": "outputs/stations.parquet",
+      "sql": "SELECT station_code, site_name FROM resolve",
+      "settings": {
+        "profile": "whole",
+        "row_group_rows": 8192,
+        "order_by": [
+          {
+            "field": "station_code",
+            "direction": "asc",
+            "nulls": "nulls_last"
+          }
+        ],
+        "columns": [
+          "station_code",
+          "site_name"
+        ],
+        "dictionary_columns": [],
+        "delta_columns": [],
+        "key_column": null,
+        "created_by": "ddk-layered-example",
+        "footer_limit": 1048576
+      }
+    }
+  ],
+  "queries": []
+}

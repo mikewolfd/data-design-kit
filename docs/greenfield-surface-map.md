@@ -1,9 +1,9 @@
 # Greenfield Release Surface Map & Framework Retirement Plan
 
 **Date:** November 14, 2026  
-**Status:** Canonical Release Surface Mapping (`ddk-aw0v` Phase 1)  
+**Status:** Executed Greenfield Release Cutover (`ddk-aw0v` Phase 2)  
 **Governing Context:** Lessons Review Finding F7, ADR-015, SFAR Findings 1 & 2  
-**Consuming Tasks:** Wave 2 Specification & CLI Pruning (`W2-E`), Conformance Suite Maintenance  
+**Consuming Tasks:** `ddk-aw0v` Phase 2 Specification, CLI, Schema & Conformance Cutover  
 **Governing Intent:** **Performance first, Quality second, Transparency third**
 
 ---
@@ -78,12 +78,12 @@ The following table provides the exhaustive mapping of every specification secti
 | **DDK-DATA-003** | `specification.md:263` | Design graphs | **DROPPED** | Transformation graph authoring in DDK dropped; DocSpec pipeline owns step execution order. |
 | **DDK-DATA-004** | `specification.md:263` | Parameter declarations | **RETAINED** | Parameter declarations preserved in catalog recipes (`DDK-CATALOG-006`) with explicit parameter order. |
 | **DDK-DATA-005** | `specification.md:263` | Named exports | **REPLACED** | Replaced by DocSpec job outputs mapped to catalog dataset versions (`DDK-CATALOG-012`). |
-| **DDK-ADAPTER-004** | `specification.md:614` | Frictionless files adapter | **DROPPED** | Dropped; maintained readers (`spicy_docs`, `congress_api`) own source format parsing and byte custody. |
-| **DDK-ADAPTER-005** | `specification.md:614` | dlt staging adapter | **DROPPED** | Dropped; managed ingestion pipelines write directly to Parquet tables with DocSpec custody. |
-| **DDK-ADAPTER-006** | `specification.md:619` | Substrait plan adapter | **REPLACED** | Standalone validator wrapper dropped; saved Substrait execution retained via native DocSpec DataFusion. |
-| **DDK-ADAPTER-007** | `specification.md:629` | Fixture & portability adapter | **REPLACED** | Portability framework dropped; project SQL fixtures verified beside SQL; multi-engine claim dropped. |
-| **DDK-ADAPTER-009** | `specification.md:639` | Bundle manifest adapter | **DROPPED** | `bundle.schema.json` dropped; DDK catalog (`catalog.ddk.json`) and lock (`catalog.lock.json`) are the sole release manifests. |
-| **DDK-ADAPTER-010** | `specification.md:644` | Bindings manifest adapter | **DROPPED** | `bindings.schema.json` dropped; input bindings reside in DocSpec JobSpec and catalog recipe declarations. |
+| **DDK-ADAPTER-004** | `specification.md#DDK-ADAPTER-004` | Frictionless files & dlt ingestion | **ARCHIVED** | Archived to `conformance/archive/`; maintained readers (`spicy_docs`, `congress_api`) own source parsing and Parquet staging. |
+| **DDK-ADAPTER-005** | `specification.md#DDK-ADAPTER-005` | Saved Substrait production & consumption | **RETAINED** | Preserved active via `plan.docspec-sql`, `execute.docspec-job`, and pinned `stepPlans` receipts (`DDK-CATALOG-012`). |
+| **DDK-ADAPTER-006** | `specification.md#DDK-ADAPTER-006` | Substrait external validator (`plan.substrait-validator`) | **ARCHIVED** | External validator wrapper archived (`conformance/archive/`); saved Substrait executes directly through DocSpec DataFusion. |
+| **DDK-ADAPTER-007** | `specification.md#DDK-ADAPTER-007` | Fixture & portability framework (`test.fixtures`, `test.portability`) | **ARCHIVED** | Archived to `conformance/archive/`; project SQL/Substrait tests bind outputs directly against independent business expectations. |
+| **DDK-ADAPTER-009** | `specification.md#DDK-ADAPTER-009` | Bundle manifest adapter | **ARCHIVED** | `bundle.schema.json` archived; `catalog.ddk.json` and `catalog.lock.json` are the sole maintained manifests. |
+| **DDK-ADAPTER-010** | `specification.md#DDK-ADAPTER-010` | Bindings & fixture manifest adapter | **ARCHIVED** | `bindings.schema.json` and `fixture.schema.json` archived; inputs bind via DocSpec `JobSpec` and catalog metadata records. |
 | **DDK-CATALOG-001–004** | `specification.md:750–805` | Catalog core, ODPS, datasets | **RETAINED** | Core evidence-bound catalog: resolves ODPS products, ODCS datasets, concepts, and scoped keys. |
 | **DDK-CATALOG-005–007** | `specification.md:807–860` | Runs, selections, delivery | **RETAINED** | Binds native DocSpec runs, release selections, public disclosure redactions, and lock verification. |
 | **DDK-CATALOG-010** | `specification.md:920` | Catalog change impact | **RETAINED** | Semantic catalog impact analysis comparing releases, versions, schema fields, and relationships. |
@@ -95,7 +95,7 @@ The following table provides the exhaustive mapping of every specification secti
 | **Schema: bundle** | `schemas/0.1/bundle...` | Document schema | **DROPPED** | Archived to historical conformance; release inventory owned by `catalog.ddk.json`. |
 | **Schema: bindings** | `schemas/0.1/bindings...` | Document schema | **DROPPED** | Archived to historical conformance; native inputs owned by JobSpec. |
 | **Schema: fixture** | `schemas/0.1/fixture...` | Document schema | **DROPPED** | Archived to historical conformance; SQL test fixtures owned by project test suites. |
-| **Schema: adapter** | `schemas/0.1/adapter...` | Document schema | **DROPPED** | Archived to historical conformance; adapters configured directly via Python composition root. |
+| **Schema: adapter** | `schemas/0.1/adapter.schema.json` | Document schema | **RETAINED** | Preserved for adapter capability manifest discovery (`DDK-ADAPTER-001`, `examples/adapter-manifest.ddk.json`, `conformance/adapter-capabilities.json`). |
 | **Profile: plan.datafusion** | `DDK-VERSION-003` | Release profile | **REPLACED** | Replaced by `plan.docspec-sql` and `execute.docspec-job` run record verification. |
 | **Profile: test.fixtures** | `DDK-VERSION-003` | Release profile | **DROPPED** | Dropped from release claim; project test suites provide independent expected-result verification. |
 | **Profile: test.portability** | `DDK-VERSION-003` | Optional profile | **DROPPED** | Dropped; dual-engine execution without an adopter is an anti-pattern. |
@@ -122,10 +122,19 @@ Pruning the frozen transformation framework strengthens the platform by concentr
 
 ---
 
-## 6. Maintenance & Dependency Reduction Impact
+## 6. Maintenance & Surface Reduction Impact
 
-Implementing this greenfield surface map yields immediate architectural simplifications:
-- **Zero Transformation Ambiguity:** Eliminates the confusing overlap where both DDK designs and DocSpec jobs attempted to express SQL pipelines. DocSpec is the sole execution engine; DDK is the sole catalog.
-- **Dependency Reductions:** Removes runtime dependencies and validation paths for Frictionless, dlt, and external Substrait validator binaries from the default build and CI matrix.
-- **Test Suite Acceleration:** Retires 40+ frozen conformance cases from active testing, preventing false alarms and CI churn while preserving historical evidence in `conformance/archived/`.
-- **Clean Wave 2 Handoff:** Provides Wave 2 (`W2-E`) with the exact, unambiguous list of specification lines and CLI routines to excise.
+Executing this greenfield cutover yields measurable architectural reductions while preserving historical evidence in `conformance/archive/`:
+
+| Surface Dimension | Pre-Cutover (`08b3701`) | Active Greenfield | Archived / Dropped |
+|---|---|---|---|
+| CLI subcommands | 10 (`check`, `impact`, `catalog`, `managed`, `build`, `test`, `lock`, `files`, `stage`, `quality`) | 4 (`check`, `impact`, `catalog`, `managed`) | 6 dropped (exit `64` / `CLI-USAGE`) |
+| Document schemas (`schemas/0.1/*.schema.json`) | 13 | 8 | 5 archived (`bindings`, `bundle`, `component`, `design`, `fixture`) |
+| Core check groups (`CORE_GROUPS`) | 6 | 4 (`core.documents`, `core.references`, `core.datasets`, `core.policies`) | 2 retired (`core.calls`, `core.graph`) |
+| Supported profiles | 21 (including 6 retired) | 15 (10 first-release ratified) | 6 dropped (`files.frictionless`, `ingest.dlt`, `plan.datafusion`, `plan.substrait-validator`, `test.fixtures`, `test.portability`) |
+| Conformance requirements | 104 | 82 | 22 archived (`conformance/archive/requirements.json`) |
+| Conformance cases | 341 (4 unexercised) | 317 (including 3 new cutover refusal cases; 0 unexercised) | 27 archived (`conformance/archive/cases.json`) |
+| Registered adapters | 5 | 4 | 1 archived (`urn:ddk:adapter:local-intake`) |
+
+- **Zero Transformation Ambiguity:** Eliminates overlap between DDK components/designs and DocSpec jobs. DocSpec executes SQL and saved Substrait jobs; DDK maintains the evidence-bound catalog.
+- **Zero Skipped / Unexercised Cases:** All 4 previously unexercised cases belonged to dropped intake/validator/portability paths and are archived under `conformance/archive/`, leaving `0` unexercised active conformance cases.

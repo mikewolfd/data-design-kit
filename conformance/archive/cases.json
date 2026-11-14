@@ -1,0 +1,421 @@
+{
+  "cases": [
+    {
+      "id": "CASE-CALL-001",
+      "requirements": [
+        "DDK-CALL-001"
+      ],
+      "profile": "core",
+      "runtimeStatus": "planned",
+      "scenario": "Remove all implementation references from the commerce components while retaining valid interfaces and dataset declarations.",
+      "expected": {
+        "decision": "passed",
+        "checkStatus": "passed",
+        "exitCode": 0,
+        "diagnostic": null
+      }
+    },
+    {
+      "id": "CASE-CALL-002",
+      "requirements": [
+        "DDK-CALL-002"
+      ],
+      "profile": "core",
+      "runtimeStatus": "planned",
+      "scenario": "Call a two-input transformation with orders supplied and customers absent, plus a separate unknown port extra.",
+      "expected": {
+        "decision": "failed",
+        "checkStatus": "failed",
+        "exitCode": 1,
+        "diagnostic": "CALL-INPUT-MISSING"
+      }
+    },
+    {
+      "id": "CASE-CALL-003",
+      "requirements": [
+        "DDK-CALL-003"
+      ],
+      "profile": "core",
+      "runtimeStatus": "planned",
+      "scenario": "Pass a literal object containing a parameter-looking key; its contents remain literal and null stays distinct from missing.",
+      "expected": {
+        "decision": "passed",
+        "checkStatus": "passed",
+        "exitCode": 0,
+        "diagnostic": null
+      }
+    },
+    {
+      "id": "CASE-CALL-004",
+      "requirements": [
+        "DDK-CALL-004"
+      ],
+      "profile": "core",
+      "runtimeStatus": "planned",
+      "scenario": "Omit required year even though its schema has default 2026.",
+      "expected": {
+        "decision": "failed",
+        "checkStatus": "failed",
+        "exitCode": 1,
+        "diagnostic": "CALL-ARGUMENT-MISSING"
+      }
+    },
+    {
+      "id": "CASE-CALL-005",
+      "requirements": [
+        "DDK-CALL-005"
+      ],
+      "profile": "core",
+      "runtimeStatus": "planned",
+      "scenario": "A symbolic integer source admits 1999..2026 while the target admits 2000..2100; include finite-enum and exclusive-bound subcases.",
+      "expected": {
+        "decision": "failed",
+        "checkStatus": "failed",
+        "exitCode": 1,
+        "diagnostic": "CALL-PARAMETER-INCOMPATIBLE"
+      }
+    },
+    {
+      "id": "CASE-CALL-006",
+      "requirements": [
+        "DDK-CALL-006"
+      ],
+      "profile": "core",
+      "runtimeStatus": "planned",
+      "scenario": "Symbolic arguments participate in an unsupported whole-object conditional even though each individual primitive type matches.",
+      "expected": {
+        "decision": "incomplete",
+        "checkStatus": "unknown",
+        "exitCode": 2,
+        "diagnostic": "CALL-CORRELATION-UNKNOWN"
+      }
+    },
+    {
+      "id": "CASE-DATA-001",
+      "requirements": [
+        "DDK-DATA-001"
+      ],
+      "profile": "core",
+      "runtimeStatus": "planned",
+      "scenario": "Remove the customer_id column from an available dataset while the consumer lists that column with required false.",
+      "expected": {
+        "decision": "failed",
+        "checkStatus": "failed",
+        "exitCode": 1,
+        "diagnostic": "DATA-FIELD-MISSING"
+      }
+    },
+    {
+      "id": "CASE-DATA-002",
+      "requirements": [
+        "DDK-DATA-002"
+      ],
+      "profile": "core",
+      "runtimeStatus": "planned",
+      "scenario": "A nullable customer_id is supplied to a non-null input; enum labels match but their underlying allowed values do not.",
+      "expected": {
+        "decision": "failed",
+        "checkStatus": "failed",
+        "exitCode": 1,
+        "diagnostic": "DATA-NULLABILITY"
+      }
+    },
+    {
+      "id": "CASE-DATA-003",
+      "requirements": [
+        "DDK-DATA-003"
+      ],
+      "profile": "core",
+      "runtimeStatus": "planned",
+      "scenario": "A consumer requires physical decimal precision and a time-zone rule absent from the supported mapping.",
+      "expected": {
+        "decision": "incomplete",
+        "checkStatus": "unknown",
+        "exitCode": 2,
+        "diagnostic": "DATA-MAPPING-UNKNOWN"
+      }
+    },
+    {
+      "id": "CASE-DATA-004",
+      "requirements": [
+        "DDK-DATA-004"
+      ],
+      "profile": "core",
+      "runtimeStatus": "planned",
+      "scenario": "Declare customer_id unique without testing rows; evidence must retain a declared assumption only.",
+      "expected": {
+        "decision": "passed",
+        "checkStatus": "passed",
+        "exitCode": 0,
+        "diagnostic": null
+      }
+    },
+    {
+      "id": "CASE-DATA-005",
+      "requirements": [
+        "DDK-DATA-005"
+      ],
+      "profile": "core",
+      "runtimeStatus": "planned",
+      "scenario": "One field is incompatible and another has an unknown physical type; the dataset comparison fails and retains both details.",
+      "expected": {
+        "decision": "failed",
+        "checkStatus": "failed",
+        "exitCode": 1,
+        "diagnostic": "DATA-FIELD-INCOMPATIBLE"
+      }
+    },
+    {
+      "id": "CASE-GRAPH-001",
+      "requirements": [
+        "DDK-GRAPH-001"
+      ],
+      "profile": "core",
+      "runtimeStatus": "planned",
+      "scenario": "Two named steps consume one another; a separate fixture references a nonexistent output port.",
+      "expected": {
+        "decision": "failed",
+        "checkStatus": "failed",
+        "exitCode": 1,
+        "diagnostic": "GRAPH-CYCLE"
+      }
+    },
+    {
+      "id": "CASE-GRAPH-002",
+      "requirements": [
+        "DDK-GRAPH-002"
+      ],
+      "profile": "core",
+      "runtimeStatus": "planned",
+      "scenario": "A design has two exports: one is correct and one omits an expected field; both receive results.",
+      "expected": {
+        "decision": "failed",
+        "checkStatus": "failed",
+        "exitCode": 1,
+        "diagnostic": "DATA-EXPORT-MISMATCH"
+      }
+    },
+    {
+      "id": "CASE-GRAPH-003",
+      "requirements": [
+        "DDK-GRAPH-003"
+      ],
+      "profile": "core",
+      "runtimeStatus": "planned",
+      "scenario": "An opaque component has a declared output and no implementation; core can pass while a separately required inferred-output check is not run.",
+      "expected": {
+        "decision": "incomplete",
+        "checkStatus": "not_run",
+        "exitCode": 2,
+        "diagnostic": "ADAPTER-IMPLEMENTATION-MISSING"
+      }
+    },
+    {
+      "id": "CASE-GRAPH-004",
+      "requirements": [
+        "DDK-GRAPH-004"
+      ],
+      "profile": "core",
+      "runtimeStatus": "planned",
+      "scenario": "A missing producer blocks a dependent export, while an independent invalid argument is still reported.",
+      "expected": {
+        "decision": "failed",
+        "checkStatus": "failed",
+        "exitCode": 1,
+        "diagnostic": "REF-STEP-MISSING"
+      }
+    },
+    {
+      "id": "CASE-IMPACT-003",
+      "requirements": [
+        "DDK-IMPACT-003"
+      ],
+      "profile": "impact",
+      "runtimeStatus": "planned",
+      "scenario": "A candidate adds a required reader argument and weakens a promised output; distinguish input and output compatibility directions.",
+      "expected": {
+        "decision": "failed",
+        "checkStatus": "failed",
+        "exitCode": 1,
+        "diagnostic": "IMPACT-BREAKING-INTERFACE"
+      }
+    },
+    {
+      "id": "CASE-ADAPTER-004",
+      "requirements": [
+        "DDK-ADAPTER-004"
+      ],
+      "profile": "integration",
+      "runtimeStatus": "planned",
+      "scenario": "Configure a dlt discard policy without a quarantine writer; the receipt records available discard counts but no quarantine claim.",
+      "expected": {
+        "decision": "passed",
+        "checkStatus": "passed",
+        "exitCode": 0,
+        "diagnostic": null
+      }
+    },
+    {
+      "id": "CASE-ADAPTER-006",
+      "requirements": [
+        "DDK-ADAPTER-006"
+      ],
+      "profile": "integration",
+      "runtimeStatus": "planned",
+      "scenario": "The consumer accepts a plan but the standalone validator reports unresolved validity in loose mode; required standard validity is unknown.",
+      "expected": {
+        "decision": "incomplete",
+        "checkStatus": "unknown",
+        "exitCode": 2,
+        "diagnostic": "ADAPTER-PLAN-VALIDITY-UNKNOWN"
+      }
+    },
+    {
+      "id": "CASE-ADAPTER-007",
+      "requirements": [
+        "DDK-ADAPTER-007"
+      ],
+      "profile": "integration",
+      "runtimeStatus": "planned",
+      "scenario": "An output has one duplicate row that a set comparison would erase; multiset comparison fails against independently expected rows.",
+      "expected": {
+        "decision": "failed",
+        "checkStatus": "failed",
+        "exitCode": 1,
+        "diagnostic": "EXEC-FIXTURE-MISMATCH"
+      }
+    },
+    {
+      "id": "CASE-ADAPTER-009",
+      "requirements": [
+        "DDK-ADAPTER-009"
+      ],
+      "profile": "integration",
+      "runtimeStatus": "planned",
+      "scenario": "Interrupt a bundle build after generating one output; preserve the prior successful bundle and expose missing obligations.",
+      "expected": {
+        "decision": "error",
+        "checkStatus": "not_run",
+        "exitCode": 3,
+        "diagnostic": "EXEC-BUILD-INTERRUPTED"
+      }
+    },
+    {
+      "id": "CASE-ADAPTER-010",
+      "requirements": [
+        "DDK-ADAPTER-010"
+      ],
+      "profile": "integration",
+      "runtimeStatus": "planned",
+      "scenario": "Supply a reader output through a binding; mark the reader as injected, verify digests, and reject a duplicate origin binding.",
+      "expected": {
+        "decision": "failed",
+        "checkStatus": "failed",
+        "exitCode": 1,
+        "diagnostic": "EXEC-BINDING-DUPLICATE"
+      }
+    },
+    {
+      "id": "CASE-GITHUB-FRICTIONLESS-ERRORS",
+      "requirements": [
+        "DDK-ADAPTER-004"
+      ],
+      "profile": "integration",
+      "runtimeStatus": "planned",
+      "scenario": "A misconfigured check with two errors followed by another check preserves all intended check outcomes or marks coverage incomplete.",
+      "expected": {
+        "decision": "passed",
+        "checkStatus": "passed",
+        "exitCode": 0,
+        "diagnostic": null
+      },
+      "source": "https://github.com/frictionlessdata/frictionless-py/pull/1867",
+      "qualificationNote": "A future capability may be claimed only if the selected tuple passes this case. This repository has not executed it."
+    },
+    {
+      "id": "CASE-GITHUB-DLT-NESTED",
+      "requirements": [
+        "DDK-ADAPTER-004"
+      ],
+      "profile": "integration",
+      "runtimeStatus": "planned",
+      "scenario": "A future nested profile must preserve an Arrow struct through filesystem Parquet before advertising that mapping.",
+      "expected": {
+        "decision": "passed",
+        "checkStatus": "passed",
+        "exitCode": 0,
+        "diagnostic": null
+      },
+      "source": "https://github.com/dlt-hub/dlt/pull/4299",
+      "qualificationNote": "A future capability may be claimed only if the selected tuple passes this case. This repository has not executed it."
+    },
+    {
+      "id": "CASE-GITHUB-VALIDATOR-TUPLE",
+      "requirements": [
+        "DDK-ADAPTER-006"
+      ],
+      "profile": "integration",
+      "runtimeStatus": "planned",
+      "scenario": "Run the same saved plan under released and selected GitHub validator candidates; classify unsupported semantics separately from process success.",
+      "expected": {
+        "decision": "passed",
+        "checkStatus": "passed",
+        "exitCode": 0,
+        "diagnostic": null
+      },
+      "source": "https://github.com/substrait-io/substrait-validator/pull/562",
+      "qualificationNote": "A future capability may be claimed only if the selected tuple passes this case. This repository has not executed it."
+    },
+    {
+      "id": "CASE-PORTABILITY-SAME-BYTES",
+      "requirements": [
+        "DDK-ADAPTER-005",
+        "DDK-ADAPTER-007"
+      ],
+      "profile": "integration",
+      "runtimeStatus": "planned",
+      "scenario": "DataFusion and DuckDB consume the same saved binary plan and each matches the independently authored revenue fixture; separately compiling SQL cannot satisfy this case.",
+      "expected": {
+        "decision": "passed",
+        "checkStatus": "passed",
+        "exitCode": 0,
+        "diagnostic": null
+      },
+      "source": "docs/adapter-profiles.md",
+      "qualificationNote": "A future capability may be claimed only if the selected tuple passes this case. This repository has not executed it."
+    },
+    {
+      "id": "CASE-IMPLEMENTATION-SEPARATION",
+      "requirements": [
+        "DDK-CALL-007"
+      ],
+      "profile": "core",
+      "runtimeStatus": "planned",
+      "scenario": "An SQL component declares format, dialect, artifact, and semantic profile; a separate binding supplies runtime endpoint and limits. Core validates shapes without opening implementation code.",
+      "expected": {
+        "decision": "passed",
+        "checkStatus": "passed",
+        "exitCode": 0,
+        "diagnostic": null
+      },
+      "qualificationNote": "Future runtime acceptance case. Documentation validation does not execute this case."
+    },
+    {
+      "id": "CASE-IMPLEMENTATION-LEGACY-CONFIG",
+      "requirements": [
+        "DDK-CALL-007"
+      ],
+      "profile": "core",
+      "runtimeStatus": "planned",
+      "scenario": "A component still uses implementation.adapter and embeds endpoint configuration instead of declaring format and semantics. Its shape fails.",
+      "expected": {
+        "decision": "failed",
+        "checkStatus": "failed",
+        "exitCode": 1,
+        "diagnostic": "DOC-SCHEMA"
+      },
+      "qualificationNote": "Future runtime acceptance case. Documentation validation does not execute this case."
+    }
+  ],
+  "retiredNote": "Archived frozen component/design/bundle/bindings/fixture/intake/validator cases from ddk-aw0v Phase 2."
+}
