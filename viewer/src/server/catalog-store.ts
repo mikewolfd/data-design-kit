@@ -468,7 +468,20 @@ export class CatalogStore {
       if (outputRows.get(recipe.sql)?.role !== 'recipe')
         fail('missing_recipe_companion', 'A recipe is missing its exact SQL companion.', 409);
     const inputDigests = new Map<string, string>();
-    let sourceGaps = (catalog as any).sourceGaps ?? catalog.extensions?.['urn:ddk:source-gaps'];
+    const assemblyExts =
+      (catalog.extensions?.['urn:ddk:catalog:assembly'] as any)?.projectExtensions ?? [];
+    const projectExtMap: Record<string, any> = {};
+    if (Array.isArray(assemblyExts)) {
+      for (const p of assemblyExts) {
+        if (p && typeof p === 'object' && p.extensions && typeof p.extensions === 'object') {
+          Object.assign(projectExtMap, p.extensions);
+        }
+      }
+    }
+    let sourceGaps =
+      (catalog as any).sourceGaps ??
+      catalog.extensions?.['urn:ddk:source-gaps'] ??
+      projectExtMap['urn:ddk:source-gaps'];
     if (!sourceGaps && outputRows.has('catalog.gaps.json')) {
       const gapsBytes = await this.readPinned(
         registration,
@@ -482,7 +495,9 @@ export class CatalogStore {
     }
 
     let availabilitySummaries =
-      (catalog as any).availabilitySummaries ?? catalog.extensions?.['urn:ddk:availability'];
+      (catalog as any).availabilitySummaries ??
+      catalog.extensions?.['urn:ddk:availability'] ??
+      projectExtMap['urn:ddk:availability'];
     if (!availabilitySummaries && outputRows.has('catalog.availability.json')) {
       const availBytes = await this.readPinned(
         registration,
