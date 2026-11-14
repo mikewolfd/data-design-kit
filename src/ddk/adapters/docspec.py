@@ -19,6 +19,7 @@ from ddk.adapters.docspec_schema import (
     PRIMITIVE_PROFILE, RECURSIVE_PROFILE, source_native_read, validate_physical_snapshot,
 )
 from ddk.docspec_file_inputs import parquet_directory_identity, parquet_directory_members
+from ddk.docspec_job_evidence import JobEvidenceError, active_witness_reader
 from ddk.documents import ResourceLimit, parse_json
 
 
@@ -204,6 +205,75 @@ class DocSpecAdapter:
             original_request=original, refusal=refusal, cancel_event=cancel_event,
         )
 
+    def read_job_witness(self, workspace, witness, *, verify_only=False, max_witness_bytes=None,
+                         new_process_group=None):
+        """Stream or verify a native externalized JobArtifactWitness via docspec read-job-witness."""
+        workspace = Path(workspace).resolve(strict=True)
+        cap = max(self.metadata_bytes, 64 << 20) if max_witness_bytes is None else max_witness_bytes
+        if type(cap) is not int or cap <= 0:
+            raise ValueError("Witness byte limit must be a positive integer")
+        if not isinstance(witness, Mapping) or "reference" not in witness or "sha256" not in witness:
+            raise JobEvidenceError("DOCSPEC-JOB-EVIDENCE", "Invalid JobArtifactWitness payload.")
+        if _binary_identity(self.executable) != self._executable_stat:
+            raise ValueError("Selected DocSpec executable changed after adapter initialization")
+        folder = Path(tempfile.mkdtemp(prefix="read-job-witness-", dir=self.evidence_dir))
+        spec_path = folder / "witness.json"
+        limits_path = folder / "limits.json"
+        out_path = folder / "witness.bin"
+        write_json(spec_path, dict(witness))
+        write_json(limits_path, self.limits)
+        argv = [
+            str(self.executable), "--limits", str(limits_path), "--workspace", str(workspace),
+            "read-job-witness", "--spec", str(spec_path),
+        ]
+        if verify_only:
+            argv.append("--verify-only")
+        else:
+            argv.extend(("--output", str(out_path)))
+        try:
+            transport = run_bounded(
+                argv, timeout=self.timeout, limit=self.capture_bytes, stop_on_stdout_limit=True,
+                new_process_group=self.new_process_group if new_process_group is None else new_process_group,
+            )
+            (folder / "stderr.log").write_bytes(self.redaction.captured(transport["stderr"]))
+            if transport["timedOut"] or transport["stdoutTruncated"]:
+                raise JobEvidenceError("DOCSPEC-JOB-WITNESS-LIMIT",
+                                       "Native witness verification exceeded capture or timeout bounds.", status="unknown")
+            if transport["exitCode"] != 0:
+                raise JobEvidenceError("DOCSPEC-JOB-WITNESS-REFUSED",
+                                       "Native witness read or owner verification failed.")
+            receipt = parse_json(transport["stdout"], preserve_integral_decimals=True)
+            if (not isinstance(receipt, dict) or receipt.get("verified") is not True
+                    or receipt.get("reference") != witness["reference"]
+                    or receipt.get("sha256") != witness["sha256"]):
+                raise JobEvidenceError("DOCSPEC-JOB-WITNESS-MISMATCH",
+                                       "Native witness receipt disagrees with requested reference.")
+            if verify_only:
+                return receipt
+            fd = os.open(out_path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+            with os.fdopen(fd, "rb") as stream:
+                raw = stream.read(cap + 1)
+            if len(raw) > cap:
+                raise JobEvidenceError("DOCSPEC-JOB-WITNESS-LIMIT",
+                                       "Externalized witness exceeded configured reader byte allowance.")
+            if sha256(raw).hexdigest() != witness["sha256"] or len(raw) != witness["reference"]["bytes"]:
+                raise JobEvidenceError("DOCSPEC-JOB-EVIDENCE",
+                                       "Streamed witness bytes differ from their pinned reference.")
+            return raw
+        finally:
+            if out_path.exists():
+                out_path.unlink(missing_ok=True)
+
+    def remote_publication(self, workspace, request, *, secret_env=None, cancel_event=None):
+        """Execute shared remote publication, CAS pointer swap, reconciliation, restore, or readback."""
+        workspace = Path(workspace).resolve(strict=True)
+        payload = deepcopy(request)
+        env_overrides = dict(secret_env) if secret_env is not None else None
+        return self._invoke(
+            "remote-publication", payload, prefix=("--workspace", str(workspace)),
+            env_overrides=env_overrides, cancel_event=cancel_event,
+        )
+
     def read_version(self, workspace, version, *, max_ipc_bytes=DEFAULT_CAPTURE_BYTES,
                      new_process_group=None):
         """Read protected IPC, inheriting process placement unless overridden."""
@@ -342,7 +412,8 @@ class DocSpecAdapter:
 
     def _invoke(self, command, request, *, input_digests=None, prefix=(), operation_context=None,
                 prior=None, confirmation=None, original_request=None, identity_constraint=None,
-                refusal=None, semantic_profile=None, cancel_event=None, spec_path=None):
+                refusal=None, semantic_profile=None, cancel_event=None, spec_path=None,
+                env_overrides=None):
         folder = Path(tempfile.mkdtemp(prefix=f"{command}-", dir=self.evidence_dir))
         request_path = folder / "request.json"
         limits_path = folder / "limits.json"
@@ -398,9 +469,21 @@ class DocSpecAdapter:
                 if native_versions:
                     transport_path = folder / "native-request.json"
                     write_json(transport_path, self.redaction.data(compiled) if self.redaction else compiled)
-            environment = None if not self.redaction else {
-                key: value for key, value in os.environ.items() if value not in self.redaction.values
-            }
+            if self.redaction or env_overrides:
+                blocked = set(self.redaction.values)
+                environment = {
+                    key: value for key, value in os.environ.items() if value not in blocked
+                }
+                if env_overrides:
+                    for key, value in env_overrides.items():
+                        environment[str(key)] = str(value)
+            else:
+                environment = None
+            extra_secrets = tuple(str(value) for value in (env_overrides or {}).values() if str(value))
+            output_redaction = (
+                SecretRedaction((*self.redaction.values, *extra_secrets))
+                if extra_secrets else self.redaction
+            )
             with request_transport(folder, compiled, transport_path, self.redaction) as path:
                 # Once handed to the process runner, a transport exception does
                 # not establish whether native execution began or completed.
@@ -412,10 +495,10 @@ class DocSpecAdapter:
                     cancel_event=cancel_event, new_process_group=self.new_process_group,
                 )
             stdout = transport["stdout"]
-            (folder / "stdout.json").write_bytes(self.redaction.captured(stdout))
+            (folder / "stdout.json").write_bytes(output_redaction.captured(stdout))
             native_evidence = {"kind": "native-report", "path": str(folder / "stdout.json"),
                                "sha256": sha256(stdout).hexdigest(), "tool": RUNTIME}
-            (folder / "stderr.log").write_bytes(self.redaction.captured(transport["stderr"]))
+            (folder / "stderr.log").write_bytes(output_redaction.captured(transport["stderr"]))
             if transport["cancelled"]:
                 status = "unknown"
                 error = _error("DOCSPEC-CANCELLED", "Caller cancelled the wait for the native result")
@@ -496,11 +579,14 @@ class DocSpecAdapter:
                     from .docspec_jobs import validate_managed_job_response
 
                     try:
-                        validate_managed_job_response(
-                            operation_context, request, result, prior,
-                            original_request=original_request["value"] if original_request else None,
-                            identity_constraint=identity_constraint["value"] if identity_constraint else None,
-                        )
+                        with active_witness_reader(
+                            lambda witness: self.read_job_witness(operation_context["workspace"], witness)
+                        ):
+                            validate_managed_job_response(
+                                operation_context, request, result, prior,
+                                original_request=original_request["value"] if original_request else None,
+                                identity_constraint=identity_constraint["value"] if identity_constraint else None,
+                            )
                     except ValueError:
                         unverified_result, result = result, {}
                         raise

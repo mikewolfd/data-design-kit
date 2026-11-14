@@ -7,6 +7,8 @@ An unkeyed digest establishes record identity, not an independent attestation.
 
 import base64
 import binascii
+from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
 from hashlib import sha256
@@ -47,6 +49,17 @@ ACCEPTANCE_FIELDS = ("profile", "dataset", "operation", "request_digest", "candi
                      "policy_sha256", "expected_epoch", "expected_selection", "evaluator", "semantics", "reports")
 _HEX = re.compile(r"[0-9a-f]{64}")
 _ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+_ACTIVE_WITNESS_READER = ContextVar("_ACTIVE_WITNESS_READER", default=None)
+
+
+@contextmanager
+def active_witness_reader(reader):
+    """Bind a native witness reader callback for externalized witness resolution."""
+    token = _ACTIVE_WITNESS_READER.set(reader)
+    try:
+        yield
+    finally:
+        _ACTIVE_WITNESS_READER.reset(token)
 
 
 class JobEvidenceError(ValueError):
@@ -128,13 +141,27 @@ def _json(raw, context):
         raise JobEvidenceError("DOCSPEC-JOB-EVIDENCE", f"Invalid retained {context} JSON.") from exc
 
 
-def _artifact(envelope, context, *, reference=None):
-    _object(envelope, ("reference", "sha256", "bytes_base64"), context)
+def _artifact(envelope, context, *, reference=None, witness_reader=None):
+    _object(envelope, ("reference", "sha256"), context)
+    _require(set(envelope) <= {"reference", "sha256", "bytes_base64"}, f"Invalid {context} witness fields.")
     actual_reference = verify_object_reference(envelope["reference"])
-    raw = _decode(envelope["bytes_base64"], context)
-    _require((reference is None or actual_reference == reference) and len(raw) == actual_reference["bytes"]
-             and _digest(envelope["sha256"]) and sha256(raw).hexdigest() == envelope["sha256"]
-             and _blake3(raw) == actual_reference["digest"], f"The retained {context} bytes differ from their native identity.")
+    _require(_digest(envelope["sha256"]) and (reference is None or actual_reference == reference),
+             f"The retained {context} reference differs from its native identity.")
+    encoded = envelope.get("bytes_base64")
+    if isinstance(encoded, str) and encoded:
+        raw = _decode(encoded, context)
+    else:
+        _require(encoded is None or encoded == "", f"The {context} needs original base64 bytes.")
+        reader = witness_reader or _ACTIVE_WITNESS_READER.get()
+        _require(reader is not None,
+                 f"Externalized {context} witness requires native verification via docspec read-job-witness.")
+        raw = reader(deepcopy(envelope))
+        _require(isinstance(raw, (bytes, bytearray)), f"The native witness reader returned invalid {context} bytes.")
+        raw = bytes(raw)
+    _require(len(raw) == actual_reference["bytes"]
+             and sha256(raw).hexdigest() == envelope["sha256"]
+             and _blake3(raw) == actual_reference["digest"],
+             f"The retained {context} bytes differ from their native identity.")
     return _json(raw, context), raw, actual_reference
 
 
@@ -269,7 +296,7 @@ def producer_model_bindings(proof, *, prerequisite_inputs):
     })
 
 
-def verify_completed_job(result, *, require_accepted=False):
+def verify_completed_job(result, *, require_accepted=False, witness_reader=None):
     """Check retained exact completion bytes and any attached native acceptance.
 
     The caller supplies an explicitly pinned native receipt. No caller JobSpec,
@@ -278,13 +305,22 @@ def verify_completed_job(result, *, require_accepted=False):
     _object(result, ("dataset", "operation", "request_digest", "status", "candidate", "view_set_digest", "policy_id",
                      "accepted_qualification", "selection", "completed_outputs", "completed_reports", "completion_manifest", "policy", "admitted_request"),
             "native whole-job receipt")
+    omitted_raw = result.get("omitted_bodies", ())
+    _require(isinstance(omitted_raw, (list, tuple)) and all(isinstance(name, str) for name in omitted_raw),
+             "Invalid omitted receipt section list.")
+    omitted = set(omitted_raw)
+    _require(omitted <= {
+        "result", "reports", "outputs", "accepted_qualification",
+        "completion_manifest", "admitted_request", "policy",
+    }, "Unsupported omitted receipt section.")
     _require(result["status"] == "completed", "The native job has no sealed complete candidate.")
     candidate = verify_job_candidate(result["candidate"])
     _require(candidate["dataset"] == result["dataset"] and candidate["operation"] == result["operation"]
              and _digest(result["request_digest"]) and _digest(result["view_set_digest"])
              and isinstance(result["policy_id"], str) and _ID.fullmatch(result["policy_id"]),
              "The receipt and candidate identify different native work.")
-    manifest, raw, reference = _artifact(result["completion_manifest"], "completion manifest", reference=candidate["manifest"])
+    manifest, raw, reference = _artifact(result["completion_manifest"], "completion manifest",
+                                         reference=candidate["manifest"], witness_reader=witness_reader)
     _object(manifest, ("profile", "dataset", "operation", "request_digest", "job", "view_set", "view_set_digest", "schemas",
                        "execution", "evaluator", "runtime", "result", "admitted_request", *VIEW_SECTIONS),
             "whole-job completion")
@@ -300,21 +336,29 @@ def verify_completed_job(result, *, require_accepted=False):
         _named(manifest[section], f"completion {section}")
     _outputs(manifest["outputs"])
     _reports(manifest["reports"])
-    _require(manifest["outputs"] == result["completed_outputs"] and manifest["reports"] == result["completed_reports"],
-             "Receipt output/report membership differs from the complete retained candidate.")
+    if "outputs" in omitted:
+        _require(result["completed_outputs"] == [], "Omitted receipt outputs must remain empty.")
+    else:
+        _require(manifest["outputs"] == result["completed_outputs"],
+                 "Receipt output membership differs from the complete retained candidate.")
+    if "reports" in omitted:
+        _require(result["completed_reports"] == [], "Omitted receipt reports must remain empty.")
+    else:
+        _require(manifest["reports"] == result["completed_reports"],
+                 "Receipt report membership differs from the complete retained candidate.")
     schemas = _schemas(manifest)
-    view_set, view_bytes, view_reference = _artifact(manifest["view_set"], "whole view set")
+    view_set, view_bytes, view_reference = _artifact(manifest["view_set"], "whole view set", witness_reader=witness_reader)
     _verify_views(view_set, view_reference, manifest)
-    _verify_job_result(result, manifest)
-    admitted_request = verify_admitted_request(result)
+    _verify_job_result(result, manifest, omitted=omitted)
+    admitted_request = verify_admitted_request(result, witness_reader=witness_reader)
     _require(manifest["admitted_request"] == result["admitted_request"], "Completion changes its original admitted request witness.")
     _verify_admitted_inputs(admitted_request, manifest, view_set)
     _verify_input_custody(result, admitted_request, manifest, view_set)
-    _verify_producer_evidence(result, admitted_request, manifest, view_set)
-    policy = _verify_policy(result["policy"], result, manifest)
+    _verify_producer_evidence(result, admitted_request, manifest, view_set, witness_reader=witness_reader)
+    policy = _verify_policy(result["policy"], result, manifest, witness_reader=witness_reader)
     accepted = result["accepted_qualification"]
     if accepted is not None:
-        _verify_acceptance(accepted, result, manifest, schemas, policy)
+        _verify_acceptance(accepted, result, manifest, schemas, policy, witness_reader=witness_reader)
     elif require_accepted:
         raise JobEvidenceError("DOCSPEC-JOB-ACCEPTANCE-MISSING", "The completed native candidate has no accepted qualification.",
                                status="not_run")
@@ -334,10 +378,11 @@ def verify_completed_job(result, *, require_accepted=False):
                                freeze_json(deepcopy(accepted)))
 
 
-def verify_admitted_request(result):
+def verify_admitted_request(result, *, witness_reader=None):
     """Verify and decode original prepare metadata without reopening artifacts."""
     _object(result, ("dataset", "operation", "admitted_request"), "native original request observation")
-    request, _raw, reference = _artifact(result["admitted_request"], "original admitted prepare request")
+    request, _raw, reference = _artifact(result["admitted_request"], "original admitted prepare request",
+                                         witness_reader=witness_reader)
     _object(request, ("action", "dataset", "operation", "definition", "job", "file_inputs", "policy_id", "policy",
                       "expected_epoch", "expected_selection"), "original admitted prepare request")
     _require(request["action"] == "prepare" and request["dataset"] == result["dataset"]
@@ -464,7 +509,7 @@ def _producer_adoption(value, owner):
     return value
 
 
-def _verify_producer_evidence(result, request, manifest, views):
+def _verify_producer_evidence(result, request, manifest, views, *, witness_reader=None):
     """Bind v3 native evidence bytes; static checks and grant resolution stay native."""
     if manifest["profile"] != PRODUCER_COMPLETION_PROFILE:
         _require(all(key not in document for document in (manifest, views)
@@ -487,13 +532,14 @@ def _verify_producer_evidence(result, request, manifest, views):
     for copy in (views["producer_evidence"]["adoption"], request["producer_adoption"]):
         _producer_adoption(copy, manifest["dataset"])
     pointer = _object(evidence["evidence"], ("reference", "sha256"), "native producer evidence identity")
-    witness = _object(manifest.get("producer_evidence_witness"), ("reference", "sha256", "bytes_base64"),
+    witness = _object(manifest.get("producer_evidence_witness"), ("reference", "sha256"),
                       "native producer evidence witness")
-    _require(set(pointer) == {"reference", "sha256"} and set(witness) == {"reference", "sha256", "bytes_base64"}
+    _require(set(pointer) == {"reference", "sha256"} and set(witness) <= {"reference", "sha256", "bytes_base64"}
              and witness["sha256"] == pointer["sha256"], "Producer evidence needs one exact retained byte witness.")
     for copy in (pointer, views["producer_evidence"]["evidence"]):
         verify_object_reference(copy["reference"])
-    body, _raw, reference = _artifact(witness, "producer evidence", reference=pointer["reference"])
+    body, _raw, reference = _artifact(witness, "producer evidence", reference=pointer["reference"],
+                                      witness_reader=witness_reader)
     _object(body, ("profile", "dataset", "operation", "request_digest", "adoption"), "native producer evidence body")
     _require(reference["owner"] == manifest["dataset"] and body["profile"] == _PRODUCER_EVIDENCE_PROFILES[role]
              and all(body[key] == manifest[key] for key in ("dataset", "operation", "request_digest"))
@@ -536,8 +582,8 @@ def _verify_producer_evidence(result, request, manifest, views):
                  "The model must use the proof candidate's exact same-name native input custody.")
 
 
-def _verify_policy(witness, result, manifest):
-    policy, _raw, reference = _artifact(witness, "admitted counter policy")
+def _verify_policy(witness, result, manifest, *, witness_reader=None):
+    policy, _raw, reference = _artifact(witness, "admitted counter policy", witness_reader=witness_reader)
     _object(policy, ("id", "profile", "evaluator", "semantics", "job_sha256", "view_names", "required_reports"), "counter policy")
     _require(reference["owner"] == manifest["dataset"] and policy["id"] == result["policy_id"]
              and policy["profile"] == COUNTER_PROFILE and policy["evaluator"] == COUNTER_EVALUATOR
@@ -709,9 +755,13 @@ def _verify_snapshot_custody(view, owner):
              "Exact empty selection retains only metadata; a selected snapshot requires one manifest list.")
 
 
-def _verify_job_result(result, manifest):
+def _verify_job_result(result, manifest, *, omitted=()):
     job_result = _object(manifest["result"], ("outputs", "steps"), "retained native JobResult")
-    _require(result.get("result") == job_result, "The returned JobResult differs from the retained native completion.")
+    if "result" in omitted:
+        _require(result.get("result") is None, "Omitted receipt result must be null.")
+    else:
+        _require(result.get("result") == job_result,
+                 "The returned JobResult differs from the retained native completion.")
     outputs = _named(job_result["outputs"], "JobResult output")
     _require(list(outputs) == [row["name"] for row in manifest["outputs"]], "JobResult has different ordered output membership.")
     for completed in manifest["outputs"]:
@@ -724,10 +774,25 @@ def _verify_job_result(result, manifest):
              "JobResult query data differs from its retained report.")
 
 
-def _verify_acceptance(accepted, result, manifest, schemas, policy):
-    _object(accepted, (*ACCEPTANCE_FIELDS, "identity", "body_sha256", "body_bytes_base64", "native_record", "policy"),
+def _verify_acceptance(accepted, result, manifest, schemas, policy, *, witness_reader=None):
+    _object(accepted, (*ACCEPTANCE_FIELDS, "identity", "body_sha256", "native_record", "policy"),
             "native accepted qualification")
-    body_raw = _decode(accepted["body_bytes_base64"], "accepted qualification body")
+    encoded_body = accepted.get("body_bytes_base64")
+    if isinstance(encoded_body, str) and encoded_body:
+        body_raw = _decode(encoded_body, "accepted qualification body")
+    else:
+        _require(encoded_body in (None, ""), "Invalid accepted qualification body encoding.")
+        _require("body_reference" in accepted,
+                 "Externalized accepted qualification requires a native body_reference.")
+        _body_doc, body_raw, body_ref = _artifact(
+            accepted["body_reference"],
+            "accepted qualification body",
+            witness_reader=witness_reader,
+        )
+        _require(body_ref["owner"] == result["dataset"]
+                 and accepted["body_reference"]["sha256"] == accepted["body_sha256"]
+                 and body_ref["digest"] == accepted["identity"],
+                 "Externalized accepted qualification disagrees with its native reference.")
     _require(_digest(accepted["body_sha256"]) and sha256(body_raw).hexdigest() == accepted["body_sha256"]
              and _blake3(body_raw) == accepted["identity"], "Accepted native body bytes differ from their exact identity.")
     body = _json(body_raw, "accepted qualification body")

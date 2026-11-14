@@ -13,6 +13,8 @@ from pathlib import Path, PurePosixPath
 import stat
 from types import MappingProxyType
 
+from blake3 import blake3
+
 from .catalog_access import CatalogError
 from .documents import freeze_json, parse_json, validate_document
 
@@ -326,3 +328,90 @@ def _verify_paired_concepts(public_catalog, local_catalog, aliases, peer_public_
         )
         _need(not has_disclosed_field or source["definition"] in matched_local,
               "Paired public catalog omits a concept carried by a disclosed field")
+
+
+_DEFAULT_ARTIFACT_CONTENT_TYPES = {
+    ".json": "application/json",
+    ".sql": "text/sql",
+    ".md": "text/markdown",
+    ".txt": "text/plain",
+}
+_REQUIRED_RELEASE_ARTIFACTS = frozenset({"catalog.ddk.json", "catalog.lock.json", "catalog.report.json"})
+
+
+@dataclass(frozen=True)
+class FrozenCatalogArtifact:
+    name: str
+    content_type: str
+    size: int
+    sha256: str
+    blake3: str
+    bytes: bytes
+
+
+@dataclass(frozen=True)
+class FrozenCatalogRelease:
+    directory: Path
+    catalog: dict
+    report: dict
+    lock: dict
+    lock_sha256: str
+    catalog_sha256: str
+    artifacts: tuple[FrozenCatalogArtifact, ...]
+
+
+def _artifact_content_type(name, overrides=None):
+    if overrides and name in overrides:
+        return overrides[name]
+    suffix = PurePosixPath(name).suffix.lower()
+    return _DEFAULT_ARTIFACT_CONTENT_TYPES.get(suffix, "application/octet-stream")
+
+
+def export_frozen_catalog_release(directory_or_artifacts, *, expected_lock_sha256=None, audience=None,
+                                  content_types=None):
+    """Pin an exact delivered catalog directory into immutable remote-release artifact specs."""
+    if isinstance(directory_or_artifacts, CatalogArtifacts):
+        captured = directory_or_artifacts
+        _need(expected_lock_sha256 is None or captured.lock_sha256 == expected_lock_sha256,
+              "Catalog lock differs from its selected external pin")
+        _need(captured.report.get("decision") == "passed",
+              "Stored artifact set does not carry a passed checking report")
+        _need(audience is None or captured.catalog.get("audience") == audience,
+              "Catalog audience differs from the requested boundary")
+    else:
+        captured = load_catalog_artifacts(
+            directory_or_artifacts,
+            expected_lock_sha256=expected_lock_sha256,
+            audience=audience,
+        )
+    _need(_REQUIRED_RELEASE_ARTIFACTS <= set(captured.artifacts),
+          "Frozen catalog release requires catalog.ddk.json, catalog.lock.json, and catalog.report.json")
+    inventory = captured.lock.get("extensions", {}).get(OUTPUT_SET, ())
+    expected_digests = {row["path"]: row["sha256"] for row in inventory}
+    expected_digests["catalog.lock.json"] = captured.lock_sha256
+    pinned = []
+    for name in sorted(captured.artifacts):
+        body = captured.artifacts[name]
+        digest = sha256(body).hexdigest()
+        _need(expected_digests.get(name) == digest,
+              f"Catalog artifact {name} differs from its pinned lock digest")
+        ctype = _artifact_content_type(name, content_types)
+        _need(isinstance(ctype, str) and bool(ctype), "Artifact content type must be a nonempty string")
+        pinned.append(FrozenCatalogArtifact(
+            name=name,
+            content_type=ctype,
+            size=len(body),
+            sha256=digest,
+            blake3=blake3(body).hexdigest(),
+            bytes=body,
+        ))
+    catalog_entry = next(item for item in pinned if item.name == "catalog.ddk.json")
+    return FrozenCatalogRelease(
+        directory=captured.directory,
+        catalog=captured.catalog,
+        report=captured.report,
+        lock=captured.lock,
+        lock_sha256=captured.lock_sha256,
+        catalog_sha256=catalog_entry.sha256,
+        artifacts=tuple(pinned),
+    )

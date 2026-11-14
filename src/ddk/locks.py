@@ -9,7 +9,9 @@ import stat
 import sys
 import tempfile
 
-from .documents import DocumentError, ResourceLimit, json_dumps, read_json, resolve_path, schema_registry, validate_document
+from blake3 import blake3
+
+from .documents import DocumentError, ResourceLimit, json_dumps, parse_json, read_json, resolve_path, schema_registry, validate_document
 from .distribution import distribution_identity
 from .interfaces import json_equal
 from .results import VERSION, ReportBuilder, diagnostic
@@ -299,3 +301,51 @@ def lock_project(path, output=None, *, permitted_roots=(), limits=None, required
         inventory.report.error(diagnostic("LOCK-WRITE-FAILED", f"Could not produce the lock: {exc}", path=output or path))
         return inventory.report.build(), None
     return result, lock
+
+
+def verify_remote_release_lock_pin(lock_bytes, release_manifest, *, expected_lock_sha256=None):
+    """Verify downloaded catalog.lock.json bytes against schema, manifest, and companion pins."""
+    if not isinstance(lock_bytes, (bytes, bytearray, memoryview)):
+        raise ValueError("Remote catalog lock must be supplied as raw bytes")
+    raw = bytes(lock_bytes)
+    lock_sha = sha256(raw).hexdigest()
+    lock_b3 = blake3(raw).hexdigest()
+    if expected_lock_sha256 is not None and lock_sha != expected_lock_sha256:
+        raise ValueError("Downloaded catalog.lock.json differs from expected SHA-256")
+    doc = parse_json(raw)
+    if validate_document(doc, "lock"):
+        raise ValueError("Downloaded catalog.lock.json failed DDK lock schema validation")
+    if not isinstance(release_manifest, dict):
+        raise ValueError("Remote release manifest must be a JSON object")
+    artifacts = release_manifest.get("catalog_artifacts")
+    if not isinstance(artifacts, list):
+        raise ValueError("Remote release manifest missing catalog_artifacts list")
+    by_name = {}
+    for item in artifacts:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+            raise ValueError("Remote release manifest contains invalid catalog artifact entry")
+        if item["name"] in by_name:
+            raise ValueError("Remote release manifest contains duplicate catalog artifact name")
+        by_name[item["name"]] = item
+    for required in ("catalog.ddk.json", "catalog.lock.json", "catalog.report.json"):
+        if required not in by_name:
+            raise ValueError(f"Remote release manifest missing required artifact {required}")
+    lock_pin = by_name["catalog.lock.json"]
+    if (lock_pin.get("sha256") != lock_sha or lock_pin.get("blake3") != lock_b3
+            or lock_pin.get("size") != len(raw)):
+        raise ValueError("Downloaded catalog.lock.json disagrees with release manifest digest pin")
+    output_set = doc.get("extensions", {}).get("urn:ddk:catalog:output-set")
+    if isinstance(output_set, list):
+        pinned_set = {row["path"]: row["sha256"] for row in output_set
+                      if isinstance(row, dict) and isinstance(row.get("path"), str)
+                      and isinstance(row.get("sha256"), str)}
+        for name, expected_sha in pinned_set.items():
+            if name not in by_name or by_name[name].get("sha256") != expected_sha:
+                raise ValueError(f"Remote release artifact {name} disagrees with catalog.lock.json pin")
+    return {
+        "lock": doc,
+        "lock_sha256": lock_sha,
+        "lock_blake3": lock_b3,
+        "size": len(raw),
+        "artifacts_by_name": by_name,
+    }
