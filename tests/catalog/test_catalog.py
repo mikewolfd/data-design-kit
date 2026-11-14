@@ -70,6 +70,71 @@ def test_definition_only_catalog_preserves_port_resolution_and_has_no_observed_c
     ))
 
 
+def test_definitions_only_qualification_qualifies_unbuilt_map_without_data(tmp_path):
+    output = tmp_path / "out"
+    report = build_catalog(
+        COMMERCE_PROJECT,
+        exports=("dcat",),
+        output=output,
+        required_groups=("catalog.definitions",),
+    )
+    assert report["decision"] == "passed"
+    assert "catalog.definitions" in report["coverage"]["completedProfiles"]
+    assert "catalog.definitions-only" in report["coverage"]["completedProfiles"]
+    assert not validate_document(report, "report")
+
+    catalog = read_json(output / "catalog.ddk.json").value
+    assert not validate_document(catalog, "catalog")
+    assert not catalog["versions"]
+    assert not catalog["runs"]
+    assert not catalog["selections"]
+    assert "currentSelection" not in catalog
+
+    # DCAT output has no version or distribution claims
+    g = Graph().parse(output / "discovery.dcat.json", format="json-ld")
+    assert not list(g.triples((None, DCAT.hasCurrentVersion, None)))
+    assert not list(g.triples((None, DCAT.distribution, None)))
+
+    # Also test the alias catalog.definitions-only
+    report_alias = build_catalog(
+        COMMERCE_PROJECT,
+        required_groups=("catalog.definitions-only",),
+    )
+    assert report_alias["decision"] == "passed"
+    assert "catalog.definitions" in report_alias["coverage"]["completedProfiles"]
+    assert "catalog.definitions-only" in report_alias["coverage"]["completedProfiles"]
+
+
+def test_definitions_only_qualification_fails_on_malformed_relationships(tmp_path):
+    layered = tmp_path / "layered"
+    shutil.copytree(ROOT / "examples" / "layered", layered)
+    # Inject incompatible types into capture contract so reading-file pairs string to date
+    cap_odcs = layered / "capture" / "captures.odcs.json"
+    doc = json.loads(cap_odcs.read_text())
+    doc["schema"][0]["properties"][0]["logicalType"] = "date"
+    doc["schema"][0]["properties"][0]["physicalType"] = "DATE"
+    cap_odcs.write_text(json.dumps(doc))
+    report = build_catalog(
+        layered / "project.ddk.json",
+        required_groups=("catalog.definitions",),
+    )
+    assert report["decision"] == "failed"
+    assert any(c["group"] == "catalog.relationships" and c["status"] == "failed" for c in report["checks"])
+    assert any("CATALOG-KEY-TYPE" in str(c.get("diagnostics")) for c in report["checks"])
+
+
+def test_full_qualification_on_unbuilt_map_yields_incomplete():
+    # Requiring catalog.qualification without execution evidence yields incomplete (not_run)
+    report = build_catalog(
+        COMMERCE_PROJECT,
+        required_groups=("catalog.qualification",),
+    )
+    assert report["decision"] == "incomplete"
+    assert any(c.get("group") == "catalog.qualification" and c.get("status") == "not_run" for c in report["checks"])
+    assert "catalog.qualification" not in report["coverage"]["completedProfiles"]
+
+
+
 def test_relocate_sql_and_bind_exact_versions_before_reader(tmp_path):
     authored = tmp_path / "source"
     shutil.copytree(COMMERCE, authored)

@@ -10,7 +10,7 @@ from xml.etree import ElementTree
 
 import pytest
 
-from ddk.conformance import FIRST_RELEASE_PROFILES, _pytest_outcomes, _selector_status, qualify_release, verify_reference_workflow
+from ddk.conformance import FIRST_RELEASE_PROFILES, PROFILES, _pytest_outcomes, _selector_status, qualify_release, verify_reference_workflow
 from ddk.documents import json_dumps, schema_registry, validate_document
 from ddk.results import exit_code
 
@@ -110,6 +110,12 @@ def test_exact_retained_case_evidence_qualifies_only_requested_profile(release_e
     assert result["coverage"]["completedProfiles"] == ["core"]
     (tmp_path / "junit.xml").write_text("changed result")
     _check(claim, evidence, tmp_path, "failed", "DOC-CONFORMANCE-EVIDENCE")
+
+
+def test_definitions_only_profiles_are_known_profiles():
+    assert "catalog.definitions" in PROFILES
+    assert "catalog.definitions-only" in PROFILES
+
 
 
 def test_core_only_claim_rejects_transformation_success_in_summary(release_evidence, tmp_path):

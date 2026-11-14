@@ -10,12 +10,16 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = ROOT / "examples/commerce/project.ddk.json"
+LAYERED_PROJECT = ROOT / "examples/layered/project.ddk.json"
 
 
-def invoke(*args):
-    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+def invoke(*args, env=None):
+    base_env = os.environ
+    if args and (args[0] == "lock" or "--lock" in args or "--locked" in args):
+        base_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
     return subprocess.run([sys.executable, "-m", "ddk", *map(str, args), "--format", "json"],
-                          capture_output=True, text=True, env={**env, "PYTHONDONTWRITEBYTECODE": "1"})
+                          capture_output=True, text=True,
+                          env={**base_env, **(env or {}), "PYTHONDONTWRITEBYTECODE": "1"})
 
 
 def test_cli_has_one_json_report_and_distinct_exit_codes(tmp_path):
@@ -332,3 +336,53 @@ def test_bundle_interruption_after_native_binary_preserves_previous_outputs(tmp_
     assert interrupted["operationalErrors"][0]["code"] == "EXEC-BUILD-INTERRUPTED"
     assert any(item["status"] == "not_run" and item["group"] == "plan.compile" for item in interrupted["checks"])
     assert {path.name: path.read_bytes() for path in bundle.iterdir()} == prior
+
+
+def test_cli_definitions_only_qualification_qualifies_unbuilt_layered_map(tmp_path):
+    out = tmp_path / "out"
+    res = invoke("catalog", LAYERED_PROJECT, "--output", out, "--require", "catalog.definitions")
+    assert res.returncode == 0, res.stdout
+    report = json.loads(res.stdout)
+    assert report["decision"] == "passed"
+    assert "catalog.definitions" in report["coverage"]["completedProfiles"]
+    cat = json.loads((out / "catalog.ddk.json").read_text())
+    assert not cat.get("versions") and not cat.get("runs") and not cat.get("selections")
+    assert any("Definition-only catalog" in limit for limit in report["coverage"]["mappingLimits"])
+
+
+def test_cli_definitions_only_alias_catalog_definitions_only(tmp_path):
+    out = tmp_path / "out"
+    res = invoke("catalog", LAYERED_PROJECT, "--output", out, "--require", "catalog.definitions-only")
+    assert res.returncode == 0, res.stdout
+    report = json.loads(res.stdout)
+    assert report["decision"] == "passed"
+    assert "catalog.definitions" in report["coverage"]["completedProfiles"]
+
+
+def test_cli_definitions_only_fails_on_malformed_relationship(tmp_path):
+    import shutil
+    layered = tmp_path / "layered"
+    shutil.copytree(LAYERED_PROJECT.parent, layered)
+    # Inject incompatible types into capture contract so reading-file pairs string to date
+    cap_odcs = layered / "capture" / "captures.odcs.json"
+    doc = json.loads(cap_odcs.read_text())
+    doc["schema"][0]["properties"][0]["logicalType"] = "date"
+    doc["schema"][0]["properties"][0]["physicalType"] = "DATE"
+    cap_odcs.write_text(json.dumps(doc))
+    out = tmp_path / "out"
+    res = invoke("catalog", layered / "project.ddk.json", "--output", out, "--require", "catalog.definitions")
+    assert res.returncode == 1, res.stdout
+    report = json.loads(res.stdout)
+    assert report["decision"] == "failed"
+    assert any(c["group"] == "catalog.relationships" and c["status"] == "failed" for c in report["checks"])
+    assert any("CATALOG-KEY-TYPE" in str(c.get("diagnostics")) for c in report["checks"])
+
+
+def test_cli_full_qualification_on_unbuilt_map_yields_incomplete(tmp_path):
+    out = tmp_path / "out"
+    res = invoke("catalog", LAYERED_PROJECT, "--output", out, "--require", "catalog.qualification")
+    assert res.returncode == 2, res.stdout
+    report = json.loads(res.stdout)
+    assert report["decision"] == "incomplete"
+    assert any(c.get("group") == "catalog.qualification" and c.get("status") == "not_run" for c in report["checks"])
+
