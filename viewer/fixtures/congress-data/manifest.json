@@ -1,0 +1,124 @@
+{
+  "release_id": "0ed378bde1c3dfbf218d1b3be9b067551dbc522f3b00bc854fe8b9f9a664b311",
+  "files": [
+    {
+      "name": "list.parquet",
+      "path": "fixtures/congress-data/list.parquet",
+      "sha256": "17b38ac3e9dc6e97a7443bba7471e01a6802b22a2718efe3e5cd2cbaea29913f",
+      "size": 6527,
+      "rows": 7
+    },
+    {
+      "name": "detail.parquet",
+      "path": "fixtures/congress-data/detail.parquet",
+      "sha256": "329f50fe6d7ad747773d00dd5720f191be688b83dbee1c5afce12680483a651f",
+      "size": 21487,
+      "rows": 7
+    },
+    {
+      "name": "links.parquet",
+      "path": "fixtures/congress-data/links.parquet",
+      "sha256": "e986a4bb5a60bc86b2edb50c1a3bc9fb771310cfc2c48ac4c7ed562bddcb76f3",
+      "size": 810,
+      "rows": 8
+    },
+    {
+      "name": "urls.parquet",
+      "path": "fixtures/congress-data/urls.parquet",
+      "sha256": "05de82883b212af6638d011560a41f1a0cbfff6516b27a5c7a80d444213a05cd",
+      "size": 806,
+      "rows": 7
+    },
+    {
+      "name": "sources.parquet",
+      "path": "fixtures/congress-data/sources.parquet",
+      "sha256": "ad73efac32ade3f9d6d736941176708f2b1b9ec987617a7d211342d3cb867964",
+      "size": 3030,
+      "rows": 7
+    },
+    {
+      "name": "recoveries.parquet",
+      "path": "fixtures/congress-data/recoveries.parquet",
+      "sha256": "bc71b0382b25a7eb4391000b94c5ffe347e3fbb0888cf4f5e7991239fc2f8a33",
+      "size": 2707,
+      "rows": 3
+    },
+    {
+      "name": "witness_key_map.parquet",
+      "path": "fixtures/congress-data/witness_key_map.parquet",
+      "sha256": "6ed5474122a15b13543bbd8c83202546ad2fd4c609f17329baa29a047c1f93a6",
+      "size": 1346,
+      "rows": 0
+    },
+    {
+      "name": "url_state.parquet",
+      "path": "fixtures/congress-data/url_state.parquet",
+      "sha256": "f6752d5748a4f81a46cf0282ba011260eddb6cbc0dc2d16e3f4755c19051d26a",
+      "size": 1979,
+      "rows": 0
+    },
+    {
+      "name": "meetings.parquet",
+      "path": "fixtures/congress-data/meetings.parquet",
+      "sha256": "d046c9b2cb98dd27e770cec5ff021a5098e2b47d23d7d0128d9a6994e02a1abf",
+      "size": 14111,
+      "rows": 1
+    },
+    {
+      "name": "committees.parquet",
+      "path": "fixtures/congress-data/committees.parquet",
+      "sha256": "86331564d33410d696fb0fd55f30b02afe9308a89dc07b32c4b272dc53cc3e04",
+      "size": 3154,
+      "rows": 2
+    },
+    {
+      "name": "witnesses.parquet",
+      "path": "fixtures/congress-data/witnesses.parquet",
+      "sha256": "094908407b3907ca1b3b2e3d16c4cf9de59750ff95b69fefb479bfd1bb96d0e1",
+      "size": 6216,
+      "rows": 2
+    },
+    {
+      "name": "members.parquet",
+      "path": "fixtures/congress-data/members.parquet",
+      "sha256": "afbdd182eafa628705f1acb4bfc49552e80b90987d2c54260b227a8914bfcd32",
+      "size": 4411,
+      "rows": 2
+    },
+    {
+      "name": "rosters.parquet",
+      "path": "fixtures/congress-data/rosters.parquet",
+      "sha256": "a3497287dcde73174267047748682525b6f32a9c6319422ea030f19f8053a73b",
+      "size": 1851,
+      "rows": 2
+    },
+    {
+      "name": "bills.parquet",
+      "path": "fixtures/congress-data/bills.parquet",
+      "sha256": "d2fb645266f9141adf54e07b40d22ed5e4292fe7a3c92fb3e0b775c86497dfbc",
+      "size": 11823,
+      "rows": 1
+    },
+    {
+      "name": "nominations.parquet",
+      "path": "fixtures/congress-data/nominations.parquet",
+      "sha256": "1fc866234799e2586f4d3db2ae851ee4685a28e7203b3d4c97a24aca81d91b18",
+      "size": 6100,
+      "rows": 1
+    },
+    {
+      "name": "recordings.parquet",
+      "path": "fixtures/congress-data/recordings.parquet",
+      "sha256": "915f8ce2629183c33619b9b0a04d184a120e0045306a327c712093217233cc8b",
+      "size": 2534,
+      "rows": 1
+    },
+    {
+      "name": "videos.parquet",
+      "path": "fixtures/congress-data/videos.parquet",
+      "sha256": "b2e0ad07f7009d054d1bfb847363fd7a4e4c86020fcd440ecd9c791cd192755c",
+      "size": 4381,
+      "rows": 1
+    }
+  ]
+}

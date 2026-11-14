@@ -119,3 +119,14 @@ ddkv:objectsTarget a rdf:Property ; rdfs:label "objects target"@en ;
     rdfs:domain ddkv:CandidateLinkset ;
     rdfs:comment "The dataset keyed by the shared concept of a candidate linkset, distinct from void:objectsTarget so RDFS does not infer void:Linkset."@en ;
     rdfs:seeAlso <http://rdfs.org/ns/void#objectsTarget> .
+
+ddkv:RegulatoryLegislativeBridge a rdfs:Class ; rdfs:label "regulatory legislative bridge"@en ;
+    rdfs:comment "A cross-product link connecting regulatory dockets/rules to authorizing or related legislative measures."@en .
+
+ddkv:authorizingBill a rdf:Property ; rdfs:label "authorizing bill"@en ;
+    rdfs:domain ddkv:RegulatoryLegislativeBridge ;
+    rdfs:comment "The legislative bill enacted or referenced as statutory authority for a regulatory action."@en .
+
+ddkv:statutoryAuthority a rdf:Property ; rdfs:label "statutory authority"@en ;
+    rdfs:comment "A statutory citation or legislative act providing legal authority for agency rulemaking."@en .
+

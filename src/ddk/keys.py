@@ -43,6 +43,7 @@ CONCEPT_FEC_COMMITTEE_ID = "urn:ddk:fec:concept:committee-id"
 CONCEPT_REGULATORY_DOCKET_ID = "urn:ddk:regulatory:concept:docket-id"
 CONCEPT_REGULATORY_DOCUMENT_ID = "urn:ddk:regulatory:concept:document-id"
 CONCEPT_REGULATORY_COMMENT_ID = "urn:ddk:regulatory:concept:comment-id"
+CONCEPT_REGULATORY_LEGISLATIVE_BRIDGE = "urn:ddk:bridge:concept:regulatory-legislative"
 
 # Formal URI Namespace prefixes (Finding 10)
 URI_PREFIX_BILL = "urn:congress:bill:"
@@ -54,6 +55,7 @@ URI_PREFIX_FEC_COMMITTEE = "urn:fec:committee:"
 URI_PREFIX_SPICYGOV_DOCKET = "urn:spicygov:docket:"
 URI_PREFIX_SPICYGOV_DOCUMENT = "urn:spicygov:document:"
 URI_PREFIX_SPICYGOV_COMMENT = "urn:spicygov:comment:"
+URI_PREFIX_REGULATORY_LEGISLATIVE_BRIDGE = "urn:ddk:bridge:reg-leg:"
 
 VALID_BILL_TYPES = frozenset({"hr", "s", "hjres", "sjres", "hconres", "sconres", "hres", "sres"})
 VALID_CHAMBERS = frozenset({"house", "senate"})
@@ -382,6 +384,44 @@ class RegulatoryCommentKey:
         return cls(comment_id=raw)
 
 
+@dataclass(frozen=True)
+class RegulatoryLegislativeBridgeKey:
+    """Cross-product link bridging a regulatory docket/rule to an authorizing or related legislative bill."""
+    docket_key: RegulatoryDocketKey
+    bill_key: BillKey
+    relationship_type: str = "statutory_authority"
+
+    def __post_init__(self):
+        if not isinstance(self.docket_key, RegulatoryDocketKey):
+            object.__setattr__(self, "docket_key", RegulatoryDocketKey.parse(str(self.docket_key)))
+        if not isinstance(self.bill_key, BillKey):
+            object.__setattr__(self, "bill_key", BillKey.parse(str(self.bill_key)))
+        norm_rel = self.relationship_type.strip().lower()
+        if not norm_rel:
+            raise KeyErrorDiagnostic("KEY-BRIDGE-RELATIONSHIP-INVALID", "Relationship type cannot be empty", self.relationship_type)
+        object.__setattr__(self, "relationship_type", norm_rel)
+
+    @property
+    def canonical_id(self) -> str:
+        """Canonical format: `<docket_id>:<bill_id>`."""
+        return f"{self.docket_key.canonical_id}:{self.bill_key.canonical_id}"
+
+    @property
+    def uri(self) -> str:
+        """Formal URI: `urn:ddk:bridge:reg-leg:<docket_id>:<bill_id>`."""
+        return f"{URI_PREFIX_REGULATORY_LEGISLATIVE_BRIDGE}{self.canonical_id}"
+
+    @classmethod
+    def parse(cls, raw: str, relationship_type: str = "statutory_authority") -> RegulatoryLegislativeBridgeKey:
+        cleaned = _strip_uri_prefix(raw, URI_PREFIX_REGULATORY_LEGISLATIVE_BRIDGE)
+        if ":" not in cleaned:
+            raise KeyErrorDiagnostic("KEY-BRIDGE-FORMAT", "Regulatory-legislative bridge key must match '<docket_id>:<bill_id>'", raw)
+        docket_part, bill_part = cleaned.split(":", 1)
+        docket_key = RegulatoryDocketKey.parse(docket_part)
+        bill_key = BillKey.parse(bill_part)
+        return cls(docket_key=docket_key, bill_key=bill_key, relationship_type=relationship_type)
+
+
 # Standard ODCS Shared Property Definition Objects for Canonical Keys
 CANONICAL_BILL_DEFINITION = {
     "logicalType": "string",
@@ -505,3 +545,42 @@ REGULATORY_COMMENT_DEFINITION = {
         {"vendor": "ddk", "property": "iriTemplate", "value": "https://www.regulations.gov/comment/{value}"},
     ],
 }
+
+REGULATORY_LEGISLATIVE_BRIDGE_DEFINITION = {
+    "logicalType": "object",
+    "required": True,
+    "properties": [
+        {
+            "name": "docket_id",
+            "logicalType": "string",
+            "required": True,
+            "logicalTypeOptions": {"pattern": REGULATORY_DOCKET_PATTERN},
+            "description": "Regulations.gov docket identifier.",
+            "customProperties": [
+                {"vendor": "ddk", "property": "concept", "value": CONCEPT_REGULATORY_DOCKET_ID},
+            ],
+        },
+        {
+            "name": "bill_id",
+            "logicalType": "string",
+            "required": True,
+            "logicalTypeOptions": {"pattern": CANONICAL_BILL_PATTERN},
+            "description": "Canonical federal bill identifier.",
+            "customProperties": [
+                {"vendor": "ddk", "property": "concept", "value": CONCEPT_BILL_ID},
+            ],
+        },
+        {
+            "name": "relationship_type",
+            "logicalType": "string",
+            "required": True,
+            "description": "Relationship type bridging regulatory docket to legislative measure (e.g. statutory_authority).",
+        },
+    ],
+    "description": "Cross-product link bridging a regulatory docket to an authorizing or related legislative bill.",
+    "customProperties": [
+        {"vendor": "ddk", "property": "concept", "value": CONCEPT_REGULATORY_LEGISLATIVE_BRIDGE},
+        {"vendor": "ddk", "property": "conceptKind", "value": "identifier"},
+    ],
+}
+
