@@ -879,7 +879,7 @@ export async function createDocSpecCatalogOwner(
   }
 
   const enableReader = config.enableReader ?? true;
-  const enableQuery = config.enableQuery ?? Boolean(config.docspecBinary);
+  const enableQuery = config.enableQuery ?? Boolean(docspecResolved);
   const enableEvidence = config.enableEvidence ?? true;
 
   const reader: OwnerReader | undefined = enableReader

@@ -1087,14 +1087,392 @@ pq.write_table(table, sys.argv[1])
   },
 );
 
-test('DocSpecCatalogOwner refuses missing docspecBinary with owner_unavailable', async () => {
+async function createQueryTestFixture(tmp: string) {
+  const dataDir = join(tmp, 'data');
+  const catDir = join(tmp, 'catalog');
+  execFileSync('mkdir', ['-p', dataDir, catDir]);
+
+  const ordersPath = join(dataDir, 'orders.parquet');
+  execFileSync(
+    TEST_PARQUET_WRITER_PYTHON,
+    [
+      '-c',
+      `
+import sys
+from decimal import Decimal
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+schema = pa.schema([
+    ("order_id", pa.int64()),
+    ("region", pa.string()),
+    ("total", pa.decimal128(24, 4)),
+])
+rows = [
+    {"order_id": 1001, "region": "us-east", "total": Decimal("250.7500")},
+    {"order_id": 9007199254740993, "region": "us-east", "total": Decimal("1234567890123456.7891")},
+]
+pq.write_table(pa.Table.from_pylist(rows, schema=schema), sys.argv[1])
+`,
+      ordersPath,
+    ],
+    { stdio: 'pipe' },
+  );
+  const ordersSha = sha256(await readFile(ordersPath));
+
+  const positionalSql =
+    'SELECT order_id, region, total, CAST(total AS VARCHAR) AS total_lexeme FROM orders WHERE region = ? AND order_id >= ? AND total >= ? ORDER BY order_id;\n';
+
+  const catBase: Omit<Catalog, 'files' | 'runs'> = {
+    specVersion: '0.1',
+    kind: 'catalog',
+    id: 'urn:test:docspec:default-query-cat',
+    version: '1.0.0',
+    audience: 'local',
+    project: { id: 'urn:test:docspec:project', version: '1.0.0' },
+    sourceInventory: [],
+    adapters: [],
+    products: [],
+    datasets: [
+      {
+        id: 'urn:test:docspec:dataset:orders',
+        alias: 'orders',
+        definition: {
+          contractId: 'urn:test:docspec:contract:orders',
+          object: 'orders',
+          version: '1.0.0',
+          source: { uri: 'urn:test:def:orders', sha256: '2'.repeat(64) },
+        },
+      },
+    ],
+    identities: [],
+    relationships: [],
+    recipes: [
+      {
+        id: 'urn:test:docspec:recipe:orders_by_region',
+        sql: 'recipes/orders_by_region.sql',
+        dialect: 'datafusion',
+        inputs: { orders: 'orders' },
+        relationships: [],
+        parameterOrder: ['region', 'min_order_id', 'min_total'],
+        parameters: {
+          type: 'object',
+          required: ['region', 'min_order_id', 'min_total'],
+          additionalProperties: false,
+          properties: {
+            region: { type: 'string' },
+            min_order_id: { type: 'integer' },
+            min_total: { type: 'number' },
+          },
+        },
+      },
+    ],
+    versions: [
+      {
+        id: 'urn:test:docspec:version:orders:1',
+        dataset: 'orders',
+        reference: {
+          scheme: 'urn:ddk:version:local-file-sha256',
+          authority: 'urn:ddk:local-file',
+          value: { location: pathToFileURL(ordersPath).href, sha256: ordersSha },
+        },
+        retention: 'present',
+        scope: 'Exact synthetic test file.',
+        record: { uri: 'urn:test:version-record', sha256: '7'.repeat(64) },
+        sources: [],
+        coverage: [],
+      },
+    ],
+    sources: [],
+    representations: [
+      {
+        id: 'urn:test:docspec:rep:orders:1',
+        version: 'urn:test:docspec:version:orders:1',
+        kind: 'file',
+        availability: 'available',
+        mediaType: 'application/vnd.apache.parquet',
+        location: pathToFileURL(ordersPath).href,
+        record: { uri: 'urn:test:rep-record', sha256: '7'.repeat(64) },
+      },
+    ],
+    releases: [
+      {
+        id: 'urn:test:docspec:release:r1',
+        reference: {
+          authority: 'urn:test:publisher',
+          scheme: 'urn:ddk:local-release',
+          value: 'urn:test:docspec:release:r1',
+        },
+        membership: 'complete',
+        members: ['urn:test:docspec:version:orders:1'],
+        record: { uri: 'urn:test:release-record', sha256: '4'.repeat(64) },
+      },
+    ],
+    selections: [],
+    productions: [],
+    checks: [],
+  };
+
+  const { lockSha256 } = await writeCatalogArtifacts(catDir, catBase, {
+    'recipes/orders_by_region.sql': positionalSql,
+  });
+
+  const store = new CatalogStore(
+    [
+      {
+        id: 'test-query-cat',
+        mode: 'application',
+        directory: catDir,
+        lockSha256,
+      },
+    ],
+    'local',
+  );
+  const snapshot = await store.snapshot('test-query-cat');
+
+  const recipeId = 'urn:test:docspec:recipe:orders_by_region';
+  const bindings = {
+    orders: {
+      datasetId: 'urn:test:docspec:dataset:orders',
+      versionId: 'urn:test:docspec:version:orders:1',
+      representationId: 'urn:test:docspec:rep:orders:1',
+      releaseId: 'urn:test:docspec:release:r1',
+    },
+  };
+  const parameters = {
+    region: 'us-east',
+    min_order_id: { $number: '9007199254740993' },
+    min_total: { $number: '1234567890123456.7891' },
+  };
+
+  return {
+    catDir,
+    dataDir,
+    lockSha256,
+    positionalSql,
+    store,
+    snapshot,
+    recipeId,
+    bindings,
+    parameters,
+  };
+}
+
+test('DocSpecCatalogOwner exposes query capability by default when docspecBinary and enableQuery are omitted and executes real query with exact bindings', async () => {
+  assert.ok(HAS_RUNTIME, 'DocSpec runtime and Python must be available');
+  const tmp = await mkdtemp(join(tmpdir(), 'ddk-owner-default-query-'));
+  try {
+    const fixture = await createQueryTestFixture(tmp);
+
+    const owner = await createDocSpecCatalogOwner({
+      directory: fixture.catDir,
+      lockSha256: fixture.lockSha256,
+      permittedRoots: [fixture.catDir, fixture.dataDir],
+    });
+
+    try {
+      assert.ok(owner.query, 'owner.query must be present when docspecBinary and enableQuery are omitted');
+      assert.ok(owner.reader, 'owner.reader must be present');
+      assert.equal(owner.startup.docspecBinary, DEFAULT_DOCSPEC_BINARY);
+
+      const access = new CatalogAccess(fixture.store, new Map([['test-query-cat', owner]]));
+      const queryRes = await access.query({
+        catalogId: 'test-query-cat',
+        catalogSha256: fixture.snapshot.identity.catalogSha256,
+        recipeId: fixture.recipeId,
+        bindings: fixture.bindings,
+        parameters: fixture.parameters,
+        limit: 10,
+      });
+
+      assert.equal(queryRes.status, 'ok');
+      assert.equal(queryRes.returned, 1);
+      assert.deepEqual(queryRes.bindings, fixture.bindings);
+      assert.deepEqual(exactObjectField(queryRes.rows[0], 'order_id'), {
+        $number: '9007199254740993',
+      });
+      assert.deepEqual(exactObjectField(queryRes.rows[0], 'total'), {
+        $number: '1234567890123456.7891',
+      });
+      assert.equal(exactObjectField(queryRes.rows[0], 'total_lexeme'), '1234567890123456.7891');
+      assert.ok(queryRes.execution);
+      assert.equal(queryRes.execution.kind, 'owner');
+      assert.equal(queryRes.execution.recipeId, fixture.recipeId);
+      assert.equal(
+        queryRes.execution.sqlSha256,
+        sha256(Buffer.from(fixture.positionalSql, 'utf8')),
+      );
+      assert.deepEqual(queryRes.execution.consumedBindings, fixture.bindings);
+      assert.deepEqual(queryRes.execution.engine, {
+        id: 'docspec',
+        version: '0.1.0',
+        binarySha256: DEFAULT_DOCSPEC_SHA256,
+      });
+    } finally {
+      await owner.close();
+    }
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('DocSpecCatalogOwner derives query capability from environment-configured executable and executes query with exact consumed bindings', async () => {
+  assert.ok(HAS_RUNTIME, 'DocSpec runtime and Python must be available');
+  const tmp = await mkdtemp(join(tmpdir(), 'ddk-owner-env-query-'));
+  try {
+    const fixture = await createQueryTestFixture(tmp);
+
+    process.env.DDK_VIEWER_DOCSPEC_BINARY = DEFAULT_DOCSPEC_BINARY;
+    try {
+      const owner = await createDocSpecCatalogOwner({
+        directory: fixture.catDir,
+        lockSha256: fixture.lockSha256,
+        permittedRoots: [fixture.catDir, fixture.dataDir],
+      });
+
+      try {
+        assert.ok(owner.query, 'owner.query must be present when configured via DDK_VIEWER_DOCSPEC_BINARY');
+        assert.equal(owner.startup.docspecBinary, DEFAULT_DOCSPEC_BINARY);
+
+        const access = new CatalogAccess(fixture.store, new Map([['test-query-cat', owner]]));
+        const queryRes = await access.query({
+          catalogId: 'test-query-cat',
+          catalogSha256: fixture.snapshot.identity.catalogSha256,
+          recipeId: fixture.recipeId,
+          bindings: fixture.bindings,
+          parameters: fixture.parameters,
+          limit: 10,
+        });
+
+        assert.equal(queryRes.status, 'ok');
+        assert.equal(queryRes.returned, 1);
+        assert.deepEqual(queryRes.bindings, fixture.bindings);
+        assert.deepEqual(queryRes.execution?.consumedBindings, fixture.bindings);
+        assert.equal(queryRes.execution?.engine?.id, 'docspec');
+        assert.equal(queryRes.execution?.engine?.binarySha256, DEFAULT_DOCSPEC_SHA256);
+      } finally {
+        await owner.close();
+      }
+    } finally {
+      delete process.env.DDK_VIEWER_DOCSPEC_BINARY;
+    }
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('DocSpecCatalogOwner respects enableQuery: false across default, explicit, and environment configurations', async () => {
+  assert.ok(HAS_RUNTIME, 'DocSpec runtime and Python must be available');
+  const tmp = await mkdtemp(join(tmpdir(), 'ddk-owner-disable-query-'));
+  try {
+    const fixture = await createQueryTestFixture(tmp);
+
+    // 1. Default executable with enableQuery: false
+    const defaultOwner = await createDocSpecCatalogOwner({
+      directory: fixture.catDir,
+      lockSha256: fixture.lockSha256,
+      permittedRoots: [fixture.catDir, fixture.dataDir],
+      enableQuery: false,
+    });
+    assert.equal(defaultOwner.query, undefined, 'owner.query must be undefined when enableQuery: false');
+    assert.ok(defaultOwner.reader, 'owner.reader remains available');
+    await defaultOwner.close();
+
+    // 2. Explicit docspecBinary with enableQuery: false
+    const explicitOwner = await createDocSpecCatalogOwner({
+      directory: fixture.catDir,
+      lockSha256: fixture.lockSha256,
+      docspecBinary: DEFAULT_DOCSPEC_BINARY,
+      permittedRoots: [fixture.catDir, fixture.dataDir],
+      enableQuery: false,
+    });
+    assert.equal(explicitOwner.query, undefined, 'owner.query must be undefined when enableQuery: false');
+    assert.ok(explicitOwner.reader, 'owner.reader remains available');
+    await explicitOwner.close();
+
+    // 3. Environment-configured docspecBinary with enableQuery: false
+    process.env.DDK_VIEWER_DOCSPEC_BINARY = DEFAULT_DOCSPEC_BINARY;
+    try {
+      const envOwner = await createDocSpecCatalogOwner({
+        directory: fixture.catDir,
+        lockSha256: fixture.lockSha256,
+        permittedRoots: [fixture.catDir, fixture.dataDir],
+        enableQuery: false,
+      });
+      assert.equal(envOwner.query, undefined, 'owner.query must be undefined when enableQuery: false');
+      assert.ok(envOwner.reader, 'owner.reader remains available');
+      await envOwner.close();
+    } finally {
+      delete process.env.DDK_VIEWER_DOCSPEC_BINARY;
+    }
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('DocSpecCatalogOwner startup refuses missing or digest-mismatched executables across explicit, default, and environment configurations', async () => {
+  // 1. Explicitly configured missing binary
   await assert.rejects(
     createDocSpecCatalogOwner({
       directory: congressRegistration.directory,
       lockSha256: congressRegistration.lockSha256,
-      docspecBinary: '/nonexistent/docspec-binary',
+      docspecBinary: '/nonexistent/docspec-binary-xyz',
       permittedRoots: [congressRegistration.directory],
     }),
     (err: any) => err?.code === 'owner_unavailable',
   );
+
+  // 2. Environment-configured missing binary
+  process.env.DDK_VIEWER_DOCSPEC_BINARY = '/nonexistent/env-docspec-binary-xyz';
+  try {
+    await assert.rejects(
+      createDocSpecCatalogOwner({
+        directory: congressRegistration.directory,
+        lockSha256: congressRegistration.lockSha256,
+        permittedRoots: [congressRegistration.directory],
+      }),
+      (err: any) => err?.code === 'owner_unavailable',
+    );
+  } finally {
+    delete process.env.DDK_VIEWER_DOCSPEC_BINARY;
+  }
+
+  // 3. Default binary with digest mismatch
+  await assert.rejects(
+    createDocSpecCatalogOwner({
+      directory: congressRegistration.directory,
+      lockSha256: congressRegistration.lockSha256,
+      docspecSha256: '0'.repeat(64),
+      permittedRoots: [congressRegistration.directory],
+    }),
+    (err: any) => err?.code === 'integrity_mismatch',
+  );
+
+  // 4. Explicitly configured binary with digest mismatch
+  await assert.rejects(
+    createDocSpecCatalogOwner({
+      directory: congressRegistration.directory,
+      lockSha256: congressRegistration.lockSha256,
+      docspecBinary: DEFAULT_DOCSPEC_BINARY,
+      docspecSha256: '0'.repeat(64),
+      permittedRoots: [congressRegistration.directory],
+    }),
+    (err: any) => err?.code === 'integrity_mismatch',
+  );
+
+  // 5. Environment-configured binary with digest mismatch
+  process.env.DDK_VIEWER_DOCSPEC_BINARY = DEFAULT_DOCSPEC_BINARY;
+  try {
+    await assert.rejects(
+      createDocSpecCatalogOwner({
+        directory: congressRegistration.directory,
+        lockSha256: congressRegistration.lockSha256,
+        docspecSha256: '0'.repeat(64),
+        permittedRoots: [congressRegistration.directory],
+      }),
+      (err: any) => err?.code === 'integrity_mismatch',
+    );
+  } finally {
+    delete process.env.DDK_VIEWER_DOCSPEC_BINARY;
+  }
 });

@@ -27,6 +27,7 @@ Use the resolved, startup-verified runtime state already owned by [DocSpecCatalo
 ## Notes
 
 November 13, 2026: retained the existing ID, assignee and original finding; classified it as a bug and raised delivery priority to P1. Implementation remains open.
+November 14, 2026: Implemented default query capability derivation from resolved, startup-verified docspec executable in `createDocSpecCatalogOwner`. Added unit/native consumer tests in `viewer/tests/unit/docspec-owner.test.ts` verifying default query enablement with omitted `docspecBinary` and omitted `enableQuery`, environment-configured executable via `DDK_VIEWER_DOCSPEC_BINARY`, explicit `enableQuery: false` handling across all configurations, and startup refusals for missing and digest-mismatched binaries (7/7 unit tests passing with 0 skips).
 ## Reconciliation
 
 November 13, 2026: Greenfield reprioritization: working data paths and meaningful quality/coverage come first. This task preserves its ID and acceptance scope; it is not an application-build prerequisite.
