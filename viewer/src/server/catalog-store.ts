@@ -468,6 +468,36 @@ export class CatalogStore {
       if (outputRows.get(recipe.sql)?.role !== 'recipe')
         fail('missing_recipe_companion', 'A recipe is missing its exact SQL companion.', 409);
     const inputDigests = new Map<string, string>();
+    let sourceGaps = (catalog as any).sourceGaps ?? catalog.extensions?.['urn:ddk:source-gaps'];
+    if (!sourceGaps && outputRows.has('catalog.gaps.json')) {
+      const gapsBytes = await this.readPinned(
+        registration,
+        'catalog.gaps.json',
+        outputRows.get('catalog.gaps.json')!.sha256,
+        deadline,
+      );
+      if (gapsBytes.byteLength <= LIMITS.requestBytes) {
+        sourceGaps = parseMetadata(new TextDecoder('utf-8', { fatal: true }).decode(gapsBytes));
+      }
+    }
+
+    let availabilitySummaries =
+      (catalog as any).availabilitySummaries ?? catalog.extensions?.['urn:ddk:availability'];
+    if (!availabilitySummaries && outputRows.has('catalog.availability.json')) {
+      const availBytes = await this.readPinned(
+        registration,
+        'catalog.availability.json',
+        outputRows.get('catalog.availability.json')!.sha256,
+        deadline,
+      );
+      if (availBytes.byteLength <= LIMITS.requestBytes) {
+        availabilitySummaries = parseMetadata(
+          new TextDecoder('utf-8', { fatal: true }).decode(availBytes),
+        );
+      }
+    }
+    if (sourceGaps) (catalog as any).sourceGaps = sourceGaps;
+    if (availabilitySummaries) (catalog as any).availabilitySummaries = availabilitySummaries;
     for (const row of lock.files) {
       if (
         !isObject(row) ||
@@ -520,6 +550,8 @@ export class CatalogStore {
         string,
         CatalogField
       >,
+      ...(sourceGaps ? { sourceGaps } : {}),
+      ...(availabilitySummaries ? { availabilitySummaries } : {}),
     });
     // This counts retained wire bytes and serialized parsed metadata, not measured JS heap.
     const size = Buffer.byteLength(JSON.stringify(snapshot));

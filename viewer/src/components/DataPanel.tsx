@@ -23,6 +23,7 @@ import {
 import { AttributionContext, Cautions, DateContext } from '../features/dataset-context';
 import { PreparedViews } from '../features/prepared-view';
 import { publisherMetadata } from '../features/publisher-metadata';
+import { AvailabilityPanel } from './AvailabilityPanel';
 
 export { ResultTable } from './ResultTable';
 import { ResultTable } from './ResultTable';
@@ -340,6 +341,7 @@ export function DataPanel({
             )}
           </div>
         </div>
+        <AvailabilityPanel snapshot={snapshot} versionId={version?.id} />
         <Cautions snapshot={snapshot} dataset={dataset} version={version} representation={rep} />
         {rep && resourceAccess !== 'available' && readSupported && (
           <Notice title="Records cannot be opened for this resource">

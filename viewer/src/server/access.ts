@@ -32,6 +32,19 @@ import {
   ViewerError,
   type LoadedCatalog,
 } from './catalog-store';
+import {
+  AvailabilitySummary,
+  type SourceGapRecord,
+} from '../domain/source-gaps';
+import {
+  bindRowActionParameters,
+  ExactTypeMismatchError,
+  MissingCompositeScopeError,
+  RowActionContext,
+  RowActionDefinition,
+  RowActionOutcome,
+  StaleContextRefusalError,
+} from '../domain/row-actions';
 
 /** Native owners implement only these reads. No scheduler, selection or runtime SDK lives here. */
 export type StructuredFilterOp = 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte' | 'in';
@@ -775,6 +788,238 @@ export class CatalogAccess {
   /** The same explicit adapter registry controls both UI capabilities and API access. */
   async snapshot(id: string): Promise<CatalogSnapshot> {
     return this.capabilities(await this.store.snapshot(id));
+  }
+  /** Retrieve bounded source gaps for this catalog without scanning corpus rows. */
+  async sourceGaps(
+    catalogId: string,
+    filter?: { sourceId?: string; reason?: string },
+  ): Promise<SourceGapRecord[]> {
+    text(catalogId, 'catalogId');
+    const snapshot = await this.snapshot(catalogId);
+    const gaps = (snapshot.sourceGaps ??
+      snapshot.catalog.sourceGaps ??
+      (snapshot.catalog.extensions?.['urn:ddk:source-gaps'] as any) ??
+      []) as SourceGapRecord[];
+    return gaps.filter((g) => {
+      if (filter?.sourceId && g.sourceId !== filter.sourceId) return false;
+      if (filter?.reason && g.reason !== filter.reason) return false;
+      return true;
+    });
+  }
+  /** Retrieve bounded precomputed release-wide availability summary for a version without scanning rows. */
+  async availabilitySummary(
+    catalogId: string,
+    versionId: string,
+  ): Promise<AvailabilitySummary | undefined> {
+    text(catalogId, 'catalogId');
+    text(versionId, 'versionId');
+    const snapshot = await this.snapshot(catalogId);
+    const summaries =
+      snapshot.availabilitySummaries ??
+      snapshot.catalog.availabilitySummaries ??
+      (snapshot.catalog.extensions?.['urn:ddk:availability'] as any) ??
+      {};
+    const summary = summaries[versionId];
+    if (!summary) return undefined;
+    if (summary instanceof AvailabilitySummary) return summary;
+    return AvailabilitySummary.fromJSON(summary);
+  }
+  /** Execute or resolve a typed compound-key row action with composite scope preservation. */
+  async rowAction(request: {
+    catalogId: string;
+    catalogSha256?: string;
+    action: RowActionDefinition | Record<string, unknown>;
+    row: ExactObject;
+    context?: RowActionContext | Record<string, unknown>;
+  }): Promise<RowActionOutcome> {
+    if (!isObject(request) || !isObject(request.action) || !isObject(request.row)) {
+      fail('invalid_request', 'A rowAction request requires action and row objects.');
+    }
+    const deadline = Date.now() + this.deadlineMs;
+    const loaded = request.catalogSha256
+      ? await this.selected(request.catalogId, request.catalogSha256, deadline)
+      : await this.store.load(request.catalogId, deadline);
+    const snapshot = this.capabilities(loaded.snapshot);
+
+    const action =
+      request.action instanceof RowActionDefinition
+        ? request.action
+        : new RowActionDefinition(request.action as any);
+
+    const invocationContext = request.context
+      ? request.context instanceof RowActionContext
+        ? request.context
+        : new RowActionContext(request.context as any)
+      : undefined;
+
+    let boundParams: Record<string, unknown>;
+    try {
+      boundParams = bindRowActionParameters(action, request.row, invocationContext);
+    } catch (err: any) {
+      if (
+        err instanceof StaleContextRefusalError ||
+        err instanceof MissingCompositeScopeError ||
+        err instanceof ExactTypeMismatchError
+      ) {
+        return new RowActionOutcome({
+          status: 'refused',
+          refusalCode: err.code,
+          refusalReason: err.message,
+        });
+      }
+      throw err;
+    }
+
+    if (action.kind === 'inspect_row') {
+      const readRes = await this.read({
+        catalogId: snapshot.id,
+        catalogSha256: snapshot.identity.catalogSha256,
+        datasetId: action.context.datasetId,
+        versionId: action.context.versionId,
+        representationId: action.context.representationId,
+        pointLookup: boundParams as Record<string, ExactValue>,
+        limit: 10,
+      });
+      if (readRes.outcome === 'ambiguous' || readRes.rows.length > 1) {
+        return new RowActionOutcome({
+          status: 'multiple',
+          records: readRes.rows,
+          refusalReason: readRes.reason ?? 'Point lookup matched multiple candidate rows.',
+        });
+      }
+      if (readRes.rows.length === 1) {
+        return new RowActionOutcome({
+          status: 'singular',
+          records: readRes.rows,
+        });
+      }
+      return new RowActionOutcome({
+        status: 'missing',
+        records: [],
+      });
+    }
+
+    if (action.kind === 'related_rows') {
+      if (!action.recipeId) {
+        return new RowActionOutcome({
+          status: 'refused',
+          refusalCode: 'ACTION-RECIPE-MISSING',
+          refusalReason: 'related_rows action requires recipeId.',
+        });
+      }
+      const recipe = snapshot.catalog.recipes.find((r) => r.id === action.recipeId);
+      if (!recipe) {
+        return new RowActionOutcome({
+          status: 'missing',
+          records: [],
+          refusalReason: `Recipe ${action.recipeId} not found in catalog.`,
+        });
+      }
+      const bindings: Record<string, ExactBinding> = {};
+      for (const [inputName, datasetAlias] of Object.entries(recipe.inputs)) {
+        const dataset = snapshot.catalog.datasets.find(
+          (d) => d.alias === datasetAlias || d.id === datasetAlias,
+        );
+        const version = snapshot.catalog.versions.find(
+          (v) => v.dataset === dataset?.alias || v.dataset === dataset?.id,
+        );
+        const rep = snapshot.catalog.representations.find((r) => r.version === version?.id);
+        if (dataset && version && rep) {
+          bindings[inputName] = {
+            datasetId: dataset.id,
+            versionId: version.id,
+            representationId: rep.id,
+            ...(action.context.releaseId ? { releaseId: action.context.releaseId } : {}),
+          };
+        }
+      }
+      const queryRes = await this.query({
+        catalogId: snapshot.id,
+        catalogSha256: snapshot.identity.catalogSha256,
+        recipeId: action.recipeId,
+        bindings,
+        parameters: boundParams as Record<string, ExactValue>,
+        limit: 100,
+      });
+      if (queryRes.status !== 'ok') {
+        return new RowActionOutcome({
+          status: 'refused',
+          refusalCode: 'ACTION-QUERY-FAILED',
+          refusalReason: queryRes.reason ?? 'Query failed.',
+        });
+      }
+      if (queryRes.rows.length === 1) {
+        return new RowActionOutcome({
+          status: 'singular',
+          records: queryRes.rows,
+        });
+      }
+      if (queryRes.rows.length > 1) {
+        return new RowActionOutcome({
+          status: 'multiple',
+          records: queryRes.rows,
+        });
+      }
+      return new RowActionOutcome({
+        status: 'missing',
+        records: [],
+      });
+    }
+
+    if (action.kind === 'open_source_witness') {
+      const digest = action.contentDigest?.toLowerCase().replace(/^sha256:/, '');
+      const matches = snapshot.catalog.sources.filter((s) => {
+        const loc = (s.content?.value as any)?.location;
+        const sha = (s.content?.value as any)?.sha256;
+        const uri = (s.reference?.value as any)?.source_uri ?? (s.reference?.value as any)?.uri;
+        return (
+          sha?.toLowerCase() === digest ||
+          uri === action.sourceUri ||
+          loc === action.sourceUri
+        );
+      });
+      if (matches.length === 0) {
+        return new RowActionOutcome({
+          status: 'missing',
+          records: [],
+          refusalReason: 'No retained original matches source locator.',
+        });
+      }
+      if (matches.length > 1) {
+        return new RowActionOutcome({
+          status: 'refused',
+          refusalCode: 'ACTION-WITNESS-AMBIGUOUS',
+          refusalReason: 'Multiple matching source witnesses found; refusal to arbitrarily choose.',
+        });
+      }
+      const witness = matches[0];
+      return new RowActionOutcome({
+        status: 'singular',
+        records: [request.row],
+        sourceWitness: {
+          uri: action.sourceUri,
+          digest: action.contentDigest,
+          sourceVersion: action.sourceVersion,
+          sourceId: witness.id,
+          locator: action.locator?.toJSON(),
+        },
+      });
+    }
+
+    if (action.kind === 'explain_join') {
+      const joinExp = (action as any).joinExplanation;
+      return new RowActionOutcome({
+        status: 'singular',
+        records: [request.row],
+        ...(joinExp ? { joinExplanation: joinExp } : {}),
+      });
+    }
+
+    return new RowActionOutcome({
+      status: 'refused',
+      refusalCode: 'ACTION-KIND-UNSUPPORTED',
+      refusalReason: `Unsupported action kind: ${action.kind}`,
+    });
   }
   async evidence(request: {
     catalogId: string;

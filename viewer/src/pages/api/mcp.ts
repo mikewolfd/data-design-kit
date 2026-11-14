@@ -5,7 +5,11 @@ import { body, json, withApi } from '../../server/http';
 import { access, store } from '../../server/registry';
 
 export interface McpDeps {
-  access: Pick<CatalogAccess, 'read' | 'query' | 'sql'>;
+  access: Pick<CatalogAccess, 'read' | 'query' | 'sql'> & {
+    rowAction?: CatalogAccess['rowAction'];
+    sourceGaps?: CatalogAccess['sourceGaps'];
+    availabilitySummary?: CatalogAccess['availabilitySummary'];
+  };
   store: Pick<CatalogStore, 'list' | 'snapshot'>;
 }
 
@@ -63,6 +67,23 @@ export const MCP_TOOLS = [
         columnsByBinding: { type: 'object' },
         limit: { type: 'integer', minimum: 1, maximum: 100 },
         explain: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'catalog_row_action',
+    description:
+      'Execute a version-scoped typed compound-key row action (recipe, point-lookup, source witness locator, or join explanation) on a record.',
+    inputSchema: {
+      type: 'object',
+      required: ['catalogId', 'action', 'row'],
+      properties: {
+        catalogId: { type: 'string' },
+        catalogSha256: { type: 'string' },
+        action: { type: 'object' },
+        row: { type: 'object' },
+        context: { type: 'object' },
       },
       additionalProperties: false,
     },
@@ -162,6 +183,16 @@ export async function handleMcpRequest(payload: unknown, deps: McpDeps): Promise
               inputs: rec.inputs,
               dialect: rec.dialect,
             })),
+            sourceGaps:
+              snapshot.sourceGaps ??
+              catalog.sourceGaps ??
+              (catalog.extensions?.['urn:ddk:source-gaps'] as any) ??
+              [],
+            availabilitySummaries:
+              snapshot.availabilitySummaries ??
+              catalog.availabilitySummaries ??
+              (catalog.extensions?.['urn:ddk:availability'] as any) ??
+              {},
           };
         } else {
           toolOutput = { catalogs: await deps.store.list() };
@@ -180,6 +211,15 @@ export async function handleMcpRequest(payload: unknown, deps: McpDeps): Promise
             400,
           );
         }
+      } else if (toolName === 'catalog_row_action') {
+        if (!deps.access.rowAction) {
+          throw new ViewerError(
+            'action_unavailable',
+            'This server does not have rowAction support configured.',
+            501,
+          );
+        }
+        toolOutput = await deps.access.rowAction(args as any);
       } else {
         return {
           jsonrpc: '2.0',

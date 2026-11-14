@@ -7,6 +7,7 @@ import { objectOf, safeLink, shortId, textValue, titleOf, versionsOf, words } fr
 import { datasetIntroduction, enumLabel, recordAccess } from '../lib/content';
 import { publisherMetadata } from '../features/publisher-metadata';
 import { CapturedSources } from '../features/dataset-context/CapturedSources';
+import { SourceGaps } from './SourceGaps';
 import {
   CoverageContext,
   DateContext,
@@ -276,6 +277,9 @@ export function Evidence({ snapshot, dataset, version }: Context) {
       </Section>
       <Section title="Captured sources in this catalog">
         <CapturedSources snapshot={snapshot} />
+      </Section>
+      <Section title="Source gaps & acquisition status">
+        <SourceGaps snapshot={snapshot} />
       </Section>
       <Section title="Checks for this data version">
         <p>

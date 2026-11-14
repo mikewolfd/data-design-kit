@@ -251,7 +251,10 @@ export function RecordPresentation({
   }, [row]);
   const actions = (metadata?.rowActions ?? []).map((action) => ({
     action,
-    result: resolveRowAction(snapshot, row, action),
+    result: resolveRowAction(snapshot, row, action, {
+      datasetId: binding.datasetId,
+      versionId: binding.versionId,
+    }),
   }));
   const selected = actions.find(({ action }) => action.id === opened);
   const readable =
@@ -316,6 +319,23 @@ export function RecordPresentation({
             active={active}
             depth={depth + 1}
           />
+        </section>
+      )}
+      {selected?.result.kind === 'join_explanation' && (
+        <section className="related-lookup" aria-label="Join rule provenance">
+          <button
+            ref={closeButton}
+            onClick={() => {
+              setOpened(undefined);
+              trigger.current?.focus();
+            }}
+          >
+            Return to this record
+          </button>
+          <div className="join-details" style={{ padding: '1rem' }}>
+            <p className="eyebrow">Join explanation & rule provenance</p>
+            <Raw label="Join explanation" value={selected.result.explanation} />
+          </div>
         </section>
       )}
       {readable.map(({ name, value }) => (

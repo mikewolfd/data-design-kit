@@ -1,4 +1,5 @@
 /** Direct DDK facts, plus the viewer's bounded read requests and exact-value transport. */
+import type { SourceGapRecord, AvailabilitySummary } from './source-gaps';
 export type ExactNumber = { $number: string };
 export type EscapedObject = { $object: [string, ExactValue][] };
 export type ExactValue =
@@ -243,6 +244,8 @@ export type Catalog = {
   imports?: Record<string, CatalogImport>;
   concepts?: CatalogConcept[];
   sourceInventory: { uri: string; sha256: string; role: string }[];
+  sourceGaps?: SourceGapRecord[];
+  availabilitySummaries?: Record<string, AvailabilitySummary>;
   adapters: { id: string; version: string; [key: string]: unknown }[];
   products: {
     id: string;
@@ -373,6 +376,8 @@ export type CatalogSnapshot = CatalogSummary & {
     reason?: string;
   };
   definitions: Record<string, CatalogField>;
+  sourceGaps?: SourceGapRecord[];
+  availabilitySummaries?: Record<string, AvailabilitySummary>;
 };
 export type ExactBinding = {
   datasetId: string;
@@ -450,3 +455,7 @@ export type EvidenceResult = {
   document: unknown;
   scope: string;
 };
+
+export * from './source-gaps';
+export * from './row-actions';
+
