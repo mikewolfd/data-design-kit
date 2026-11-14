@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createReadStream } from 'node:fs';
-import { opendir, readFile, realpath, stat } from 'node:fs/promises';
+import { lstat, opendir, readFile, realpath, stat } from 'node:fs/promises';
 import { extname, isAbsolute, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
@@ -23,9 +23,24 @@ import type {
   QueryResult,
   RecordRef,
 } from '../domain/types';
-import type { OwnerAdapters, OwnerEvidenceReader, OwnerQuery, OwnerReader } from './access';
+import type {
+  OwnerAdapters,
+  OwnerEvidenceReader,
+  OwnerQuery,
+  OwnerReader,
+  OwnerSql,
+  ReadOutcome,
+  StructuredFilterSpec,
+  StructuredSortSpec,
+} from './access';
+import { disclosedDatasetColumns } from './access';
 import { fail, LIMITS, sha256, ViewerError, type CatalogRegistration } from './catalog-store';
 import { createLocalCatalogSql, type LocalSqlConfig } from './local-sql';
+import {
+  isHttpUrl,
+  queryRemoteParquetShards,
+  type RemoteParquetShardInput,
+} from './remote-parquet';
 
 export const DEFAULT_DOCSPEC_BINARY =
   '/Users/mikewolfd/Work/artifacts/docspec-runtime/darwin-arm64/a414da5437170f3f176980e57c73b27eaac4c478238dc82c54043bededeb0b5a/docspec';
@@ -115,10 +130,12 @@ export interface DocSpecOwnerConfig {
   description?: string;
   enableReader?: boolean;
   enableQuery?: boolean;
+  enableSql?: boolean;
   enableEvidence?: boolean;
   wrapQueryLimit?: boolean;
   retainReceiptsDir?: string;
   evidenceAllowlistOnly?: boolean;
+  allowInsecureRemoteHttp?: boolean;
   evidenceUriMap?: ReadonlyMap<string, EvidenceMapEntry>;
   resolveReadShards?: (input: {
     snapshot: CatalogSnapshot;
@@ -155,6 +172,9 @@ export interface OperatorCatalogOwnerEntry {
   supportedRecipeIds?: string[];
   description?: string;
   enableEvidence?: boolean;
+  enablePublicOwner?: boolean;
+  allowInsecureRemoteHttp?: boolean;
+  maxConcurrent?: number;
   localSql?: LocalSqlConfig;
   retainReceiptsDir?: string;
 }
@@ -287,142 +307,544 @@ export async function readBoundedBytes(
   }
 }
 
-async function defaultResolveShards(
-  snapshot: CatalogSnapshot,
-  binding: ExactBinding,
-  catalogDirectory: string,
-  permittedRoots: readonly string[],
-): Promise<PinnedParquetShard[]> {
-  const dataset = snapshot.catalog.datasets.find((row) => row.id === binding.datasetId);
-  const version = snapshot.catalog.versions.find((row) => row.id === binding.versionId);
-  const representation = snapshot.catalog.representations.find(
-    (row) => row.id === binding.representationId,
-  );
-  if (
-    !dataset ||
-    !version ||
-    version.dataset !== dataset.alias ||
-    !representation ||
-    representation.version !== version.id
-  )
-    fail(
-      'binding_mismatch',
-      'Dataset, version and representation do not identify the same catalog fact.',
-      409,
-    );
-  if (version.referenceDisclosure === 'withheld')
-    fail('native_scope_refused', 'Withheld version references cannot be resolved.', 409);
-  if (version.retention !== 'present' || representation.availability !== 'available')
-    fail('native_scope_refused', 'Selected version or representation is not available.', 409);
-  if (representation.mediaType && representation.mediaType !== 'application/vnd.apache.parquet')
-    fail('native_scope_refused', 'DocSpecCatalogOwner reads Parquet representations only.', 409);
-
-  let refLocation: string | undefined;
-  let refSha256: string | undefined;
-  if (
-    version.reference?.scheme === 'urn:ddk:version:local-file-sha256' &&
-    isObject(version.reference.value)
-  ) {
-    const loc = exactObjectField(version.reference.value, 'location');
-    const dig = exactObjectField(version.reference.value, 'sha256');
-    if (typeof loc === 'string') refLocation = loc;
-    if (typeof dig === 'string' && /^[a-f0-9]{64}$/.test(dig)) refSha256 = dig;
+function quoteSqlIdent(ident: string): string {
+  if (!ident || ident.includes('\0') || ident.length > 256) {
+    fail('invalid_request', `Invalid SQL identifier: ${ident}`, 400);
   }
-  const lockEntry = snapshot.lock.files.find(
-    (row) =>
-      row.role === 'data' &&
-      (row.identity === representation.id || row.identity === version.id),
-  );
+  return `"${ident.replaceAll('"', '""')}"`;
+}
 
-  if (representation.members && representation.members.length > 0) {
-    let baseDir = catalogDirectory;
-    if (representation.location) {
-      if (representation.location.startsWith('file://')) {
-        baseDir = fileURLToPath(new URL(representation.location));
-      } else if (isAbsolute(representation.location)) {
-        baseDir = representation.location;
+function toSqlLiteral(value: unknown): string {
+  if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE';
+  if (typeof value === 'string') {
+    if (value.includes('\0')) fail('invalid_filter', 'Filter strings must not contain NUL bytes.');
+    return `'${value.replaceAll("'", "''")}'`;
+  }
+  if (isExactNumber(value)) return value.$number;
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  fail('invalid_filter', 'Unsupported SQL literal filter value.', 400);
+}
+
+function buildLocalStructuredReadSql(options: {
+  tableAlias: string;
+  columns?: readonly string[];
+  filters?: readonly StructuredFilterSpec[];
+  sort?: readonly StructuredSortSpec[];
+  limit: number;
+  offset: number;
+  pointLookup?: boolean;
+}): { sql: string; fetchLimit: number } {
+  const selectCols =
+    options.columns && options.columns.length > 0
+      ? options.columns.map(quoteSqlIdent).join(', ')
+      : '*';
+  const whereClauses: string[] = [];
+  for (const flt of options.filters ?? []) {
+    const col = quoteSqlIdent(flt.column);
+    if (flt.value === null && (flt.op === 'eq' || flt.op === 'ne')) {
+      whereClauses.push(flt.op === 'eq' ? `${col} IS NULL` : `${col} IS NOT NULL`);
+      continue;
+    }
+    if (flt.op === 'in') {
+      const vals = Array.isArray(flt.value) ? flt.value : [];
+      if (vals.length === 0) {
+        whereClauses.push('1 = 0');
       } else {
-        baseDir = resolve(catalogDirectory, representation.location);
+        whereClauses.push(`${col} IN (${vals.map(toSqlLiteral).join(', ')})`);
+      }
+      continue;
+    }
+    const sqlOp =
+      flt.op === 'eq'
+        ? '='
+        : flt.op === 'ne'
+          ? '<>'
+          : flt.op === 'lt'
+            ? '<'
+            : flt.op === 'lte'
+              ? '<='
+              : flt.op === 'gt'
+                ? '>'
+                : '>=';
+    whereClauses.push(`${col} ${sqlOp} ${toSqlLiteral(flt.value)}`);
+  }
+  const whereSql = whereClauses.length > 0 ? ` WHERE ${whereClauses.join(' AND ')}` : '';
+  const orderParts: string[] = [];
+  const usedCols = new Set<string>();
+  for (const s of options.sort ?? []) {
+    orderParts.push(`${quoteSqlIdent(s.column)} ${s.direction.toUpperCase()}`);
+    usedCols.add(s.column);
+  }
+  if (orderParts.length > 0 && options.columns && options.columns.length <= 32) {
+    for (const c of options.columns) {
+      if (!usedCols.has(c)) orderParts.push(`${quoteSqlIdent(c)} ASC NULLS LAST`);
+    }
+  }
+  const orderSql = orderParts.length > 0 ? ` ORDER BY ${orderParts.join(', ')}` : '';
+  const fetchLimit = options.pointLookup ? 2 : options.limit;
+  const sqlFetch = options.pointLookup ? 2 : options.limit + 1;
+  const offsetSql = !options.pointLookup && options.offset > 0 ? ` OFFSET ${options.offset}` : '';
+  return {
+    sql: `SELECT ${selectCols} FROM ${quoteSqlIdent(options.tableAlias)}${whereSql}${orderSql} LIMIT ${sqlFetch}${offsetSql}`,
+    fetchLimit,
+  };
+}
+
+interface LockPinRecord {
+  sha256: string;
+  byteSize?: number;
+  identities: Set<string>;
+}
+
+interface ShardCacheEntry {
+  statsKey: string;
+  dirMtimes: Array<{ path: string; mtimeMs: number }>;
+  shards: PinnedParquetShard[];
+  admitted: boolean;
+}
+
+class DocSpecNativeWorkerPool {
+  private slots: Array<{ worker: DocSpecNativeWorker; busy: boolean }> = [];
+  private waiters: Array<{
+    resolve: (slot: { worker: DocSpecNativeWorker; busy: boolean }) => void;
+    reject: (err: Error) => void;
+  }> = [];
+  private closed = false;
+  private readonly maxWorkers: number;
+
+  constructor(
+    private readonly binary: string,
+    private readonly workerConfig: ConstructorParameters<typeof DocSpecNativeWorker>[1],
+    maxConcurrent: number,
+  ) {
+    this.maxWorkers = Math.max(1, Math.min(16, maxConcurrent));
+  }
+
+  async init(deadline = Date.now() + 30_000): Promise<any> {
+    if (this.closed) fail('owner_unavailable', 'DocSpecCatalogOwner is closed.', 503);
+    if (this.slots.length > 0) {
+      return await this.slots[0]!.worker.init(deadline);
+    }
+    const primary = new DocSpecNativeWorker(this.binary, this.workerConfig);
+    this.slots.push({ worker: primary, busy: false });
+    return await primary.init(deadline);
+  }
+
+  private async acquireSlot(
+    deadline: number,
+    signal?: AbortSignal,
+  ): Promise<{ worker: DocSpecNativeWorker; busy: boolean }> {
+    if (this.closed) fail('owner_unavailable', 'DocSpecCatalogOwner is closed.', 503);
+    if (signal?.aborted) throw signal.reason ?? new ViewerError('owner_deadline', 'Cancelled.', 408);
+    const idle = this.slots.find((s) => !s.busy);
+    if (idle) {
+      idle.busy = true;
+      return idle;
+    }
+    if (this.slots.length < this.maxWorkers) {
+      const worker = new DocSpecNativeWorker(this.binary, this.workerConfig);
+      const slot = { worker, busy: true };
+      this.slots.push(slot);
+      try {
+        await worker.init(deadline);
+      } catch (err) {
+        const idx = this.slots.indexOf(slot);
+        if (idx !== -1) this.slots.splice(idx, 1);
+        await worker.close().catch(() => {});
+        throw err;
+      }
+      return slot;
+    }
+    return await new Promise((resolveSlot, rejectSlot) => {
+      const waiter = {
+        resolve: (slot: { worker: DocSpecNativeWorker; busy: boolean }) => {
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', onAbort);
+          resolveSlot(slot);
+        },
+        reject: (err: Error) => {
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', onAbort);
+          rejectSlot(err);
+        },
+      };
+      const onAbort = () => {
+        const idx = this.waiters.indexOf(waiter);
+        if (idx !== -1) this.waiters.splice(idx, 1);
+        waiter.reject(
+          signal?.reason instanceof Error
+            ? signal.reason
+            : new ViewerError('owner_deadline', 'Cancelled while waiting for owner worker.', 408),
+        );
+      };
+      const timer = setTimeout(() => {
+        const idx = this.waiters.indexOf(waiter);
+        if (idx !== -1) this.waiters.splice(idx, 1);
+        waiter.reject(
+          new ViewerError('owner_deadline', 'Owner worker pool acquisition timed out.', 408),
+        );
+      }, Math.max(1, deadline - Date.now()));
+      signal?.addEventListener('abort', onAbort, { once: true });
+      this.waiters.push(waiter);
+    });
+  }
+
+  private releaseSlot(slot: { worker: DocSpecNativeWorker; busy: boolean }) {
+    if (this.closed) {
+      slot.busy = false;
+      return;
+    }
+    const next = this.waiters.shift();
+    if (next) {
+      next.resolve(slot);
+    } else {
+      slot.busy = false;
+    }
+  }
+
+  async call(
+    method: string,
+    params: Record<string, unknown>,
+    deadline: number,
+    signal?: AbortSignal,
+  ): Promise<any> {
+    const slot = await this.acquireSlot(deadline, signal);
+    try {
+      return await slot.worker.call(method, params, deadline, signal);
+    } finally {
+      this.releaseSlot(slot);
+    }
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    const closing = this.waiters.splice(0, this.waiters.length);
+    for (const waiter of closing) {
+      waiter.reject(new ViewerError('owner_unavailable', 'DocSpecCatalogOwner closed.', 503));
+    }
+    await Promise.all(this.slots.map((slot) => slot.worker.close().catch(() => {})));
+    this.slots.length = 0;
+  }
+}
+
+function publicSafeRecord(
+  record: RecordRef | undefined,
+  audience: 'public' | 'local',
+): RecordRef | undefined {
+  if (!record) return undefined;
+  if (audience === 'public' && typeof record.uri === 'string' && record.uri.startsWith('file://') && record.sha256) {
+    return { uri: `urn:sha256:${record.sha256}`, sha256: record.sha256 };
+  }
+  return record;
+}
+
+async function walkParquetTree(
+  rootReal: string,
+  currentDir: string,
+  permittedRoots: readonly string[],
+  out: Array<{ absPath: string; relPosix: string; mtimeMs: number; size: number }>,
+  dirMtimes?: Array<{ path: string; mtimeMs: number }>,
+): Promise<void> {
+  if (dirMtimes) {
+    const curStat = await stat(currentDir);
+    dirMtimes.push({ path: currentDir, mtimeMs: curStat.mtimeMs });
+  }
+  const dir = await opendir(currentDir);
+  try {
+    for await (const entry of dir) {
+      if (entry.name.startsWith('.')) continue;
+      const joined = resolve(currentDir, entry.name);
+      if (entry.isSymbolicLink() || (await lstat(joined)).isSymbolicLink()) {
+        fail('integrity_mismatch', 'Symbolic link member is not permitted in Parquet directory.', 409);
+      }
+      let realEntry: string;
+      try {
+        realEntry = await realpath(joined);
+      } catch {
+        fail('integrity_mismatch', 'Broken symlink or unreadable member in Parquet directory.', 409);
+      }
+      if (!isWithinRoots(realEntry, [rootReal]) || !isWithinRoots(realEntry, permittedRoots)) {
+        fail('integrity_mismatch', 'Parquet directory member escapes permitted directory boundary.', 409);
+      }
+      const st = await stat(realEntry);
+      if (st.isDirectory()) {
+        await walkParquetTree(rootReal, realEntry, permittedRoots, out, dirMtimes);
+      } else if (st.isFile()) {
+        const prefixLen = rootReal.endsWith(sep) ? rootReal.length : rootReal.length + 1;
+        const relPosix = realEntry.slice(prefixLen).split(sep).join('/');
+        out.push({ absPath: realEntry, relPosix, mtimeMs: st.mtimeMs, size: st.size });
       }
     }
-    if (version.reference?.scheme === 'urn:ddk:version:docspec-parquet-directory-sha256') {
-      const reference = version.reference.value;
-      if (!isObject(reference))
-        fail('binding_mismatch', 'The directory reference requires exact location and digest fields.', 409);
-      const location = exactObjectField(reference, 'location');
-      const digest = exactObjectField(reference, 'sha256');
-      if (location !== representation.location || typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest))
-        fail('binding_mismatch', 'Directory representation differs from its exact native reference.', 409);
-      const expected = new Map<string, number>();
-      const inventory: [string, string, number][] = [];
-      for (const member of representation.members) {
-        if (!/^[^/\\]+\.parquet$/.test(member.path) || expected.has(member.path) ||
-            typeof member.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(member.sha256) ||
-            !Number.isSafeInteger(member.byteSize) || (member.byteSize ?? 0) <= 0)
-          fail('native_scope_refused', 'The directory requires complete flat Parquet members.', 409);
-        expected.set(member.path, member.byteSize!);
-        inventory.push([member.path, member.sha256, member.byteSize!]);
-      }
-      if (parquetMemberInventorySha256(inventory) !== digest)
-        fail('integrity_mismatch', 'Directory member metadata differs from its native inventory digest.', 409);
-      const observed = new Set<string>();
-      const physical = await realpath(baseDir);
-      if (physical !== baseDir || !isWithinRoots(physical, permittedRoots))
-        fail('native_scope_refused', 'The directory must be an unlinked permitted physical path.', 409);
-      let entries = 0;
-      for await (const entry of await opendir(physical)) {
-        if (++entries > 2048 || entry.isSymbolicLink() || entry.isDirectory())
-          fail('native_scope_refused', 'The directory exceeds its flat member scope.', 409);
-        if (entry.name.toLowerCase().endsWith('.parquet')) {
-          if (!entry.isFile() || !expected.has(entry.name) ||
-              (await stat(resolve(physical, entry.name))).size !== expected.get(entry.name))
-            fail('integrity_mismatch', 'The directory contains an unexpected or changed member.', 409);
-          observed.add(entry.name);
+  } finally {
+    await dir.close().catch(() => {});
+  }
+}
+
+type ResolvedVersionInput =
+  | {
+      kind: 'local';
+      shards: PinnedParquetShard[];
+      admitted: boolean;
+      recordUri?: string;
+    }
+  | {
+      kind: 'remote';
+      remoteShards: RemoteParquetShardInput[];
+      admitted: boolean;
+    };
+
+async function resolveVersionInputCached(options: {
+  snapshot: CatalogSnapshot;
+  binding: ExactBinding;
+  lockSha256: string;
+  lockPinsByPath: ReadonlyMap<string, LockPinRecord>;
+  catalogDirectory: string;
+  permittedRoots: readonly string[];
+  shardCache: Map<string, ShardCacheEntry>;
+  allowInsecureRemoteHttp?: boolean;
+}): Promise<ResolvedVersionInput> {
+  const { snapshot, binding, lockSha256, lockPinsByPath, catalogDirectory, permittedRoots, shardCache } =
+    options;
+  const version = snapshot.catalog.versions.find((v) => v.id === binding.versionId);
+  const representation = snapshot.catalog.representations.find((r) => r.id === binding.representationId);
+  if (!version || !representation || representation.version !== version.id) {
+    fail('binding_mismatch', 'Version or representation is absent from catalog.', 409);
+  }
+  if (version.referenceDisclosure === 'withheld') {
+    fail('binding_mismatch', 'Version reference is withheld and cannot be resolved.', 409);
+  }
+  if (representation.availability !== 'available' || version.retention !== 'present') {
+    fail('binding_mismatch', 'Version or representation is not available for data reading.', 409);
+  }
+
+  const rawLoc = representation.location;
+  const rawMembers = Array.isArray((representation as any).members)
+    ? ((representation as any).members as Array<Record<string, any> | string>)
+    : [];
+  const remoteLoc = typeof rawLoc === 'string' && isHttpUrl(rawLoc);
+  const memberUrls = rawMembers
+    .map((m) => (typeof m === 'string' ? m : m?.location ?? m?.path))
+    .filter((u): u is string => typeof u === 'string');
+  const hasRemoteMember = memberUrls.some((u) => isHttpUrl(u));
+
+  if (remoteLoc || hasRemoteMember) {
+    if (memberUrls.length > 0 && !memberUrls.every((u) => isHttpUrl(u))) {
+      fail('binding_mismatch', 'Remote representation cannot mix http(s) and local members.', 409);
+    }
+    const remoteShards: RemoteParquetShardInput[] =
+      rawMembers.length > 0
+        ? rawMembers.map((m) => {
+            if (typeof m === 'string') return { url: m };
+            const u = typeof m.location === 'string' ? m.location : String(m.path ?? '');
+            return {
+              url: u,
+              ...(typeof m.byteSize === 'number' ? { byteSize: m.byteSize } : {}),
+              ...(typeof m.sha256 === 'string' ? { sha256: m.sha256 } : {}),
+            };
+          })
+        : [
+            {
+              url: String(rawLoc),
+              ...(typeof representation.byteSize === 'number' ? { byteSize: representation.byteSize } : {}),
+            },
+          ];
+    return { kind: 'remote', remoteShards, admitted: false };
+  }
+
+  if (typeof rawLoc !== 'string' || !rawLoc) {
+    fail('binding_mismatch', 'Representation location is missing.', 409);
+  }
+
+  const cacheKey = `${version.id}\0${representation.id}\0${lockSha256}`;
+  const cached = shardCache.get(cacheKey);
+  if (cached) {
+    let stillFresh = true;
+    try {
+      for (const dm of cached.dirMtimes) {
+        const dStat = await stat(dm.path);
+        if (!dStat.isDirectory() || dStat.mtimeMs !== dm.mtimeMs) {
+          stillFresh = false;
+          break;
         }
       }
-      if (observed.size !== expected.size)
-        fail('integrity_mismatch', 'The directory is missing selected members.', 409);
+      if (stillFresh) {
+        const stats = await Promise.all(cached.shards.map((s) => stat(s.path)));
+        const currentKey = stats
+          .map((st, idx) => `${cached.shards[idx]!.path}:${st.mtimeMs}:${st.size}`)
+          .join('|');
+        if (currentKey === cached.statsKey) {
+          return {
+            kind: 'local',
+            shards: cached.shards,
+            admitted: cached.admitted,
+          };
+        }
+      }
+    } catch {
+      stillFresh = false;
     }
-    const shards: PinnedParquetShard[] = [];
-    for (const member of representation.members) {
-      const resolvedPath = await resolvePermittedFile(member.path, baseDir, permittedRoots);
-      shards.push({
-        path: resolvedPath,
-        sha256: member.sha256,
-        ...(member.byteSize !== undefined ? { byteSize: member.byteSize } : {}),
-        ...(member.rowCount !== undefined ? { rowCount: member.rowCount } : {}),
-        ...(member.rowRange !== undefined ? { rowRange: member.rowRange } : {}),
-      });
-    }
-    return shards;
+    shardCache.delete(cacheKey);
   }
 
-  const chosenLocation = representation.location ?? refLocation ?? lockEntry?.path;
-  if (!chosenLocation)
-    fail('native_scope_refused', 'Representation has no local Parquet file location.', 409);
-  const resolvedSingle = await resolvePermittedFile(
-    chosenLocation,
-    catalogDirectory,
-    permittedRoots,
-  );
-  if (refLocation) {
-    const resolvedRef = await resolvePermittedFile(refLocation, catalogDirectory, permittedRoots);
-    if (resolvedRef !== resolvedSingle)
-      fail(
-        'binding_mismatch',
-        'Representation location disagrees with version.reference location.',
-        409,
-      );
+  let candidate: string;
+  if (rawLoc.startsWith('file://')) {
+    const parsed = new URL(rawLoc);
+    if (parsed.protocol !== 'file:' || (parsed.hostname && parsed.hostname !== 'localhost')) {
+      fail('binding_mismatch', 'Unsupported file URI host in representation.', 409);
+    }
+    candidate = fileURLToPath(parsed);
+  } else if (isAbsolute(rawLoc)) {
+    candidate = rawLoc;
+  } else {
+    candidate = resolve(catalogDirectory, rawLoc);
   }
-  const sha = refSha256 ?? lockEntry?.sha256;
-  return [
-    {
-      path: resolvedSingle,
-      ...(sha ? { sha256: sha } : {}),
-      ...(representation.byteSize !== undefined ? { byteSize: representation.byteSize } : {}),
-      ...(representation.rowCount !== undefined ? { rowCount: representation.rowCount } : {}),
-    },
-  ];
+
+  let realLoc: string;
+  try {
+    realLoc = await realpath(candidate);
+  } catch {
+    fail('evidence_refused', 'Referenced local Parquet path does not exist.', 404);
+  }
+  if (!isWithinRoots(realLoc, permittedRoots)) {
+    fail('evidence_refused', 'Referenced Parquet path is outside configured permittedRoots.', 409);
+  }
+  const locStat = await stat(realLoc);
+
+  const shards: PinnedParquetShard[] = [];
+  const dirMtimes: Array<{ path: string; mtimeMs: number }> = [];
+  const statsParts: string[] = [];
+
+  if (locStat.isFile()) {
+    const pin = lockPinsByPath.get(realLoc);
+    const refVal =
+      version.reference?.scheme === 'urn:ddk:version:local-file-sha256' &&
+      isObject(version.reference?.value)
+        ? version.reference.value
+        : undefined;
+    const rawVerSha = refVal ? exactObjectField(refVal, 'sha256') : undefined;
+    const verSha = typeof rawVerSha === 'string' ? rawVerSha : undefined;
+    const rawVerLoc = refVal ? exactObjectField(refVal, 'location') : undefined;
+    if (typeof rawVerLoc === 'string') {
+      const resolvedRefLoc = await resolvePermittedFile(rawVerLoc, catalogDirectory, permittedRoots);
+      if (resolvedRefLoc !== realLoc) {
+        fail(
+          'binding_mismatch',
+          'Representation location disagrees with version.reference location.',
+          409,
+        );
+      }
+    }
+    const expectedSha = pin?.sha256 ?? verSha;
+    if (!expectedSha) {
+      fail('integrity_mismatch', 'Parquet file lacks a pinned SHA-256 in catalog or lock.', 409);
+    }
+    if (pin?.byteSize !== undefined && pin.byteSize !== locStat.size) {
+      fail('integrity_mismatch', 'Parquet file byteSize disagrees with catalog lock.', 409);
+    }
+    shards.push({
+      path: realLoc,
+      sha256: expectedSha,
+      byteSize: locStat.size,
+      ...(typeof representation.rowCount === 'number'
+        ? { rowCount: representation.rowCount, rowRange: [0, representation.rowCount] as [number, number] }
+        : {}),
+    });
+    statsParts.push(`${realLoc}:${locStat.mtimeMs}:${locStat.size}`);
+  } else if (locStat.isDirectory()) {
+    const walked: Array<{ absPath: string; relPosix: string; mtimeMs: number; size: number }> = [];
+    await walkParquetTree(realLoc, realLoc, permittedRoots, walked, dirMtimes);
+    walked.sort((a, b) => (a.relPosix < b.relPosix ? -1 : a.relPosix > b.relPosix ? 1 : 0));
+
+    const actualByRel = new Map(walked.map((item) => [item.relPosix, item]));
+    if (rawMembers.length > 0) {
+      const seenRel = new Set<string>();
+      const inventory: [string, string, number][] = [];
+      for (const rawM of rawMembers) {
+        if (typeof rawM === 'string') {
+          fail('binding_mismatch', 'Local directory member must carry sha256 and path.', 409);
+        }
+        const rawMemPath = String(rawM.path ?? rawM.location ?? '');
+        if (!rawMemPath || rawMemPath.startsWith('/') || rawMemPath.includes('..') || rawMemPath.includes('\\')) {
+          fail('integrity_mismatch', `Invalid directory member relative path: ${rawMemPath}`, 409);
+        }
+        if (seenRel.has(rawMemPath)) {
+          fail('binding_mismatch', `Duplicate directory member: ${rawMemPath}`, 409);
+        }
+        seenRel.add(rawMemPath);
+        const found = actualByRel.get(rawMemPath);
+        if (!found) {
+          fail('integrity_mismatch', `Declared directory member is missing: ${rawMemPath}`, 409);
+        }
+        const mSha = typeof rawM.sha256 === 'string' ? rawM.sha256 : undefined;
+        const pin = lockPinsByPath.get(found.absPath);
+        const expectedSha = pin?.sha256 ?? mSha;
+        if (!expectedSha || (mSha && expectedSha !== mSha)) {
+          fail('integrity_mismatch', `Directory member digest mismatch for ${rawMemPath}`, 409);
+        }
+        if (typeof rawM.byteSize === 'number' && rawM.byteSize !== found.size) {
+          fail('integrity_mismatch', `Directory member byteSize mismatch for ${rawMemPath}`, 409);
+        }
+        shards.push({
+          path: found.absPath,
+          sha256: expectedSha,
+          byteSize: found.size,
+        });
+        statsParts.push(`${found.absPath}:${found.mtimeMs}:${found.size}`);
+        inventory.push([rawMemPath, expectedSha, found.size]);
+      }
+      const dirVal =
+        version.reference?.scheme === 'urn:ddk:version:docspec-parquet-directory-sha256' &&
+        isObject(version.reference?.value)
+          ? version.reference.value
+          : undefined;
+      const dirDigest = dirVal ? exactObjectField(dirVal, 'sha256') : undefined;
+      if (typeof dirDigest === 'string' && parquetMemberInventorySha256(inventory) !== dirDigest) {
+        fail('integrity_mismatch', 'Directory member inventory SHA-256 disagrees with version pin.', 409);
+      }
+    } else {
+      const parquetFiles = walked.filter((w) => extname(w.absPath).toLowerCase() === '.parquet');
+      if (parquetFiles.length === 0) {
+        fail('binding_mismatch', 'Version directory contains no Parquet files.', 409);
+      }
+      for (const pf of parquetFiles) {
+        const pin = lockPinsByPath.get(pf.absPath);
+        if (!pin) {
+          fail('integrity_mismatch', `Unpinned shard in version directory: ${pf.relPosix}`, 409);
+        }
+        if (pin.byteSize !== undefined && pin.byteSize !== pf.size) {
+          fail('integrity_mismatch', `Shard byteSize mismatch for ${pf.relPosix}`, 409);
+        }
+        shards.push({ path: pf.absPath, sha256: pin.sha256, byteSize: pf.size });
+        statsParts.push(`${pf.absPath}:${pf.mtimeMs}:${pf.size}`);
+      }
+    }
+  } else {
+    fail('evidence_refused', 'Representation location is neither a file nor directory.', 409);
+  }
+
+  const allPinnedInLock =
+    shards.length > 0 &&
+    shards.every((s) => {
+      const pin = lockPinsByPath.get(s.path);
+      if (!pin || pin.sha256 !== s.sha256) return false;
+      if (pin.identities.size > 0) {
+        return pin.identities.has(version.id) || pin.identities.has(representation.id);
+      }
+      return true;
+    });
+
+  if (shardCache.size >= 1024) {
+    const oldest = shardCache.keys().next().value;
+    if (oldest !== undefined) shardCache.delete(oldest);
+  }
+  shardCache.set(cacheKey, {
+    statsKey: statsParts.join('|'),
+    dirMtimes,
+    shards,
+    admitted: allPinnedInLock,
+  });
+
+  return { kind: 'local', shards, admitted: allPinnedInLock };
 }
 
 function decodeQueryParameters(
@@ -831,20 +1253,25 @@ export async function createDocSpecCatalogOwner(
     }
   }
 
-  const worker = new DocSpecNativeWorker(docspecResolved, {
-    catalogPath,
-    lockPath,
-    expectedLockSha256: config.lockSha256,
-    docspecBinary: docspecResolved,
-    ...(config.docspecSha256 ? { docspecSha256: config.docspecSha256 } : {}),
-    ...(config.docspecLimits ? { docspecLimits: config.docspecLimits } : {}),
-    ...(config.docspecTimeoutSec ? { docspecTimeoutSec: config.docspecTimeoutSec } : {}),
-    permittedRoots,
-    ...(retainReceiptsDirReal ? { retainReceiptsDir: retainReceiptsDirReal } : {}),
-  });
+  const poolConcurrency = config.maxConcurrent ?? 4;
+  const workerPool = new DocSpecNativeWorkerPool(
+    docspecResolved,
+    {
+      catalogPath,
+      lockPath,
+      expectedLockSha256: config.lockSha256,
+      docspecBinary: docspecResolved,
+      ...(config.docspecSha256 ? { docspecSha256: config.docspecSha256 } : {}),
+      ...(config.docspecLimits ? { docspecLimits: config.docspecLimits } : {}),
+      ...(config.docspecTimeoutSec ? { docspecTimeoutSec: config.docspecTimeoutSec } : {}),
+      permittedRoots,
+      ...(retainReceiptsDirReal ? { retainReceiptsDir: retainReceiptsDirReal } : {}),
+    },
+    poolConcurrency,
+  );
 
   // Startup-once verification of catalog lock + DocSpec native Rust binary SHA-256
-  const initInfo = await worker.init(Date.now() + 30_000);
+  const initInfo = await workerPool.init(Date.now() + 30_000);
   const startup: DocSpecStartupReceipt = Object.freeze({
     verifiedAt: new Date().toISOString(),
     catalogDirectory,
@@ -855,13 +1282,48 @@ export async function createDocSpecCatalogOwner(
     ...(initInfo.engine ? { engine: Object.freeze({ ...initInfo.engine }) } : {}),
   });
 
+  const lockPinsByPath = new Map<string, LockPinRecord>();
+  for (const row of [...outputPins, ...(lockMetadata.files ?? [])]) {
+    if (!row || typeof row !== 'object') continue;
+    const rawP = typeof row.path === 'string' ? row.path : undefined;
+    const sha =
+      typeof row.sha256 === 'string' && /^[a-f0-9]{64}$/.test(row.sha256) ? row.sha256 : undefined;
+    if (!rawP || !sha) continue;
+    const cand = isAbsolute(rawP) ? rawP : resolve(catalogDirectory, rawP);
+    let realP: string;
+    try {
+      realP = await realpath(cand);
+    } catch {
+      continue;
+    }
+    const existing = lockPinsByPath.get(realP);
+    const bs = typeof row.byteSize === 'number' ? row.byteSize : undefined;
+    const ident = typeof row.identity === 'string' ? row.identity : undefined;
+    if (existing) {
+      if (existing.sha256 !== sha) {
+        lockPinsByPath.delete(realP);
+        continue;
+      }
+      if (existing.byteSize === undefined && bs !== undefined) existing.byteSize = bs;
+      if (ident) existing.identities.add(ident);
+    } else {
+      const identities = new Set<string>();
+      if (ident) identities.add(ident);
+      lockPinsByPath.set(realP, { sha256: sha, byteSize: bs, identities });
+    }
+  }
+  const shardCache = new Map<string, ShardCacheEntry>();
+
   const maxConcurrent = config.maxConcurrent ?? 4;
+  const maxDispatch = Math.max(maxConcurrent, 32);
   const verifyDigestMaxBytes = config.verifyDigestMaxBytes ?? DEFAULT_VERIFY_DIGEST_MAX_BYTES;
   let activeCalls = 0;
+  let closed = false;
   const dynamicEvidence = new Map<string, EvidenceMapEntry>();
 
   async function withConcurrency<T>(fn: () => Promise<T>): Promise<T> {
-    if (activeCalls >= maxConcurrent)
+    if (closed) fail('owner_unavailable', 'DocSpecCatalogOwner has been closed.', 503);
+    if (activeCalls >= maxDispatch)
       fail('owner_busy', 'Maximum concurrent DocSpecCatalogOwner requests reached.', 503);
     activeCalls++;
     try {
@@ -872,23 +1334,34 @@ export async function createDocSpecCatalogOwner(
   }
 
   function verifySnapshotIdentity(snapshot: CatalogSnapshot) {
-    if (snapshot.audience !== 'local' || snapshot.catalog.audience !== 'local')
-      fail('audience_refused', 'DocSpecCatalogOwner serves local catalog views only.', 403);
     if (snapshot.identity.lockSha256 !== config.lockSha256)
       fail('integrity_mismatch', 'Snapshot lockSha256 differs from startup-pinned owner.', 409);
   }
 
   const enableReader = config.enableReader ?? true;
   const enableQuery = config.enableQuery ?? Boolean(docspecResolved);
+  const enableSql = config.enableSql ?? Boolean(docspecResolved);
   const enableEvidence = config.enableEvidence ?? true;
 
   const reader: OwnerReader | undefined = enableReader
     ? {
         ...(config.supportedDatasetIds ? { supportedDatasetIds: config.supportedDatasetIds } : {}),
+        supportsStructuredRead: true,
         description:
           config.description ??
-          'Read bounded Parquet slices from startup-verified local catalog representations.',
-        async read({ snapshot, binding, offset, limit, deadline, signal }) {
+          'Read bounded Parquet slices from startup-verified local or public remote catalog representations.',
+        async read({
+          snapshot,
+          binding,
+          offset,
+          limit,
+          columns,
+          filters,
+          sort,
+          pointLookup,
+          deadline,
+          signal,
+        }) {
           if (signal.aborted)
             throw signal.reason ?? new ViewerError('owner_deadline', 'Cancelled.', 408);
           if (Date.now() >= deadline)
@@ -901,24 +1374,192 @@ export async function createDocSpecCatalogOwner(
             fail('native_scope_refused', 'Dataset is outside configured owner scope.', 409);
 
           return withConcurrency(async () => {
-            const resolved = config.resolveReadShards
-              ? await config.resolveReadShards({ snapshot, binding, deadline, signal })
-              : {
-                  shards: await defaultResolveShards(
-                    snapshot,
-                    binding,
-                    catalogDirectory,
-                    permittedRoots,
-                  ),
-                };
+            if (config.resolveReadShards) {
+              const resolved = await config.resolveReadShards({
+                snapshot,
+                binding,
+                deadline,
+                signal,
+              });
+              const page = await workerPool.call(
+                'read_page',
+                {
+                  shards: resolved.shards,
+                  offset,
+                  limit,
+                  verifyDigestMaxBytes,
+                  versionId: binding.versionId,
+                },
+                deadline,
+                signal,
+              );
+              const details = encodeExactOwnerValue({
+                kind: 'owner-page',
+                scope:
+                  'Response-bound Parquet slice metadata; not a managed candidate acceptance or publication claim.',
+                consumed: binding,
+                offset,
+                totalRows: page.total,
+                rowPositions: page.rowPositions,
+                shardCount: resolved.shards.length,
+                shards: resolved.shards.map((shard) => ({
+                  uri:
+                    snapshot.audience === 'public'
+                      ? shard.sha256
+                        ? `urn:sha256:${shard.sha256}`
+                        : 'urn:ddk:shard'
+                      : pathToFileURL(shard.path).href,
+                  ...(shard.sha256 ? { sha256: shard.sha256 } : {}),
+                  ...(shard.byteSize !== undefined ? { byteSize: shard.byteSize } : {}),
+                  ...(shard.rowCount !== undefined ? { rowCount: shard.rowCount } : {}),
+                  ...(shard.rowRange ? { rowRange: shard.rowRange } : {}),
+                })),
+                schema: page.schema,
+                ...(resolved.extraDetails ?? {}),
+              }) as ExactObject;
+              const rows = page.rows as ExactObject[];
+              if (Buffer.byteLength(JSON.stringify({ rows, details })) > LIMITS.resultBytes)
+                fail(
+                  'result_budget',
+                  'The page and read details exceed the viewer response byte budget.',
+                  413,
+                );
+              return {
+                rows,
+                rowPositions: page.rowPositions as number[],
+                rowOrder: 'source-row',
+                total: page.total as number,
+                hasMore: page.hasMore as boolean,
+                consumed: { ...binding },
+                details,
+              };
+            }
 
-            const page = await worker.call(
+            const resolved = await resolveVersionInputCached({
+              snapshot,
+              binding,
+              lockSha256: config.lockSha256,
+              lockPinsByPath,
+              catalogDirectory,
+              permittedRoots,
+              shardCache,
+              allowInsecureRemoteHttp: config.allowInsecureRemoteHttp,
+            });
+            if (resolved.kind === 'remote') {
+              const disclosedCols = disclosedDatasetColumns(snapshot, binding.datasetId);
+              const remoteOut = await queryRemoteParquetShards({
+                shards: resolved.remoteShards,
+                columns,
+                disclosedColumns: disclosedCols,
+                filters,
+                sort,
+                limit,
+                offset,
+                pointLookup,
+                deadline,
+                signal,
+                allowInsecureHttp: config.allowInsecureRemoteHttp,
+              });
+              return {
+                rows: remoteOut.rows,
+                rowPositions: remoteOut.rows.map((_, idx) => offset + idx),
+                rowOrder: sort?.length ? ('query-result' as const) : ('source-row' as const),
+                ...(remoteOut.outcome === 'more' ||
+                remoteOut.outcome === 'complete' ||
+                remoteOut.outcome === 'exhausted_empty'
+                  ? { total: remoteOut.totalMatched, hasMore: remoteOut.hasMore }
+                  : {}),
+                outcome: remoteOut.outcome,
+                ...(remoteOut.reason ? { reason: remoteOut.reason } : {}),
+                consumed: { ...binding },
+                details: encodeExactOwnerValue({
+                  outcome: remoteOut.outcome,
+                  telemetry: remoteOut.telemetry,
+                }) as ExactObject,
+              };
+            }
+
+            if (
+              columns ||
+              (filters && filters.length > 0) ||
+              (sort && sort.length > 0) ||
+              pointLookup
+            ) {
+              const ds = snapshot.catalog.datasets.find(
+                (d) => d.id === binding.datasetId || d.alias === binding.datasetId,
+              );
+              const tableAlias = ds?.alias ?? binding.datasetId;
+              const disclosedCols = disclosedDatasetColumns(snapshot, binding.datasetId);
+              const { sql, fetchLimit } = buildLocalStructuredReadSql({
+                tableAlias,
+                columns: columns ?? disclosedCols,
+                filters,
+                sort,
+                limit,
+                offset,
+                pointLookup,
+              });
+              const sqlResp = await workerPool.call(
+                'run_sql',
+                {
+                  sql,
+                  limit: fetchLimit,
+                  wrapLimit: false,
+                  admittedVersion: resolved.admitted,
+                  inputs: {
+                    [tableAlias]: {
+                      versionId: binding.versionId,
+                      admittedVersion: resolved.admitted,
+                      shards: resolved.shards,
+                      ...(disclosedCols ? { columns: disclosedCols } : {}),
+                    },
+                  },
+                },
+                deadline,
+                signal,
+              );
+              const decodedRows = Array.isArray(sqlResp?.rows)
+                ? (sqlResp.rows as ExactObject[])
+                : [];
+              if (pointLookup && decodedRows.length > 1) {
+                return {
+                  rows: [],
+                  rowPositions: [],
+                  total: decodedRows.length,
+                  hasMore: false,
+                  outcome: 'ambiguous' as ReadOutcome,
+                  reason: 'Point lookup matched multiple candidate rows.',
+                  consumed: { ...binding },
+                };
+              }
+              const hasMore = Boolean(sqlResp?.hasMore);
+              const outcome: ReadOutcome =
+                decodedRows.length === 0 ? 'exhausted_empty' : hasMore ? 'more' : 'complete';
+              return {
+                rows: decodedRows,
+                rowPositions: decodedRows.map((_, idx) => offset + idx),
+                rowOrder: sort?.length ? ('query-result' as const) : ('source-row' as const),
+                hasMore,
+                ...(!hasMore ? { total: offset + decodedRows.length } : {}),
+                outcome,
+                consumed: { ...binding },
+                details: encodeExactOwnerValue({
+                  kind: 'owner-structured-read',
+                  outcome,
+                  ...(sqlResp?.engine ? { engine: sqlResp.engine } : {}),
+                }) as ExactObject,
+              };
+            }
+
+            const page = await workerPool.call(
               'read_page',
               {
                 shards: resolved.shards,
                 offset,
                 limit,
                 verifyDigestMaxBytes,
+                admittedVersion: resolved.admitted,
+                versionId: binding.versionId,
               },
               deadline,
               signal,
@@ -934,14 +1575,18 @@ export async function createDocSpecCatalogOwner(
               rowPositions: page.rowPositions,
               shardCount: resolved.shards.length,
               shards: resolved.shards.map((shard) => ({
-                uri: pathToFileURL(shard.path).href,
+                uri:
+                  snapshot.audience === 'public'
+                    ? shard.sha256
+                      ? `urn:sha256:${shard.sha256}`
+                      : 'urn:ddk:shard'
+                    : pathToFileURL(shard.path).href,
                 ...(shard.sha256 ? { sha256: shard.sha256 } : {}),
                 ...(shard.byteSize !== undefined ? { byteSize: shard.byteSize } : {}),
                 ...(shard.rowCount !== undefined ? { rowCount: shard.rowCount } : {}),
                 ...(shard.rowRange ? { rowRange: shard.rowRange } : {}),
               })),
               schema: page.schema,
-              ...(resolved.extraDetails ?? {}),
             }) as ExactObject;
 
             const rows = page.rows as ExactObject[];
@@ -999,10 +1644,18 @@ export async function createDocSpecCatalogOwner(
             const inputNames = Object.keys(bindings).sort();
             const resolvedInputs: Record<
               string,
-              { path: string; sha256?: string; versionId: string }
+              {
+                versionId: string;
+                admittedVersion: boolean;
+                path?: string;
+                sha256?: string;
+                byteSize?: number;
+                shards?: PinnedParquetShard[];
+              }
             > = Object.create(null);
             const versionsMap: Record<string, string> = Object.create(null);
             let sharedReleaseId: string | undefined;
+            let allAdmitted = true;
             for (const name of inputNames) {
               const binding = bindings[name];
               if (binding.releaseId !== undefined) {
@@ -1010,23 +1663,38 @@ export async function createDocSpecCatalogOwner(
                   fail('release_mismatch', 'Conflicting releaseIds across recipe inputs.', 409);
                 sharedReleaseId = binding.releaseId;
               }
-              const shards = await defaultResolveShards(
+              const resolved = await resolveVersionInputCached({
                 snapshot,
                 binding,
+                lockSha256: config.lockSha256,
+                lockPinsByPath,
                 catalogDirectory,
                 permittedRoots,
-              );
-              if (shards.length !== 1)
+                shardCache,
+                allowInsecureRemoteHttp: config.allowInsecureRemoteHttp,
+              });
+              if (resolved.kind === 'remote') {
                 fail(
                   'native_scope_refused',
-                  `DocSpec recipe input ${name} requires a single Parquet file binding.`,
+                  `DocSpec recipe input ${name} requires local Parquet bindings.`,
                   409,
                 );
-              resolvedInputs[name] = {
-                path: shards[0].path,
-                ...(shards[0].sha256 ? { sha256: shards[0].sha256 } : {}),
-                versionId: binding.versionId,
-              };
+              }
+              if (!resolved.admitted) allAdmitted = false;
+              const single = resolved.shards.length === 1 ? resolved.shards[0] : undefined;
+              resolvedInputs[name] = single
+                ? {
+                    versionId: binding.versionId,
+                    admittedVersion: resolved.admitted,
+                    path: single.path,
+                    ...(single.sha256 ? { sha256: single.sha256 } : {}),
+                    ...(single.byteSize !== undefined ? { byteSize: single.byteSize } : {}),
+                  }
+                : {
+                    versionId: binding.versionId,
+                    admittedVersion: resolved.admitted,
+                    shards: resolved.shards,
+                  };
               versionsMap[name] = binding.versionId;
             }
             if (
@@ -1044,7 +1712,7 @@ export async function createDocSpecCatalogOwner(
               recipe.parameters,
             );
 
-            const answer = await worker.call(
+            const answer = await workerPool.call(
               'run_query',
               {
                 recipeId,
@@ -1055,6 +1723,7 @@ export async function createDocSpecCatalogOwner(
                 inputs: resolvedInputs,
                 parameters: pyParams,
                 rawNumericParameters,
+                admittedVersion: allAdmitted,
                 limit,
                 wrapLimit: config.wrapQueryLimit ?? true,
                 verifyDigestMaxBytes,
@@ -1065,8 +1734,12 @@ export async function createDocSpecCatalogOwner(
 
             let retainedRecord: RecordRef | undefined;
             if (answer.record?.path && answer.record?.sha256) {
-              const recordUri = pathToFileURL(answer.record.path).href;
-              retainedRecord = { uri: recordUri, sha256: answer.record.sha256 };
+              const rawUri = pathToFileURL(answer.record.path).href;
+              const publicRef = publicSafeRecord(
+                { uri: rawUri, sha256: answer.record.sha256 },
+                snapshot.audience,
+              )!;
+              retainedRecord = publicRef;
               dynamicEvidence.set(evidenceMapKey(retainedRecord), {
                 path: answer.record.path,
                 record: retainedRecord,
@@ -1107,6 +1780,146 @@ export async function createDocSpecCatalogOwner(
                 ...(retainedRecord ? { record: retainedRecord } : {}),
               },
             } satisfies QueryResult;
+          });
+        },
+      }
+    : undefined;
+
+  const sqlAdapter: OwnerSql | undefined = enableSql
+    ? {
+        async query({
+          snapshot,
+          bindings,
+          columnsByBinding,
+          explain,
+          sql,
+          limit,
+          deadline,
+          signal,
+        }) {
+          if (signal.aborted)
+            throw signal.reason ?? new ViewerError('owner_deadline', 'Cancelled.', 408);
+          if (Date.now() >= deadline)
+            fail('owner_deadline', 'The owner SQL deadline elapsed.', 408);
+          verifySnapshotIdentity(snapshot);
+
+          return withConcurrency(async () => {
+            const sqlText = Buffer.from(sql).toString('utf8');
+            const inputNames = Object.keys(bindings).sort();
+            const resolvedInputs: Record<
+              string,
+              {
+                versionId: string;
+                admittedVersion: boolean;
+                shards: PinnedParquetShard[];
+                columns?: string[];
+              }
+            > = Object.create(null);
+            let allAdmitted = true;
+            for (const name of inputNames) {
+              const binding = bindings[name];
+              const resolved = await resolveVersionInputCached({
+                snapshot,
+                binding,
+                lockSha256: config.lockSha256,
+                lockPinsByPath,
+                catalogDirectory,
+                permittedRoots,
+                shardCache,
+                allowInsecureRemoteHttp: config.allowInsecureRemoteHttp,
+              });
+              if (resolved.kind === 'remote') {
+                fail(
+                  'native_scope_refused',
+                  `Ad-hoc SQL input ${name} requires local Parquet bindings.`,
+                  409,
+                );
+              }
+              if (!resolved.admitted) allAdmitted = false;
+              const cols = columnsByBinding?.[name] ?? disclosedDatasetColumns(snapshot, binding.datasetId);
+              if (cols !== undefined && cols.length === 0) {
+                fail('disclosure_refused', `Dataset ${name} has no disclosed columns for SQL.`, 403);
+              }
+              resolvedInputs[name] = {
+                versionId: binding.versionId,
+                admittedVersion: resolved.admitted,
+                shards: resolved.shards,
+                ...(cols ? { columns: cols } : {}),
+              };
+            }
+
+            const answer = await workerPool.call(
+              'run_sql',
+              {
+                sql: sqlText,
+                inputs: resolvedInputs,
+                admittedVersion: allAdmitted,
+                limit,
+                wrapLimit: config.wrapQueryLimit ?? true,
+                explain: Boolean(explain),
+                verifyDigestMaxBytes,
+              },
+              deadline,
+              signal,
+            );
+
+            let retainedRecord: RecordRef | undefined;
+            if (answer.record?.path && answer.record?.sha256) {
+              const rawUri = pathToFileURL(answer.record.path).href;
+              retainedRecord = publicSafeRecord(
+                { uri: rawUri, sha256: answer.record.sha256 },
+                snapshot.audience,
+              )!;
+              dynamicEvidence.set(evidenceMapKey(retainedRecord), {
+                path: answer.record.path,
+                record: retainedRecord,
+                scope: 'new-consumer-read',
+              });
+            }
+
+            const rows = answer.rows as ExactObject[];
+            const columns = [
+              ...new Set(rows.flatMap((row) => exactObjectEntries(row).map(([key]) => key))),
+            ];
+            const consumedBindings: Record<string, ExactBinding> = {};
+            for (const name of inputNames) {
+              consumedBindings[name] = { ...bindings[name] };
+            }
+            const hasMore = Boolean(answer.hasMore);
+            const expectedRawSqlSha = sha256(sql);
+            const cleanNormalizedSql = sqlText.trim().replace(/;+\s*$/, '').trim();
+            if (
+              typeof answer.sqlSha256 === 'string' &&
+              answer.sqlSha256 !== sha256(Buffer.from(cleanNormalizedSql, 'utf8')) &&
+              answer.sqlSha256 !== expectedRawSqlSha
+            ) {
+              fail('adapter_receipt', 'SQL receipt digest does not match supplied SQL query.', 409);
+            }
+            return {
+              status: 'ok',
+              bindings: consumedBindings,
+              rows,
+              columns,
+              returned: rows.length,
+              ...(typeof answer.total === 'number' ? { total: answer.total } : {}),
+              hasMore,
+              continuation: hasMore ? 'more' : 'complete',
+              rowPositions: answer.rowPositions as number[],
+              rowOrder: 'query-result',
+              transport: 'ddk-exact-json-v1',
+              ...(Array.isArray(answer.plan) ? { plan: answer.plan as string[] } : {}),
+              execution: {
+                kind: 'owner',
+                recipeId: '__sql__',
+                sqlSha256: expectedRawSqlSha,
+                inputs: inputNames,
+                contextualRelationships: [],
+                ...(answer.engine ? { engine: answer.engine as QueryEngineProvenance } : {}),
+                consumedBindings,
+                ...(typeof answer.elapsedMs === 'number' ? { elapsedMs: answer.elapsedMs } : {}),
+                ...(retainedRecord ? { record: retainedRecord } : {}),
+              },
+            };
           });
         },
       }
@@ -1177,8 +1990,12 @@ export async function createDocSpecCatalogOwner(
     startup,
     ...(reader ? { reader } : {}),
     ...(query ? { query } : {}),
+    ...(sqlAdapter ? { sql: sqlAdapter } : {}),
     ...(evidence ? { evidence } : {}),
-    close: () => worker.close(),
+    close: () => {
+      closed = true;
+      return workerPool.close();
+    },
   };
 }
 
@@ -1298,37 +2115,98 @@ export async function loadOperatorOwnerConfig(
             process.env.DDK_DOCSPEC_BINARY ??
             DEFAULT_DOCSPEC_BINARY,
         );
-    if (audience === 'local' && entry.permittedRoots?.length) {
+    let attachPublicOwner = false;
+    if (audience === 'public') {
+      if (entry.enablePublicOwner === true) {
+        attachPublicOwner = true;
+      } else if (entry.pairedLocalDirectory === undefined) {
+        try {
+          const catBytes = await readBoundedBytes(
+            resolve(selectedDir, 'catalog.ddk.json'),
+            Date.now() + 3000,
+            undefined,
+            LIMITS.fileBytes,
+          );
+          const catMeta = parseMetadata(new TextDecoder('utf-8', { fatal: true }).decode(catBytes));
+          const vers = Array.isArray(catMeta?.versions) ? catMeta.versions : [];
+          const reps = Array.isArray(catMeta?.representations) ? catMeta.representations : [];
+          const nonWithheldVers = new Set(
+            vers
+              .filter(
+                (v: any) =>
+                  v &&
+                  typeof v.id === 'string' &&
+                  v.referenceDisclosure !== 'withheld' &&
+                  v.retention === 'present',
+              )
+              .map((v: any) => v.id as string),
+          );
+          const hasDisclosedAvailable = reps.some((r: any) => {
+            if (!r || r.availability !== 'available' || !nonWithheldVers.has(r.version)) {
+              return false;
+            }
+            const loc = String(r.location ?? '');
+            return (
+              isHttpUrl(loc) ||
+              ((loc.startsWith('file://') || isAbsolute(loc) || loc.endsWith('.parquet')) &&
+                Boolean(entry.permittedRoots?.length))
+            );
+          });
+          if (hasDisclosedAvailable) {
+            attachPublicOwner = true;
+          }
+        } catch {}
+      }
+    }
+
+    if ((audience === 'local' && entry.permittedRoots?.length) || attachPublicOwner) {
       let owner: DocSpecCatalogOwner | undefined;
       try {
+        const ownerRoots =
+          entry.permittedRoots && entry.permittedRoots.length > 0
+            ? entry.permittedRoots.map((r) => resolve(r))
+            : [selectedDir];
         owner = await createDocSpecCatalogOwner({
           directory: selectedDir,
           lockSha256: selectedLockSha,
           docspecBinary: resolvedEntryBinary,
           ...(entry.docspecSha256 ? { docspecSha256: entry.docspecSha256 } : {}),
           ...(entry.docspecLimits ? { docspecLimits: entry.docspecLimits } : {}),
-          permittedRoots: entry.permittedRoots.map((r) => resolve(r)),
+          ...(entry.maxConcurrent !== undefined ? { maxConcurrent: entry.maxConcurrent } : {}),
+          ...(entry.allowInsecureRemoteHttp !== undefined
+            ? { allowInsecureRemoteHttp: entry.allowInsecureRemoteHttp }
+            : {}),
+          permittedRoots: ownerRoots,
           ...(entry.supportedDatasetIds ? { supportedDatasetIds: entry.supportedDatasetIds } : {}),
           ...(entry.supportedRecipeIds ? { supportedRecipeIds: entry.supportedRecipeIds } : {}),
           ...(entry.description ? { description: entry.description } : {}),
           enableEvidence: entry.enableEvidence ?? true,
           ...(entry.retainReceiptsDir ? { retainReceiptsDir: entry.retainReceiptsDir } : {}),
         });
-        if (entry.localSql) {
+        if (entry.localSql && audience === 'local' && (!owner.sql || !owner.query)) {
           const local = await createLocalCatalogSql(entry.localSql, {
-            directory: selectedDir, lockSha256: selectedLockSha, docspecBinary: resolvedEntryBinary,
-            docspecSha256: entry.docspecSha256 ?? DEFAULT_DOCSPEC_SHA256,
-            docspecLimits: entry.docspecLimits ?? { compute_threads: 2, memory_bytes: 268435456,
-              scratch_bytes: 67108864, batch_rows: 8192, max_batch_bytes: 8388608, max_metadata_bytes: 4194304 },
-            permittedRoots: entry.permittedRoots.map(r => resolve(r)),
+            directory: selectedDir,
+            lockSha256: selectedLockSha,
+            docspecBinary: resolvedEntryBinary,
+            docspecSha256:
+              entry.docspecSha256 ?? process.env.DDK_VIEWER_DOCSPEC_SHA256 ?? DEFAULT_DOCSPEC_SHA256,
+            docspecLimits: entry.docspecLimits ?? {
+              compute_threads: 2,
+              memory_bytes: 268435456,
+              scratch_bytes: 67108864,
+              batch_rows: 8192,
+              max_batch_bytes: 8388608,
+              max_metadata_bytes: 4194304,
+            },
+            permittedRoots: ownerRoots,
           });
-          const originalQuery = owner.query;
+          if (!owner.sql) owner.sql = local.sql;
+          if (!owner.query) owner.query = local.query;
           const originalEvidence = owner.evidence;
-          owner.sql = local.sql;
-          owner.query = { ...originalQuery, query: input => Object.keys(input.parameters).length && originalQuery
-            ? originalQuery.query(input) : local.query.query(input) };
-          owner.evidence = async input => {
-            try { return await local.evidence(input); } catch (error) {
+          owner.evidence = async (input) => {
+            try {
+              return await local.evidence(input);
+            } catch (error) {
               if (error instanceof ViewerError && error.code === 'evidence_refused' && originalEvidence)
                 return originalEvidence(input);
               throw error;

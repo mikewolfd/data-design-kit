@@ -37,9 +37,10 @@ def run(config, request):
               "bindings": answer["bindings"], "sqlSha256": answer["sqlSha256"],
               "record": {"uri": Path(retained["path"]).as_uri(), "sha256": retained["sha256"]}}
     if result["status"] == "ok":
-        # Carry rows as raw JSON text until the viewer's lossless decoder. Never
+        # Carry rows as raw exact JSON text until the viewer's lossless decoder. Never
         # pass data numbers through JavaScript's binary floating point parser.
-        result.update(rowsJson=json_dumps(answer["rows"]), columns=answer["columns"])
+        exact_payload = answer["exactRows"] if "exactRows" in answer else answer["rows"]
+        result.update(rowsJson=json_dumps(exact_payload), columns=answer["columns"])
     else:
         result["reason"] = answer.get("reason") or receipt.get("error", {}).get("message") or "No complete answer was established"
     return result

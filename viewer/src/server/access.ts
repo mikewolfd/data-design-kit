@@ -34,14 +34,49 @@ import {
 } from './catalog-store';
 
 /** Native owners implement only these reads. No scheduler, selection or runtime SDK lives here. */
+export type StructuredFilterOp = 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte' | 'in';
+export interface StructuredFilterSpec {
+  column: string;
+  op: StructuredFilterOp;
+  value: unknown;
+}
+export interface StructuredSortSpec {
+  column: string;
+  direction: 'asc' | 'desc';
+}
+export type ReadOutcome =
+  | 'complete'
+  | 'more'
+  | 'exhausted_empty'
+  | 'ambiguous'
+  | 'incomplete'
+  | 'interrupted';
+
+export type ExtendedReadRequest = ReadRequest & {
+  columns?: string[];
+  filters?: StructuredFilterSpec[];
+  sort?: StructuredSortSpec[];
+  pointLookup?: boolean | Record<string, ExactValue>;
+};
+
+export type ExtendedSqlRequest = SqlRequest & {
+  columnsByBinding?: Record<string, string[]>;
+  explain?: boolean;
+};
+
 export interface OwnerReader {
   supportedDatasetIds?: readonly string[];
+  supportsStructuredRead?: boolean;
   description?: string;
   read(input: {
     snapshot: CatalogSnapshot;
     binding: ExactBinding;
     offset: number;
     limit: number;
+    columns?: string[];
+    filters?: StructuredFilterSpec[];
+    sort?: StructuredSortSpec[];
+    pointLookup?: boolean;
     deadline: number;
     signal: AbortSignal;
     onAttempt?: (record: RecordRef) => void;
@@ -51,6 +86,8 @@ export interface OwnerReader {
     rowOrder?: ReadResult['rowOrder'];
     total?: number;
     hasMore?: boolean;
+    outcome?: ReadOutcome;
+    reason?: string;
     consumed: ExactBinding;
     record?: RecordRef;
     details?: ExactObject;
@@ -86,12 +123,14 @@ export interface OwnerSql {
   query(input: {
     snapshot: CatalogSnapshot;
     bindings: Record<string, ExactBinding>;
+    columnsByBinding?: Record<string, string[]>;
+    explain?: boolean;
     sql: Uint8Array;
     limit: number;
     deadline: number;
     signal: AbortSignal;
     onAttempt?: (record: RecordRef) => void;
-  }): Promise<QueryResult>;
+  }): Promise<QueryResult & { plan?: string[] }>;
 }
 const TRANSPORT = 'ddk-exact-json-v1' as const;
 const empty = (
@@ -241,6 +280,213 @@ function checkedFilter(value: ReadRequest['filter']) {
     !Object.hasOwn(value, 'equals')
   )
     fail('invalid_filter', 'Use a bounded field path and one exact equality value.');
+}
+
+const VALID_FILTER_OPS = new Set<StructuredFilterOp>(['eq', 'ne', 'lt', 'lte', 'gt', 'gte', 'in']);
+
+function checkedColumns(value: unknown): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length < 1 || value.length > 256)
+    fail('invalid_columns', 'Columns must be a non-empty list of up to 256 field names.');
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const col of value) {
+    if (typeof col !== 'string' || !col || col.length > 128)
+      fail('invalid_columns', 'Each requested column name must be a nonempty string <= 128 chars.');
+    if (seen.has(col)) fail('invalid_columns', `Duplicate requested column: ${col}`);
+    seen.add(col);
+    out.push(col);
+  }
+  return out;
+}
+
+function checkedFilters(value: unknown): StructuredFilterSpec[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > 32)
+    fail('invalid_filter', 'Structured filters must be an array of at most 32 predicates.');
+  return value.map((item) => {
+    if (!isObject(item) || typeof item.column !== 'string' || !item.column || item.column.length > 128)
+      fail('invalid_filter', 'Each filter requires a bounded column string.');
+    if (typeof item.op !== 'string' || !VALID_FILTER_OPS.has(item.op as StructuredFilterOp))
+      fail('invalid_filter', `Unsupported filter operator: ${String(item.op)}`);
+    if (!Object.hasOwn(item, 'value'))
+      fail('invalid_filter', 'Each filter requires a comparison value.');
+    if (item.op === 'in' && (!Array.isArray(item.value) || item.value.length === 0 || item.value.length > 256))
+      fail('invalid_filter', 'Filter operator "in" requires a bounded non-empty array of values.');
+    return { column: item.column, op: item.op as StructuredFilterOp, value: item.value };
+  });
+}
+
+function checkedSort(value: unknown): StructuredSortSpec[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length === 0 || value.length > 8)
+    fail('invalid_sort', 'Sort specification must contain 1 to 8 sort keys.');
+  return value.map((item) => {
+    if (!isObject(item) || typeof item.column !== 'string' || !item.column || item.column.length > 128)
+      fail('invalid_sort', 'Each sort key requires a valid column name.');
+    const dir = item.direction === undefined ? 'asc' : item.direction;
+    if (dir !== 'asc' && dir !== 'desc')
+      fail('invalid_sort', 'Sort direction must be "asc" or "desc".');
+    return { column: item.column, direction: dir };
+  });
+}
+
+function normalizeExactComparatorValue(val: unknown): ExactValue | undefined {
+  if (val === null || typeof val === 'boolean' || typeof val === 'string') return val;
+  if (isExactNumber(val)) return val;
+  if (typeof val === 'number' && Number.isFinite(val)) return { $number: String(val) };
+  return undefined;
+}
+
+function compareExactValues(a: unknown, b: unknown): number {
+  const va = normalizeExactComparatorValue(a);
+  const vb = normalizeExactComparatorValue(b);
+  if (va === undefined || va === null) {
+    return vb === undefined || vb === null ? 0 : -1;
+  }
+  if (vb === undefined || vb === null) return 1;
+  if (isExactNumber(va) && isExactNumber(vb)) return compareExactNumbers(va.$number, vb.$number);
+  if (typeof va === 'string' && typeof vb === 'string') return va < vb ? -1 : va > vb ? 1 : 0;
+  if (typeof va === 'boolean' && typeof vb === 'boolean') return va === vb ? 0 : va ? 1 : -1;
+  const sa = isExactNumber(va) ? va.$number : String(va);
+  const sb = isExactNumber(vb) ? vb.$number : String(vb);
+  return sa < sb ? -1 : sa > sb ? 1 : 0;
+}
+
+function rowMatchesFilterSpec(row: ExactObject, spec: StructuredFilterSpec): boolean {
+  const actual = exactObjectField(row, spec.column);
+  if (spec.op === 'eq') return exactEqual(actual, normalizeExactComparatorValue(spec.value) ?? (spec.value as ExactValue));
+  if (spec.op === 'ne') return !exactEqual(actual, normalizeExactComparatorValue(spec.value) ?? (spec.value as ExactValue));
+  if (spec.op === 'in') {
+    const arr = Array.isArray(spec.value) ? spec.value : [];
+    return arr.some((item) => exactEqual(actual, normalizeExactComparatorValue(item) ?? (item as ExactValue)));
+  }
+  if (actual === undefined || actual === null || spec.value === undefined || spec.value === null) return false;
+  const cmp = compareExactValues(actual, spec.value);
+  if (spec.op === 'lt') return cmp < 0;
+  if (spec.op === 'lte') return cmp <= 0;
+  if (spec.op === 'gt') return cmp > 0;
+  return cmp >= 0;
+}
+
+function projectExactRow(row: ExactObject, columns?: readonly string[]): ExactObject {
+  if (!columns) return row;
+  const entries = exactObjectEntries(row).filter(([k]) => columns.includes(k));
+  const out: Record<string, ExactValue> = {};
+  for (const [k, v] of entries) out[k] = v;
+  return out as ExactObject;
+}
+
+export function disclosedDatasetColumns(
+  snapshot: CatalogSnapshot,
+  datasetId: string,
+): string[] | undefined {
+  const ds = snapshot.catalog.datasets.find((d) => d.id === datasetId || d.alias === datasetId);
+  if (!ds) return undefined;
+  const dsAny = ds as Record<string, unknown>;
+  if (dsAny.disclosure === 'withheld') return [];
+  const assembly = (snapshot.catalog.extensions?.['urn:ddk:catalog:assembly'] ?? {}) as Record<
+    string,
+    unknown
+  >;
+  const disclosedPathsMap = isObject(assembly.disclosedDefinitionPaths)
+    ? (assembly.disclosedDefinitionPaths as Record<string, unknown>)
+    : undefined;
+  const hasDisclosedPaths = disclosedPathsMap !== undefined;
+  const def = snapshot.definitions?.[ds.alias] as Record<string, unknown> | undefined;
+  const withheld = new Set<string>();
+  for (const src of [dsAny.withheldColumns, def?.withheldColumns]) {
+    if (Array.isArray(src)) {
+      for (const col of src) {
+        if (typeof col === 'string' && col.length > 0) withheld.add(col);
+      }
+    }
+  }
+  const props = Array.isArray(def?.properties) ? def.properties : undefined;
+  const propNames = props
+    ? props
+        .map((p) => (isObject(p) && typeof p.name === 'string' ? p.name : ''))
+        .filter((name) => name.length > 0)
+    : undefined;
+
+  if (snapshot.audience === 'public' && disclosedPathsMap) {
+    const rawPaths = disclosedPathsMap[ds.alias];
+    if (!Array.isArray(rawPaths)) return [];
+    const allowedSet = propNames ? new Set(propNames) : undefined;
+    const cols: string[] = [];
+    for (const item of rawPaths) {
+      if (
+        Array.isArray(item) &&
+        item.length === 1 &&
+        isObject(item[0]) &&
+        typeof item[0].field === 'string'
+      ) {
+        const name = item[0].field;
+        if ((!allowedSet || allowedSet.has(name)) && !withheld.has(name)) {
+          cols.push(name);
+        }
+      }
+    }
+    return cols;
+  }
+
+  if (!hasDisclosedPaths && withheld.size === 0) return undefined;
+
+  if (propNames && propNames.length > 0) {
+    return propNames.filter((name) => !withheld.has(name));
+  }
+  if (hasDisclosedPaths) return [];
+  return undefined;
+}
+
+function withheldDatasetColumns(snapshot: CatalogSnapshot, datasetId: string): Set<string> {
+  const ds = snapshot.catalog.datasets.find((d) => d.id === datasetId || d.alias === datasetId);
+  if (!ds) return new Set();
+  const dsAny = ds as Record<string, unknown>;
+  const def = snapshot.definitions?.[ds.alias] as Record<string, unknown> | undefined;
+  const withheld = new Set<string>();
+  for (const src of [dsAny.withheldColumns, def?.withheldColumns]) {
+    if (Array.isArray(src)) {
+      for (const col of src) {
+        if (typeof col === 'string' && col.length > 0) withheld.add(col);
+      }
+    }
+  }
+  return withheld;
+}
+
+function omitExactColumns(row: ExactObject, excluded: ReadonlySet<string>): ExactObject {
+  if (excluded.size === 0) return row;
+  const out: Record<string, ExactValue> = {};
+  for (const [k, v] of exactObjectEntries(row)) {
+    if (!excluded.has(k)) out[k] = v;
+  }
+  return out as ExactObject;
+}
+
+function stripLeadingSqlComments(sql: string): string {
+  let s = sql;
+  for (;;) {
+    s = s.trimStart();
+    if (s.startsWith('--')) {
+      const nl = s.indexOf('\n');
+      s = nl === -1 ? '' : s.slice(nl + 1);
+      continue;
+    }
+    if (s.startsWith('/*')) {
+      const end = s.indexOf('*/');
+      if (end === -1) return '';
+      s = s.slice(end + 2);
+      continue;
+    }
+    break;
+  }
+  return s;
+}
+
+function isReadOnlySqlStart(sql: string): boolean {
+  const s = stripLeadingSqlComments(sql).replace(/^\(+/, '').trimStart().toUpperCase();
+  return s.startsWith('SELECT') || s.startsWith('WITH');
 }
 function rowColumns(rows: ExactObject[]): string[] {
   const columns = [...new Set(rows.flatMap((row) => exactObjectEntries(row).map(([key]) => key)))];
@@ -468,6 +714,10 @@ export class CatalogAccess {
   private cursorKey = randomBytes(32);
   private fixture: FixtureReader;
   private activeOwners = 0;
+  private activeLookups = 0;
+  private activePaging = 0;
+  private activeQueries = 0;
+  private maxConcurrent: number;
   private deadlineMs: number;
   private unavailableOwners: ReadonlyMap<string, ViewerError | Error>;
   constructor(
@@ -476,11 +726,14 @@ export class CatalogAccess {
     options: {
       deadlineMs?: number;
       unavailableOwners?: ReadonlyMap<string, ViewerError | Error>;
+      maxConcurrent?: number;
     } = {},
   ) {
     this.fixture = new FixtureReader(store);
     this.deadlineMs = options.deadlineMs ?? LIMITS.deadlineMs;
     this.unavailableOwners = options.unavailableOwners ?? new Map();
+    const rawCap = options.maxConcurrent ?? 2;
+    this.maxConcurrent = Number.isSafeInteger(rawCap) ? Math.max(1, Math.min(32, rawCap)) : 2;
     if (
       !Number.isSafeInteger(this.deadlineMs) ||
       this.deadlineMs < 1 ||
@@ -568,20 +821,37 @@ export class CatalogAccess {
   private async callOwner<T>(
     run: (signal: AbortSignal) => Promise<T>,
     deadline: number,
+    bucket: 'default' | 'lookup' | 'paging' | 'query' = 'default',
   ): Promise<T> {
-    if (this.activeOwners >= 2)
+    if (bucket === 'lookup') {
+      if (this.activeLookups >= Math.max(this.maxConcurrent, 32))
+        fail('owner_busy', 'Too many concurrent point lookups remain unsettled. Retry shortly.', 503);
+    } else if (bucket === 'paging') {
+      if (this.activePaging >= Math.max(this.maxConcurrent, 16))
+        fail('owner_busy', 'Too many concurrent paged reads remain unsettled. Retry shortly.', 503);
+    } else if (bucket === 'query') {
+      if (this.activeQueries >= Math.max(this.maxConcurrent, 4))
+        fail('owner_busy', 'Too many concurrent queries remain unsettled. Retry shortly.', 503);
+    } else if (this.activeOwners >= this.maxConcurrent) {
       fail(
         'owner_busy',
         'Two owner reads remain unsettled. Retry after the owner reports completion.',
         503,
       );
+    }
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    this.activeOwners++;
+    if (bucket === 'lookup') this.activeLookups++;
+    else if (bucket === 'paging') this.activePaging++;
+    else if (bucket === 'query') this.activeQueries++;
+    else this.activeOwners++;
     const running = Promise.resolve()
       .then(() => run(controller.signal))
       .finally(() => {
-        this.activeOwners--;
+        if (bucket === 'lookup') this.activeLookups--;
+        else if (bucket === 'paging') this.activePaging--;
+        else if (bucket === 'query') this.activeQueries--;
+        else this.activeOwners--;
       });
     const expired = new Promise<never>((_, reject) => {
       timer = setTimeout(
@@ -638,7 +908,9 @@ export class CatalogAccess {
       );
     return decoded.offset;
   }
-  async read(request: ReadRequest): Promise<ReadResult> {
+  async read(
+    request: ExtendedReadRequest,
+  ): Promise<ReadResult & { outcome?: ReadOutcome }> {
     const deadline = Date.now() + this.deadlineMs;
     if (!isObject(request)) fail('invalid_request', 'A read request object is required.');
     const loaded = await this.selected(request.catalogId, request.catalogSha256, deadline),
@@ -653,14 +925,84 @@ export class CatalogAccess {
     if (checked.refusal) return checked.refusal;
     const limit = pageLimit(request.limit);
     checkedFilter(request.filter);
-    const scope = sha256(
-      JSON.stringify({
-        catalogSha256: request.catalogSha256,
-        binding,
-        filter: request.filter,
-        limit,
-      }),
-    );
+    const reqColumns = checkedColumns(request.columns);
+    const baseFilters = checkedFilters(request.filters) ?? [];
+    const reqSort = checkedSort(request.sort);
+    let isPointLookup = false;
+    const pointFilters: StructuredFilterSpec[] = [];
+    if (request.pointLookup !== undefined) {
+      if (typeof request.pointLookup === 'boolean') {
+        isPointLookup = request.pointLookup;
+      } else if (isObject(request.pointLookup) && !Array.isArray(request.pointLookup)) {
+        const entries = Object.entries(request.pointLookup);
+        if (entries.length === 0 || entries.length > 16)
+          fail('invalid_filter', 'pointLookup key mapping must have 1 to 16 fields.');
+        isPointLookup = true;
+        for (const [column, value] of entries) {
+          if (!column || column.length > 128)
+            fail('invalid_filter', 'pointLookup key name is invalid.');
+          pointFilters.push({ column, op: 'eq', value });
+        }
+      } else {
+        fail('invalid_filter', 'pointLookup must be a boolean or key-value lookup object.');
+      }
+    }
+    const reqFilters = [...baseFilters, ...pointFilters];
+    if (isPointLookup && reqFilters.length === 0 && !request.filter) {
+      fail('invalid_filter', 'pointLookup requires key filter predicates.');
+    }
+
+    const disclosedCols = disclosedDatasetColumns(snapshot, binding.datasetId);
+    const withheldSet = withheldDatasetColumns(snapshot, binding.datasetId);
+    if (disclosedCols !== undefined) {
+      if (disclosedCols.length === 0)
+        return empty(
+          binding,
+          'refused',
+          'No columns of this dataset are disclosed in this catalog view.',
+        );
+      const allowedSet = new Set(disclosedCols);
+      if (reqColumns && reqColumns.some((col) => !allowedSet.has(col)))
+        fail('disclosure_refused', 'Requested column is withheld from this catalog view.', 403);
+      if (reqFilters.some((flt) => !allowedSet.has(flt.column)))
+        fail('disclosure_refused', 'Filter column is withheld from this catalog view.', 403);
+      if (reqSort && reqSort.some((s) => !allowedSet.has(s.column)))
+        fail('disclosure_refused', 'Sort column is withheld from this catalog view.', 403);
+      if (request.filter) {
+        for (const step of request.filter.path) {
+          if ('field' in step && !allowedSet.has(step.field))
+            fail('disclosure_refused', 'Filter field is withheld from this catalog view.', 403);
+        }
+      }
+    } else if (withheldSet.size > 0) {
+      if (reqColumns && reqColumns.some((col) => withheldSet.has(col)))
+        fail('disclosure_refused', 'Requested column is withheld from this catalog view.', 403);
+      if (reqFilters.some((flt) => withheldSet.has(flt.column)))
+        fail('disclosure_refused', 'Filter column is withheld from this catalog view.', 403);
+      if (reqSort && reqSort.some((s) => withheldSet.has(s.column)))
+        fail('disclosure_refused', 'Sort column is withheld from this catalog view.', 403);
+      if (request.filter) {
+        for (const step of request.filter.path) {
+          if ('field' in step && withheldSet.has(step.field))
+            fail('disclosure_refused', 'Filter field is withheld from this catalog view.', 403);
+        }
+      }
+    }
+    const effectiveColumns = reqColumns ?? disclosedCols;
+    const hasStructured =
+      Boolean(reqColumns) || reqFilters.length > 0 || Boolean(reqSort) || isPointLookup;
+
+    const scopePayload: Record<string, unknown> = {
+      catalogSha256: request.catalogSha256,
+      binding,
+      filter: request.filter,
+      limit,
+    };
+    if (reqColumns) scopePayload.columns = reqColumns;
+    if (reqFilters.length > 0) scopePayload.filters = reqFilters;
+    if (reqSort) scopePayload.sort = reqSort;
+    if (isPointLookup) scopePayload.pointLookup = true;
+    const scope = sha256(JSON.stringify(scopePayload));
     const offset = this.offset(request.cursor, scope);
     const reader: OwnerReader | undefined =
       loaded.registration.mode === 'fixture'
@@ -687,30 +1029,65 @@ export class CatalogAccess {
       rowOrder?: ReadResult['rowOrder'];
       total?: number;
       hasMore?: boolean;
+      outcome?: ReadOutcome;
+      reason?: string;
       consumed: ExactBinding;
       record?: RecordRef;
       details?: ExactObject;
     };
-    if (request.filter && reader === this.fixture) {
+    if ((request.filter || hasStructured) && reader === this.fixture) {
       const rows = await this.fixture.all(loaded, binding, deadline);
-      const matches = rows
+      let matches = rows
         .map((row, index) => ({ row, index }))
-        .filter((item) =>
-          fieldValues(item.row, request.filter!.path).some((value) =>
-            exactEqual(value, request.filter!.equals),
-          ),
-        );
-      const selected = matches.slice(offset, offset + limit);
+        .filter((item) => {
+          if (
+            request.filter &&
+            !fieldValues(item.row, request.filter.path).some((value) =>
+              exactEqual(value, request.filter!.equals),
+            )
+          )
+            return false;
+          return reqFilters.every((flt) => rowMatchesFilterSpec(item.row, flt));
+        });
+      if (reqSort && reqSort.length > 0) {
+        matches = [...matches].sort((a, b) => {
+          for (const key of reqSort) {
+            const cmp = compareExactValues(
+              exactObjectField(a.row, key.column),
+              exactObjectField(b.row, key.column),
+            );
+            if (cmp !== 0) return key.direction === 'desc' ? -cmp : cmp;
+          }
+          return a.index - b.index;
+        });
+      }
       const file = snapshot.lock.files.find(
         (row) => row.role === 'data' && row.identity === binding.representationId,
       )!;
-      page = {
-        rows: selected.map((item) => item.row),
-        rowPositions: selected.map((item) => item.index),
-        total: matches.length,
-        consumed: binding,
-        record: { uri: `urn:sha256:${file.sha256}`, sha256: file.sha256 },
-      };
+      if (isPointLookup && matches.length > 1) {
+        page = {
+          rows: [],
+          rowPositions: [],
+          total: matches.length,
+          hasMore: false,
+          outcome: 'ambiguous',
+          reason: `Point lookup matched ${matches.length} rows instead of at most 1.`,
+          consumed: binding,
+          record: { uri: `urn:sha256:${file.sha256}`, sha256: file.sha256 },
+        };
+      } else {
+        const selected = matches.slice(offset, offset + limit);
+        page = {
+          rows: selected.map((item) => projectExactRow(item.row, effectiveColumns)),
+          rowPositions: reqSort?.length
+            ? selected.map((_, idx) => offset + idx)
+            : selected.map((item) => item.index),
+          ...(reqSort?.length ? { rowOrder: 'query-result' as const } : {}),
+          total: matches.length,
+          consumed: binding,
+          record: { uri: `urn:sha256:${file.sha256}`, sha256: file.sha256 },
+        };
+      }
     } else {
       if (request.filter)
         return empty(
@@ -718,10 +1095,17 @@ export class CatalogAccess {
           'refused',
           'This owner adapter has not declared support for generic filters.',
         );
+      if (hasStructured && reader !== this.fixture && !reader.supportsStructuredRead)
+        return empty(
+          binding,
+          'refused',
+          'This owner adapter has not declared support for structured filters, projection, or sorting.',
+        );
       if (reader === this.fixture)
         page = await this.fixture.read({ snapshot, binding, offset, limit, deadline });
       else {
         let attempt: RecordRef | undefined;
+        const bucket = isPointLookup ? 'lookup' : hasStructured ? 'paging' : 'default';
         try {
           page = await this.callOwner(
             (signal) =>
@@ -730,6 +1114,10 @@ export class CatalogAccess {
                 binding,
                 offset,
                 limit,
+                ...(effectiveColumns ? { columns: effectiveColumns } : {}),
+                ...(reqFilters.length > 0 ? { filters: reqFilters } : {}),
+                ...(reqSort ? { sort: reqSort } : {}),
+                ...(isPointLookup ? { pointLookup: true } : {}),
                 deadline,
                 signal,
                 onAttempt: (record) => {
@@ -737,16 +1125,65 @@ export class CatalogAccess {
                 },
               }),
             deadline,
+            bucket,
           );
         } catch (error) {
           if (
             error instanceof ViewerError &&
             ['owner_deadline', 'owner_busy', 'native_read_unknown'].includes(error.code)
           )
-            return { ...empty(binding, 'unknown', error.message), ...(attempt ? { attempt } : {}) };
+            return {
+              ...empty(binding, 'unknown', error.message),
+              ...(hasStructured ? { outcome: 'interrupted' as const } : {}),
+              ...(attempt ? { attempt } : {}),
+            };
           throw error;
         }
       }
+    }
+    if (effectiveColumns && page.rows.length > 0) {
+      page = { ...page, rows: page.rows.map((r) => projectExactRow(r, effectiveColumns)) };
+    } else if (withheldSet.size > 0 && page.rows.length > 0) {
+      page = { ...page, rows: page.rows.map((r) => omitExactColumns(r, withheldSet)) };
+    }
+    if (page.outcome === 'incomplete' || page.outcome === 'interrupted') {
+      return {
+        ...empty(binding, 'unknown', page.reason ?? 'The bounded read did not complete.'),
+        outcome: page.outcome,
+        ...(page.record ? { attempt: page.record } : {}),
+        ...(page.details
+          ? {
+              readEvidence: {
+                kind: reader === this.fixture ? 'fixture' : 'owner',
+                consumed: page.consumed,
+                details: page.details,
+              },
+            }
+          : {}),
+      };
+    }
+    if (page.outcome === 'ambiguous') {
+      return resultBudget({
+        status: 'ok' as const,
+        outcome: 'ambiguous' as const,
+        reason: page.reason ?? 'Point lookup matched multiple candidate rows.',
+        binding,
+        rows: [],
+        rowPositions: [],
+        columns: [],
+        returned: 0,
+        ...(page.total !== undefined ? { total: page.total } : {}),
+        hasMore: false,
+        continuation: 'complete' as const,
+        transport: TRANSPORT,
+        readEvidence: {
+          kind: reader === this.fixture ? 'fixture' : 'owner',
+          consumed: page.consumed,
+          ...(page.record ? { record: page.record } : {}),
+          ...(page.details !== undefined ? { details: page.details } : {}),
+        },
+        ...(checked.release ? { release: checked.release } : {}),
+      });
     }
     const details = validatePage(page, limit, offset);
     if (!sameBinding(page.consumed, binding))
@@ -765,8 +1202,18 @@ export class CatalogAccess {
             ? 'more'
             : 'complete'
           : 'unknown';
+    const computedOutcome: ReadOutcome =
+      page.outcome ??
+      (continuation === 'more'
+        ? 'more'
+        : continuation === 'complete'
+          ? page.rows.length === 0
+            ? 'exhausted_empty'
+            : 'complete'
+          : 'interrupted');
     return resultBudget({
       status: 'ok',
+      ...(hasStructured || page.outcome ? { outcome: computedOutcome } : {}),
       binding,
       rows: page.rows,
       rowPositions: page.rowPositions,
@@ -793,24 +1240,82 @@ export class CatalogAccess {
       ...(checked.release ? { release: checked.release } : {}),
     });
   }
-  async sql(request: SqlRequest): Promise<QueryResult> {
+  async sql(
+    request: ExtendedSqlRequest,
+  ): Promise<QueryResult & { plan?: string[] }> {
     const deadline = Date.now() + this.deadlineMs;
-    if (!isObject(request) || !isObject(request.bindings) ||
-        typeof request.sql !== 'string' || !request.sql.trim() ||
-        Buffer.byteLength(request.sql) > LIMITS.requestBytes)
+    if (
+      !isObject(request) ||
+      !isObject(request.bindings) ||
+      typeof request.sql !== 'string' ||
+      !request.sql.trim() ||
+      Buffer.byteLength(request.sql) > LIMITS.requestBytes
+    )
       fail('invalid_request', 'Supply bounded SQL and explicit input versions.');
+    if (!isReadOnlySqlStart(request.sql))
+      fail('invalid_sql', 'Only read-only SELECT or WITH SQL queries are permitted.', 400);
+    if (request.explain !== undefined && typeof request.explain !== 'boolean')
+      fail('invalid_request', 'explain must be a boolean if supplied.', 400);
+    if (request.columnsByBinding !== undefined && (!isObject(request.columnsByBinding) || Array.isArray(request.columnsByBinding)))
+      fail('invalid_request', 'columnsByBinding must be an object mapping table names to column arrays.', 400);
     const { snapshot } = await this.selected(request.catalogId, request.catalogSha256, deadline);
     const names = Object.keys(request.bindings);
-    if (!names.length || names.length > 32 || names.some(name => name.length > 128 || !/^[A-Za-z_][A-Za-z0-9_-]*$/.test(name)))
+    if (
+      !names.length ||
+      names.length > 32 ||
+      names.some((name) => name.length > 128 || !/^[A-Za-z_][A-Za-z0-9_-]*$/.test(name))
+    )
       fail('invalid_binding', 'Bind between 1 and 32 SQL table names.');
-    for (const binding of Object.values(request.bindings)) {
+    if (request.columnsByBinding) {
+      const boundSet = new Set(names);
+      for (const key of Object.keys(request.columnsByBinding)) {
+        if (!boundSet.has(key)) {
+          fail('invalid_binding', `columnsByBinding references unbound SQL table ${key}.`, 400);
+        }
+      }
+    }
+    const columnsByBinding: Record<string, string[]> = {};
+    for (const [alias, binding] of Object.entries(request.bindings)) {
       const checked = checkedBinding(snapshot, binding);
       if (checked.refusal) return { ...checked.refusal, bindings: request.bindings };
+      const disclosedCols = disclosedDatasetColumns(snapshot, binding.datasetId);
+      const withheldSet = withheldDatasetColumns(snapshot, binding.datasetId);
+      const reqCols = request.columnsByBinding
+        ? checkedColumns(request.columnsByBinding[alias])
+        : undefined;
+      if (disclosedCols !== undefined) {
+        if (disclosedCols.length === 0) {
+          fail(
+            'disclosure_refused',
+            `Dataset ${alias} has no disclosed columns available for SQL querying.`,
+            403,
+          );
+        }
+        const allowedSet = new Set(disclosedCols);
+        if (reqCols && reqCols.some((c) => !allowedSet.has(c))) {
+          fail('disclosure_refused', 'Requested SQL column is withheld from this catalog view.', 403);
+        }
+        columnsByBinding[alias] = reqCols ?? disclosedCols;
+      } else if (withheldSet.size > 0 && reqCols) {
+        if (reqCols.some((c) => withheldSet.has(c))) {
+          fail('disclosure_refused', 'Requested SQL column is withheld from this catalog view.', 403);
+        }
+        columnsByBinding[alias] = reqCols;
+      } else if (reqCols) {
+        columnsByBinding[alias] = reqCols;
+      }
     }
-    const limit = pageLimit(request.limit), sql = Buffer.from(request.sql, 'utf8');
+    const limit = pageLimit(request.limit),
+      sql = Buffer.from(request.sql, 'utf8');
     const owner = this.adapters.get(snapshot.id)?.sql;
     const refusal = (status: 'refused' | 'unknown', reason: string): QueryResult => ({
-      status, reason, bindings: request.bindings, rows: [], columns: [], returned: 0, transport: TRANSPORT,
+      status,
+      reason,
+      bindings: request.bindings,
+      rows: [],
+      columns: [],
+      returned: 0,
+      transport: TRANSPORT,
     });
     if (!owner)
       return refusal(
@@ -821,23 +1326,49 @@ export class CatalogAccess {
         ),
       );
     let attempt: RecordRef | undefined;
-    let answer: QueryResult;
+    let answer: QueryResult & { plan?: string[] };
     try {
-      answer = await this.callOwner(signal => owner.query({ snapshot, bindings: request.bindings,
-        sql, limit, deadline, signal, onAttempt: record => { attempt = record; } }), deadline);
+      answer = await this.callOwner(
+        (signal) =>
+          owner.query({
+            snapshot,
+            bindings: request.bindings,
+            ...(Object.keys(columnsByBinding).length > 0 ? { columnsByBinding } : {}),
+            ...(request.explain ? { explain: true } : {}),
+            sql,
+            limit,
+            deadline,
+            signal,
+            onAttempt: (record) => {
+              attempt = record;
+            },
+          }),
+        deadline,
+      );
     } catch (error) {
-      if (error instanceof ViewerError && ['owner_deadline', 'owner_busy', 'native_read_unknown'].includes(error.code))
+      if (
+        error instanceof ViewerError &&
+        ['owner_deadline', 'owner_busy', 'native_read_unknown'].includes(error.code)
+      )
         return { ...refusal('unknown', error.message), ...(attempt ? { attempt } : {}) };
       throw error;
     }
-    if (!isObject(answer) || !['ok', 'unknown', 'refused'].includes(answer.status) ||
-        answer.transport !== TRANSPORT || !isObject(answer.bindings) ||
-        Object.keys(answer.bindings).length !== names.length ||
-        names.some(name => !sameBinding(answer.bindings[name], request.bindings[name])))
+    if (
+      !isObject(answer) ||
+      !['ok', 'unknown', 'refused'].includes(answer.status) ||
+      answer.transport !== TRANSPORT ||
+      !isObject(answer.bindings) ||
+      Object.keys(answer.bindings).length !== names.length ||
+      names.some((name) => !sameBinding(answer.bindings[name], request.bindings[name]))
+    )
       fail('adapter_binding', 'The SQL receipt differs from the selected inputs.', 409);
     validatePage({ ...answer, rowPositions: answer.rowPositions ?? [] }, limit);
-    if (answer.returned !== answer.rows.length || (answer.status !== 'ok' && answer.rows.length) ||
-        (answer.status === 'ok' && (answer.execution?.kind !== 'owner' || answer.execution.sqlSha256 !== sha256(sql))))
+    if (
+      answer.returned !== answer.rows.length ||
+      (answer.status !== 'ok' && answer.rows.length) ||
+      (answer.status === 'ok' &&
+        (answer.execution?.kind !== 'owner' || answer.execution.sqlSha256 !== sha256(sql)))
+    )
       fail('adapter_receipt', 'The SQL result lacks an exact execution receipt.', 409);
     return resultBudget(answer);
   }
@@ -977,6 +1508,7 @@ export class CatalogAccess {
               },
             }),
           deadline,
+          'query',
         );
       } catch (error) {
         if (
