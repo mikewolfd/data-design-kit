@@ -1,6 +1,6 @@
 import { createReadStream } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { exactObjectField, isObject, parseMetadata } from '../domain/exact';
 import type { CatalogSnapshot, ExactBinding, ExactValue, RecordRef } from '../domain/types';
 import { fail, sha256, type CatalogRegistration } from './catalog-store';
@@ -11,9 +11,9 @@ import {
 } from './docspec-owner';
 
 const DIRECTORY = resolve(process.cwd(), 'fixtures/applications/congress-authored');
-const CATALOG_SHA = 'e45c819098623a7edc352230ce839691e3d954d28bd0abac56bd12afd8d2a834';
-const HANDOFF_SHA = 'b59c3cc000613cbc202906300d93f0619f5e9a948223de84462015145ba71e62';
-const CAPTURE_SHA = '9e3c5957f4a4c5a3b0118a886a1e9c54e148e9d13029d5bb542ae2328ab81349';
+const CATALOG_SHA = '0f10666910a4ed1d498c997b1dbd20ba26daf2333c9081220c59dac5a14652c4';
+const HANDOFF_SHA = '57855d7f4974d3d021f5aab5593e7991bfdba3b97cd70829ed263cc4a9a6fce1';
+const CAPTURE_SHA = 'a0345879ff1a6f54d8fa734d0e1798b73449476cc6a3483f81754aaca9c162aa';
 export const congressRegistration: CatalogRegistration = {
   id: 'congress-authored',
   mode: 'application',
@@ -22,7 +22,7 @@ export const congressRegistration: CatalogRegistration = {
   navigationDescription:
     'Explore saved records from a small authored Congress example. This is synthetic example data.',
   directory: DIRECTORY,
-  lockSha256: 'efed16b4e287e1eb585e01c0512c0109d638fba4fea5225b2365793f29bf7ba8',
+  lockSha256: 'ee6267d73a5fe9ea949f508be36e801ad42dd29ea44dbaed1ab663e914686a0f',
 };
 export type CongressDataInput = Readonly<{
   name: string;
@@ -99,6 +99,18 @@ async function checkedJson(path: string, expectedSha: string, options: ReadOptio
     options.signal?.removeEventListener('abort', abort);
   }
 }
+function resolveLocalUriOrPath(uriOrPath: string): string {
+  if (uriOrPath.startsWith('file:///')) return fileURLToPath(uriOrPath);
+  const bare = uriOrPath.startsWith('file:') ? uriOrPath.slice(5) : uriOrPath;
+  if (bare.startsWith('fixtures/')) return resolve(process.cwd(), bare);
+  return resolve(DIRECTORY, bare);
+}
+
+function toLocalFileUri(uriOrPath: string): string {
+  if (uriOrPath.startsWith('file:')) return uriOrPath;
+  return `file:${uriOrPath}`;
+}
+
 export async function loadCongressInputs(
   snapshot: CatalogSnapshot,
   options: ReadOptions = {},
@@ -120,15 +132,19 @@ export async function loadCongressInputs(
   );
   // Check retained indexes against their original publisher records before using original paths.
   await checkedJson(
-    handoff.originalInputs.inventory.path,
+    resolveLocalUriOrPath(handoff.originalInputs.inventory.path),
     handoff.originalInputs.inventory.sha256,
     options,
   );
-  await checkedJson(fileURLToPath(capture.handoffRecord.uri), HANDOFF_SHA, options);
+  await checkedJson(resolveLocalUriOrPath(capture.handoffRecord.uri), HANDOFF_SHA, options);
   const manifestPath = files['manifest.json'];
-  if (pathToFileURL(manifestPath).href !== capture.originalManifestRecord.uri)
+  if (toLocalFileUri(manifestPath) !== capture.originalManifestRecord.uri)
     fail('binding_mismatch', 'The original Congress manifest path changed.', 409);
-  const manifest = await checkedJson(manifestPath, capture.originalManifestRecord.sha256, options);
+  const manifest = await checkedJson(
+    resolveLocalUriOrPath(manifestPath),
+    capture.originalManifestRecord.sha256,
+    options,
+  );
   if (
     manifest.release_id !== handoff.originalReleaseId ||
     !Array.isArray(manifest.files) ||
@@ -217,7 +233,7 @@ export function bindCongressInput(
     version?.reference?.scheme !== 'urn:ddk:version:local-file-sha256' ||
     version?.reference?.authority !== 'urn:ddk:local-file' ||
     !isObject(value) ||
-    exactObjectField(value, 'location') !== pathToFileURL(entry.path).href ||
+    exactObjectField(value, 'location') !== entry.path ||
     exactObjectField(value, 'sha256') !== entry.sha256 ||
     representation.location !== exactObjectField(value, 'location') ||
     inputs.files[entry.name] !== entry.path
@@ -251,8 +267,10 @@ export async function createCongressAdapter(options: {
   supportedDatasetIds?: readonly string[];
 }): Promise<DocSpecCatalogOwner> {
   const inputs = await loadCongressInputs(options.snapshot);
-  const dataDirs = [...new Set([...inputs.data.values()].map((item) => dirname(item.path)))];
-  const manifestDir = dirname(fileURLToPath(inputs.originalManifestRecord.uri));
+  const dataDirs = [
+    ...new Set([...inputs.data.values()].map((item) => dirname(resolveLocalUriOrPath(item.path)))),
+  ];
+  const manifestDir = dirname(resolveLocalUriOrPath(inputs.originalManifestRecord.uri));
   return createDocSpecCatalogOwner({
     directory: DIRECTORY,
     lockSha256: congressRegistration.lockSha256,
@@ -269,7 +287,7 @@ export async function createCongressAdapter(options: {
       return {
         shards: [
           {
-            path: entry.path,
+            path: resolveLocalUriOrPath(entry.path),
             sha256: entry.sha256,
             byteSize: entry.size,
             rowCount: entry.rows,

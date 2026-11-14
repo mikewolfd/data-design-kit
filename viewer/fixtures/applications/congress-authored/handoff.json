@@ -5,8 +5,8 @@
   "method": "ddk.catalog.assemble_catalog with original captured definitions and accepted metadata",
   "catalog": {
     "path": "/Users/mikewolfd/Work/congressional-tech/.cache/archive-release/ddk-replacement-20261106/viewer-handoff/source20-rich-local-01/catalog/catalog.ddk.json",
-    "sha256": "e45c819098623a7edc352230ce839691e3d954d28bd0abac56bd12afd8d2a834",
-    "size": 630127
+    "sha256": "0f10666910a4ed1d498c997b1dbd20ba26daf2333c9081220c59dac5a14652c4",
+    "size": 598925
   },
   "report": {
     "path": "/Users/mikewolfd/Work/congressional-tech/.cache/archive-release/ddk-replacement-20261106/viewer-handoff/source20-rich-local-01/catalog/catalog.report.json",
@@ -15,8 +15,8 @@
   },
   "lock": {
     "path": "/Users/mikewolfd/Work/congressional-tech/.cache/archive-release/ddk-replacement-20261106/viewer-handoff/source20-rich-local-01/catalog/catalog.lock.json",
-    "sha256": "efed16b4e287e1eb585e01c0512c0109d638fba4fea5225b2365793f29bf7ba8",
-    "size": 18789
+    "sha256": "ee6267d73a5fe9ea949f508be36e801ad42dd29ea44dbaed1ab663e914686a0f",
+    "size": 18121
   },
   "catalogInventory": {
     "path": "/Users/mikewolfd/Work/congressional-tech/.cache/archive-release/ddk-replacement-20261106/viewer-handoff/source20-rich-local-01/catalog-files.json",
@@ -30,8 +30,8 @@
   },
   "dataInventory": {
     "path": "/Users/mikewolfd/Work/congressional-tech/.cache/archive-release/ddk-replacement-20261106/viewer-handoff/source20-rich-local-01/data-files.json",
-    "sha256": "435767beba7866cc75de6f55b66afd5ebf3546d9820233044aad736d28f08da9",
-    "size": 10781
+    "sha256": "20af85da245ebfdeb2e2a0e93cc8ce9367d96d26a8e4a54bd0294f4db101a827",
+    "size": 7458
   },
   "originalReleaseId": "0ed378bde1c3dfbf218d1b3be9b067551dbc522f3b00bc854fe8b9f9a664b311",
   "originalInputs": {
@@ -51,9 +51,9 @@
       "size": 518323
     },
     "inventory": {
-      "path": "/Users/mikewolfd/Work/congressional-tech/.cache/archive-release/ddk-replacement-20261106/rich-native-source20-01/retry-01/files.json",
-      "sha256": "3b32838e187333b7965c100299d49d2e1b5855e619aa48e8c4296cf4c0148b5d",
-      "size": 10397
+      "path": "fixtures/applications/congress-authored/original-files.json",
+      "sha256": "daaab7b258efd10bd65049638452140b2cdd3588dd63ed9d6a85edcabc450a33",
+      "size": 1107
     }
   },
   "candidate": {

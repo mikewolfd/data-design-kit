@@ -46,6 +46,10 @@ from ddk.keys import (
     RegulatoryDocketKey,
     RegulatoryDocumentKey,
     RollCallKey,
+    CONCEPT_REGULATORY_LEGISLATIVE_BRIDGE,
+    URI_PREFIX_REGULATORY_LEGISLATIVE_BRIDGE,
+    REGULATORY_LEGISLATIVE_BRIDGE_DEFINITION,
+    RegulatoryLegislativeBridgeKey,
 )
 
 
@@ -622,3 +626,120 @@ def test_formal_uri_schemes_and_regulatory_keys():
     assert comment_key.canonical_id == "EPA-HQ-OAR-2021-0317-0002"
     assert comment_key.docket_id == "EPA-HQ-OAR-2021-0317"
     assert comment_key.uri == f"{URI_PREFIX_SPICYGOV_COMMENT}EPA-HQ-OAR-2021-0317-0002"
+
+
+def test_regulatory_legislative_bridge_keys_and_joins(tmp_path: Path):
+    # Parsing bridge key from strings, URIs, and components
+    bridge1 = RegulatoryLegislativeBridgeKey.parse("ACF-2026-0595:119-hr-1")
+    assert bridge1.canonical_id == "ACF-2026-0595:119-hr-1"
+    assert bridge1.docket_key.canonical_id == "ACF-2026-0595"
+    assert bridge1.bill_key.canonical_id == "119-hr-1"
+    assert bridge1.relationship_type == "statutory_authority"
+    assert bridge1.uri == "urn:ddk:bridge:reg-leg:ACF-2026-0595:119-hr-1"
+
+    # From URI
+    bridge2 = RegulatoryLegislativeBridgeKey.parse("urn:ddk:bridge:reg-leg:EPA-HQ-OAR-2021-0317:117-hr-5376", relationship_type="enabling_statute")
+    assert bridge2.canonical_id == "EPA-HQ-OAR-2021-0317:117-hr-5376"
+    assert bridge2.relationship_type == "enabling_statute"
+    assert bridge2.bill_key.congress == 117
+    assert bridge2.bill_key.bill_type == "hr"
+    assert bridge2.bill_key.bill_number == 5376
+
+    # Normalization and validation: invalid formats refuse
+    with pytest.raises(KeyErrorDiagnostic) as exc:
+        RegulatoryLegislativeBridgeKey.parse("ACF-2026-0595")
+    assert exc.value.code == "KEY-BRIDGE-FORMAT"
+
+    with pytest.raises(KeyErrorDiagnostic) as exc:
+        RegulatoryLegislativeBridgeKey.parse("INVALID:119-hr-1")
+    assert exc.value.code == "KEY-DOCKET-FORMAT"
+
+    with pytest.raises(KeyErrorDiagnostic) as exc:
+        RegulatoryLegislativeBridgeKey.parse("ACF-2026-0595:invalid-bill")
+    assert exc.value.code == "KEY-BILL-FORMAT"
+
+    # Schema definition validation
+    assert REGULATORY_LEGISLATIVE_BRIDGE_DEFINITION["logicalType"] == "object"
+    assert any(p["vendor"] == "ddk" and p["property"] == "concept" and p["value"] == CONCEPT_REGULATORY_LEGISLATIVE_BRIDGE
+               for p in REGULATORY_LEGISLATIVE_BRIDGE_DEFINITION["customProperties"])
+
+    # Cross-catalog join test using bridge definition
+    root = tmp_path / "bridge_test"
+    _write_json(root / "project.ddk.json", {
+        "specVersion": "0.1",
+        "kind": "project",
+        "id": "urn:test:bridge:project",
+        "version": "1.0.0",
+        "requiredChecks": ["core.documents", "core.references", "core.datasets", "core.policies"],
+        "artifacts": {
+            "bridge": {
+                "kind": "dataset",
+                "path": "datasets/bridge.odcs.json",
+                "object": "bridge",
+                "catalogId": "urn:test:bridge:dataset:bridge",
+                "role": "derived",
+            },
+            "prod": {"kind": "product", "path": "catalog/product.odps.json"},
+        },
+        "catalog": {
+            "id": "urn:test:bridge:catalog",
+            "ports": [{"product": "prod", "direction": "output", "port": "bridge", "version": "1.0.0", "dataset": "bridge"}],
+        },
+    })
+    _write_json(root / "catalog" / "product.odps.json", {
+        "apiVersion": "v1.1.0",
+        "kind": "DataProduct",
+        "id": "urn:test:bridge:product",
+        "version": "1.0.0",
+        "name": "Bridge Product",
+        "status": "active",
+        "description": {"purpose": "Regulatory Legislative Bridge"},
+        "outputPorts": [{"name": "bridge", "version": "1.0.0", "contractId": "urn:test:bridge:contract"}],
+    })
+    _write_json(root / "catalog" / "metadata.json", {
+        "illustrative": True,
+        "sources": [],
+        "versions": [{
+            "id": "urn:test:bridge:version:v1",
+            "dataset": "bridge",
+            "reference": {"scheme": "urn:test:scheme", "authority": "https://test.example.org", "value": "v1"},
+            "retention": "present",
+            "scope": "test",
+            "record": {"uri": "https://test.example.org/rec"},
+            "sources": [],
+        }],
+        "representations": [{
+            "id": "urn:test:bridge:rep:v1",
+            "version": "urn:test:bridge:version:v1",
+            "kind": "file",
+            "availability": "available",
+            "location": "file:///test/bridge.parquet",
+            "record": {"uri": "https://test.example.org/rec"},
+        }],
+        "releases": [],
+        "selections": [],
+    })
+    _write_json(root / "datasets" / "bridge.odcs.json", {
+        "apiVersion": "v3.2.0",
+        "kind": "DataContract",
+        "id": "urn:test:bridge:contract",
+        "version": "1.0.0",
+        "name": "Regulatory Legislative Bridge",
+        "status": "active",
+        "schema": [{
+            "id": "bridge",
+            "name": "bridge",
+            "logicalType": "object",
+            "physicalType": "table",
+            "properties": REGULATORY_LEGISLATIVE_BRIDGE_DEFINITION["properties"],
+        }],
+    })
+
+    assembled = assemble_catalog(
+        root / "project.ddk.json",
+        metadata=root / "catalog" / "metadata.json",
+        metadata_adapter="example",
+    )
+    assert assembled.report["decision"] == "passed"
+    assert not validate_document(assembled.catalog)
+
