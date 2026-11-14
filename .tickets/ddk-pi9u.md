@@ -1,6 +1,6 @@
 ---
 id: ddk-pi9u
-status: open
+status: closed
 deps: []
 links: [ddk-arnm, ddk-zxlb, ddk-citj, ddk-v2x8]
 created: 2026-11-13T19:44:54Z

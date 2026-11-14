@@ -1,6 +1,6 @@
 ---
 id: ddk-251s
-status: open
+status: closed
 deps: []
 links: [ddk-arnm, ddk-zxlb, ddk-citj]
 created: 2026-11-13T19:44:54Z

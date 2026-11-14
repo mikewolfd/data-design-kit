@@ -1,6 +1,6 @@
 ---
 id: ddk-v2x8
-status: open
+status: closed
 deps: []
 links: [ddk-arnm, ddk-pi9u, ddk-251s]
 created: 2026-11-13T19:03:50Z

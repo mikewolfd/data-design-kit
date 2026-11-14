@@ -1,6 +1,6 @@
 ---
 id: ddk-z8mp
-status: open
+status: closed
 deps: []
 links: [ddk-arnm, ddk-zxlb, ddk-v2x8, ddk-x3uy, ddk-eu0k, ddk-p3mc, ddk-5svu, ddk-citj, ddk-p6kl, ddk-251s, ddk-pi9u]
 created: 2026-11-13T19:03:49Z
