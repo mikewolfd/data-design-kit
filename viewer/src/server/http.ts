@@ -2,7 +2,7 @@ import { parseRequest } from '../domain/exact';
 import { LIMITS, ViewerError, fail } from './catalog-store';
 
 let active = 0;
-const MAX_ACTIVE = 8;
+const MAX_ACTIVE = 32;
 export const json = (value: unknown, status = 200): Response =>
   new Response(JSON.stringify(value), {
     status,

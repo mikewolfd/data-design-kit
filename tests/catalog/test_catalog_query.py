@@ -1,7 +1,9 @@
 """Real local consumers of exact multi-file catalog versions."""
 
+from decimal import Decimal
 from hashlib import sha256
 import json
+import math
 import os
 from pathlib import Path
 
@@ -103,10 +105,24 @@ def test_exact_integer_and_explicit_decimal_text_survive_native_json(local_catal
 ])
 def test_unsupported_query_output_refuses_before_row_execution(local_catalog, adapter, expression, monkeypatch):
     monkeypatch.setattr(adapter, "execute", lambda *a, **kw: pytest.fail("Unsupported output reached row execution"))
-    answer = execute_catalog_sql(**local_catalog, adapter=adapter, sql=f"SELECT {expression} AS value")
+    answer = execute_catalog_sql(**local_catalog, adapter=adapter, sql=f"SELECT {expression} AS value", exact_json=False)
     assert answer["status"] == "refused" and answer["stage"] == "output_type_admission", answer
     assert "rows" not in answer
     assert answer["receipt"]["result"]["execution"] == "not_run"
+
+
+@pytest.mark.parametrize("expression,check_fn", [
+    ("CAST('123456789012345678.12345678901234567890' AS DECIMAL(38,20))", lambda v: v == Decimal("123456789012345678.12345678901234567890")),
+    ("CAST('NaN' AS DOUBLE)", lambda v: v == "NaN"),
+    ("CAST('Infinity' AS DOUBLE)", lambda v: v == "Infinity"),
+    ("make_array(CAST('1.23' AS DECIMAL(3,2)))", lambda v: v == [Decimal("1.23")]),
+    ("named_struct('amount',CAST('1.23' AS DECIMAL(3,2)))", lambda v: v == {"amount": Decimal("1.23")}),
+    ("TIMESTAMP '2026-11-13 12:34:56.123456789'", lambda v: isinstance(v, str) and "2026-11-13T12:34:56.123456789" in v),
+])
+def test_lossless_exact_json_outputs_succeed(local_catalog, adapter, expression, check_fn):
+    answer = execute_catalog_sql(**local_catalog, adapter=adapter, sql=f"SELECT {expression} AS value")
+    assert answer["status"] == "succeeded", answer
+    assert len(answer["rows"]) == 1 and check_fn(answer["rows"][0]["value"]), answer["rows"]
 
 
 def test_unexpected_member_refuses_before_hashing_payloads(local_catalog, adapter, monkeypatch):
