@@ -256,6 +256,10 @@ def graph_document(catalog):
                                                if entry.get("type") == "canonicalUrl" and entry.get("url")))
     for version in catalog["versions"]:
         nodes.node(version["id"], "prov:Entity")
+    for s in catalog.get("series", ()):
+        item = nodes.node(s["id"], "dcat:DatasetSeries", "prov:Entity")
+        if s.get("title"):
+            nodes.add(item, "dcterms:title", s["title"])
     plans = {}
     for production in catalog["productions"]:
         plan = nodes.node(production["identity"]["id"], "prov:Plan")
@@ -495,6 +499,22 @@ def graph_edges(catalog):
         for port in product["ports"]:
             yield (product["id"], "dcterms:hasPart" if port["direction"] == "output" else "dcterms:requires",
                    aliases[port["dataset"]])
+    for s in catalog.get("series", ()):
+        series_id = s["id"]
+        members = [m for m in s.get("members", ()) if m.get("dataset") in aliases]
+        if not members:
+            continue
+        first_id = aliases[members[0]["dataset"]]
+        last_id = aliases[members[-1]["dataset"]]
+        yield (series_id, "dcat:first", first_id)
+        yield (series_id, "dcat:last", last_id)
+        for i, member in enumerate(members):
+            member_id = aliases[member["dataset"]]
+            yield (member_id, "dcat:inSeries", series_id)
+            if i > 0:
+                prev_id = aliases[members[i - 1]["dataset"]]
+                yield (member_id, "dcat:prev", prev_id)
+                yield (member_id, "dcat:previousVersion", prev_id)
 
 
 def turtle_bytes(graph):

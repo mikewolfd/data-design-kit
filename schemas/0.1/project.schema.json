@@ -56,6 +56,28 @@
               },
               "model": {
                 "$ref": "common.schema.json#/$defs/modelMethod"
+              },
+              "series": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "$ref": "common.schema.json#/$defs/identifier"
+                  },
+                  "edition": {
+                    "type": [
+                      "string",
+                      "integer",
+                      "number"
+                    ]
+                  },
+                  "title": {
+                    "$ref": "common.schema.json#/$defs/name"
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "additionalProperties": false
               }
             },
             "required": [

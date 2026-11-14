@@ -158,6 +158,13 @@
     },
     "currentSelection": {
       "$ref": "#/$defs/selectionSelector"
+    },
+    "series": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/datasetSeries"
+      },
+      "uniqueItems": true
     }
   },
   "required": [
@@ -1053,6 +1060,29 @@
           },
           "minProperties": 1,
           "additionalProperties": false
+        },
+        "series": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "common.schema.json#/$defs/identifier"
+            },
+            "edition": {
+              "type": [
+                "string",
+                "integer",
+                "number"
+              ]
+            },
+            "title": {
+              "$ref": "common.schema.json#/$defs/name"
+            }
+          },
+          "required": [
+            "id",
+            "edition"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [
@@ -1704,6 +1734,13 @@
             "$ref": "#/$defs/recipe"
           },
           "uniqueItems": true
+        },
+        "series": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/datasetSeries"
+          },
+          "uniqueItems": true
         }
       },
       "required": [
@@ -1925,6 +1962,50 @@
       "required": [
         "authority",
         "purpose"
+      ],
+      "additionalProperties": false
+    },
+    "datasetSeries": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "common.schema.json#/$defs/identifier"
+        },
+        "title": {
+          "$ref": "common.schema.json#/$defs/name"
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/seriesMember"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "id",
+        "members"
+      ],
+      "additionalProperties": false
+    },
+    "seriesMember": {
+      "type": "object",
+      "properties": {
+        "dataset": {
+          "$ref": "common.schema.json#/$defs/artifactRef"
+        },
+        "edition": {
+          "type": [
+            "string",
+            "integer",
+            "number"
+          ]
+        }
+      },
+      "required": [
+        "dataset",
+        "edition"
       ],
       "additionalProperties": false
     }
