@@ -5380,6 +5380,66 @@
         "exitCode": 0,
         "diagnostic": null
       }
+    },
+    {
+      "id": "CASE-POLICY-009-PINNED",
+      "requirements": [
+        "DDK-POLICY-009"
+      ],
+      "profile": "core",
+      "runtimeStatus": "planned",
+      "scenario": "A policy status rule verifies pinned lifecycle statuses (proposed, draft, active, deprecated, retired) across registered datasets and products.",
+      "expected": {
+        "decision": "passed",
+        "checkStatus": "passed",
+        "exitCode": 0,
+        "diagnostic": null
+      }
+    },
+    {
+      "id": "CASE-POLICY-009-UNSUPPORTED",
+      "requirements": [
+        "DDK-POLICY-009"
+      ],
+      "profile": "core",
+      "runtimeStatus": "planned",
+      "scenario": "A policy status rule rejects an unsupported custom status when pinned-set enforcement is active.",
+      "expected": {
+        "decision": "failed",
+        "checkStatus": "failed",
+        "exitCode": 1,
+        "diagnostic": "POLICY-STATUS-UNSUPPORTED"
+      }
+    },
+    {
+      "id": "CASE-POLICY-009-ABSENT-DISALLOWED",
+      "requirements": [
+        "DDK-POLICY-009"
+      ],
+      "profile": "core",
+      "runtimeStatus": "planned",
+      "scenario": "A policy status rule with allowAbsent false rejects an artifact with missing status.",
+      "expected": {
+        "decision": "failed",
+        "checkStatus": "failed",
+        "exitCode": 1,
+        "diagnostic": "POLICY-STATUS-ABSENT"
+      }
+    },
+    {
+      "id": "CASE-POLICY-009-NO-AUTHORITY",
+      "requirements": [
+        "DDK-POLICY-009"
+      ],
+      "profile": "core",
+      "runtimeStatus": "planned",
+      "scenario": "Active lifecycle status alone confers zero read, query, selection, or qualification authority.",
+      "expected": {
+        "decision": "incomplete",
+        "checkStatus": "not_run",
+        "exitCode": 2,
+        "diagnostic": null
+      }
     }
   ]
 }

@@ -15,6 +15,7 @@ from .catalog_access import CatalogError
 from .catalog_descriptions import method_origins, origin_gap
 from .catalog_exports import CONTEXT, current_versions, dcat_graph, dcat_resolves
 from .catalog_metadata import check_report, stable_id
+from .definitions import STATUS_DEFINITIONS
 from .documents import json_dumps
 from .policies import ddk_annotations
 
@@ -210,6 +211,8 @@ def graph_document(catalog):
         concept = nodes.node(child_iri(catalog["id"], scheme, value), "skos:Concept")
         nodes.add(concept, "skos:prefLabel", value)
         nodes.add(concept, "skos:inScheme", _ref(scheme_id))
+        if scheme == "status" and value in STATUS_DEFINITIONS:
+            nodes.add(concept, "skos:definition", STATUS_DEFINITIONS[value])
         return _ref(concept["@id"])
 
     for dataset in catalog["datasets"]:

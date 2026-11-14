@@ -319,7 +319,7 @@ A failed reference or cycle check MUST block checks that require that relationsh
 <a id="policies"></a>
 ## 9. Project policies and shared definitions
 
-The policy schema is [policy.schema.json](../schemas/0.1/policy.schema.json). A policy document contains stable rule IDs and typed rule configurations. Core rules are `fields-exist`, `row-identity`, `quality-fields`, `vocabulary`, `layer-order`, `view-sources`, and `prose-no-decaying-facts`. Adapter coverage is requested through explicit check groups and adapter capabilities rather than a handwritten mapping-completeness list.
+The policy schema is [policy.schema.json](../schemas/0.1/policy.schema.json). A policy document contains stable rule IDs and typed rule configurations. Core rules are `fields-exist`, `row-identity`, `quality-fields`, `vocabulary`, `layer-order`, `view-sources`, `prose-no-decaying-facts`, and `status` (`status-vocabulary`). Adapter coverage is requested through explicit check groups and adapter capabilities rather than a handwritten mapping-completeness list.
 
 An extension rule uses an absolute URI as its `check` value and places its arguments in `configuration`. A core checker can therefore parse an unrecognized rule and report unknown coverage without accepting arbitrary structural keys.
 
@@ -364,6 +364,11 @@ ODCS `transformSourceObjects` names upstream objects in general. A `view-sources
 ### DDK-POLICY-008 — No decaying snapshot facts in prose
 
 A `prose-no-decaying-facts` rule checks descriptive prose across registered ODCS dataset contracts and ODPS product definitions (or the subset selected by `artifacts`) for volatile snapshot claims that decay across releases: row, record, file, shard, or byte counts, 64-character hexadecimal SHA-256 digests, and "as of" / "updated on" snapshot dates (`POLICY-PROSE-DECAYING-FACT`). Such facts belong in version-bound `representations`, `versions.dates`, `versions.coverage`, or `relationships.joinMetrics` rather than authored contract prose. Each rule sets `severity` (`error` by default, or `warning`); `error` fails the rule while `warning` records diagnostics without failing. Explicit `exceptions` (`{artifact, pointer, reason}`) exempt exact artifact and RFC 6901 JSON Pointer pairs with an auditable rationale; an exception naming an unregistered artifact MUST fail (`REF-ARTIFACT-MISSING`).
+
+<a id="DDK-POLICY-009"></a>
+### DDK-POLICY-009 — Pinned status vocabulary
+
+A `status` (or `status-vocabulary`) rule checks that registered ODCS dataset contracts and ODPS product definitions (or the subset selected by `artifacts`, `dataset`, or `artifact`) declare lifecycle statuses drawn from the pinned vocabulary: `proposed`, `draft`, `active`, `deprecated`, and `retired` (or an explicit `allowed` subset). Pinned statuses have defined meanings: `proposed` for envisioned or design-review assets with no contract commitment; `draft` for active development not intended for operational production use; `active` for assets available and supported for production use under their declared contract or interface; `deprecated` for assets planned for retirement and supported only for transition; and `retired` for decommissioned assets not for new dependencies. Without enforcement, custom and absent publisher statuses MUST remain preserved and distinguishable on catalog records. Under enforcement, an unsupported status value MUST fail (`POLICY-STATUS-UNSUPPORTED`). When `allowAbsent` is false (default true), an absent status MUST fail (`POLICY-STATUS-ABSENT`). Declaring `active` status alone MUST NOT establish data availability, current selection, quality acceptance, or publication authority.
 
 ### 9.1 Extension ownership (informative)
 

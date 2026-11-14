@@ -326,6 +326,65 @@
               "check"
             ],
             "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "common.schema.json#/$defs/alias"
+              },
+              "check": {
+                "enum": [
+                  "status",
+                  "status-vocabulary"
+                ]
+              },
+              "severity": {
+                "enum": [
+                  "warning",
+                  "error"
+                ]
+              },
+              "dataset": {
+                "$ref": "common.schema.json#/$defs/artifactRef"
+              },
+              "artifact": {
+                "$ref": "common.schema.json#/$defs/artifactRef"
+              },
+              "artifacts": {
+                "type": "array",
+                "items": {
+                  "$ref": "common.schema.json#/$defs/artifactRef"
+                },
+                "minItems": 1,
+                "uniqueItems": true
+              },
+              "datasets": {
+                "type": "array",
+                "items": {
+                  "$ref": "common.schema.json#/$defs/artifactRef"
+                },
+                "minItems": 1,
+                "uniqueItems": true
+              },
+              "allowed": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "minItems": 1,
+                "uniqueItems": true
+              },
+              "allowAbsent": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "check"
+            ],
+            "additionalProperties": false
           }
         ]
       },

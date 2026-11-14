@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 
 from .catalog_access import CatalogError, row_identity_names
+from .definitions import PINNED_STATUSES
 from .documents import DocumentError, json_pointer, pointer_get
 from .interfaces import json_contains
 from .ports import product_ports
@@ -13,6 +14,7 @@ from .results import diagnostic, location
 KNOWN_RULES = {
     "fields-exist", "row-identity", "quality-fields", "vocabulary",
     "layer-order", "view-sources", "concept-joins", "prose-no-decaying-facts",
+    "status", "status-vocabulary",
 }
 PROSE_KEYS = frozenset({"description", "purpose", "usage", "limitations", "instructions"})
 DECAYING_PROSE_PATTERNS = (
@@ -76,6 +78,9 @@ def check_policy(inventory, artifact):
             continue
         if kind == "prose-no-decaying-facts":
             _prose_no_decaying_facts(inventory, artifact, rule, subject, where)
+            continue
+        if kind in {"status", "status-vocabulary"}:
+            _status_vocabulary(inventory, artifact, rule, subject, where)
             continue
         requirement = {
             "fields-exist": "DDK-POLICY-002", "row-identity": "DDK-POLICY-002",
@@ -446,4 +451,91 @@ def _prose_no_decaying_facts(inventory, artifact, rule, subject, where):
                     ))
                     break
     report.add("DDK-POLICY-008", "core.policies", subject, "failed" if problems else "passed",
+               required=required, diagnostics=problems)
+
+
+def _status_vocabulary(inventory, artifact, rule, subject, where):
+    """Enforce that declared dataset and product statuses belong to the pinned (or allowed) vocabulary.
+
+    Without enforcement, custom and absent publisher values are preserved and distinguishable.
+    Under enforcement, unsupported status values yield POLICY-STATUS-UNSUPPORTED,
+    and absent statuses yield POLICY-STATUS-ABSENT if allowAbsent is False.
+    """
+    report = inventory.report
+    severity = rule.get("severity", "error")
+    required = None if severity == "error" else False
+    allowed = set(rule.get("allowed", PINNED_STATUSES))
+    allow_absent = rule.get("allowAbsent", rule.get("allow_absent", True))
+
+    targets = []
+    seen = set()
+    try:
+        if "artifact" in rule:
+            targets.append(inventory.resolve(rule["artifact"], artifact.namespace))
+        elif "dataset" in rule:
+            targets.append(inventory.resolve(rule["dataset"], artifact.namespace, "dataset"))
+        elif "artifacts" in rule:
+            for ref in rule["artifacts"]:
+                target = inventory.resolve(ref, artifact.namespace)
+                if target.alias not in seen:
+                    seen.add(target.alias)
+                    targets.append(target)
+        elif "datasets" in rule:
+            for ref in rule["datasets"]:
+                target = inventory.resolve(ref, artifact.namespace, "dataset")
+                if target.alias not in seen:
+                    seen.add(target.alias)
+                    targets.append(target)
+        else:
+            targets = [
+                item for _, item in sorted(inventory.artifacts.items())
+                if item.kind in {"dataset", "product"}
+                and (not artifact.namespace or item.namespace == artifact.namespace
+                     or item.namespace.startswith(f"{artifact.namespace}/"))
+            ]
+    except DocumentError as exc:
+        report.add("DDK-POLICY-009", "core.policies", subject, "not_run", required=required,
+                   reason=str(exc), diagnostics=[diagnostic(exc.code, str(exc), **where)])
+        return
+
+    problems = []
+    checked = 0
+    for target in targets:
+        if target.kind not in {"dataset", "product"}:
+            continue
+        checked += 1
+        t_path = inventory.display_path(target.path)
+        if target.kind == "dataset":
+            status = target.value.get("status")
+            ptr = "/status"
+            if status is None and target.selected is not None:
+                status = target.selected.get("status")
+                if status is not None:
+                    ptr = f"{target.pointer}/status" if target.pointer else "/status"
+        else:  # product
+            status = target.value.get("status")
+            ptr = "/status"
+
+        loc = [location(t_path, ptr if status is not None else (target.pointer or "/"))]
+        if status is None:
+            if not allow_absent:
+                problems.append(diagnostic(
+                    "POLICY-STATUS-ABSENT",
+                    f"{target.alias} has no declared status; expected one of {sorted(allowed)}.",
+                    severity=severity, **where, related=loc,
+                ))
+        elif status not in allowed:
+            problems.append(diagnostic(
+                "POLICY-STATUS-UNSUPPORTED",
+                f"{target.alias} declares unsupported status {status!r}; expected one of {sorted(allowed)}.",
+                severity=severity, **where, related=loc,
+            ))
+
+    report.metadata.setdefault("statusVocabulary", {})[subject] = {
+        "allowed": sorted(allowed),
+        "checkedArtifacts": checked,
+        "allowAbsent": allow_absent,
+    }
+    status_outcome = "failed" if problems else "passed"
+    report.add("DDK-POLICY-009", "core.policies", subject, status_outcome,
                required=required, diagnostics=problems)

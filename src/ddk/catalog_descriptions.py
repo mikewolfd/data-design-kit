@@ -10,7 +10,7 @@ or custom properties.
 
 from copy import deepcopy
 
-from .definitions import enum_values
+from .definitions import PINNED_STATUS_SET, PINNED_STATUSES, STATUS_DEFINITIONS, enum_values
 from .policies import ddk_annotations
 
 PURPOSE_FIELDS = ("purpose", "usage", "limitations")
@@ -133,8 +133,9 @@ def dataset_facts(contract, selected):
             sla.append(deepcopy(entry))
         elif applies is None:
             unknown.append(index)
+    status = contract.get("status") if "status" in contract else selected.get("status")
     record = _compact({
-        "status": contract.get("status"), "description": selected.get("description"),
+        "status": status, "description": selected.get("description"),
         "tags": deepcopy(selected.get("tags")), "context": _context(selected.get("context")),
         "contract": _compact({
             "description": _purpose(contract.get("description")), "context": _context(contract.get("context")),

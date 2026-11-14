@@ -679,6 +679,34 @@
       "tests": [
         "tests/catalog/test_cross_product_primitives.py::test_prose_no_decaying_facts_flags_volatile_counts_hashes_and_dates_and_honors_exceptions"
       ]
+    },
+    {
+      "id": "CASE-POLICY-009-PINNED",
+      "coverage": "exercised",
+      "tests": [
+        "tests/core/test_status_vocabulary.py::test_policy_status_pinned_set_passes"
+      ]
+    },
+    {
+      "id": "CASE-POLICY-009-UNSUPPORTED",
+      "coverage": "exercised",
+      "tests": [
+        "tests/core/test_status_vocabulary.py::test_policy_status_unsupported_value_fails"
+      ]
+    },
+    {
+      "id": "CASE-POLICY-009-ABSENT-DISALLOWED",
+      "coverage": "exercised",
+      "tests": [
+        "tests/core/test_status_vocabulary.py::test_policy_status_absent_disallowed_fails"
+      ]
+    },
+    {
+      "id": "CASE-POLICY-009-NO-AUTHORITY",
+      "coverage": "exercised",
+      "tests": [
+        "tests/core/test_status_vocabulary.py::test_active_status_grants_zero_read_query_selection_or_qualification_authority"
+      ]
     }
   ]
 }
