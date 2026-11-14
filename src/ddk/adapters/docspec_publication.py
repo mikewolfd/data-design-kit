@@ -299,3 +299,62 @@ def publication_operation(context, action, request_sha256, result, status, error
     if publication["outcome"] == "unknown":
         operation["reason"] = (error or {}).get("message", "Native publication-intent outcome is unknown")
     return operation
+
+
+_SECRET_PROPERTY_KEYS = frozenset({"s3.access-key-id", "s3.secret-access-key", "s3.session-token"})
+
+
+def validate_remote_destination_config(destination):
+    """Ensure remote destination metadata carries env-var pointers rather than inline credentials."""
+    if not isinstance(destination, dict):
+        raise ValueError("Remote publication destination must be a JSON object")
+    _need(isinstance(destination.get("owned_prefix"), str) and destination["owned_prefix"].startswith("s3://"),
+          "Remote destination owned_prefix must start with s3://")
+    _need(isinstance(destination.get("release_prefix"), str) and destination["release_prefix"],
+          "Remote destination requires a nonempty release_prefix")
+    _need(isinstance(destination.get("pointer_key"), str) and destination["pointer_key"],
+          "Remote destination requires a nonempty pointer_key")
+    props = destination.get("properties")
+    _need(isinstance(props, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in props.items()),
+          "Remote destination properties must be a string mapping")
+    leaked = _SECRET_PROPERTY_KEYS & set(props)
+    _need(not leaked, "Remote destination properties must not hold inline S3 secrets; use secret_env")
+    secret_env = destination.get("secret_env", {})
+    _need(isinstance(secret_env, dict)
+          and all(isinstance(k, str) and isinstance(v, str) and v for k, v in secret_env.items()),
+          "Remote destination secret_env must map property names to environment variable names")
+    return deepcopy(destination)
+
+
+def validate_remote_publication_receipt(action, response):
+    """Validate an adapter-returned receipt from `docspec remote-publication`."""
+    if not isinstance(response, dict):
+        raise ValueError("Remote publication response must be a JSON object")
+    status = response.get("status")
+    result = response.get("result")
+    if status == "succeeded":
+        _need(isinstance(result, dict), "Succeeded remote publication response requires result object")
+        res_status = result.get("status")
+        if action in {"publish", "restore", "reconcile", "inspect"}:
+            _need(res_status in {"committed", "in_progress", "unconfirmed", "superseded", "failed"},
+                  f"Unexpected remote publication result status: {res_status!r}")
+            dest = result.get("destination")
+            if isinstance(dest, dict):
+                props = dest.get("properties") or {}
+                _need(not (_SECRET_PROPERTY_KEYS & set(props)),
+                      "Native remote publication receipt must not expose inline secret properties")
+            if res_status == "committed":
+                etag = result.get("committed_etag")
+                _need(isinstance(etag, str) and bool(etag),
+                      "Committed remote publication receipt must carry committed_etag")
+        elif action == "verify_readback":
+            _need(res_status == "verified" and isinstance(result.get("readback"), dict),
+                  "Remote readback verification must return status='verified' and readback summary")
+        elif action == "prune_orphans":
+            _need("deleted_keys" in result and "protected_uris" in result,
+                  "Remote orphan pruning receipt must report deleted_keys and protected_uris")
+    elif status in {"failed", "unknown", "not_submitted", "error"}:
+        _need(isinstance(response.get("error"), dict), "Failed remote publication response requires error object")
+    else:
+        raise ValueError(f"Unsupported adapter remote publication status: {status!r}")
+    return response

@@ -142,7 +142,7 @@ def _mapping(entry, section, names, permitted):
     return mapping
 
 
-def managed_execution(metadata, entry):
+def managed_execution(metadata, entry, *, witness_reader=None):
     """Admit one managedExecutions entry using LocalMetadata's existing owners.
 
     Only metadata owner records are read. The complete native receipt keeps the
@@ -196,7 +196,7 @@ def managed_execution(metadata, entry):
         _unresolved(metadata, result, context, observed_at, record, entry, production)
         return
     try:
-        evidence = verify_completed_job(result)
+        evidence = verify_completed_job(result, witness_reader=witness_reader)
     except JobEvidenceError as exc:
         raise CatalogError(exc.code, str(exc), status=exc.status) from exc
     if alias in job_specs:
@@ -561,3 +561,60 @@ def _unresolved(metadata, result, context, observed_at, record, entry, definitio
     metadata.observations["runs"].append(run)
     metadata.quality_issues.append(CatalogError("CATALOG-EVIDENCE-MISSING", "The native job has no complete accepted candidate.",
                                                status="not_run" if status == "pending" else "unknown"))
+
+
+def managed_job_publication_inputs(receipt_or_result, *, authority=None, witness_reader=None,
+                                   expected_epoch=None, expected_selection_revision=None):
+    """Extract and verify exact publication-ready pins from a completed/selected managed job."""
+    if isinstance(receipt_or_result, dict) and "operationContext" in receipt_or_result and "result" in receipt_or_result:
+        context = receipt_or_result["operationContext"]
+        if context.get("runtime") != "docspec" or context.get("kind") != "whole_job":
+            raise CatalogError("CATALOG-NATIVE-RECEIPT", "Remote publication requires a DocSpec whole-job receipt.")
+        native_result = receipt_or_result["result"]
+    elif isinstance(receipt_or_result, dict):
+        native_result = receipt_or_result
+    else:
+        raise CatalogError("CATALOG-NATIVE-RECEIPT", "Managed job observation must be a JSON object.")
+
+    if not isinstance(native_result, dict) or native_result.get("status") != "completed":
+        raise CatalogError("CATALOG-EVIDENCE-MISSING", "Remote publication requires a completed managed job.")
+    try:
+        evidence = verify_completed_job(native_result, require_accepted=True, witness_reader=witness_reader)
+    except JobEvidenceError as exc:
+        raise CatalogError(exc.code, str(exc), status=exc.status) from exc
+
+    accepted = native_result.get("accepted_qualification")
+    if not isinstance(accepted, dict) or not isinstance(accepted.get("identity"), str) or not accepted["identity"]:
+        raise CatalogError("CATALOG-EVIDENCE-MISSING", "Managed job result lacks accepted qualification identity.")
+    selected = accepted.get("selected")
+    if expected_selection_revision is None and authority is not None:
+        if not isinstance(authority, dict) or type(authority.get("selection_revision")) is not int:
+            raise CatalogError("CATALOG-NATIVE-RECEIPT", "Authority summary lacks integer selection_revision.")
+        expected_selection_revision = authority["selection_revision"]
+    if expected_epoch is None and authority is not None:
+        if not isinstance(authority, dict) or type(authority.get("epoch")) is not int:
+            raise CatalogError("CATALOG-NATIVE-RECEIPT", "Authority summary lacks integer epoch.")
+        expected_epoch = authority["epoch"]
+    if selected is False and authority is None:
+        raise CatalogError("CATALOG-EVIDENCE-MISSING", "Managed job candidate is not marked selected.")
+
+    manifest_outputs = evidence.manifest.get("outputs")
+    if not isinstance(manifest_outputs, list) or not manifest_outputs:
+        raise CatalogError("CATALOG-EVIDENCE-MISSING", "Managed job manifest contains no sealed outputs.")
+    outputs_by_name = {}
+    for row in manifest_outputs:
+        if "completion" not in row:
+            raise CatalogError("CATALOG-EVIDENCE-MISSING", "Managed job output lacks ObjectRef completion pin.")
+        outputs_by_name[row["name"]] = deepcopy(row)
+    return {
+        "dataset": native_result["dataset"],
+        "operation": native_result["operation"],
+        "candidate": deepcopy(native_result["candidate"]),
+        "job_request_digest": native_result["request_digest"],
+        "policy_id": native_result["policy_id"],
+        "accepted_qualification": accepted["identity"],
+        "expected_epoch": expected_epoch,
+        "expected_selection_revision": expected_selection_revision,
+        "completed_outputs": outputs_by_name,
+        "evidence": evidence,
+    }
