@@ -126,7 +126,20 @@ def _upward_production(root):
     return "capture/upward.ddk.json", "/inputs/summary"
 
 
-@pytest.mark.parametrize("mutate", [_upward_port, _upward_relationship, _upward_recipe, _upward_production])
+def _upward_job(root):
+    job = {
+        "specVersion": "0.1", "kind": "job", "id": "urn:test:upward-job", "version": "1.0.0",
+        "jobSpec": "job.spec.json", "inputs": {"summary": "/product/station-summary"},
+        "outputs": {"files": "station-files"},
+    }
+    (root / "capture/upward-job.ddk.json").write_text(json.dumps(job))
+    (root / "capture/job.spec.json").write_text("{}")
+    edit(root / "capture/project.ddk.json", lambda project: project["artifacts"].update(
+        upward={"kind": "job", "path": "upward-job.ddk.json"}))
+    return "capture/upward-job.ddk.json", "/inputs/summary"
+
+
+@pytest.mark.parametrize("mutate", [_upward_port, _upward_relationship, _upward_recipe, _upward_production, _upward_job])
 def test_layer_order_fails_each_dependency_kind_that_points_upward(layered, mutate):
     path, pointer = mutate(layered)
     report = check(layered, "failed")
@@ -228,3 +241,90 @@ def test_row_identity_accepts_the_odcs_primary_key(layered, change, expected):
         assert report["metadata"]["rowIdentityAssumptions"] == {"resolved/stations": ["station_code"]}
     else:
         assert rule["diagnostics"][0]["code"] == "POLICY-ROW-IDENTITY"
+
+
+def test_layer_order_job_production_inputs_respect_layers(layered):
+    job = {
+        "specVersion": "0.1",
+        "kind": "job",
+        "id": "urn:test:layered:product-job",
+        "version": "1.0.0",
+        "jobSpec": "job.spec.json",
+        "inputs": {
+            "summary": "station-summary",
+            "stations": "resolved/stations",
+            "readings": "resolved/source/readings",
+            "files": "/capture/station-files",
+        },
+        "outputs": {
+            "output_summary": "station-summary",
+        },
+    }
+    (layered / "product/job.ddk.json").write_text(json.dumps(job))
+    (layered / "product/job.spec.json").write_text("{}")
+    edit(layered / "product/project.ddk.json", lambda p: p["artifacts"].update(
+        pipeline={"kind": "job", "path": "job.ddk.json"}
+    ))
+
+    # Lower-layer, same-layer, and imported aliases cleanly pass
+    report = check(layered, "passed")
+    rule = _check(report, "governance/layers/rule/layer-order")
+    assert rule["requirement"] == "DDK-POLICY-006" and rule["status"] == "passed"
+    assert rule["diagnostics"] == []
+    assert report["metadata"]["layerOrder"]["governance/layers/rule/layer-order"]["checkedEdges"] == 16
+
+    # Upward / forbidden-later-layer job input fails with POLICY-LAYER-ORDER
+    upward_job = {
+        "specVersion": "0.1",
+        "kind": "job",
+        "id": "urn:test:layered:upward-job",
+        "version": "1.0.0",
+        "jobSpec": "job.spec.json",
+        "inputs": {
+            "stations": "/resolved/stations",
+        },
+        "outputs": {
+            "readings_out": "readings",
+        },
+    }
+    (layered / "source/job.ddk.json").write_text(json.dumps(upward_job))
+    (layered / "source/job.spec.json").write_text("{}")
+    edit(layered / "source/project.ddk.json", lambda p: p["artifacts"].update(
+        upward={"kind": "job", "path": "job.ddk.json"}
+    ))
+    report = check(layered, "failed")
+    rule = _check(report, "governance/layers/rule/layer-order")
+    assert rule["status"] == "failed"
+    failures = [d for d in rule["diagnostics"] if d["code"] == "POLICY-LAYER-ORDER"]
+    assert any(
+        "The job source/upward input stations in layer 'source' points to resolved/stations in higher layer 'resolved'." in d["message"]
+        and d["related"] == [{"path": "source/job.ddk.json", "pointer": "/inputs/stations"}]
+        for d in failures
+    )
+
+    # Clean up upward job
+    edit(layered / "source/project.ddk.json", lambda p: p["artifacts"].pop("upward"))
+
+    # Unassigned layer: endpoint outside every layer leaves rule unknown with POLICY-LAYER-UNASSIGNED
+    edit(layered / "governance/layers.ddk.json", lambda policy: policy["rules"][0]["layers"].pop())
+    report = check(layered, "incomplete")
+    rule = _check(report, "governance/layers/rule/layer-order")
+    assert rule["status"] == "unknown"
+    assert rule["reason"] == "Some declared dependencies could not be placed in a layer."
+    unassigned = [d for d in rule["diagnostics"] if d["code"] == "POLICY-LAYER-UNASSIGNED"]
+    assert any("job product/pipeline input" in d["message"] and "edge has an endpoint outside every layer" in d["message"] for d in unassigned)
+
+    # Unresolvable job input reference leaves rule unknown with POLICY-LAYER-UNASSIGNED
+    edit(layered / "governance/layers.ddk.json", lambda policy: policy["rules"][0]["layers"].append(
+        {"name": "product", "namespaces": ["/product"]}
+    ))
+    edit(layered / "product/job.ddk.json", lambda j: j["inputs"].update(missing="nonexistent-dataset"))
+    report = check(layered, "failed")
+    rule = _check(report, "governance/layers/rule/layer-order")
+    assert rule["status"] == "unknown"
+    assert any(
+        d["code"] == "POLICY-LAYER-UNASSIGNED"
+        and "Production product/pipeline: Artifact 'product/nonexistent-dataset' is not registered" in d["message"]
+        for d in rule["diagnostics"]
+    )
+

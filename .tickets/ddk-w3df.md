@@ -1,6 +1,6 @@
 ---
 id: ddk-w3df
-status: open
+status: closed
 deps: []
 links: [ddk-b2tk]
 created: 2026-11-13T19:44:54Z
