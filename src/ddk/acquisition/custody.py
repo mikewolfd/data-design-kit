@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -44,6 +45,17 @@ def _atomic_write(path: Path, data: bytes) -> int:
     return len(data)
 
 
+def _file_sha256(path: Path, chunk_size: int = 65536) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while True:
+            chunk = f.read(chunk_size)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
 class DocSpecWorkspaceCustody:
     """Content-addressed object store and checkpoint journal inside a DocSpec workspace."""
 
@@ -67,10 +79,13 @@ class DocSpecWorkspaceCustody:
         path = self.blob_path(digest)
         if not path.is_file():
             return False
-        raw = path.read_bytes()
-        if expected_size is not None and len(raw) != expected_size:
+        try:
+            st = path.stat()
+        except OSError:
             return False
-        return sha256_hex(raw) == digest
+        if expected_size is not None and st.st_size != expected_size:
+            return False
+        return _file_sha256(path) == digest
 
     def store_bytes(
         self,
@@ -91,9 +106,12 @@ class DocSpecWorkspaceCustody:
             externalized=externalized,
         )
         if path.is_file():
-            existing = path.read_bytes()
-            if len(existing) == len(data) and sha256_hex(existing) == digest:
-                return ref, 0
+            try:
+                st = path.stat()
+                if st.st_size == len(data) and _file_sha256(path) == digest:
+                    return ref, 0
+            except OSError:
+                pass
         written = _atomic_write(path, data)
         return ref, written
 

@@ -51,7 +51,7 @@ def _record(builder, group, subject, result, *, requirement="DDK-ADAPTER-011", e
     refs = [] if reference is None else [{"kind": "native-report", "path": reference["path"], "sha256": reference["sha256"]}]
     native_code = result.get("error", {}).get("code")
     resource = native_code in _RESOURCE_CODES or (
-        native_code == "query" and core_reason.startswith(("Resources exhausted", "Execution error: Resources exhausted"))
+        native_code == "query" and "Resources exhausted" in core_reason
     )
     transport = result.get("transport", {})
     resource = resource or any(transport.get(field) for field in ("stdoutTruncated", "stderrTruncated", "drainIncomplete"))

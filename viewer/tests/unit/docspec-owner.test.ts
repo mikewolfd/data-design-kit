@@ -20,12 +20,22 @@ import {
   loadOperatorOwnerConfig,
 } from '../../src/server/docspec-owner';
 
-const TEST_PARQUET_WRITER_PYTHON =
-  [
-    '/Users/mikewolfd/Work/artifacts/ddk-sdk4-20261111/env-sdk4/bin/python',
-    '/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/relationship-profiles/distribution/qualified-01/env-full/bin/python',
-    '/Users/mikewolfd/Work/congressional-tech/.venv/bin/python',
-  ].find((candidate) => existsSync(candidate)) ?? '';
+function resolveTestParquetWriterPython(): string {
+  const candidates = [
+    process.env.DDK_TEST_PYTHON,
+    process.env.VIRTUAL_ENV ? join(process.env.VIRTUAL_ENV, 'bin', 'python') : undefined,
+    'python3',
+  ].filter((v): v is string => Boolean(v));
+  for (const cand of candidates) {
+    try {
+      execFileSync(cand, ['-c', 'import pyarrow, pyarrow.parquet'], { stdio: 'ignore' });
+      return cand;
+    } catch {}
+  }
+  return '';
+}
+
+const TEST_PARQUET_WRITER_PYTHON = resolveTestParquetWriterPython();
 const HAS_RUNTIME = existsSync(DEFAULT_DOCSPEC_BINARY) && Boolean(TEST_PARQUET_WRITER_PYTHON);
 
 async function writeCatalogArtifacts(

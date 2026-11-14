@@ -186,3 +186,83 @@ def test_archive_xml_and_pdf_inspection_work_with_or_without_spicy_docs(monkeypa
     assert fx_out == "retained" and fx_sum["xpath_matches"][0]["samples"] == ["Modernize"]
     assert fp_out == "retained" and fp_aud.pages_reviewed == (1,) and fp_sum["reader"] == "stdlib.pdf_fallback"
     assert sha256_hex(gzip.decompress(tar_bytes)) != ""
+
+
+def test_custody_stat_size_short_circuit_and_streaming_digest(tmp_path, monkeypatch) -> None:
+    """Verify has_blob and store_bytes check stat().st_size before hashing, avoiding hashing when size differs."""
+    from ddk.acquisition.custody import _file_sha256
+
+    custody = DocSpecWorkspaceCustody(tmp_path)
+    data = b"hello streaming world" * 1000
+    digest = sha256_hex(data)
+
+    ref, written = custody.store_bytes(data)
+    assert written == len(data)
+
+    # 1. Verify _file_sha256 streams in 64 KiB chunks and produces correct digest
+    path = custody.blob_path(digest)
+    assert _file_sha256(path, chunk_size=64) == digest
+
+    # 2. When expected_size differs from st_size, has_blob short-circuits WITHOUT hashing
+    def fail_if_hashed(_path, chunk_size=65536):
+        raise AssertionError("File should NOT have been hashed when stat size disagrees!")
+
+    monkeypatch.setattr("ddk.acquisition.custody._file_sha256", fail_if_hashed)
+    # Expected size disagrees -> returns False without hashing
+    assert custody.has_blob(digest, expected_size=len(data) + 1) is False
+    assert custody.has_blob(digest, expected_size=999999) is False
+
+    # 3. Size match calls _file_sha256
+    monkeypatch.undo()
+    assert custody.has_blob(digest, expected_size=len(data)) is True
+
+
+def test_bounded_http_client_cross_origin_redirect_strips_auth() -> None:
+    """Verify BoundedHttpClient strips Authorization, Cookie, Proxy-Authorization on cross-origin redirects."""
+    from _local_server import LocalFixtureServer, RouteSpec
+    from ddk.acquisition.http_client import BoundedHttpClient
+
+    with LocalFixtureServer() as srv1, LocalFixtureServer() as srv2:
+        # Cross-origin redirect from srv1 -> srv2 (different ports)
+        srv1.routes["/redirect-cross"] = RouteSpec(
+            status=302,
+            handler=lambda _p, _h: (302, {"Location": f"{srv2.base_url}/target"}, b""),
+        )
+        srv2.routes["/target"] = RouteSpec(body=b"landed at srv2", status=200)
+
+        # Same-origin redirect within srv1
+        srv1.routes["/redirect-same"] = RouteSpec(
+            status=302,
+            handler=lambda _p, _h: (302, {"Location": f"{srv1.base_url}/same-target"}, b""),
+        )
+        srv1.routes["/same-target"] = RouteSpec(body=b"landed at srv1", status=200)
+
+        client = BoundedHttpClient()
+        auth_headers = {
+            "Authorization": "Bearer secret-token",
+            "Cookie": "session=abc123xyz",
+            "Proxy-Authorization": "Basic dXNlcjpwYXNz",
+            "X-Custom-Header": "preserved-value",
+        }
+
+        # 1. Cross-origin redirect should strip sensitive auth headers
+        resp_cross = client.get(f"{srv1.base_url}/redirect-cross", headers=auth_headers)
+        assert resp_cross.status == 200
+        assert resp_cross.body == b"landed at srv2"
+
+        srv2_req_headers = {k.lower(): v for k, v in srv2.requests[-1]["headers"].items()}
+        assert "authorization" not in srv2_req_headers
+        assert "cookie" not in srv2_req_headers
+        assert "proxy-authorization" not in srv2_req_headers
+        assert srv2_req_headers.get("x-custom-header") == "preserved-value"
+
+        # 2. Same-origin redirect preserves auth headers
+        resp_same = client.get(f"{srv1.base_url}/redirect-same", headers=auth_headers)
+        assert resp_same.status == 200
+        assert resp_same.body == b"landed at srv1"
+
+        same_req_headers = {k.lower(): v for k, v in srv1.requests[-1]["headers"].items()}
+        assert same_req_headers.get("authorization") == "Bearer secret-token"
+        assert same_req_headers.get("cookie") == "session=abc123xyz"
+        assert same_req_headers.get("proxy-authorization") == "Basic dXNlcjpwYXNz"
+        assert same_req_headers.get("x-custom-header") == "preserved-value"

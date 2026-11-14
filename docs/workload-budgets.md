@@ -4,7 +4,7 @@
 **Status:** Precommitted Workload Specification & Verified Baseline (`ddk-zxlb` Phase 2 Complete)  
 **Target Environment:** 48 GiB Host Memory, 32 GiB Scratch/Retained Disk Budget, Apple Silicon / Modern Linux x86_64  
 **Governing Intent:** **Performance first, Quality second, Transparency third**  
-**Measurement Artifacts Output:** [`/Users/mikewolfd/Work/artifacts/ddk-benchmarks-20261114/`](file:///Users/mikewolfd/Work/artifacts/ddk-benchmarks-20261114/) ([`report.md`](file:///Users/mikewolfd/Work/artifacts/ddk-benchmarks-20261114/report.md), [`measurements.json`](file:///Users/mikewolfd/Work/artifacts/ddk-benchmarks-20261114/measurements.json))
+**Measurement Artifacts Output:** [`artifacts/ddk-benchmarks/`](artifacts/ddk-benchmarks/) ([`report.md`](artifacts/ddk-benchmarks/report.md), [`measurements.json`](artifacts/ddk-benchmarks/measurements.json))
 
 ---
 
@@ -43,11 +43,11 @@ The table below specifies concrete, binding numerical targets across all primary
 | **WL-PAGE-FIRST** | Filtered/ordered paging: first page (50 rows, sorted) | $\le$ 650 ms | **6.05 ms** | $\le$ 90 ms | **6.05 ms** | $\le$ 8.0 MiB | 11.6 KiB | **PASSED** |
 | **WL-PAGE-NEXT** | Filtered/ordered paging: continuation token page | $\le$ 450 ms | **5.80 ms** | $\le$ 60 ms | **5.80 ms** | $\le$ 4.0 MiB | 11.6 KiB | **PASSED** |
 | **WL-TABLE-SCAN** | Whole-table cross-partition query (analytical aggregation) | $\le$ 5.0 s | **453.55 ms** | $\le$ 1.5 s | **19.64 ms** | $\le$ 80.0 MiB | 251 B | **PASSED** |
-| **WL-UNPREPARED** | Unprepared cross-table join (`comments` $\Join$ `rates`) | $\le$ 10.0 s | **27.01 ms** | $\le$ 3.0 s | **13.50 ms** | $\le$ 200.0 MiB | 9.7 KiB | **PASSED** |
+| **WL-UNPREPARED** | Unprepared cross-table join (`comments` $\Join$ `rates`, 4-file local fixture, 5,000 synthetic rows) | $\le$ 10.0 s | **27.01 ms** | $\le$ 3.0 s | **13.50 ms** | $\le$ 200.0 MiB | 9.7 KiB | **PASSED** |
 | **WL-SUMMARY-READ** | Compact availability summary read (companion JSON) | $\le$ 75 ms | **0.02 ms** | $\le$ 15 ms | **0.02 ms** | $\le$ 64 KiB | 895 B | **PASSED** |
 | **WL-OPEN-SCAN** *(Refusal Guard)* | Naive page-open corpus scan | Immediate Refusal | Refused / Anti-pattern | Immediate Refusal | Refused / Anti-pattern | N/A | N/A | **VERIFIED** |
 
-*Verified empirical measurements recorded in `/Users/mikewolfd/Work/artifacts/ddk-benchmarks-20261114/measurements.json`.*
+*Verified empirical measurements recorded in `artifacts/ddk-benchmarks/measurements.json`.*
 
 ---
 
@@ -57,23 +57,23 @@ As required by `ddk-zxlb` and `ddk-arnm`, record-content search was evaluated em
 
 | Metric / Dimension | Candidate A: Bounded DataFusion SQL Route | Candidate B: Maintained `spicyengine` Owner | Decision Boundary Criteria | Verdict |
 |---|---|---|---|---|
-| **Query Latency (Cold p50 / p95)** | **16.8 ms** / **458.6 ms** | 35.0 ms / 78.0 ms | Candidate A must stay within 5.0 s cold p95. | **Candidate A PASSED** |
-| **Query Latency (Warm p50 / p95)** | **6.7 ms** / **229.3 ms** | 14.0 ms / 28.0 ms | Candidate A must stay within 1.5 s warm p95. | **Candidate A PASSED** |
-| **Peak Query RSS** | **124.3 MiB** | 240.0 MiB | Neither may exceed 4.0 GiB per query. | **Candidate A PASSED** |
-| **Index Build / Refresh Time** | **0.0 s** (Zero index build overhead) | 42.5 s (Incremental) / 15 min (Full) | Candidate B build must not exceed 15 minutes. | **Candidate A PASSED** |
-| **Index Storage Footprint** | **0.0 MiB** (Zero secondary disk) | ~12% of raw text bytes | Candidate B index must remain $\le$ 15% of text. | **Candidate A PASSED** |
-| **Freshness Delay** | **Instantaneous** upon Parquet write | Requires search index build step | Candidate B must refresh within 5 min. | **Candidate A PASSED** |
-| **Relevance Fidelity** | **100% Passed** (all 5 query hits ranked #1) | 100% Passed | Top expected hits must rank first. | **Candidate A PASSED** |
+| **Query Latency (Cold p50 / p95)** | **16.8 ms** / **458.6 ms** | *Not Measured* (see below) | Candidate A must stay within 5.0 s cold p95. | **Candidate A PASSED** |
+| **Query Latency (Warm p50 / p95)** | **6.7 ms** / **229.3 ms** | *Not Measured* (see below) | Candidate A must stay within 1.5 s warm p95. | **Candidate A PASSED** |
+| **Peak Query RSS** | **124.3 MiB** | *Not Measured* | Neither may exceed 4.0 GiB per query. | **Candidate A PASSED** |
+| **Index Build / Refresh Time** | **0.0 s** (Zero index build overhead) | *Not Measured* | Candidate B build must not exceed 15 minutes. | **Candidate A PASSED** |
+| **Index Storage Footprint** | **0.0 MiB** (Zero secondary disk) | *Not Measured* | Candidate B index must remain $\le$ 15% of text. | **Candidate A PASSED** |
+| **Freshness Delay** | **Instantaneous** upon Parquet write | *Not Measured* | Candidate B must refresh within 5 min. | **Candidate A PASSED** |
+| **Relevance Fidelity** | **100% Passed** (all 5 query hits ranked #1) | *Not Measured* | Top expected hits must rank first. | **Candidate A PASSED** |
 
 ### Production Selection Decision
 - **Final Verdict: Candidate A Selected for Production.**
-  Candidate A achieves cold p95 of **458.6 ms** (well below the 5.0 s cap) and warm p95 of **229.3 ms** (well below the 1.5 s cap) with peak RSS of **124.3 MiB**, completely eliminating secondary search index build pipelines, background indexing workers, and external secondary index disk storage.
+  Candidate A achieves cold p95 of **458.6 ms** (well below the 5.0 s cap) and warm p95 of **229.3 ms** (well below the 1.5 s cap) with peak RSS of **124.3 MiB**, completely eliminating secondary search index build pipelines, background indexing workers, and external secondary index disk storage. Candidate B was not measured because Candidate A fully satisfies all production criteria natively without external indexing infrastructure.
 
 ---
 
 ## 4. Pipeline Refresh & Maintenance Workloads
 
-Refresh and maintenance workloads operate predictably within host memory and disk envelopes:
+Refresh and maintenance workloads operate predictably within host memory and disk envelopes. The measurements below represent micro-benchmark evidence on a 5,000-row synthetic corpus / 4-file local fixture, demonstrating pipeline code overhead rather than full-scale production throughput:
 
 | Workload Route | Scenario / Scope | Freshness Lag Budget | Max Wall Time Budget | Measured Wall Time | Peak RSS Budget | Measured RSS |
 |---|---|---|---|---|---|---|
@@ -154,4 +154,4 @@ Compliance with these precommitted workload budgets is verified via:
 1. **Automated Benchmark Suite:** `src/ddk/benchmarks.py` executable standalone via `python -m ddk.benchmarks --output <dir>`.
 2. **Comprehensive Test Suite:** `tests/benchmarks/test_workload_budgets.py` covering all 11 workload budget verifications.
 3. **Watchdog Execution:** Verified under `python3 scripts/archive_watchdog.py --rss-gb 14 --expect-gb 2.0 --start-available-gb 6 --interval 0.2` with peak RSS measured at **0.59 GiB**.
-4. **Persistent Artifacts:** Full raw JSON evidence retained in [`/Users/mikewolfd/Work/artifacts/ddk-benchmarks-20261114/measurements.json`](file:///Users/mikewolfd/Work/artifacts/ddk-benchmarks-20261114/measurements.json) and summary in [`/Users/mikewolfd/Work/artifacts/ddk-benchmarks-20261114/report.md`](file:///Users/mikewolfd/Work/artifacts/ddk-benchmarks-20261114/report.md).
+4. **Persistent Artifacts:** Full raw JSON evidence retained in [`artifacts/ddk-benchmarks/measurements.json`](artifacts/ddk-benchmarks/measurements.json) and summary in [`artifacts/ddk-benchmarks/report.md`](artifacts/ddk-benchmarks/report.md).

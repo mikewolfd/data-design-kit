@@ -83,6 +83,28 @@ describe('external-overlay server module (ADR-016)', () => {
     assert.equal(disjoint[0].id, 'shard-uscg');
     assert.equal(overlap.length, 1);
     assert.equal(overlap[0].id, 'shard-acf');
+
+    // Multi-value numeric range: min: "2", max: "10"
+    const numShard: RemoteOverlayShard = {
+      id: 'shard-range',
+      table: 'remote_num',
+      partitionBounds: { part_id: { min: '2', max: '10' } },
+    };
+
+    // 1. Local partition values "9" and "11" -> "9" is within [2, 10] -> OVERLAP
+    const res1 = classifyShards([numShard], { part_id: new Set(['9', '11']) });
+    assert.equal(res1.disjoint.length, 0);
+    assert.equal(res1.overlap.length, 1);
+
+    // 2. Local partition values "11" and "12" -> none within [2, 10] -> DISJOINT
+    const res2 = classifyShards([numShard], { part_id: new Set(['11', '12']) });
+    assert.equal(res2.disjoint.length, 1);
+    assert.equal(res2.overlap.length, 0);
+
+    // 3. Empty local partition values -> cannot establish disjointness -> OVERLAP
+    const resEmpty = classifyShards([numShard], { part_id: new Set() });
+    assert.equal(resEmpty.disjoint.length, 0);
+    assert.equal(resEmpty.overlap.length, 1);
   });
 
   it('builds disjoint overlay SQL query with aliases and tombstones', () => {

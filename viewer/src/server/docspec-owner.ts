@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { createReadStream } from 'node:fs';
+import { createReadStream, existsSync } from 'node:fs';
 import { lstat, opendir, readFile, realpath, stat } from 'node:fs/promises';
-import { extname, isAbsolute, resolve, sep } from 'node:path';
+import { delimiter, extname, isAbsolute, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   exactObjectEntries,
@@ -42,10 +42,32 @@ import {
   type RemoteParquetShardInput,
 } from './remote-parquet';
 
-export const DEFAULT_DOCSPEC_BINARY =
-  '/Users/mikewolfd/Work/artifacts/docspec-runtime/darwin-arm64/faf80f42a7be8fdc699c8d0cb45f5efeec9530e29081724b7aa5bb4cd52c499e/docspec';
 export const DEFAULT_DOCSPEC_SHA256 =
-  'faf80f42a7be8fdc699c8d0cb45f5efeec9530e29081724b7aa5bb4cd52c499e';
+  process.env.DDK_DOCSPEC_SHA256 || 'faf80f42a7be8fdc699c8d0cb45f5efeec9530e29081724b7aa5bb4cd52c499e';
+
+function resolveDefaultDocspecBinary(): string {
+  const envBin = process.env.DDK_DOCSPEC_BINARY || process.env.DDK_DOCSPEC_BIN;
+  if (envBin && existsSync(envBin)) {
+    return envBin;
+  }
+  const platform = process.platform === 'darwin' ? 'darwin' : 'linux';
+  const arch = process.arch === 'arm64' ? 'arm64' : 'x86_64';
+  const relativeStore = resolve(process.cwd(), '.cache', 'docspec-runtime', `${platform}-${arch}`, DEFAULT_DOCSPEC_SHA256, 'docspec');
+  if (existsSync(relativeStore)) {
+    return relativeStore;
+  }
+  const pathDirs = (process.env.PATH || '').split(delimiter);
+  for (const dir of pathDirs) {
+    if (!dir) continue;
+    const cand = resolve(dir, 'docspec');
+    if (existsSync(cand)) {
+      return cand;
+    }
+  }
+  return envBin || 'docspec';
+}
+
+export const DEFAULT_DOCSPEC_BINARY = resolveDefaultDocspecBinary();
 
 /** Native paths sort by UTF-8 bytes, including non-BMP Unicode names. */
 export function parquetMemberInventorySha256(inventory: readonly [string, string, number][]): string {

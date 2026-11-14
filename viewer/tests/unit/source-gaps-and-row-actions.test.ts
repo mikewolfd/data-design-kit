@@ -39,6 +39,7 @@ import {
 import { CatalogStore } from '../../src/server/catalog-store';
 import { fixturePins } from '../../src/server/fixture-pins';
 import { handleMcpRequest } from '../../src/pages/api/mcp';
+import { AvailabilityPanel } from '../../src/components/AvailabilityPanel';
 
 // ===========================================================================
 // 1. Source Gaps & Inventory Reconciliation Tests (ddk-251s)
@@ -765,4 +766,60 @@ test('MCP catalog_row_action executes through MCP protocol', async () => {
   assert.equal(structured.status, 'singular');
   assert.equal(structured.records.length, 1);
   assert.equal(structured.records[0].id, 'row-100');
+});
+
+test('AvailabilityPanel supports both canonical dict Record and defensive Array fallback', () => {
+  const mockSummary = new AvailabilitySummary({
+    catalogId: 'test-catalog',
+    versionId: 'ver-1',
+    representationId: 'rep-1',
+    sourceVersion: 'src-v1',
+    observationTime: '2026-11-14T10:00:00Z',
+    totalRows: 100,
+    scope: 'Test scope',
+    measuredFields: ['amount'],
+    fieldAvailability: {
+      amount: new FieldAvailabilityCounts({
+        fieldName: 'amount',
+        totalRows: 100,
+        placedRows: 100,
+        unplacedRows: 0,
+      }),
+    },
+    dateAvailability: {
+      order_date: new DateAvailabilityDimension({
+        dimensionId: 'order_date',
+        dateField: 'order_date',
+        granularity: 'day',
+        totalRows: 100,
+        placedRows: 100,
+        unplacedRows: 0,
+        buckets: { '2026-01-01': 100 },
+      }),
+    },
+  });
+
+  // 1. Canonical Record<string, AvailabilitySummary>
+  const dictSnapshot = {
+    availabilitySummaries: {
+      'ver-1': mockSummary,
+    },
+    catalog: {},
+  } as any;
+
+  const dictResult = AvailabilityPanel({ snapshot: dictSnapshot, versionId: 'ver-1' });
+  assert.notEqual(dictResult, null, 'AvailabilityPanel should render for valid dict representation');
+
+  // 2. Defensive Array fallback [AvailabilitySummary, ...]
+  const arraySnapshot = {
+    availabilitySummaries: [mockSummary],
+    catalog: {},
+  } as any;
+
+  const arrayResult = AvailabilityPanel({ snapshot: arraySnapshot, versionId: 'ver-1' });
+  assert.notEqual(arrayResult, null, 'AvailabilityPanel should render for defensive array representation');
+
+  // 3. Unknown versionId returns null
+  const nullResult = AvailabilityPanel({ snapshot: dictSnapshot, versionId: 'non-existent' });
+  assert.equal(nullResult, null, 'AvailabilityPanel should return null for missing versionId');
 });

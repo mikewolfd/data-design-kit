@@ -1019,12 +1019,25 @@ def test_large_externalized_witness_cli_roundtrip_under_stdout_cap(tmp_path):
         verify_completed_job(native, require_accepted=True)
 
     # Reading/verifying through the native owner streams even when witness size > tight max_metadata_bytes
+    temp_dirs_before = list(tight_adapter.evidence_dir.glob("read-job-witness-*"))
+    assert temp_dirs_before == []
+
     verified_receipt = tight_adapter.read_job_witness(workspace, manifest_witness, verify_only=True)
     assert verified_receipt["verified"] is True
     assert verified_receipt["sha256"] == manifest_witness["sha256"]
+    assert list(tight_adapter.evidence_dir.glob("read-job-witness-*")) == []
+
     streamed = tight_adapter.read_job_witness(workspace, manifest_witness)
     assert _sha256_hex(streamed) == manifest_witness["sha256"]
     assert blake3(streamed).hexdigest() == manifest_witness["reference"]["digest"]
+    # Regression check: temp directory cleaned up on success
+    assert list(tight_adapter.evidence_dir.glob("read-job-witness-*")) == []
+
+    # Regression check: temp directory cleaned up on failure (tampered digest)
+    bad_witness = dict(manifest_witness, sha256="0" * 64)
+    with pytest.raises(JobEvidenceError):
+        tight_adapter.read_job_witness(workspace, bad_witness)
+    assert list(tight_adapter.evidence_dir.glob("read-job-witness-*")) == []
 
     verified_inputs = managed_job_publication_inputs(
         receipt,

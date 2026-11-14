@@ -12,6 +12,7 @@ _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _UNAVAILABLE_STATUSES = frozenset({429, 502, 503, 504})
 _DELETED_STATUSES = frozenset({404, 410})
 _DEFAULT_CHUNK_BYTES = 65536
+_SENSITIVE_AUTH_HEADERS = frozenset({"authorization", "cookie", "proxy-authorization"})
 
 
 @dataclass(frozen=True)
@@ -157,7 +158,25 @@ class BoundedHttpClient:
                 status = int(resp.status)
                 if status in _REDIRECT_STATUSES and "location" in resp_headers:
                     resp.read(0)
-                    current_url = urljoin(current_url, resp_headers["location"])
+                    next_url = urljoin(current_url, resp_headers["location"])
+                    next_parsed = urlparse(next_url)
+
+                    def _effective_port(p):
+                        if p.port is not None:
+                            return p.port
+                        return 443 if p.scheme == "https" else 80
+
+                    is_cross_origin = (
+                        parsed.scheme != next_parsed.scheme
+                        or (parsed.hostname or "").lower() != (next_parsed.hostname or "").lower()
+                        or _effective_port(parsed) != _effective_port(next_parsed)
+                    )
+                    if is_cross_origin:
+                        req_headers = {
+                            k: v for k, v in req_headers.items()
+                            if k.lower() not in _SENSITIVE_AUTH_HEADERS
+                        }
+                    current_url = next_url
                     continue
                 return self._consume_response(
                     url=current_url,

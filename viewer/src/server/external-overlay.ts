@@ -93,6 +93,40 @@ export function validateExternalObservedDescriptor(raw: unknown): ExternalObserv
   };
 }
 
+function tryParseNumeric(val: unknown): number | bigint | null {
+  if (typeof val === 'number') return val;
+  if (typeof val === 'bigint') return val;
+  if (typeof val === 'string' && val.trim().length > 0) {
+    if (/^-?\d+$/.test(val.trim())) {
+      try {
+        return BigInt(val.trim());
+      } catch {
+        return Number(val);
+      }
+    }
+    const n = Number(val);
+    if (!Number.isNaN(n)) return n;
+  }
+  return null;
+}
+
+function valueInRange(lv: string, min: string, max: string): boolean {
+  const minNum = tryParseNumeric(min);
+  const maxNum = tryParseNumeric(max);
+  const lvNum = tryParseNumeric(lv);
+
+  if (minNum !== null && maxNum !== null && lvNum !== null) {
+    if (typeof minNum === 'bigint' || typeof maxNum === 'bigint' || typeof lvNum === 'bigint') {
+      const bMin = BigInt(minNum);
+      const bMax = BigInt(maxNum);
+      const bLv = BigInt(lvNum);
+      return bMin <= bLv && bLv <= bMax;
+    }
+    return (minNum as number) <= (lvNum as number) && (lvNum as number) <= (maxNum as number);
+  }
+  return min <= lv && lv <= max;
+}
+
 /**
  * Classify remote shards into disjoint vs overlapping sets based on local active partition values.
  */
@@ -107,8 +141,15 @@ export function classifyShards(
     let isDisjoint = false;
     for (const [col, bound] of Object.entries(shard.partitionBounds)) {
       const localVals = localPartitions[col];
-      if (localVals !== undefined) {
-        if (bound.min === bound.max && !localVals.has(bound.min)) {
+      if (localVals !== undefined && localVals.size > 0) {
+        let colOverlaps = false;
+        for (const lv of localVals) {
+          if (valueInRange(lv, bound.min, bound.max)) {
+            colOverlaps = true;
+            break;
+          }
+        }
+        if (!colOverlaps) {
           isDisjoint = true;
           break;
         }

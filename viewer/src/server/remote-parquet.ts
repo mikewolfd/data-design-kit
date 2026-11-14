@@ -17,6 +17,7 @@ export interface RemoteParquetShardInput {
   url: string;
   byteSize?: number;
   sha256?: string;
+  etag?: string;
 }
 
 export interface RemoteReadTelemetry {
@@ -1090,6 +1091,7 @@ class HttpRangeSession {
   rangeRequests = 0;
   bytesFetched = 0;
   fileSize = 0;
+  etag = '';
 
   constructor(
     private readonly url: string,
@@ -1150,6 +1152,10 @@ class HttpRangeSession {
     if (resp.status >= 300 && resp.status < 400) {
       throw new ViewerError('remote_incomplete', 'Remote Parquet redirects are refused.', 409);
     }
+    const etagHdr = resp.headers.get('etag');
+    if (etagHdr) {
+      this.etag = etagHdr.replace(/^W\//, '').replace(/^"|"$/g, '');
+    }
     let arrBuf: ArrayBuffer;
     try {
       arrBuf = await resp.arrayBuffer();
@@ -1202,6 +1208,10 @@ class HttpRangeSession {
         throw new ViewerError('remote_incomplete', 'Remote Parquet lacks a valid Content-Length.', 409);
       }
       total = Number(cl);
+      const headEtag = resp.headers.get('etag');
+      if (headEtag) {
+        this.etag = headEtag.replace(/^W\//, '').replace(/^"|"$/g, '');
+      }
     }
     if (total < 12) {
       throw new ViewerError('remote_incomplete', 'Remote Parquet is too small.', 409);
@@ -1311,6 +1321,55 @@ function decodeColumnChunkWithCodec(
   return out;
 }
 
+// --- Bounded in-memory Parquet footer metadata cache ---
+
+export interface CachedParquetFooter {
+  fileMeta: FileMetaData;
+  footerStart: number;
+  footerLen: number;
+  fileSize: number;
+  etag: string;
+  columnIndices: Map<string, ColumnIndexMeta>;
+  offsetIndices: Map<string, PageLocation[]>;
+}
+
+const MAX_PARQUET_FOOTER_CACHE_ENTRIES = 64;
+const parquetFooterCache = new Map<string, CachedParquetFooter>();
+const latestEtagByUrl = new Map<string, { etag: string; byteSize: number }>();
+
+export function clearParquetFooterCache(): void {
+  parquetFooterCache.clear();
+  latestEtagByUrl.clear();
+}
+
+export function getParquetFooterCacheSize(): number {
+  return parquetFooterCache.size;
+}
+
+function footerCacheKey(url: string, etag: string, byteSize: number): string {
+  return `${url}\0${etag}\0${byteSize}`;
+}
+
+export function getCachedParquetFooter(url: string, etag: string, byteSize: number): CachedParquetFooter | undefined {
+  const key = footerCacheKey(url, etag, byteSize);
+  const entry = parquetFooterCache.get(key);
+  if (entry) {
+    parquetFooterCache.delete(key);
+    parquetFooterCache.set(key, entry);
+  }
+  return entry;
+}
+
+export function setCachedParquetFooter(url: string, etag: string, byteSize: number, entry: CachedParquetFooter): void {
+  const key = footerCacheKey(url, etag, byteSize);
+  if (parquetFooterCache.size >= MAX_PARQUET_FOOTER_CACHE_ENTRIES) {
+    const oldest = parquetFooterCache.keys().next().value;
+    if (oldest !== undefined) parquetFooterCache.delete(oldest);
+  }
+  parquetFooterCache.set(key, entry);
+  latestEtagByUrl.set(url, { etag, byteSize });
+}
+
 export async function queryRemoteParquetShards(options: RemoteReadOptions): Promise<RemoteReadOutput> {
   const telemetry: RemoteReadTelemetry = {
     rangeRequests: 0,
@@ -1351,6 +1410,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
     sortComps: (bigint | number | string | boolean | Buffer | null)[];
   }[] = [];
   let outputColumns: string[] | undefined;
+  let earlyExit = false;
 
   const maxReq = options.maxRequests ?? 64;
   const maxBytes = options.maxBytesFetched ?? 16 * 1024 * 1024;
@@ -1368,20 +1428,52 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
         options.allowInsecureHttp ?? false,
       );
 
-      const tailBuf = await session.initTail();
-      telemetry.fileBytes += session.fileSize;
-      if (tailBuf.subarray(tailBuf.length - 4).toString('ascii') !== 'PAR1') {
-        throw new ViewerError('remote_incomplete', 'Remote file is missing Parquet PAR1 trailer.', 409);
+      // Check bounded in-memory Parquet footer metadata cache keyed by (url, etag, byteSize)
+      const candidateEtag = shard.etag ?? latestEtagByUrl.get(shard.url)?.etag ?? '';
+      const candidateByteSize = shard.byteSize ?? latestEtagByUrl.get(shard.url)?.byteSize;
+      let cachedFooter =
+        candidateByteSize !== undefined
+          ? getCachedParquetFooter(shard.url, candidateEtag, candidateByteSize)
+          : undefined;
+
+      let fileMeta: FileMetaData;
+      let footerStart: number;
+
+      if (cachedFooter) {
+        session.fileSize = cachedFooter.fileSize;
+        session.etag = cachedFooter.etag;
+        telemetry.fileBytes += cachedFooter.fileSize;
+        telemetry.shardsRead++;
+        telemetry.rowGroupsTotal += cachedFooter.fileMeta.rowGroups.length;
+        fileMeta = cachedFooter.fileMeta;
+        footerStart = cachedFooter.footerStart;
+      } else {
+        const tailBuf = await session.initTail();
+        telemetry.fileBytes += session.fileSize;
+        if (tailBuf.subarray(tailBuf.length - 4).toString('ascii') !== 'PAR1') {
+          throw new ViewerError('remote_incomplete', 'Remote file is missing Parquet PAR1 trailer.', 409);
+        }
+        const footerLen = tailBuf.readUInt32LE(tailBuf.length - 8);
+        footerStart = session.fileSize - 8 - footerLen;
+        if (footerLen <= 0 || footerStart < 4) {
+          throw new ViewerError('remote_incomplete', 'Remote Parquet footer length is invalid.', 409);
+        }
+        const footerBuf = await session.readRange(footerStart, footerLen);
+        fileMeta = parseFileMetaData(footerBuf);
+        telemetry.shardsRead++;
+        telemetry.rowGroupsTotal += fileMeta.rowGroups.length;
+
+        cachedFooter = {
+          fileMeta,
+          footerStart,
+          footerLen,
+          fileSize: session.fileSize,
+          etag: session.etag,
+          columnIndices: new Map(),
+          offsetIndices: new Map(),
+        };
+        setCachedParquetFooter(shard.url, session.etag, session.fileSize, cachedFooter);
       }
-      const footerLen = tailBuf.readUInt32LE(tailBuf.length - 8);
-      const footerStart = session.fileSize - 8 - footerLen;
-      if (footerLen <= 0 || footerStart < 4) {
-        throw new ViewerError('remote_incomplete', 'Remote Parquet footer length is invalid.', 409);
-      }
-      const footerBuf = await session.readRange(footerStart, footerLen);
-      const fileMeta = parseFileMetaData(footerBuf);
-      telemetry.shardsRead++;
-      telemetry.rowGroupsTotal += fileMeta.rowGroups.length;
 
       const colIndexByName = new Map(fileMeta.columns.map((c, idx) => [c.name, idx]));
       const allCols = fileMeta.columns.map((c) => c.name);
@@ -1403,7 +1495,8 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
 
       const neededCols = [...new Set([...projCols, ...filters.map((f) => f.column), ...sort.map((s) => s.column)])];
 
-      for (const rg of fileMeta.rowGroups) {
+      for (let rgIdx = 0; rgIdx < fileMeta.rowGroups.length; rgIdx++) {
+        const rg = fileMeta.rowGroups[rgIdx]!;
         const rgSurvives = filters.every((f) => {
           const ci = colIndexByName.get(f.column)!;
           const stats = rg.columns[ci]?.statistics;
@@ -1435,11 +1528,21 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
             const cIdx = colIndexByName.get(f.column)!;
             const colMeta = fileMeta.columns[cIdx]!;
             const chunkMeta = rg.columns[cIdx]!;
-            const ciBuf = await session.readRange(chunkMeta.columnIndexOffset!, chunkMeta.columnIndexLength!);
-            const ciMeta = parseColumnIndex(ciBuf);
+            const ciKey = `${rgIdx}:${cIdx}:${chunkMeta.columnIndexOffset}:${chunkMeta.columnIndexLength}`;
+            let ciMeta = cachedFooter?.columnIndices.get(ciKey);
+            if (!ciMeta) {
+              const ciBuf = await session.readRange(chunkMeta.columnIndexOffset!, chunkMeta.columnIndexLength!);
+              ciMeta = parseColumnIndex(ciBuf);
+              cachedFooter?.columnIndices.set(ciKey, ciMeta);
+            }
             if (!filterPageLocs) {
-              const oiBuf = await session.readRange(chunkMeta.offsetIndexOffset!, chunkMeta.offsetIndexLength!);
-              filterPageLocs = parseOffsetIndex(oiBuf);
+              const oiKey = `${rgIdx}:${cIdx}:${chunkMeta.offsetIndexOffset}:${chunkMeta.offsetIndexLength}`;
+              filterPageLocs = cachedFooter?.offsetIndices.get(oiKey);
+              if (!filterPageLocs) {
+                const oiBuf = await session.readRange(chunkMeta.offsetIndexOffset!, chunkMeta.offsetIndexLength!);
+                filterPageLocs = parseOffsetIndex(oiBuf);
+                cachedFooter?.offsetIndices.set(oiKey, filterPageLocs);
+              }
               offsetIndexCache.set(f.column, filterPageLocs);
             }
             const pageCount = ciMeta.minValues.length;
@@ -1484,8 +1587,13 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
           if (survivingRowIntervals && chunkMeta.offsetIndexOffset !== undefined) {
             let locs = offsetIndexCache.get(colName);
             if (!locs) {
-              const oiBuf = await session.readRange(chunkMeta.offsetIndexOffset!, chunkMeta.offsetIndexLength!);
-              locs = parseOffsetIndex(oiBuf);
+              const oiKey = `${rgIdx}:${cIdx}:${chunkMeta.offsetIndexOffset}:${chunkMeta.offsetIndexLength}`;
+              locs = cachedFooter?.offsetIndices.get(oiKey);
+              if (!locs) {
+                const oiBuf = await session.readRange(chunkMeta.offsetIndexOffset!, chunkMeta.offsetIndexLength!);
+                locs = parseOffsetIndex(oiBuf);
+                cachedFooter?.offsetIndices.set(oiKey, locs);
+              }
             }
             let dictBuf: Buffer | null = null;
             if (dictStart !== undefined) {
@@ -1555,11 +1663,18 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
             return rawToExactAndComparable(fileMeta.columns[cIdx]!, colValues.get(s.column)?.get(rIdx) ?? null).comp;
           });
           matched.push({ shardIdx, rowIdx: rIdx, projected, sortComps });
+
+          if (sort.length === 0 && !options.pointLookup && matched.length >= (options.offset ?? 0) + options.limit) {
+            earlyExit = true;
+            break;
+          }
         }
+        if (earlyExit) break;
       }
 
       telemetry.rangeRequests += session.rangeRequests;
       telemetry.bytesFetched += session.bytesFetched;
+      if (earlyExit) break;
     }
   } catch (err: any) {
     if (err instanceof ViewerError && (err.code === 'read_interrupted' || err.code === 'remote_incomplete' || err.code === 'remote_budget')) {
@@ -1608,7 +1723,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
   const offset = options.offset ?? 0;
   const page = matched.slice(offset, offset + options.limit);
   const rows = page.map((item) => item.projected);
-  const hasMore = offset + page.length < matched.length;
+  const hasMore = earlyExit || offset + page.length < matched.length;
   const outcome = page.length === 0 ? 'exhausted_empty' : hasMore ? 'more' : 'complete';
   return {
     outcome,

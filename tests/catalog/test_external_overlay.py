@@ -106,6 +106,28 @@ def test_adapter_shard_classification():
     assert len(overlap) == 1
     assert overlap[0]["id"] == "shard_acf"
 
+    # Multi-value numeric range: min: "2", max: "10"
+    num_shard = {
+        "id": "shard_range",
+        "table": "remote_num",
+        "partitionBounds": {"part_id": {"min": "2", "max": "10"}},
+    }
+
+    # 1. Local partition values "9" and "11" -> "9" is within [2, 10] -> OVERLAP
+    disjoint_num, overlap_num = DocSpecOverlayAdapter.classify_shards([num_shard], {"part_id": {"9", "11"}})
+    assert len(disjoint_num) == 0
+    assert len(overlap_num) == 1
+
+    # 2. Local partition values "11" and "12" -> none within [2, 10] -> DISJOINT
+    disjoint_num2, overlap_num2 = DocSpecOverlayAdapter.classify_shards([num_shard], {"part_id": {"11", "12"}})
+    assert len(disjoint_num2) == 1
+    assert len(overlap_num2) == 0
+
+    # 3. Empty local partition values -> cannot establish disjointness -> OVERLAP
+    disjoint_empty, overlap_empty = DocSpecOverlayAdapter.classify_shards([num_shard], {"part_id": set()})
+    assert len(disjoint_empty) == 0
+    assert len(overlap_empty) == 1
+
 
 def test_adapter_disjoint_overlay_sql_generation():
     """Verify build_disjoint_overlay_sql emits correct SQL with aliases, anti-join, and tombstones."""

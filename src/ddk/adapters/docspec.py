@@ -9,6 +9,7 @@ import math
 import os
 import re
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 from uuid import uuid4
@@ -261,8 +262,7 @@ class DocSpecAdapter:
                                        "Streamed witness bytes differ from their pinned reference.")
             return raw
         finally:
-            if out_path.exists():
-                out_path.unlink(missing_ok=True)
+            shutil.rmtree(folder, ignore_errors=True)
 
     def remote_publication(self, workspace, request, *, secret_env=None, cancel_event=None):
         """Execute shared remote publication, CAS pointer swap, reconciliation, restore, or readback."""

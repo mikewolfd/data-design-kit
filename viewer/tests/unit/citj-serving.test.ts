@@ -18,6 +18,11 @@ import {
   DEFAULT_DOCSPEC_SHA256,
   loadOperatorOwnerConfig,
 } from '../../src/server/docspec-owner';
+import {
+  clearParquetFooterCache,
+  getParquetFooterCacheSize,
+  queryRemoteParquetShards,
+} from '../../src/server/remote-parquet';
 
 function resolvePyarrowPython(): string {
   const candidates = [process.env.DDK_TEST_PYTHON, 'python3'].filter((v): v is string => Boolean(v));
@@ -896,5 +901,90 @@ pq.write_table(pa.table({
   } finally {
     await rangeSrv.close();
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('remote Parquet early exit avoids scanning trailing row groups and reuses cached footer', async () => {
+  const pythonBin = resolvePyarrowPython();
+  const root = await mkdtemp(join(tmpdir(), 'ddk-citj-earlyexit-'));
+  const remotePq = join(root, 'remote_multi_rg.parquet');
+
+  // Create Parquet file with 4 row groups (1000 rows each)
+  runPython(
+    pythonBin,
+    `
+import sys, pyarrow as pa, pyarrow.parquet as pq
+w = pq.ParquetWriter(sys.argv[1], pa.schema([("pk", pa.int64()), ("val", pa.string())]), compression="NONE")
+for rg in range(4):
+    w.write_table(pa.table({
+        "pk": list(range(rg * 1000, rg * 1000 + 1000)),
+        "val": [f"row-{rg}-{i}" for i in range(1000)],
+    }))
+w.close()
+`,
+    [remotePq],
+  );
+
+  const { readFileSync } = await import('node:fs');
+  const remoteBytes = readFileSync(remotePq);
+  const rangeSrv = startRangeServer(remoteBytes);
+  const remoteUrl = await rangeSrv.listen();
+
+  try {
+    clearParquetFooterCache();
+    assert.equal(getParquetFooterCacheSize(), 0);
+
+    // 1. Unsorted read with limit: 5 should exit early after row group 0
+    const out1 = await queryRemoteParquetShards({
+      shards: [{ url: remoteUrl, byteSize: remoteBytes.length }],
+      limit: 5,
+      offset: 0,
+      deadline: Date.now() + 10000,
+      allowInsecureHttp: true,
+    });
+    assert.equal(out1.outcome, 'more');
+    assert.equal(out1.rows.length, 5);
+    assert.equal(out1.hasMore, true);
+    assert.equal(out1.totalMatched, 5);
+    // Verified: Only 1 row group scanned, remaining 3 trailing row groups were NOT scanned!
+    assert.equal(out1.telemetry.rowGroupsScanned, 1);
+    assert.equal(out1.telemetry.rowGroupsTotal, 4);
+    assert.ok(getParquetFooterCacheSize() >= 1, 'Footer metadata should be cached');
+
+    const reqsAfterFirst = rangeSrv.getRequests();
+    assert.equal(reqsAfterFirst, 3, 'Initial read should perform 1 tail and 2 column data requests');
+
+    // 2. Second read (page 2) should hit footer cache without refetching tail
+    const out2 = await queryRemoteParquetShards({
+      shards: [{ url: remoteUrl, byteSize: remoteBytes.length }],
+      limit: 5,
+      offset: 5,
+      deadline: Date.now() + 10000,
+      allowInsecureHttp: true,
+    });
+    assert.equal(out2.outcome, 'more');
+    assert.equal(out2.rows.length, 5);
+    assert.equal(out2.hasMore, true);
+    assert.equal(out2.telemetry.rowGroupsScanned, 1);
+
+    const reqsAfterSecond = rangeSrv.getRequests();
+    // Cache hit: only fetched the 2 column data ranges, no tail range fetch!
+    assert.equal(reqsAfterSecond - reqsAfterFirst, 2, 'Repeated read should only fetch column data ranges, not tail');
+
+    // 3. Compare with sorted query: must scan all 4 row groups to establish order
+    const outSorted = await queryRemoteParquetShards({
+      shards: [{ url: remoteUrl, byteSize: remoteBytes.length }],
+      sort: [{ column: 'pk', direction: 'asc' }],
+      limit: 5,
+      offset: 0,
+      deadline: Date.now() + 10000,
+      allowInsecureHttp: true,
+    });
+    assert.equal(outSorted.rows.length, 5);
+    assert.equal(outSorted.telemetry.rowGroupsScanned, 4, 'Sorted query must scan all row groups');
+  } finally {
+    await rangeSrv.close();
+    await rm(root, { recursive: true, force: true });
+    clearParquetFooterCache();
   }
 });

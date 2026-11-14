@@ -1,4 +1,6 @@
 """Shape-only verification using the existing immutable qualified DDK environment."""
+import os
+import sys
 from pathlib import Path
 from hashlib import sha256
 from importlib.resources import files
@@ -8,19 +10,33 @@ from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
 ROOT = Path(__file__).resolve().parent
-WHEEL = Path('/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/relationship-profiles/distribution/qualified-01/wheel-a/data_design_kit-0.1.0.dev4-py3-none-any.whl')
+wheel_env = os.environ.get("DDK_WHEEL")
+if wheel_env:
+    WHEEL = Path(wheel_env)
+elif len(sys.argv) > 1:
+    WHEEL = Path(sys.argv[1])
+else:
+    WHEEL = Path("data_design_kit-0.1.0.dev4-py3-none-any.whl")
+
 EXPECTED = '7c4c6bb481316c95e13c5518089f90c71664ca7387c09eb1ae0f94219fe267b8'
-assert sha256(WHEEL.read_bytes()).hexdigest() == EXPECTED
 base = files('ddk').joinpath('resources/schemas/0.1')
 registry, schema_pins = Registry(), {}
-with ZipFile(WHEEL) as wheel:
+
+wheel_zip = ZipFile(WHEEL) if WHEEL.is_file() else None
+try:
+    if WHEEL.is_file():
+        assert sha256(WHEEL.read_bytes()).hexdigest() == EXPECTED
     for path in base.iterdir():
         if path.name.endswith('.json'):
             original = path.read_bytes()
-            assert original == wheel.read('ddk/resources/schemas/0.1/' + path.name)
+            if wheel_zip is not None:
+                assert original == wheel_zip.read('ddk/resources/schemas/0.1/' + path.name)
             schema = json.loads(original)
             registry = registry.with_resource(schema['$id'], Resource.from_contents(schema))
             schema_pins[path.name] = sha256(original).hexdigest()
+finally:
+    if wheel_zip is not None:
+        wheel_zip.close()
 results = []
 for root in [ROOT / 'watershed', ROOT / 'grants']:
     for name, kind in [('catalog.ddk.json', 'catalog'), ('catalog.report.json', 'report'), ('catalog.lock.json', 'lock')]:

@@ -179,11 +179,32 @@ class DocSpecOverlayAdapter:
             is_disjoint = False
             for col, bound in bounds.items():
                 local_vals = local_partition_values.get(col)
-                if local_vals is not None:
-                    # If local active has no matching values for this column's bound range
+                if local_vals:
                     b_min = bound.get("min")
                     b_max = bound.get("max")
-                    if b_min == b_max and b_min not in local_vals:
+                    if b_min is None or b_max is None:
+                        continue
+                    col_overlaps = False
+                    try:
+                        min_num = float(b_min) if ("." in str(b_min) or "e" in str(b_min).lower()) else int(b_min)
+                        max_num = float(b_max) if ("." in str(b_max) or "e" in str(b_max).lower()) else int(b_max)
+                        for lv in local_vals:
+                            try:
+                                lv_num = float(lv) if ("." in str(lv) or "e" in str(lv).lower()) else int(lv)
+                                if min_num <= lv_num <= max_num:
+                                    col_overlaps = True
+                                    break
+                            except (ValueError, TypeError):
+                                if str(b_min) <= str(lv) <= str(b_max):
+                                    col_overlaps = True
+                                    break
+                    except (ValueError, TypeError):
+                        for lv in local_vals:
+                            if str(b_min) <= str(lv) <= str(b_max):
+                                col_overlaps = True
+                                break
+
+                    if not col_overlaps:
                         is_disjoint = True
                         break
             if is_disjoint:

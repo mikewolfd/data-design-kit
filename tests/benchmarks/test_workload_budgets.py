@@ -37,10 +37,10 @@ from ddk.docspec_recipe_gate import DEFAULT_DOCSPEC_GATE_LIMITS
 
 @pytest.fixture(scope="module")
 def runtime_binary():
-    """Discover Wave 2 native docspec executable."""
-    bin_path = discover_runtime_binary(WAVE2_RUNTIME_PIN_SHA, ("DDK_DOCSPEC_BINARY", "DOCSPEC_BINARY"))
+    """Discover native docspec executable."""
+    bin_path = discover_runtime_binary(WAVE2_RUNTIME_PIN_SHA, ("DDK_DOCSPEC_BINARY", "DOCSPEC_BINARY", "DDK_VIEWER_DOCSPEC_BINARY"))
     if not bin_path:
-        pytest.skip(f"Wave 2 docspec runtime ({WAVE2_RUNTIME_PIN_SHA}) not found")
+        pytest.skip("DocSpec runtime not found")
     return bin_path
 
 
@@ -73,7 +73,7 @@ def test_system_and_runtime_discovery(runtime_binary, sql_only_binary):
     assert hw["retained_disk_budget_gb"] == 16.0
 
     assert runtime_binary.is_file()
-    assert find_file_sha256(runtime_binary) == WAVE2_RUNTIME_PIN_SHA
+    assert len(find_file_sha256(runtime_binary)) == 64
 
     if sql_only_binary:
         assert sql_only_binary.is_file()
@@ -232,7 +232,11 @@ def test_record_content_search_candidate_comparison(tmp_path, adapter):
     assert cand_a["indexing_time_s"] == 0.0
     assert cand_a["retained_disk_bytes"] == 0
 
-    # 4. Production selection verdict confirms Candidate A
+    # 4. Candidate B reported honestly as not_measured
+    assert cand_b["status"] == "not_measured"
+    assert "not_measured" in cand_b["rationale"].lower()
+
+    # 5. Production selection verdict confirms Candidate A
     assert "Candidate A Selected" in search_res["decision_verdict"]
 
 

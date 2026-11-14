@@ -17,7 +17,12 @@ export function AvailabilityPanel({
     (snapshot.catalog.extensions?.['urn:ddk:availability'] as any) ??
     {};
 
-  const summary = summaries[versionId] as AvailabilitySummary | undefined;
+  let summary: AvailabilitySummary | undefined;
+  if (Array.isArray(summaries)) {
+    summary = summaries.find((s: any) => s?.versionId === versionId || s?.sourceVersion === versionId);
+  } else if (summaries && typeof summaries === 'object') {
+    summary = summaries[versionId] as AvailabilitySummary | undefined;
+  }
   if (!summary) return null;
 
   const fieldEntries = Object.entries(summary.fieldAvailability ?? {});
