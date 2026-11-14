@@ -13,8 +13,9 @@ PROJECT = ROOT / "examples/commerce/project.ddk.json"
 
 
 def invoke(*args):
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
     return subprocess.run([sys.executable, "-m", "ddk", *map(str, args), "--format", "json"],
-                          capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+                          capture_output=True, text=True, env={**env, "PYTHONDONTWRITEBYTECODE": "1"})
 
 
 def test_cli_has_one_json_report_and_distinct_exit_codes(tmp_path):

@@ -1,0 +1,11 @@
+--- vendor/odcs/3.2.0/odcs-json-schema.json
++++ vendor/odcs/3.2.0-release/odcs-json-schema.json
+@@ -2892,7 +2892,7 @@
+     "DataQualityOperators": {
+       "type": "object",
+       "description": "Common comparison operators for data quality checks.",
+-      "anyOf": [
++      "oneOf": [
+         {
+           "properties": {
+             "mustBe": {

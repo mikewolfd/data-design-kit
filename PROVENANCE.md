@@ -12,7 +12,7 @@ The runtime integration amendments were independently authored from the user's a
 
 ## Public upstream material included
 
-`vendor/odcs/3.2.0/odcs-json-schema.json` and its sibling `LICENSE` come from Bitol's public Open Data Contract Standard development commit `448f7b93329ece7827897d7dd51e827a3e279460`. This revision fixes combined quality operators in the 3.2.0 schema. The original `v3.2.0` release files remain in `vendor/odcs/3.2.0-release/` as comparison evidence. Exact source URLs, upstream Git blob identifiers, retrieval date, and SHA-256 digests are in `docs/upstream-artifacts.json`.
+`vendor/odcs/3.2.0/odcs-json-schema.json` and its sibling `LICENSE` come from Bitol's public Open Data Contract Standard development commit `448f7b93329ece7827897d7dd51e827a3e279460`. This revision fixes combined quality operators in the 3.2.0 schema. The original `v3.2.0` release schema difference is recorded in `vendor/odcs/3.2.0-release/odcs-json-schema.patch` alongside its `LICENSE` as comparison evidence, reconstructing the published release bytes identically. Exact source URLs, upstream Git blob identifiers, retrieval date, and SHA-256 digests are in `docs/upstream-artifacts.json`.
 
 The catalog additions use independently authored commerce definitions, metadata, and event examples. They incorporate reviewed requirements from SpicyRegs and congressional-tech. The pilot plan describes source semantics and existing owners. It supplies no executed pilot or runtime evidence.
 
