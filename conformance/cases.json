@@ -5222,6 +5222,36 @@
       }
     },
     {
+      "id": "CASE-CATALOG-008-SERIES-ORDERING",
+      "requirements": [
+        "DDK-CATALOG-008"
+      ],
+      "profile": "catalog.dcat",
+      "runtimeStatus": "planned",
+      "scenario": "Periodic dataset editions represent as DCAT 3 dcat:DatasetSeries with dcat:inSeries, dcat:prev/dcat:previousVersion predecessor links, dcat:first, and dcat:last, determined strictly by declared edition ordering.",
+      "expected": {
+        "decision": "passed",
+        "checkStatus": "passed",
+        "exitCode": 0,
+        "diagnostic": null
+      }
+    },
+    {
+      "id": "CASE-CATALOG-008-SERIES-AMBIGUOUS",
+      "requirements": [
+        "DDK-CATALOG-008"
+      ],
+      "profile": "catalog.dcat",
+      "runtimeStatus": "planned",
+      "scenario": "Missing, tied, or contradictory edition metadata refuses admission rather than inventing an edition ordering or publisher selection.",
+      "expected": {
+        "decision": "failed",
+        "checkStatus": "failed",
+        "exitCode": 1,
+        "diagnostic": "CATALOG-SERIES-ORDER-AMBIGUOUS"
+      }
+    },
+    {
       "id": "CASE-CATALOG-010-PEER-IMPACT",
       "requirements": [
         "DDK-CATALOG-010",

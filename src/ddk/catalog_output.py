@@ -245,6 +245,11 @@ def public_view(catalog, policy, details_key):
             unknown_origins.append(aliases[alias])
         dataset["alias"] = aliases[alias]
         public_dataset(dataset, policy)
+        if dataset.get("series"):
+            if dataset["series"]["id"] not in ids:
+                dataset.pop("series", None)
+            elif not policy["descriptions"]:
+                dataset["series"].pop("title", None)
         if not policy["descriptions"]:
             for key in ("title", "rowMeaning"):
                 dataset.pop(key, None)
@@ -256,6 +261,25 @@ def public_view(catalog, policy, details_key):
         definition["source"] = _hide_uri(definition["source"], policy["evidence"])
         datasets.append(dataset)
     view["datasets"] = datasets
+    if "series" in view:
+        public_series = []
+        for s in view["series"]:
+            if s["id"] not in ids:
+                continue
+            item = deepcopy(s)
+            if not policy["descriptions"]:
+                item.pop("title", None)
+            item["members"] = [
+                {"dataset": aliases[m["dataset"]], "edition": m["edition"]}
+                for m in s["members"]
+                if m["dataset"] in aliases
+            ]
+            if item["members"]:
+                public_series.append(item)
+        if public_series:
+            view["series"] = public_series
+        else:
+            view.pop("series", None)
     details = view["extensions"][details_key]
     authored_details = catalog.get("extensions", {}).get(details_key, {})
     dataset_ids = {row["id"]: row["alias"] for row in catalog["datasets"]}

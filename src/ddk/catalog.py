@@ -128,6 +128,40 @@ def _check_public_no_local_leak(catalog, files, policy):
         scan(data.decode("utf-8", errors="replace"), f"companion {path}")
 
 
+def edition_sort_key(edition):
+    """Deterministic, unambiguous sort key for declared dataset editions.
+
+    Category 0: Numeric integers/floats (or integer strings like "2020", "2022")
+    Category 1: Periodic year ranges (e.g. "2020-2021", "2022-2023", "2020/2021")
+    Category 2: ISO dates (e.g. "2020-01-01", "2022-01-01")
+    Category 3: Ordinal terms or congress numbers (e.g. "116th", "117th", "118th")
+    Category 4: Plain strings
+    """
+    if isinstance(edition, bool):
+        raise TypeError("Boolean is not a valid edition")
+    if isinstance(edition, (int, float)):
+        return (0, float(edition), 0)
+    if isinstance(edition, str):
+        val = edition.strip()
+        if not val:
+            raise ValueError("Empty edition string")
+        if re.fullmatch(r"-?\d+", val):
+            return (0, float(val), 0)
+        m = re.fullmatch(r"(\d{4})[-/](\d{4})", val)
+        if m:
+            start, end = int(m.group(1)), int(m.group(2))
+            if start > end:
+                raise ValueError(f"Inverted interval in edition: {val}")
+            return (1, start, end)
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", val):
+            return (2, val, 0)
+        m_ord = re.fullmatch(r"(\d+)(?:st|nd|rd|th)(?:\s+Congress)?", val, re.IGNORECASE)
+        if m_ord:
+            return (3, int(m_ord.group(1)), 0)
+        return (4, val, 0)
+    raise TypeError(f"Unsupported edition type: {type(edition)}")
+
+
 @dataclass(frozen=True)
 class CatalogResult:
     """One assembly's report, admitted view, and exact retained companion bytes.
@@ -204,6 +238,8 @@ class Assembly:
         self.peers = {}
         self.paired_public_peers = {}
         self.unbound_peers = {}
+        self.series = {}
+        self.declared_series_members = []
 
     def bind_imports(self, peer_catalogs):
         for _namespace, document in sorted(self.inventory.projects.items()):
@@ -362,6 +398,7 @@ class Assembly:
         for artifact in self.inventory.artifacts.values():
             if artifact.kind == "dataset" and artifact.registration.get("catalogId"):
                 self.dataset(artifact)
+        self.resolve_series()
         return products
 
     def dataset(self, artifact):
@@ -392,6 +429,146 @@ class Assembly:
         self.dataset_schemas[artifact.alias] = selected
         self.origin_evidence(artifact, result)
         self.method_column(artifact, selected, result)
+        self.admit_series(artifact, selected, result)
+
+    def admit_series(self, artifact, selected, result):
+        """Admit declared series membership and edition metadata from maintained definition sources."""
+        reg_series = artifact.registration.get("series")
+        odcs_series_list = ddk_annotations(selected, "series")
+        if len(odcs_series_list) > 1:
+            raise CatalogError("CATALOG-SERIES-CONFLICT",
+                               f"Dataset {artifact.alias!r} has multiple series annotations.")
+        odcs_series = odcs_series_list[0] if odcs_series_list else None
+
+        if reg_series is not None and odcs_series is not None:
+            reg_id = reg_series.get("id") if isinstance(reg_series, dict) else reg_series
+            odcs_id = odcs_series.get("id") if isinstance(odcs_series, dict) else odcs_series
+            reg_ed = reg_series.get("edition") if isinstance(reg_series, dict) else None
+            odcs_ed = odcs_series.get("edition") if isinstance(odcs_series, dict) else None
+            if reg_id != odcs_id or (reg_ed is not None and odcs_ed is not None and reg_ed != odcs_ed):
+                raise CatalogError("CATALOG-SERIES-CONFLICT",
+                                   f"Dataset {artifact.alias!r} has conflicting series declarations.")
+
+        series_decl = reg_series if reg_series is not None else odcs_series
+        if series_decl is None:
+            return
+
+        if isinstance(series_decl, str):
+            series_id = series_decl
+            edition = None
+            title = None
+        elif isinstance(series_decl, dict):
+            series_id = series_decl.get("id")
+            edition = series_decl.get("edition")
+            title = series_decl.get("title")
+        else:
+            raise CatalogError("CATALOG-SERIES-CONFLICT",
+                               f"Dataset {artifact.alias!r} has invalid series declaration.")
+
+        if not isinstance(series_id, str) or not series_id.strip():
+            raise CatalogError("CATALOG-SERIES-CONFLICT",
+                               f"Dataset {artifact.alias!r} series ID must be a non-empty string.")
+
+        record = {"id": series_id}
+        if edition is not None:
+            record["edition"] = edition
+        if title:
+            record["title"] = title
+
+        result["series"] = record
+        self.declared_series_members.append({
+            "alias": artifact.alias,
+            "id": result["id"],
+            "series_id": series_id,
+            "edition": edition,
+            "title": title,
+        })
+
+    def resolve_series(self):
+        """Validate, sort and index declared dataset series strictly from declared edition metadata."""
+        root_catalog = self.inventory.root.value.get("catalog", {})
+        if isinstance(root_catalog, dict) and "series" in root_catalog:
+            for s in root_catalog["series"]:
+                series_id = s.get("id")
+                if not isinstance(series_id, str) or not series_id.strip():
+                    raise CatalogError("CATALOG-SERIES-CONFLICT", "Series configuration must declare a non-empty ID.")
+                title = s.get("title")
+                for member in s.get("members", ()):
+                    ds_alias = member.get("dataset")
+                    edition = member.get("edition")
+                    if ds_alias not in self.datasets:
+                        raise CatalogError("CATALOG-SERIES-CONFLICT", f"Series {series_id!r} references unknown dataset {ds_alias!r}.")
+                    existing = next((m for m in self.declared_series_members if m["alias"] == ds_alias), None)
+                    if existing is not None:
+                        if existing["series_id"] != series_id or (edition is not None and existing["edition"] != edition):
+                            raise CatalogError("CATALOG-SERIES-CONFLICT", f"Dataset {ds_alias!r} has conflicting series declarations.")
+                    else:
+                        ds_rec = {"id": series_id}
+                        if edition is not None:
+                            ds_rec["edition"] = edition
+                        if title:
+                            ds_rec["title"] = title
+                        self.datasets[ds_alias]["series"] = ds_rec
+                        self.declared_series_members.append({
+                            "alias": ds_alias,
+                            "id": self.datasets[ds_alias]["id"],
+                            "series_id": series_id,
+                            "edition": edition,
+                            "title": title,
+                        })
+
+        if not self.declared_series_members:
+            return
+
+        series_by_id = defaultdict(list)
+        for m in self.declared_series_members:
+            series_by_id[m["series_id"]].append(m)
+
+        for series_id, members in series_by_id.items():
+            titles = {m["title"] for m in members if m.get("title")}
+            if len(titles) > 1:
+                raise CatalogError("CATALOG-SERIES-CONFLICT",
+                                   f"Series {series_id!r} has conflicting titles: {sorted(titles)}.")
+            series_title = next(iter(titles), None)
+
+            # Check for missing edition metadata
+            for m in members:
+                if m.get("edition") is None or (isinstance(m["edition"], str) and not m["edition"].strip()):
+                    raise CatalogError("CATALOG-SERIES-ORDER-AMBIGUOUS",
+                                       f"Series {series_id!r} member {m['alias']!r} has missing edition metadata.")
+
+            keyed_members = []
+            for m in members:
+                try:
+                    key = edition_sort_key(m["edition"])
+                except (ValueError, TypeError) as exc:
+                    raise CatalogError("CATALOG-SERIES-CONFLICT",
+                                       f"Series {series_id!r} member {m['alias']!r} has contradictory edition metadata {m['edition']!r}.") from exc
+                keyed_members.append((key, m))
+
+            categories = {k[0] for k, _ in keyed_members}
+            if len(categories) > 1:
+                raise CatalogError("CATALOG-SERIES-CONFLICT",
+                                   f"Series {series_id!r} has contradictory edition formats: {[m['edition'] for m in members]}.")
+
+            seen_keys = {}
+            for key, m in keyed_members:
+                if key in seen_keys:
+                    other = seen_keys[key]
+                    raise CatalogError("CATALOG-SERIES-ORDER-AMBIGUOUS",
+                                       f"Series {series_id!r} has tied edition metadata {m['edition']!r} for members {other['alias']!r} and {m['alias']!r}.")
+                seen_keys[key] = m
+
+            keyed_members.sort(key=lambda pair: pair[0])
+            sorted_members = [pair[1] for pair in keyed_members]
+
+            series_entry = {
+                "id": series_id,
+                "members": [{"dataset": m["alias"], "edition": m["edition"]} for m in sorted_members],
+            }
+            if series_title:
+                series_entry["title"] = series_title
+            self.series[series_id] = series_entry
 
     def origin_evidence(self, artifact, result):
         """DDK-CATALOG-003: `derived` lacks the rule-or-person detail, and a model needs its method record."""
@@ -1133,6 +1310,7 @@ class Assembly:
             "recipes": [recipe for recipe, _ in self.queries.values()],
             "productions": list(self.productions.values()), "files": [], "concepts": self.concepts(),
             **{section: self.metadata.observations[section] if self.metadata else [] for section in SECTIONS},
+            **({"series": [self.series[k] for k in sorted(self.series)]} if self.series else {}),
             "extensions": {DETAILS: details},
         }
         for section in (*SECTIONS, "products", "datasets", "identities", "relationships", "recipes", "productions"):

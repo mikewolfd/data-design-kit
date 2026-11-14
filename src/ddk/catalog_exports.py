@@ -147,6 +147,70 @@ def dcat_graph(catalog):
                                         "@type": "http://www.w3.org/2001/XMLSchema#dateTime"},
             }
         graph[identifier] = node
+
+    series_list = list(catalog.get("series", ()))
+    if not series_list:
+        ds_series = defaultdict(list)
+        for ds in datasets.values():
+            if ds.get("series"):
+                s_rec = ds["series"]
+                ds_series[s_rec["id"]].append((ds, s_rec))
+        if ds_series:
+            from .catalog import edition_sort_key
+            for s_id, items in ds_series.items():
+                for ds, s_rec in items:
+                    if s_rec.get("edition") is None or (isinstance(s_rec["edition"], str) and not s_rec["edition"].strip()):
+                        raise CatalogError("CATALOG-SERIES-ORDER-AMBIGUOUS", f"Series {s_id!r} member has missing edition.")
+                keyed = []
+                for ds, s_rec in items:
+                    try:
+                        k = edition_sort_key(s_rec["edition"])
+                    except (ValueError, TypeError) as exc:
+                        raise CatalogError("CATALOG-SERIES-CONFLICT", f"Series {s_id!r} has contradictory edition metadata.") from exc
+                    keyed.append((k, ds, s_rec))
+                categories = {k[0] for k, _, _ in keyed}
+                if len(categories) > 1:
+                    raise CatalogError("CATALOG-SERIES-CONFLICT", f"Series {s_id!r} has contradictory edition formats.")
+                ed_keys = {}
+                for k, ds, s_rec in keyed:
+                    if k in ed_keys:
+                        raise CatalogError("CATALOG-SERIES-ORDER-AMBIGUOUS", f"Series {s_id!r} has tied edition metadata.")
+                    ed_keys[k] = ds
+                keyed.sort(key=lambda x: x[0])
+                titles = {s_rec.get("title") for _, _, s_rec in keyed if s_rec.get("title")}
+                s_entry = {
+                    "id": s_id,
+                    "members": [{"dataset": ds["alias"], "edition": s_rec["edition"]} for _, ds, s_rec in keyed],
+                }
+                if titles:
+                    s_entry["title"] = next(iter(titles))
+                series_list.append(s_entry)
+
+    for s in series_list:
+        series_id = s["id"]
+        members = [m for m in s.get("members", ()) if m.get("dataset") in datasets]
+        if not members:
+            continue
+        first_ds_id = datasets[members[0]["dataset"]]["id"]
+        last_ds_id = datasets[members[-1]["dataset"]]["id"]
+        series_node = {
+            "@id": series_id,
+            "@type": "dcat:DatasetSeries",
+            "dcat:first": _ref(first_ds_id),
+            "dcat:last": _ref(last_ds_id),
+        }
+        if "title" in s:
+            series_node["dcterms:title"] = s["title"]
+        graph[series_id] = series_node
+
+        for i, member in enumerate(members):
+            ds_id = datasets[member["dataset"]]["id"]
+            if ds_id in graph:
+                graph[ds_id]["dcat:inSeries"] = _ref(series_id)
+                if i > 0:
+                    prev_ds_id = datasets[members[i - 1]["dataset"]]["id"]
+                    graph[ds_id]["dcat:prev"] = _ref(prev_ds_id)
+                    graph[ds_id]["dcat:previousVersion"] = _ref(prev_ds_id)
     for version in catalog["versions"]:
         identifier = version["id"]
         native_value = version.get("reference", {}).get("value")

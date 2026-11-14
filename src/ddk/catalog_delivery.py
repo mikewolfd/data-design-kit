@@ -249,6 +249,14 @@ def verify_catalog_pair(public, local):
                    if all(row.get(key) == source.get(key) for key in selection_keys)]
         _need(len(matches) == 1, "Paired selection changed its authority, purpose, release or observation")
     _verify_paired_concepts(p, q, aliases, peer_public_to_local)
+    if "series" in p:
+        local_series = {s["id"]: s for s in q.get("series", ())}
+        for row in p["series"]:
+            _need(row["id"] in local_series, "Paired series missing in local catalog")
+            source = local_series[row["id"]]
+            mapped_members = [{"dataset": aliases[m["dataset"]], "edition": m["edition"]}
+                              for m in source["members"] if m["dataset"] in aliases]
+            _need(row["members"] == mapped_members, "Paired series members changed")
     _need(p.get("currentSelection") == q.get("currentSelection"),
           "Paired catalogs request different current selections")
     return deepcopy(aliases)

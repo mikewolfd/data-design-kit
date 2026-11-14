@@ -1846,6 +1846,31 @@
       "evidence": "RDFLib verifies dcat:byteSize (xsd:decimal), dcterms:issued, dcterms:modified, and dcterms:temporal PeriodOfTime dcat:startDate/endDate across DCAT and graph exports."
     },
     {
+      "id": "CASE-CATALOG-008-SERIES-ORDERING",
+      "profile": "catalog.dcat",
+      "status": "verified",
+      "expectedDecision": "passed",
+      "expectedDiagnostic": null,
+      "tests": [
+        "tests/catalog/test_catalog_graph.py::test_annual_dataset_series_sparql_reader_and_ordering",
+        "tests/catalog/test_catalog_graph.py::test_biennial_dataset_series_sparql_reader_and_odcs_annotations",
+        "tests/catalog/test_catalog_graph.py::test_series_order_and_timestamp_neutrality",
+        "tests/catalog/test_catalog_graph.py::test_public_disclosed_series_graph_reader"
+      ],
+      "evidence": "SPARQL graph queries and catalog checks verify DCAT 3 dcat:DatasetSeries, dcat:inSeries, dcat:prev/dcat:previousVersion, dcat:first, dcat:last, timestamp/declaration-order neutrality, and public disclosure filtering."
+    },
+    {
+      "id": "CASE-CATALOG-008-SERIES-AMBIGUOUS",
+      "profile": "catalog.dcat",
+      "status": "verified",
+      "expectedDecision": "failed",
+      "expectedDiagnostic": "CATALOG-SERIES-ORDER-AMBIGUOUS",
+      "tests": [
+        "tests/catalog/test_catalog_graph.py::test_series_negative_cases_missing_tied_contradictory"
+      ],
+      "evidence": "Assembly check diagnostics verify refusal with CATALOG-SERIES-ORDER-AMBIGUOUS on missing or tied editions, and CATALOG-SERIES-CONFLICT on contradictory formats, titles, or definitions."
+    },
+    {
       "id": "CASE-CATALOG-010-PEER-IMPACT",
       "profile": "catalog",
       "status": "verified",
