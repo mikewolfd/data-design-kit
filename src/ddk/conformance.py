@@ -23,6 +23,7 @@ FIRST_RELEASE_PROFILES = {
     "execute.docspec-job", "plan.datafusion", "test.fixtures",
 }
 PROFILES = FIRST_RELEASE_PROFILES | {
+    "catalog.definitions", "catalog.definitions-only",
     "catalog.graph", "catalog.jobs", "catalog.recipes", "catalog.rml",
     "files.frictionless", "ingest.dlt", "runtime.docspec-managed",
     "plan.substrait-validator", "test.portability",

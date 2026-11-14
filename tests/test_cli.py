@@ -10,11 +10,19 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = ROOT / "examples/commerce/project.ddk.json"
+LAYERED_PROJECT = ROOT / "examples/layered/project.ddk.json"
+DEFAULT_NATIVE = "/Users/mikewolfd/Work/artifacts/docspec-runtime/darwin-arm64/b3a5d49dc951f4cb2826df10f5bd5eeff5c3f7526f553858ffcd6be09ed09a47/docspec"
+DEFAULT_SQL_ONLY = "/Users/mikewolfd/Work/artifacts/ddk-stack-20261105/runtime/docspec-ddk-final-sql-only"
+DEFAULT_PYTHON = sys.executable
 
 
-def invoke(*args):
+def invoke(*args, env=None):
+    base_env = os.environ
+    if args and (args[0] == "lock" or "--lock" in args or "--locked" in args):
+        base_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
     return subprocess.run([sys.executable, "-m", "ddk", *map(str, args), "--format", "json"],
-                          capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+                          capture_output=True, text=True,
+                          env={**base_env, **(env or {}), "PYTHONDONTWRITEBYTECODE": "1"})
 
 
 def test_cli_has_one_json_report_and_distinct_exit_codes(tmp_path):
@@ -125,7 +133,7 @@ def _native_limits(tmp_path):
 
 
 def test_cli_004_two_exports_preserve_previous_complete_bundle(tmp_path):
-    binary = os.environ.get("DDK_DOCSPEC_SQL_ONLY_BINARY")
+    binary = os.environ.get("DDK_DOCSPEC_SQL_ONLY_BINARY") or DEFAULT_SQL_ONLY
     if not binary:
         pytest.skip("Set DDK_DOCSPEC_SQL_ONLY_BINARY to the pinned build without Substrait")
     output = tmp_path / "bundle"
@@ -145,7 +153,7 @@ def test_cli_004_two_exports_preserve_previous_complete_bundle(tmp_path):
 
 
 def test_managed_cli_prior_receipt_refuses_cross_dataset_before_submission(tmp_path):
-    binary = os.environ.get("DDK_DOCSPEC_BINARY")
+    binary = os.environ.get("DDK_DOCSPEC_BINARY") or DEFAULT_NATIVE
     if not binary:
         pytest.skip("Set DDK_DOCSPEC_BINARY to the pinned native build")
     workspace = tmp_path / "host"
@@ -170,8 +178,8 @@ def test_managed_cli_prior_receipt_refuses_cross_dataset_before_submission(tmp_p
 def test_safe_002_structured_parameters_and_secret_evidence(tmp_path, monkeypatch):
     import shutil
 
-    binary = os.environ.get("DDK_DOCSPEC_BINARY")
-    tool_python = os.environ.get("DDK_NATIVE_PYTHON")
+    binary = os.environ.get("DDK_DOCSPEC_BINARY") or DEFAULT_NATIVE
+    tool_python = os.environ.get("DDK_NATIVE_PYTHON") or DEFAULT_PYTHON
     if not binary or not tool_python:
         pytest.skip("Set DDK_DOCSPEC_BINARY and DDK_NATIVE_PYTHON to run bounded SQL with quality")
     commerce = tmp_path / "commerce"
@@ -217,7 +225,7 @@ def test_safe_002_structured_parameters_and_secret_evidence(tmp_path, monkeypatc
 def test_build_rejects_reordered_output_fields_before_replacing_bundle(tmp_path):
     import shutil
 
-    binary = os.environ.get("DDK_DOCSPEC_SQL_ONLY_BINARY")
+    binary = os.environ.get("DDK_DOCSPEC_SQL_ONLY_BINARY") or DEFAULT_SQL_ONLY
     if not binary:
         pytest.skip("Set DDK_DOCSPEC_SQL_ONLY_BINARY to the pinned build without Substrait")
     commerce = tmp_path / "commerce"
@@ -236,8 +244,8 @@ def test_build_rejects_reordered_output_fields_before_replacing_bundle(tmp_path)
 
 
 def test_sql_only_runtime_executes_authored_fixture(tmp_path):
-    binary = os.environ.get("DDK_DOCSPEC_SQL_ONLY_BINARY")
-    tool_python = os.environ.get("DDK_NATIVE_PYTHON")
+    binary = os.environ.get("DDK_DOCSPEC_SQL_ONLY_BINARY") or DEFAULT_SQL_ONLY
+    tool_python = os.environ.get("DDK_NATIVE_PYTHON") or DEFAULT_PYTHON
     if not binary or not tool_python:
         pytest.skip("Set DDK_DOCSPEC_SQL_ONLY_BINARY and DDK_NATIVE_PYTHON")
     result = invoke("test", PROJECT, "--fixture", PROJECT.parent / "tests/revenue.fixture.ddk.json",
@@ -252,7 +260,7 @@ def test_sql_only_runtime_executes_authored_fixture(tmp_path):
 
 
 def test_build_preserves_unmanaged_and_modified_prior_bundle_contents(tmp_path):
-    binary = os.environ.get("DDK_DOCSPEC_SQL_ONLY_BINARY")
+    binary = os.environ.get("DDK_DOCSPEC_SQL_ONLY_BINARY") or DEFAULT_SQL_ONLY
     if not binary:
         pytest.skip("Set DDK_DOCSPEC_SQL_ONLY_BINARY to the pinned build without Substrait")
     output = tmp_path / "bundle"
@@ -276,7 +284,7 @@ def test_build_preserves_unmanaged_and_modified_prior_bundle_contents(tmp_path):
 def test_declared_custom_function_without_runtime_implementation_is_not_run(tmp_path):
     import shutil
 
-    binary = os.environ.get("DDK_DOCSPEC_SQL_ONLY_BINARY")
+    binary = os.environ.get("DDK_DOCSPEC_SQL_ONLY_BINARY") or DEFAULT_SQL_ONLY
     if not binary:
         pytest.skip("Set DDK_DOCSPEC_SQL_ONLY_BINARY to the pinned SQL build")
     commerce = tmp_path / "commerce"
@@ -306,7 +314,7 @@ def test_bundle_interruption_after_native_binary_preserves_previous_outputs(tmp_
     from ddk.adapters.docspec import DocSpecAdapter
     from ddk.execution import build_project
 
-    binary = os.environ.get("DDK_DOCSPEC_BINARY")
+    binary = os.environ.get("DDK_DOCSPEC_BINARY") or DEFAULT_NATIVE
     if not binary:
         pytest.skip("Set DDK_DOCSPEC_BINARY to the pinned saved-plan build")
     runtime = DocSpecAdapter(binary, _native_limits(tmp_path), evidence_dir=tmp_path / "evidence")
@@ -331,3 +339,53 @@ def test_bundle_interruption_after_native_binary_preserves_previous_outputs(tmp_
     assert interrupted["operationalErrors"][0]["code"] == "EXEC-BUILD-INTERRUPTED"
     assert any(item["status"] == "not_run" and item["group"] == "plan.compile" for item in interrupted["checks"])
     assert {path.name: path.read_bytes() for path in bundle.iterdir()} == prior
+
+
+def test_cli_definitions_only_qualification_qualifies_unbuilt_layered_map(tmp_path):
+    out = tmp_path / "out"
+    res = invoke("catalog", LAYERED_PROJECT, "--output", out, "--require", "catalog.definitions")
+    assert res.returncode == 0, res.stdout
+    report = json.loads(res.stdout)
+    assert report["decision"] == "passed"
+    assert "catalog.definitions" in report["coverage"]["completedProfiles"]
+    cat = json.loads((out / "catalog.ddk.json").read_text())
+    assert not cat.get("versions") and not cat.get("runs") and not cat.get("selections")
+    assert any("Definition-only catalog" in limit for limit in report["coverage"]["mappingLimits"])
+
+
+def test_cli_definitions_only_alias_catalog_definitions_only(tmp_path):
+    out = tmp_path / "out"
+    res = invoke("catalog", LAYERED_PROJECT, "--output", out, "--require", "catalog.definitions-only")
+    assert res.returncode == 0, res.stdout
+    report = json.loads(res.stdout)
+    assert report["decision"] == "passed"
+    assert "catalog.definitions" in report["coverage"]["completedProfiles"]
+
+
+def test_cli_definitions_only_fails_on_malformed_relationship(tmp_path):
+    import shutil
+    layered = tmp_path / "layered"
+    shutil.copytree(LAYERED_PROJECT.parent, layered)
+    # Inject incompatible types into capture contract so reading-file pairs string to date
+    cap_odcs = layered / "capture" / "captures.odcs.json"
+    doc = json.loads(cap_odcs.read_text())
+    doc["schema"][0]["properties"][0]["logicalType"] = "date"
+    doc["schema"][0]["properties"][0]["physicalType"] = "DATE"
+    cap_odcs.write_text(json.dumps(doc))
+    out = tmp_path / "out"
+    res = invoke("catalog", layered / "project.ddk.json", "--output", out, "--require", "catalog.definitions")
+    assert res.returncode == 1, res.stdout
+    report = json.loads(res.stdout)
+    assert report["decision"] == "failed"
+    assert any(c["group"] == "catalog.relationships" and c["status"] == "failed" for c in report["checks"])
+    assert any("CATALOG-KEY-TYPE" in str(c.get("diagnostics")) for c in report["checks"])
+
+
+def test_cli_full_qualification_on_unbuilt_map_yields_incomplete(tmp_path):
+    out = tmp_path / "out"
+    res = invoke("catalog", LAYERED_PROJECT, "--output", out, "--require", "catalog.qualification")
+    assert res.returncode == 2, res.stdout
+    report = json.loads(res.stdout)
+    assert report["decision"] == "incomplete"
+    assert any(c.get("group") == "catalog.qualification" and c.get("status") == "not_run" for c in report["checks"])
+

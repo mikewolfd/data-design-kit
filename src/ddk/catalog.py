@@ -41,13 +41,21 @@ EXPORTS = {
 }
 METADATA_ADAPTERS = {"local": LOCAL_ADAPTER, "example": EXAMPLE_ADAPTER,
                      "example-commerce-metadata": EXAMPLE_ADAPTER}
-GROUPS = ("catalog.assembly", "catalog.imports", "catalog.relationships", "catalog.qualification")
+DEFINITIONS_PROFILE = "catalog.definitions"
+DEFINITIONS_PROFILES = frozenset({
+    "catalog.definitions", "catalog.definitions-only", "definitions-only", "definitions",
+})
+GROUPS = (
+    "catalog.assembly", "catalog.imports", "catalog.relationships",
+    "catalog.qualification", DEFINITIONS_PROFILE, "catalog.definitions-only",
+)
 RECIPE_GROUP = "catalog.recipes"
 JOB_GROUP = "catalog.jobs"
 CHECK_IDS = {name: f"DDK-CATALOG-{number:03d}" for name, number in {
     "assembly": 7, "exports": 7, "metadata": 1, "products": 2, "datasets": 3, "concepts": 4,
     "relationships": 4, "qualification": 5, "catalog.dcat": 8, "lineage.openlineage": 9,
     "recipes": 11, "jobs": 12, "catalog.graph": 13, "catalog.rml": 14, "federation": 15,
+    "definitions": 7,
 }.items()}
 DETAILS = "urn:ddk:catalog:assembly"
 URL_CREDENTIAL_PATTERN = re.compile(r"https?://[^/\s:@\"']+:[^/\s@\"']+@")
@@ -313,14 +321,24 @@ class Assembly:
 
     def check(self, step, subject, error=None, *, path=None, required=None, evidence="inferred",
               related=(), evidence_records=(), severity=None):
+        definitions_requested = bool(set(self.report.required_groups) & DEFINITIONS_PROFILES)
+        definitions_group = next((g for g in self.report.required_groups if g in DEFINITIONS_PROFILES), DEFINITIONS_PROFILE)
         group = {"federation": "catalog.imports", "relationships": "catalog.relationships",
                  "qualification": "catalog.qualification", "recipes": RECIPE_GROUP, "jobs": JOB_GROUP,
                  "catalog.dcat": "catalog.dcat", "lineage.openlineage": "lineage.openlineage",
-                 "catalog.graph": "catalog.graph", "catalog.rml": "catalog.rml"}.get(step, "catalog.assembly")
+                 "catalog.graph": "catalog.graph", "catalog.rml": "catalog.rml",
+                 "definitions": definitions_group}.get(step, "catalog.assembly")
         status = error.status if error is not None else "passed"
         description = str(error) if error is not None else None
         if required is None:
-            required = group in self.report.required_groups or step not in {"relationships", "qualification"}
+            if step == "relationships" and definitions_requested:
+                required = True
+            elif step == "qualification":
+                required = "catalog.qualification" in self.report.required_groups
+            elif step == "definitions":
+                required = definitions_requested
+            else:
+                required = group in self.report.required_groups or step not in {"relationships", "qualification"}
         source = self.inventory.display_path(Path(path)) if path is not None else self.inventory.display_path(self.inventory.path)
         self.report.add(CHECK_IDS[step], group, subject, status, required=required, evidence=evidence,
                         reason=description if status in {"unknown", "not_run"} else None,
@@ -1510,6 +1528,18 @@ def assemble_catalog(project_path, *, metadata=None, metadata_adapter=None, expo
             group_checks = [item for item in report.checks if item["group"] == group_name and item["applicable"]]
             if group_checks and all(item["status"] == "passed" for item in group_checks):
                 report.completed_profiles.add(group_name)
+        definitions_checks = [
+            item for item in report.checks
+            if item["group"] in {
+                "core.documents", "core.references", "core.graph", "core.calls",
+                "core.datasets", "core.policies", "catalog.assembly",
+                "catalog.imports", "catalog.relationships",
+            } and item["applicable"]
+        ]
+        if definitions_checks and all(item["status"] == "passed" for item in definitions_checks):
+            report.completed_profiles.add(DEFINITIONS_PROFILE)
+            report.completed_profiles.add("catalog.definitions-only")
+            assembly.check("definitions", "catalog")
         step = "qualification"
         assembly.qualify()
         local_admitted = assembly.catalog
