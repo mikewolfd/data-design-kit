@@ -455,19 +455,32 @@ const FIXTURE_RECIPES = Object.freeze({
   },
 });
 
+function unavailableReason(error: ViewerError | Error | undefined, fallback: string): string {
+  if (!error) return fallback;
+  const message = error.message;
+  return message.startsWith('The configured local owner is unavailable:')
+    ? message
+    : `The configured local owner is unavailable: ${message}`;
+}
+
 /** Requests bind exact catalog bytes. Opaque cursors also bind the filter and page size. */
 export class CatalogAccess {
   private cursorKey = randomBytes(32);
   private fixture: FixtureReader;
   private activeOwners = 0;
   private deadlineMs: number;
+  private unavailableOwners: ReadonlyMap<string, ViewerError | Error>;
   constructor(
     private store: CatalogStore,
     private adapters: ReadonlyMap<string, OwnerAdapters> = new Map(),
-    options: { deadlineMs?: number } = {},
+    options: {
+      deadlineMs?: number;
+      unavailableOwners?: ReadonlyMap<string, ViewerError | Error>;
+    } = {},
   ) {
     this.fixture = new FixtureReader(store);
     this.deadlineMs = options.deadlineMs ?? LIMITS.deadlineMs;
+    this.unavailableOwners = options.unavailableOwners ?? new Map();
     if (
       !Number.isSafeInteger(this.deadlineMs) ||
       this.deadlineMs < 1 ||
@@ -478,6 +491,7 @@ export class CatalogAccess {
   private capabilities(snapshot: CatalogSnapshot): CatalogSnapshot {
     if (snapshot.mode === 'fixture') return snapshot;
     const owner = this.adapters.get(snapshot.id);
+    const unavailable = this.unavailableOwners.get(snapshot.id);
     return {
       ...snapshot,
       capabilities: {
@@ -496,8 +510,10 @@ export class CatalogAccess {
           : {}),
         ...(!owner?.reader && !owner?.query
           ? {
-              reason:
+              reason: unavailableReason(
+                unavailable,
                 'Dataset descriptions and fields are available. Reading records and running queries are not connected to this portal.',
+              ),
             }
           : {}),
       },
@@ -520,8 +536,17 @@ export class CatalogAccess {
       fail('invalid_request', 'The exact evidence SHA-256 is required.');
     const { snapshot } = await this.selected(request.catalogId, request.catalogSha256, deadline);
     const reader = this.adapters.get(snapshot.id)?.evidence;
-    if (!reader)
+    if (!reader) {
+      const unavailable = this.unavailableOwners.get(snapshot.id);
+      if (unavailable) {
+        fail(
+          unavailable instanceof ViewerError ? unavailable.code : 'owner_unavailable',
+          unavailableReason(unavailable, 'This catalog has no registered evidence reader.'),
+          unavailable instanceof ViewerError ? unavailable.status : 503,
+        );
+      }
       fail('evidence_unavailable', 'This catalog has no registered evidence reader.', 404);
+    }
     const result = await this.callOwner(
       (signal) => reader({ record: request.record, deadline, signal }),
       deadline,
@@ -645,7 +670,10 @@ export class CatalogAccess {
       return empty(
         binding,
         'refused',
-        'No qualified owner reader is registered for this application catalog.',
+        unavailableReason(
+          this.unavailableOwners.get(snapshot.id),
+          'No qualified owner reader is registered for this application catalog.',
+        ),
       );
     if (reader.supportedDatasetIds && !reader.supportedDatasetIds.includes(binding.datasetId))
       return empty(
@@ -784,7 +812,14 @@ export class CatalogAccess {
     const refusal = (status: 'refused' | 'unknown', reason: string): QueryResult => ({
       status, reason, bindings: request.bindings, rows: [], columns: [], returned: 0, transport: TRANSPORT,
     });
-    if (!owner) return refusal('refused', 'Local SQL is not connected to this catalog.');
+    if (!owner)
+      return refusal(
+        'refused',
+        unavailableReason(
+          this.unavailableOwners.get(snapshot.id),
+          'Local SQL is not connected to this catalog.',
+        ),
+      );
     let attempt: RecordRef | undefined;
     let answer: QueryResult;
     try {
@@ -913,7 +948,10 @@ export class CatalogAccess {
       if (!native)
         return {
           status: 'refused',
-          reason: 'No qualified owner query adapter is registered for this application catalog.',
+          reason: unavailableReason(
+            this.unavailableOwners.get(snapshot.id),
+            'No qualified owner query adapter is registered for this application catalog.',
+          ),
           bindings,
           rows: [],
           columns: [],

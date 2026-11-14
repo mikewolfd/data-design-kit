@@ -1,6 +1,6 @@
 ---
 id: ddk-p3mc
-status: open
+status: closed
 deps: []
 links: [ddk-arnm, ddk-zxlb]
 created: 2026-11-13T19:44:54Z
