@@ -248,23 +248,68 @@ const rowAction = {
       {
         id: short,
         label: short,
-        kind: choice('recipe'),
+        kind: choice('recipe', 'related_rows'),
         workflowId: short,
-        parameters: namedFields,
+        recipeId: short,
+        parameters: {
+          oneOf: [
+            namedFields,
+            list(
+              object(
+                {
+                  name: short,
+                  type: short,
+                  required: { type: 'boolean' },
+                  description: short,
+                },
+                ['name', 'type'],
+              ),
+              16,
+            ),
+          ],
+        },
+        compositeScopes: list(
+          object(
+            {
+              name: short,
+              requiredKeys: list(short, 16),
+              description: short,
+            },
+            ['name', 'requiredKeys'],
+          ),
+          8,
+        ),
+        joinExplanation: object(
+          {
+            ruleId: short,
+            ruleExpression: detail,
+            decision: choice('confirmed', 'inferred', 'uncertain', 'ambiguous', 'refused'),
+            uncertaintyReason: detail,
+          },
+          ['ruleId', 'ruleExpression', 'decision'],
+        ),
       },
-      ['id', 'label', 'kind', 'workflowId', 'parameters'],
+      ['id', 'label', 'kind'],
     ),
     object(
       {
         id: short,
         label: short,
-        kind: choice('original'),
+        kind: choice('original', 'open_source_witness'),
         fields: object({ uri: short, sha256: short, version: short }, ['uri', 'sha256', 'version']),
         sourceReference: object({ scheme: identity, uriPath: path, versionPath: path }, [
           'scheme',
           'uriPath',
           'versionPath',
         ]),
+        locator: object(
+          {
+            kind: short,
+            rendition: short,
+            details: { type: 'object' },
+          },
+          ['kind'],
+        ),
       },
       ['id', 'label', 'kind', 'fields', 'sourceReference'],
     ),

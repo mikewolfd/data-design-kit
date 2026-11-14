@@ -67,10 +67,16 @@ export function validWorkflows(
         if (!recipe) return false;
         const parameters = recipe.parameters.properties as Record<string, unknown>;
         const required = recipe.parameters.required as string[] | undefined;
+        const paramNames = Array.isArray(action.parameters)
+          ? action.parameters.map((p: any) => p.name)
+          : Object.keys(action.parameters);
+        const paramFields = Array.isArray(action.parameters)
+          ? action.parameters.map((p: any) => p.name)
+          : Object.values(action.parameters);
         if (
-          !Object.values(action.parameters).every(textField) ||
-          Object.keys(action.parameters).some((name) => !Object.hasOwn(parameters, name)) ||
-          required?.some((name) => !Object.hasOwn(action.parameters, name))
+          !paramFields.every(textField) ||
+          paramNames.some((name) => !Object.hasOwn(parameters, name)) ||
+          required?.some((name) => !paramNames.includes(name))
         )
           return false;
       }
