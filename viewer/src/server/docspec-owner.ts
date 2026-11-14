@@ -43,9 +43,9 @@ import {
 } from './remote-parquet';
 
 export const DEFAULT_DOCSPEC_BINARY =
-  '/Users/mikewolfd/Work/artifacts/docspec-runtime/darwin-arm64/566af6daafba29f22698e96ac11e3943f9217c5d0fc236c3eb35ee3e59dc26ce/docspec';
+  '/Users/mikewolfd/Work/artifacts/docspec-runtime/darwin-arm64/faf80f42a7be8fdc699c8d0cb45f5efeec9530e29081724b7aa5bb4cd52c499e/docspec';
 export const DEFAULT_DOCSPEC_SHA256 =
-  '566af6daafba29f22698e96ac11e3943f9217c5d0fc236c3eb35ee3e59dc26ce';
+  'faf80f42a7be8fdc699c8d0cb45f5efeec9530e29081724b7aa5bb4cd52c499e';
 
 /** Native paths sort by UTF-8 bytes, including non-BMP Unicode names. */
 export function parquetMemberInventorySha256(inventory: readonly [string, string, number][]): string {
