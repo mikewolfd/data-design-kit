@@ -7,8 +7,8 @@ and conformance definitions, licensed under Apache License 2.0.
 The vendor/odcs/3.2.0 directory contains the Open Data Contract Standard 3.2.0
 JSON Schema from bitol-io/open-data-contract-standard, development revision
 448f7b93329ece7827897d7dd51e827a3e279460, licensed under Apache License 2.0.
-The published v3.2.0 snapshot is retained in vendor/odcs/3.2.0-release.
-Upstream LICENSE files are preserved alongside both schemas.
+The published v3.2.0 difference is recorded in vendor/odcs/3.2.0-release/odcs-json-schema.patch.
+Upstream LICENSE files are preserved alongside both vendor locations.
 The vendor/odps/1.1.0 and vendor/openlineage/1.55.0 directories contain the
 pinned public ODPS and OpenLineage schemas under Apache License 2.0. Upstream
 LICENSE files are preserved alongside them. Source locations and hashes are

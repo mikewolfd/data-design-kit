@@ -20,6 +20,11 @@ _PACKAGE = Path(__file__).resolve().parent
 REPOSITORY = _PACKAGE / "resources" if (_PACKAGE / "resources").is_dir() else _PACKAGE.parents[1]
 SCHEMA_ROOT = REPOSITORY / "schemas" / "0.1"
 ODCS_SCHEMA = "vendor/odcs/3.2.0/odcs-json-schema.json"
+ODCS_RELEASE_SCHEMA = "vendor/odcs/3.2.0-release/odcs-json-schema.json"
+ODCS_RELEASE_PATCH = "vendor/odcs/3.2.0-release/odcs-json-schema.patch"
+ODCS_RELEASE_DIGEST = "edb41f33ec46e84780e99872ab2bd67f074959d2bf3e9c9fc54e61f8982b0d93"
+ODCS_RELEASE_GIT_BLOB = "f934075459fce0a20a3c8260dd2076872f91e2b9"
+ODCS_PINNED_GIT_BLOB = "d0e6ae0c150cf657f0186dddf71e1436f82c6794"
 ODPS_SCHEMA = "vendor/odps/1.1.0/odps-json-schema-v1.1.0.json"
 OPENLINEAGE_SCHEMA = "vendor/openlineage/1.55.0/OpenLineage.json"
 OPENLINEAGE_VERSION_FACET = "vendor/openlineage/1.55.0/DatasetVersionDatasetFacet.json"
@@ -199,14 +204,130 @@ class Document:
     data: bytes
 
 
+def git_blob_sha1(data: bytes) -> str:
+    """Compute the Git blob object SHA-1 hash for the given byte contents."""
+    import hashlib
+
+    header = b"blob " + str(len(data)).encode("utf-8") + b"\0"
+    return hashlib.sha1(header + data).hexdigest()
+
+
+def apply_unified_patch(base: bytes, patch: str, *, reverse: bool = False) -> bytes:
+    """Apply a deterministic single- or multi-hunk unified diff patch to base bytes."""
+    hunks = []
+    current_hunk = None
+    for line in patch.splitlines(keepends=True):
+        if line.startswith("@@"):
+            current_hunk = {"old": [], "new": []}
+            hunks.append(current_hunk)
+        elif current_hunk is not None:
+            if line.startswith(" "):
+                content = line[1:].encode("utf-8")
+                current_hunk["old"].append(content)
+                current_hunk["new"].append(content)
+            elif line.startswith("-"):
+                current_hunk["old"].append(line[1:].encode("utf-8"))
+            elif line.startswith("+"):
+                current_hunk["new"].append(line[1:].encode("utf-8"))
+
+    result = base
+    for hunk in hunks:
+        source_seq = b"".join(hunk["new" if reverse else "old"])
+        target_seq = b"".join(hunk["old" if reverse else "new"])
+        if source_seq not in result:
+            raise ValueError("Patch hunk target sequence not found in base bytes.")
+        if result.count(source_seq) > 1:
+            raise ValueError("Patch hunk target sequence appears multiple times; ambiguous application.")
+        result = result.replace(source_seq, target_seq, 1)
+    return result
+
+
+def reconstruct_odcs_release_bytes(base_bytes: bytes = None, patch_text: str = None) -> bytes:
+    """Deterministically reconstruct published ODCS 3.2.0 release schema bytes and verify digests."""
+    if base_bytes is None:
+        base_bytes = (REPOSITORY / ODCS_SCHEMA).read_bytes()
+    if patch_text is None:
+        patch_text = (REPOSITORY / ODCS_RELEASE_PATCH).read_text(encoding="utf-8")
+    reconstructed = apply_unified_patch(base_bytes, patch_text, reverse=False)
+    digest = sha256(reconstructed).hexdigest()
+    blob = git_blob_sha1(reconstructed)
+    if digest != ODCS_RELEASE_DIGEST:
+        raise RegistryError(f"Reconstructed ODCS release schema SHA-256 mismatch: got {digest}, expected {ODCS_RELEASE_DIGEST}")
+    if blob != ODCS_RELEASE_GIT_BLOB:
+        raise RegistryError(f"Reconstructed ODCS release schema Git blob mismatch: got {blob}, expected {ODCS_RELEASE_GIT_BLOB}")
+    return reconstructed
+
+
+def reconstruct_odcs_pinned_bytes(release_bytes: bytes = None, patch_text: str = None) -> bytes:
+    """Deterministically reconstruct pinned ODCS 3.2.0 development schema bytes in reverse."""
+    if release_bytes is None:
+        release_bytes = reconstruct_odcs_release_bytes()
+    if patch_text is None:
+        patch_text = (REPOSITORY / ODCS_RELEASE_PATCH).read_text(encoding="utf-8")
+    reconstructed = apply_unified_patch(release_bytes, patch_text, reverse=True)
+    digest = sha256(reconstructed).hexdigest()
+    blob = git_blob_sha1(reconstructed)
+    expected_digest = PINNED_SCHEMA_DIGESTS[ODCS_SCHEMA]
+    if digest != expected_digest:
+        raise RegistryError(f"Reverse reconstructed ODCS pinned schema SHA-256 mismatch: got {digest}, expected {expected_digest}")
+    if blob != ODCS_PINNED_GIT_BLOB:
+        raise RegistryError(f"Reverse reconstructed ODCS pinned schema Git blob mismatch: got {blob}, expected {ODCS_PINNED_GIT_BLOB}")
+    return reconstructed
+
+
+def odcs_release_schema(*, max_nesting=DEFAULT_LIMITS["maxNesting"], preserve_integral_decimals=False) -> Document:
+    """Return the reconstructed ODCS v3.2.0 published release-tag schema document."""
+    data = reconstruct_odcs_release_bytes()
+    path = REPOSITORY / ODCS_RELEASE_SCHEMA
+    return Document(path, freeze_json(parse_json(data, max_nesting=max_nesting,
+                                               preserve_integral_decimals=preserve_integral_decimals)),
+                    ODCS_RELEASE_DIGEST, data)
+
+
+def verify_upstream_artifacts(repo_root=None) -> list[dict]:
+    """Verify all upstream artifacts recorded in docs/upstream-artifacts.json against their digests."""
+    root = Path(repo_root).resolve() if repo_root is not None else REPOSITORY
+    manifest_path = root / "docs" / "upstream-artifacts.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    verified = []
+    for item in manifest:
+        if "reconstructs" in item:
+            base_file = root / item.get("base", ODCS_SCHEMA)
+            patch_file = root / item["path"]
+            raw = apply_unified_patch(base_file.read_bytes(), patch_file.read_text(encoding="utf-8"))
+            target_path = item["reconstructs"]
+        else:
+            raw = (root / item["path"]).read_bytes()
+            target_path = item["path"]
+        digest = sha256(raw).hexdigest()
+        blob = git_blob_sha1(raw)
+        if digest != item["sha256"]:
+            raise AssertionError(f"SHA-256 mismatch for {target_path}: got {digest}, expected {item['sha256']}")
+        if blob != item["gitBlob"]:
+            raise AssertionError(f"Git blob mismatch for {target_path}: got {blob}, expected {item['gitBlob']}")
+        verified.append({"path": item["path"], "target": target_path, "sha256": digest, "gitBlob": blob, "verified": True})
+    return verified
+
+
 def read_json(path, *, max_bytes=DEFAULT_LIMITS["maxDocumentBytes"], max_nesting=DEFAULT_LIMITS["maxNesting"],
               preserve_integral_decimals=False):
     path = Path(path).resolve()
-    descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-    with os.fdopen(descriptor, "rb") as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            raise OSError("A JSON document must be a regular file.")
-        data = stream.read(max_bytes + 1)
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        with os.fdopen(descriptor, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise OSError("A JSON document must be a regular file.")
+            data = stream.read(max_bytes + 1)
+    except FileNotFoundError:
+        rel = None
+        try:
+            rel = path.relative_to(REPOSITORY).as_posix()
+        except ValueError:
+            pass
+        if rel == ODCS_RELEASE_SCHEMA:
+            return odcs_release_schema(max_nesting=max_nesting,
+                                       preserve_integral_decimals=preserve_integral_decimals)
+        raise
     if len(data) > max_bytes:
         raise ResourceLimit(f"Document exceeds {max_bytes} bytes.")
     return Document(path, freeze_json(parse_json(data, max_nesting=max_nesting,

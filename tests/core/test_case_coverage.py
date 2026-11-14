@@ -9,7 +9,22 @@ from pathlib import Path
 import pytest
 
 from ddk.core import load_project
-from ddk.documents import REPOSITORY, read_json, schema_validator, validate_document
+from ddk.documents import (
+    ODCS_PINNED_GIT_BLOB,
+    ODCS_RELEASE_DIGEST,
+    ODCS_RELEASE_GIT_BLOB,
+    ODCS_RELEASE_SCHEMA,
+    ODCS_SCHEMA,
+    PINNED_SCHEMA_DIGESTS,
+    REPOSITORY,
+    odcs_release_schema,
+    read_json,
+    reconstruct_odcs_pinned_bytes,
+    reconstruct_odcs_release_bytes,
+    schema_validator,
+    validate_document,
+    verify_upstream_artifacts,
+)
 from ddk.locks import lock_project
 from ddk.results import CORE_GROUPS, ReportBuilder
 
@@ -41,7 +56,49 @@ def test_pinned_odcs_combined_operators_differ_from_release(commerce):
     release = read_json(REPOSITORY / "vendor/odcs/3.2.0-release/odcs-json-schema.json")
     assert not validate_document(doc.value, "dataset")
     assert not schema_validator(release.value).is_valid(doc.value)
+    # Also verify the direct odcs_release_schema() helper produces the same validation outcome
+    assert not schema_validator(odcs_release_schema().value).is_valid(doc.value)
     check(commerce, "passed")
+
+
+def test_odcs_schema_reconstruction_and_provenance():
+    # Exactly one full ODCS schema exists on disk
+    json_schemas = sorted(p.relative_to(REPOSITORY).as_posix() for p in (REPOSITORY / "vendor/odcs").glob("**/*.json"))
+    assert json_schemas == [ODCS_SCHEMA]
+    assert not (REPOSITORY / ODCS_RELEASE_SCHEMA).exists()
+    assert (REPOSITORY / "vendor/odcs/3.2.0-release/odcs-json-schema.patch").is_file()
+
+    # Pinned schema verification
+    pinned_bytes = (REPOSITORY / ODCS_SCHEMA).read_bytes()
+    assert sha256(pinned_bytes).hexdigest() == PINNED_SCHEMA_DIGESTS[ODCS_SCHEMA]
+    pinned_doc = read_json(REPOSITORY / ODCS_SCHEMA)
+    assert pinned_doc.value["$defs"]["DataQualityOperators"]["anyOf"]
+    assert "oneOf" not in pinned_doc.value["$defs"]["DataQualityOperators"]
+
+    # Reconstructed release schema verification
+    rel_doc = odcs_release_schema()
+    assert rel_doc.sha256 == ODCS_RELEASE_DIGEST
+    assert rel_doc.path == REPOSITORY / ODCS_RELEASE_SCHEMA
+    assert rel_doc.value["$defs"]["DataQualityOperators"]["oneOf"]
+    assert "anyOf" not in rel_doc.value["$defs"]["DataQualityOperators"]
+
+    # Both schemas declare ODCS v3.2.0 compatibility
+    for doc in (pinned_doc, rel_doc):
+        assert doc.value["properties"]["apiVersion"]["default"] == "v3.2.0"
+
+    # Transparent read_json reconstruction
+    transparent_doc = read_json(REPOSITORY / ODCS_RELEASE_SCHEMA)
+    assert transparent_doc.sha256 == ODCS_RELEASE_DIGEST
+    assert transparent_doc.data == rel_doc.data
+
+    # Reverse reconstruction reproduces pinned bytes identically
+    reversed_bytes = reconstruct_odcs_pinned_bytes(rel_doc.data)
+    assert reversed_bytes == pinned_bytes
+
+    # Upstream artifacts inventory passes for all entries
+    verified = verify_upstream_artifacts()
+    assert len(verified) == 9
+    assert any(item["path"] == "vendor/odcs/3.2.0-release/odcs-json-schema.patch" and item["verified"] for item in verified)
 
 
 def test_unknown_property_and_legacy_runtime_configuration_are_rejected(commerce):
