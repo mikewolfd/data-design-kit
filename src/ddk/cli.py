@@ -66,10 +66,13 @@ def _parser():
             command.add_argument("--disclosure-policy")
             command.add_argument("--export", action="append", default=[])
         if name == "managed":
-            command.add_argument("--workspace", required=True)
+            command.add_argument("target", nargs="?", default=None, help="Target path or URL for managed observe")
+            command.add_argument("--workspace")
             command.add_argument("--backend", default="local-iceberg")
-            command.add_argument("--request", required=True)
+            command.add_argument("--request")
             command.add_argument("--prior", help="Retained managed receipt or report for reconciliation")
+            command.add_argument("--name", help="Dataset name for managed observe")
+            command.add_argument("--etag", help="Expected ETag for managed observe")
     return parser
 
 
@@ -133,6 +136,19 @@ def _execute(args):
     if args.command == "check" and not args.tool_python:
         return check_project(args.project, lock=args.lock, locked=args.locked, selection=args.select,
                              adapter_manifests=args.adapter_manifest, **shared)
+    if args.command == "managed" and args.project == "observe":
+        if not args.target:
+            raise UsageError("managed observe requires a target path or URL")
+        from .managed_observe import managed_observe
+        return managed_observe(
+            target=args.target,
+            name=getattr(args, "name", None),
+            docspec_bin=args.docspec,
+            output_path=args.output,
+            etag=getattr(args, "etag", None),
+        )
+    if args.command == "managed" and (not args.workspace or not args.request):
+        raise UsageError("the following arguments are required: --workspace, --request")
     if args.output and args.command == "managed":
         retained = Path(args.output).resolve()
         retained = retained.with_name(retained.name + ".evidence")
@@ -228,7 +244,7 @@ def main(argv=None):
         if args.progress:
             print(f"DDK {args.command} started", file=sys.stderr)
         report = _execute(args)
-        if args.output and args.command in ("check", "impact") and (
+        if args.output and (args.command in ("check", "impact") or (args.command == "managed" and getattr(args, "project", None) == "observe")) and (
             report["decision"] == "passed" or not Path(args.output).exists()
         ):
             write_json_atomic(args.output, report)
