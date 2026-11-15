@@ -43,7 +43,7 @@ import {
 } from './remote-parquet';
 
 export const DEFAULT_DOCSPEC_SHA256 =
-  process.env.DDK_DOCSPEC_SHA256 || 'faf80f42a7be8fdc699c8d0cb45f5efeec9530e29081724b7aa5bb4cd52c499e';
+  process.env.DDK_DOCSPEC_SHA256 || 'b7db534f6e2b73afff6c066e3c133cdb212e71f889c76da9e2ee6afa7365bcc2';
 
 function resolveDefaultDocspecBinary(): string {
   const envBin = process.env.DDK_DOCSPEC_BINARY || process.env.DDK_DOCSPEC_BIN;
