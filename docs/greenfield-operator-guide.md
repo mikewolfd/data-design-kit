@@ -3,7 +3,7 @@
 **Surface Version: `0.1.0.dev7`**  
 **Date: November 14, 2026**
 
-This guide provides instructions for installing, configuring, verifying, and operating the Data Design Kit (DDK) greenfield surface across standalone, host-connected, and viewer-integrated environments outside the source repository.
+This guide provides instructions for installing, configuring, verifying, and operating the Data Design Kit (DDK) greenfield surface across standalone, host-connected, viewer-integrated, and portable air-gapped environments outside the source repository.
 
 ---
 
@@ -19,34 +19,81 @@ The DDK greenfield release (`0.1.0.dev7`) provides an offline-first, evidence-bo
 
 ---
 
-## 2. Installation and Extras
+## 2. Release Distribution Channels and Verification
 
-DDK distributions are packaged as standard wheels (`data_design_kit-0.1.0.dev7-py3-none-any.whl`) and source archives (`data_design_kit-0.1.0.dev7.tar.gz`). Always install wheels inside an isolated virtual environment (`>= Python 3.12`) outside the repository tree.
+DDK artifacts are distributed through an owner-controlled staged release channel containing wheels, source distributions, portable archives, native binaries, dependency locks, and CycloneDX 1.6 Software Bills of Materials (SBOMs).
 
-### Core-Only Installation
+### Release Channel Layout
+
+```
+channel/
+├── data_design_kit-0.1.0.dev7-py3-none-any.whl    # Python wheel distribution
+├── data_design_kit-0.1.0.dev7.tar.gz              # Python source distribution
+├── portable-ddk-0.1.0.dev7-macos-arm64.tar.gz      # Complete offline portable bundle
+├── docspec                                        # Unified native runtime (remote,substrait)
+├── docspec-sql-only                               # SQL-only negative-control runtime (remote)
+├── sbom-python-core.cdx.json                      # CycloneDX 1.6 SBOM (Core Python)
+├── sbom-python-full.cdx.json                      # CycloneDX 1.6 SBOM (Full Python)
+├── sbom-docspec-unified.cdx.json                  # CycloneDX 1.6 SBOM (Unified docspec)
+├── sbom-docspec-sql-only.cdx.json                 # CycloneDX 1.6 SBOM (SQL-only docspec)
+├── sbom-viewer.cdx.json                           # CycloneDX 1.6 SBOM (Astro viewer)
+├── Cargo.lock                                     # Pinned Rust dependencies
+├── package-lock.json                              # Pinned Node.js dependencies
+├── dependencies.txt                               # Locked 94 Python dependencies
+├── dependencies-core.txt                          # Core Python lock
+├── dependencies-full.txt                          # Full Python lock
+├── CAPABILITY_MATRIX.json                         # Feature capability & limitation matrix
+├── EVIDENCE_INDEX.json                            # Executed test & evidence ledger
+├── BUILD_PROVENANCE.json                          # Toolchain and compiler provenance
+├── NOTICE                                         # Third-party notices
+├── LICENSE                                        # Apache 2.0 license
+├── PROVENANCE.md                                  # Upstream supply-chain provenance
+├── README.md                                      # Portable package overview
+└── OPERATOR_GUIDE.md                              # Standalone operator instructions
+```
+
+### Channel Integrity Verification
+
+Every artifact in the release channel is recorded with its SHA-256 digest in `SHA256SUMS` and `RELEASE_MANIFEST.json`. Verify the channel bit-for-bit:
+
+```bash
+cd path/to/release
+shasum -a 256 -c SHA256SUMS
+```
+
+All 23 items must output `OK`.
+
+---
+
+## 3. Installation from Release Channel
+
+### Core Installation (Minimal Footprint)
 
 Core installation provides lightweight schema validation, deterministic project locking, and CLI inspection with minimal dependencies:
 
 ```bash
 python3.12 -m venv env-core
 source env-core/bin/activate
-pip install --no-deps data_design_kit-0.1.0.dev7-py3-none-any.whl
-pip install jsonschema==4.26.0 referencing==0.37.0
+pip install --no-index --find-links path/to/channel data-design-kit==0.1.0.dev7
 ```
 
-**Core capabilities:**
-- `ddk check`: Validates `project.ddk.json` against project and contract schemas.
-- `ddk lock`: Computes deterministic tool and dependency hashes.
-- Optional profile commands report `incomplete` or explicit missing-extra diagnostics rather than unhandled tracebacks.
+**Verify Distribution Identity:**
+```bash
+python -c "from ddk.distribution import distribution_identity; print(distribution_identity())"
+# Expected output: {'version': '0.1.0.dev7', 'commit': 'bace42ac722e9fc1d620a0809555457ebfb8adb6'}
+```
 
-### Full-Native Installation
+### Full-Native Installation (Catalog and Native Toolchains)
 
 Full-native installation activates the complete catalog, knowledge graph, and native metadata toolchains:
 
 ```bash
 python3.12 -m venv env-full
 source env-full/bin/activate
-pip install "data_design_kit-0.1.0.dev7-py3-none-any.whl[catalog,native-metadata]"
+pip install --no-index \
+  --find-links path/to/channel \
+  --find-links path/to/wheelhouse \
+  "data-design-kit==0.1.0.dev7[catalog,native-metadata]"
 ```
 
 **Extras breakdown:**
@@ -56,9 +103,62 @@ pip install "data_design_kit-0.1.0.dev7-py3-none-any.whl[catalog,native-metadata
 
 ---
 
-## 3. Runtime Discovery and Native Capabilities
+## 4. Standalone Portable Bundle Operation
 
-DDK requires an external compiled DocSpec native binary (`docspec`) for query planning, Substrait translation, and physical table execution.
+The portable archive `portable-ddk-0.1.0.dev7-macos-arm64.tar.gz` (SHA-256 `7812a2187b9ed8ea7f5bb03a848a249c3ef941f61927c18d06801dabb8e07e4d`) allows an operator to extract, install, and execute a fully connected native workflow on an isolated machine with **zero developer paths** and **zero network connectivity**.
+
+### Extraction and Member Verification
+
+```bash
+# Extract into target directory
+mkdir -p /opt/ddk-portable && cd /opt/ddk-portable
+tar -xzf path/to/portable-ddk-0.1.0.dev7-macos-arm64.tar.gz
+
+# Verify member digests and permissions against member manifest
+python3 -c "
+import json, hashlib
+from pathlib import Path
+
+manifest = json.loads(Path('manifests/MEMBER_DIGESTS.json').read_text())
+for member in manifest['members']:
+    p = Path(member['path'])
+    assert p.is_file(), f'Missing member: {p}'
+    h = hashlib.sha256(p.read_bytes()).hexdigest()
+    assert h == member['sha256'], f'Hash mismatch on {p}'
+print(f'All {manifest[\"total_members\"]} members verified bit-for-bit!')
+"
+```
+
+### Running Connected Workflows from Portable Bundle
+
+```bash
+# 1. Create offline virtual environment
+python3.12 -m venv venv
+source venv/bin/activate
+
+# 2. Install extracted wheel offline
+pip install --no-index --find-links wheel/ data_design_kit==0.1.0.dev7
+
+# 3. Validate reference Commerce project
+cd examples/commerce
+ddk check project.ddk.json
+
+# 4. Inspect external Parquet partitions using bundled native runtime
+../../runtime/darwin-arm64/docspec inspect-external \
+  --path data/orders.parquet \
+  --permit-root data
+
+# 5. Execute managed observation
+ddk managed observe --format json data/orders.parquet \
+  --docspec ../../runtime/darwin-arm64/docspec \
+  --permit-root data
+```
+
+---
+
+## 5. Runtime Discovery and Native Capabilities
+
+DDK uses compiled DocSpec native binaries (`docspec`) for query planning, Substrait translation, and physical table execution.
 
 ### Pinned Unified Runtime (`remote,substrait`)
 
@@ -69,7 +169,7 @@ The production unified Wave 4 runtime provides full Substrait planning and Arrow
 Configure the runtime by setting the environment variable:
 
 ```bash
-export DDK_DOCSPEC_BINARY="/path/to/docspec-runtime/darwin-arm64/<sha256>/docspec"
+export DDK_DOCSPEC_BINARY="/path/to/runtime/darwin-arm64/docspec"
 ```
 
 If `DDK_DOCSPEC_BINARY` is unset, DDK searches:
@@ -81,51 +181,26 @@ If `DDK_DOCSPEC_BINARY` is unset, DDK searches:
 
 For testing defensive degradation, an explicit SQL-only runtime is maintained:
 - **Capabilities**: `remote` (SQL execution only; Substrait disabled)
-- **Behavior**: Deterministically refuses Substrait plans while executing standard SQL queries.
+- **Behavior**: Deterministically refuses Substrait plans with `DOCSPEC-FORMAT-UNAVAILABLE` while executing standard SQL queries.
 - **Usage**: Verify that workloads requiring Substrait fail gracefully with typed diagnostics instead of silent corruption.
 
 ---
 
-## 4. Retained-Replay vs. Fresh Native Verification
-
-DDK supports two distinct verification postures to ensure reproducibility across development and production environments:
-
-| Mode | Trigger / Variable | Primary Use Case | Network / Native Req |
-|---|---|---|---|
-| **Retained-Replay** | `DDK_VIEWER_REPLAY_COMMERCE=<path>` | Offline regression verification, CI builds, air-gapped evaluation | Zero external reads; reads recorded companion evidence |
-| **Fresh Native** | `DDK_VIEWER_RUN_NATIVE_ACCEPTANCE=1` | End-to-end qualification against live Parquet/Arrow streams | Requires compiled DocSpec binary & valid local dataset |
-
-### Running Retained-Replay Checks
-
-To execute the offline acceptance suite against frozen publisher journeys:
-
-```bash
-export DDK_VIEWER_REPLAY_COMMERCE="outputs/publisher-commerce-journey.json"
-export DDK_VIEWER_PROOF_FIXTURE_DIRECTORY="catalogs/local-proof"
-npm run test:browser -- tests/browser/publisher-workflows.spec.ts
-```
-
-### Running Fresh Native Acceptance
-
-To execute against live engine streams and local storage:
-
-```bash
-export DDK_VIEWER_RUN_NATIVE_ACCEPTANCE=1
-export DDK_DOCSPEC_BINARY="/path/to/docspec"
-export DDK_VIEWER_SPICY_PAIR_DIRECTORY="catalogs/pair"
-npm run test:browser
-```
-
----
-
-## 5. Owner Workflows and Publishing
+## 6. Publisher Operator Workflows
 
 ### A. Commerce Reference Workflow
 
 The Commerce project (`examples/commerce/project.ddk.json`) serves as the baseline validation reference:
-1. **Validation**: `ddk check --project examples/commerce/project.ddk.json`
-2. **Locking**: `ddk lock --project examples/commerce/project.ddk.json --out examples/commerce/project.ddk.lock.json`
-3. **Execution**: Evaluates SQL transformations and Substrait plan lowering against reference order and payment models.
+1. **Validation**: `ddk check project.ddk.json`
+2. **Deterministic Locking**:
+   ```python
+   from pathlib import Path
+   from ddk.locks import lock_project
+   lock_data = lock_project(Path("project.ddk.json"))
+   Path("project.lock.json").write_text(json.dumps(lock_data, indent=2))
+   ```
+3. **Locked Verification**: `ddk check --locked --lock project.lock.json project.ddk.json`
+4. **Native Job Execution**: Run physical SQL recipes via `DocSpecAdapter` against `data/orders.parquet` and `data/customers.parquet`.
 
 ### B. SpicyGov Publisher Workflow
 
@@ -143,7 +218,7 @@ SpicyCongress provides legislative and hearing analysis:
 
 ---
 
-## 6. Shared Viewer Serving Configuration
+## 7. Shared Viewer Serving Configuration
 
 The Astro/React shared viewer (`viewer/`) serves interactive catalog exploration and Query Lab capabilities.
 

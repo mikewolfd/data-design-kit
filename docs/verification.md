@@ -637,3 +637,42 @@ The Wave 4.3 greenfield release (`0.1.0.dev7`) completed full, zero-skip qualifi
 - **Consumer Acceptance:** Registered consumers SpicyGov (`ddk-x3uy`) and SpicyCongress (`ddk-8ror`) verified CAS publication lifecycle, lost acknowledgement reconciliation, successor advancement, stale conflict refusal, deliberate restore, HTTP readback, Clerk XML row action provenance, source gaps, and availability disclosure against this qualified surface.
 
 Detailed operator procedures for running and verifying this release are documented in the [Greenfield Operator Guide](greenfield-operator-guide.md).
+
+### Portable Handoff and Release Channel Verification (Wave 4.3-B)
+
+The Wave 4.3-B portable handoff (`ddk-c7v1`) and release publication workflow (`ddk-or08`) completed offline package verification, relocation testing, SBOM schema validation, and clean-room consumer installation without developer workspace access.
+
+#### 1. Software Bills of Materials (CycloneDX 1.6)
+Complete dependency graphs and metadata across all five release surfaces were generated and schema-validated strictly against the CycloneDX 1.6 specification (`JsonStrictValidator`):
+- `sbom-python-core.cdx.json`: Core Python installation (7 components: `data-design-kit==0.1.0.dev7` with `jsonschema` and `referencing` transitive locks).
+- `sbom-python-full.cdx.json`: Full Python installation (95 components: all locked packages in `dependencies.txt`).
+- `sbom-docspec-unified.cdx.json`: Unified native engine (`b7db534f...`, features `remote,substrait`, 545 crates).
+- `sbom-docspec-sql-only.cdx.json`: SQL-only native engine (`9d67ac22...`, features `remote`, 522 crates; excludes Substrait and Prost crates, resolving the missing feature inventory).
+- `sbom-viewer.cdx.json`: Generic Astro viewer (397 components from `viewer/package-lock.json`).
+
+All SBOMs, notices (`NOTICE`, `LICENSE`, `PROVENANCE.md`), dependency locks (`Cargo.lock`, `package-lock.json`, `dependencies.txt`), and capability manifests (`CAPABILITY_MATRIX.json`, `EVIDENCE_INDEX.json`) contain zero developer paths.
+
+#### 2. Deterministic Portable Bundle and Relocated Workflow (`ddk-c7v1`)
+The portable archive `portable-ddk-0.1.0.dev7-macos-arm64.tar.gz` (163,996,924 bytes, SHA-256 `7812a2187b9ed8ea7f5bb03a848a249c3ef941f61927c18d06801dabb8e07e4d`) was assembled with deterministic tar headers (`SOURCE_DATE_EPOCH=1794707189`, `uid=0`, `gid=0`, zero symlinks, executable modes `0755` on binaries, `0644` on data/docs).
+
+- **Member Verification:** All 45 archive members matched bit-for-bit against `MEMBER_DIGESTS.json`.
+- **Workspace Isolation:** Executed under Python `sys.addaudithook` denying file access, stat, or subprocess execution pointing to any developer repository or build checkout. Zero access violations occurred.
+- **Relocation Invariance:** After initial extraction and verification, the entire extracted bundle was relocated to a separate directory path. The connected native workflow was executed identically across both locations:
+  - `ddk check` and `ddk lock`: Clean zero-exit validation and deterministic lock generation.
+  - `docspec inspect-external`: Validated external Parquet partition schema (6 rows, 5 columns).
+  - `ddk managed observe`: Completed managed observation with status `passed` and decision `passed`.
+  - `DocSpecAdapter` Native SQL Recipe: Executed physical SQL aggregation producing `daily_revenue.parquet` with status `succeeded`.
+  - Negative-Control Refusal: `docspec-sql-only` deterministically refused Substrait plan export with `not_submitted` status and error code `DOCSPEC-FORMAT-UNAVAILABLE`.
+
+#### 3. Qualified Release Channel and Clean-Room Consumer Verification (`ddk-or08`)
+The canonical naming and publication destination decision (`DESTINATION_AND_NAMING.json`) established the local staged release channel (`release/channel/`) and recorded the strict three-way separation of outcomes:
+1. `package_publication`: `staged_verified_local_channel` (framework packages, SBOMs, and locks staged and verified).
+2. `application_publication`: `separate_application_authority` (SpicyGov and Congress acceptances retain independent commit pins and application release authority).
+3. `hosted_service_deployment`: `not_deployed` (zero live cloud services or deployments initiated).
+
+- **Packaging Pre-Flight:** `twine check` passed for wheel and source distribution; `npm pack --dry-run` passed for `ddk-viewer` (259 files, integrity `sha512-ohwZLGMnBCJxBAEzNFmsC31X9DErBOZbO/Q7VVUVnLkl+C/XsH7QRouN4Dai0EIsa84Ev3QppKMbi1ciYIiQYw==`).
+- **Channel Checksum Verification:** All 23 release assets verified `OK` against `SHA256SUMS` and `RELEASE_MANIFEST.json`.
+- **Consumer Installation:** In a completely fresh virtual environment outside any repository, `data-design-kit==0.1.0.dev7` was installed offline from the channel. `distribution_identity()` returned canonical version `0.1.0.dev7` and commit `bace42ac722e9fc1d620a0809555457ebfb8adb6`. Consumer CLI verification (`ddk --help`, `ddk check`, `docspec inspect-external`, `ddk managed observe`) and SQL-only negative-control refusal passed with zero errors.
+
+Detailed operator and owner procedures are documented in the [Greenfield Operator Guide](greenfield-operator-guide.md) and [Release Publishing Runbook](release-publishing-runbook.md).
+
