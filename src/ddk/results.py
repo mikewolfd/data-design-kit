@@ -5,10 +5,21 @@ from copy import deepcopy
 from pathlib import Path
 from . import __version__
 
+import re
+
 CORE_GROUPS = (
     "core.documents", "core.references", "core.datasets", "core.policies",
 )
-VERSION = __version__
+
+
+def _document_version(value):
+    match = re.match(r"^(\d+\.\d+\.\d+)\.dev(\d+)$", value)
+    if match:
+        return f"{match.group(1)}-dev.{match.group(2)}"
+    return value
+
+
+VERSION = _document_version(__version__)
 
 
 def location(path, pointer=""):
