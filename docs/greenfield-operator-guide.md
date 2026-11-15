@@ -74,7 +74,8 @@ Core installation provides lightweight schema validation, deterministic project 
 ```bash
 python3.12 -m venv env-core
 source env-core/bin/activate
-pip install --no-index --find-links path/to/channel data-design-kit==0.1.0.dev7
+# Air-gapped install (point --find-links at the channel and your verified dependency wheelhouse):
+pip install --no-index --find-links path/to/channel --find-links path/to/wheelhouse data-design-kit==0.1.0.dev7
 ```
 
 **Verify Distribution Identity:**
@@ -105,14 +106,15 @@ pip install --no-index \
 
 ## 4. Standalone Portable Bundle Operation
 
-The portable archive `portable-ddk-0.1.0.dev7-macos-arm64.tar.gz` (SHA-256 `7812a2187b9ed8ea7f5bb03a848a249c3ef941f61927c18d06801dabb8e07e4d`) allows an operator to extract, install, and execute a fully connected native workflow on an isolated machine with **zero developer paths** and **zero network connectivity**.
+The portable archive `portable-ddk-0.1.0.dev7-macos-arm64.tar.gz` (163,997,058 bytes, SHA-256 `c9a55d6ea9973600646ea3121506a92fdde62f29b2b7b37f26347f261d501134`) allows an operator to extract, install, and execute a fully connected native workflow on an isolated machine with **zero developer paths** and **zero network connectivity**.
 
 ### Extraction and Member Verification
 
 ```bash
-# Extract into target directory
+# Extract into target directory and enter extracted root
 mkdir -p /opt/ddk-portable && cd /opt/ddk-portable
 tar -xzf path/to/portable-ddk-0.1.0.dev7-macos-arm64.tar.gz
+cd portable-ddk-0.1.0.dev7
 
 # Verify member digests and permissions against member manifest
 python3 -c "
@@ -136,8 +138,8 @@ print(f'All {manifest[\"total_members\"]} members verified bit-for-bit!')
 python3.12 -m venv venv
 source venv/bin/activate
 
-# 2. Install extracted wheel offline
-pip install --no-index --find-links wheel/ data_design_kit==0.1.0.dev7
+# 2. Install extracted wheel offline (with your verified dependency wheelhouse)
+pip install --no-index --find-links wheel/ --find-links path/to/wheelhouse data-design-kit==0.1.0.dev7
 
 # 3. Validate reference Commerce project
 cd examples/commerce
@@ -194,9 +196,10 @@ The Commerce project (`examples/commerce/project.ddk.json`) serves as the baseli
 1. **Validation**: `ddk check project.ddk.json`
 2. **Deterministic Locking**:
    ```python
+   import json
    from pathlib import Path
    from ddk.locks import lock_project
-   lock_data = lock_project(Path("project.ddk.json"))
+   _, lock_data = lock_project(Path("project.ddk.json"))
    Path("project.lock.json").write_text(json.dumps(lock_data, indent=2))
    ```
 3. **Locked Verification**: `ddk check --locked --lock project.lock.json project.ddk.json`

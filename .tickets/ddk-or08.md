@@ -1,6 +1,6 @@
 ---
 id: ddk-or08
-status: open
+status: closed
 deps: [ddk-c7v1]
 links: []
 created: 2026-11-13T19:03:50Z
@@ -29,3 +29,5 @@ Priority order and deferred scope: [work backlog](../docs/work-backlog.md).
 ## Reconciliation
 
 November 13, 2026: Greenfield reprioritization: working data paths and meaningful quality/coverage come first. This task preserves its ID and acceptance scope; it is not an application-build prerequisite.
+
+November 14, 2026: Recorded canonical package/executable naming (`data-design-kit` `0.1.0.dev7` / `ddk`, `ddk-viewer` `0.1.0`, `docspec` `b7db534f...`, `docspec-sql-only` `9d67ac22...`), release owner, and staged distribution channel in `DESTINATION_AND_NAMING.json`, explicitly keeping `package_publication` (`staged_verified_local_channel`), `application_publication` (`separate_application_authority`), and `hosted_service_deployment` (`not_deployed`) as separate recorded outcomes. Published all 23 qualified artifacts, SBOMs, locks, notices, capability matrix, and operator guides into the local staged release channel (`RELEASE_MANIFEST.json`, `SHA256SUMS` 23/23 `OK`), passed `twine check` and `npm pack --dry-run`, verified clean-room consumer installation and CLI execution in an isolated venv outside any repository (`consumer-install-verification.json`), and committed the owner publishing runbook (`docs/release-publishing-runbook.md`).

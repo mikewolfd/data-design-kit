@@ -25,7 +25,7 @@ This runbook defines the owner-controlled procedures for publishing qualified Da
 | **Viewer Distribution** | `ddk-viewer` | `0.1.0` | Node.js Astro SSR (`entry.mjs`) | `sha512-ohwZLGMnBCJxBAEzNFmsC31X9DErBOZbO/Q7VVUVnLkl+C/XsH7QRouN4Dai0EIsa84Ev3QppKMbi1ciYIiQYw==` |
 | **Unified Native Engine** | `docspec` | `0.1.0` | `docspec` (features: `remote,substrait`) | Darwin arm64 SHA-256: `b7db534f6e2b73afff6c066e3c133cdb212e71f889c76da9e2ee6afa7365bcc2` |
 | **SQL-Only Native Engine** | `docspec-sql-only` | `0.1.0` | `docspec-sql-only` (features: `remote`) | Darwin arm64 SHA-256: `9d67ac2201efd04edebce04a9be697efd7a76077562b4d16129b89c8ca9b81b5` |
-| **Portable Archive** | `portable-ddk` | `0.1.0.dev7` | Self-contained offline distribution | `portable-ddk-0.1.0.dev7-macos-arm64.tar.gz`<br>SHA-256: `7812a2187b9ed8ea7f5bb03a848a249c3ef941f61927c18d06801dabb8e07e4d` |
+| **Portable Archive** | `portable-ddk` | `0.1.0.dev7` | Self-contained offline distribution | `portable-ddk-0.1.0.dev7-macos-arm64.tar.gz` (163,997,058 bytes)<br>SHA-256: `c9a55d6ea9973600646ea3121506a92fdde62f29b2b7b37f26347f261d501134` |
 
 ---
 
