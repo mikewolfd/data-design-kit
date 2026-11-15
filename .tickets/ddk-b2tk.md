@@ -1,6 +1,6 @@
 ---
 id: ddk-b2tk
-status: open
+status: closed
 deps: [ddk-aw0v, ddk-w3df, dv-dnke, ddk-p3mc]
 links: []
 created: 2026-11-13T19:03:50Z
@@ -30,3 +30,5 @@ Priority order and deferred scope: [work backlog](../docs/work-backlog.md).
 ## Reconciliation
 
 November 13, 2026: Release closure depends on the chosen normative surface and applicable regressions, not on completing every optional feature or both application replacements.
+
+November 14, 2026: Qualified greenfield `0.1.0.dev7` package surface (`bace42a`) against unified Wave 4 `docspec` (`b7db534f6e2b73afff6c066e3c133cdb212e71f889c76da9e2ee6afa7365bcc2`) and SQL-only negative-control `docspec` (`9d67ac2201efd04edebce04a9be697efd7a76077562b4d16129b89c8ca9b81b5`). Verified dual-build reproducible wheel (`18237d1e06c0d658afc0f514aefc47bda40533610b78eded8429156228310eeb`) and sdist (`15f1a369eca9f4819964ccd391b9e9954b8682d4a362a35f1d2fd6b6a187cfab`), core-only fresh venv, full installed-wheel pytest outside checkout (`1,420 passed, 0 failed, 0 skipped`), viewer `astro check` (`0` errors), viewer unit suite (`166 passed, 0 failed, 0 skipped`), Playwright browser suites in both native and replay modes (`95/95 passed, 0 skipped` each), and registered consumer acceptance (`spicygov` `ddk-x3uy`, `spicycongress` `ddk-8ror`) without rewriting historical SDK1–SDK4 evidence (`/Users/mikewolfd/Work/artifacts/ddk-release-20261114/qualification/qualification-report.json`).
