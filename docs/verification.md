@@ -618,3 +618,22 @@ Three catalog-related cases belong to broader release coverage. `CASE-VERSION-00
 The earlier specification deliveries verified the document shapes then present, source and companion digests, local links, requirements traceability, and the rendered reading edition. They also compared the example commerce SQL with three independently authored expected rows using SQLite. The earlier 19-package plan included pilot dependencies. The November 5 audit reflects the adopted no-pilot build strategy and 17-package registry.
 
 Verification tooling and generated build files are retained outside the repository.
+
+
+## November 14, 2026 Wave 4.3 greenfield qualification
+
+The Wave 4.3 greenfield release (`0.1.0.dev7`) completed full, zero-skip qualification across core, native execution, and viewer components. All distribution artifacts and verification suites ran outside the source repository against reproducible wheels in isolated virtual environments.
+
+### Qualification Summary
+
+- **Source Commit:** `bace42ac722e9fc1d620a0809555457ebfb8adb6` (`tree 068255c06aee20350cbd32fcbce3b679e009623d8b38b0e1e6de3bb338d81d4d`).
+- **Reproducible Package Build:** The wheel (`data_design_kit-0.1.0.dev7-py3-none-any.whl`, SHA-256 `18237d1e06c0d658afc0f514aefc47bda40533610b78eded8429156228310eeb`) was built with fixed `SOURCE_DATE_EPOCH` and validated bit-for-bit across independent dual builds. All 171 non-`RECORD` members matched installed site-packages bytes identically. The source distribution (`data_design_kit-0.1.0.dev7.tar.gz`, SHA-256 `15f1a369eca9f4819964ccd391b9e9954b8682d4a362a35f1d2fd6b6a187cfab`) passed `twine check` cleanly.
+- **Core-Only Qualification:** Installed into a minimal environment containing only `jsonschema==4.26.0` and `referencing==0.37.0`. `ddk check` and `ddk lock` passed cleanly. Optional native capability checks correctly returned `incomplete` status with `ADAPTER-CAPABILITY-MISSING` diagnostics rather than unhandled tracebacks.
+- **Full Python Test Suite (Zero Skips):** 1,420 passed, 0 failures, 0 errors, 0 skipped. Ran under `archive_watchdog.py` with 0.729 GB peak RSS (against a 6.0 GB kill limit and 1.5 GB expected peak) over 302.3 seconds.
+- **Native Runtime and Negative Control:** Unified Wave 4 native binary (`b7db534f6e2b73afff6c066e3c133cdb212e71f889c76da9e2ee6afa7365bcc2`, features `remote,substrait`) executed all bounded jobs and plan exports. The SQL-only negative-control binary (`9d67ac2201efd04edebce04a9be697efd7a76077562b4d16129b89c8ca9b81b5`, features `remote`) verified deterministic refusal of Substrait plan exports with `DOCSPEC-FORMAT-UNAVAILABLE` and `ADAPTER-EXPORT-UNAVAILABLE` while executing bounded SQL cleanly.
+- **Viewer Typecheck and Server Build:** Astro check reported 0 errors, 0 warnings, 0 hints. Astro server build completed cleanly.
+- **Viewer Unit Suite (Zero Skips):** 166 passed, 0 failed, 0 skipped.
+- **Viewer Playwright Browser Suite (Zero Skips):** 95 passed in native mode; 95 passed in replay mode. Zero skipped or unexpected tests.
+- **Consumer Acceptance:** Registered consumers SpicyGov (`ddk-x3uy`) and SpicyCongress (`ddk-8ror`) verified CAS publication lifecycle, lost acknowledgement reconciliation, successor advancement, stale conflict refusal, deliberate restore, HTTP readback, Clerk XML row action provenance, source gaps, and availability disclosure against this qualified surface.
+
+Detailed operator procedures for running and verifying this release are documented in the [Greenfield Operator Guide](greenfield-operator-guide.md).
