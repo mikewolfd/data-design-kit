@@ -9,8 +9,6 @@ import stat
 import sys
 import tempfile
 
-from blake3 import blake3
-
 from .documents import DocumentError, ResourceLimit, json_dumps, parse_json, read_json, resolve_path, schema_registry, validate_document
 from .distribution import distribution_identity
 from .interfaces import json_equal
@@ -305,6 +303,10 @@ def lock_project(path, output=None, *, permitted_roots=(), limits=None, required
 
 def verify_remote_release_lock_pin(lock_bytes, release_manifest, *, expected_lock_sha256=None):
     """Verify downloaded catalog.lock.json bytes against schema, manifest, and companion pins."""
+    try:
+        from blake3 import blake3
+    except ImportError as exc:
+        raise ValueError("Remote release lock verification requires the native-metadata extra (blake3)") from exc
     if not isinstance(lock_bytes, (bytes, bytearray, memoryview)):
         raise ValueError("Remote catalog lock must be supplied as raw bytes")
     raw = bytes(lock_bytes)
