@@ -85,7 +85,8 @@ def test_odcs_schema_reconstruction_and_provenance():
     assert reversed_bytes == pinned_bytes
 
     # Upstream artifacts inventory passes for all entries
-    verified = verify_upstream_artifacts()
+    repo_root = Path(__file__).resolve().parents[2]
+    verified = verify_upstream_artifacts(repo_root if (repo_root / "docs/upstream-artifacts.json").is_file() else None)
     assert len(verified) == 9
     assert any(item["path"] == "vendor/odcs/3.2.0-release/odcs-json-schema.patch" and item["verified"] for item in verified)
 

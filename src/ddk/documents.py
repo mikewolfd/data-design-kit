@@ -288,6 +288,15 @@ def verify_upstream_artifacts(repo_root=None) -> list[dict]:
     """Verify all upstream artifacts recorded in docs/upstream-artifacts.json against their digests."""
     root = Path(repo_root).resolve() if repo_root is not None else REPOSITORY
     manifest_path = root / "docs" / "upstream-artifacts.json"
+    if not manifest_path.is_file():
+        for candidate in (
+            *(p / "docs" / "upstream-artifacts.json" for p in Path.cwd().parents),
+            Path.cwd() / "docs" / "upstream-artifacts.json",
+        ):
+            if candidate.is_file():
+                manifest_path = candidate
+                root = candidate.parent.parent
+                break
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     verified = []
     for item in manifest:
