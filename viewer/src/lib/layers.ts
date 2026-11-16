@@ -367,12 +367,19 @@ export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
 
     const shortAlias = ds.alias.includes('/') ? ds.alias.split('/').slice(1).join('/') : ds.alias;
     const concepts = [...(conceptMap.get(ds.alias) ?? conceptMap.get(ds.id) ?? [])];
+    const tableDescription =
+      ds.description?.trim() ||
+      (typeof def?.description === 'string' && !intro.technicalDescription
+        ? def.description.trim()
+        : undefined) ||
+      intro.purpose ||
+      intro.rowMeaning;
     const node: DataMapNode = {
       id: ds.id,
       alias: ds.alias,
       shortAlias,
       title: titleOf(ds),
-      purpose: intro.purpose,
+      purpose: tableDescription,
       rowMeaning: intro.rowMeaning,
       layer,
       familyId: family.id,

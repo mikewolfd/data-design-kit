@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { resolve } from 'node:path';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { DataMapExplorer } from '../../src/components/DataMapExplorer';
+import { datasetIntroduction } from '../../src/lib/content';
 import { CatalogStore } from '../../src/server/catalog-store';
 import { fixturePins } from '../../src/server/fixture-pins';
 import {
@@ -342,4 +346,69 @@ test('buildDataMapGraph, arrangeHierarchicalGroup, and schemaSampleRows preserve
     'urn:test:readings',
   ]);
   assert.deepEqual([...hood.downstreamIds], ['urn:test:document-detail']);
+});
+
+test('DataMapExplorer cards show title + per-table description without inline field previews', async () => {
+  const snap = await baseSnapshot();
+  const sharedDef = { ...snap.catalog.datasets[0].definition, contractId: 'urn:test:contract:multi' };
+  const sharedContract = {
+    description: { purpose: 'Shared multi-table contract umbrella summary.' },
+  };
+  snap.catalog.datasets = [
+    {
+      alias: 'answers/hearing-list',
+      id: 'urn:test:hearing-list',
+      title: 'Hearing list',
+      description: 'Searchable directory of congressional hearings with committee and bill counts.',
+      contract: sharedContract,
+      definition: { ...sharedDef, object: 'hearing_list' },
+    },
+    {
+      alias: 'answers/document-detail',
+      id: 'urn:test:document-detail',
+      title: 'Document detail',
+      description: 'Full single-document dossier joining transcript text, witnesses, and citations.',
+      contract: sharedContract,
+      definition: { ...sharedDef, object: 'document_detail' },
+    },
+  ];
+  snap.definitions = {
+    'answers/hearing-list': {
+      name: 'hearing_list',
+      description: 'Searchable directory of congressional hearings with committee and bill counts.',
+      properties: [{ name: 'event_id', logicalType: 'string', primaryKey: true, examples: ['118012'] }],
+    },
+    'answers/document-detail': {
+      name: 'document_detail',
+      description: 'Full single-document dossier joining transcript text, witnesses, and citations.',
+      properties: [{ name: 'doc_id', logicalType: 'string', primaryKey: true, examples: ['doc-1'] }],
+    },
+  };
+
+  assert.equal(
+    datasetIntroduction(snap, snap.catalog.datasets[0]).purpose,
+    'Searchable directory of congressional hearings with committee and bill counts.',
+  );
+  assert.equal(
+    datasetIntroduction(snap, snap.catalog.datasets[1]).purpose,
+    'Full single-document dossier joining transcript text, witnesses, and citations.',
+  );
+
+  const html = renderToStaticMarkup(
+    createElement(DataMapExplorer, {
+      snapshot: snap,
+      activeLayerFilter: '',
+      onSelectLayerFilter: () => {},
+      onOpenDataset: () => {},
+    }),
+  );
+  assert.match(html, /class="datamap-node-title">Hearing list<\/span>/);
+  assert.match(
+    html,
+    /class="datamap-node-desc"[^>]*>Searchable directory of congressional hearings with committee and bill counts\.<\/span>/,
+  );
+  assert.doesNotMatch(html, /datamap-card-preview/);
+  assert.doesNotMatch(html, /datamap-card-col-row/);
+  assert.doesNotMatch(html, /datamap-card-expand-cols/);
+  assert.doesNotMatch(html, /Card column &amp; sample preview/);
 });

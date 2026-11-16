@@ -25,8 +25,18 @@ export function datasetIntroduction(snapshot: CatalogSnapshot, dataset: CatalogD
     (describedPurpose?.indexOf(purposeMarker) ?? -1) >= 0
       ? describedPurpose!.slice(describedPurpose!.indexOf(purposeMarker) + 2).trim()
       : describedPurpose;
-  const corePurpose =
-    dataset.contract?.description?.purpose?.trim() || dataset.description?.trim() || undefined;
+  const contractId = dataset.definition?.contractId;
+  const multiObjectContract = Boolean(
+    contractId &&
+      snapshot.catalog.datasets.filter((d) => d.definition?.contractId === contractId).length > 1,
+  );
+  const objectPurpose = !technicalDescription
+    ? dataset.description?.trim() || legacyPurpose?.trim() || undefined
+    : undefined;
+  const contractPurpose = dataset.contract?.description?.purpose?.trim() || undefined;
+  const corePurpose = multiObjectContract
+    ? objectPurpose || contractPurpose
+    : contractPurpose || dataset.description?.trim() || undefined;
   const coreLimitations = dataset.contract?.description?.limitations?.trim() || undefined;
   const usage = dataset.contract?.description?.usage?.trim() || undefined;
   const purpose = corePurpose ?? legacyPurpose;

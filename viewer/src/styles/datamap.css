@@ -464,7 +464,7 @@
 
 .datamap-canvas {
   position: relative;
-  min-width: 820px;
+  min-width: 680px;
 }
 
 .datamap-svg-overlay {
@@ -517,11 +517,11 @@
   position: relative;
   z-index: 2;
   display: grid;
-  grid-template-columns: minmax(175px, 0.95fr) minmax(225px, 1.25fr) minmax(185px, 1fr) minmax(
-      185px,
+  grid-template-columns: minmax(145px, 0.95fr) minmax(175px, 1.15fr) minmax(150px, 1fr) minmax(
+      150px,
       1fr
     );
-  gap: 24px;
+  gap: 18px;
   align-items: start;
 }
 
@@ -647,8 +647,8 @@
   width: 100%;
   min-width: 0;
   text-align: left;
-  padding: 8px 9px;
-  gap: 2px;
+  padding: 8px 10px;
+  gap: 3px;
   color: inherit;
   background: transparent;
   border: 0;
@@ -825,80 +825,15 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Inline Card Column & Sample Micro-Preview */
-.datamap-card-preview {
-  width: 100%;
-  margin-top: 5px;
-  padding-top: 5px;
-  border-top: 1px dashed var(--line);
-  display: flex;
-  flex-direction: column;
-  gap: 2.5px;
-}
-
-.datamap-card-col-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1.15fr) auto minmax(0, 1fr);
-  align-items: baseline;
-  gap: 5px;
-  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
-  font-size: 9.5px;
-  line-height: 1.3;
-}
-
-.datamap-card-col-name {
-  color: var(--ink);
-  font-weight: 600;
+.datamap-node-desc {
+  font-size: 11px;
+  line-height: 1.42;
+  color: var(--muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.datamap-card-col-type {
-  color: var(--muted);
-  font-size: 8.8px;
-  background: var(--soft);
-  padding: 0 3px;
-  border-radius: 2px;
-}
-
-.datamap-card-col-sample {
-  color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-align: right;
-}
-
-.datamap-card-more-hint {
-  margin-top: 2px;
-  font-size: 9px;
-  color: var(--muted);
-}
-
-.datamap-card-footer {
-  display: flex;
-  justify-content: flex-end;
-  padding: 0 8px 7px;
-}
-
-.datamap-card-expand-cols {
-  flex: 0 0 auto;
-  width: fit-content;
-  padding: 2px 7px;
-  min-height: 0;
-  font-size: 9.5px;
-  font-weight: 600;
-  line-height: 1.3;
-  color: var(--accent);
-  background: var(--surface);
-  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
-  border-radius: 999px;
-}
-
-.datamap-card-expand-cols:hover {
-  background: var(--soft);
-  border-color: var(--accent);
+  overflow-wrap: anywhere;
 }
 
 /* Selected Dataset Deep-Dive Dock (2-Column Split: Lineage + Sample Data/Schema) */
