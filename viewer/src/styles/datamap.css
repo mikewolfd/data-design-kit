@@ -1,0 +1,909 @@
+/* Architectural Stratum & Data Map Visualizer styles */
+:root {
+  --stratum-l0-ink: #784919;
+  --stratum-l0-bg: #f6ede0;
+  --stratum-l0-border: #d9bf9c;
+
+  --stratum-l1-ink: #1d496b;
+  --stratum-l1-bg: #e7f0f7;
+  --stratum-l1-border: #b5cde0;
+
+  --stratum-l2-ink: #1c5945;
+  --stratum-l2-bg: #e4f2ec;
+  --stratum-l2-border: #add4c4;
+
+  --stratum-l3-ink: #762b44;
+  --stratum-l3-bg: #f6e7ec;
+  --stratum-l3-border: #dbb4c2;
+}
+
+/* Stratum badges used in Sidebar, Dataset Header, and Data Map */
+.layer-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  line-height: 1.2;
+  padding: 3px 7px;
+  border-radius: 3px;
+  border: 1px solid transparent;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.layer-pill-code {
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+}
+
+.layer-pill.layer-original {
+  color: var(--stratum-l0-ink);
+  background: var(--stratum-l0-bg);
+  border-color: var(--stratum-l0-border);
+}
+
+.layer-pill.layer-source {
+  color: var(--stratum-l1-ink);
+  background: var(--stratum-l1-bg);
+  border-color: var(--stratum-l1-border);
+}
+
+.layer-pill.layer-linked {
+  color: var(--stratum-l2-ink);
+  background: var(--stratum-l2-bg);
+  border-color: var(--stratum-l2-border);
+}
+
+.layer-pill.layer-answers {
+  color: var(--stratum-l3-ink);
+  background: var(--stratum-l3-bg);
+  border-color: var(--stratum-l3-border);
+}
+
+/* Sidebar Layer Filter */
+.sidebar-layer-filter {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.sidebar-layer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 7px;
+}
+
+.sidebar-layer-map-btn {
+  padding: 2px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  border-radius: 3px;
+}
+
+.sidebar-layer-pills {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.sidebar-layer-pills button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 5px 3px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+
+.sidebar-layer-pills button small {
+  font-size: 9.5px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.sidebar-layer-pills button:hover {
+  border-color: var(--accent);
+  background: var(--soft);
+}
+
+.sidebar-layer-pills button[aria-pressed='true'] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+.sidebar-layer-pills button[aria-pressed='true'] small {
+  color: var(--on-accent);
+  opacity: 0.9;
+}
+
+.sidebar-layer-active-note {
+  margin: 6px 0 0;
+  font-size: 11px;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sidebar-layer-active-note button {
+  padding: 2px 5px;
+  font-size: 10.5px;
+}
+
+.dataset-nav-title-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.dataset-heading-eyebrow-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+/* Topbar Workspace Mode Switcher */
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.workspace-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.workspace-mode-switch button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  background: transparent;
+  font-variant-numeric: tabular-nums;
+}
+
+.workspace-mode-switch button:hover {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--surface) 60%, transparent);
+}
+
+.workspace-mode-switch button[aria-pressed='true'] {
+  background: var(--surface);
+  color: var(--accent);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 10%, transparent);
+}
+
+.workspace-mode-count {
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--soft);
+  color: var(--muted);
+}
+
+/* Data Map Explorer Page */
+.datamap-page {
+  padding-bottom: 48px;
+}
+
+.datamap-hero {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 24px;
+  flex-wrap: wrap;
+  padding-bottom: 22px;
+  border-bottom: 1px solid var(--line);
+}
+
+.datamap-hero h1 {
+  font-family: var(--font-reading);
+  font-size: 31px;
+  letter-spacing: -0.02em;
+  margin: 6px 0 8px;
+}
+
+.datamap-hero-sub {
+  margin: 0;
+  max-width: 760px;
+  color: var(--muted);
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+
+.datamap-metrics {
+  display: flex;
+  gap: 18px;
+  flex-wrap: wrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.datamap-metric {
+  padding: 8px 13px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  min-width: 96px;
+}
+
+.datamap-metric strong {
+  display: block;
+  font-size: 19px;
+  line-height: 1.15;
+  color: var(--ink);
+}
+
+.datamap-metric span {
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--muted);
+}
+
+/* 4-Stratum Architecture Strip */
+.datamap-strata-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 20px 0;
+}
+
+.stratum-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  padding: 13px 15px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-top-width: 3px;
+  border-radius: 6px;
+  color: var(--ink);
+  gap: 5px;
+  transition:
+    border-color 150ms ease,
+    background 150ms ease,
+    transform 150ms ease;
+}
+
+.stratum-card.layer-original {
+  border-top-color: var(--stratum-l0-ink);
+}
+.stratum-card.layer-source {
+  border-top-color: var(--stratum-l1-ink);
+}
+.stratum-card.layer-linked {
+  border-top-color: var(--stratum-l2-ink);
+}
+.stratum-card.layer-answers {
+  border-top-color: var(--stratum-l3-ink);
+}
+
+.stratum-card[aria-pressed='true'] {
+  background: var(--selected);
+  border-color: var(--accent);
+  border-top-width: 3px;
+}
+
+.stratum-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 8px;
+}
+
+.stratum-card-count {
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.stratum-card-title {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.stratum-card-rule {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+/* Controls & Concept / Family Lenses */
+.datamap-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  margin-bottom: 18px;
+}
+
+.datamap-toolbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.datamap-search {
+  position: relative;
+  flex: 1 1 260px;
+  max-width: 420px;
+}
+
+.datamap-search input {
+  width: 100%;
+  min-height: 35px;
+  padding: 6px 11px 6px 30px;
+  font-size: 12.5px;
+}
+
+.datamap-search > span {
+  position: absolute;
+  left: 10px;
+  top: 6px;
+  font-size: 16px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.datamap-edge-toggles {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.datamap-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 550;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.datamap-chip:hover {
+  border-color: var(--accent);
+  background: var(--soft);
+}
+
+.datamap-chip[aria-pressed='true'] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+.datamap-chip-swatch {
+  width: 14px;
+  height: 0;
+  border-top: 2px solid currentColor;
+  display: inline-block;
+}
+
+.datamap-chip-swatch.dashed {
+  border-top-style: dashed;
+}
+
+.datamap-lens-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.datamap-lens-label {
+  font-size: 10.5px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  margin-right: 4px;
+}
+
+/* Main Split Workspace: 4-Column Flow Canvas + Focused Inspector */
+.datamap-workbench {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 330px;
+  gap: 18px;
+  align-items: start;
+}
+
+.datamap-canvas-scroll {
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background:
+    radial-gradient(color-mix(in srgb, var(--line) 75%, transparent) 1px, transparent 1px) 0 0 / 18px
+      18px,
+    var(--paper);
+  padding: 18px 16px 22px;
+}
+
+.datamap-canvas {
+  position: relative;
+  min-width: 860px;
+}
+
+.datamap-svg-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 1;
+  overflow: visible;
+}
+
+.datamap-edge-path {
+  fill: none;
+  stroke: color-mix(in srgb, var(--muted) 36%, transparent);
+  stroke-width: 1.35;
+  transition:
+    stroke 160ms ease,
+    stroke-width 160ms ease,
+    opacity 160ms ease;
+}
+
+.datamap-edge-path.kind-recipe {
+  stroke-dasharray: 5 4;
+}
+
+.datamap-edge-path.dimmed {
+  opacity: 0.14;
+}
+
+.datamap-edge-path.active-upstream {
+  stroke: var(--stratum-l1-ink);
+  stroke-width: 2.3;
+  opacity: 0.95;
+}
+
+.datamap-edge-path.active-downstream {
+  stroke: var(--accent);
+  stroke-width: 2.3;
+  opacity: 0.95;
+}
+
+.datamap-edge-path.active-concept {
+  stroke: var(--stratum-l2-ink);
+  stroke-width: 2.1;
+  opacity: 0.85;
+}
+
+.datamap-columns {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: minmax(168px, 0.9fr) minmax(230px, 1.25fr) minmax(185px, 1fr) minmax(
+      185px,
+      1fr
+    );
+  gap: 34px;
+  align-items: start;
+}
+
+.datamap-column {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.datamap-column-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-weight: 650;
+}
+
+.datamap-family-shelf {
+  background: color-mix(in srgb, var(--surface) 88%, var(--soft));
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.datamap-family-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 4px 6px;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--ink);
+  text-align: left;
+}
+
+.datamap-family-count {
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  font-size: 10.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.datamap-family-more {
+  width: 100%;
+  padding: 5px 8px;
+  font-size: 11px;
+  color: var(--accent);
+  border: 1px dashed var(--line);
+  background: var(--surface);
+  border-radius: 4px;
+  text-align: center;
+}
+
+/* Node Cards inside Stratum Columns */
+.datamap-node {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  text-align: left;
+  padding: 9px 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left-width: 3px;
+  border-radius: 5px;
+  color: var(--ink);
+  gap: 3px;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 4%, transparent);
+  transition:
+    border-color 140ms ease,
+    background 140ms ease,
+    opacity 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.datamap-node.layer-original {
+  border-left-color: var(--stratum-l0-ink);
+}
+.datamap-node.layer-source {
+  border-left-color: var(--stratum-l1-ink);
+}
+.datamap-node.layer-linked {
+  border-left-color: var(--stratum-l2-ink);
+}
+.datamap-node.layer-answers {
+  border-left-color: var(--stratum-l3-ink);
+}
+
+.datamap-node:hover {
+  background: var(--soft);
+  border-color: var(--accent);
+}
+
+.datamap-node.is-focused {
+  background: var(--selected);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+.datamap-node.is-upstream {
+  border-color: var(--stratum-l1-ink);
+  background: color-mix(in srgb, var(--stratum-l1-bg) 55%, var(--surface));
+}
+
+.datamap-node.is-downstream {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--selected) 55%, var(--surface));
+}
+
+.datamap-node.is-concept-match {
+  border-color: var(--stratum-l2-ink);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--stratum-l2-ink) 35%, transparent);
+}
+
+.datamap-node.is-dimmed {
+  opacity: 0.34;
+}
+
+.datamap-node-title {
+  font-size: 12px;
+  font-weight: 620;
+  line-height: 1.3;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.datamap-node-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 6px;
+  font-size: 10px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.datamap-node-alias {
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  font-size: 9.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 150px;
+}
+
+.datamap-node-degree {
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  font-size: 9.5px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--soft);
+  color: var(--ink);
+  flex-shrink: 0;
+}
+
+/* Focused Lineage & Join Inspector */
+.datamap-inspector {
+  position: sticky;
+  top: 18px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-height: calc(100svh - 36px);
+  overflow-y: auto;
+}
+
+.datamap-inspector h2 {
+  font-family: var(--font-reading);
+  font-size: 20px;
+  line-height: 1.25;
+  margin: 4px 0 2px;
+}
+
+.datamap-inspector-alias {
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  font-size: 11px;
+  color: var(--muted);
+  margin: 0;
+}
+
+.datamap-inspector-purpose {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ink);
+  margin: 0;
+}
+
+.datamap-inspector-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.datamap-inspector-actions .button {
+  min-height: 33px;
+  padding: 6px 11px;
+  font-size: 11.5px;
+  gap: 6px;
+}
+
+.datamap-inspector-section {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+
+.datamap-inspector-section h3 {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  margin: 0 0 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.datamap-key-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.datamap-key-pill {
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  font-size: 10.5px;
+  padding: 2px 6px;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  color: var(--ink);
+}
+
+.datamap-hop-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.datamap-hop-item {
+  padding: 8px 9px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  font-size: 11.5px;
+}
+
+.datamap-hop-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.datamap-hop-top button {
+  padding: 0;
+  font-size: 12px;
+  font-weight: 620;
+  text-align: left;
+  color: var(--accent);
+}
+
+.datamap-hop-top button:hover {
+  background: none;
+  text-decoration: underline;
+}
+
+.datamap-hop-keys {
+  display: block;
+  margin-top: 3px;
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  font-size: 10.5px;
+  color: var(--ink);
+}
+
+.datamap-hop-meaning {
+  margin: 4px 0 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+/* Searchable Relationship & Derivation Ledger */
+.datamap-ledger {
+  margin-top: 28px;
+  padding-top: 24px;
+  border-top: 1px solid var(--line);
+}
+
+.datamap-ledger-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.datamap-ledger-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.datamap-ledger-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  text-align: left;
+}
+
+.datamap-ledger-table th {
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--muted);
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--soft);
+  white-space: nowrap;
+}
+
+.datamap-ledger-table td {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+
+.datamap-ledger-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.datamap-ledger-table tr.is-highlighted td {
+  background: color-mix(in srgb, var(--selected) 45%, var(--surface));
+}
+
+.datamap-ledger-link {
+  padding: 0;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.datamap-ledger-link:hover {
+  background: none;
+  text-decoration: underline;
+}
+
+@media (max-width: 1220px) {
+  .datamap-strata-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .datamap-workbench {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .datamap-inspector {
+    position: static;
+    max-height: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stratum-card,
+  .datamap-node,
+  .datamap-edge-path {
+    transition: none;
+  }
+}

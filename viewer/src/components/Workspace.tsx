@@ -16,6 +16,15 @@ import { parseViewerTheme, type ViewerTheme } from '../lib/theme';
 import { ViewerBrand } from './ViewerBrand';
 import { QueryLab } from './QueryLab';
 import { RetainedTaskPanels } from './RetainedTaskPanels';
+import { DataMapExplorer, LayerPill } from './DataMapExplorer';
+import {
+  LAYER_META,
+  LAYER_ORDER,
+  buildDataMapGraph,
+  datasetLayer,
+  isLayerId,
+  type LayerId,
+} from '../lib/layers';
 import {
   discoveryItems,
   facetLabels,
@@ -36,6 +45,7 @@ const tabs = [
   'Guides',
 ] as const;
 type Tab = (typeof tabs)[number];
+type WorkspaceView = 'datasets' | 'datamap';
 const tabLabels: Record<Tab, string> = {
   Overview: 'Overview',
   Data: 'View data',
@@ -57,10 +67,21 @@ type Route = {
   resource: string;
   recipe: string;
   guide: string;
+  layer: LayerId | '';
+  view: WorkspaceView;
 };
-function routeFromUrl(): Route {
+function routeFromUrl(defaultView: WorkspaceView = 'datasets'): Route {
   const q = new URLSearchParams(window.location.search),
-    tab = q.get('tab');
+    tab = q.get('tab'),
+    layerParam = q.get('layer'),
+    viewParam = q.get('view');
+  const isDataMapPath = window.location.pathname.replace(/\/+$/, '') === '/datamap';
+  const view: WorkspaceView =
+    viewParam === 'datamap' || viewParam === 'datasets'
+      ? viewParam
+      : isDataMapPath
+        ? 'datamap'
+        : defaultView;
   return {
     catalog: q.get('catalog') || '',
     dataset: q.get('dataset') || '',
@@ -72,10 +93,18 @@ function routeFromUrl(): Route {
     resource: q.get('resource') || '',
     recipe: q.get('recipe') || '',
     guide: q.get('guide') || '',
+    layer: isLayerId(layerParam) ? layerParam : '',
+    view,
   };
 }
-export default function Workspace({ theme = parseViewerTheme() }: { theme?: ViewerTheme }) {
-  const [route, setRoute] = useState<Route>(routeFromUrl);
+export default function Workspace({
+  theme = parseViewerTheme(),
+  defaultView = 'datasets',
+}: {
+  theme?: ViewerTheme;
+  defaultView?: WorkspaceView;
+}) {
+  const [route, setRoute] = useState<Route>(() => routeFromUrl(defaultView));
   const [catalogs, setCatalogs] = useState<CatalogSummary[]>([]);
   const [snapshot, setSnapshot] = useState<CatalogSnapshot>();
   const [error, setError] = useState('');
@@ -95,6 +124,15 @@ export default function Workspace({ theme = parseViewerTheme() }: { theme?: View
     setRoute((old) => {
       const next = { ...old, ...change };
       const q = new URLSearchParams();
+      const onDataMapPath = window.location.pathname.replace(/\/+$/, '') === '/datamap';
+      const viewParam =
+        next.view === 'datamap'
+          ? onDataMapPath
+            ? ''
+            : 'datamap'
+          : onDataMapPath
+            ? 'datasets'
+            : '';
       for (const [k, v] of Object.entries({
         catalog: next.catalog,
         dataset: next.dataset,
@@ -106,6 +144,8 @@ export default function Workspace({ theme = parseViewerTheme() }: { theme?: View
         resource: next.resource,
         recipe: next.recipe,
         guide: next.guide,
+        layer: next.layer,
+        view: viewParam,
       })) {
         if (v) q.set(k, v);
       }
@@ -115,12 +155,12 @@ export default function Workspace({ theme = parseViewerTheme() }: { theme?: View
   }
   useEffect(() => {
     const listener = () => {
-      setRoute(routeFromUrl());
+      setRoute(routeFromUrl(defaultView));
       setExportOpen(false);
     };
     window.addEventListener('popstate', listener);
     return () => window.removeEventListener('popstate', listener);
-  }, []);
+  }, [defaultView]);
   useEffect(() => {
     const abort = new AbortController();
     request<{ catalogs: CatalogSummary[]; unavailable?: { id: string; reason: string }[] }>(
@@ -206,7 +246,19 @@ export default function Workspace({ theme = parseViewerTheme() }: { theme?: View
     route.release || (snapshot ? releaseFor(snapshot, version?.id)?.id : undefined);
   const invalidVersion = !!route.version && !version;
   const discovery = useMemo(() => (snapshot ? discoveryItems(snapshot) : []), [snapshot]);
-  const filteredItems = discovery.filter((item) => {
+  const dataMapSummary = useMemo(
+    () => (snapshot ? buildDataMapGraph(snapshot) : undefined),
+    [snapshot],
+  );
+  const layerByDatasetId = useMemo(() => {
+    const map = new Map<string, LayerId>();
+    if (!snapshot) return map;
+    for (const ds of snapshot.catalog.datasets) {
+      map.set(ds.id, datasetLayer(snapshot, ds));
+    }
+    return map;
+  }, [snapshot]);
+  const baseMatchingItems = discovery.filter((item) => {
     const recordState = item.access.state;
     return (
       item.searchRank(route.search) >= 0 &&
@@ -219,12 +271,24 @@ export default function Workspace({ theme = parseViewerTheme() }: { theme?: View
             : recordState !== 'available' && recordState !== 'unknown'))
     );
   });
+  const layerCounts = useMemo(() => {
+    const counts: Record<LayerId, number> = { original: 0, source: 0, linked: 0, answers: 0 };
+    for (const item of baseMatchingItems) {
+      const l = layerByDatasetId.get(item.dataset.id) ?? 'source';
+      counts[l] += 1;
+    }
+    return counts;
+  }, [baseMatchingItems, layerByDatasetId]);
+  const filteredItems = baseMatchingItems.filter(
+    (item) => !route.layer || layerByDatasetId.get(item.dataset.id) === route.layer,
+  );
   const datasets = filteredItems
     .filter((item) => matchesFacets(item, facets))
     .sort((a, b) => a.searchRank(route.search) - b.searchRank(route.search));
   const metadata = snapshot ? publisherMetadata(snapshot) : undefined;
   const hasStart = !!metadata?.workflows.length;
-  const showStart = hasStart && !route.dataset && route.tab === 'Overview';
+  const isDataMapView = route.view === 'datamap';
+  const showStart = !isDataMapView && hasStart && !route.dataset && route.tab === 'Overview';
   const hasSourceLinks = discovery.some((item) => item.sourceIds.length > 0);
   const openStart = () =>
     navigate({
@@ -235,10 +299,11 @@ export default function Workspace({ theme = parseViewerTheme() }: { theme?: View
       recipe: '',
       guide: '',
       tab: 'Overview',
+      view: 'datasets',
     });
   function openGuideLink(href: string) {
     window.history.pushState({}, '', href);
-    setRoute(routeFromUrl());
+    setRoute(routeFromUrl(defaultView));
     setExportOpen(false);
   }
   const titleCounts = new Map<string, number>();
@@ -255,20 +320,28 @@ export default function Workspace({ theme = parseViewerTheme() }: { theme?: View
       dataset?.rowMeaning === 'One future fixture row');
   useEffect(() => {
     document.title =
-      dataset && snapshot && !showStart
-        ? `${titleOf(dataset)} · ${snapshot.title} · ${theme.brand.name}`
-        : snapshot
-          ? `${snapshot.title} · ${theme.brand.name}`
-          : `${theme.brand.name} · ${theme.brand.tagline}`;
-  }, [dataset, snapshot, showStart, theme.brand.name, theme.brand.tagline]);
-  function chooseDataset(id: string, versionId?: string, releaseId?: string) {
+      isDataMapView && snapshot
+        ? `Data map · ${snapshot.title} · ${theme.brand.name}`
+        : dataset && snapshot && !showStart
+          ? `${titleOf(dataset)} · ${snapshot.title} · ${theme.brand.name}`
+          : snapshot
+            ? `${snapshot.title} · ${theme.brand.name}`
+            : `${theme.brand.name} · ${theme.brand.tagline}`;
+  }, [dataset, isDataMapView, snapshot, showStart, theme.brand.name, theme.brand.tagline]);
+  function chooseDataset(
+    id: string,
+    versionId?: string,
+    releaseId?: string,
+    targetTab: Tab = 'Overview',
+  ) {
     navigate({
       dataset: id,
       version: versionId || '',
       release: releaseId || '',
       resource: '',
       recipe: '',
-      tab: 'Overview',
+      tab: targetTab,
+      view: 'datasets',
     });
     setExportOpen(false);
     setTimeout(() => titleRef.current?.focus(), 0);
@@ -284,17 +357,19 @@ export default function Workspace({ theme = parseViewerTheme() }: { theme?: View
       recipe: '',
       guide: '',
       search: '',
+      layer: '',
       tab: 'Overview',
+      view: 'datasets',
     });
     setExportOpen(false);
     setTimeout(() => titleRef.current?.focus(), 0);
   }
   function switchTab(tab: Tab) {
-    navigate({ tab });
+    navigate({ tab, view: 'datasets' });
     setExportOpen(false);
   }
   function clearDiscoveryFilters() {
-    navigate({ search: '' }, true);
+    navigate({ search: '', layer: '' }, true);
     setAvailability('all');
     setSourceFilter('');
     setFacets({});
@@ -368,6 +443,7 @@ export default function Workspace({ theme = parseViewerTheme() }: { theme?: View
                   recipe: '',
                   guide: '',
                   search: '',
+                  layer: '',
                   tab: 'Overview',
                 })
               }
@@ -490,13 +566,64 @@ export default function Workspace({ theme = parseViewerTheme() }: { theme?: View
                 <button onClick={() => setFacets({})}>Clear additional filters</button>
               </details>
             )}
+            {!!snapshot && (
+              <div className="sidebar-layer-filter" role="group" aria-label="Filter by data layer">
+                <div className="sidebar-layer-header">
+                  <span className="eyebrow">Data layer</span>
+                  <button
+                    className="sidebar-layer-map-btn"
+                    onClick={() => navigate({ view: isDataMapView ? 'datasets' : 'datamap' })}
+                  >
+                    {isDataMapView ? '← Dataset list' : 'Data map →'}
+                  </button>
+                </div>
+                <div className="sidebar-layer-pills">
+                  <button
+                    aria-pressed={!route.layer}
+                    title="Show datasets across all layers"
+                    onClick={() => {
+                      navigate({ layer: '' }, true);
+                      setLimit(40);
+                    }}
+                  >
+                    <span>All</span>
+                    <small>{baseMatchingItems.length}</small>
+                  </button>
+                  {LAYER_ORDER.map((l) => {
+                    const meta = LAYER_META[l];
+                    return (
+                      <button
+                        key={l}
+                        aria-pressed={route.layer === l}
+                        title={`${meta.shortLabel} — ${meta.title}`}
+                        onClick={() => {
+                          navigate({ layer: route.layer === l ? '' : l }, true);
+                          setLimit(40);
+                        }}
+                      >
+                        <span>{meta.code}</span>
+                        <small>{layerCounts[l]}</small>
+                      </button>
+                    );
+                  })}
+                </div>
+                {route.layer && (
+                  <p className="sidebar-layer-active-note">
+                    <span>
+                      {LAYER_META[route.layer].shortLabel}: {LAYER_META[route.layer].title}
+                    </span>
+                    <button onClick={() => navigate({ layer: '' }, true)}>Clear</button>
+                  </p>
+                )}
+              </div>
+            )}
             {!!metadata?.guides.length && (
               <div className="discovery-guides">
                 <p className="eyebrow">Guides</p>
                 {metadata.guides.map((guide) => (
                   <button
                     key={guide.id}
-                    onClick={() => navigate({ tab: 'Guides', guide: guide.id })}
+                    onClick={() => navigate({ tab: 'Guides', guide: guide.id, view: 'datasets' })}
                   >
                     {guide.question}
                   </button>
@@ -546,18 +673,24 @@ export default function Workspace({ theme = parseViewerTheme() }: { theme?: View
               const d = item.dataset;
               const intro = item.introduction;
               const access = item.access.state;
+              const itemLayer = layerByDatasetId.get(d.id) ?? 'source';
               return (
                 <button
                   key={d.id}
-                  className={!showStart && d.id === dataset?.id ? 'active' : ''}
-                  aria-current={!showStart && d.id === dataset?.id ? 'page' : undefined}
+                  className={!isDataMapView && !showStart && d.id === dataset?.id ? 'active' : ''}
+                  aria-current={
+                    !isDataMapView && !showStart && d.id === dataset?.id ? 'page' : undefined
+                  }
                   onClick={() => chooseDataset(d.id)}
                 >
                   <span className="dataset-symbol" aria-hidden="true">
                     ▤
                   </span>
-                  <span>
-                    <strong>{titleOf(d)}</strong>
+                  <span style={{ flex: 1, minWidth: 0 }}>
+                    <span className="dataset-nav-title-row">
+                      <strong>{titleOf(d)}</strong>
+                      <LayerPill layer={itemLayer} compact />
+                    </span>
                     {item.variant && <span className="dataset-variant">{item.variant}</span>}
                     <span className="dataset-result-summary">
                       {excerpt(intro?.purpose || intro?.rowMeaning) ||
@@ -621,13 +754,41 @@ export default function Workspace({ theme = parseViewerTheme() }: { theme?: View
             <div className="breadcrumb">
               <span>{snapshot?.title || theme.brand.name}</span>
               <span aria-hidden="true">/</span>
-              {hasStart ? (
+              {isDataMapView ? (
+                <span>Data map & lineage</span>
+              ) : hasStart ? (
                 <button onClick={openStart}>Start with a question</button>
               ) : (
                 <span>Datasets</span>
               )}
             </div>
-            <span className="header-context">Local preview</span>
+            <div className="topbar-actions">
+              {snapshot && (
+                <div className="workspace-mode-switch" role="group" aria-label="Workspace view">
+                  <button
+                    aria-pressed={!isDataMapView}
+                    onClick={() => navigate({ view: 'datasets' })}
+                  >
+                    <span>Datasets</span>
+                    <span className="workspace-mode-count">
+                      {snapshot.catalog.datasets.length}
+                    </span>
+                  </button>
+                  <button
+                    aria-pressed={isDataMapView}
+                    onClick={() => navigate({ view: 'datamap' })}
+                  >
+                    <span>Data map</span>
+                    {dataMapSummary && dataMapSummary.edges.length > 0 && (
+                      <span className="workspace-mode-count">
+                        {dataMapSummary.edges.length} links
+                      </span>
+                    )}
+                  </button>
+                </div>
+              )}
+              <span className="header-context">Local preview</span>
+            </div>
           </header>
           {snapshot && hasStart && !error && !exactLinkMismatch && (
             <div hidden={!showStart} inert={!showStart}>
@@ -684,6 +845,16 @@ export default function Workspace({ theme = parseViewerTheme() }: { theme?: View
                 </div>
               )}
             </Notice>
+          ) : snapshot && isDataMapView ? (
+            <DataMapExplorer
+              snapshot={snapshot}
+              initialDatasetId={dataset?.id}
+              activeLayerFilter={route.layer}
+              onSelectLayerFilter={(layer) => navigate({ layer }, true)}
+              onOpenDataset={(id, targetTab = 'Overview') =>
+                chooseDataset(id, undefined, undefined, targetTab)
+              }
+            />
           ) : snapshot && dataset ? (
             <div hidden={showStart} inert={showStart}>
               {!datasets.some((item) => item.dataset.id === dataset.id) && (
@@ -697,9 +868,12 @@ export default function Workspace({ theme = parseViewerTheme() }: { theme?: View
               )}
               <div className="dataset-heading">
                 <div>
-                  <p className="eyebrow" title={dataset.role}>
-                    {enumLabel(dataset.role || 'Dataset')}
-                  </p>
+                  <div className="dataset-heading-eyebrow-row">
+                    <LayerPill layer={layerByDatasetId.get(dataset.id) ?? 'source'} />
+                    <p className="eyebrow" title={dataset.role}>
+                      {enumLabel(dataset.role || 'Dataset')}
+                    </p>
+                  </div>
                   <h1 ref={titleRef} tabIndex={-1}>
                     {titleOf(dataset)}
                   </h1>

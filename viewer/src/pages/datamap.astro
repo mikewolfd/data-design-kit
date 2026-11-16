@@ -1,0 +1,26 @@
+---
+import Workspace from '../components/Workspace';
+import '../styles/workspace.css';
+import '../styles/datamap.css';
+import '../styles/query-lab.css';
+import '../styles/workflows.css';
+import '../features/prepared-view/prepared-view.css';
+import { configuredViewerTheme } from '../server/theme';
+import { themeStyles } from '../lib/theme';
+const theme = await configuredViewerTheme();
+---
+<!doctype html>
+<html lang="en" style={themeStyles(theme)}>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="Explore architectural layers (L0–L3), dataset lineage, shared concepts, and declared relationships." />
+    <meta name="color-scheme" content="light" />
+    <title>Data map · {theme.brand.name} · {theme.brand.tagline}</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  </head>
+  <body>
+    <Workspace theme={theme} defaultView="datamap" client:only="react"><p slot="fallback" class="boot" role="status">Opening the data map…</p></Workspace>
+    <noscript>JavaScript is required to explore the data map.</noscript>
+  </body>
+</html>
