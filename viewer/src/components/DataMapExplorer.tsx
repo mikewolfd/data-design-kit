@@ -457,13 +457,20 @@ export function DataMapExplorer({
           {/* Intra-tier & cross-tier hierarchy header */}
           <div className="datamap-node-role-row">
             {depth === 0 && intraDescendantCount > 0 ? (
-              <span className="datamap-role-badge hub" title="Foundational source/hub table for dependents in this tier">
+              <span className="datamap-role-badge hub" title="Foundational intake/hub table feeding dependents in this tier">
                 ★ ROOT · feeds {intraDescendantCount}
+              </span>
+            ) : depth === 0 && item.secondaryIntraTargets.length > 0 ? (
+              <span
+                className="datamap-role-badge hub"
+                title={`Intake root also feeding ${item.secondaryIntraTargets.map((t) => t.title).join(', ')}`}
+              >
+                ★ ROOT → {item.secondaryIntraTargets[0].title}
               </span>
             ) : depth > 0 && parentNode ? (
               <span
                 className="datamap-role-badge child"
-                title={`Depends on ${parentNode.title} (${parentEdge?.downstreamFields} → ${parentEdge?.upstreamFields})`}
+                title={`Derived/scoped from ${parentNode.title} (${parentEdge?.downstreamFields} → ${parentEdge?.upstreamFields})`}
               >
                 ↳ {parentNode.title}
                 {parentEdge?.downstreamFields ? ` · ${parentEdge.downstreamFields}` : ''}
@@ -486,7 +493,7 @@ export function DataMapExplorer({
             {deg > 0 && (
               <span
                 className="datamap-node-degree"
-                title={`${deg} connected relationships or SQL derivations`}
+                title={`${deg} connected relationships or derivations`}
               >
                 {deg}
               </span>
@@ -494,9 +501,24 @@ export function DataMapExplorer({
           </div>
 
           <span className="datamap-node-title">{node.title}</span>
-          <span className="datamap-node-alias" title={node.alias}>
-            {node.shortAlias}
+          <span className="datamap-node-subrow">
+            <span className="datamap-node-alias" title={node.alias}>
+              {node.shortAlias}
+            </span>
+            {node.physicalKind === 'view' && (
+              <span className="datamap-view-tag" title="Derived SQL / rule view">
+                view
+              </span>
+            )}
           </span>
+          {node.operationalLoops.length > 0 && (
+            <span
+              className="datamap-loop-badge"
+              title={`Cross-run operational feedback loop: schedules future work into ${node.operationalLoops.map((l) => l.targetTitle).join(', ')}`}
+            >
+              ↺ Schedules: {node.operationalLoops.map((l) => l.targetTitle).join(', ')}
+            </span>
+          )}
 
           {/* Inline Column & Sample Preview for each card */}
           {showCardSamples && shownCols.length > 0 && (
@@ -554,12 +576,14 @@ export function DataMapExplorer({
           <p className="eyebrow">Architecture, tier hierarchy & data samples</p>
           <h1>{snapshot.title}</h1>
           <p className="datamap-hero-sub">
-            Tables are arranged <strong>left-to-right across L0 → L3</strong> and{' '}
-            <strong>top-to-bottom by parent→child hierarchy within each tier</strong> (for example,{' '}
-            <code>originals</code> at the root of L0 feeding <code>acquisitions</code>,{' '}
-            <code>captures</code>, <code>response_roles</code>, and <code>url_state</code>). Each
-            card previews key columns and sample values; click any table to inspect its full schema,
-            sample records, and multi-hop joins.
+            Tables flow <strong>left-to-right across L0 → L3</strong> and{' '}
+            <strong>top-to-bottom by causal derivation &amp; entity hierarchy</strong> within each
+            tier (for example, append-only <code>captures</code> and <code>acquisitions</code> at the
+            intake root of L0 storing content-addressed bytes into <code>originals</code>, rolling up
+            into <code>url_state</code>, and classifying via <code>response_roles</code>). DDK
+            distinguishes causal derivations (SQL recipes, jobs, ODCS{' '}
+            <code>transformSourceObjects</code>) from foreign-key joins so deduplicated N:1 stores
+            never invert upstream provenance.
           </p>
         </div>
         <div className="datamap-metrics" aria-label="Data map summary">
@@ -875,7 +899,23 @@ export function DataMapExplorer({
                     )}
                   </div>
                   <h2>{focusedNode.title}</h2>
-                  <p className="datamap-inspector-alias">{focusedNode.alias}</p>
+                  <p className="datamap-inspector-alias">
+                    {focusedNode.alias} · {focusedNode.physicalKind}
+                    {focusedNode.origin ? ` · origin: ${focusedNode.origin}` : ''}
+                  </p>
+                  {focusedNode.operationalLoops.length > 0 && (
+                    <div style={{ marginTop: 6 }}>
+                      {focusedNode.operationalLoops.map((loop) => (
+                        <button
+                          key={loop.targetId}
+                          className="datamap-loop-badge"
+                          onClick={() => setFocusedId(loop.targetId)}
+                        >
+                          ↺ Operational scheduler loop → {loop.targetTitle} (across crawl runs)
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 <p className="datamap-inspector-purpose">

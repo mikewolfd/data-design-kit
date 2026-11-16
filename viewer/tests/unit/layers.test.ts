@@ -104,9 +104,11 @@ test('buildDataMapGraph, arrangeHierarchicalGroup, and schemaSampleRows preserve
   const snap = await baseSnapshot();
   const def = snap.catalog.datasets[0].definition;
   snap.catalog.datasets = [
-    { alias: 'original/acquisitions', id: 'urn:test:acquisitions', title: 'acquisitions', definition: def },
-    { alias: 'original/originals', id: 'urn:test:originals', title: 'originals', definition: def },
-    { alias: 'original/response-roles', id: 'urn:test:response-roles', title: 'Response roles', definition: def },
+    { alias: 'original/acquisitions', id: 'urn:test:acquisitions', title: 'acquisitions', origin: 'publisher', definition: def },
+    { alias: 'original/captures', id: 'urn:test:captures', title: 'captures', origin: 'publisher', definition: def },
+    { alias: 'original/originals', id: 'urn:test:originals', title: 'originals', origin: 'publisher', definition: def },
+    { alias: 'original/url-state', id: 'urn:test:url-state', title: 'Url state', origin: 'rule', definition: def },
+    { alias: 'original/response-roles', id: 'urn:test:response-roles', title: 'Response roles', origin: 'rule', definition: def },
     { alias: 'source/readings', id: 'urn:test:readings', title: 'Readings', definition: def },
     { alias: 'source/bills', id: 'urn:test:bills', title: 'Congress bills', definition: def },
     { alias: 'source/bill-text', id: 'urn:test:bill-text', title: 'Bill text', definition: def },
@@ -123,9 +125,37 @@ test('buildDataMapGraph, arrangeHierarchicalGroup, and schemaSampleRows preserve
           logicalType: 'string',
           physicalType: 'VARCHAR',
           primaryKey: true,
+          transformSourceObjects: ['original/captures', 'original/acquisitions'],
           examples: ['9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08', '3b4f91a2'],
         },
         { name: 'bytes', logicalType: 'integer', physicalType: 'BIGINT', examples: [184320, 49210] },
+      ],
+    },
+    'original/url-state': {
+      name: 'url_state',
+      physicalType: 'view',
+      customProperties: [{ vendor: 'ddk', property: 'operationalLoopTo', value: ['original/captures'] }],
+      properties: [
+        {
+          name: 'requested_url',
+          logicalType: 'string',
+          physicalType: 'VARCHAR',
+          primaryKey: true,
+          transformSourceObjects: ['original/captures'],
+        },
+      ],
+    },
+    'original/response-roles': {
+      name: 'response_roles',
+      physicalType: 'view',
+      properties: [
+        {
+          name: 'body_sha256',
+          logicalType: 'string',
+          physicalType: 'VARCHAR',
+          primaryKey: true,
+          transformSourceObjects: ['original/captures', 'original/originals'],
+        },
       ],
     },
   };
@@ -148,7 +178,40 @@ test('buildDataMapGraph, arrangeHierarchicalGroup, and schemaSampleRows preserve
       scope: 'version_pair',
       resolution: 'required',
       nulls: 'reject',
-      meaning: 'Acquisitions reference originals.',
+      meaning: 'Acquisitions store bytes into originals.',
+    },
+    {
+      id: 'urn:test:rel:cap-orig',
+      source: { dataset: 'original/captures', paths: [[{ field: 'body_sha256' }]] },
+      target: { dataset: 'original/originals', paths: [[{ field: 'sha256' }]] },
+      match: 'equal',
+      cardinality: 'many_to_one',
+      scope: 'version_pair',
+      resolution: 'unresolved_allowed',
+      nulls: 'skip',
+      meaning: 'Captures store bytes into originals.',
+    },
+    {
+      id: 'urn:test:rel:cap-url',
+      source: { dataset: 'original/captures', paths: [[{ field: 'requested_url' }]] },
+      target: { dataset: 'original/url-state', paths: [[{ field: 'requested_url' }]] },
+      match: 'equal',
+      cardinality: 'many_to_one',
+      scope: 'version_pair',
+      resolution: 'unresolved_allowed',
+      nulls: 'skip',
+      meaning: 'Captures roll up into url_state.',
+    },
+    {
+      id: 'urn:test:rel:url-orig',
+      source: { dataset: 'original/url-state', paths: [[{ field: 'response_sha256' }]] },
+      target: { dataset: 'original/originals', paths: [[{ field: 'sha256' }]] },
+      match: 'equal',
+      cardinality: 'many_to_one',
+      scope: 'version_pair',
+      resolution: 'unresolved_allowed',
+      nulls: 'skip',
+      meaning: 'Latest good response points to stored original.',
     },
     {
       id: 'urn:test:rel:roles-orig',
@@ -231,22 +294,26 @@ test('buildDataMapGraph, arrangeHierarchicalGroup, and schemaSampleRows preserve
   snap.catalog.recipes = [];
   snap.catalog.concepts = [];
 
-  assert.equal(datasetFamily(snap, snap.catalog.datasets[3]).label, 'Hearings archive');
+  assert.equal(datasetFamily(snap, snap.catalog.datasets[5]).label, 'Hearings archive');
 
   const graph = buildDataMapGraph(snap);
 
-  // Verify L0 intra-tier hierarchy puts `originals` at depth 0 above `acquisitions` and `Response roles` at depth 1
+  // Verify L0 causal hierarchy: `captures` (depth 0 intake root) -> `originals` (depth 1) -> `response-roles` (depth 2)
+  // and `captures` -> `url-state` (depth 1, with operationalLoopTo -> captures), plus `acquisitions` (depth 0 -> originals)!
   const l0Tree = arrangeHierarchicalGroup(graph.byLayer.original, graph);
   assert.deepEqual(
-    l0Tree.map((x) => [x.node.shortAlias, x.depth, x.intraDescendantCount]),
+    l0Tree.map((x) => [x.node.shortAlias, x.depth, x.parentNode?.shortAlias ?? null]),
     [
-      ['originals', 0, 2],
-      ['acquisitions', 1, 0],
-      ['response-roles', 1, 0],
+      ['captures', 0, null],
+      ['originals', 1, 'captures'],
+      ['response-roles', 2, 'originals'],
+      ['url-state', 1, 'captures'],
+      ['acquisitions', 0, null],
     ],
   );
+  assert.equal(graph.nodeById.get('urn:test:url-state')!.operationalLoops[0].targetId, 'urn:test:captures');
 
-  // Verify multi-level L1 tree: bills (depth 0) -> bill-text (depth 1) -> bill-sections (depth 2)
+  // Verify multi-level L1 entity tree: bills (depth 0) -> bill-text (depth 1) -> bill-sections (depth 2)
   const l1BillsTree = arrangeHierarchicalGroup(
     graph.byLayer.source.filter((n) => n.shortAlias.includes('bill')),
     graph,
@@ -266,8 +333,13 @@ test('buildDataMapGraph, arrangeHierarchicalGroup, and schemaSampleRows preserve
   assert.equal(origNode.schemaSampleRows[0].sha256, '9f86d081…0a08');
   assert.equal(origNode.schemaSampleRows[0].bytes, '184320');
 
-  // Focusing linked/documents finds ONLY originals + readings upstream (NOT response-roles!)
+  // Focusing linked/documents traces all the way back through readings -> originals -> captures + acquisitions!
   const hood = computeLineageNeighborhood(graph, 'urn:test:documents');
-  assert.deepEqual([...hood.upstreamIds].sort(), ['urn:test:originals', 'urn:test:readings']);
+  assert.deepEqual([...hood.upstreamIds].sort(), [
+    'urn:test:acquisitions',
+    'urn:test:captures',
+    'urn:test:originals',
+    'urn:test:readings',
+  ]);
   assert.deepEqual([...hood.downstreamIds], ['urn:test:document-detail']);
 });

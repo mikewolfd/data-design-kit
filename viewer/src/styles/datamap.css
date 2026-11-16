@@ -751,6 +751,14 @@
   overflow-wrap: anywhere;
 }
 
+.datamap-node-subrow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 6px;
+}
+
 .datamap-node-alias {
   font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
   font-size: 9.5px;
@@ -759,6 +767,34 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 100%;
+}
+
+.datamap-view-tag {
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  font-size: 8.8px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 0 4px;
+  border-radius: 2px;
+  background: var(--stratum-l1-bg);
+  color: var(--stratum-l1-ink);
+  border: 1px solid var(--stratum-l1-border);
+  flex-shrink: 0;
+}
+
+.datamap-loop-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+  padding: 2px 6px;
+  border-radius: 3px;
+  font-size: 9.5px;
+  font-weight: 620;
+  background: #f9f3e3;
+  color: #784919;
+  border: 1px dashed #d9bf9c;
 }
 
 .datamap-node-degree {

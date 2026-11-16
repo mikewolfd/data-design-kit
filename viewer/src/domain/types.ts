@@ -69,6 +69,8 @@ export type CatalogDatasetContract = {
 export type CatalogDatasetOrigin =
   | 'publisher'
   | 'third_party'
+  | 'rule'
+  | 'human'
   | 'derived'
   | 'aggregation'
   | 'model';

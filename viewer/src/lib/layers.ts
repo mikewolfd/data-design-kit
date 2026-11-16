@@ -27,8 +27,9 @@ export const LAYER_META: Record<LayerId, LayerMeta> = {
     code: 'L0',
     shortLabel: 'L0 Original',
     title: 'Original files & receipts',
-    rule: 'Bytes & custody receipts only',
-    summary: 'Files exactly as publishers served them, cryptographic digests, and capture receipts.',
+    rule: 'Intake receipts, stored bytes & custody gates',
+    summary:
+      'Append-only capture/acquisition receipts, content-addressed original bytes, and custody state.',
   },
   source: {
     id: 'source',
@@ -100,7 +101,6 @@ export function formatSampleValue(val: unknown, maxLen = 28): string {
   if (val === null || val === undefined) return 'null';
   let text: string;
   if (typeof val === 'string') {
-    // Format 64-char hex digests compactly so both prefix and suffix are readable
     if (/^[0-9a-f]{64}$/i.test(val)) {
       return `${val.slice(0, 8)}…${val.slice(-4)}`;
     }
@@ -210,10 +210,12 @@ export type DataMapNode = {
   familyLabel: string;
   origin?: string;
   role?: string;
+  physicalKind: 'table' | 'view';
   fieldCount: number;
   primaryKeys: string[];
   columns: DataMapColumnPreview[];
   schemaSampleRows: Record<string, string>[];
+  operationalLoops: { targetId: string; targetTitle: string }[];
   accessState: string;
   concepts: string[];
   dataset: CatalogDataset;
@@ -224,9 +226,12 @@ export type DataMapEdgeKind = 'relationship' | 'recipe';
 export type DataMapEdge = {
   id: string;
   kind: DataMapEdgeKind;
+  /** True when backed by explicit DDK causal lineage (recipe, job production, or ODCS transformSourceObjects). */
+  isCausalDerivation: boolean;
+  derivationBasis?: 'recipe' | 'production' | 'transform';
   fromId: string;
   toId: string;
-  /** Ordered upstream (source/parent hub) -> downstream (dependent/child view). */
+  /** Ordered upstream (producer / parent hub) -> downstream (produced / dependent child). */
   upstreamId: string;
   downstreamId: string;
   fromLayer: LayerId;
@@ -276,9 +281,20 @@ function resolveDatasetNode(
   return byId.get(ref) ?? byAlias.get(ref) ?? byAlias.get(norm);
 }
 
+type DerivationInfo = {
+  upstreamId: string;
+  downstreamId: string;
+  basis: 'recipe' | 'production' | 'transform';
+  label: string;
+  dialect?: string;
+  meaning: string;
+  recipe?: CatalogRecipe;
+};
+
 export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
   const nodeById = new Map<string, DataMapNode>();
   const nodeByAlias = new Map<string, DataMapNode>();
+  const nodeByExactAlias = new Map<string, DataMapNode>();
 
   const conceptMap = new Map<string, Set<string>>();
   for (const concept of snapshot.catalog.concepts ?? []) {
@@ -291,6 +307,8 @@ export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
     }
   }
 
+  const rawLoopRefs = new Map<string, string[]>();
+
   const nodes: DataMapNode[] = snapshot.catalog.datasets.map((ds) => {
     const layer = datasetLayer(snapshot, ds);
     const family = datasetFamily(snapshot, ds);
@@ -298,6 +316,23 @@ export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
     const def = snapshot.definitions?.[ds.alias];
     const props = def?.properties ?? [];
     const pks = props.filter((p) => p.primaryKey === true).map((p) => p.name);
+    const physicalKind =
+      typeof def?.physicalType === 'string' && def.physicalType.toLowerCase() === 'view'
+        ? 'view'
+        : 'table';
+
+    // Check ODCS customProperties for declared operational feedback loops (e.g. url_state -> captures)
+    const customProps = Array.isArray(def?.customProperties)
+      ? (def.customProperties as { vendor?: string; property?: string; value?: unknown }[])
+      : [];
+    for (const cp of customProps) {
+      if (cp.vendor === 'ddk' && cp.property === 'operationalLoopTo' && Array.isArray(cp.value)) {
+        rawLoopRefs.set(
+          ds.id,
+          cp.value.filter((x): x is string => typeof x === 'string'),
+        );
+      }
+    }
 
     const columns: DataMapColumnPreview[] = props.map((p) => {
       const rawExamples = Array.isArray(p.examples) ? (p.examples as unknown[]) : [];
@@ -313,7 +348,6 @@ export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
       };
     });
 
-    // Assemble coherent schema sample rows when ODCS examples are present on columns
     const maxSampleCount = columns.reduce((acc, c) => Math.max(acc, c.examples.length), 0);
     const sampleRowCount = Math.min(2, maxSampleCount);
     const schemaSampleRows: Record<string, string>[] = [];
@@ -345,10 +379,12 @@ export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
       familyLabel: family.label,
       origin: ds.origin,
       role: ds.role,
+      physicalKind,
       fieldCount: props.length,
       primaryKeys: pks,
       columns,
       schemaSampleRows,
+      operationalLoops: [],
       accessState: datasetRecordAccess(snapshot, ds).state,
       concepts,
       dataset: ds,
@@ -356,8 +392,21 @@ export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
     nodeById.set(ds.id, node);
     nodeByAlias.set(ds.alias, node);
     nodeByAlias.set(shortAlias, node);
+    nodeByExactAlias.set(ds.alias, node);
     return node;
   });
+
+  // Resolve operationalLoopTo references now that all nodes are indexed
+  for (const [nodeId, refs] of rawLoopRefs.entries()) {
+    const srcNode = nodeById.get(nodeId);
+    if (!srcNode) continue;
+    for (const ref of refs) {
+      const tgt = resolveDatasetNode(ref, nodeById, nodeByAlias);
+      if (tgt && tgt.id !== srcNode.id) {
+        srcNode.operationalLoops.push({ targetId: tgt.id, targetTitle: tgt.title });
+      }
+    }
+  }
 
   const byLayer: Record<LayerId, DataMapNode[]> = {
     original: [],
@@ -384,8 +433,92 @@ export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
     (a, b) => b.count - a.count || a.label.localeCompare(b.label),
   );
 
+  // 1. Collect authoritative DDK causal derivations (`upstream -> downstream`) from:
+  //    (a) catalog.recipes (inputs -> resultDataset)
+  //    (b) catalog.productions (inputs -> outputs)
+  //    (c) ODCS v3.2.0 `transformSourceObjects` on dataset columns
+  const causalDerivations = new Map<string, DerivationInfo>();
+
+  for (const recipe of snapshot.catalog.recipes) {
+    if (!recipe.resultDataset) continue;
+    const outNode = resolveDatasetNode(recipe.resultDataset, nodeById, nodeByAlias);
+    if (!outNode) continue;
+    for (const [paramAlias, inp] of Object.entries(recipe.inputs)) {
+      if (typeof inp !== 'string') continue;
+      const inNode = resolveDatasetNode(inp, nodeById, nodeByAlias);
+      if (!inNode || inNode.id === outNode.id) continue;
+      causalDerivations.set(`${inNode.id}->${outNode.id}`, {
+        upstreamId: inNode.id,
+        downstreamId: outNode.id,
+        basis: 'recipe',
+        label: paramAlias,
+        dialect: recipe.dialect,
+        meaning: recipe.title || `Derived by SQL recipe (${recipe.sql})`,
+        recipe,
+      });
+    }
+  }
+
+  for (const prod of snapshot.catalog.productions ?? []) {
+    for (const outRef of prod.outputs) {
+      const outNode = resolveDatasetNode(outRef, nodeById, nodeByAlias);
+      if (!outNode) continue;
+      for (const inRef of prod.inputs) {
+        const inNode = resolveDatasetNode(inRef, nodeById, nodeByAlias);
+        if (!inNode || inNode.id === outNode.id) continue;
+        const key = `${inNode.id}->${outNode.id}`;
+        if (!causalDerivations.has(key)) {
+          causalDerivations.set(key, {
+            upstreamId: inNode.id,
+            downstreamId: outNode.id,
+            basis: 'production',
+            label: inNode.shortAlias,
+            meaning: `Produced by job ${prod.alias}`,
+          });
+        }
+      }
+    }
+  }
+
+  for (const outNode of nodes) {
+    const def = snapshot.definitions?.[outNode.alias];
+    const props = def?.properties ?? [];
+    const ownColNames = new Set(props.map((p) => p.name));
+    for (const prop of props) {
+      const tso = Array.isArray(prop.transformSourceObjects)
+        ? (prop.transformSourceObjects as unknown[])
+        : [];
+      for (const rawRef of tso) {
+        if (typeof rawRef !== 'string') continue;
+        const norm = normalizeDatasetRef(rawRef);
+        // Ignore bare local column projections on the same table (e.g. "committee" on FEC tables)
+        if (!rawRef.includes('/') && ownColNames.has(rawRef)) continue;
+        const inNode = nodeById.get(rawRef) ?? nodeByExactAlias.get(norm);
+        if (!inNode || inNode.id === outNode.id) continue;
+        const key = `${inNode.id}->${outNode.id}`;
+        if (!causalDerivations.has(key)) {
+          const desc =
+            typeof prop.transformDescription === 'string'
+              ? prop.transformDescription
+              : `${outNode.title} derives ${prop.name} from ${inNode.title}.`;
+          causalDerivations.set(key, {
+            upstreamId: inNode.id,
+            downstreamId: outNode.id,
+            basis: 'transform',
+            label: prop.name,
+            meaning: desc,
+          });
+        }
+      }
+    }
+  }
+
+  // 2. Build edges from `CatalogRelationship`s, letting explicit causal derivation govern
+  //    upstream->downstream direction (so `captures -> originals` N:1 deduplication and
+  //    `captures -> url_state` N:1 rollup orient causally as `captures ──▶ originals` and `captures ──▶ url_state`!).
   const edges: DataMapEdge[] = [];
   const externalRelationships: DataMapGraph['externalRelationships'] = [];
+  const coveredCausalPairs = new Set<string>();
   const layerRank = (l: LayerId) => LAYER_ORDER.indexOf(l);
 
   for (const rel of snapshot.catalog.relationships) {
@@ -415,23 +548,41 @@ export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
     const tgtNode = resolveDatasetNode(rel.target.dataset, nodeById, nodeByAlias);
     if (!tgtNode || tgtNode.id === srcNode.id) continue;
 
-    // Across layers: lower layer rank (L0 < L1 < L2 < L3) is always upstream.
-    // Within the same layer: DDK relationships declare the child/referencing dataset as `source`
-    // and the parent/referenced hub dataset (e.g. `originals`, `congress-bills`, `members`, `meetings`)
-    // as `target` (except explicit `one_to_many`).
-    const srcRank = layerRank(srcNode.layer);
-    const tgtRank = layerRank(tgtNode.layer);
-    const targetIsUpstream =
-      tgtRank < srcRank || (tgtRank === srcRank && rel.cardinality !== 'one_to_many');
+    const forwardCausal = causalDerivations.get(`${srcNode.id}->${tgtNode.id}`);
+    const reverseCausal = causalDerivations.get(`${tgtNode.id}->${srcNode.id}`);
+
+    let targetIsUpstream: boolean;
+    let matchedDerivation: DerivationInfo | undefined;
+
+    if (forwardCausal && !reverseCausal) {
+      // `srcNode` causally produces `tgtNode` (e.g., `captures` produces `originals` or `url_state`)!
+      targetIsUpstream = false;
+      matchedDerivation = forwardCausal;
+      coveredCausalPairs.add(`${srcNode.id}->${tgtNode.id}`);
+    } else if (reverseCausal && !forwardCausal) {
+      // `tgtNode` causally produces `srcNode` (e.g., `originals` produces `response_roles` or L1/L2)!
+      targetIsUpstream = true;
+      matchedDerivation = reverseCausal;
+      coveredCausalPairs.add(`${tgtNode.id}->${srcNode.id}`);
+    } else {
+      const srcRank = layerRank(srcNode.layer);
+      const tgtRank = layerRank(tgtNode.layer);
+      targetIsUpstream =
+        tgtRank < srcRank || (tgtRank === srcRank && rel.cardinality !== 'one_to_many');
+      if (forwardCausal) coveredCausalPairs.add(`${srcNode.id}->${tgtNode.id}`);
+      if (reverseCausal) coveredCausalPairs.add(`${tgtNode.id}->${srcNode.id}`);
+    }
+
     const upstream = targetIsUpstream ? tgtNode : srcNode;
     const downstream = targetIsUpstream ? srcNode : tgtNode;
-
     const srcFields = formatKeyTuple(rel.source.paths);
     const tgtFields = formatKeyTuple(rel.target.paths);
 
     edges.push({
       id: rel.id,
       kind: 'relationship',
+      isCausalDerivation: Boolean(matchedDerivation),
+      derivationBasis: matchedDerivation?.basis,
       fromId: srcNode.id,
       toId: tgtNode.id,
       upstreamId: upstream.id,
@@ -444,44 +595,46 @@ export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
       downstreamFields: targetIsUpstream ? srcFields : tgtFields,
       cardinality: rel.cardinality,
       match: rel.match,
-      meaning: rel.meaning,
+      meaning: matchedDerivation ? `${rel.meaning} (${matchedDerivation.meaning})` : rel.meaning,
+      recipeId: matchedDerivation?.recipe?.id,
       relationship: rel,
+      recipe: matchedDerivation?.recipe,
     });
   }
 
-  // Add SQL recipe derivation edges (inputs -> resultDataset) when not self-loops
-  const seenPairs = new Set(edges.map((e) => `${e.upstreamId}->${e.downstreamId}`));
-  for (const recipe of snapshot.catalog.recipes) {
-    if (!recipe.resultDataset) continue;
-    const outNode = resolveDatasetNode(recipe.resultDataset, nodeById, nodeByAlias);
-    if (!outNode) continue;
-    for (const [paramAlias, inp] of Object.entries(recipe.inputs)) {
-      if (typeof inp !== 'string') continue;
-      const inNode = resolveDatasetNode(inp, nodeById, nodeByAlias);
-      if (!inNode || inNode.id === outNode.id) continue;
-      const pairKey = `${inNode.id}->${outNode.id}`;
-      if (seenPairs.has(pairKey)) continue;
-      seenPairs.add(pairKey);
-      edges.push({
-        id: `recipe:${recipe.id}:${paramAlias}`,
-        kind: 'recipe',
-        fromId: inNode.id,
-        toId: outNode.id,
-        upstreamId: inNode.id,
-        downstreamId: outNode.id,
-        fromLayer: inNode.layer,
-        toLayer: outNode.layer,
-        sourceFields: paramAlias,
-        targetFields: outNode.shortAlias,
-        upstreamFields: paramAlias,
-        downstreamFields: outNode.shortAlias,
-        cardinality: 'sql_derivation',
-        match: recipe.dialect,
-        meaning: recipe.title || `Derived by SQL recipe (${recipe.sql})`,
-        recipeId: recipe.id,
-        recipe,
-      });
-    }
+  // 3. Emit remaining causal derivation edges (`recipes`, `productions`, `transformSourceObjects`)
+  //    that do not duplicate an existing pair
+  const existingUndirectedPairs = new Set(
+    edges.flatMap((e) => [`${e.upstreamId}->${e.downstreamId}`, `${e.downstreamId}->${e.upstreamId}`]),
+  );
+
+  for (const [pairKey, deriv] of causalDerivations.entries()) {
+    if (coveredCausalPairs.has(pairKey) || existingUndirectedPairs.has(pairKey)) continue;
+    const inNode = nodeById.get(deriv.upstreamId);
+    const outNode = nodeById.get(deriv.downstreamId);
+    if (!inNode || !outNode) continue;
+    existingUndirectedPairs.add(pairKey);
+    edges.push({
+      id: `deriv:${deriv.basis}:${inNode.alias}->${outNode.alias}`,
+      kind: 'recipe',
+      isCausalDerivation: true,
+      derivationBasis: deriv.basis,
+      fromId: inNode.id,
+      toId: outNode.id,
+      upstreamId: inNode.id,
+      downstreamId: outNode.id,
+      fromLayer: inNode.layer,
+      toLayer: outNode.layer,
+      sourceFields: deriv.label,
+      targetFields: outNode.shortAlias,
+      upstreamFields: deriv.label,
+      downstreamFields: outNode.shortAlias,
+      cardinality: deriv.basis === 'transform' ? 'odcs_transform' : `${deriv.basis}_derivation`,
+      match: deriv.dialect || deriv.basis,
+      meaning: deriv.meaning,
+      recipeId: deriv.recipe?.id,
+      recipe: deriv.recipe,
+    });
   }
 
   const concepts: DataMapConceptSummary[] = (snapshot.catalog.concepts ?? [])
@@ -537,13 +690,14 @@ export type HierarchicalNodeItem = {
   totalDownstreamCount: number;
   /** Other upstream parents (from earlier layers or sibling shelves/hubs) */
   otherUpstreamSources: { id: string; title: string; layer: LayerId; joinKey: string }[];
+  /** Downstream targets inside the same tier when a secondary root also feeds a shared child (e.g. `acquisitions -> originals`) */
+  secondaryIntraTargets: { id: string; title: string }[];
 };
 
 /**
  * Arrange nodes within a tier (or L1 Source Family shelf) into an explicit parent -> child
- * dependency tree so foundational hub tables (like `originals`, `congress-bills`, `members`,
- * `reference-committees`, `meetings`, `dockets`) appear at the top of their tree with their
- * dependent child and grandchild tables indented hierarchically underneath.
+ * dependency tree driven by causal derivations (`recipes`, `productions`, `transformSourceObjects`)
+ * and entity containment relationships.
  */
 export function arrangeHierarchicalGroup(
   groupNodes: DataMapNode[],
@@ -553,25 +707,38 @@ export function arrangeHierarchicalGroup(
   const groupIds = new Set(groupNodes.map((n) => n.id));
   const nodeMap = new Map(groupNodes.map((n) => [n.id, n]));
 
-  // Global downstream count per node (for hub prominence tie-breaking)
   const globalDownCount = new Map<string, number>();
   for (const e of graph.edges) {
     globalDownCount.set(e.upstreamId, (globalDownCount.get(e.upstreamId) ?? 0) + 1);
   }
 
-  // Intra-group parent -> child edges
-  const intraParents = new Map<string, DataMapEdge[]>();
-  const intraOutCount = new Map<string, number>();
+  const intraAllParents = new Map<string, DataMapEdge[]>();
   for (const e of graph.edges) {
     if (groupIds.has(e.upstreamId) && groupIds.has(e.downstreamId) && e.upstreamId !== e.downstreamId) {
-      const list = intraParents.get(e.downstreamId) ?? [];
+      const list = intraAllParents.get(e.downstreamId) ?? [];
       list.push(e);
-      intraParents.set(e.downstreamId, list);
+      intraAllParents.set(e.downstreamId, list);
+    }
+  }
+
+  // When a table/view declares explicit causal derivations (SQL recipe, job, or ODCS transformSourceObjects),
+  // only its causal inputs govern its hierarchy parent (so a side FK like `url_state.response_sha256 -> originals`
+  // never overrides `SELECT ... FROM captures GROUP BY requested_url`).
+  const intraParents = new Map<string, DataMapEdge[]>();
+  const intraChildrenEdges = new Map<string, DataMapEdge[]>();
+  const intraOutCount = new Map<string, number>();
+  for (const [childId, parentEdges] of intraAllParents.entries()) {
+    const causalOnly = parentEdges.filter((e) => e.isCausalDerivation);
+    const effective = causalOnly.length > 0 ? causalOnly : parentEdges;
+    intraParents.set(childId, effective);
+    for (const e of effective) {
+      const cList = intraChildrenEdges.get(e.upstreamId) ?? [];
+      cList.push(e);
+      intraChildrenEdges.set(e.upstreamId, cList);
       intraOutCount.set(e.upstreamId, (intraOutCount.get(e.upstreamId) ?? 0) + 1);
     }
   }
 
-  // Compute longest acyclic depth within the group (cycle-safe)
   const depthMemo = new Map<string, number>();
   const visiting = new Set<string>();
   function computeDepth(id: string): number {
@@ -590,7 +757,6 @@ export function arrangeHierarchicalGroup(
   }
   for (const n of groupNodes) computeDepth(n.id);
 
-  // Assign each non-root node to a single primary tree parent (deepest acyclic parent, tie-broken by hub degree)
   const primaryParentEdge = new Map<string, DataMapEdge>();
   const childrenByParent = new Map<string, DataMapNode[]>();
   const roots: DataMapNode[] = [];
@@ -618,7 +784,6 @@ export function arrangeHierarchicalGroup(
     childrenByParent.set(chosen.upstreamId, sibs);
   }
 
-  // Count transitive descendants in the assigned tree
   const descendantCount = new Map<string, number>();
   function countDescendants(id: string): number {
     if (descendantCount.has(id)) return descendantCount.get(id)!;
@@ -635,6 +800,8 @@ export function arrangeHierarchicalGroup(
     list.sort((a, b) => {
       const descDiff = (descendantCount.get(b.id) ?? 0) - (descendantCount.get(a.id) ?? 0);
       if (descDiff !== 0) return descDiff;
+      const intraDiff = (intraOutCount.get(b.id) ?? 0) - (intraOutCount.get(a.id) ?? 0);
+      if (intraDiff !== 0) return intraDiff;
       const downDiff = (globalDownCount.get(b.id) ?? 0) - (globalDownCount.get(a.id) ?? 0);
       if (downDiff !== 0) return downDiff;
       return a.title.localeCompare(b.title);
@@ -643,7 +810,6 @@ export function arrangeHierarchicalGroup(
   sortNodes(roots);
   for (const sibs of childrenByParent.values()) sortNodes(sibs);
 
-  // Collect all upstream edges per node for cross-tier / secondary-parent provenance pills
   const allUpstreamByNode = new Map<string, DataMapEdge[]>();
   for (const e of graph.edges) {
     const arr = allUpstreamByNode.get(e.downstreamId) ?? [];
@@ -665,6 +831,15 @@ export function arrangeHierarchicalGroup(
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
 
+    const directTreeKids = new Set((childrenByParent.get(node.id) ?? []).map((c) => c.id));
+    const secondaryIntraTargets = (intraChildrenEdges.get(node.id) ?? [])
+      .filter((e) => !directTreeKids.has(e.downstreamId))
+      .map((e) => {
+        const t = nodeMap.get(e.downstreamId);
+        return t ? { id: t.id, title: t.title } : null;
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
     ordered.push({
       node,
       depth,
@@ -674,6 +849,7 @@ export function arrangeHierarchicalGroup(
       intraDescendantCount: descendantCount.get(node.id) ?? 0,
       totalDownstreamCount: globalDownCount.get(node.id) ?? 0,
       otherUpstreamSources: otherUp,
+      secondaryIntraTargets,
     });
 
     const kids = childrenByParent.get(node.id) ?? [];
