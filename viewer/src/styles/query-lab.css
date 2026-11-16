@@ -3,7 +3,7 @@
 }
 .query-workspace {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 265px;
+  grid-template-columns: minmax(0, 1fr) 300px;
   gap: 32px;
   align-items: start;
   margin-top: 28px;
@@ -112,6 +112,114 @@
 .query-table pre {
   font-size: 10px;
   padding: 10px;
+}
+.query-table.is-bound {
+  background: color-mix(in srgb, var(--selected) 30%, var(--surface));
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 14px 12px;
+  margin-bottom: 10px;
+}
+.query-table-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.query-bound-pill {
+  font-size: 10px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: var(--accent);
+  color: var(--on-accent);
+  flex-shrink: 0;
+}
+.query-table-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 4px;
+}
+.query-columns-block {
+  margin: 10px 0 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.query-columns-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink);
+  margin-bottom: 6px;
+}
+.query-columns-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.query-column-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 7px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--ink);
+  text-align: left;
+  font-size: 11.5px;
+}
+.query-column-btn:hover {
+  border-color: var(--accent);
+  background: var(--soft);
+}
+.query-column-btn code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.query-column-type {
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  font-size: 10px;
+  color: var(--muted);
+  background: var(--soft);
+  padding: 1px 5px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+.live-filter-wrap {
+  margin-bottom: 10px;
+}
+.quick-facets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.quick-facet-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.sql-filter-results pre {
+  margin: 8px 0 14px;
 }
 .query-results {
   border-top: 1px solid var(--line);

@@ -1,7 +1,14 @@
-import { useEffect, useId, useRef, useState, type SyntheticEvent } from 'react';
-import type { CatalogSnapshot, ExactBinding, QueryResult, SqlRequest } from '../domain/types';
+import { useEffect, useId, useMemo, useRef, useState, type SyntheticEvent } from 'react';
+import type {
+  CatalogField,
+  CatalogSnapshot,
+  ExactBinding,
+  QueryResult,
+  SqlRequest,
+} from '../domain/types';
 import { request } from '../lib/client';
-import { downloadJson, titleOf, versionsOf } from '../lib/display';
+import { downloadJson, selectedVersion, titleOf, versionsOf } from '../lib/display';
+import { isRecordResource } from '../lib/content';
 import { representationChoices, versionChoices } from '../lib/choice-labels';
 import { quotedSqlTable, sqlResultExport, sqlResultMatches } from '../lib/sql-results';
 import { BlankValuesHelp, Notice, Raw } from './Primitives';
@@ -9,6 +16,23 @@ import { ResultTable } from './DataPanel';
 import { EvidenceRecord } from './EvidenceRecord';
 
 type Selection = { versionId: string; representationId: string };
+
+function compactColumnType(field: CatalogField): string {
+  const phys = typeof field.physicalType === 'string' ? field.physicalType.toUpperCase() : '';
+  const log = typeof field.logicalType === 'string' ? field.logicalType.toLowerCase() : '';
+  if (phys.startsWith('STRUCT') && phys.endsWith('[]')) return 'struct[]';
+  if (phys.endsWith('[]') || log === 'array') return 'array';
+  if (phys === 'BIGINT') return 'int64';
+  if (phys === 'INTEGER' || phys === 'SMALLINT') return 'int32';
+  if (phys.startsWith('DECIMAL') || phys === 'DOUBLE') return 'num';
+  if (phys === 'BOOLEAN' || log === 'boolean') return 'bool';
+  if (phys === 'DATE' || log === 'date') return 'date';
+  if (phys.includes('TIMESTAMP') || log === 'timestamp') return 'ts';
+  if (phys === 'JSON' || log === 'object') return 'json';
+  if (log === 'integer') return 'int';
+  if (log === 'number') return 'num';
+  return log || 'str';
+}
 
 export function QueryLab({
   snapshot,
@@ -24,7 +48,7 @@ export function QueryLab({
   const [selections, setSelections] = useState<Record<string, Selection>>(() =>
     initialBinding ? { [initialBinding.datasetId]: initialBinding } : {},
   );
-  const [tablePickerOpen, setTablePickerOpen] = useState(!initialBinding?.representationId);
+  const [tablePickerOpen, setTablePickerOpen] = useState(true);
   const [tableSearch, setTableSearch] = useState('');
   const [message, setMessage] = useState('');
   const [undo, setUndo] = useState<{
@@ -42,6 +66,7 @@ export function QueryLab({
   const controller = useRef<AbortController>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
   const outcome = useRef<HTMLDivElement>(null);
+  const didAutoInit = useRef(false);
   const editorId = useId();
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -61,6 +86,76 @@ export function QueryLab({
   const tables = snapshot.catalog.datasets.filter(
     (dataset) => versionsOf(snapshot, dataset).length,
   );
+
+  // Pre-bind an available dataset/version and starter SQL on client mount while keeping SSR deterministic.
+  useEffect(() => {
+    if (didAutoInit.current || !snapshot.capabilities.sql || !tables.length) return;
+    didAutoInit.current = true;
+
+    if (initialBinding) {
+      const targetDataset = tables.find((d) => d.id === initialBinding.datasetId);
+      if (!targetDataset) return;
+      let repId = initialBinding.representationId;
+      if (!repId && initialBinding.versionId) {
+        const reps = snapshot.catalog.representations.filter(
+          (r) => r.version === initialBinding.versionId && isRecordResource(snapshot, r),
+        );
+        const availRep = reps.find((r) => r.availability === 'available') ?? reps[0];
+        if (availRep) {
+          repId = availRep.id;
+          setSelections((old) => ({
+            ...old,
+            [targetDataset.id]: { versionId: initialBinding.versionId, representationId: repId },
+          }));
+        }
+      }
+      if (repId && !sql.trim()) {
+        setSql(`SELECT *\nFROM ${quotedSqlTable(targetDataset.alias)}\nLIMIT 25`);
+      }
+      return;
+    }
+
+    if (sql.trim() || Object.keys(selections).length > 0) return;
+
+    let chosen:
+      | { dataset: (typeof tables)[number]; versionId: string; representationId: string }
+      | undefined;
+    for (const candidate of tables) {
+      const vers = versionsOf(snapshot, candidate);
+      const pref = selectedVersion(snapshot, candidate) ?? vers[0];
+      if (!pref) continue;
+      const reps = snapshot.catalog.representations.filter(
+        (r) => r.version === pref.id && isRecordResource(snapshot, r),
+      );
+      const avail = reps.find((r) => r.availability === 'available');
+      if (avail) {
+        chosen = { dataset: candidate, versionId: pref.id, representationId: avail.id };
+        break;
+      }
+    }
+    if (!chosen) {
+      for (const candidate of tables) {
+        const vers = versionsOf(snapshot, candidate);
+        const pref = selectedVersion(snapshot, candidate) ?? vers[0];
+        if (!pref) continue;
+        const rep = snapshot.catalog.representations.find((r) => r.version === pref.id);
+        if (rep) {
+          chosen = { dataset: candidate, versionId: pref.id, representationId: rep.id };
+          break;
+        }
+      }
+    }
+    if (chosen) {
+      setSelections({
+        [chosen.dataset.id]: {
+          versionId: chosen.versionId,
+          representationId: chosen.representationId,
+        },
+      });
+      setSql(`SELECT *\nFROM ${quotedSqlTable(chosen.dataset.alias)}\nLIMIT 25`);
+    }
+  }, [snapshot, tables.length, initialBinding]);
+
   const bindings: Record<string, ExactBinding> = {};
   for (const dataset of tables) {
     const selection = selections[dataset.id];
@@ -74,9 +169,16 @@ export function QueryLab({
     bindings,
     limit,
   };
-  const visibleTables = tables.filter((dataset) =>
-    `${titleOf(dataset)} ${dataset.alias}`.toLowerCase().includes(tableSearch.toLowerCase()),
-  );
+  const visibleTables = useMemo(() => {
+    const filtered = tables.filter((dataset) =>
+      `${titleOf(dataset)} ${dataset.alias}`.toLowerCase().includes(tableSearch.toLowerCase()),
+    );
+    return [...filtered].sort((a, b) => {
+      const aActive = selections[a.id]?.versionId && selections[a.id]?.representationId ? 0 : 1;
+      const bActive = selections[b.id]?.versionId && selections[b.id]?.representationId ? 0 : 1;
+      return aActive - bActive;
+    });
+  }, [tables, tableSearch, selections]);
   const incomplete = Object.values(selections).some(
     (item) => item.versionId && !item.representationId,
   );
@@ -90,15 +192,19 @@ export function QueryLab({
     setReceived(undefined);
     setMessage('');
   }
-  function insertTable(alias: string) {
+  function insertIdentifier(identifier: string, kind: 'table' | 'column' = 'table') {
     const input = editor.current;
     const start = input?.selectionStart ?? sql.length;
     const end = input?.selectionEnd ?? start;
-    const name = quotedSqlTable(alias);
+    const name = quotedSqlTable(identifier);
     setUndo({ sql, limit, selections });
     edit();
     setSql(sql.slice(0, start) + name + sql.slice(end));
-    setMessage(`Inserted ${alias}. Choose its exact data version if it is not included yet.`);
+    setMessage(
+      kind === 'table'
+        ? `Inserted ${identifier}. Choose its exact data version if it is not included yet.`
+        : `Inserted column ${name} at cursor.`,
+    );
     requestAnimationFrame(() => {
       input?.focus();
       input?.setSelectionRange(start + name.length, start + name.length);
@@ -109,13 +215,27 @@ export function QueryLab({
     edit();
     setSql(`SELECT *\nFROM ${quotedSqlTable(alias)}\nLIMIT 25`);
     setLimit(25);
-    const selected =
+    let selected =
       selections[datasetId] ||
       (initialBinding?.datasetId === datasetId ? initialBinding : undefined);
+    if (!selected) {
+      const target = tables.find((d) => d.id === datasetId);
+      if (target) {
+        const vers = versionsOf(snapshot, target);
+        const pref = selectedVersion(snapshot, target) ?? (vers.length === 1 ? vers[0] : undefined);
+        if (pref) {
+          const reps = snapshot.catalog.representations.filter(
+            (r) => r.version === pref.id && isRecordResource(snapshot, r),
+          );
+          const avail = reps.find((r) => r.availability === 'available') ?? (reps.length === 1 ? reps[0] : undefined);
+          if (avail) selected = { versionId: pref.id, representationId: avail.id };
+        }
+      }
+    }
     setSelections(selected ? { [datasetId]: selected } : {});
     setMessage(
       selected?.versionId && selected.representationId
-        ? `Started a new query for ${alias} using your selected version. You can undo this replacement.`
+        ? `Started a new query for ${alias}. You can undo this replacement.`
         : `Started a new query for ${alias}. Choose ${selected?.versionId ? 'a resource' : 'a data version'} before running it. You can undo this replacement.`,
     );
     if (!selected?.versionId || !selected.representationId) setTablePickerOpen(true);
@@ -136,7 +256,6 @@ export function QueryLab({
     controller.current?.abort();
     controller.current = abort;
     setLoading(true);
-    setTablePickerOpen(false);
     setMessage('');
     setError('');
     setReceived(undefined);
@@ -334,16 +453,17 @@ export function QueryLab({
             )}
           </div>
         </div>
-        <aside className="query-tables" aria-label="Query tables">
+        <aside className="query-tables" aria-label="Query tables and columns">
           <details
             open={tablePickerOpen}
             onToggle={(event) => setTablePickerOpen(event.currentTarget.open)}
           >
-            <summary>Choose tables · {Object.keys(bindings).length} selected</summary>
+            <summary>Tables &amp; columns · {Object.keys(bindings).length} selected</summary>
             <label className="stack-label">
               Find a table
               <input
                 type="search"
+                placeholder="Filter tables…"
                 value={tableSearch}
                 onChange={(event) => setTableSearch(event.target.value)}
               />
@@ -356,9 +476,17 @@ export function QueryLab({
                   const representations = snapshot.catalog.representations.filter(
                     (item) => item.version === selection?.versionId,
                   );
+                  const columns = snapshot.definitions[dataset.alias]?.properties ?? [];
+                  const isBound = Boolean(selection?.versionId && selection?.representationId);
                   return (
-                    <div className="query-table" key={dataset.id}>
-                      <h3>{titleOf(dataset)}</h3>
+                    <div
+                      className={`query-table${isBound ? ' is-bound' : ''}`}
+                      key={dataset.id}
+                    >
+                      <div className="query-table-head">
+                        <h3>{titleOf(dataset)}</h3>
+                        {isBound && <span className="query-bound-pill">Active</span>}
+                      </div>
                       <code>{dataset.alias}</code>
                       <label>
                         Data version for {dataset.alias}
@@ -371,11 +499,17 @@ export function QueryLab({
                             const resources = snapshot.catalog.representations.filter(
                               (item) => item.version === versionId,
                             );
+                            const avail =
+                              resources.find(
+                                (item) =>
+                                  item.availability === 'available' &&
+                                  isRecordResource(snapshot, item),
+                              ) ?? (resources.length === 1 ? resources[0] : undefined);
                             setSelections((old) => ({
                               ...old,
                               [dataset.id]: {
                                 versionId,
-                                representationId: resources.length === 1 ? resources[0].id : '',
+                                representationId: avail?.id ?? '',
                               },
                             }));
                           }}
@@ -414,30 +548,80 @@ export function QueryLab({
                           </select>
                         </label>
                       )}
-                      <button
-                        type="button"
-                        className="text-button"
-                        disabled={loading}
-                        onClick={() => insertTable(dataset.alias)}
-                      >
-                        Insert table name
-                      </button>
-                      <button
-                        type="button"
-                        className="text-button"
-                        disabled={loading}
-                        onClick={() => startQuery(dataset.id, dataset.alias)}
-                      >
-                        {sql.trim() ? 'Replace with new query' : 'Start query'}
-                      </button>
+                      <div className="query-table-actions">
+                        <button
+                          type="button"
+                          className="text-button"
+                          disabled={loading}
+                          onClick={() => insertIdentifier(dataset.alias, 'table')}
+                        >
+                          Insert table name
+                        </button>
+                        <button
+                          type="button"
+                          className="text-button"
+                          disabled={loading}
+                          onClick={() => startQuery(dataset.id, dataset.alias)}
+                        >
+                          {sql.trim() ? 'Replace with new query' : 'Start query'}
+                        </button>
+                      </div>
+                      {columns.length > 0 && (
+                        <div className="query-columns-block">
+                          <div className="query-columns-title">
+                            <span>Columns &amp; types ({columns.length})</span>
+                            <small className="muted">Click to insert</small>
+                          </div>
+                          {isBound || visibleTables.length <= 4 ? (
+                            <ul className="query-columns-list">
+                              {columns.map((field) => (
+                                <li key={field.name}>
+                                  <button
+                                    type="button"
+                                    className="query-column-btn"
+                                    disabled={loading}
+                                    title={
+                                      field.description
+                                        ? `${field.description} — click to insert ${quotedSqlTable(field.name)}`
+                                        : `Insert ${quotedSqlTable(field.name)}`
+                                    }
+                                    onClick={() => insertIdentifier(field.name, 'column')}
+                                  >
+                                    <code>{field.name}</code>
+                                    <span className="query-column-type">
+                                      {compactColumnType(field)}
+                                    </span>
+                                  </button>
+                                </li>
+                              ))}
+                            </ul>
+                          ) : (
+                            <details>
+                              <summary>Show {columns.length} columns &amp; types</summary>
+                              <ul className="query-columns-list">
+                                {columns.map((field) => (
+                                  <li key={field.name}>
+                                    <button
+                                      type="button"
+                                      className="query-column-btn"
+                                      disabled={loading}
+                                      title={`Insert ${quotedSqlTable(field.name)}`}
+                                      onClick={() => insertIdentifier(field.name, 'column')}
+                                    >
+                                      <code>{field.name}</code>
+                                      <span className="query-column-type">
+                                        {compactColumnType(field)}
+                                      </span>
+                                    </button>
+                                  </li>
+                                ))}
+                              </ul>
+                            </details>
+                          )}
+                        </div>
+                      )}
                       <details>
-                        <summary>Fields and exact choices</summary>
-                        <p className="muted">
-                          Fields:{' '}
-                          {(snapshot.definitions[dataset.alias]?.properties ?? [])
-                            .map((field) => field.name)
-                            .join(', ') || 'Not supplied'}
-                        </p>
+                        <summary>Exact input identifiers</summary>
                         <Raw
                           value={{
                             datasetId: dataset.id,

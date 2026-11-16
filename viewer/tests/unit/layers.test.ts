@@ -13,6 +13,7 @@ import {
   computeLineageNeighborhood,
   datasetFamily,
   datasetLayer,
+  extractEdgeTransitions,
 } from '../../src/lib/layers';
 
 async function baseSnapshot() {
@@ -462,4 +463,110 @@ test('DataMapExplorer cards show title + per-table description without inline fi
   assert.doesNotMatch(html, /datamap-card-col-row/);
   assert.doesNotMatch(html, /datamap-card-expand-cols/);
   assert.doesNotMatch(html, /Card column &amp; sample preview/);
+  assert.doesNotMatch(html, /datamap-strata-strip/);
+  assert.doesNotMatch(html, /datamap-metrics/);
+  assert.match(html, /datamap-inspector-tabs/);
+  assert.match(html, /Lineage &amp; joins/);
+  assert.match(html, /Sample &amp; schema/);
+});
+
+test('extractEdgeTransitions derives dynamic transition pills including skip-layer flows', async () => {
+  const snap = await baseSnapshot();
+  const def = snap.catalog.datasets[0].definition;
+  snap.catalog.datasets = [
+    { alias: 'original/captures', id: 'urn:test:captures', definition: def },
+    { alias: 'extracted/readings', id: 'urn:test:readings', definition: def },
+    { alias: 'linked/meetings', id: 'urn:test:meetings', definition: def },
+    { alias: 'answers/briefs', id: 'urn:test:briefs', definition: def },
+    { alias: 'answers/audit', id: 'urn:test:audit', definition: def },
+  ];
+  snap.catalog.relationships = [
+    {
+      id: 'urn:test:rel:cap-read',
+      source: { dataset: 'extracted/readings', paths: [[{ field: 'sha' }]] },
+      target: { dataset: 'original/captures', paths: [[{ field: 'sha' }]] },
+      match: 'equal',
+      cardinality: 'many_to_one',
+      scope: 'version_pair',
+      resolution: 'required',
+      nulls: 'reject',
+      meaning: 'Readings extract from L0 captures.',
+    },
+    {
+      id: 'urn:test:rel:read-brief',
+      source: { dataset: 'answers/briefs', paths: [[{ field: 'id' }]] },
+      target: { dataset: 'extracted/readings', paths: [[{ field: 'id' }]] },
+      match: 'equal',
+      cardinality: 'many_to_one',
+      scope: 'version_pair',
+      resolution: 'required',
+      nulls: 'reject',
+      meaning: 'Briefs summarize L2 readings directly.',
+    },
+    {
+      id: 'urn:test:rel:brief-audit',
+      source: { dataset: 'answers/audit', paths: [[{ field: 'id' }]] },
+      target: { dataset: 'answers/briefs', paths: [[{ field: 'id' }]] },
+      match: 'equal',
+      cardinality: 'one_to_one',
+      scope: 'version_pair',
+      resolution: 'required',
+      nulls: 'reject',
+      meaning: 'Audit checks briefs in L4.',
+    },
+  ];
+  snap.catalog.recipes = [];
+  const graph = buildDataMapGraph(snap);
+  const transitions = extractEdgeTransitions(graph.edges);
+  assert.deepEqual(
+    transitions.map((t) => [t.id, t.label, t.count]),
+    [
+      ['all', 'All transitions', 3],
+      ['cross', 'Cross-layer only', 2],
+      ['original->extracted', 'L0 → L2', 1],
+      ['extracted->answers', 'L2 → L4', 1],
+      ['intra', 'Within same layer', 1],
+    ],
+  );
+});
+
+test('DataMapExplorer defaults to Focused lineage on >18-node catalogs and preserves Full map toggle', async () => {
+  const snap = await baseSnapshot();
+  const def = snap.catalog.datasets[0].definition;
+  snap.catalog.datasets = Array.from({ length: 22 }, (_, idx) => ({
+    alias: idx === 0 ? 'original/captures' : idx === 1 ? 'answers/summary' : `source/table-${idx}`,
+    id: `urn:test:ds-${idx}`,
+    title: idx === 0 ? 'Captures' : idx === 1 ? 'Summary' : `Table ${idx}`,
+    definition: def,
+  }));
+  snap.catalog.relationships = [
+    {
+      id: 'urn:test:rel:0-1',
+      source: { dataset: 'answers/summary', paths: [[{ field: 'id' }]] },
+      target: { dataset: 'original/captures', paths: [[{ field: 'id' }]] },
+      match: 'equal',
+      cardinality: 'many_to_one',
+      scope: 'version_pair',
+      resolution: 'required',
+      nulls: 'reject',
+      meaning: 'Summary traces back to captures.',
+    },
+  ];
+  snap.catalog.recipes = [];
+
+  const html = renderToStaticMarkup(
+    createElement(DataMapExplorer, {
+      snapshot: snap,
+      initialDatasetId: 'urn:test:ds-1',
+      activeLayerFilter: '',
+      onSelectLayerFilter: () => {},
+      onOpenDataset: () => {},
+    }),
+  );
+  assert.match(html, /Focused lineage/);
+  assert.match(html, /Full map \(22\)/);
+  assert.match(html, /\+20 other tables — Show full map/);
+  assert.match(html, /datamap-svg-base/);
+  assert.match(html, /datamap-svg-active/);
+  assert.doesNotMatch(html, /Table 15/);
 });

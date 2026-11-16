@@ -18,8 +18,6 @@ import { QueryLab } from './QueryLab';
 import { RetainedTaskPanels } from './RetainedTaskPanels';
 import { DataMapExplorer, LayerPill } from './DataMapExplorer';
 import {
-  LAYER_META,
-  LAYER_ORDER,
   buildDataMapGraph,
   datasetLayer,
   isLayerId,
@@ -229,8 +227,11 @@ export default function Workspace({
   const version =
     versions.find((v) => v.id === route.version) ||
     (!route.version && snapshot && dataset ? selectedVersion(snapshot, dataset) : undefined);
+  const previewFallbackVersion =
+    !route.version && !version && versions.length > 0 ? versions[0] : undefined;
+  const effectiveVersion = version ?? previewFallbackVersion;
   const versionResources =
-    snapshot?.catalog.representations.filter((item) => item.version === version?.id) ?? [];
+    snapshot?.catalog.representations.filter((item) => item.version === effectiveVersion?.id) ?? [];
   const queryResource = route.resource
     ? versionResources.find((item) => item.id === route.resource)?.id
     : versionResources.length === 1
@@ -243,8 +244,13 @@ export default function Workspace({
   const exactLinkMismatch =
     !!snapshot && !!route.digest && route.digest !== snapshot.identity.catalogSha256;
   const boundRelease =
-    route.release || (snapshot ? releaseFor(snapshot, version?.id)?.id : undefined);
+    route.release || (snapshot ? releaseFor(snapshot, effectiveVersion?.id)?.id : undefined);
   const invalidVersion = !!route.version && !version;
+  const visibleTabs =
+    versions.length === 0
+      ? tabs.filter((t) => !['Data', 'Query', 'Activity', 'Compare'].includes(t))
+      : tabs;
+  const activeTab: Tab = visibleTabs.includes(route.tab) ? route.tab : 'Overview';
   const discovery = useMemo(() => (snapshot ? discoveryItems(snapshot) : []), [snapshot]);
   const dataMapSummary = useMemo(
     () => (snapshot ? buildDataMapGraph(snapshot) : undefined),
@@ -271,20 +277,6 @@ export default function Workspace({
             : recordState !== 'available' && recordState !== 'unknown'))
     );
   });
-  const layerCounts = useMemo(() => {
-    const counts: Record<LayerId, number> = {
-      original: 0,
-      source: 0,
-      extracted: 0,
-      linked: 0,
-      answers: 0,
-    };
-    for (const item of baseMatchingItems) {
-      const l = layerByDatasetId.get(item.dataset.id) ?? 'source';
-      counts[l] += 1;
-    }
-    return counts;
-  }, [baseMatchingItems, layerByDatasetId]);
   const filteredItems = baseMatchingItems.filter(
     (item) => !route.layer || layerByDatasetId.get(item.dataset.id) === route.layer,
   );
@@ -387,7 +379,7 @@ export default function Workspace({
       link.searchParams.set('snapshot', snapshot.identity.catalogSha256);
     }
     if (dataset) link.searchParams.set('dataset', dataset.id);
-    if (version) link.searchParams.set('version', version.id);
+    if (effectiveVersion) link.searchParams.set('version', effectiveVersion.id);
     else link.searchParams.delete('version');
     if (boundRelease) link.searchParams.set('release', boundRelease);
     else link.searchParams.delete('release');
@@ -402,12 +394,12 @@ export default function Workspace({
       audience: snapshot.audience,
       datasetId: dataset.id,
       definition: dataset.definition,
-      version: version ?? null,
+      version: effectiveVersion ?? null,
       release: boundRelease ?? null,
       selection: snapshot.catalog.selections,
       qualification: {
         catalogDecision: snapshot.report.decision,
-        versionChecks: snapshot.catalog.checks.filter((c) => c.subject === version?.id),
+        versionChecks: snapshot.catalog.checks.filter((c) => c.subject === effectiveVersion?.id),
         nativeAcceptance: 'not established',
       },
       link: datasetLink(),
@@ -417,363 +409,362 @@ export default function Workspace({
   async function copyLink() {
     try {
       await navigator.clipboard.writeText(datasetLink());
-      setAnnouncement(version ? 'Dataset and version link copied.' : 'Dataset link copied.');
+      setAnnouncement(
+        effectiveVersion ? 'Dataset and version link copied.' : 'Dataset link copied.',
+      );
     } catch {
       setAnnouncement('Clipboard access is unavailable. Copy the address from your browser.');
     }
   }
+  const activeFilterCount =
+    (availability !== 'all' ? 1 : 0) +
+    (sourceFilter ? 1 : 0) +
+    Object.values(facets).filter(Boolean).length;
+  const hasAnyFilter = activeFilterCount > 0 || Boolean(route.search) || Boolean(route.layer);
+  const catalogOptions = catalogs.map((c) => (
+    <option key={c.id} value={c.id}>
+      {c.title}
+    </option>
+  ));
+  const onCatalogChange = (catalogId: string) =>
+    navigate({
+      catalog: catalogId,
+      dataset: '',
+      version: '',
+      digest: '',
+      release: '',
+      resource: '',
+      recipe: '',
+      guide: '',
+      search: '',
+      layer: '',
+      tab: 'Overview',
+    });
   return (
     <>
       <a className="skip-link" href="#workspace">
         Skip to dataset
       </a>
-      <div className="app-layout">
-        <aside className="sidebar" aria-label="Dataset discovery">
-          <ViewerBrand theme={theme} onHome={hasStart ? openStart : undefined} />
-          <div className="sidebar-top">
-            <p className="eyebrow">Explore data</p>
-            <label className="eyebrow" htmlFor="catalog-choice">
-              Catalog
-            </label>
-            <select
-              id="catalog-choice"
-              value={route.catalog}
-              onChange={(e) =>
-                navigate({
-                  catalog: e.target.value,
-                  dataset: '',
-                  version: '',
-                  digest: '',
-                  release: '',
-                  resource: '',
-                  recipe: '',
-                  guide: '',
-                  search: '',
-                  layer: '',
-                  tab: 'Overview',
-                })
-              }
-            >
-              {catalogs.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.title}
-                </option>
-              ))}
-            </select>
-            <p className="catalog-description">
-              {excerpt(snapshot?.description, 150) ||
-                'Find datasets, understand what they contain, and see how you can use them.'}
-            </p>
-            {snapshot && (
-              <details>
-                <summary>About this catalog</summary>
-                <p>{snapshot.description}</p>
-                {snapshot.capabilities.description && <p>{snapshot.capabilities.description}</p>}
-              </details>
-            )}
-            {snapshot && (
-              <Badge status="unknown">
-                {snapshot.mode === 'fixture'
-                  ? 'Example catalog · synthetic records'
-                  : snapshot.exampleData === 'authored'
-                    ? 'Example catalog'
-                    : 'Application catalog'}
-              </Badge>
-            )}
-          </div>
-          <div className="discovery-tools">
-            <label className="sr-only" htmlFor="dataset-search">
-              Search this catalog
-            </label>
-            <div className="search-wrap">
-              <span aria-hidden="true">⌕</span>
-              <input
-                id="dataset-search"
-                ref={searchRef}
-                type="search"
-                placeholder="Search this catalog…"
-                aria-describedby="dataset-search-help"
-                value={route.search}
-                onChange={(e) => {
-                  navigate({ search: e.target.value }, true);
-                  setLimit(40);
-                }}
-              />
-            </div>
-            <details className="search-help">
-              <summary>Search scope</summary>
-              <p id="dataset-search-help" className="muted">
-                Search dataset titles, descriptions, supplied alternate names and identifiers. Exact
-                identifiers appear first. Field names and other catalogs are not searched.
-              </p>
-            </details>
-            <label className="filter-label">
-              Can I view records here?
+      <div className={isDataMapView ? 'app-layout is-datamap-view' : 'app-layout'}>
+        {!isDataMapView && (
+          <aside className="sidebar" aria-label="Dataset discovery">
+            <ViewerBrand theme={theme} onHome={hasStart ? openStart : undefined} />
+            <div className="sidebar-top">
+              <label className="eyebrow" htmlFor="catalog-choice">
+                Catalog
+              </label>
               <select
-                value={availability}
-                onChange={(e) => {
-                  setAvailability(e.target.value);
-                  setLimit(40);
-                }}
+                id="catalog-choice"
+                value={route.catalog}
+                onChange={(e) => onCatalogChange(e.target.value)}
               >
-                <option value="all">All datasets</option>
-                <option value="available">Records connected here</option>
-                <option value="unavailable">Records not available here</option>
-                <option value="unknown">Record availability unknown</option>
+                {catalogOptions}
               </select>
-            </label>
-            {!!snapshot?.catalog.sources.length && hasSourceLinks && (
-              <label className="filter-label source-filter">
-                Source capture
-                <select
-                  value={sourceFilter}
-                  aria-describedby="source-capture-help"
+              <p className="catalog-description">
+                {excerpt(snapshot?.description, 110) ||
+                  'Explore datasets, inspect live records, and verify primary sources.'}
+              </p>
+              {snapshot && (
+                <details className="sidebar-about">
+                  <summary>About this catalog</summary>
+                  <p>{snapshot.description}</p>
+                  {snapshot.capabilities.description && <p>{snapshot.capabilities.description}</p>}
+                </details>
+              )}
+              {snapshot &&
+                (snapshot.mode === 'fixture' || snapshot.exampleData === 'authored') && (
+                  <Badge status="unknown">
+                    {snapshot.mode === 'fixture'
+                      ? 'Example catalog · synthetic records'
+                      : 'Example catalog'}
+                  </Badge>
+                )}
+            </div>
+            <div className="discovery-tools">
+              <label className="sr-only" htmlFor="dataset-search">
+                Search this catalog
+              </label>
+              <div className="search-wrap">
+                <span aria-hidden="true">⌕</span>
+                <input
+                  id="dataset-search"
+                  ref={searchRef}
+                  type="search"
+                  placeholder="Search datasets…"
+                  aria-describedby="dataset-search-help"
+                  value={route.search}
                   onChange={(e) => {
-                    setSourceFilter(e.target.value);
+                    navigate({ search: e.target.value }, true);
                     setLimit(40);
                   }}
-                >
-                  <option value="">All source captures</option>
-                  {snapshot.catalog.sources.map((s) => (
-                    <option value={s.id} key={s.id}>
-                      {s.scope || s.id} · {enumLabel(s.outcome)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-            {!!snapshot && (
-              <details className="discovery-facets">
-                <summary>More filters</summary>
-                <p className="muted">
-                  Counts are datasets matching the other filters. Period, place and format may
-                  describe any listed version or resource; they do not select one. Unknown
-                  information stays searchable.
-                </p>
-                {(Object.keys(facetLabels) as Facet[]).map((facet) => (
-                  <label key={facet} className="filter-label">
-                    {facetLabels[facet]}
-                    <select
-                      value={facets[facet] || ''}
-                      onChange={(event) => {
-                        setFacets((old) => ({ ...old, [facet]: event.target.value }));
-                        setLimit(40);
-                      }}
-                    >
-                      <option value="">All</option>
-                      {facetOptions(filteredItems, facets, facet).map((option) => (
-                        <option key={option.value} value={option.value}>
-                          {option.label} ({option.count})
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                ))}
-                <button onClick={() => setFacets({})}>Clear additional filters</button>
-              </details>
-            )}
-            {!!snapshot && (
-              <div className="sidebar-layer-filter" role="group" aria-label="Filter by data layer">
-                <div className="sidebar-layer-header">
-                  <span className="eyebrow">Data layer</span>
-                  <button
-                    className="sidebar-layer-map-btn"
-                    onClick={() => navigate({ view: isDataMapView ? 'datasets' : 'datamap' })}
-                  >
-                    {isDataMapView ? '← Dataset list' : 'Data map →'}
-                  </button>
-                </div>
-                <div className="sidebar-layer-pills">
-                  <button
-                    aria-pressed={!route.layer}
-                    title="Show datasets across all layers"
-                    onClick={() => {
-                      navigate({ layer: '' }, true);
-                      setLimit(40);
-                    }}
-                  >
-                    <span>All</span>
-                    <small>{baseMatchingItems.length}</small>
-                  </button>
-                  {LAYER_ORDER.map((l) => {
-                    const meta = LAYER_META[l];
-                    return (
-                      <button
-                        key={l}
-                        aria-pressed={route.layer === l}
-                        title={`${meta.shortLabel} — ${meta.title}`}
-                        onClick={() => {
-                          navigate({ layer: route.layer === l ? '' : l }, true);
+                />
+              </div>
+              <div className="sidebar-filters-row">
+                <details className="sidebar-filters">
+                  <summary>
+                    Filters{activeFilterCount > 0 ? ` · ${activeFilterCount} active` : ''}
+                  </summary>
+                  <div className="sidebar-filters-body">
+                    <label className="filter-label">
+                      Can I view records here?
+                      <select
+                        value={availability}
+                        onChange={(e) => {
+                          setAvailability(e.target.value);
                           setLimit(40);
                         }}
                       >
-                        <span>{meta.code}</span>
-                        <small>{layerCounts[l]}</small>
-                      </button>
-                    );
-                  })}
+                        <option value="all">All datasets</option>
+                        <option value="available">Records connected here</option>
+                        <option value="unavailable">Records not available here</option>
+                        <option value="unknown">Record availability unknown</option>
+                      </select>
+                    </label>
+                    {!!snapshot?.catalog.sources.length && hasSourceLinks && (
+                      <label className="filter-label source-filter">
+                        Source capture
+                        <select
+                          value={sourceFilter}
+                          aria-describedby="source-capture-help"
+                          onChange={(e) => {
+                            setSourceFilter(e.target.value);
+                            setLimit(40);
+                          }}
+                        >
+                          <option value="">All source captures</option>
+                          {snapshot.catalog.sources.map((s) => (
+                            <option value={s.id} key={s.id}>
+                              {s.scope || s.id} · {enumLabel(s.outcome)}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                    {!!snapshot && (
+                      <details className="discovery-facets">
+                        <summary>More filters</summary>
+                        <p className="muted">
+                          Counts are datasets matching the other filters. Period, place and format
+                          may describe any listed version or resource; they do not select one.
+                        </p>
+                        {(Object.keys(facetLabels) as Facet[]).map((facet) => (
+                          <label key={facet} className="filter-label">
+                            {facetLabels[facet]}
+                            <select
+                              value={facets[facet] || ''}
+                              onChange={(event) => {
+                                setFacets((old) => ({ ...old, [facet]: event.target.value }));
+                                setLimit(40);
+                              }}
+                            >
+                              <option value="">All</option>
+                              {facetOptions(filteredItems, facets, facet).map((option) => (
+                                <option key={option.value} value={option.value}>
+                                  {option.label} ({option.count})
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        ))}
+                        <button type="button" onClick={() => setFacets({})}>
+                          Clear additional filters
+                        </button>
+                      </details>
+                    )}
+                    <details className="search-help">
+                      <summary>Search scope</summary>
+                      <p id="dataset-search-help" className="muted">
+                        Search dataset titles, descriptions, supplied alternate names and
+                        identifiers. Exact identifiers appear first.
+                      </p>
+                    </details>
+                    {!!snapshot?.catalog.sources.length && (
+                      <details className="source-capture-help">
+                        <summary>About source captures</summary>
+                        <p id="source-capture-help" className="muted">
+                          A source capture is a recorded retrieval or observation of a source.
+                          {!hasSourceLinks &&
+                            ' This catalog does not supply dataset-to-capture mappings, so capture filtering is unavailable.'}
+                        </p>
+                      </details>
+                    )}
+                  </div>
+                </details>
+                {hasAnyFilter && (
+                  <button
+                    type="button"
+                    className="sidebar-filters-reset"
+                    onClick={clearDiscoveryFilters}
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
+              {!!metadata?.guides.length && (
+                <div className="discovery-guides">
+                  <p className="eyebrow">Guides</p>
+                  {metadata.guides.map((guide) => (
+                    <button
+                      key={guide.id}
+                      onClick={() => navigate({ tab: 'Guides', guide: guide.id, view: 'datasets' })}
+                    >
+                      {guide.question}
+                    </button>
+                  ))}
                 </div>
-                {route.layer && (
-                  <p className="sidebar-layer-active-note">
-                    <span>
-                      {LAYER_META[route.layer].shortLabel}: {LAYER_META[route.layer].title}
+              )}
+            </div>
+            {unavailable.length > 0 && (
+              <div className="source-errors">
+                <details>
+                  <summary>
+                    {unavailable.length} catalog {unavailable.length === 1 ? 'source' : 'sources'}{' '}
+                    unavailable
+                  </summary>
+                  {unavailable.map((c) => (
+                    <p key={c.id}>
+                      {c.id}: {c.reason}
+                    </p>
+                  ))}
+                  <button onClick={() => setRetry((v) => v + 1)}>Retry sources</button>
+                </details>
+              </div>
+            )}
+            <div className="nav-label">
+              <span>Datasets</span>
+              <span aria-live="polite">{datasets.length}</span>
+            </div>
+            <nav className="dataset-nav" aria-label="Datasets">
+              {(error || catalogError) && (
+                <div className="nav-empty">
+                  <p>Dataset list could not be loaded.</p>
+                </div>
+              )}
+              {datasets.slice(0, limit).map((item) => {
+                const d = item.dataset;
+                const intro = item.introduction;
+                const access = item.access.state;
+                const itemLayer = layerByDatasetId.get(d.id) ?? 'source';
+                const accessText =
+                  access === 'available'
+                    ? 'Live records'
+                    : access === 'no_versions'
+                      ? 'Schema only'
+                      : access === 'unknown'
+                        ? 'Availability unknown'
+                        : 'Records unavailable';
+                return (
+                  <button
+                    key={d.id}
+                    className={!showStart && d.id === dataset?.id ? 'active' : ''}
+                    aria-current={!showStart && d.id === dataset?.id ? 'page' : undefined}
+                    onClick={() => chooseDataset(d.id)}
+                  >
+                    <span className="dataset-symbol" aria-hidden="true">
+                      ▤
                     </span>
-                    <button onClick={() => navigate({ layer: '' }, true)}>Clear</button>
-                  </p>
+                    <span style={{ flex: 1, minWidth: 0 }}>
+                      <span className="dataset-nav-title-row">
+                        <strong>{titleOf(d)}</strong>
+                        <LayerPill layer={itemLayer} compact />
+                      </span>
+                      <span className="dataset-result-summary">
+                        {excerpt(intro?.purpose || intro?.rowMeaning, 95) ||
+                          'Schema & field definitions'}
+                      </span>
+                      <span className="dataset-nav-meta">
+                        <span
+                          className={
+                            access === 'available' ? 'access-dot is-live' : 'access-dot'
+                          }
+                          aria-hidden="true"
+                        />
+                        {accessText} ·{' '}
+                        {(titleCounts.get(titleOf(d)) ?? 0) > 1
+                          ? d.alias
+                          : enumLabel(d.role || 'Dataset')}
+                      </span>
+                    </span>
+                    <span className="dataset-arrow" aria-hidden="true">
+                      ›
+                    </span>
+                  </button>
+                );
+              })}
+              {!datasets.length && !loading && !error && !catalogError && !!snapshot && (
+                <div className="nav-empty">
+                  <p>No datasets match these filters.</p>
+                  <button onClick={clearDiscoveryFilters}>Clear filters</button>
+                  {hasStart && <button onClick={openStart}>Try record lookups</button>}
+                </div>
+              )}
+              {datasets.length > limit && (
+                <button className="load-more" onClick={() => setLimit((n) => n + 40)}>
+                  Show {Math.min(40, datasets.length - limit)} more{' '}
+                  {datasets.length - limit === 1 ? 'dataset' : 'datasets'}
+                </button>
+              )}
+            </nav>
+            <footer className="sidebar-footer">
+              <span className="mini-mark" aria-hidden="true">
+                ◇
+              </span>
+              <div>
+                <strong>{theme.brand.tagline}</strong>
+                <span>References stay with each dataset and result.</span>
+              </div>
+            </footer>
+          </aside>
+        )}
+        <main id="workspace" tabIndex={-1} className="workspace">
+          <header className="workspace-topbar">
+            {isDataMapView ? (
+              <div className="topbar-datamap-left">
+                <ViewerBrand theme={theme} onHome={hasStart ? openStart : undefined} compact />
+                <label className="sr-only" htmlFor="catalog-choice-datamap">
+                  Catalog
+                </label>
+                <select
+                  id="catalog-choice-datamap"
+                  className="topbar-catalog-select"
+                  value={route.catalog}
+                  onChange={(e) => onCatalogChange(e.target.value)}
+                >
+                  {catalogOptions}
+                </select>
+                <div className="breadcrumb">
+                  <span>Data map &amp; lineage</span>
+                </div>
+              </div>
+            ) : (
+              <div className="breadcrumb">
+                <span>{snapshot?.title || theme.brand.name}</span>
+                <span aria-hidden="true">/</span>
+                {hasStart ? (
+                  <button onClick={openStart}>Start with a question</button>
+                ) : (
+                  <span>Datasets</span>
                 )}
               </div>
             )}
-            {!!metadata?.guides.length && (
-              <div className="discovery-guides">
-                <p className="eyebrow">Guides</p>
-                {metadata.guides.map((guide) => (
-                  <button
-                    key={guide.id}
-                    onClick={() => navigate({ tab: 'Guides', guide: guide.id, view: 'datasets' })}
-                  >
-                    {guide.question}
-                  </button>
-                ))}
-              </div>
-            )}
-            {!!snapshot?.catalog.sources.length && (
-              <details className="source-capture-help">
-                <summary>About source captures</summary>
-                <p id="source-capture-help" className="muted">
-                  A source capture is a recorded retrieval or observation of a source. The
-                  publisher’s recorded scope labels each capture; exact identifiers are in Checks &
-                  sources.
-                  {!hasSourceLinks &&
-                    ' This catalog does not supply dataset-to-capture mappings, so capture filtering is unavailable. Record actions use their separately declared exact source keys.'}
-                </p>
-              </details>
-            )}
-          </div>
-          {unavailable.length > 0 && (
-            <div className="source-errors">
-              <details>
-                <summary>
-                  {unavailable.length} catalog {unavailable.length === 1 ? 'source' : 'sources'}{' '}
-                  unavailable
-                </summary>
-                {unavailable.map((c) => (
-                  <p key={c.id}>
-                    {c.id}: {c.reason}
-                  </p>
-                ))}
-                <button onClick={() => setRetry((v) => v + 1)}>Retry sources</button>
-              </details>
-            </div>
-          )}
-          <div className="nav-label">
-            <span>Datasets</span>
-            <span aria-live="polite">{datasets.length}</span>
-          </div>
-          <nav className="dataset-nav" aria-label="Datasets">
-            {(error || catalogError) && (
-              <div className="nav-empty">
-                <p>Dataset list could not be loaded.</p>
-              </div>
-            )}
-            {datasets.slice(0, limit).map((item) => {
-              const d = item.dataset;
-              const intro = item.introduction;
-              const access = item.access.state;
-              const itemLayer = layerByDatasetId.get(d.id) ?? 'source';
-              return (
-                <button
-                  key={d.id}
-                  className={!isDataMapView && !showStart && d.id === dataset?.id ? 'active' : ''}
-                  aria-current={
-                    !isDataMapView && !showStart && d.id === dataset?.id ? 'page' : undefined
-                  }
-                  onClick={() => chooseDataset(d.id)}
-                >
-                  <span className="dataset-symbol" aria-hidden="true">
-                    ▤
-                  </span>
-                  <span style={{ flex: 1, minWidth: 0 }}>
-                    <span className="dataset-nav-title-row">
-                      <strong>{titleOf(d)}</strong>
-                      <LayerPill layer={itemLayer} compact />
-                    </span>
-                    {item.variant && <span className="dataset-variant">{item.variant}</span>}
-                    <span className="dataset-result-summary">
-                      {excerpt(intro?.purpose || intro?.rowMeaning) ||
-                        'The publisher has not supplied a description.'}
-                    </span>
-                    {intro?.purpose && intro.rowMeaning && intro.purpose !== intro.rowMeaning && (
-                      <small>One record: {excerpt(intro.rowMeaning, 160)}</small>
-                    )}
-                    {!!item.facets.publisher.length && (
-                      <small>Declared publisher: {item.facets.publisher.join('; ')}</small>
-                    )}
-                    {item.coverage && <small>Scope: {excerpt(item.coverage, 160)}</small>}
-                    <span className="dataset-result-access">
-                      {access === 'available'
-                        ? 'Records connected here'
-                        : access === 'no_versions'
-                          ? 'Description and fields only'
-                          : access === 'unknown'
-                            ? 'Record availability unknown'
-                            : 'Records not available here'}
-                    </span>
-                    <small>
-                      {(titleCounts.get(titleOf(d)) ?? 0) > 1
-                        ? d.alias
-                        : enumLabel(d.role || 'Dataset')}{' '}
-                      · {d.definition.version}
-                    </small>
-                  </span>
-                  <span className="dataset-arrow" aria-hidden="true">
-                    ›
-                  </span>
-                </button>
-              );
-            })}
-            {!datasets.length && !loading && !error && !catalogError && !!snapshot && (
-              <div className="nav-empty">
-                <p>No datasets match these filters.</p>
-                <button onClick={clearDiscoveryFilters}>Clear filters</button>
-                {hasStart && <button onClick={openStart}>Try record lookups</button>}
-              </div>
-            )}
-            {datasets.length > limit && (
-              <button className="load-more" onClick={() => setLimit((n) => n + 40)}>
-                Show {Math.min(40, datasets.length - limit)} more{' '}
-                {datasets.length - limit === 1 ? 'dataset' : 'datasets'}
-              </button>
-            )}
-          </nav>
-          <footer className="sidebar-footer">
-            <span className="mini-mark" aria-hidden="true">
-              ◇
-            </span>
-            <div>
-              <strong>{theme.brand.tagline}</strong>
-              <span>References stay with each dataset and result.</span>
-            </div>
-          </footer>
-        </aside>
-        <main id="workspace" tabIndex={-1} className="workspace">
-          <header className="workspace-topbar">
-            <div className="breadcrumb">
-              <span>{snapshot?.title || theme.brand.name}</span>
-              <span aria-hidden="true">/</span>
-              {isDataMapView ? (
-                <span>Data map & lineage</span>
-              ) : hasStart ? (
-                <button onClick={openStart}>Start with a question</button>
-              ) : (
-                <span>Datasets</span>
-              )}
-            </div>
             <div className="topbar-actions">
               {snapshot && (
                 <div className="workspace-mode-switch" role="group" aria-label="Workspace view">
+                  {hasStart && (
+                    <button aria-pressed={showStart} onClick={openStart}>
+                      <span>Ask a question</span>
+                    </button>
+                  )}
                   <button
-                    aria-pressed={!isDataMapView}
-                    onClick={() => navigate({ view: 'datasets' })}
+                    aria-pressed={!isDataMapView && !showStart}
+                    onClick={() =>
+                      navigate({
+                        view: 'datasets',
+                        ...(showStart && !route.dataset && snapshot.catalog.datasets[0]
+                          ? { dataset: snapshot.catalog.datasets[0].id }
+                          : {}),
+                      })
+                    }
                   >
                     <span>Datasets</span>
                     <span className="workspace-mode-count">
@@ -853,6 +844,7 @@ export default function Workspace({
             </Notice>
           ) : snapshot && isDataMapView ? (
             <DataMapExplorer
+              key={snapshot.id}
               snapshot={snapshot}
               initialDatasetId={dataset?.id}
               activeLayerFilter={route.layer}
@@ -883,7 +875,9 @@ export default function Workspace({
                   <h1 ref={titleRef} tabIndex={-1}>
                     {titleOf(dataset)}
                   </h1>
-                  {summary && <p className="dataset-subtitle">{summary}</p>}
+                  {summary && activeTab !== 'Overview' && (
+                    <p className="dataset-subtitle">{summary}</p>
+                  )}
                   {!!metadata?.datasets.get(dataset.id)?.alternateNames?.length && (
                     <p className="dataset-subtitle">
                       {metadata.datasets.get(dataset.id)!.alternateNames!.map((name, index) => (
@@ -933,48 +927,64 @@ export default function Workspace({
                     </p>
                   </details>
                 </div>
-                <div className="share-control">
+                <div className="dataset-heading-actions">
                   <button
+                    type="button"
                     className="button secondary"
-                    onClick={() => setExportOpen((v) => !v)}
-                    aria-expanded={exportOpen}
+                    onClick={() => navigate({ view: 'datamap', dataset: dataset.id })}
                   >
-                    Share & export <span aria-hidden="true">↗</span>
+                    View in Data map <span aria-hidden="true">↗</span>
                   </button>
-                  {exportOpen && (
-                    <div className="share-panel">
-                      <button onClick={copyLink}>
-                        {version ? 'Copy link to this dataset and version' : 'Copy dataset link'}
-                      </button>
-                      <button onClick={exactReference}>Download dataset reference (JSON)</button>
-                      <p>
-                        Includes identifiers for the catalog
-                        {version ? ' and selected version' : ' and dataset'}. It does not contain
-                        data records. JSON is a structured data-file format.
-                      </p>
-                      <p>
-                        The link identifies this dataset{version ? ' and version' : ''}. To share
-                        row filters and returned records, download the page or query result from its
-                        view.
-                      </p>
-                    </div>
-                  )}
+                  <div className="share-control">
+                    <button
+                      className="button secondary"
+                      onClick={() => setExportOpen((v) => !v)}
+                      aria-expanded={exportOpen}
+                    >
+                      Share & export <span aria-hidden="true">↗</span>
+                    </button>
+                    {exportOpen && (
+                      <div className="share-panel">
+                        <button onClick={copyLink}>
+                          {effectiveVersion
+                            ? 'Copy link to this dataset and version'
+                            : 'Copy dataset link'}
+                        </button>
+                        <button onClick={exactReference}>Download dataset reference (JSON)</button>
+                        <p>
+                          Includes identifiers for the catalog
+                          {effectiveVersion ? ' and selected version' : ' and dataset'}. It does not
+                          contain data records. JSON is a structured data-file format.
+                        </p>
+                        <p>
+                          The link identifies this dataset{effectiveVersion ? ' and version' : ''}.
+                          To share row filters and returned records, download the page or query
+                          result from its view.
+                        </p>
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
               <PublisherMetadataNotice snapshot={snapshot} />
               <div className="context-bar">
                 <div className="version-context">
-                  {versions.length === 1 && version ? (
+                  {versions.length === 0 ? (
+                    <div className="version-summary-row">
+                      <Badge status="unknown">Schema &amp; lineage only</Badge>
+                      <span className="muted">No data snapshots in this catalog</span>
+                    </div>
+                  ) : versions.length === 1 && effectiveVersion ? (
                     <div className="stack-label">
                       <span>Data version</span>
-                      <span>{versionChoiceLabel(version.id)}</span>
+                      <span>{versionChoiceLabel(effectiveVersion.id)}</span>
                     </div>
                   ) : (
                     <label htmlFor="version-choice">
                       Data version
                       <select
                         id="version-choice"
-                        value={version?.id || ''}
+                        value={effectiveVersion?.id || ''}
                         onChange={(e) =>
                           navigate({
                             version: e.target.value,
@@ -984,9 +994,7 @@ export default function Workspace({
                           })
                         }
                       >
-                        <option value="">
-                          {versions.length ? 'Choose a data version' : 'No data versions listed'}
-                        </option>
+                        <option value="">Choose a data version</option>
                         {versionOptions.map((choice) => (
                           <option value={choice.id} key={choice.id}>
                             {versionChoiceLabel(choice.id)}
@@ -994,6 +1002,11 @@ export default function Workspace({
                         ))}
                       </select>
                     </label>
+                  )}
+                  {previewFallbackVersion && (
+                    <p className="version-preview-note">
+                      Previewing snapshot (no publisher selection claimed)
+                    </p>
                   )}
                   {!!versions.length && (
                     <details>
@@ -1054,28 +1067,29 @@ export default function Workspace({
                 </Notice>
               )}
               <div className="tablist" role="tablist" aria-label="Dataset views">
-                {tabs.map((tab, i) => (
+                {visibleTabs.map((tab, i) => (
                   <button
                     id={`tab-${tab}`}
                     role="tab"
-                    aria-selected={route.tab === tab}
+                    aria-selected={activeTab === tab}
                     aria-controls={`panel-${tab}`}
-                    tabIndex={route.tab === tab ? 0 : -1}
+                    tabIndex={activeTab === tab ? 0 : -1}
                     key={tab}
                     onClick={() => switchTab(tab)}
                     onKeyDown={(e) => {
                       let n = i;
-                      if (e.key === 'ArrowRight') n = (i + 1) % tabs.length;
-                      else if (e.key === 'ArrowLeft') n = (i + tabs.length - 1) % tabs.length;
+                      if (e.key === 'ArrowRight') n = (i + 1) % visibleTabs.length;
+                      else if (e.key === 'ArrowLeft')
+                        n = (i + visibleTabs.length - 1) % visibleTabs.length;
                       else if (e.key === 'Home') n = 0;
-                      else if (e.key === 'End') n = tabs.length - 1;
+                      else if (e.key === 'End') n = visibleTabs.length - 1;
                       else return;
                       e.preventDefault();
-                      document.getElementById(`tab-${tabs[n]}`)?.focus();
+                      document.getElementById(`tab-${visibleTabs[n]}`)?.focus();
                     }}
                   >
                     {tabLabels[tab]}
-                    {tab === 'Data' && version && (
+                    {tab === 'Data' && effectiveVersion && (
                       <span className="tab-indicator" aria-hidden="true" />
                     )}
                   </button>
@@ -1086,37 +1100,37 @@ export default function Workspace({
                 key={JSON.stringify([snapshot.id, snapshot.identity])}
                 taskKey={JSON.stringify([
                   dataset.id,
-                  version?.id,
+                  effectiveVersion?.id,
                   boundRelease,
                   route.resource,
                   route.recipe,
-                  route.tab,
+                  activeTab,
                 ])}
-                tab={route.tab}
+                tab={activeTab}
               >
-                {route.tab === 'Overview' && (
+                {activeTab === 'Overview' && (
                   <Overview
                     snapshot={snapshot}
                     dataset={dataset}
-                    version={version}
-                    onViewData={() => switchTab('Data')}
+                    version={effectiveVersion}
+                    onViewData={versions.length > 0 ? () => switchTab('Data') : undefined}
                   />
                 )}
-                {route.tab === 'Data' && (
+                {activeTab === 'Data' && (
                   <DataPanel
                     snapshot={snapshot}
                     dataset={dataset}
-                    version={version}
+                    version={effectiveVersion}
                     releaseId={boundRelease}
                     initialRepresentationId={route.resource}
                     onShowMetadata={switchTab}
                   />
                 )}
-                {route.tab === 'Connections' && (
+                {activeTab === 'Connections' && (
                   <Connections
                     snapshot={snapshot}
                     dataset={dataset}
-                    version={version}
+                    version={effectiveVersion}
                     releaseId={boundRelease}
                     onNavigate={chooseDataset}
                     catalogs={catalogs}
@@ -1124,30 +1138,30 @@ export default function Workspace({
                     focusedRecipeId={route.recipe}
                   />
                 )}
-                {route.tab === 'Query' && (
+                {activeTab === 'Query' && (
                   <QueryLab
                     snapshot={snapshot}
                     initialBinding={
-                      route.version && version
+                      effectiveVersion
                         ? {
                             datasetId: dataset.id,
-                            versionId: version.id,
+                            versionId: effectiveVersion.id,
                             representationId: queryResource ?? '',
                           }
                         : undefined
                     }
                   />
                 )}
-                {route.tab === 'Evidence' && (
-                  <Evidence snapshot={snapshot} dataset={dataset} version={version} />
+                {activeTab === 'Evidence' && (
+                  <Evidence snapshot={snapshot} dataset={dataset} version={effectiveVersion} />
                 )}
-                {route.tab === 'Activity' && (
-                  <Activity snapshot={snapshot} dataset={dataset} version={version} />
+                {activeTab === 'Activity' && (
+                  <Activity snapshot={snapshot} dataset={dataset} version={effectiveVersion} />
                 )}
-                {route.tab === 'Compare' && (
-                  <Compare snapshot={snapshot} dataset={dataset} version={version} />
+                {activeTab === 'Compare' && (
+                  <Compare snapshot={snapshot} dataset={dataset} version={effectiveVersion} />
                 )}
-                {route.tab === 'Guides' && (
+                {activeTab === 'Guides' && (
                   <Guides snapshot={snapshot} guideId={route.guide} onNavigate={openGuideLink} />
                 )}
               </RetainedTaskPanels>
@@ -1155,7 +1169,7 @@ export default function Workspace({
                 <span>
                   {snapshot.mode === 'fixture'
                     ? 'Synthetic examples · no production data'
-                    : 'Application field definitions and recorded evidence'}
+                    : 'Field definitions and recorded source evidence'}
                 </span>
                 <details>
                   <summary>Catalog copy identifiers</summary>

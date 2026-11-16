@@ -27,7 +27,7 @@ export const LAYER_META: Record<LayerId, LayerMeta> = {
     code: 'L0',
     shortLabel: 'L0 Original',
     title: 'Original files & receipts',
-    rule: 'Intake receipts, stored bytes & crawl custody',
+    rule: 'Capture receipts & stored bytes',
     summary:
       'Append-only capture/acquisition receipts, content-addressed original bytes, and custody state.',
   },
@@ -36,7 +36,7 @@ export const LAYER_META: Record<LayerId, LayerMeta> = {
     code: 'L1',
     shortLabel: 'L1 Source',
     title: 'Normalized publisher tables',
-    rule: '1:1 publisher feeds, codebooks & 3rd-party tables',
+    rule: '1:1 publisher feeds & codebooks',
     summary: 'One table per publisher record type, preserving native keys, codes, and grain.',
   },
   extracted: {
@@ -44,7 +44,7 @@ export const LAYER_META: Record<LayerId, LayerMeta> = {
     code: 'L2',
     shortLabel: 'L2 Extracted',
     title: 'Segmented & extracted artifacts',
-    rule: 'Document readings, section/turn splits & extractions',
+    rule: 'Readings, sections & parsed text',
     summary:
       'Single-source structural segmentation, OCR/Docling readings, statutory chunks, and parsed citations.',
   },
@@ -53,7 +53,7 @@ export const LAYER_META: Record<LayerId, LayerMeta> = {
     code: 'L3',
     shortLabel: 'L3 Linked',
     title: 'Canonical entities & graph',
-    rule: 'Entity resolution, match evidence & cross-source bridges',
+    rule: 'Cross-source entity resolution',
     summary:
       'Meetings, witnesses, people, organizations, and rulemakings resolved across publishers with human overrides.',
   },
@@ -62,7 +62,7 @@ export const LAYER_META: Record<LayerId, LayerMeta> = {
     code: 'L4',
     shortLabel: 'L4 Answers',
     title: 'Answers, analytics & summaries',
-    rule: 'SQL rollups, coverage audits & grounded LLM briefs',
+    rule: 'SQL views, audits & model briefs',
     summary:
       'Consumer-aligned views, parameterized SQL recipes, completeness audits, and grounded model syntheses.',
   },
@@ -994,4 +994,53 @@ export function computeLineageNeighborhood(
     directUpstreamEdges: usableEdges.filter((e) => e.downstreamId === focusId),
     directDownstreamEdges: usableEdges.filter((e) => e.upstreamId === focusId),
   };
+}
+
+export type EdgeTransitionOption = {
+  id: string;
+  label: string;
+  count: number;
+};
+
+/** Derive transition filter options dynamically from actual edges in the graph. */
+export function extractEdgeTransitions(edges: readonly DataMapEdge[]): EdgeTransitionOption[] {
+  const crossPairs = new Map<string, { from: LayerId; to: LayerId; count: number }>();
+  let crossCount = 0;
+  let intraCount = 0;
+
+  for (const edge of edges) {
+    if (edge.fromLayer === edge.toLayer) {
+      intraCount += 1;
+      continue;
+    }
+    crossCount += 1;
+    const key = `${edge.fromLayer}->${edge.toLayer}`;
+    const existing = crossPairs.get(key);
+    if (existing) existing.count += 1;
+    else crossPairs.set(key, { from: edge.fromLayer, to: edge.toLayer, count: 1 });
+  }
+
+  const orderedPairs = [...crossPairs.entries()]
+    .sort(([, a], [, b]) => {
+      const fromDiff = LAYER_ORDER.indexOf(a.from) - LAYER_ORDER.indexOf(b.from);
+      if (fromDiff !== 0) return fromDiff;
+      return LAYER_ORDER.indexOf(a.to) - LAYER_ORDER.indexOf(b.to);
+    })
+    .map(([id, info]) => ({
+      id,
+      label: `${LAYER_META[info.from].code} → ${LAYER_META[info.to].code}`,
+      count: info.count,
+    }));
+
+  const options: EdgeTransitionOption[] = [
+    { id: 'all', label: 'All transitions', count: edges.length },
+  ];
+  if (crossCount > 0 && intraCount > 0) {
+    options.push({ id: 'cross', label: 'Cross-layer only', count: crossCount });
+  }
+  options.push(...orderedPairs);
+  if (intraCount > 0) {
+    options.push({ id: 'intra', label: 'Within same layer', count: intraCount });
+  }
+  return options;
 }

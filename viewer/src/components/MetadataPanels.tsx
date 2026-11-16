@@ -1,12 +1,29 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import ImpactPanel from './ImpactPanel';
 import { EvidenceRecord } from './EvidenceRecord';
-import type { CatalogDataset, CatalogSnapshot, CatalogVersion } from '../domain/types';
-import { Badge, FieldTree, Facts, Notice, Raw, RecordLink, Section } from './Primitives';
-import { objectOf, safeLink, shortId, textValue, titleOf, versionsOf, words } from '../lib/display';
-import { datasetIntroduction, enumLabel, recordAccess } from '../lib/content';
+import type {
+  CatalogDataset,
+  CatalogSnapshot,
+  CatalogVersion,
+  ReadRequest,
+  ReadResult,
+} from '../domain/types';
+import { Badge, FieldTree, Facts, Notice, Raw, RecordLink, Section, Value } from './Primitives';
+import {
+  objectOf,
+  releaseFor,
+  safeLink,
+  shortId,
+  textValue,
+  titleOf,
+  versionsOf,
+  words,
+} from '../lib/display';
+import { datasetIntroduction, enumLabel, isRecordResource, recordAccess } from '../lib/content';
+import { request } from '../lib/client';
 import { publisherMetadata } from '../features/publisher-metadata';
 import { CapturedSources } from '../features/dataset-context/CapturedSources';
+import { readResultMatches, resourceRecordAccess } from '../features/resource-details';
 import { SourceGaps } from './SourceGaps';
 import {
   CoverageContext,
@@ -16,6 +33,153 @@ import {
   AttributionContext,
   HistoryNotes,
 } from '../features/dataset-context';
+
+function OverviewSamplePreview({
+  snapshot,
+  dataset,
+  version,
+  onViewData,
+}: Context & { onViewData?: () => void }) {
+  const readSupported =
+    snapshot.capabilities.read &&
+    (!snapshot.capabilities.readDatasetIds ||
+      snapshot.capabilities.readDatasetIds.includes(dataset.id));
+  const reps = snapshot.catalog.representations.filter((r) => r.version === version?.id);
+  const availableRep =
+    readSupported && version
+      ? reps.find(
+          (r) =>
+            isRecordResource(snapshot, r) &&
+            resourceRecordAccess(snapshot, dataset, version, r) === 'available',
+        )
+      : undefined;
+
+  const [sample, setSample] = useState<{
+    key: string;
+    result?: ReadResult;
+    loading: boolean;
+  }>({ key: '', loading: false });
+
+  const requestKey = availableRep
+    ? `${snapshot.identity.catalogSha256}:${dataset.id}:${version!.id}:${availableRep.id}`
+    : '';
+
+  useEffect(() => {
+    if (!availableRep || !version || !requestKey) {
+      setSample({ key: '', loading: false });
+      return;
+    }
+    const abort = new AbortController();
+    const body: ReadRequest = {
+      catalogId: snapshot.id,
+      catalogSha256: snapshot.identity.catalogSha256,
+      datasetId: dataset.id,
+      versionId: version.id,
+      representationId: availableRep.id,
+      releaseId: releaseFor(snapshot, version.id)?.id,
+      limit: 5,
+    };
+    setSample({ key: requestKey, loading: true });
+    request<ReadResult>('/api/read', abort.signal, body)
+      .then((data) => {
+        if (abort.signal.aborted) return;
+        if (readResultMatches(snapshot, body, data) && data.status === 'ok') {
+          setSample({ key: requestKey, result: data, loading: false });
+        } else {
+          setSample({ key: requestKey, loading: false });
+        }
+      })
+      .catch(() => {
+        if (!abort.signal.aborted) setSample({ key: requestKey, loading: false });
+      });
+    return () => abort.abort();
+  }, [
+    requestKey,
+    snapshot.id,
+    snapshot.identity.catalogSha256,
+    dataset.id,
+    version?.id,
+    availableRep?.id,
+  ]);
+
+  if (!availableRep) return null;
+  const activeResult = sample.key === requestKey ? sample.result : undefined;
+  const previewColumns = activeResult?.columns.slice(0, 8) ?? [];
+
+  return (
+    <Section
+      title="Sample records"
+      aside={
+        <div className="intro-actions" style={{ marginTop: 0 }}>
+          {activeResult && (
+            <span className="muted">
+              {activeResult.rows.length} of{' '}
+              {activeResult.total !== undefined
+                ? `${activeResult.total.toLocaleString('en-US')} `
+                : ''}
+              live rows
+            </span>
+          )}
+          {onViewData && (
+            <button type="button" className="button secondary" onClick={onViewData}>
+              Explore &amp; filter all rows →
+            </button>
+          )}
+        </div>
+      }
+    >
+      {sample.loading && sample.key === requestKey && !activeResult && (
+        <p className="muted" role="status">
+          Loading sample records…
+        </p>
+      )}
+      {activeResult && activeResult.rows.length > 0 && (
+        <>
+          <div
+            className="table-scroll"
+            tabIndex={0}
+            role="region"
+            aria-label="Sample records preview"
+          >
+            <table className="data-table">
+              <thead>
+                <tr>
+                  {previewColumns.map((column) => (
+                    <th key={column} scope="col">
+                      {column}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {activeResult.rows.map((row, idx) => (
+                  <tr key={activeResult.rowPositions?.[idx] ?? idx}>
+                    {previewColumns.map((column) => (
+                      <td key={column}>
+                        <div className="cell-value">
+                          <Value value={row[column]} />
+                        </div>
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {activeResult.columns.length > previewColumns.length && (
+            <p className="muted">
+              Showing {previewColumns.length} of {activeResult.columns.length} columns. Open View
+              data to inspect full records and all fields.
+            </p>
+          )}
+        </>
+      )}
+      {activeResult && activeResult.rows.length === 0 && (
+        <p className="muted">This resource currently contains 0 rows.</p>
+      )}
+    </Section>
+  );
+}
 
 type Context = { snapshot: CatalogSnapshot; dataset: CatalogDataset; version?: CatalogVersion };
 export function Overview({
@@ -46,20 +210,24 @@ export function Overview({
   return (
     <>
       <div className="overview-intro">
-        <p className="eyebrow">What this dataset is for</p>
-        <p>
-          {introduction.purpose || 'The publisher has not supplied the purpose of this dataset.'}
-        </p>
+        {introduction.purpose && (
+          <>
+            <p className="eyebrow">What this dataset is for</p>
+            <p>{introduction.purpose}</p>
+          </>
+        )}
         {introduction.usage && (
           <>
             <p className="eyebrow">How to use this dataset</p>
             <p>{introduction.usage}</p>
           </>
         )}
-        <p className="eyebrow">What one record represents</p>
-        <p className="purpose">
-          {introduction.rowMeaning || 'The publisher has not supplied what one record represents.'}
-        </p>
+        {introduction.rowMeaning && (
+          <>
+            <p className="eyebrow">What one record represents</p>
+            <p className="purpose">{introduction.rowMeaning}</p>
+          </>
+        )}
         <Facts
           items={[
             ['View records here', access.label],
@@ -100,13 +268,29 @@ export function Overview({
               <>
                 <Badge status={snapshot.report.decision} />
                 <span className="subline">
-                  Applies to the recorded catalog check scope; see Checks & sources.
+                  Applies to the recorded catalog check scope; see Checks &amp; sources.
                 </span>
               </>,
             ],
           ]}
         />
+        <div className="intro-actions">
+          <a href="#field-dictionary">Explore field meanings</a>
+          {onViewData && versionsOf(snapshot, dataset).length > 0 && (
+            <button type="button" onClick={onViewData}>
+              {access.state === 'available'
+                ? 'View records and download options'
+                : 'View access options'}
+            </button>
+          )}
+        </div>
       </div>
+      <OverviewSamplePreview
+        snapshot={snapshot}
+        dataset={dataset}
+        version={version}
+        onViewData={onViewData}
+      />
       {(coreContext || canonicalUrls.length > 0) && (
         <Section title="Contract guidance & canonical references">
           {coreContext?.instructions && <p>{coreContext.instructions}</p>}
@@ -134,19 +318,6 @@ export function Overview({
           )}
         </Section>
       )}
-      <Notice title="What you can do here">
-        {access.detail} You can explore the field descriptions and recorded checks below.
-        <div className="intro-actions">
-          <a href="#field-dictionary">Explore field meanings</a>
-          {onViewData && versionsOf(snapshot, dataset).length > 0 && (
-            <button onClick={onViewData}>
-              {access.state === 'available'
-                ? 'View records and download options'
-                : 'View access options'}
-            </button>
-          )}
-        </div>
-      </Notice>
       {products.length > 0 && (
         <Section title="Collections containing this dataset">
           <div className="plain-list">
@@ -209,23 +380,26 @@ export function Overview({
         <AttributionContext snapshot={snapshot} dataset={dataset} version={version} />
       </Section>
       <Section title="Identifiers & source records">
-        <Facts
-          items={[
-            ['Dataset', <code>{dataset.id}</code>],
-            [
-              'Definition object and revision',
-              <>
-                <code>{dataset.definition.object}</code> · {dataset.definition.version}
-              </>,
-            ],
-            ['Definition publisher', <code>{dataset.definition.contractId}</code>],
-            ['Source definition', <RecordLink record={dataset.definition.source} />],
-          ]}
-        />
-        {identities.map((i, n) => (
-          <Raw key={n} value={i} label={`${words(i.kind)} identity · ${i.scope}`} />
-        ))}
-        <Raw value={definition || {}} label="View the original dataset definition" />
+        <details className="raw">
+          <summary>Dataset identifiers &amp; original definition</summary>
+          <Facts
+            items={[
+              ['Dataset', <code>{dataset.id}</code>],
+              [
+                'Definition object and revision',
+                <>
+                  <code>{dataset.definition.object}</code> · {dataset.definition.version}
+                </>,
+              ],
+              ['Definition publisher', <code>{dataset.definition.contractId}</code>],
+              ['Source definition', <RecordLink record={dataset.definition.source} />],
+            ]}
+          />
+          {identities.map((i, n) => (
+            <Raw key={n} value={i} label={`${words(i.kind)} identity · ${i.scope}`} />
+          ))}
+          <Raw value={definition || {}} label="View the original dataset definition" />
+        </details>
       </Section>
     </>
   );

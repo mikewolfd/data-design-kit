@@ -1,4 +1,4 @@
-/* Architectural Stratum, Intra-Tier Hierarchy & Data-Sample Preview styles */
+/* Architectural Stratum, Intra-Tier Hierarchy & Split Data-Map Workbench styles */
 :root {
   --stratum-l0-ink: #784919;
   --stratum-l0-bg: #f6ede0;
@@ -227,181 +227,158 @@
 }
 
 .datamap-hero {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 24px;
-  flex-wrap: wrap;
-  padding-bottom: 22px;
+  padding-bottom: 14px;
+  margin-bottom: 14px;
   border-bottom: 1px solid var(--line);
 }
 
 .datamap-hero h1 {
   font-family: var(--font-reading);
-  font-size: 31px;
+  font-size: 28px;
   letter-spacing: -0.02em;
-  margin: 6px 0 8px;
+  margin: 4px 0 6px;
 }
 
 .datamap-hero-sub {
   margin: 0;
-  max-width: 780px;
+  max-width: 760px;
   color: var(--muted);
-  font-size: 13.5px;
-  line-height: 1.6;
-}
-
-.datamap-metrics {
-  display: flex;
-  gap: 18px;
-  flex-wrap: wrap;
-  font-variant-numeric: tabular-nums;
-}
-
-.datamap-metric {
-  padding: 8px 13px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  min-width: 96px;
-}
-
-.datamap-metric strong {
-  display: block;
-  font-size: 19px;
-  line-height: 1.15;
-  color: var(--ink);
-}
-
-.datamap-metric span {
-  font-size: 10.5px;
-  text-transform: uppercase;
-  letter-spacing: 0.07em;
-  color: var(--muted);
-}
-
-/* 5-Stratum Architecture Strip */
-.datamap-strata-strip {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 10px;
-  margin: 20px 0;
-}
-
-.stratum-card {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  text-align: left;
-  padding: 12px 13px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-top-width: 3px;
-  border-radius: 6px;
-  color: var(--ink);
-  gap: 5px;
-  transition:
-    border-color 150ms ease,
-    background 150ms ease,
-    transform 150ms ease;
-}
-
-.stratum-card.layer-original {
-  border-top-color: var(--stratum-l0-ink);
-}
-.stratum-card.layer-source {
-  border-top-color: var(--stratum-l1-ink);
-}
-.stratum-card.layer-extracted {
-  border-top-color: var(--stratum-l2-ink);
-}
-.stratum-card.layer-linked {
-  border-top-color: var(--stratum-l3-ink);
-}
-.stratum-card.layer-answers {
-  border-top-color: var(--stratum-l4-ink);
-}
-
-.stratum-card[aria-pressed='true'] {
-  background: var(--selected);
-  border-color: var(--accent);
-  border-top-width: 3px;
-}
-
-.stratum-card-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  gap: 8px;
-}
-
-.stratum-card-count {
-  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
   font-size: 13px;
-  font-weight: 700;
-  color: var(--ink);
-  font-variant-numeric: tabular-nums;
+  line-height: 1.55;
 }
 
-.stratum-card-title {
-  font-size: 13px;
-  font-weight: 650;
-  color: var(--ink);
-}
-
-.stratum-card-rule {
-  font-size: 11px;
-  color: var(--muted);
-  line-height: 1.45;
-}
-
-/* Controls & Concept / Family Lenses */
+/* Composed Single-Bar Toolbar + Collapsible Facet Panel */
 .datamap-toolbar {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 14px 16px;
+  gap: 10px;
+  padding: 10px 14px;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 6px;
-  margin-bottom: 18px;
+  margin-bottom: 12px;
 }
 
 .datamap-toolbar-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
 }
 
 .datamap-search {
   position: relative;
-  flex: 1 1 250px;
-  max-width: 400px;
+  flex: 1 1 240px;
+  max-width: 380px;
 }
 
 .datamap-search input {
   width: 100%;
-  min-height: 35px;
-  padding: 6px 11px 6px 30px;
+  min-height: 34px;
+  padding: 5px 10px 5px 28px;
   font-size: 12.5px;
 }
 
 .datamap-search > span {
   position: absolute;
-  left: 10px;
-  top: 6px;
-  font-size: 16px;
+  left: 9px;
+  top: 5px;
+  font-size: 15px;
   color: var(--muted);
   pointer-events: none;
+}
+
+.datamap-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.datamap-scope-switch {
+  display: inline-flex;
+  align-items: center;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.datamap-scope-switch button {
+  padding: 4px 10px;
+  border-radius: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+  background: transparent;
+  font-variant-numeric: tabular-nums;
+}
+
+.datamap-scope-switch button:hover {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--surface) 60%, transparent);
+}
+
+.datamap-scope-switch button[aria-pressed='true'] {
+  background: var(--surface);
+  color: var(--accent);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 10%, transparent);
+}
+
+.datamap-filter-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  background: color-mix(in srgb, var(--on-accent) 22%, transparent);
+  color: inherit;
+}
+
+.datamap-filters-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.datamap-active-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+}
+
+.datamap-active-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 4px;
+  background: var(--selected);
+  color: var(--ink);
+  border: 1px solid var(--accent);
+}
+
+.datamap-active-pill:hover {
+  background: var(--soft);
 }
 
 .datamap-edge-toggles {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
 }
 
@@ -444,40 +421,69 @@
 .datamap-lens-bar {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   flex-wrap: wrap;
 }
 
 .datamap-lens-label {
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 650;
   text-transform: uppercase;
   letter-spacing: 0.08em;
   color: var(--muted);
-  margin-right: 4px;
+  min-width: 112px;
 }
 
-/* Full-Width 4-Column Hierarchical Canvas + Deep-Dive Dock Below */
-.datamap-workbench {
+.datamap-scope-banner {
   display: flex;
-  flex-direction: column;
-  gap: 20px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 7px 12px;
+  margin-bottom: 12px;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.datamap-scope-banner strong {
+  color: var(--ink);
+}
+
+.datamap-scope-banner-btn {
+  padding: 3px 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 4px;
+}
+
+/* Viewport-Bounded Split Workbench: 5-Column Canvas (left) + Sticky Inspector (right) */
+.datamap-workbench {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 390px;
+  gap: 16px;
+  align-items: start;
 }
 
 .datamap-canvas-scroll {
-  overflow-x: auto;
+  max-height: calc(100vh - 185px);
+  min-height: 440px;
+  overflow: auto;
   border: 1px solid var(--line);
   border-radius: 6px;
-  background:
-    radial-gradient(color-mix(in srgb, var(--line) 75%, transparent) 1px, transparent 1px) 0 0 / 18px
-      18px,
-    var(--paper);
-  padding: 18px 16px 22px;
+  background: var(--paper);
+  padding: 12px 14px 20px;
+  scrollbar-width: thin;
 }
 
 .datamap-canvas {
   position: relative;
-  min-width: 780px;
+  min-width: 820px;
 }
 
 .datamap-svg-overlay {
@@ -486,14 +492,21 @@
   width: 100%;
   height: 100%;
   pointer-events: none;
-  z-index: 1;
   overflow: visible;
+}
+
+.datamap-svg-base {
+  z-index: 1;
+}
+
+.datamap-svg-active {
+  z-index: 3;
 }
 
 .datamap-edge-path {
   fill: none;
-  stroke: color-mix(in srgb, var(--muted) 32%, transparent);
-  stroke-width: 1.3;
+  stroke: color-mix(in srgb, var(--muted) 28%, transparent);
+  stroke-width: 1.25;
   transition:
     stroke 160ms ease,
     stroke-width 160ms ease,
@@ -505,38 +518,33 @@
 }
 
 .datamap-edge-path.dimmed {
-  opacity: 0.12;
+  opacity: 0.1;
 }
 
 .datamap-edge-path.active-upstream {
   stroke: var(--stratum-l1-ink);
-  stroke-width: 2.3;
-  opacity: 0.95;
+  stroke-width: 2.2;
+  opacity: 0.88;
 }
 
 .datamap-edge-path.active-downstream {
   stroke: var(--accent);
-  stroke-width: 2.3;
-  opacity: 0.95;
+  stroke-width: 2.2;
+  opacity: 0.88;
 }
 
 .datamap-edge-path.active-concept {
   stroke: var(--stratum-l2-ink);
-  stroke-width: 2.1;
-  opacity: 0.85;
+  stroke-width: 2;
+  opacity: 0.84;
 }
 
 .datamap-columns {
   position: relative;
   z-index: 2;
   display: grid;
-  grid-template-columns:
-    minmax(132px, 0.9fr)
-    minmax(162px, 1.15fr)
-    minmax(152px, 1.05fr)
-    minmax(142px, 1fr)
-    minmax(142px, 1fr);
-  gap: 14px;
+  grid-template-columns: repeat(5, minmax(150px, 1fr));
+  gap: 20px;
   align-items: start;
 }
 
@@ -547,27 +555,91 @@
   min-width: 0;
 }
 
+/* Sticky Layer Column Header (acts as layer filter button) */
 .datamap-column-header {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  width: 100%;
+  gap: 4px;
+  padding: 9px 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-top-width: 3px;
+  border-radius: 5px;
+  color: var(--ink);
+  box-shadow: 0 2px 4px color-mix(in srgb, var(--ink) 5%, transparent);
+}
+
+.datamap-column-header.layer-original {
+  border-top-color: var(--stratum-l0-ink);
+}
+.datamap-column-header.layer-source {
+  border-top-color: var(--stratum-l1-ink);
+}
+.datamap-column-header.layer-extracted {
+  border-top-color: var(--stratum-l2-ink);
+}
+.datamap-column-header.layer-linked {
+  border-top-color: var(--stratum-l3-ink);
+}
+.datamap-column-header.layer-answers {
+  border-top-color: var(--stratum-l4-ink);
+}
+
+.datamap-column-header:hover {
+  border-color: var(--accent);
+  background: var(--soft);
+}
+
+.datamap-column-header[aria-pressed='true'] {
+  background: var(--selected);
+  border-color: var(--accent);
+}
+
+.datamap-column-header-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 8px 10px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 5px;
+  width: 100%;
+  gap: 6px;
+}
+
+.datamap-column-header-title {
   font-size: 11.5px;
   font-weight: 650;
+  line-height: 1.25;
+  color: var(--ink);
+}
+
+.datamap-column-header-rule {
+  font-size: 10px;
+  line-height: 1.35;
+  color: var(--muted);
+  font-weight: 450;
+}
+
+.datamap-empty-col {
+  margin: 4px 0;
+  padding: 10px;
+  font-size: 11.5px;
+  color: var(--muted);
+  border: 1px dashed var(--line);
+  border-radius: 5px;
 }
 
 .datamap-family-shelf {
   background: color-mix(in srgb, var(--surface) 88%, var(--soft));
   border: 1px solid var(--line);
   border-radius: 6px;
-  padding: 8px;
+  padding: 7px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
 
 .datamap-family-header {
@@ -576,7 +648,7 @@
   justify-content: space-between;
   width: 100%;
   padding: 4px 6px;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 650;
   color: var(--ink);
   text-align: left;
@@ -600,7 +672,7 @@
   text-align: center;
 }
 
-/* Intra-Tier Tree Hierarchy Indentation & Rails */
+/* Continuous CSS Tree Hierarchy Connectors */
 .datamap-tree-item {
   display: flex;
   align-items: stretch;
@@ -609,29 +681,66 @@
 }
 
 .datamap-tree-item.depth-0 {
-  margin-top: 3px;
+  margin-top: 2px;
 }
 
 .datamap-tree-item.depth-1 {
-  padding-left: 4px;
+  padding-left: 14px;
 }
 
 .datamap-tree-item.depth-2 {
-  padding-left: 16px;
+  padding-left: 24px;
 }
 
 .datamap-tree-item.depth-3 {
-  padding-left: 26px;
+  padding-left: 34px;
 }
 
-.datamap-tree-rail {
-  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
-  font-size: 11px;
-  color: var(--muted);
-  padding: 10px 4px 0 0;
-  user-select: none;
-  flex-shrink: 0;
-  line-height: 1;
+.datamap-tree-item.depth-1::before,
+.datamap-tree-item.depth-2::before,
+.datamap-tree-item.depth-3::before {
+  content: '';
+  position: absolute;
+  top: -5px;
+  bottom: 0;
+  width: 1px;
+  background: var(--line);
+}
+
+.datamap-tree-item.depth-1::before {
+  left: 6px;
+}
+.datamap-tree-item.depth-2::before {
+  left: 16px;
+}
+.datamap-tree-item.depth-3::before {
+  left: 26px;
+}
+
+.datamap-tree-item.is-last::before {
+  bottom: auto;
+  height: 22px;
+}
+
+.datamap-tree-item.depth-1::after,
+.datamap-tree-item.depth-2::after,
+.datamap-tree-item.depth-3::after {
+  content: '';
+  position: absolute;
+  top: 17px;
+  width: 8px;
+  height: 1px;
+  background: var(--line);
+}
+
+.datamap-tree-item.depth-1::after {
+  left: 6px;
+}
+.datamap-tree-item.depth-2::after {
+  left: 16px;
+}
+.datamap-tree-item.depth-3::after {
+  left: 26px;
 }
 
 /* Node Cards inside Stratum Columns */
@@ -662,7 +771,7 @@
   width: 100%;
   min-width: 0;
   text-align: left;
-  padding: 8px 10px;
+  padding: 7px 9px;
   gap: 3px;
   color: inherit;
   background: transparent;
@@ -673,6 +782,44 @@
 
 .datamap-node-main:hover {
   background: transparent;
+}
+
+.datamap-node-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.datamap-node-tag {
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  font-size: 9px;
+  font-weight: 650;
+  line-height: 1.2;
+  padding: 1px 4px;
+  border-radius: 2px;
+  letter-spacing: 0.02em;
+}
+
+.datamap-node-tag.live {
+  background: var(--success-surface);
+  color: var(--success);
+}
+
+.datamap-node-tag.model {
+  background: var(--stratum-l2-bg);
+  color: var(--stratum-l2-ink);
+}
+
+.datamap-node-tag.human {
+  background: var(--stratum-l3-bg);
+  color: var(--stratum-l3-ink);
+}
+
+.datamap-node-tag.view {
+  background: var(--soft);
+  color: var(--muted);
+  border: 1px solid var(--line);
 }
 
 .datamap-node.is-tier-hub {
@@ -729,16 +876,7 @@
 }
 
 .datamap-node.is-dimmed {
-  opacity: 0.35;
-}
-
-.datamap-node-role-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  gap: 5px;
-  margin-bottom: 1px;
+  opacity: 0.32;
 }
 
 .datamap-role-badge {
@@ -766,18 +904,6 @@
   font-weight: 560;
 }
 
-.datamap-role-badge.cross {
-  background: var(--stratum-l2-bg);
-  color: var(--stratum-l2-ink);
-  font-weight: 560;
-}
-
-.datamap-role-badge.standalone {
-  color: var(--muted);
-  padding-left: 0;
-  font-weight: 550;
-}
-
 .datamap-node-title {
   font-size: 12px;
   font-weight: 650;
@@ -786,76 +912,9 @@
   overflow-wrap: anywhere;
 }
 
-.datamap-node-subrow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  gap: 6px;
-}
-
-.datamap-node-alias {
-  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
-  font-size: 9.5px;
-  color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 100%;
-}
-
-.datamap-view-tag {
-  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
-  font-size: 8.8px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  padding: 0 4px;
-  border-radius: 2px;
-  background: var(--stratum-l1-bg);
-  color: var(--stratum-l1-ink);
-  border: 1px solid var(--stratum-l1-border);
-  flex-shrink: 0;
-}
-
-.datamap-loop-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin-top: 2px;
-  padding: 2px 6px;
-  border-radius: 3px;
-  font-size: 9.5px;
-  font-weight: 620;
-  background: #f9f3e3;
-  color: #784919;
-  border: 1px dashed #d9bf9c;
-}
-
-.datamap-node-degree {
-  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
-  font-size: 9.5px;
-  padding: 1px 5px;
-  border-radius: 3px;
-  background: var(--soft);
-  color: var(--ink);
-  flex-shrink: 0;
-  font-variant-numeric: tabular-nums;
-}
-
-.datamap-model-card {
-  margin-top: 6px;
-  padding: 5px 8px;
-  border-radius: 4px;
-  font-size: 11px;
-  background: var(--stratum-l2-bg);
-  color: var(--stratum-l2-ink);
-  border: 1px solid var(--stratum-l2-border);
-}
-
 .datamap-node-desc {
   font-size: 11px;
-  line-height: 1.42;
+  line-height: 1.4;
   color: var(--muted);
   display: -webkit-box;
   -webkit-line-clamp: 3;
@@ -864,47 +923,74 @@
   overflow-wrap: anywhere;
 }
 
-/* Selected Dataset Deep-Dive Dock (2-Column Split: Lineage + Sample Data/Schema) */
+.datamap-loop-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.datamap-loop-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 620;
+  background: #f9f3e3;
+  color: #784919;
+  border: 1px dashed #d9bf9c;
+  text-align: left;
+}
+
+.datamap-model-card {
+  padding: 7px 9px;
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 1.45;
+  background: var(--stratum-l2-bg);
+  color: var(--stratum-l2-ink);
+  border: 1px solid var(--stratum-l2-border);
+}
+
+/* Sticky Right-Hand Inspector Drawer */
 .datamap-inspector {
+  position: sticky;
+  top: 16px;
+  max-height: calc(100vh - 140px);
+  overflow-y: auto;
+  scrollbar-width: thin;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 6px;
-  padding: 18px 20px;
+  padding: 16px;
 }
 
-.datamap-inspector-grid {
-  display: grid;
-  grid-template-columns: minmax(280px, 0.85fr) minmax(0, 1.45fr);
-  gap: 24px;
-  align-items: start;
-}
-
-.datamap-inspector-col {
+.datamap-inspector-inner {
   display: flex;
   flex-direction: column;
-  gap: 13px;
-  min-width: 0;
+  gap: 12px;
+}
+
+.datamap-inspector-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .datamap-inspector h2 {
   font-family: var(--font-reading);
-  font-size: 22px;
-  line-height: 1.25;
-  margin: 4px 0 2px;
+  font-size: 20px;
+  line-height: 1.22;
+  margin: 0;
 }
 
 .datamap-inspector-alias {
   font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--muted);
   margin: 0;
-}
-
-.datamap-inspector-purpose {
-  font-size: 12.5px;
-  line-height: 1.55;
-  color: var(--ink);
-  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .datamap-inspector-actions {
@@ -914,24 +1000,64 @@
 }
 
 .datamap-inspector-actions .button {
-  min-height: 33px;
-  padding: 6px 11px;
+  min-height: 32px;
+  padding: 5px 10px;
   font-size: 11.5px;
   gap: 6px;
 }
 
-.datamap-inspector-section {
-  border-top: 1px solid var(--line);
-  padding-top: 12px;
+.datamap-inspector-tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--line);
+  margin-top: 2px;
 }
 
-.datamap-inspector-section h3,
-.datamap-sample-header h3 {
-  font-size: 11px;
+.datamap-inspector-tabs button {
+  padding: 7px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  border-bottom: 2px solid transparent;
+  border-radius: 4px 4px 0 0;
+}
+
+.datamap-inspector-tabs button:hover {
+  color: var(--ink);
+  background: var(--soft);
+}
+
+.datamap-inspector-tabs button[aria-selected='true'] {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+  background: transparent;
+}
+
+.datamap-inspector-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.datamap-inspector-purpose {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink);
+  margin: 0;
+}
+
+.datamap-inspector-section {
+  border-top: 1px solid var(--line);
+  padding-top: 11px;
+}
+
+.datamap-inspector-section h3 {
+  font-size: 10.5px;
   text-transform: uppercase;
   letter-spacing: 0.08em;
   color: var(--muted);
-  margin: 0 0 6px;
+  margin: 0 0 7px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -958,8 +1084,6 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 240px;
-  overflow-y: auto;
 }
 
 .datamap-hop-item {
@@ -1005,24 +1129,19 @@
   color: var(--muted);
 }
 
-/* Sample Data Grid & Column Dictionary Pane */
-.datamap-sample-pane {
-  border-left: 1px solid var(--line);
-  padding-left: 22px;
-}
-
+/* Sample Data Grid & Column Dictionary Tab inside Inspector */
 .datamap-sample-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
 .datamap-sample-badge {
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 650;
-  padding: 3px 8px;
+  padding: 2px 7px;
   border-radius: 999px;
   white-space: nowrap;
 }
@@ -1047,24 +1166,31 @@
 }
 
 .datamap-schema-list-wrap {
-  max-height: 320px;
+  max-height: 340px;
   overflow-y: auto;
+}
+
+.datamap-col-filter {
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 10px;
+  font-size: 12px;
 }
 
 .datamap-sample-table,
 .datamap-schema-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 11.5px;
+  font-size: 11px;
   text-align: left;
 }
 
 .datamap-sample-table th,
 .datamap-schema-table th {
-  padding: 7px 10px;
+  padding: 6px 8px;
   background: var(--soft);
   border-bottom: 1px solid var(--line);
-  font-size: 10.5px;
+  font-size: 10px;
   color: var(--ink);
   white-space: nowrap;
 }
@@ -1072,22 +1198,34 @@
 .datamap-sample-table th small {
   display: block;
   font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
-  font-size: 9.5px;
+  font-size: 9px;
   font-weight: 500;
   color: var(--muted);
 }
 
 .datamap-sample-table td,
 .datamap-schema-table td {
-  padding: 6px 10px;
+  padding: 6px 8px;
   border-bottom: 1px solid var(--line);
   vertical-align: top;
+}
+
+.datamap-sample-table td {
   white-space: nowrap;
 }
 
-.datamap-schema-table td:last-child {
-  white-space: normal;
-  min-width: 180px;
+.datamap-col-sample {
+  display: block;
+  font-size: 10.5px;
+  color: var(--ink);
+  margin-bottom: 2px;
+}
+
+.datamap-col-desc {
+  display: block;
+  font-size: 10.5px;
+  line-height: 1.38;
+  color: var(--muted);
 }
 
 .datamap-sample-table tr:last-child td,
@@ -1097,8 +1235,8 @@
 
 /* Searchable Relationship & Derivation Ledger */
 .datamap-ledger {
-  margin-top: 28px;
-  padding-top: 24px;
+  margin-top: 26px;
+  padding-top: 22px;
   border-top: 1px solid var(--line);
 }
 
@@ -1162,23 +1300,27 @@
   text-decoration: underline;
 }
 
-@media (max-width: 1120px) {
-  .datamap-strata-strip {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+@media (max-width: 1180px) {
+  .datamap-workbench {
+    grid-template-columns: minmax(0, 1fr) minmax(320px, 370px);
   }
-  .datamap-inspector-grid {
+}
+
+@media (max-width: 820px) {
+  .datamap-workbench {
     grid-template-columns: minmax(0, 1fr);
   }
-  .datamap-sample-pane {
-    border-left: 0;
-    padding-left: 0;
-    border-top: 1px solid var(--line);
-    padding-top: 16px;
+  .datamap-canvas-scroll {
+    max-height: 62vh;
+  }
+  .datamap-inspector {
+    position: static;
+    max-height: none;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .stratum-card,
+  .datamap-column-header,
   .datamap-node,
   .datamap-edge-path {
     transition: none;

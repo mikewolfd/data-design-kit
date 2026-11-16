@@ -8,6 +8,7 @@ import {
   arrangeHierarchicalGroup,
   buildDataMapGraph,
   computeLineageNeighborhood,
+  extractEdgeTransitions,
   formatSampleValue,
   type DataMapEdge,
   type DataMapEdgeKind,
@@ -23,7 +24,12 @@ type SvgCurve = {
   state: 'active-upstream' | 'active-downstream' | 'active-concept' | 'dimmed' | 'normal';
 };
 
+type ScopeMode = 'focused' | 'full';
+type InspectorTab = 'lineage' | 'schema';
+
 const DEFAULT_SHELF_LIMIT = 14;
+const EGO_DEFAULT_THRESHOLD = 18;
+const CONCEPT_PREVIEW_LIMIT = 12;
 
 export function LayerPill({
   layer,
@@ -67,7 +73,6 @@ export function DataMapExplorer({
 
   const defaultFocusId = useMemo(() => {
     if (initialDatasetId && graph.nodeById.has(initialDatasetId)) return initialDatasetId;
-    // Prefer a foundational root/hub node so the user immediately sees upstream->downstream flow
     const ranked = [...graph.nodes].sort((a, b) => {
       const degDiff = (degreeById.get(b.id) ?? 0) - (degreeById.get(a.id) ?? 0);
       if (degDiff !== 0) return degDiff;
@@ -77,7 +82,14 @@ export function DataMapExplorer({
   }, [graph, degreeById, initialDatasetId]);
 
   const [focusedId, setFocusedId] = useState<string>(defaultFocusId);
+  const [scopeMode, setScopeMode] = useState<ScopeMode>(() =>
+    graph.nodes.length > EGO_DEFAULT_THRESHOLD ? 'focused' : 'full',
+  );
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('lineage');
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [showAllConcepts, setShowAllConcepts] = useState(false);
   const [query, setQuery] = useState('');
+  const [columnFilter, setColumnFilter] = useState('');
   const [selectedFamily, setSelectedFamily] = useState('');
   const [selectedConcept, setSelectedConcept] = useState('');
   const [selectedAssurance, setSelectedAssurance] = useState('');
@@ -93,10 +105,38 @@ export function DataMapExplorer({
     Record<string, { rows: Record<string, string>[]; total?: number; loading?: boolean }>
   >({});
 
+  // Reset local filter/view state cleanly when switching catalogs
+  const catalogIdentityKey = `${snapshot.id}:${snapshot.identity.catalogSha256}`;
+  const prevCatalogRef = useRef(catalogIdentityKey);
+  useEffect(() => {
+    if (prevCatalogRef.current === catalogIdentityKey) return;
+    prevCatalogRef.current = catalogIdentityKey;
+    setFocusedId(defaultFocusId);
+    setScopeMode(graph.nodes.length > EGO_DEFAULT_THRESHOLD ? 'focused' : 'full');
+    setInspectorTab('lineage');
+    setFiltersOpen(false);
+    setShowAllConcepts(false);
+    setQuery('');
+    setColumnFilter('');
+    setSelectedFamily('');
+    setSelectedConcept('');
+    setSelectedAssurance('');
+    setShowRelationships(true);
+    setShowRecipes(true);
+    setExpandedShelves({});
+    setCollapsedShelves({});
+    setLedgerTransition('all');
+    setLedgerLimit(50);
+  }, [catalogIdentityKey, defaultFocusId, graph.nodes.length]);
+
   useEffect(() => {
     if (focusedId && graph.nodeById.has(focusedId)) return;
     setFocusedId(defaultFocusId);
   }, [defaultFocusId, focusedId, graph]);
+
+  useEffect(() => {
+    setColumnFilter('');
+  }, [focusedId]);
 
   // Fetch up to 4 live sample rows when focusing a connected dataset (`accessState === 'available'`)
   useEffect(() => {
@@ -170,6 +210,12 @@ export function DataMapExplorer({
     [graph, focusedId, allowedKinds],
   );
 
+  // Only surface concepts shared across 2+ tables as cross-layer map lenses
+  const sharedConcepts = useMemo(
+    () => graph.concepts.filter((c) => c.datasetIds.length >= 2),
+    [graph.concepts],
+  );
+
   const activeConceptObj = useMemo(
     () => graph.concepts.find((c) => c.urn === selectedConcept),
     [graph.concepts, selectedConcept],
@@ -178,6 +224,31 @@ export function DataMapExplorer({
     () => new Set(activeConceptObj?.datasetIds ?? []),
     [activeConceptObj],
   );
+
+  const familyOptions = useMemo(() => {
+    const merged = new Map<string, { id: string; label: string; count: number }>();
+    for (const fam of [...graph.familiesInSource, ...graph.familiesInExtracted]) {
+      const existing = merged.get(fam.id);
+      if (existing) existing.count += fam.count;
+      else merged.set(fam.id, { ...fam });
+    }
+    return [...merged.values()].sort(
+      (a, b) => b.count - a.count || a.label.localeCompare(b.label),
+    );
+  }, [graph.familiesInExtracted, graph.familiesInSource]);
+
+  const assuranceOptions = useMemo(() => {
+    const opts: { id: string; label: string; count: number }[] = [
+      { id: 'publisher', label: 'Publisher', count: graph.nodes.filter((n) => n.origin === 'publisher').length },
+      { id: 'rule', label: 'Rule / SQL', count: graph.nodes.filter((n) => n.origin === 'rule').length },
+      { id: 'model', label: 'Model / LLM', count: graph.nodes.filter((n) => n.origin === 'model').length },
+      { id: 'third_party', label: '3rd-party', count: graph.nodes.filter((n) => n.origin === 'third_party').length },
+      { id: 'human', label: 'Human override', count: graph.nodes.filter((n) => n.origin === 'human').length },
+      { id: 'evidence', label: 'Evidence / audit', count: graph.nodes.filter((n) => n.role === 'evidence').length },
+      { id: 'peer', label: '↔ Peer bridges', count: graph.nodes.filter((n) => n.peerBridges.length > 0).length },
+    ];
+    return opts.filter((o) => o.count > 0);
+  }, [graph.nodes]);
 
   const normalizedQuery = query.trim().toLowerCase();
   const nodeMatchesQuery = useCallback(
@@ -204,24 +275,69 @@ export function DataMapExplorer({
     [selectedAssurance],
   );
 
+  // Strict AND-composition across every active map filter
+  const nodeMatchesAllFilters = useCallback(
+    (node: DataMapNode): boolean => {
+      if (!nodeMatchesQuery(node)) return false;
+      if (selectedFamily && node.familyId !== selectedFamily) return false;
+      if (selectedConcept && !conceptNodeIds.has(node.id)) return false;
+      if (selectedAssurance && !assuranceMatchesNode(node)) return false;
+      if (activeLayerFilter && node.layer !== activeLayerFilter) return false;
+      return true;
+    },
+    [
+      activeLayerFilter,
+      assuranceMatchesNode,
+      conceptNodeIds,
+      nodeMatchesQuery,
+      selectedAssurance,
+      selectedConcept,
+      selectedFamily,
+    ],
+  );
+
+  const hasDiscoveryFilter = Boolean(
+    normalizedQuery || selectedFamily || selectedConcept || selectedAssurance || activeLayerFilter,
+  );
+
+  const activeFilterCount =
+    (selectedFamily ? 1 : 0) +
+    (selectedConcept ? 1 : 0) +
+    (selectedAssurance ? 1 : 0) +
+    (activeLayerFilter ? 1 : 0) +
+    (!showRelationships || !showRecipes ? 1 : 0);
+
+  const isNodeVisibleOnCanvas = useCallback(
+    (node: DataMapNode): boolean => {
+      if (scopeMode === 'focused') {
+        if (hasDiscoveryFilter) return nodeMatchesAllFilters(node);
+        return lineage ? lineage.activeNodeIds.has(node.id) : node.id === focusedId;
+      }
+      // Full map hides query/family non-matches inside shelves, dims other lenses
+      if (!nodeMatchesQuery(node)) return false;
+      return true;
+    },
+    [focusedId, hasDiscoveryFilter, lineage, nodeMatchesAllFilters, nodeMatchesQuery, scopeMode],
+  );
+
   // Hierarchical arrangement across all 5 layers (L0 -> L4)
   const hierarchicalByLayer = useMemo(() => {
     return {
-      original: arrangeHierarchicalGroup(graph.byLayer.original.filter(nodeMatchesQuery), graph),
-      source: arrangeHierarchicalGroup(graph.byLayer.source.filter(nodeMatchesQuery), graph),
-      extracted: arrangeHierarchicalGroup(graph.byLayer.extracted.filter(nodeMatchesQuery), graph),
-      linked: arrangeHierarchicalGroup(graph.byLayer.linked.filter(nodeMatchesQuery), graph),
-      answers: arrangeHierarchicalGroup(graph.byLayer.answers.filter(nodeMatchesQuery), graph),
+      original: arrangeHierarchicalGroup(graph.byLayer.original.filter(isNodeVisibleOnCanvas), graph),
+      source: arrangeHierarchicalGroup(graph.byLayer.source.filter(isNodeVisibleOnCanvas), graph),
+      extracted: arrangeHierarchicalGroup(graph.byLayer.extracted.filter(isNodeVisibleOnCanvas), graph),
+      linked: arrangeHierarchicalGroup(graph.byLayer.linked.filter(isNodeVisibleOnCanvas), graph),
+      answers: arrangeHierarchicalGroup(graph.byLayer.answers.filter(isNodeVisibleOnCanvas), graph),
     };
-  }, [graph, nodeMatchesQuery]);
+  }, [graph, isNodeVisibleOnCanvas]);
 
   // Group multi-product L1 Source and L2 Extracted nodes into ODPS Family shelves
   const buildShelves = useCallback(
-    (layerNodes: DataMapNode[], filterBySelectedFamily: boolean) => {
+    (layerNodes: DataMapNode[]) => {
       const groups = new Map<string, { id: string; label: string; nodes: DataMapNode[] }>();
       for (const node of layerNodes) {
-        if (filterBySelectedFamily && selectedFamily && node.familyId !== selectedFamily) continue;
-        if (!nodeMatchesQuery(node)) continue;
+        if (selectedFamily && node.familyId !== selectedFamily) continue;
+        if (!isNodeVisibleOnCanvas(node)) continue;
         const g = groups.get(node.familyId) ?? {
           id: node.familyId,
           label: node.familyLabel,
@@ -238,17 +354,41 @@ export function DataMapExplorer({
         }))
         .sort((a, b) => b.items.length - a.items.length || a.label.localeCompare(b.label));
     },
-    [graph, selectedFamily, nodeMatchesQuery],
+    [graph, isNodeVisibleOnCanvas, selectedFamily],
   );
 
   const sourceShelves = useMemo(
-    () => buildShelves(graph.byLayer.source, true),
+    () => buildShelves(graph.byLayer.source),
     [buildShelves, graph.byLayer.source],
   );
   const extractedShelves = useMemo(
-    () => buildShelves(graph.byLayer.extracted, false),
+    () => buildShelves(graph.byLayer.extracted),
     [buildShelves, graph.byLayer.extracted],
   );
+
+  const visibleCanvasCount = useMemo(() => {
+    const sourceCount =
+      graph.familiesInSource.length > 1
+        ? sourceShelves.reduce((acc, s) => acc + s.items.length, 0)
+        : hierarchicalByLayer.source.length;
+    const extractedCount =
+      graph.familiesInExtracted.length > 1
+        ? extractedShelves.reduce((acc, s) => acc + s.items.length, 0)
+        : hierarchicalByLayer.extracted.length;
+    return (
+      hierarchicalByLayer.original.length +
+      sourceCount +
+      extractedCount +
+      hierarchicalByLayer.linked.length +
+      hierarchicalByLayer.answers.length
+    );
+  }, [
+    extractedShelves,
+    graph.familiesInExtracted.length,
+    graph.familiesInSource.length,
+    hierarchicalByLayer,
+    sourceShelves,
+  ]);
 
   // Quick lookup of each node's hierarchical metadata for the Inspector panel
   const hierarchyItemById = useMemo(() => {
@@ -276,6 +416,7 @@ export function DataMapExplorer({
   ]);
 
   // Measure DOM anchors to render live directional Bezier curves across L0 -> L1 -> L2 -> L3 -> L4
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const nodeElementsRef = useRef<Map<string, HTMLElement>>(new Map());
   const shelfElementsRef = useRef<Map<string, HTMLElement>>(new Map());
@@ -289,6 +430,19 @@ export function DataMapExplorer({
   const setShelfRef = useCallback((id: string, el: HTMLElement | null) => {
     if (el) shelfElementsRef.current.set(id, el);
     else shelfElementsRef.current.delete(id);
+  }, []);
+
+  const focusAndRevealNode = useCallback((id: string) => {
+    setFocusedId(id);
+    if (typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        nodeElementsRef.current.get(id)?.scrollIntoView({
+          block: 'nearest',
+          inline: 'nearest',
+          behavior: 'smooth',
+        });
+      });
+    }
   }, []);
 
   const recomputeCurves = useCallback(() => {
@@ -317,14 +471,37 @@ export function DataMapExplorer({
     const nextCurves: SvgCurve[] = [];
     for (const edge of graph.edges) {
       if (!allowedKinds.has(edge.kind)) continue;
+      const up = graph.nodeById.get(edge.upstreamId);
+      const down = graph.nodeById.get(edge.downstreamId);
+      if (!up || !down) continue;
       const sameCol = edge.fromLayer === edge.toLayer;
 
       let state: SvgCurve['state'] = 'normal';
-      if (selectedConcept) {
-        state =
-          conceptNodeIds.has(edge.upstreamId) && conceptNodeIds.has(edge.downstreamId)
-            ? 'active-concept'
-            : 'dimmed';
+      if (hasDiscoveryFilter) {
+        const upMatch = nodeMatchesAllFilters(up);
+        const downMatch = nodeMatchesAllFilters(down);
+        const isInLineage = lineage?.activeEdgeIds.has(edge.id) ?? false;
+
+        if (
+          selectedConcept &&
+          !selectedAssurance &&
+          !activeLayerFilter &&
+          !selectedFamily &&
+          !normalizedQuery
+        ) {
+          state = upMatch && downMatch ? 'active-concept' : 'dimmed';
+        } else if (isInLineage && (upMatch || downMatch)) {
+          state =
+            edge.downstreamId === lineage?.focusId || lineage?.upstreamIds.has(edge.downstreamId)
+              ? 'active-upstream'
+              : 'active-downstream';
+        } else if (upMatch && downMatch) {
+          state = selectedConcept ? 'active-concept' : 'normal';
+        } else if ((selectedAssurance || activeLayerFilter) && (upMatch || downMatch)) {
+          state = 'normal';
+        } else {
+          state = 'dimmed';
+        }
       } else if (lineage) {
         if (lineage.activeEdgeIds.has(edge.id)) {
           state =
@@ -336,8 +513,6 @@ export function DataMapExplorer({
         }
       }
 
-      // Intra-tier hierarchy is already depicted via explicit tree rails inside each column;
-      // only draw same-column arcs when active in the focused lineage so cross-tier gutters stay crisp!
       if (sameCol && (state === 'dimmed' || state === 'normal')) continue;
 
       const p1 = anchorFor(edge.upstreamId, 'right');
@@ -346,7 +521,7 @@ export function DataMapExplorer({
 
       let d: string;
       if (sameCol) {
-        const bulge = Math.min(26, Math.max(14, Math.abs(p2.y - p1.y) * 0.18));
+        const bulge = Math.min(24, Math.max(12, Math.abs(p2.y - p1.y) * 0.16));
         d = `M ${p1.x} ${p1.y} C ${p1.x + bulge} ${p1.y}, ${p2.x + bulge} ${p2.y}, ${p2.x} ${p2.y}`;
       } else {
         const dx = Math.max(24, Math.abs(p2.x - p1.x) * 0.44);
@@ -356,22 +531,39 @@ export function DataMapExplorer({
 
       nextCurves.push({ id: edge.id, d, kind: edge.kind, state });
     }
+
     nextCurves.sort((a, b) => {
       const rank = (s: SvgCurve['state']) => (s === 'dimmed' ? 0 : s === 'normal' ? 1 : 2);
       return rank(a.state) - rank(b.state);
     });
     setCurves(nextCurves);
-  }, [graph, allowedKinds, lineage, selectedConcept, conceptNodeIds]);
+  }, [
+    activeLayerFilter,
+    allowedKinds,
+    graph,
+    hasDiscoveryFilter,
+    lineage,
+    nodeMatchesAllFilters,
+    normalizedQuery,
+    selectedAssurance,
+    selectedConcept,
+    selectedFamily,
+  ]);
 
   useLayoutEffect(() => {
     recomputeCurves();
   }, [
     recomputeCurves,
+    scopeMode,
+    filtersOpen,
     expandedShelves,
     collapsedShelves,
     query,
     selectedFamily,
+    selectedConcept,
+    selectedAssurance,
     activeLayerFilter,
+    focusedId,
   ]);
 
   useEffect(() => {
@@ -386,6 +578,21 @@ export function DataMapExplorer({
     };
   }, [recomputeCurves]);
 
+  const baseCurves = useMemo(
+    () => curves.filter((c) => c.state === 'dimmed' || c.state === 'normal'),
+    [curves],
+  );
+  const activeCurves = useMemo(
+    () =>
+      curves.filter(
+        (c) =>
+          c.state === 'active-upstream' ||
+          c.state === 'active-downstream' ||
+          c.state === 'active-concept',
+      ),
+    [curves],
+  );
+
   const focusedNode = focusedId ? graph.nodeById.get(focusedId) : undefined;
   const focusedHierarchy = focusedId ? hierarchyItemById.get(focusedId) : undefined;
   const focusedLiveCache = focusedNode
@@ -394,6 +601,14 @@ export function DataMapExplorer({
 
   const relationshipCount = graph.edges.filter((e) => e.kind === 'relationship').length;
   const recipeEdgeCount = graph.edges.filter((e) => e.kind === 'recipe').length;
+
+  const transitionOptions = useMemo(() => extractEdgeTransitions(graph.edges), [graph.edges]);
+
+  useEffect(() => {
+    if (!transitionOptions.some((opt) => opt.id === ledgerTransition)) {
+      setLedgerTransition('all');
+    }
+  }, [ledgerTransition, transitionOptions]);
 
   const filteredLedgerEdges = useMemo(() => {
     return graph.edges.filter((edge) => {
@@ -409,36 +624,77 @@ export function DataMapExplorer({
       ) {
         return false;
       }
-      if (!normalizedQuery) return true;
+
       const up = graph.nodeById.get(edge.upstreamId);
       const down = graph.nodeById.get(edge.downstreamId);
+      if (!up || !down) return false;
+
+      if (activeLayerFilter && up.layer !== activeLayerFilter && down.layer !== activeLayerFilter) {
+        return false;
+      }
+      if (selectedFamily && up.familyId !== selectedFamily && down.familyId !== selectedFamily) {
+        return false;
+      }
+      if (
+        selectedAssurance &&
+        !assuranceMatchesNode(up) &&
+        !assuranceMatchesNode(down)
+      ) {
+        return false;
+      }
+      if (selectedConcept && (!conceptNodeIds.has(up.id) || !conceptNodeIds.has(down.id))) {
+        return false;
+      }
+      if (!normalizedQuery) return true;
       return (
-        (up?.title.toLowerCase().includes(normalizedQuery) ?? false) ||
-        (down?.title.toLowerCase().includes(normalizedQuery) ?? false) ||
+        up.title.toLowerCase().includes(normalizedQuery) ||
+        down.title.toLowerCase().includes(normalizedQuery) ||
         edge.sourceFields.toLowerCase().includes(normalizedQuery) ||
         edge.targetFields.toLowerCase().includes(normalizedQuery) ||
         edge.meaning.toLowerCase().includes(normalizedQuery)
       );
     });
-  }, [graph, allowedKinds, ledgerTransition, normalizedQuery]);
+  }, [
+    activeLayerFilter,
+    allowedKinds,
+    assuranceMatchesNode,
+    conceptNodeIds,
+    graph,
+    ledgerTransition,
+    normalizedQuery,
+    selectedAssurance,
+    selectedConcept,
+    selectedFamily,
+  ]);
+
+  function resetAllFilters() {
+    onSelectLayerFilter('');
+    setSelectedFamily('');
+    setSelectedConcept('');
+    setSelectedAssurance('');
+    setQuery('');
+    setShowRelationships(true);
+    setShowRecipes(true);
+  }
 
   function renderHierarchicalNode(item: HierarchicalNodeItem) {
     const { node, depth, isLastSibling, intraDescendantCount } = item;
     const isFocused = focusedId === node.id;
     const isUpstream = lineage?.upstreamIds.has(node.id) ?? false;
     const isDownstream = lineage?.downstreamIds.has(node.id) ?? false;
-    const isConceptMatch = selectedConcept ? conceptNodeIds.has(node.id) : false;
-    const isAssuranceMatch = selectedAssurance ? assuranceMatchesNode(node) : false;
-    const isDimmed = selectedAssurance
-      ? !isAssuranceMatch
-      : selectedConcept
-        ? !isConceptMatch
-        : activeLayerFilter
-          ? node.layer !== activeLayerFilter && !isFocused && !isUpstream && !isDownstream
-          : Boolean(lineage && !lineage.activeNodeIds.has(node.id) && graph.edges.length > 0);
+    const matchesFilters = hasDiscoveryFilter ? nodeMatchesAllFilters(node) : false;
+    const isConceptMatch = Boolean(selectedConcept && matchesFilters);
+    const isDimmed = hasDiscoveryFilter
+      ? !matchesFilters
+      : Boolean(lineage && !lineage.activeNodeIds.has(node.id) && graph.edges.length > 0);
 
     const isTierHub = depth === 0 && (intraDescendantCount > 0 || item.totalDownstreamCount >= 3);
     const description = node.purpose || node.rowMeaning;
+
+    const showModelTag = node.origin === 'model';
+    const showHumanTag = node.origin === 'human';
+    const showViewTag = node.physicalKind === 'view';
+    const showLiveTag = node.accessState === 'available';
 
     const classes = [
       'datamap-node',
@@ -448,7 +704,7 @@ export function DataMapExplorer({
       isFocused ? 'is-focused' : '',
       !isFocused && isUpstream ? 'is-upstream' : '',
       !isFocused && isDownstream ? 'is-downstream' : '',
-      isConceptMatch || isAssuranceMatch ? 'is-concept-match' : '',
+      isConceptMatch || (hasDiscoveryFilter && matchesFilters && !isFocused) ? 'is-concept-match' : '',
       isDimmed ? 'is-dimmed' : '',
     ]
       .filter(Boolean)
@@ -459,11 +715,6 @@ export function DataMapExplorer({
         key={node.id}
         className={`datamap-tree-item depth-${depth} ${isLastSibling ? 'is-last' : ''}`}
       >
-        {depth > 0 && (
-          <span className="datamap-tree-rail" aria-hidden="true">
-            {isLastSibling ? '└─' : '├─'}
-          </span>
-        )}
         <div ref={(el) => setNodeRef(node.id, el)} className={classes}>
           <button
             type="button"
@@ -471,6 +722,14 @@ export function DataMapExplorer({
             aria-pressed={isFocused}
             onClick={() => setFocusedId(node.id)}
           >
+            {(showModelTag || showHumanTag || showViewTag || showLiveTag) && (
+              <span className="datamap-node-tags">
+                {showLiveTag && <span className="datamap-node-tag live">● Live</span>}
+                {showModelTag && <span className="datamap-node-tag model">LLM</span>}
+                {showHumanTag && <span className="datamap-node-tag human">Human</span>}
+                {showViewTag && <span className="datamap-node-tag view">View</span>}
+              </span>
+            )}
             <span className="datamap-node-title">{node.title}</span>
             {description && (
               <span className="datamap-node-desc" title={description}>
@@ -490,37 +749,38 @@ export function DataMapExplorer({
       : (focusedNode?.schemaSampleRows ?? []);
   const isLiveSample = Boolean(focusedLiveCache && focusedLiveCache.rows.length > 0);
 
-  const assuranceOptions = useMemo(() => {
-    const opts: { id: string; label: string; count: number }[] = [
-      { id: 'publisher', label: 'Publisher', count: graph.nodes.filter((n) => n.origin === 'publisher').length },
-      { id: 'rule', label: 'Rule / SQL', count: graph.nodes.filter((n) => n.origin === 'rule').length },
-      { id: 'model', label: 'Model / LLM', count: graph.nodes.filter((n) => n.origin === 'model').length },
-      { id: 'third_party', label: '3rd-party', count: graph.nodes.filter((n) => n.origin === 'third_party').length },
-      { id: 'human', label: 'Human override', count: graph.nodes.filter((n) => n.origin === 'human').length },
-      { id: 'evidence', label: 'Evidence / audit', count: graph.nodes.filter((n) => n.role === 'evidence').length },
-      { id: 'peer', label: '↔ Peer bridges', count: graph.nodes.filter((n) => n.peerBridges.length > 0).length },
-    ];
-    return opts.filter((o) => o.count > 0);
-  }, [graph.nodes]);
+  const normalizedColFilter = columnFilter.trim().toLowerCase();
+  const visibleColumns = useMemo(() => {
+    if (!focusedNode) return [];
+    if (!normalizedColFilter) return focusedNode.columns;
+    return focusedNode.columns.filter(
+      (c) =>
+        c.name.toLowerCase().includes(normalizedColFilter) ||
+        (c.description?.toLowerCase().includes(normalizedColFilter) ?? false) ||
+        c.fullType.toLowerCase().includes(normalizedColFilter),
+    );
+  }, [focusedNode, normalizedColFilter]);
 
   function renderFamilyShelves(
     shelves: { id: string; label: string; items: HierarchicalNodeItem[] }[],
     emptyText: string,
   ) {
     if (shelves.length === 0) {
-      return <p className="muted">{emptyText}</p>;
+      return <p className="datamap-empty-col">{emptyText}</p>;
     }
     return shelves.map((shelf) => {
       const isCollapsed = !!collapsedShelves[shelf.id];
-      const isExpanded = !!expandedShelves[shelf.id] || Boolean(normalizedQuery);
+      const isExpanded =
+        !!expandedShelves[shelf.id] ||
+        Boolean(normalizedQuery) ||
+        scopeMode === 'focused';
       const visibleItems = isExpanded
         ? shelf.items
         : shelf.items.filter(
             (item, idx) =>
               idx < DEFAULT_SHELF_LIMIT ||
               (lineage?.activeNodeIds.has(item.node.id) ?? false) ||
-              (selectedConcept ? conceptNodeIds.has(item.node.id) : false) ||
-              (selectedAssurance ? assuranceMatchesNode(item.node) : false),
+              (hasDiscoveryFilter && nodeMatchesAllFilters(item.node)),
           );
       const hiddenCount = shelf.items.length - visibleItems.length;
 
@@ -531,6 +791,7 @@ export function DataMapExplorer({
           ref={(el) => setShelfRef(shelf.id, el)}
         >
           <button
+            type="button"
             className="datamap-family-header"
             aria-expanded={!isCollapsed}
             onClick={() =>
@@ -551,6 +812,7 @@ export function DataMapExplorer({
               {visibleItems.map(renderHierarchicalNode)}
               {hiddenCount > 0 && (
                 <button
+                  type="button"
                   className="datamap-family-more"
                   onClick={() =>
                     setExpandedShelves((prev) => ({ ...prev, [shelf.id]: true }))
@@ -561,8 +823,10 @@ export function DataMapExplorer({
               )}
               {isExpanded &&
                 !normalizedQuery &&
+                scopeMode === 'full' &&
                 shelf.items.length > DEFAULT_SHELF_LIMIT && (
                   <button
+                    type="button"
                     className="datamap-family-more"
                     onClick={() =>
                       setExpandedShelves((prev) => ({
@@ -581,78 +845,29 @@ export function DataMapExplorer({
     });
   }
 
+  const visibleConcepts = showAllConcepts
+    ? sharedConcepts
+    : sharedConcepts.slice(0, CONCEPT_PREVIEW_LIMIT);
+
+  const selectedAssuranceLabel = assuranceOptions.find((o) => o.id === selectedAssurance)?.label;
+  const selectedFamilyLabel = familyOptions.find((f) => f.id === selectedFamily)?.label;
+  const selectedConceptLabel = activeConceptObj?.shortName;
+
   return (
     <section className="datamap-page" aria-label="Data map and layer lineage">
       <div className="datamap-hero">
         <div>
-          <p className="eyebrow">5-layer architecture (L0–L4), epistemic assurance &amp; peer lineage</p>
+          <p className="eyebrow">Lineage &amp; architecture · L0–L4</p>
           <h1>{snapshot.title}</h1>
           <p className="datamap-hero-sub">
-            Tables flow <strong>left-to-right across L0 → L4</strong> — raw byte custody (
-            <code>L0</code>), 1:1 normalized publisher feeds (<code>L1</code>), segmented &amp;
-            extracted readings/sections (<code>L2</code>), cross-source canonical entities &amp;
-            human overrides (<code>L3</code>), and SQL answers &amp; grounded LLM briefs (
-            <code>L4</code>) — and <strong>top-to-bottom by causal derivation</strong> within each
-            tier.
+            Trace how raw files (<code>L0</code>) become normalized source tables (<code>L1</code>),
+            extracted passages (<code>L2</code>), linked entities (<code>L3</code>), and answers (
+            <code>L4</code>). Select any table to inspect its joins, sample rows, and fields.
           </p>
         </div>
-        <div className="datamap-metrics" aria-label="Data map summary">
-          <div className="datamap-metric">
-            <strong>{graph.nodes.length}</strong>
-            <span>Datasets</span>
-          </div>
-          <div className="datamap-metric">
-            <strong>{relationshipCount}</strong>
-            <span>Relationships</span>
-          </div>
-          {recipeEdgeCount > 0 && (
-            <div className="datamap-metric">
-              <strong>{recipeEdgeCount}</strong>
-              <span>SQL derivations</span>
-            </div>
-          )}
-          {graph.externalRelationships.length > 0 && (
-            <div className="datamap-metric">
-              <strong>{graph.externalRelationships.length}</strong>
-              <span>Peer bridges</span>
-            </div>
-          )}
-          {graph.concepts.length > 0 && (
-            <div className="datamap-metric">
-              <strong>{graph.concepts.length}</strong>
-              <span>Shared concepts</span>
-            </div>
-          )}
-        </div>
       </div>
 
-      {/* 4-Stratum Architecture Strip */}
-      <div className="datamap-strata-strip" role="group" aria-label="Architectural layers">
-        {LAYER_ORDER.map((layer) => {
-          const meta = LAYER_META[layer];
-          const count = graph.byLayer[layer].length;
-          const pressed = activeLayerFilter === layer;
-          return (
-            <button
-              key={layer}
-              className={`stratum-card layer-${layer}`}
-              aria-pressed={pressed}
-              onClick={() => onSelectLayerFilter(pressed ? '' : layer)}
-            >
-              <span className="stratum-card-top">
-                <LayerPill layer={layer} />
-                <span className="stratum-card-count">
-                  {count} {count === 1 ? 'table' : 'tables'}
-                </span>
-              </span>
-              <span className="stratum-card-title">{meta.title}</span>
-              <span className="stratum-card-rule">{meta.rule}</span>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Interactive Search, Edge Toggles, L1 Source Families & Shared Concepts */}
+      {/* Composed Single-Bar Map Controls */}
       <div className="datamap-toolbar">
         <div className="datamap-toolbar-row">
           <div className="datamap-search">
@@ -660,122 +875,334 @@ export function DataMapExplorer({
             <input
               type="search"
               aria-label="Filter data map tables, columns, and relationships"
-              placeholder="Filter tables, descriptions, column names, or join meanings…"
+              placeholder="Filter tables, columns, or join meanings…"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
           </div>
-          <div className="datamap-edge-toggles" role="group" aria-label="Map display options">
-            <button
-              className="datamap-chip"
-              aria-pressed={showRelationships}
-              onClick={() => setShowRelationships((v) => !v)}
-            >
-              <span className="datamap-chip-swatch" aria-hidden="true" />
-              Relationships ({relationshipCount})
-            </button>
-            {recipeEdgeCount > 0 && (
+
+          <div className="datamap-toolbar-actions">
+            <div className="datamap-scope-switch" role="group" aria-label="Map scope">
               <button
-                className="datamap-chip"
-                aria-pressed={showRecipes}
-                onClick={() => setShowRecipes((v) => !v)}
+                type="button"
+                aria-pressed={scopeMode === 'focused'}
+                onClick={() => setScopeMode('focused')}
               >
-                <span className="datamap-chip-swatch dashed" aria-hidden="true" />
-                SQL derivations ({recipeEdgeCount})
+                Focused lineage
               </button>
-            )}
-            {(activeLayerFilter ||
-              selectedFamily ||
-              selectedConcept ||
-              selectedAssurance ||
-              query) && (
               <button
-                className="datamap-chip"
-                onClick={() => {
-                  onSelectLayerFilter('');
-                  setSelectedFamily('');
-                  setSelectedConcept('');
-                  setSelectedAssurance('');
-                  setQuery('');
-                }}
+                type="button"
+                aria-pressed={scopeMode === 'full'}
+                onClick={() => setScopeMode('full')}
               >
-                Reset map filters
+                Full map ({graph.nodes.length})
+              </button>
+            </div>
+
+            <button
+              type="button"
+              className="datamap-chip"
+              aria-expanded={filtersOpen}
+              aria-pressed={filtersOpen || activeFilterCount > 0}
+              onClick={() => setFiltersOpen((v) => !v)}
+            >
+              <span>Filters</span>
+              {activeFilterCount > 0 && (
+                <span className="datamap-filter-badge">{activeFilterCount}</span>
+              )}
+              <span aria-hidden="true">{filtersOpen ? '▴' : '▾'}</span>
+            </button>
+
+            {(hasDiscoveryFilter || !showRelationships || !showRecipes) && (
+              <button type="button" className="datamap-chip" onClick={resetAllFilters}>
+                Reset
               </button>
             )}
           </div>
         </div>
 
-        {assuranceOptions.length > 1 && (
-          <div className="datamap-lens-bar" role="group" aria-label="Origin and assurance lens">
-            <span className="datamap-lens-label">Origin &amp; assurance</span>
-            <button
-              className="datamap-chip"
-              aria-pressed={!selectedAssurance}
-              onClick={() => setSelectedAssurance('')}
-            >
-              All ({graph.nodes.length})
-            </button>
-            {assuranceOptions.map((opt) => (
+        {/* Collapsible Faceted Filter Drawer */}
+        {filtersOpen && (
+          <div className="datamap-filters-panel">
+            <div className="datamap-lens-bar" role="group" aria-label="Edge types">
+              <span className="datamap-lens-label">Edge types</span>
               <button
-                key={opt.id}
+                type="button"
                 className="datamap-chip"
-                aria-pressed={selectedAssurance === opt.id}
-                onClick={() => setSelectedAssurance(selectedAssurance === opt.id ? '' : opt.id)}
+                aria-pressed={showRelationships}
+                onClick={() => setShowRelationships((v) => !v)}
               >
-                {opt.label} ({opt.count})
+                <span className="datamap-chip-swatch" aria-hidden="true" />
+                Relationships ({relationshipCount})
               </button>
-            ))}
+              {recipeEdgeCount > 0 && (
+                <button
+                  type="button"
+                  className="datamap-chip"
+                  aria-pressed={showRecipes}
+                  onClick={() => setShowRecipes((v) => !v)}
+                >
+                  <span className="datamap-chip-swatch dashed" aria-hidden="true" />
+                  SQL derivations ({recipeEdgeCount})
+                </button>
+              )}
+            </div>
+
+            {assuranceOptions.length > 1 && (
+              <div className="datamap-lens-bar" role="group" aria-label="Origin and assurance">
+                <span className="datamap-lens-label">Origin &amp; assurance</span>
+                <button
+                  type="button"
+                  className="datamap-chip"
+                  aria-pressed={!selectedAssurance}
+                  onClick={() => setSelectedAssurance('')}
+                >
+                  All ({graph.nodes.length})
+                </button>
+                {assuranceOptions.map((opt) => (
+                  <button
+                    type="button"
+                    key={opt.id}
+                    className="datamap-chip"
+                    aria-pressed={selectedAssurance === opt.id}
+                    onClick={() => setSelectedAssurance(selectedAssurance === opt.id ? '' : opt.id)}
+                  >
+                    {opt.label} ({opt.count})
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {familyOptions.length > 1 && (
+              <div className="datamap-lens-bar" role="group" aria-label="Source families">
+                <span className="datamap-lens-label">Source family</span>
+                <button
+                  type="button"
+                  className="datamap-chip"
+                  aria-pressed={!selectedFamily}
+                  onClick={() => setSelectedFamily('')}
+                >
+                  All
+                </button>
+                {familyOptions.map((fam) => (
+                  <button
+                    type="button"
+                    key={fam.id}
+                    className="datamap-chip"
+                    aria-pressed={selectedFamily === fam.id}
+                    onClick={() => setSelectedFamily(selectedFamily === fam.id ? '' : fam.id)}
+                  >
+                    {fam.label} ({fam.count})
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {sharedConcepts.length > 0 && (
+              <div className="datamap-lens-bar" role="group" aria-label="Shared cross-table concepts">
+                <span className="datamap-lens-label">Shared concepts</span>
+                {visibleConcepts.map((concept) => (
+                  <button
+                    type="button"
+                    key={concept.urn}
+                    className="datamap-chip"
+                    aria-pressed={selectedConcept === concept.urn}
+                    title={concept.description || concept.urn}
+                    onClick={() =>
+                      setSelectedConcept(selectedConcept === concept.urn ? '' : concept.urn)
+                    }
+                  >
+                    {concept.shortName} ({concept.datasetIds.length})
+                  </button>
+                ))}
+                {sharedConcepts.length > CONCEPT_PREVIEW_LIMIT && (
+                  <button
+                    type="button"
+                    className="datamap-chip"
+                    onClick={() => setShowAllConcepts((v) => !v)}
+                  >
+                    {showAllConcepts
+                      ? 'Show fewer'
+                      : `+${sharedConcepts.length - CONCEPT_PREVIEW_LIMIT} more`}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         )}
 
-        {graph.familiesInSource.length > 1 && (
-          <div className="datamap-lens-bar" role="group" aria-label="L1 source families">
-            <span className="datamap-lens-label">L1 source families</span>
-            <button
-              className="datamap-chip"
-              aria-pressed={!selectedFamily}
-              onClick={() => setSelectedFamily('')}
-            >
-              All ({graph.byLayer.source.length})
-            </button>
-            {graph.familiesInSource.map((fam) => (
+        {/* Active Filter Pills Summary */}
+        {(hasDiscoveryFilter || !showRelationships || !showRecipes) && (
+          <div className="datamap-active-pills" aria-label="Active filters">
+            {activeLayerFilter && (
               <button
-                key={fam.id}
-                className="datamap-chip"
-                aria-pressed={selectedFamily === fam.id}
-                onClick={() => setSelectedFamily(selectedFamily === fam.id ? '' : fam.id)}
+                type="button"
+                className="datamap-active-pill"
+                onClick={() => onSelectLayerFilter('')}
               >
-                {fam.label} ({fam.count})
+                Layer: {LAYER_META[activeLayerFilter].shortLabel} ×
               </button>
-            ))}
-          </div>
-        )}
-
-        {graph.concepts.length > 0 && (
-          <div className="datamap-lens-bar" role="group" aria-label="Shared cross-layer concepts">
-            <span className="datamap-lens-label">Shared concept lens</span>
-            {graph.concepts.slice(0, 12).map((concept) => (
+            )}
+            {selectedAssuranceLabel && (
               <button
-                key={concept.urn}
-                className="datamap-chip"
-                aria-pressed={selectedConcept === concept.urn}
-                title={concept.description || concept.urn}
-                onClick={() =>
-                  setSelectedConcept(selectedConcept === concept.urn ? '' : concept.urn)
-                }
+                type="button"
+                className="datamap-active-pill"
+                onClick={() => setSelectedAssurance('')}
               >
-                {concept.shortName} ({concept.datasetIds.length})
+                Origin: {selectedAssuranceLabel} ×
               </button>
-            ))}
+            )}
+            {selectedFamilyLabel && (
+              <button
+                type="button"
+                className="datamap-active-pill"
+                onClick={() => setSelectedFamily('')}
+              >
+                Family: {selectedFamilyLabel} ×
+              </button>
+            )}
+            {selectedConceptLabel && (
+              <button
+                type="button"
+                className="datamap-active-pill"
+                onClick={() => setSelectedConcept('')}
+              >
+                Concept: {selectedConceptLabel} ×
+              </button>
+            )}
+            {normalizedQuery && (
+              <button
+                type="button"
+                className="datamap-active-pill"
+                onClick={() => setQuery('')}
+              >
+                Search: “{query.trim()}” ×
+              </button>
+            )}
+            {!showRelationships && (
+              <button
+                type="button"
+                className="datamap-active-pill"
+                onClick={() => setShowRelationships(true)}
+              >
+                Relationships hidden ×
+              </button>
+            )}
+            {!showRecipes && recipeEdgeCount > 0 && (
+              <button
+                type="button"
+                className="datamap-active-pill"
+                onClick={() => setShowRecipes(true)}
+              >
+                SQL derivations hidden ×
+              </button>
+            )}
           </div>
         )}
       </div>
 
-      {/* 4-Column Hierarchical Flow Canvas */}
+      {/* Scope Banner when viewing Focused Lineage on large maps */}
+      {scopeMode === 'focused' && !hasDiscoveryFilter && graph.nodes.length > visibleCanvasCount && (
+        <div className="datamap-scope-banner">
+          <span>
+            Focused on <strong>{focusedNode?.title ?? 'selected table'}</strong> · showing{' '}
+            {visibleCanvasCount} of {graph.nodes.length} tables across L0–L4
+          </span>
+          <button
+            type="button"
+            className="datamap-scope-banner-btn"
+            onClick={() => setScopeMode('full')}
+          >
+            +{graph.nodes.length - visibleCanvasCount} other tables — Show full map
+          </button>
+        </div>
+      )}
+
+      {/* Viewport-Bounded Split Workbench: Scrollable 5-Layer Canvas + Sticky Right Inspector */}
       <div className="datamap-workbench">
-        <div className="datamap-canvas-scroll" onScroll={recomputeCurves}>
+        <div
+          className="datamap-canvas-scroll"
+          ref={scrollContainerRef}
+          onScroll={recomputeCurves}
+        >
           <div className="datamap-canvas" ref={canvasRef}>
-            <svg className="datamap-svg-overlay" aria-hidden="true">
+            {/* Base (dimmed/normal) curves sit behind cards */}
+            <svg className="datamap-svg-overlay datamap-svg-base" aria-hidden="true">
+              {baseCurves.map((curve) => (
+                <path
+                  key={curve.id}
+                  d={curve.d}
+                  className={`datamap-edge-path kind-${curve.kind} ${curve.state}`}
+                />
+              ))}
+            </svg>
+
+            <div className="datamap-columns">
+              {LAYER_ORDER.map((layer) => {
+                const meta = LAYER_META[layer];
+                const layerItems = hierarchicalByLayer[layer];
+                const totalInLayer = graph.byLayer[layer].length;
+                const isLayerActive = activeLayerFilter === layer;
+                const visibleInLayer =
+                  layer === 'source' && graph.familiesInSource.length > 1
+                    ? sourceShelves.reduce((acc, s) => acc + s.items.length, 0)
+                    : layer === 'extracted' && graph.familiesInExtracted.length > 1
+                      ? extractedShelves.reduce((acc, s) => acc + s.items.length, 0)
+                      : layerItems.length;
+
+                return (
+                  <div key={layer} className="datamap-column" data-layer={layer}>
+                    <button
+                      type="button"
+                      className={`datamap-column-header layer-${layer}`}
+                      aria-pressed={isLayerActive}
+                      title={`${meta.shortLabel}: ${meta.summary} Click to filter by ${meta.code}.`}
+                      onClick={() => onSelectLayerFilter(isLayerActive ? '' : layer)}
+                    >
+                      <span className="datamap-column-header-top">
+                        <LayerPill layer={layer} />
+                        <span className="datamap-family-count">
+                          {visibleInLayer === totalInLayer
+                            ? totalInLayer
+                            : `${visibleInLayer}/${totalInLayer}`}
+                        </span>
+                      </span>
+                      <span className="datamap-column-header-title">{meta.title}</span>
+                      <span className="datamap-column-header-rule">{meta.rule}</span>
+                    </button>
+
+                    {layer === 'source' && graph.familiesInSource.length > 1 ? (
+                      renderFamilyShelves(
+                        sourceShelves,
+                        scopeMode === 'focused' && !hasDiscoveryFilter
+                          ? 'No L1 tables in this lineage.'
+                          : 'No L1 tables match this filter.',
+                      )
+                    ) : layer === 'extracted' && graph.familiesInExtracted.length > 1 ? (
+                      renderFamilyShelves(
+                        extractedShelves,
+                        scopeMode === 'focused' && !hasDiscoveryFilter
+                          ? 'No L2 tables in this lineage.'
+                          : 'No L2 tables match this filter.',
+                      )
+                    ) : layerItems.length > 0 ? (
+                      layerItems.map(renderHierarchicalNode)
+                    ) : (
+                      <p className="datamap-empty-col">
+                        {totalInLayer === 0
+                          ? `No ${meta.code} tables in this catalog.`
+                          : scopeMode === 'focused' && !hasDiscoveryFilter
+                            ? `No ${meta.code} tables in this lineage.`
+                            : `No ${meta.code} tables match.`}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Active highlighted lineage/concept curves render cleanly above cards */}
+            <svg className="datamap-svg-overlay datamap-svg-active" aria-hidden="true">
               <defs>
                 <marker
                   id="dm-arrow-up"
@@ -799,8 +1226,19 @@ export function DataMapExplorer({
                 >
                   <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="currentColor" />
                 </marker>
+                <marker
+                  id="dm-arrow-concept"
+                  viewBox="0 0 10 10"
+                  refX="8"
+                  refY="5"
+                  markerWidth="5"
+                  markerHeight="5"
+                  orient="auto-start-reverse"
+                >
+                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#4b337a" />
+                </marker>
               </defs>
-              {curves.map((curve) => (
+              {activeCurves.map((curve) => (
                 <path
                   key={curve.id}
                   d={curve.d}
@@ -810,68 +1248,101 @@ export function DataMapExplorer({
                       ? 'url(#dm-arrow-up)'
                       : curve.state === 'active-downstream'
                         ? 'url(#dm-arrow-down)'
-                        : undefined
+                        : curve.state === 'active-concept'
+                          ? 'url(#dm-arrow-concept)'
+                          : undefined
                   }
                 />
               ))}
             </svg>
-
-            <div className="datamap-columns">
-              {LAYER_ORDER.map((layer) => {
-                const meta = LAYER_META[layer];
-                const layerItems = hierarchicalByLayer[layer];
-                return (
-                  <div key={layer} className="datamap-column" data-layer={layer}>
-                    <div className="datamap-column-header">
-                      <LayerPill layer={layer} />
-                      <span className="datamap-family-count">{layerItems.length}</span>
-                    </div>
-
-                    {layer === 'source' && graph.familiesInSource.length > 1 ? (
-                      renderFamilyShelves(sourceShelves, 'No L1 tables match this filter.')
-                    ) : layer === 'extracted' && graph.familiesInExtracted.length > 1 ? (
-                      renderFamilyShelves(extractedShelves, 'No L2 tables match this filter.')
-                    ) : layerItems.length > 0 ? (
-                      layerItems.map(renderHierarchicalNode)
-                    ) : (
-                      <p className="muted">No {meta.code} tables in this catalog.</p>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
           </div>
         </div>
 
-        {/* Selected Dataset Deep-Dive: Hierarchy, Lineage, Sample Records & Full Column Schema */}
+        {/* Sticky Right-Hand Inspector Drawer */}
         <aside className="datamap-inspector" aria-label="Selected dataset lineage and sample preview">
           {focusedNode ? (
-            <div className="datamap-inspector-grid">
-              {/* Pane 1: Identity, Hierarchy Position & Upstream/Downstream Hops */}
-              <div className="datamap-inspector-col">
-                <div>
-                  <div className="dataset-heading-eyebrow-row">
-                    <LayerPill layer={focusedNode.layer} />
-                    {focusedNode.familyLabel && (
-                      <span className="eyebrow">{focusedNode.familyLabel}</span>
-                    )}
-                    {focusedHierarchy && focusedHierarchy.depth === 0 && focusedHierarchy.intraDescendantCount > 0 && (
+            <div className="datamap-inspector-inner">
+              <div className="datamap-inspector-head">
+                <div className="dataset-heading-eyebrow-row">
+                  <LayerPill layer={focusedNode.layer} />
+                  {focusedNode.familyLabel && (
+                    <span className="eyebrow">{focusedNode.familyLabel}</span>
+                  )}
+                  {focusedHierarchy &&
+                    focusedHierarchy.depth === 0 &&
+                    focusedHierarchy.intraDescendantCount > 0 && (
                       <span className="datamap-role-badge hub">
                         ★ Tier hub · feeds {focusedHierarchy.intraDescendantCount}
                       </span>
                     )}
-                    {focusedHierarchy && focusedHierarchy.depth > 0 && focusedHierarchy.parentNode && (
+                  {focusedHierarchy &&
+                    focusedHierarchy.depth > 0 &&
+                    focusedHierarchy.parentNode && (
                       <span className="datamap-role-badge child">
                         ↳ Child of {focusedHierarchy.parentNode.title}
                       </span>
                     )}
-                  </div>
-                  <h2>{focusedNode.title}</h2>
-                  <p className="datamap-inspector-alias">
-                    {focusedNode.alias} · {focusedNode.physicalKind}
-                    {focusedNode.role ? ` · role: ${focusedNode.role}` : ''}
-                    {focusedNode.origin ? ` · origin: ${focusedNode.origin}` : ''}
+                </div>
+                <h2>{focusedNode.title}</h2>
+                <p className="datamap-inspector-alias">
+                  {focusedNode.alias} · {focusedNode.physicalKind}
+                  {focusedNode.role ? ` · ${focusedNode.role}` : ''}
+                  {focusedNode.origin ? ` · ${focusedNode.origin}` : ''}
+                </p>
+
+                <div className="datamap-inspector-actions">
+                  <button
+                    type="button"
+                    className="button primary"
+                    onClick={() => onOpenDataset(focusedNode.id, 'Overview')}
+                  >
+                    Open dataset →
+                  </button>
+                  {focusedNode.accessState === 'available' && (
+                    <button
+                      type="button"
+                      className="button secondary"
+                      onClick={() => onOpenDataset(focusedNode.id, 'Data')}
+                    >
+                      View connected records
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="datamap-inspector-tabs" role="tablist" aria-label="Inspector details">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={inspectorTab === 'lineage'}
+                  onClick={() => setInspectorTab('lineage')}
+                >
+                  Lineage &amp; joins
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={inspectorTab === 'schema'}
+                  onClick={() => setInspectorTab('schema')}
+                >
+                  Sample &amp; schema ({focusedNode.fieldCount})
+                </button>
+              </div>
+
+              {inspectorTab === 'lineage' ? (
+                <div className="datamap-inspector-body" role="tabpanel">
+                  <p className="datamap-inspector-purpose">
+                    {focusedNode.purpose ||
+                      focusedNode.rowMeaning ||
+                      'Select Open dataset to inspect full contract metadata and checks.'}
                   </p>
+
+                  {focusedNode.rowMeaning && focusedNode.rowMeaning !== focusedNode.purpose && (
+                    <p className="datamap-hop-meaning">
+                      <strong>One row:</strong> {focusedNode.rowMeaning}
+                    </p>
+                  )}
+
                   {focusedNode.model && (
                     <div className="datamap-model-card">
                       <strong>Model provenance:</strong>{' '}
@@ -889,258 +1360,252 @@ export function DataMapExplorer({
                       )}
                     </div>
                   )}
+
                   {focusedNode.operationalLoops.length > 0 && (
-                    <div style={{ marginTop: 6 }}>
+                    <div className="datamap-loop-wrap">
                       {focusedNode.operationalLoops.map((loop) => (
                         <button
+                          type="button"
                           key={loop.targetId}
                           className="datamap-loop-badge"
-                          onClick={() => setFocusedId(loop.targetId)}
+                          onClick={() => focusAndRevealNode(loop.targetId)}
                         >
-                          ↺ Operational scheduler loop → {loop.targetTitle} (across crawl runs)
+                          ↺ Operational loop → {loop.targetTitle}
                         </button>
                       ))}
                     </div>
                   )}
-                </div>
 
-                <p className="datamap-inspector-purpose">
-                  {focusedNode.purpose ||
-                    focusedNode.rowMeaning ||
-                    'Select Open dataset to inspect full contract metadata and checks.'}
-                </p>
-
-                {focusedNode.rowMeaning && focusedNode.rowMeaning !== focusedNode.purpose && (
-                  <p className="datamap-hop-meaning">
-                    <strong>One row:</strong> {focusedNode.rowMeaning}
-                  </p>
-                )}
-
-                <div className="datamap-inspector-actions">
-                  <button
-                    className="button primary"
-                    onClick={() => onOpenDataset(focusedNode.id, 'Overview')}
-                  >
-                    Open dataset →
-                  </button>
-                  {focusedNode.accessState === 'available' && (
-                    <button
-                      className="button secondary"
-                      onClick={() => onOpenDataset(focusedNode.id, 'Data')}
-                    >
-                      View connected records
-                    </button>
-                  )}
-                </div>
-
-                {focusedNode.concepts.length > 0 && (
-                  <div className="datamap-inspector-section">
-                    <h3>Shared concepts ({focusedNode.concepts.length})</h3>
-                    <div className="datamap-key-list">
-                      {focusedNode.concepts.map((urn) => {
-                        const short = urn.split(':').pop() || urn;
-                        return (
-                          <button
-                            key={urn}
-                            className="datamap-chip"
-                            aria-pressed={selectedConcept === urn}
-                            onClick={() => setSelectedConcept(selectedConcept === urn ? '' : urn)}
-                          >
-                            {short}
-                          </button>
-                        );
-                      })}
+                  {focusedNode.concepts.length > 0 && (
+                    <div className="datamap-inspector-section">
+                      <h3>Shared concepts ({focusedNode.concepts.length})</h3>
+                      <div className="datamap-key-list">
+                        {focusedNode.concepts.map((urn) => {
+                          const short = urn.split(':').pop() || urn;
+                          return (
+                            <button
+                              type="button"
+                              key={urn}
+                              className="datamap-chip"
+                              aria-pressed={selectedConcept === urn}
+                              onClick={() =>
+                                setSelectedConcept(selectedConcept === urn ? '' : urn)
+                              }
+                            >
+                              {short}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
-                  </div>
-                )}
+                  )}
 
-                {focusedNode.peerBridges.length > 0 && (
+                  {focusedNode.peerBridges.length > 0 && (
+                    <div className="datamap-inspector-section">
+                      <h3>
+                        <span>↔ Cross-catalog peer bridges</span>
+                        <span>{focusedNode.peerBridges.length}</span>
+                      </h3>
+                      <div className="datamap-hop-list">
+                        {focusedNode.peerBridges.map((bridge) => (
+                          <div key={bridge.id} className="datamap-hop-item">
+                            <div className="datamap-hop-top">
+                              <strong>
+                                {bridge.peerCatalogLabel}
+                                {bridge.peerDataset ? ` · ${bridge.peerDataset}` : ''}
+                              </strong>
+                              <span className="datamap-key-pill">external peer</span>
+                            </div>
+                            <span className="datamap-hop-keys">
+                              {bridge.sourceFields}
+                              {bridge.peerKeyFields ? ` ↔ ${bridge.peerKeyFields}` : ''}
+                            </span>
+                            <p className="datamap-hop-meaning">{bridge.meaning}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   <div className="datamap-inspector-section">
                     <h3>
-                      <span>↔ Cross-catalog peer bridges</span>
-                      <span>{focusedNode.peerBridges.length}</span>
+                      <span>← Upstream sources</span>
+                      <span>{lineage?.directUpstreamEdges.length ?? 0} direct</span>
                     </h3>
-                    <div className="datamap-hop-list">
-                      {focusedNode.peerBridges.map((bridge) => (
-                        <div key={bridge.id} className="datamap-hop-item">
-                          <div className="datamap-hop-top">
-                            <strong>
-                              {bridge.peerCatalogLabel}
-                              {bridge.peerDataset ? ` · ${bridge.peerDataset}` : ''}
-                            </strong>
-                            <span className="datamap-key-pill">external peer</span>
-                          </div>
-                          <span className="datamap-hop-keys">
-                            {bridge.sourceFields}
-                            {bridge.peerKeyFields ? ` ↔ ${bridge.peerKeyFields}` : ''}
-                          </span>
-                          <p className="datamap-hop-meaning">{bridge.meaning}</p>
-                        </div>
-                      ))}
-                    </div>
+                    {lineage && lineage.directUpstreamEdges.length > 0 ? (
+                      <div className="datamap-hop-list">
+                        {lineage.directUpstreamEdges.map((edge) => {
+                          const peer = graph.nodeById.get(edge.upstreamId);
+                          if (!peer) return null;
+                          return (
+                            <InspectorHop
+                              key={edge.id}
+                              edge={edge}
+                              peer={peer}
+                              onFocus={() => focusAndRevealNode(peer.id)}
+                            />
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <p className="datamap-hop-meaning">
+                        Foundational root table (no upstream inputs).
+                      </p>
+                    )}
                   </div>
-                )}
 
-                <div className="datamap-inspector-section">
-                  <h3>
-                    <span>← Upstream sources</span>
-                    <span>{lineage?.directUpstreamEdges.length ?? 0} direct</span>
-                  </h3>
-                  {lineage && lineage.directUpstreamEdges.length > 0 ? (
-                    <div className="datamap-hop-list">
-                      {lineage.directUpstreamEdges.map((edge) => {
-                        const peer = graph.nodeById.get(edge.upstreamId);
-                        if (!peer) return null;
-                        return (
-                          <InspectorHop
-                            key={edge.id}
-                            edge={edge}
-                            peer={peer}
-                            onFocus={() => setFocusedId(peer.id)}
-                          />
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <p className="datamap-hop-meaning">
-                      Foundational root table (no upstream inputs).
-                    </p>
-                  )}
+                  <div className="datamap-inspector-section">
+                    <h3>
+                      <span>→ Downstream dependents</span>
+                      <span>{lineage?.directDownstreamEdges.length ?? 0} direct</span>
+                    </h3>
+                    {lineage && lineage.directDownstreamEdges.length > 0 ? (
+                      <div className="datamap-hop-list">
+                        {lineage.directDownstreamEdges.map((edge) => {
+                          const peer = graph.nodeById.get(edge.downstreamId);
+                          if (!peer) return null;
+                          return (
+                            <InspectorHop
+                              key={edge.id}
+                              edge={edge}
+                              peer={peer}
+                              onFocus={() => focusAndRevealNode(peer.id)}
+                            />
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <p className="datamap-hop-meaning">
+                        Leaf view (no downstream dependents).
+                      </p>
+                    )}
+                  </div>
                 </div>
-
-                <div className="datamap-inspector-section">
-                  <h3>
-                    <span>→ Downstream dependents</span>
-                    <span>{lineage?.directDownstreamEdges.length ?? 0} direct</span>
-                  </h3>
-                  {lineage && lineage.directDownstreamEdges.length > 0 ? (
-                    <div className="datamap-hop-list">
-                      {lineage.directDownstreamEdges.map((edge) => {
-                        const peer = graph.nodeById.get(edge.downstreamId);
-                        if (!peer) return null;
-                        return (
-                          <InspectorHop
-                            key={edge.id}
-                            edge={edge}
-                            peer={peer}
-                            onFocus={() => setFocusedId(peer.id)}
-                          />
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <p className="datamap-hop-meaning">
-                      Leaf view (no downstream dependents).
-                    </p>
-                  )}
-                </div>
-              </div>
-
-              {/* Pane 2: Multi-Row Data Sample Table & Complete Column Schema */}
-              <div className="datamap-inspector-col datamap-sample-pane">
-                <div className="datamap-sample-header">
-                  <div>
-                    <h3>Data sample & column schema ({focusedNode.fieldCount} columns)</h3>
+              ) : (
+                <div className="datamap-inspector-body datamap-sample-pane" role="tabpanel">
+                  <div className="datamap-sample-header">
                     <p className="datamap-hop-meaning">
                       {isLiveSample
-                        ? `Showing ${inspectorSampleRows.length}${focusedLiveCache?.total ? ` of ${focusedLiveCache.total}` : ''} live connected Parquet rows.`
+                        ? `Showing ${inspectorSampleRows.length}${focusedLiveCache?.total ? ` of ${focusedLiveCache.total}` : ''} live rows.`
                         : focusedLiveCache?.loading
-                          ? 'Reading live sample rows from connected representation…'
-                          : 'Illustrative sample rows from declared ODCS column examples (definition catalog).'}
+                          ? 'Reading live sample rows…'
+                          : 'Illustrative rows from declared column examples.'}
                     </p>
+                    <span className={`datamap-sample-badge ${isLiveSample ? 'live' : 'schema'}`}>
+                      {isLiveSample ? '● Connected Parquet' : '◇ Schema examples'}
+                    </span>
                   </div>
-                  <span className={`datamap-sample-badge ${isLiveSample ? 'live' : 'schema'}`}>
-                    {isLiveSample ? '● Connected Parquet sample' : '◇ Schema sample (ODCS)'}
-                  </span>
-                </div>
 
-                {/* Horizontal Sample Data Grid */}
-                {inspectorSampleRows.length > 0 && focusedNode.columns.length > 0 && (
-                  <div className="datamap-sample-table-wrap">
-                    <table className="datamap-sample-table">
+                  {inspectorSampleRows.length > 0 && focusedNode.columns.length > 0 && (
+                    <div className="datamap-sample-table-wrap">
+                      <table className="datamap-sample-table">
+                        <thead>
+                          <tr>
+                            {focusedNode.columns.slice(0, 8).map((col) => (
+                              <th key={col.name}>
+                                <span>
+                                  {col.isPrimaryKey ? '🔑 ' : ''}
+                                  {col.name}
+                                </span>
+                                <small>{col.typeLabel}</small>
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {inspectorSampleRows.map((row, idx) => (
+                            <tr key={idx}>
+                              {focusedNode.columns.slice(0, 8).map((col) => (
+                                <td key={col.name}>
+                                  <code>{row[col.name] ?? '—'}</code>
+                                </td>
+                              ))}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {focusedNode.columns.length > 6 && (
+                    <input
+                      type="search"
+                      className="datamap-col-filter"
+                      aria-label="Filter columns"
+                      placeholder={`Filter ${focusedNode.columns.length} columns…`}
+                      value={columnFilter}
+                      onChange={(e) => setColumnFilter(e.target.value)}
+                    />
+                  )}
+
+                  <div className="datamap-schema-list-wrap">
+                    <table className="datamap-schema-table">
                       <thead>
                         <tr>
-                          {focusedNode.columns.slice(0, 10).map((col) => (
-                            <th key={col.name}>
-                              <span>
-                                {col.isPrimaryKey ? '🔑 ' : ''}
-                                {col.name}
-                              </span>
-                              <small>{col.typeLabel}</small>
-                            </th>
-                          ))}
+                          <th>Column</th>
+                          <th>Type</th>
+                          <th>Role</th>
+                          <th>Sample / Description</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {inspectorSampleRows.map((row, idx) => (
-                          <tr key={idx}>
-                            {focusedNode.columns.slice(0, 10).map((col) => (
-                              <td key={col.name}>
-                                <code>{row[col.name] ?? '—'}</code>
+                        {visibleColumns.map((col) => {
+                          const liveVals = focusedLiveCache?.rows
+                            ?.map((r) => r[col.name])
+                            .filter(Boolean)
+                            .slice(0, 2);
+                          const samples =
+                            liveVals && liveVals.length > 0
+                              ? liveVals
+                              : col.formattedExamples.slice(0, 2);
+                          return (
+                            <tr key={col.name}>
+                              <td>
+                                <code>
+                                  <strong>{col.name}</strong>
+                                </code>
                               </td>
-                            ))}
+                              <td>
+                                <span className="datamap-key-pill">{col.typeLabel}</span>
+                              </td>
+                              <td>
+                                {col.isPrimaryKey
+                                  ? 'PK'
+                                  : col.required
+                                    ? 'Req'
+                                    : 'Opt'}
+                              </td>
+                              <td>
+                                {samples.length > 0 && (
+                                  <code className="datamap-col-sample">{samples.join(' · ')}</code>
+                                )}
+                                {col.description && (
+                                  <span className="datamap-col-desc">{col.description}</span>
+                                )}
+                                {samples.length === 0 && !col.description && (
+                                  <span className="muted">—</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        {visibleColumns.length === 0 && (
+                          <tr>
+                            <td colSpan={4} className="muted">
+                              No columns match “{columnFilter}”.
+                            </td>
                           </tr>
-                        ))}
+                        )}
                       </tbody>
                     </table>
                   </div>
-                )}
-
-                {/* Complete Column Dictionary */}
-                <div className="datamap-schema-list-wrap">
-                  <table className="datamap-schema-table">
-                    <thead>
-                      <tr>
-                        <th>Column</th>
-                        <th>Type</th>
-                        <th>Role</th>
-                        <th>Sample values</th>
-                        <th>Description</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {focusedNode.columns.map((col) => {
-                        const liveVals = focusedLiveCache?.rows
-                          ?.map((r) => r[col.name])
-                          .filter(Boolean)
-                          .slice(0, 2);
-                        const samples =
-                          liveVals && liveVals.length > 0 ? liveVals : col.formattedExamples.slice(0, 2);
-                        return (
-                          <tr key={col.name}>
-                            <td>
-                              <code>
-                                <strong>{col.name}</strong>
-                              </code>
-                            </td>
-                            <td>
-                              <span className="datamap-key-pill">{col.fullType}</span>
-                            </td>
-                            <td>
-                              {col.isPrimaryKey
-                                ? '🔑 PK'
-                                : col.required
-                                  ? 'Required'
-                                  : 'Nullable'}
-                            </td>
-                            <td>
-                              {samples.length > 0 ? (
-                                <code>{samples.join(' · ')}</code>
-                              ) : (
-                                <span className="muted">—</span>
-                              )}
-                            </td>
-                            <td className="muted">{col.description || '—'}</td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
                 </div>
-              </div>
+              )}
             </div>
           ) : (
-            <p className="muted">Select any table on the map to inspect its columns, sample rows, and joins.</p>
+            <p className="muted">
+              Select any table on the map to inspect its lineage, sample rows, and columns.
+            </p>
           )}
         </aside>
       </div>
@@ -1149,25 +1614,17 @@ export function DataMapExplorer({
       <div className="datamap-ledger">
         <div className="datamap-ledger-header">
           <div>
-            <h2>Declared relationships & SQL derivations</h2>
+            <h2>Declared relationships &amp; SQL derivations</h2>
             <p className="datamap-hop-meaning">
               Showing {Math.min(ledgerLimit, filteredLedgerEdges.length)} of{' '}
-              {filteredLedgerEdges.length} connections. Click any table to highlight its full path on
-              the map above.
+              {filteredLedgerEdges.length} connections. Click any table to highlight its lineage
+              above.
             </p>
           </div>
           <div className="datamap-edge-toggles" role="group" aria-label="Filter relationship transitions">
-            {[
-              { id: 'all', label: 'All transitions' },
-              { id: 'cross', label: 'Cross-layer only' },
-              { id: 'original->source', label: 'L0 → L1' },
-              { id: 'source->extracted', label: 'L1 → L2' },
-              { id: 'extracted->linked', label: 'L2 → L3' },
-              { id: 'source->linked', label: 'L1 → L3' },
-              { id: 'linked->answers', label: 'L3 → L4' },
-              { id: 'intra', label: 'Within same layer' },
-            ].map((opt) => (
+            {transitionOptions.map((opt) => (
               <button
+                type="button"
                 key={opt.id}
                 className="datamap-chip"
                 aria-pressed={ledgerTransition === opt.id}
@@ -1176,7 +1633,7 @@ export function DataMapExplorer({
                   setLedgerLimit(50);
                 }}
               >
-                {opt.label}
+                {opt.label} ({opt.count})
               </button>
             ))}
           </div>
@@ -1208,16 +1665,18 @@ export function DataMapExplorer({
                     </td>
                     <td>
                       <button
+                        type="button"
                         className="datamap-ledger-link"
-                        onClick={() => setFocusedId(up.id)}
+                        onClick={() => focusAndRevealNode(up.id)}
                       >
                         {up.title}
                       </button>
                     </td>
                     <td>
                       <button
+                        type="button"
                         className="datamap-ledger-link"
-                        onClick={() => setFocusedId(down.id)}
+                        onClick={() => focusAndRevealNode(down.id)}
                       >
                         {down.title}
                       </button>
@@ -1251,6 +1710,7 @@ export function DataMapExplorer({
         {filteredLedgerEdges.length > ledgerLimit && (
           <div style={{ marginTop: 12 }}>
             <button
+              type="button"
               className="button secondary"
               onClick={() => setLedgerLimit((n) => n + 50)}
             >
@@ -1275,7 +1735,9 @@ function InspectorHop({
   return (
     <div className="datamap-hop-item">
       <div className="datamap-hop-top">
-        <button onClick={onFocus}>{peer.title}</button>
+        <button type="button" onClick={onFocus}>
+          {peer.title}
+        </button>
         <LayerPill layer={peer.layer} compact />
       </div>
       <span className="datamap-hop-keys">

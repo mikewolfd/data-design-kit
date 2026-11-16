@@ -37,7 +37,7 @@ const defaults: ViewerTheme = {
 
 const uiFonts: Record<ViewerTheme['fonts']['ui'], string> = {
   system: "-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
-  inter: "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+  inter: "'Inter', 'IBM Plex Sans', 'Public Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
   humanist: "Optima, Candara, 'Segoe UI', sans-serif",
 };
 
@@ -122,7 +122,7 @@ export function themeStyles(theme: ViewerTheme): string {
     '--font-ui': uiFonts[valid.fonts.ui],
     '--font-reading':
       valid.fonts.reading === 'serif'
-        ? "Georgia, 'Times New Roman', serif"
+        ? "'Newsreader', 'Source Serif 4', 'Iowan Old Style', Georgia, 'Times New Roman', serif"
         : uiFonts[valid.fonts.ui],
     '--sidebar-width': `${valid.layout.sidebarWidth}px`,
   };

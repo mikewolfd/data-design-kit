@@ -496,6 +496,18 @@ function validateBindings(
   return true;
 }
 
+function validateSingleRecord(record: PublisherRecord, snapshot: CatalogSnapshot): boolean {
+  return validateBindings([record], [], snapshot);
+}
+
+function validateSingleGuide(guide: PublisherGuide, snapshot: CatalogSnapshot): boolean {
+  return validateBindings([], [guide], snapshot);
+}
+
+function isActionRecord(record: unknown): boolean {
+  return object(record) && (record.rowActions !== undefined || record.readableFields !== undefined);
+}
+
 /** Read supported publisher facts from the already admitted, immutable catalog snapshot. */
 export function publisherMetadata(snapshot: CatalogSnapshot): PublisherMetadata {
   const cached = cache.get(snapshot);
@@ -553,20 +565,117 @@ export function publisherMetadata(snapshot: CatalogSnapshot): PublisherMetadata 
     if (
       !object(value) ||
       new TextEncoder().encode(JSON.stringify(value)).length > 512 * 1024 ||
-      !validatePublisherExtension(value)
-    )
+      value.schemaVersion !== 1
+    ) {
       throw new Error('Publisher metadata has an invalid field, date, link, or size.');
-    const records = value.records ?? [];
-    const suppliedGuides = value.guides ?? [];
-    const suppliedWorkflows = value.workflows ?? [];
+    }
+    const allowedTopKeys = new Set(['schemaVersion', 'records', 'guides', 'workflows']);
+    if (Object.keys(value).some((k) => !allowedTopKeys.has(k))) {
+      throw new Error('Publisher metadata has an unsupported top-level property.');
+    }
     if (
-      !validateBindings(records, suppliedGuides, snapshot) ||
-      !validWorkflows(suppliedWorkflows, records, snapshot)
-    )
-      throw new Error(
-        'Publisher metadata contains a duplicate or mismatched target, or an invalid scope.',
+      (value.records !== undefined && (!Array.isArray(value.records) || value.records.length > 1024)) ||
+      (value.guides !== undefined && (!Array.isArray(value.guides) || value.guides.length > 32)) ||
+      (value.workflows !== undefined && (!Array.isArray(value.workflows) || value.workflows.length > 16))
+    ) {
+      throw new Error('Publisher metadata has an invalid collection or exceeds size limits.');
+    }
+
+    const rawRecords = (value.records ?? []) as unknown[];
+    const rawGuides = (value.guides ?? []) as unknown[];
+    const rawWorkflows = (value.workflows ?? []) as unknown[];
+    const itemErrors: string[] = [];
+
+    // Fast path when the entire extension is valid
+    if (
+      validatePublisherExtension(value) &&
+      validateBindings(value.records ?? [], value.guides ?? [], snapshot) &&
+      validWorkflows(value.workflows ?? [], value.records ?? [], snapshot)
+    ) {
+      for (const record of value.records ?? []) {
+        const id = targetKey(record.target);
+        switch (record.target.kind) {
+          case 'dataset':
+            datasets.set(id, { ...datasets.get(id), ...record });
+            break;
+          case 'version':
+            versions.set(id, record);
+            break;
+          case 'representation':
+            representations.set(id, record);
+            break;
+          case 'recipe':
+            recipes.set(id, record);
+            break;
+        }
+      }
+      guides = value.guides ?? [];
+      workflows = value.workflows ?? [];
+      return;
+    }
+
+    // Per-item tolerant isolation:
+    // 1. Keep workflow + action-bearing record validation atomic per publisher-workflows invariant.
+    const actionRecords = rawRecords.filter(isActionRecord);
+    const plainRecords = rawRecords.filter((r) => !isActionRecord(r));
+
+    const workflowsSchemaValid =
+      (rawWorkflows.length === 0 ||
+        validatePublisherExtension({ schemaVersion: 1, workflows: rawWorkflows })) &&
+      (actionRecords.length === 0 ||
+        validatePublisherExtension({ schemaVersion: 1, records: actionRecords }));
+
+    const typedWorkflows = workflowsSchemaValid ? (rawWorkflows as PublisherWorkflow[]) : [];
+    const typedActionRecords = workflowsSchemaValid ? (actionRecords as PublisherRecord[]) : [];
+    const workflowsBoundValid =
+      workflowsSchemaValid &&
+      validateBindings(typedActionRecords, [], snapshot) &&
+      validWorkflows(typedWorkflows, typedActionRecords, snapshot);
+
+    const acceptedRecords: PublisherRecord[] = [];
+    if (workflowsBoundValid) {
+      workflows = typedWorkflows;
+      acceptedRecords.push(...typedActionRecords);
+    } else if (rawWorkflows.length > 0 || actionRecords.length > 0) {
+      itemErrors.push(
+        'Workflow or row-action bindings contain an invalid target, field, or parameter.',
       );
-    for (const record of records) {
+    }
+
+    // 2. Isolate plain dataset/version/representation/recipe records individually.
+    const targetKeysInPlain = new Map<string, number>();
+    const actionTargetKeys = new Set(
+      workflowsBoundValid ? typedActionRecords.map((r) => JSON.stringify([r.target.kind, targetKey(r.target)])) : [],
+    );
+    const validPlainCandidates: { key: string; record: PublisherRecord }[] = [];
+    for (let i = 0; i < plainRecords.length; i++) {
+      const candidate = plainRecords[i];
+      if (!validatePublisherExtension({ schemaVersion: 1, records: [candidate] })) {
+        itemErrors.push(`Record #${i + 1} has an invalid field, date, or link.`);
+        continue;
+      }
+      const typed = candidate as PublisherRecord;
+      if (!validateSingleRecord(typed, snapshot)) {
+        itemErrors.push(`Record #${i + 1} has an unbound target, evidence, or prepared view.`);
+        continue;
+      }
+      const key = JSON.stringify([typed.target.kind, targetKey(typed.target)]);
+      targetKeysInPlain.set(key, (targetKeysInPlain.get(key) ?? 0) + 1);
+      validPlainCandidates.push({ key, record: typed });
+    }
+    const reportedDuplicateTargets = new Set<string>();
+    for (const { key, record } of validPlainCandidates) {
+      if ((targetKeysInPlain.get(key) ?? 0) > 1 || actionTargetKeys.has(key)) {
+        if (!reportedDuplicateTargets.has(key)) {
+          reportedDuplicateTargets.add(key);
+          itemErrors.push('Publisher metadata contains a duplicate target record.');
+        }
+        continue;
+      }
+      acceptedRecords.push(record);
+    }
+
+    for (const record of acceptedRecords) {
       const id = targetKey(record.target);
       switch (record.target.kind) {
         case 'dataset':
@@ -583,8 +692,35 @@ export function publisherMetadata(snapshot: CatalogSnapshot): PublisherMetadata 
           break;
       }
     }
-    guides = suppliedGuides;
-    workflows = suppliedWorkflows;
+
+    // 3. Isolate guides individually.
+    const seenGuideIds = new Set<string>();
+    const acceptedGuides: PublisherGuide[] = [];
+    for (let i = 0; i < rawGuides.length; i++) {
+      const candidate = rawGuides[i];
+      if (!validatePublisherExtension({ schemaVersion: 1, guides: [candidate] })) {
+        itemErrors.push(`Guide #${i + 1} has an invalid field, date, or link.`);
+        continue;
+      }
+      const typed = candidate as PublisherGuide;
+      if (seenGuideIds.has(typed.id) || !validateSingleGuide(typed, snapshot)) {
+        itemErrors.push(`Guide "${typed.id}" has a duplicate id or unbound target/evidence.`);
+        continue;
+      }
+      seenGuideIds.add(typed.id);
+      acceptedGuides.push(typed);
+    }
+    guides = acceptedGuides;
+
+    if (itemErrors.length > 0) {
+      const preview = itemErrors.slice(0, 3).join(' ');
+      const extra = itemErrors.length > 3 ? ` (+${itemErrors.length - 3} more)` : '';
+      refusals.push({
+        extension: PUBLISHER_DISCOVERY,
+        code: 'malformed',
+        reason: `${preview}${extra}`,
+      });
+    }
   });
   const result = {
     datasets,

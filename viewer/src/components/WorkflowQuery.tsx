@@ -268,7 +268,7 @@ export function RecordPresentation({
         <div className="record-actions" aria-label="Record actions">
           {actions.map(({ action, result }) => (
             <div key={action.id}>
-              {result.kind === 'original' ? (
+              {result.kind === 'original' || result.kind === 'witness' ? (
                 <EvidenceRecord
                   snapshot={snapshot}
                   record={result.record}
@@ -276,6 +276,8 @@ export function RecordPresentation({
                   purpose="original"
                   compact
                   active={active}
+                  locator={result.locator}
+                  defaultOpen
                 />
               ) : (
                 <>
@@ -300,16 +302,35 @@ export function RecordPresentation({
         </div>
       )}
       {selected?.result.kind === 'recipe' && (
-        <section className="related-lookup" aria-label="Related record lookup">
-          <button
-            ref={closeButton}
-            onClick={() => {
+        <section
+          className={
+            depth === 0 ? 'related-lookup related-lookup-sheet' : 'related-lookup related-lookup-nested'
+          }
+          aria-label="Related record lookup"
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.stopPropagation();
               setOpened(undefined);
               trigger.current?.focus();
-            }}
-          >
-            Return to this record
-          </button>
+            }
+          }}
+        >
+          <div className="related-lookup-bar">
+            <button
+              ref={closeButton}
+              className="related-lookup-back"
+              onClick={() => {
+                setOpened(undefined);
+                trigger.current?.focus();
+              }}
+            >
+              <span aria-hidden="true">← </span>Return to this record
+            </button>
+            <span className="related-lookup-crumb">
+              {depth > 0 ? `Follow-up level ${depth + 1}` : 'Follow-up investigation'} ·{' '}
+              <strong>{selected.action.label}</strong>
+            </span>
+          </div>
           <WorkflowQuery
             key={`${opened}:${JSON.stringify(selected.result.parameters)}`}
             snapshot={snapshot}
@@ -322,18 +343,36 @@ export function RecordPresentation({
         </section>
       )}
       {selected?.result.kind === 'join_explanation' && (
-        <section className="related-lookup" aria-label="Join rule provenance">
-          <button
-            ref={closeButton}
-            onClick={() => {
+        <section
+          className={
+            depth === 0 ? 'related-lookup related-lookup-sheet' : 'related-lookup related-lookup-nested'
+          }
+          aria-label="Join rule provenance"
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.stopPropagation();
               setOpened(undefined);
               trigger.current?.focus();
-            }}
-          >
-            Return to this record
-          </button>
-          <div className="join-details" style={{ padding: '1rem' }}>
-            <p className="eyebrow">Join explanation & rule provenance</p>
+            }
+          }}
+        >
+          <div className="related-lookup-bar">
+            <button
+              ref={closeButton}
+              className="related-lookup-back"
+              onClick={() => {
+                setOpened(undefined);
+                trigger.current?.focus();
+              }}
+            >
+              <span aria-hidden="true">← </span>Return to this record
+            </button>
+            <span className="related-lookup-crumb">
+              Join provenance · <strong>{selected.action.label}</strong>
+            </span>
+          </div>
+          <div className="join-details">
+            <p className="eyebrow">Join explanation &amp; rule provenance</p>
             <Raw label="Join explanation" value={selected.result.explanation} />
           </div>
         </section>
