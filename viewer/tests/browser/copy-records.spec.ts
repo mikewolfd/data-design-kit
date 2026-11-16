@@ -44,7 +44,6 @@ test('expired cursor recovery starts the first page and keeps selected version a
     } else await route.continue();
   });
   await page.goto('/?catalog=watershed&tab=Data');
-  await page.getByRole('button', { name: 'Open records', exact: true }).click();
   await expect(page.locator('.data-table tbody tr')).toHaveCount(10);
   await page.getByRole('button', { name: 'Next →', exact: true }).click();
   await expect(page.getByText('This page link is no longer valid', { exact: true })).toBeVisible();
@@ -63,7 +62,6 @@ test('quota and response size errors recommend only supported recovery', async (
     }),
   );
   await page.goto('/?catalog=watershed&tab=Data');
-  await page.getByRole('button', { name: 'Open records', exact: true }).click();
   await expect(page.getByRole('alert')).toContainText('until the operator resolves the limit');
   await expect(page.getByRole('button', { name: 'Retry read', exact: true })).toHaveCount(0);
   await expect(page.locator('.result-bar [role="status"]')).toHaveText('Records were not loaded.');
@@ -77,7 +75,6 @@ test('quota and response size errors recommend only supported recovery', async (
     }),
   );
   await page.reload();
-  await page.getByRole('button', { name: 'Open records', exact: true }).click();
   await expect(page.getByRole('alert')).toContainText('too large to display');
   await expect(page.getByRole('alert')).toContainText('change the filter');
   await expect(page.getByRole('button', { name: 'Retry read', exact: true })).toHaveCount(0);
@@ -144,7 +141,6 @@ test('an unknown request outcome does not invent unknown catalog availability', 
     return route.fulfill({ json: unknown });
   });
   await page.goto('/?catalog=watershed&tab=Data');
-  await page.getByRole('button', { name: 'Open records', exact: true }).click();
   await expect(page.getByText('Request outcome is unknown', { exact: true })).toBeVisible();
   await expect(page.getByText('Record availability is unknown', { exact: true })).toHaveCount(0);
   await expect(page.locator('.result-bar [role="status"]')).toHaveText('Records were not loaded.');
@@ -170,7 +166,6 @@ test('saved request safety errors preserve the mapped recovery without claiming 
     }),
   );
   await page.goto('/?catalog=watershed&tab=Data');
-  await page.getByRole('button', { name: 'Open records', exact: true }).click();
   await expect(page.getByRole('alert')).toContainText('operator checks its saved request records');
   await expect(page.getByRole('alert')).not.toContainText('request limit');
   await expect(page.getByRole('button', { name: 'Retry read', exact: true })).toHaveCount(0);
@@ -181,14 +176,12 @@ test('publisher question counts only the returned page and both downloads keep i
   request,
 }) => {
   const snapshot = await (await request.get('/api/catalogs/watershed')).json();
+  const reading = page.waitForResponse((response) => response.url().endsWith('/api/read'));
   await page.goto('/?catalog=watershed&tab=Data');
   const question = page.getByRole('heading', {
     name: 'How many returned observations refer to each station code?',
     exact: true,
   });
-  await expect(question).toHaveCount(0);
-  const reading = page.waitForResponse((response) => response.url().endsWith('/api/read'));
-  await page.getByRole('button', { name: 'Open records', exact: true }).click();
   const response = await reading;
   expect(response.ok()).toBe(true);
   const read = (await response.json()) as ReadResult;
@@ -251,7 +244,6 @@ test('an otherwise successful response with a different resource is refused befo
     await route.fulfill({ response, json: result });
   });
   await page.goto('/?catalog=watershed&tab=Data');
-  await page.getByRole('button', { name: 'Open records', exact: true }).click();
   await expect(page.getByRole('alert')).toContainText(
     'The response does not match this catalog, version and resource.',
   );

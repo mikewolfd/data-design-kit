@@ -41,6 +41,9 @@ test('query lab requires explicit versions and preserves exact results in the re
     });
   });
   await page.goto('/?catalog=watershed&tab=Query');
+  await page
+    .getByRole('combobox', { name: `Data version for ${dataset.alias}`, exact: true })
+    .selectOption('');
   await page.getByLabel('SQL query', { exact: true }).fill('SELECT * FROM observations LIMIT 2');
   await expect(page.getByRole('button', { name: 'Run SQL query' })).toBeDisabled();
   await page
@@ -179,7 +182,6 @@ test('dataset and reading panels keep readable contrast throughout their entranc
       animation.currentTime = 5000;
     }
   });
-  await page.getByRole('button', { name: 'Open records', exact: true }).click();
   await page.getByRole('button', { name: 'Inspect record 01', exact: true }).click();
   const detail = page.getByRole('region', { name: 'Record detail', exact: true });
   await detail.evaluate((element) => {

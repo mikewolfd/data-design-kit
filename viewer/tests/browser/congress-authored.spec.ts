@@ -36,36 +36,42 @@ function route(alias: string, version?: string) {
   return `/?${params}`;
 }
 
-test('Congress requires an explicit version and keeps native provenance outside standard release selection', async ({
+test('Congress auto-previews the sole version and keeps native provenance outside standard release selection', async ({
   page,
   request,
 }) => {
   const snapshot = await congress(request);
   const { version } = binding(snapshot, 'list');
-  let reads = 0;
-  page.on('request', (request) => {
-    if (request.url().endsWith('/api/read')) reads++;
-  });
-  await page.route('**/api/read', (request) => request.abort());
+  await page.route('**/api/read', (route) =>
+    route.fulfill({
+      json: {
+        status: 'ok',
+        binding: route.request().postDataJSON(),
+        rows: [],
+        columns: [],
+        returned: 0,
+        total: 0,
+        continuation: 'complete',
+        transport: 'ddk-exact-json-v1',
+      },
+    }),
+  );
   await page.goto(route('list'));
-  await expect(page.getByRole('combobox', { name: 'Data version', exact: true })).toHaveValue('');
   await expect(
-    page.getByText('Choose a data version to view records', { exact: true }),
+    page.getByText('Previewing snapshot (no publisher selection claimed)', { exact: true }),
   ).toBeVisible();
-  expect(reads).toBe(0);
   await page.getByRole('button', { name: /Share & export/ }).click();
   const download = page.waitForEvent('download');
   await page
     .getByRole('button', { name: 'Download dataset reference (JSON)', exact: true })
     .click();
   const reference = JSON.parse(await readFile((await (await download).path())!, 'utf8'));
-  expect(reference.version).toBeNull();
+  expect(reference.version?.id).toBe(version.id);
   expect(reference.release).toBeNull();
   expect(reference.selection).toEqual([]);
   expect(version.id).toMatch(/^urn:ddk:file-version:/);
   await page.getByRole('tab', { name: 'Related data', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Run query', exact: true })).toHaveCount(0);
-  expect(reads).toBe(0);
 });
 
 test('Congress actual list read preserves seven rows, exact identities and original read evidence', async ({
@@ -92,7 +98,6 @@ test('Congress actual list read preserves seven rows, exact identities and origi
     (response) => response.url().endsWith('/api/read') && response.request().method() === 'POST',
   );
   await page.goto(route('list', version.id));
-  await page.getByRole('button', { name: 'Open records', exact: true }).click();
   const response = await reading;
   expect(response.ok()).toBe(true);
   const read = await response.json();
@@ -125,12 +130,17 @@ test('Congress actual list read preserves seven rows, exact identities and origi
     .locator('.version-context')
     .getByRole('button', { name: 'Copy version identifier', exact: true })
     .click();
+  await page.getByText('Files, tables, availability and update dates', { exact: true }).click();
   await page.getByText('File, table or service identifiers', { exact: true }).click();
-  await expect(page.locator('.data-toolbar')).toContainText(representation.id);
-  await page
-    .locator('.data-toolbar')
-    .getByRole('button', { name: 'Copy identifier', exact: true })
-    .click();
+  const repDetails = page
+    .getByRole('tabpanel')
+    .locator('details')
+    .filter({
+      has: page.locator('summary', { hasText: 'File, table or service identifiers' }),
+    })
+    .last();
+  await expect(repDetails).toContainText(representation.id);
+  await repDetails.getByRole('button', { name: 'Copy identifier', exact: true }).click();
   expect(await page.evaluate(() => (window as any).__copiedIds)).toEqual([
     version.id,
     representation.id,
@@ -170,7 +180,6 @@ test('Congress detail read keeps nested occurrences in the real retained rows an
     (response) => response.url().endsWith('/api/read') && response.request().method() === 'POST',
   );
   await page.goto(route('detail', version.id));
-  await page.getByRole('button', { name: 'Open records', exact: true }).click();
   const response = await reading;
   expect(response.ok()).toBe(true);
   const read = await response.json();

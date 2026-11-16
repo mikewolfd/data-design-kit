@@ -21,6 +21,7 @@ type FormattedDocument = {
 
 const MAX_DISPLAY_CHARS = 131072;
 const MAX_READABLE_LINES = 1500;
+const MAX_CONTAINER_HIGHLIGHT_LINES = 12;
 
 function extractLocatorPointer(locator: unknown): string | undefined {
   if (typeof locator === 'string' && locator.trim()) return locator.trim();
@@ -36,7 +37,17 @@ function extractLocatorPointer(locator: unknown): string | undefined {
     locator.clerk_pointer,
   ];
   for (const candidate of candidates) {
-    if (typeof candidate === 'string' && candidate.trim()) return candidate.trim();
+    if (typeof candidate === 'string' && candidate.trim()) {
+      const raw = candidate.trim();
+      if (raw.startsWith('#/')) {
+        try {
+          return decodeURIComponent(raw.slice(1));
+        } catch {
+          return raw.slice(1);
+        }
+      }
+      return raw;
+    }
   }
   return undefined;
 }
@@ -116,11 +127,7 @@ function parseXmlPointer(pointer: string): XmlSegment[] {
 function tokenizeXmlLines(xml: string): string[] {
   const normalized = xml.replace(/\r\n?/g, '\n').trim();
   if (!normalized) return [];
-  const rawLines = normalized.split('\n');
-  if (rawLines.length > 3) {
-    return rawLines;
-  }
-  // Single-line or minified XML: split cleanly at tag boundaries while keeping short text inline
+  // Always split adjacent tags cleanly so multi-tag XML lines match locator paths accurately
   const tokens = normalized.replace(/>\s*</g, '>\n<').split('\n');
   const out: string[] = [];
   let depth = 0;
@@ -233,10 +240,18 @@ function formatXmlDocument(xml: string, locator: unknown): FormattedDocument {
     }
   }
 
+  // Cap root/container highlights (e.g. /rollcall-vote) to opening header lines instead of painting 1,500 lines
+  const rawMatchList = [...highlightedLineIdx].sort((a, b) => a - b);
+  const cappedHighlightIdx = new Set(
+    rawMatchList.length > MAX_CONTAINER_HIGHLIGHT_LINES
+      ? rawMatchList.slice(0, MAX_CONTAINER_HIGHLIGHT_LINES)
+      : rawMatchList,
+  );
+
   const lines: FormattedLine[] = visible.map((text, index) => ({
     lineNumber: index + 1,
     text,
-    highlighted: highlightedLineIdx.has(index),
+    highlighted: cappedHighlightIdx.has(index),
   }));
 
   return {
@@ -244,7 +259,7 @@ function formatXmlDocument(xml: string, locator: unknown): FormattedDocument {
     lines,
     rawText: xml,
     truncated,
-    matchCount: highlightedLineIdx.size,
+    matchCount: rawMatchList.length,
     locatorSummary: describeLocator(locator),
   };
 }
@@ -337,7 +352,19 @@ function formatJsonDocument(document: unknown, locator: unknown): FormattedDocum
 
   const rawText = exactStringify(document);
   if (rawText.length > MAX_DISPLAY_CHARS) truncated = true;
-  const matchCount = lines.filter((line) => line.highlighted).length;
+  const matchedIndices = lines
+    .map((line, idx) => (line.highlighted ? idx : -1))
+    .filter((idx) => idx >= 0);
+  const matchCount = matchedIndices.length;
+  // Cap root/container highlights (e.g. /data) to top summary lines so the highlight remains scannable
+  if (matchedIndices.length > MAX_CONTAINER_HIGHLIGHT_LINES) {
+    const keep = new Set(matchedIndices.slice(0, MAX_CONTAINER_HIGHLIGHT_LINES));
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].highlighted && !keep.has(i)) {
+        lines[i] = { ...lines[i], highlighted: false };
+      }
+    }
+  }
 
   return {
     format: 'json',
@@ -552,6 +579,7 @@ export function EvidenceRecord({
                       className="doc-lines"
                       role="region"
                       aria-label="Formatted primary source document"
+                      tabIndex={0}
                     >
                       {(() => {
                         let firstAssigned = false;
@@ -575,12 +603,19 @@ export function EvidenceRecord({
                       {formatted.truncated && (
                         <p className="doc-truncated muted">
                           Preview limited to {MAX_READABLE_LINES} lines / 131,072 characters.
+                          {formatted.matchCount === 0 && formatted.locatorSummary
+                            ? ' Locator target may appear beyond this preview limit.'
+                            : ''}
                         </p>
                       )}
                     </div>
                   ) : (
                     <>
-                      <pre className="primary-source-raw">
+                      <pre
+                        className="primary-source-raw"
+                        tabIndex={0}
+                        aria-label="Raw primary source document"
+                      >
                         {formatted.rawText.slice(0, MAX_DISPLAY_CHARS)}
                       </pre>
                       {formatted.rawText.length > MAX_DISPLAY_CHARS && (

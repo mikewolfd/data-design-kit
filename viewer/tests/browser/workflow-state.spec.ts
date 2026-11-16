@@ -47,7 +47,6 @@ test('record page, page search and selection survive evidence and another datase
     if (request.url().endsWith('/api/read')) reads++;
   });
   await page.goto('/?catalog=watershed&tab=Data');
-  await page.getByRole('button', { name: 'Open records', exact: true }).click();
   await page.getByRole('button', { name: 'Next →', exact: true }).click();
   await page
     .getByRole('searchbox', { name: 'Search this page', exact: true })
@@ -69,6 +68,7 @@ test('record page, page search and selection survive evidence and another datase
   await expect(
     page.getByRole('heading', { name: 'Synthetic station register', exact: true }),
   ).toBeVisible();
+  await expect.poll(() => reads).toBe(3);
   await page.goBack();
   await expect(page.getByRole('searchbox', { name: 'Search this page', exact: true })).toHaveValue(
     'source literal',
@@ -77,7 +77,7 @@ test('record page, page search and selection survive evidence and another datase
     'source literal',
   );
   await expect(page.getByRole('button', { name: 'Inspect record 13', exact: true })).toBeVisible();
-  expect(reads).toBe(2);
+  expect(reads).toBe(3);
 });
 
 test('SQL draft, selected exact input, answer and selected record survive tab and dataset round trips', async ({
@@ -148,9 +148,11 @@ test('table insertion preserves authored clauses and bindings; explicit replacem
   ).toHaveValue(version.id);
   await station.getByRole('button', { name: 'Replace with new query', exact: true }).click();
   await expect(editor).toHaveValue('SELECT *\nFROM "stations"\nLIMIT 25');
-  await expect(page.getByRole('button', { name: 'Run SQL query' })).toBeDisabled();
   await expect(
-    page.getByRole('status').filter({ hasText: 'Choose a data version before running it' }),
+    page.getByRole('combobox', { name: `Data version for ${dataset.alias}`, exact: true }),
+  ).toHaveValue('');
+  await expect(
+    page.getByRole('status').filter({ hasText: 'You can undo this replacement' }),
   ).toBeVisible();
   await page.getByRole('button', { name: 'Undo query edit', exact: true }).click();
   await expect(editor).toHaveValue(`${draft} "stations"`);
@@ -232,7 +234,7 @@ for (const viewport of [
       await page
         .locator('[aria-label="Query tables"] > details')
         .evaluate((element) => (element as HTMLDetailsElement).open),
-    ).toBe(false);
+    ).toBe(true);
     const editor = (await page.locator('.query-editor').boundingBox())!;
     const result = (await page.locator('.query-outcome').boundingBox())!;
     expect(result.y - (editor.y + editor.height)).toBeLessThan(40);
@@ -257,7 +259,9 @@ test('a different exact version gets a separate draft and a changed catalog inva
     (item) => item.dataset === dataset.alias && item.id !== version.id,
   )!;
   await page.getByRole('combobox', { name: 'Data version', exact: true }).selectOption(other.id);
-  await expect(page.getByRole('textbox', { name: 'SQL query', exact: true })).toHaveValue('');
+  await expect(page.getByRole('textbox', { name: 'SQL query', exact: true })).toHaveValue(
+    'SELECT *\nFROM "observations"\nLIMIT 25',
+  );
   await page.goBack();
   await expect(page.getByRole('textbox', { name: 'SQL query', exact: true })).toHaveValue(
     'SELECT * FROM observations WHERE id = 1',
@@ -266,8 +270,10 @@ test('a different exact version gets a separate draft and a changed catalog inva
   await page.getByRole('combobox', { name: 'Catalog', exact: true }).selectOption('grants');
   await page.getByRole('combobox', { name: 'Catalog', exact: true }).selectOption('watershed');
   await page.getByRole('tab', { name: 'Query lab', exact: true }).click();
-  await expect(page.getByRole('textbox', { name: 'SQL query', exact: true })).toHaveValue('');
-  await expect(page.getByRole('button', { name: 'Run SQL query' })).toBeDisabled();
+  await expect(page.getByRole('textbox', { name: 'SQL query', exact: true })).toHaveValue(
+    'SELECT *\nFROM "observations"\nLIMIT 25',
+  );
+  await expect(page.getByRole('button', { name: 'Run SQL query' })).toBeEnabled();
 });
 
 test('retained task views have a fixed budget and explain when an older view must reopen', async ({
@@ -290,7 +296,9 @@ test('retained task views have a fixed budget and explain when an older view mus
     page.getByRole('status').filter({ hasText: 'six most recent data and query views' }),
   ).toBeVisible();
   await page.getByRole('combobox', { name: 'Data version', exact: true }).selectOption(version.id);
-  await expect(page.getByRole('textbox', { name: 'SQL query', exact: true })).toHaveValue('');
+  await expect(page.getByRole('textbox', { name: 'SQL query', exact: true })).toHaveValue(
+    'SELECT *\nFROM "observations"\nLIMIT 25',
+  );
   await expect(page.locator('.query-lab')).toHaveCount(6);
 });
 
@@ -305,9 +313,12 @@ test('an unrelated resource in the URL never becomes a query binding', async ({
   await page
     .getByRole('textbox', { name: 'SQL query', exact: true })
     .fill('SELECT * FROM observations');
-  await expect(
-    page.getByRole('combobox', { name: 'Resource for observations', exact: true }),
-  ).toHaveValue('');
+  const resourceSelect = page.getByRole('combobox', {
+    name: 'Resource for observations',
+    exact: true,
+  });
+  await expect(resourceSelect).not.toHaveValue('urn:unrelated:resource');
+  await resourceSelect.selectOption('');
   await expect(page.getByRole('button', { name: 'Run SQL query' })).toBeDisabled();
   await expect(
     page.getByText('Choose a resource for every included version.', { exact: false }),

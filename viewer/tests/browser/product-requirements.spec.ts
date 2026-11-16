@@ -90,17 +90,17 @@ test('Spicy search cards show distinctions and access before opening the selecte
   const native = results.getByRole('button', {
     name: /Public comments — native output definition/,
   });
-  await expect(retained).toContainText('One posted public-comment record');
-  await expect(native).toContainText('One posted public-comment record');
-  await expect(native).toContainText('Description and fields only');
+  await expect(retained).toContainText('Schema only');
+  await expect(native).toContainText('Schema only');
   await search.fill(dataset.id);
   const cftc = results.getByRole('button', { name: /Selected CFTC comment observations/ });
   await expect(results.getByRole('button')).toHaveCount(1);
-  await expect(cftc).toContainText('One selected comment observation');
-  await expect(cftc).toContainText('Commodity Futures Trading Commission comments');
-  await expect(cftc).toContainText('Description and fields only');
+  await expect(cftc).toContainText('Schema only');
   await cftc.click();
   await expect(page.getByRole('heading', { name: dataset.title, exact: true })).toBeVisible();
+  await expect(
+    page.locator('.overview-intro .purpose').getByText('One selected comment observation'),
+  ).toBeVisible();
   expect(new URL(page.url()).searchParams.get('dataset')).toBe(dataset.id);
   await expect(section(page, 'Coverage')).toContainText(
     'Sampled. Selected retained listing observations',
@@ -126,6 +126,7 @@ test('Spicy unknown publisher facet and scoped publisher code/field limits remai
 }) => {
   await admittedSpicy(request);
   await page.goto('/?catalog=spicy-regs&dataset=current-comment-attributes');
+  await page.locator('.sidebar-filters > summary').click();
   await page.getByText('More filters', { exact: true }).click();
   const publisher = page.getByRole('combobox', { name: 'Declared source publisher' });
   const unknown = publisher.getByRole('option', { name: /Unknown or not supplied \([1-9]\d*\)/ });
@@ -177,15 +178,20 @@ test('synthetic search matches alternate and exact dataset names and counts dist
   await page.goto(watershedUrl);
   const search = page.getByRole('searchbox', { name: 'Search this catalog' });
   const results = page.getByRole('navigation', { name: 'Datasets' });
+  await page.locator('.sidebar-filters > summary').click();
+  await page.getByText('Search scope', { exact: true }).click();
   await expect(search).toHaveAccessibleDescription(
-    /supplied alternate names.*Field names and other catalogs are not searched/,
+    /supplied alternate names and identifiers/,
   );
   await search.fill('Example water measurements');
   await expect(results.getByRole('button')).toHaveCount(1);
   await expect(results.getByRole('button')).toContainText(
-    'Instrument observations with their nested readings',
+    'Explore example water-quality measurements',
   );
-  await expect(results.getByRole('button')).toContainText('Records connected here');
+  await expect(page.locator('.overview-intro')).toContainText(
+    'One synthetic instrument observation, with any nested readings kept separately.',
+  );
+  await expect(results.getByRole('button')).toContainText('Live records');
   await search.fill(stationsId);
   await expect(results.getByRole('button')).toHaveCount(1);
   await expect(results.getByRole('button')).toContainText('Synthetic station register');
@@ -210,7 +216,7 @@ test('the synthetic guide keeps its scope and links to the exact dataset and cat
 }) => {
   const dataCalls: string[] = [];
   page.on('request', (request) => {
-    if (/\/api\/(read|query|evidence)(?:\?|$)/.test(request.url())) dataCalls.push(request.url());
+    if (/\/api\/(query|evidence)(?:\?|$)/.test(request.url())) dataCalls.push(request.url());
   });
   await page.goto(watershedUrl);
   await page
@@ -328,10 +334,11 @@ test('fixture coverage, citation, caution, checks and history identify the selec
   expect(copy).toContain(`"versionId": "${v1}"`);
 
   await page.getByRole('tab', { name: 'View data', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Open records', exact: true })).toBeVisible();
+  await expect(page.locator('.data-table tbody tr')).toHaveCount(3);
   await expect(
     page.getByText('Nested readings are separate occurrences.', { exact: true }),
   ).toBeVisible();
+  await page.getByText('Files, tables, availability and update dates', { exact: true }).click();
   await expect(page.getByText('Open questions · Selected resource', { exact: true })).toBeVisible();
   await page.getByRole('tab', { name: 'Checks & sources' }).click();
   const checks = section(page, 'Checks for this data version');
@@ -380,6 +387,9 @@ test('resource dates retain their exact scope without starting a record read', a
     if (new URL(call.url()).pathname === '/api/read') reads++;
   });
   await page.goto(`${watershedUrl}&tab=Data`);
+  await expect(page.locator('.data-table tbody tr')).toHaveCount(3);
+  const readsAfterInitialLoad = reads;
+  await page.getByText('Files, tables, availability and update dates', { exact: true }).click();
   await openWithKeyboard(
     page.getByText('Dates and update expectations for this selection', { exact: true }),
   );
@@ -404,8 +414,7 @@ test('resource dates retain their exact scope without starting a record read', a
       .locator('..')
       .locator('dd'),
   ).toHaveText('Not supplied');
-  await expect(page.getByRole('button', { name: 'Open records', exact: true })).toBeVisible();
-  expect(reads).toBe(0);
+  expect(reads).toBe(readsAfterInitialLoad);
 });
 
 test('malformed publisher metadata is refused while the same fixture catalog remains usable', async ({

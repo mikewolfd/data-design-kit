@@ -65,6 +65,7 @@ export function QueryLab({
   }>();
   const controller = useRef<AbortController>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
+  const editorSelectionRef = useRef<{ start: number; end: number } | null>(null);
   const outcome = useRef<HTMLDivElement>(null);
   const didAutoInit = useRef(false);
   const editorId = useId();
@@ -194,12 +195,26 @@ export function QueryLab({
   }
   function insertIdentifier(identifier: string, kind: 'table' | 'column' = 'table') {
     const input = editor.current;
-    const start = input?.selectionStart ?? sql.length;
-    const end = input?.selectionEnd ?? start;
+    const activeInEditor = Boolean(input && document.activeElement === input);
+    const rawStart = activeInEditor
+      ? (input?.selectionStart ?? sql.length)
+      : (editorSelectionRef.current?.start ?? sql.length);
+    const rawEnd = activeInEditor
+      ? (input?.selectionEnd ?? rawStart)
+      : (editorSelectionRef.current?.end ?? rawStart);
+    const start = Math.max(0, Math.min(rawStart, sql.length));
+    const end = Math.max(start, Math.min(rawEnd, sql.length));
     const name = quotedSqlTable(identifier);
+    const beforeChar = start > 0 ? sql[start - 1] : '';
+    const afterChar = end < sql.length ? sql[end] : '';
+    const prefix = beforeChar && !/[\s,(.]/.test(beforeChar) ? ' ' : '';
+    const suffix = afterChar && !/[\s,).]/.test(afterChar) ? ' ' : '';
+    const inserted = `${prefix}${name}${suffix}`;
+    const caret = start + prefix.length + name.length;
     setUndo({ sql, limit, selections });
     edit();
-    setSql(sql.slice(0, start) + name + sql.slice(end));
+    setSql(sql.slice(0, start) + inserted + sql.slice(end));
+    editorSelectionRef.current = { start: caret, end: caret };
     setMessage(
       kind === 'table'
         ? `Inserted ${identifier}. Choose its exact data version if it is not included yet.`
@@ -207,13 +222,14 @@ export function QueryLab({
     );
     requestAnimationFrame(() => {
       input?.focus();
-      input?.setSelectionRange(start + name.length, start + name.length);
+      input?.setSelectionRange(caret, caret);
     });
   }
   function startQuery(datasetId: string, alias: string) {
     setUndo({ sql, limit, selections });
     edit();
     setSql(`SELECT *\nFROM ${quotedSqlTable(alias)}\nLIMIT 25`);
+    editorSelectionRef.current = null;
     setLimit(25);
     let selected =
       selections[datasetId] ||
@@ -309,7 +325,17 @@ export function QueryLab({
               spellCheck={false}
               aria-describedby={`${editorId}-help`}
               disabled={loading}
+              onSelect={(event) => {
+                editorSelectionRef.current = {
+                  start: event.currentTarget.selectionStart,
+                  end: event.currentTarget.selectionEnd,
+                };
+              }}
               onChange={(event) => {
+                editorSelectionRef.current = {
+                  start: event.currentTarget.selectionStart,
+                  end: event.currentTarget.selectionEnd,
+                };
                 edit();
                 setSql(event.target.value);
               }}
@@ -329,11 +355,17 @@ export function QueryLab({
                   min={1}
                   max={100}
                   step={1}
-                  value={limit}
+                  value={Number.isFinite(limit) ? limit : ''}
                   disabled={loading}
                   onChange={(event) => {
                     edit();
-                    setLimit(event.currentTarget.valueAsNumber);
+                    const raw = event.currentTarget.value;
+                    if (raw === '') {
+                      setLimit(25);
+                      return;
+                    }
+                    const next = event.currentTarget.valueAsNumber;
+                    if (Number.isFinite(next)) setLimit(next);
                   }}
                 />
               </label>
@@ -365,7 +397,13 @@ export function QueryLab({
             )}
             {message && <p role="status">{message}</p>}
           </form>
-          <div ref={outcome} className="query-outcome" tabIndex={-1} aria-label="Query outcome">
+          <div
+            ref={outcome}
+            className="query-outcome"
+            tabIndex={-1}
+            role="region"
+            aria-label="Query outcome"
+          >
             {error && (
               <Notice title="Query needs attention" kind="error">
                 {error}
@@ -453,7 +491,7 @@ export function QueryLab({
             )}
           </div>
         </div>
-        <aside className="query-tables" aria-label="Query tables and columns">
+        <aside className="query-tables" aria-label="Query tables">
           <details
             open={tablePickerOpen}
             onToggle={(event) => setTablePickerOpen(event.currentTarget.open)}

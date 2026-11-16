@@ -1,6 +1,8 @@
 /* Configurable tokens come from src/lib/theme.ts, including the generic defaults. */
 :root {
   --on-accent: #fff;
+  --control-border: #76787a;
+  --control-border: color-mix(in srgb, var(--ink) 55%, var(--surface));
   --success: #2a6247;
   --success-surface: #e5eee5;
   --error: #863d28;
@@ -99,8 +101,9 @@ pre {
   overflow: auto;
 }
 select,
-input {
-  border: 1px solid var(--line);
+input,
+textarea {
+  border: 1px solid var(--control-border);
   border-radius: 5px;
   background: var(--surface);
   padding: 9px 11px;
@@ -569,7 +572,7 @@ main:focus {
 }
 .button.secondary {
   background: var(--surface);
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border);
   color: var(--ink);
 }
 .button.primary {
@@ -1255,7 +1258,7 @@ main:focus {
   gap: 10px;
 }
 .pagination button {
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border);
   font-size: 11px;
   padding: 6px 10px;
 }
@@ -1551,9 +1554,6 @@ main:focus {
   .dataset-heading {
     display: block;
     position: relative;
-  }
-  .dataset-heading .eyebrow {
-    padding-right: 135px;
   }
   h1 {
     font-size: 27px;
@@ -1900,7 +1900,7 @@ main:focus {
 
 .field-copy {
   min-height: 36px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border);
 }
 
 .field-copy:focus-visible,
@@ -2037,7 +2037,7 @@ main:focus {
 
 .context-copy {
   min-height: 36px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border);
 }
 
 .context-copy-status:not(:empty) {

@@ -468,6 +468,15 @@ test('DataMapExplorer cards show title + per-table description without inline fi
   assert.match(html, /datamap-inspector-tabs/);
   assert.match(html, /Lineage &amp; joins/);
   assert.match(html, /Sample &amp; schema/);
+  assert.match(html, /aria-controls="[^"]+-panel-lineage"/);
+  assert.match(html, /aria-controls="[^"]+-panel-schema"/);
+  assert.match(html, /aria-labelledby="[^"]+-tab-lineage"/);
+  assert.match(html, /aria-labelledby="[^"]+-tab-schema"/);
+  assert.match(html, /class="datamap-canvas-scroll" tabindex="0" role="region"/i);
+  assert.match(html, /class="datamap-ledger-table-wrap" tabindex="0" role="region"/i);
+  assert.match(html, /<caption class="sr-only">/);
+  assert.match(html, /<th scope="col">/);
+  assert.match(html, /role="status" aria-live="polite"/);
 });
 
 test('extractEdgeTransitions derives dynamic transition pills including skip-layer flows', async () => {
@@ -568,5 +577,7 @@ test('DataMapExplorer defaults to Focused lineage on >18-node catalogs and prese
   assert.match(html, /\+20 other tables — Show full map/);
   assert.match(html, /datamap-svg-base/);
   assert.match(html, /datamap-svg-active/);
+  assert.match(html, /Focused edges \(1\)/);
+  assert.match(html, /All edges \(1\)/);
   assert.doesNotMatch(html, /Table 15/);
 });

@@ -305,13 +305,38 @@ export function DataPanel({
 
   async function runFullTableSqlFilter() {
     if (!snapshot.capabilities.sql || !version || !rep) return;
-    const field = quickFacet?.column || pageFilterField;
-    const rawValue = quickFacet ? quickFacet.value : pageFilterText.trim();
-    if (!field || !rawValue) return;
-    const condition = quickFacet
-      ? `CAST(${quotedSqlTable(field)} AS VARCHAR) = '${escapeSqlString(rawValue)}'`
-      : `LOWER(CAST(${quotedSqlTable(field)} AS VARCHAR)) LIKE '%${escapeSqlString(rawValue.toLowerCase())}%'`;
-    const sql = `SELECT *\nFROM ${quotedSqlTable(dataset.alias)}\nWHERE ${condition}\nLIMIT 25`;
+    const clauses: string[] = [];
+    if (quickFacet) {
+      clauses.push(
+        `CAST(${quotedSqlTable(quickFacet.column)} AS VARCHAR) = '${escapeSqlString(quickFacet.value)}'`,
+      );
+    }
+    const needle = pageFilterText.trim();
+    if (needle) {
+      const escapedNeedle = escapeSqlString(needle.toLowerCase());
+      if (pageFilterField) {
+        clauses.push(
+          `LOWER(CAST(${quotedSqlTable(pageFilterField)} AS VARCHAR)) LIKE '%${escapedNeedle}%'`,
+        );
+      } else {
+        const searchableCols =
+          result?.status === 'ok' && result.columns.length > 0
+            ? result.columns
+            : fields.filter((f) => !f.items && !f.properties).map((f) => f.name);
+        if (searchableCols.length > 0) {
+          clauses.push(
+            `(${searchableCols
+              .map(
+                (col) =>
+                  `LOWER(CAST(${quotedSqlTable(col)} AS VARCHAR)) LIKE '%${escapedNeedle}%'`,
+              )
+              .join(' OR ')})`,
+          );
+        }
+      }
+    }
+    if (!clauses.length) return;
+    const sql = `SELECT *\nFROM ${quotedSqlTable(dataset.alias)}\nWHERE ${clauses.join(' AND ')}\nLIMIT 25`;
     const sqlRequest: SqlRequest = {
       catalogId: snapshot.id,
       catalogSha256: snapshot.identity.catalogSha256,
@@ -416,7 +441,7 @@ export function DataPanel({
   const canRunSqlFilter =
     snapshot.mode !== 'fixture' &&
     snapshot.capabilities.sql &&
-    Boolean(quickFacet || (pageFilterField && pageFilterText.trim()));
+    Boolean(quickFacet || pageFilterText.trim());
 
   return (
     <>
@@ -456,6 +481,8 @@ export function DataPanel({
                   setCursor(undefined);
                   setHistory([]);
                   setReceived(undefined);
+                  setPageFilterField('');
+                  setPageFilterText('');
                   setQuickFacet(undefined);
                   setSqlFilter(undefined);
                 }}
@@ -616,7 +643,12 @@ export function DataPanel({
                     >
                       <span className="muted">Quick facets (loaded page):</span>
                       {quickFacets.map((facet) => (
-                        <span key={facet.column} className="quick-facet-group">
+                        <span
+                          key={facet.column}
+                          className="quick-facet-group"
+                          role="group"
+                          aria-label={`Filter by ${facet.column}`}
+                        >
                           <span className="muted">
                             <code>{facet.column}</code>:
                           </span>
@@ -974,6 +1006,8 @@ export function DataPanel({
               setCursor(undefined);
               setHistory([]);
               setReceived(undefined);
+              setPageFilterField('');
+              setPageFilterText('');
               setQuickFacet(undefined);
               setSqlFilter(undefined);
             }}

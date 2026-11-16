@@ -182,8 +182,9 @@
 .workspace-mode-switch {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   background: var(--soft);
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border, var(--line));
   border-radius: 5px;
   padding: 2px;
   gap: 2px;
@@ -314,6 +315,7 @@
   color: var(--muted);
   background: transparent;
   font-variant-numeric: tabular-nums;
+  transition: none;
 }
 
 .datamap-scope-switch button:hover {
@@ -347,6 +349,10 @@
   gap: 9px;
   padding-top: 10px;
   border-top: 1px solid var(--line);
+}
+
+.datamap-filters-panel[hidden] {
+  display: none;
 }
 
 .datamap-active-pills {
@@ -390,10 +396,11 @@
   font-size: 11.5px;
   font-weight: 550;
   border-radius: 999px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border, var(--line));
   background: var(--paper);
   color: var(--ink);
   font-variant-numeric: tabular-nums;
+  transition: border-color 120ms ease;
 }
 
 .datamap-chip:hover {
@@ -474,11 +481,19 @@
   max-height: calc(100vh - 185px);
   min-height: 440px;
   overflow: auto;
+  scroll-padding-top: 88px;
   border: 1px solid var(--line);
   border-radius: 6px;
   background: var(--paper);
   padding: 12px 14px 20px;
   scrollbar-width: thin;
+}
+
+.datamap-canvas-scroll:focus-visible,
+.datamap-sample-table-wrap:focus-visible,
+.datamap-schema-list-wrap:focus-visible,
+.datamap-ledger-table-wrap:focus-visible {
+  outline-offset: -3px;
 }
 
 .datamap-canvas {
@@ -573,6 +588,10 @@
   border-radius: 5px;
   color: var(--ink);
   box-shadow: 0 2px 4px color-mix(in srgb, var(--ink) 5%, transparent);
+}
+
+.datamap-column-header:focus-visible {
+  outline-offset: -2px;
 }
 
 .datamap-column-header.layer-original {
@@ -678,6 +697,7 @@
   align-items: stretch;
   min-width: 0;
   position: relative;
+  scroll-margin-top: 88px;
 }
 
 .datamap-tree-item.depth-0 {
@@ -751,6 +771,7 @@
   flex: 1;
   min-width: 0;
   padding: 0;
+  scroll-margin-top: 88px;
   background: var(--surface);
   border: 1px solid var(--line);
   border-left-width: 3px;
@@ -876,7 +897,21 @@
 }
 
 .datamap-node.is-dimmed {
-  opacity: 0.32;
+  opacity: 1;
+  background: var(--paper);
+  border-style: dashed;
+  border-color: var(--line);
+  border-left-color: color-mix(in srgb, var(--muted) 45%, var(--line));
+  box-shadow: none;
+}
+
+.datamap-node.is-dimmed .datamap-node-title {
+  color: var(--muted);
+  font-weight: 550;
+}
+
+.datamap-node.is-dimmed .datamap-node-desc {
+  color: var(--muted);
 }
 
 .datamap-role-badge {
@@ -1038,6 +1073,10 @@
   flex-direction: column;
   gap: 12px;
   min-width: 0;
+}
+
+.datamap-inspector-body[hidden] {
+  display: none;
 }
 
 .datamap-inspector-purpose {
@@ -1247,6 +1286,13 @@
   gap: 14px;
   flex-wrap: wrap;
   margin-bottom: 14px;
+}
+
+.datamap-ledger-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 .datamap-ledger-table-wrap {

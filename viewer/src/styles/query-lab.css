@@ -30,7 +30,7 @@
   min-height: 250px;
   resize: vertical;
   padding: 20px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border, var(--line));
   border-radius: 4px;
   background: var(--soft);
   color: var(--ink);
@@ -175,7 +175,7 @@
   gap: 8px;
   width: 100%;
   padding: 4px 7px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border, var(--line));
   border-radius: 4px;
   background: var(--surface);
   color: var(--ink);

@@ -85,7 +85,6 @@ test(`${runNative ? 'real DocSpec execution' : 'retained DocSpec responses'}: re
     (r) => r.url().endsWith('/api/read') && r.request().method() === 'POST',
   );
   await page.goto(`${root}&tab=Data`);
-  await page.getByRole('button', { name: 'Open records', exact: true }).click();
   const read = await (await reading).json();
   expect(read.status).toBe('ok');
   expect(read.binding.versionId).toBe(versionId);
@@ -281,8 +280,6 @@ test('connected commerce preserves unsupported controls and all-view accessibili
         .click();
       if (tab === 'Data') {
         // Returning from other views retains the accepted page; only the first visit reads it.
-        if (width === 1440)
-          await page.getByRole('button', { name: 'Open records', exact: true }).click();
         await expect(page.getByRole('tabpanel').locator('.data-table tbody tr')).toHaveCount(3);
       }
       if (width === 390 && tab === 'Data')

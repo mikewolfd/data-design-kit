@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type {
   CatalogSnapshot,
   ExactBinding,
@@ -18,7 +19,9 @@ import {
 import { queryExport, queryResultMatches } from '../features/resource-details';
 import { EvidenceRecord } from './EvidenceRecord';
 import { Notice, Raw, Value } from './Primitives';
-import { ResultTable } from './ResultTable';
+import { FollowupSlotContext, ResultTable } from './ResultTable';
+
+const openFollowupClosers: (() => void)[] = [];
 
 /** A publisher's ready-to-run question, with exact inputs visible and ordinary query admission. */
 export function WorkflowQuery({
@@ -42,6 +45,7 @@ export function WorkflowQuery({
   const [loading, setLoading] = useState(false);
   const controller = useRef<AbortController>(null);
   const completion = useRef<HTMLDivElement>(null);
+  const userSubmittedRef = useRef(false);
   const id = useId();
   const recipe = snapshot.catalog.recipes.find(({ id }) => id === workflow.recipeId);
   const properties = objectOf(recipe?.parameters.properties);
@@ -99,8 +103,10 @@ export function WorkflowQuery({
     }
   }, [active, loading]);
   useEffect(() => {
-    if (received || error) completion.current?.focus({ preventScroll: false });
-  }, [received, error]);
+    if ((received || error) && (depth === 0 || userSubmittedRef.current)) {
+      completion.current?.focus({ preventScroll: false });
+    }
+  }, [received, error, depth]);
   const result = received?.result;
   return (
     <section className="workflow-query" aria-label={workflow.title}>
@@ -109,6 +115,7 @@ export function WorkflowQuery({
       <form
         onSubmit={(event) => {
           event.preventDefault();
+          userSubmittedRef.current = true;
           void run();
         }}
       >
@@ -169,6 +176,7 @@ export function WorkflowQuery({
                 {result.rows.length} {result.rows.length === 1 ? 'record' : 'records'} returned
               </h3>
               <button
+                type="button"
                 onClick={() => {
                   try {
                     downloadJson(
@@ -187,6 +195,7 @@ export function WorkflowQuery({
               <ResultTable
                 rows={result.rows}
                 columns={result.columns}
+                regionLabel={`${workflow.title}${depth > 0 ? ` (follow-up level ${depth + 1})` : ''}; scroll horizontally for more fields`}
                 renderRecord={
                   binding
                     ? (row) => (
@@ -244,11 +253,15 @@ export function RecordPresentation({
   const dataset = snapshot.catalog.datasets.find(({ id }) => id === binding.datasetId);
   const fields = dataset ? (snapshot.definitions[dataset.alias]?.properties ?? []) : [];
   const [opened, setOpened] = useState<string>();
+  const followupSlot = useContext(FollowupSlotContext);
+  const sheetRef = useRef<HTMLElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+
   useEffect(() => {
     setOpened(undefined);
   }, [row]);
+
   const actions = (metadata?.rowActions ?? []).map((action) => ({
     action,
     result: resolveRowAction(snapshot, row, action, {
@@ -257,11 +270,107 @@ export function RecordPresentation({
     }),
   }));
   const selected = actions.find(({ action }) => action.id === opened);
+  const isSheetOpen =
+    Boolean(selected) &&
+    (selected?.result.kind === 'recipe' || selected?.result.kind === 'join_explanation');
+
+  const closeFollowup = useCallback(() => {
+    setOpened(undefined);
+    requestAnimationFrame(() => {
+      if (trigger.current?.isConnected) trigger.current.focus();
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!isSheetOpen || !active) return;
+    openFollowupClosers.push(closeFollowup);
+    const frame = requestAnimationFrame(() => {
+      closeButton.current?.focus({ preventScroll: true });
+      sheetRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+    });
+    const onDocumentKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (openFollowupClosers[openFollowupClosers.length - 1] !== closeFollowup) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeFollowup();
+    };
+    document.addEventListener('keydown', onDocumentKeyDown);
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener('keydown', onDocumentKeyDown);
+      const idx = openFollowupClosers.lastIndexOf(closeFollowup);
+      if (idx >= 0) openFollowupClosers.splice(idx, 1);
+    };
+  }, [isSheetOpen, active, closeFollowup]);
+
   const readable =
     metadata?.readableFields?.flatMap((name) => {
       const value = exactObjectField(row, name);
       return typeof value === 'string' && value.length ? [{ name, value }] : [];
     }) ?? [];
+
+  const followupPanel =
+    selected?.result.kind === 'recipe' ? (
+      <section
+        ref={sheetRef}
+        className={
+          depth === 0 ? 'related-lookup related-lookup-sheet' : 'related-lookup related-lookup-nested'
+        }
+        aria-label={depth === 0 ? 'Related record lookup' : `Related record lookup (level ${depth + 1})`}
+      >
+        <div className="related-lookup-bar">
+          <button
+            ref={closeButton}
+            type="button"
+            className="related-lookup-back"
+            onClick={closeFollowup}
+          >
+            <span aria-hidden="true">← </span>Return to this record
+          </button>
+          <span className="related-lookup-crumb">
+            {depth > 0 ? `Follow-up level ${depth + 1}` : 'Follow-up investigation'} ·{' '}
+            <strong>{selected.action.label}</strong>
+          </span>
+        </div>
+        <WorkflowQuery
+          key={`${opened}:${JSON.stringify(selected.result.parameters)}`}
+          snapshot={snapshot}
+          workflow={selected.result.workflow}
+          initialParameters={selected.result.parameters}
+          autoRun
+          active={active}
+          depth={depth + 1}
+        />
+      </section>
+    ) : selected?.result.kind === 'join_explanation' ? (
+      <section
+        ref={sheetRef}
+        className={
+          depth === 0 ? 'related-lookup related-lookup-sheet' : 'related-lookup related-lookup-nested'
+        }
+        aria-label={depth === 0 ? 'Join rule provenance' : `Join rule provenance (level ${depth + 1})`}
+      >
+        <div className="related-lookup-bar">
+          <button
+            ref={closeButton}
+            type="button"
+            className="related-lookup-back"
+            onClick={closeFollowup}
+          >
+            <span aria-hidden="true">← </span>Return to this record
+          </button>
+          <span className="related-lookup-crumb">
+            Join provenance · <strong>{selected.action.label}</strong>
+          </span>
+        </div>
+        <div className="join-details">
+          <p className="eyebrow">Join explanation &amp; rule provenance</p>
+          <Raw label="Join explanation" value={selected.result.explanation} />
+        </div>
+      </section>
+    ) : null;
+
   return (
     <>
       {!!actions.length && (
@@ -282,11 +391,12 @@ export function RecordPresentation({
               ) : (
                 <>
                   <button
+                    type="button"
                     disabled={result.kind === 'unavailable' || depth >= 4}
+                    aria-expanded={opened === action.id}
                     onClick={(event) => {
                       trigger.current = event.currentTarget;
                       setOpened(action.id);
-                      setTimeout(() => closeButton.current?.focus(), 0);
                     }}
                   >
                     {action.label}
@@ -301,82 +411,10 @@ export function RecordPresentation({
           ))}
         </div>
       )}
-      {selected?.result.kind === 'recipe' && (
-        <section
-          className={
-            depth === 0 ? 'related-lookup related-lookup-sheet' : 'related-lookup related-lookup-nested'
-          }
-          aria-label="Related record lookup"
-          onKeyDown={(event) => {
-            if (event.key === 'Escape') {
-              event.stopPropagation();
-              setOpened(undefined);
-              trigger.current?.focus();
-            }
-          }}
-        >
-          <div className="related-lookup-bar">
-            <button
-              ref={closeButton}
-              className="related-lookup-back"
-              onClick={() => {
-                setOpened(undefined);
-                trigger.current?.focus();
-              }}
-            >
-              <span aria-hidden="true">← </span>Return to this record
-            </button>
-            <span className="related-lookup-crumb">
-              {depth > 0 ? `Follow-up level ${depth + 1}` : 'Follow-up investigation'} ·{' '}
-              <strong>{selected.action.label}</strong>
-            </span>
-          </div>
-          <WorkflowQuery
-            key={`${opened}:${JSON.stringify(selected.result.parameters)}`}
-            snapshot={snapshot}
-            workflow={selected.result.workflow}
-            initialParameters={selected.result.parameters}
-            autoRun
-            active={active}
-            depth={depth + 1}
-          />
-        </section>
-      )}
-      {selected?.result.kind === 'join_explanation' && (
-        <section
-          className={
-            depth === 0 ? 'related-lookup related-lookup-sheet' : 'related-lookup related-lookup-nested'
-          }
-          aria-label="Join rule provenance"
-          onKeyDown={(event) => {
-            if (event.key === 'Escape') {
-              event.stopPropagation();
-              setOpened(undefined);
-              trigger.current?.focus();
-            }
-          }}
-        >
-          <div className="related-lookup-bar">
-            <button
-              ref={closeButton}
-              className="related-lookup-back"
-              onClick={() => {
-                setOpened(undefined);
-                trigger.current?.focus();
-              }}
-            >
-              <span aria-hidden="true">← </span>Return to this record
-            </button>
-            <span className="related-lookup-crumb">
-              Join provenance · <strong>{selected.action.label}</strong>
-            </span>
-          </div>
-          <div className="join-details">
-            <p className="eyebrow">Join explanation &amp; rule provenance</p>
-            <Raw label="Join explanation" value={selected.result.explanation} />
-          </div>
-        </section>
-      )}
+      {followupPanel &&
+        (depth === 0 && followupSlot && typeof document !== 'undefined'
+          ? createPortal(followupPanel, followupSlot)
+          : followupPanel)}
       {readable.map(({ name, value }) => (
         <section className="readable-record" key={name}>
           <h4>{fields.find((field) => field.name === name)?.businessName ?? words(name)}</h4>

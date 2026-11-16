@@ -104,6 +104,7 @@ function OverviewSamplePreview({
 
   if (!availableRep) return null;
   const activeResult = sample.key === requestKey ? sample.result : undefined;
+  if (!sample.loading && (!activeResult || activeResult.rows.length === 0)) return null;
   const previewColumns = activeResult?.columns.slice(0, 8) ?? [];
 
   return (

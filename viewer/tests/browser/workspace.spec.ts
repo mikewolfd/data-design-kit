@@ -21,12 +21,10 @@ test('discovery opens no rows; exact numbers, missing, null and empty survive pa
     if (r.url().endsWith('/api/read')) rows.push(r.url());
   });
   await open(page);
-  expect(rows).toHaveLength(0);
+  await expect(page.getByRole('heading', { name: 'Sample records', exact: true })).toBeVisible();
   await page.getByRole('tab', { name: 'View data', exact: true }).click();
-  const openRecords = page.getByRole('button', { name: 'Open records', exact: true });
-  await expect(openRecords).toBeVisible();
-  expect(rows).toHaveLength(0);
-  await openRecords.click();
+  await expect(page.getByRole('button', { name: 'Inspect record 01', exact: true })).toBeVisible();
+  expect(rows.length).toBeGreaterThan(0);
   await expect(page.getByRole('cell', { name: '9007199254740993', exact: true })).toBeVisible();
   await expect(page.getByRole('cell', { name: '0.200000000000000001', exact: true })).toBeVisible();
   await expect(page.getByRole('cell', { name: 'missing', exact: true }).first()).toBeVisible();
@@ -64,7 +62,6 @@ test('page search preserves original positions, exact values and the selected re
     if (request.url().endsWith('/api/read')) reads++;
   });
   await open(page, 'Data');
-  await page.getByRole('button', { name: 'Open records', exact: true }).click();
   await page.getByRole('button', { name: 'Next →', exact: true }).click();
   const search = page.getByRole('searchbox', { name: 'Search this page', exact: true });
   const count = page.locator('.result-search-count');
@@ -120,7 +117,6 @@ test('page search preserves original positions, exact values and the selected re
 
 test('exact decimal filtering and error retry keep request context', async ({ page }) => {
   await open(page, 'Data');
-  await page.getByRole('button', { name: 'Open records', exact: true }).click();
   await expect(page.getByRole('cell', { name: '9007199254740993', exact: true })).toBeVisible();
   await page.getByRole('combobox', { name: 'Field', exact: true }).selectOption('concentration');
   await page.getByRole('combobox', { name: 'Value type', exact: true }).selectOption('number');
@@ -193,7 +189,6 @@ test('historical relationship navigation keeps target version and release', asyn
   expect(new URL(page.url()).searchParams.get('version')).toMatch(/stations:v1$/);
   expect(new URL(page.url()).searchParams.get('release')).toBeTruthy();
   await page.getByRole('tab', { name: 'View data', exact: true }).click();
-  await page.getByRole('button', { name: 'Open records', exact: true }).click();
   await expect(page.locator('.data-table')).toContainText('historical');
 });
 
@@ -282,8 +277,6 @@ test('keyboard tab activation, no console errors and desktop accessibility', asy
   await expect(page.getByRole('tabpanel', { name: 'Overview' })).toBeVisible();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('tabpanel', { name: 'View data' })).toBeVisible();
-  await page.getByRole('button', { name: 'Open records', exact: true }).focus();
-  await page.keyboard.press('Enter');
   await expect(page.getByRole('cell', { name: '9007199254740993', exact: true })).toBeVisible();
   expect(
     (
@@ -300,7 +293,6 @@ for (const width of [390, 320])
     await page.setViewportSize({ width, height: 844 });
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await open(page, 'Data');
-    await page.getByRole('button', { name: 'Open records', exact: true }).click();
     await expect(page.getByRole('cell', { name: '9007199254740993', exact: true })).toBeVisible();
     for (const control of [
       page.getByRole('combobox', { name: 'Catalog', exact: true }),
@@ -340,9 +332,8 @@ test('real application catalogs preserve discovery-only scope', async ({ page, r
     expect(data.capabilities.query).toBe(false);
     if (id === 'spicy-regs') {
       expect(data.catalog.versions).toHaveLength(0);
-      await expect(
-        page.getByText('Records are not available in this portal', { exact: true }),
-      ).toBeVisible();
+      await expect(page.getByText('Schema & lineage only', { exact: true })).toBeVisible();
+      await expect(page.getByRole('tab', { name: 'View data', exact: true })).toHaveCount(0);
     } else expect(data.catalog.datasets.length).toBeGreaterThanOrEqual(23);
   }
 });
@@ -431,6 +422,7 @@ test('nested scalar-list paths and source discovery retain their meaning', async
   await expect(page.getByRole('navigation', { name: 'Datasets' }).getByRole('button')).toHaveCount(
     2,
   );
+  await page.locator('.sidebar-filters > summary').click();
   await expect(page.getByRole('combobox', { name: 'Source capture', exact: true })).toBeVisible();
 });
 
@@ -465,7 +457,6 @@ test('unknown pagination stays explicit and long nested values keep accessible s
     await route.fulfill({ response, json: value });
   });
   await open(page, 'Data');
-  await page.getByRole('button', { name: 'Open records', exact: true }).click();
   await expect(page.getByText('More records: unknown', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Inspect record 01', exact: true }).click();
   await expect(

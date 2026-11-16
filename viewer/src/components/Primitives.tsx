@@ -74,7 +74,9 @@ export function Raw({ value, label = 'View exact record' }: { value: unknown; la
       <summary>{label}</summary>
       {open && (
         <>
-          <pre>{raw.slice(0, 131072)}</pre>
+          <pre tabIndex={0} aria-label={label}>
+            {raw.slice(0, 131072)}
+          </pre>
           {raw.length > 131072 && (
             <p className="muted">
               Preview limited to 131,072 characters. The full value is not shown here.

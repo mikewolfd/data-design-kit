@@ -118,6 +118,28 @@ export default function Workspace({
   const [catalogError, setCatalogError] = useState('');
   const titleRef = useRef<HTMLHeadingElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const shareRef = useRef<HTMLDivElement>(null);
+  const shareButtonRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!exportOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setExportOpen(false);
+        shareButtonRef.current?.focus();
+      }
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (shareRef.current && !shareRef.current.contains(event.target as Node)) {
+        setExportOpen(false);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('pointerdown', onPointerDown);
+    };
+  }, [exportOpen]);
   function navigate(change: Partial<Route>, replace = false) {
     setRoute((old) => {
       const next = { ...old, ...change };
@@ -296,6 +318,7 @@ export default function Workspace({
       release: '',
       recipe: '',
       guide: '',
+      layer: '',
       tab: 'Overview',
       view: 'datasets',
     });
@@ -338,6 +361,7 @@ export default function Workspace({
       release: releaseId || '',
       resource: '',
       recipe: '',
+      layer: '',
       tab: targetTab,
       view: 'datasets',
     });
@@ -419,8 +443,9 @@ export default function Workspace({
   const activeFilterCount =
     (availability !== 'all' ? 1 : 0) +
     (sourceFilter ? 1 : 0) +
+    (route.layer ? 1 : 0) +
     Object.values(facets).filter(Boolean).length;
-  const hasAnyFilter = activeFilterCount > 0 || Boolean(route.search) || Boolean(route.layer);
+  const hasAnyFilter = activeFilterCount > 0 || Boolean(route.search);
   const catalogOptions = catalogs.map((c) => (
     <option key={c.id} value={c.id}>
       {c.title}
@@ -443,7 +468,7 @@ export default function Workspace({
   return (
     <>
       <a className="skip-link" href="#workspace">
-        Skip to dataset
+        {isDataMapView ? 'Skip to data map' : 'Skip to dataset'}
       </a>
       <div className={isDataMapView ? 'app-layout is-datamap-view' : 'app-layout'}>
         {!isDataMapView && (
@@ -740,11 +765,7 @@ export default function Workspace({
               <div className="breadcrumb">
                 <span>{snapshot?.title || theme.brand.name}</span>
                 <span aria-hidden="true">/</span>
-                {hasStart ? (
-                  <button onClick={openStart}>Start with a question</button>
-                ) : (
-                  <span>Datasets</span>
-                )}
+                <span>{showStart ? 'Ask a question' : 'Datasets'}</span>
               </div>
             )}
             <div className="topbar-actions">
@@ -760,6 +781,7 @@ export default function Workspace({
                     onClick={() =>
                       navigate({
                         view: 'datasets',
+                        layer: '',
                         ...(showStart && !route.dataset && snapshot.catalog.datasets[0]
                           ? { dataset: snapshot.catalog.datasets[0].id }
                           : {}),
@@ -849,8 +871,15 @@ export default function Workspace({
               initialDatasetId={dataset?.id}
               activeLayerFilter={route.layer}
               onSelectLayerFilter={(layer) => navigate({ layer }, true)}
+              onFocusDataset={(id) =>
+                id === route.dataset
+                  ? undefined
+                  : navigate({ dataset: id, version: '', release: '', resource: '' }, true)
+              }
               onOpenDataset={(id, targetTab = 'Overview') =>
-                chooseDataset(id, undefined, undefined, targetTab)
+                id === dataset?.id
+                  ? navigate({ tab: targetTab, layer: '', view: 'datasets' })
+                  : chooseDataset(id, undefined, undefined, targetTab)
               }
             />
           ) : snapshot && dataset ? (
@@ -875,9 +904,7 @@ export default function Workspace({
                   <h1 ref={titleRef} tabIndex={-1}>
                     {titleOf(dataset)}
                   </h1>
-                  {summary && activeTab !== 'Overview' && (
-                    <p className="dataset-subtitle">{summary}</p>
-                  )}
+                  {summary && <p className="dataset-subtitle">{summary}</p>}
                   {!!metadata?.datasets.get(dataset.id)?.alternateNames?.length && (
                     <p className="dataset-subtitle">
                       {metadata.datasets.get(dataset.id)!.alternateNames!.map((name, index) => (
@@ -935,8 +962,9 @@ export default function Workspace({
                   >
                     View in Data map <span aria-hidden="true">↗</span>
                   </button>
-                  <div className="share-control">
+                  <div className="share-control" ref={shareRef}>
                     <button
+                      ref={shareButtonRef}
                       className="button secondary"
                       onClick={() => setExportOpen((v) => !v)}
                       aria-expanded={exportOpen}
@@ -994,7 +1022,7 @@ export default function Workspace({
                           })
                         }
                       >
-                        <option value="">Choose a data version</option>
+                        {!effectiveVersion && <option value="">Choose a data version</option>}
                         {versionOptions.map((choice) => (
                           <option value={choice.id} key={choice.id}>
                             {versionChoiceLabel(choice.id)}
@@ -1107,6 +1135,7 @@ export default function Workspace({
                   activeTab,
                 ])}
                 tab={activeTab}
+                availableTabs={visibleTabs}
               >
                 {activeTab === 'Overview' && (
                   <Overview
@@ -1185,11 +1214,14 @@ export default function Workspace({
               </footer>
             </div>
           ) : snapshot ? (
-            <Notice title="Dataset unavailable">
-              {route.dataset
-                ? 'The dataset in this link is not disclosed by this catalog. Choose a dataset from the list.'
-                : 'This catalog contains no datasets.'}
-            </Notice>
+            <div className="empty-workspace-state">
+              <h1>{route.dataset ? 'Dataset unavailable' : 'No datasets in this catalog'}</h1>
+              <Notice title="Dataset unavailable">
+                {route.dataset
+                  ? 'The dataset in this link is not disclosed by this catalog. Choose a dataset from the list.'
+                  : 'This catalog contains no datasets.'}
+              </Notice>
+            </div>
           ) : null}
         </main>
       </div>

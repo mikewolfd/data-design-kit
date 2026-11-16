@@ -1,7 +1,17 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  createContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import type { ExactObject } from '../domain/types';
 import { exactObjectEntries, exactObjectField, isExactNumber, isObject } from '../domain/exact';
 import { Value } from './Primitives';
+
+export const FollowupSlotContext = createContext<HTMLElement | null>(null);
 
 /** Search scalar values without changing exact numbers, source keys or nested occurrences. */
 function searchableValues(value: unknown): string[] {
@@ -17,17 +27,20 @@ export function ResultTable({
   columns,
   positions,
   caption = 'Records returned by this request',
+  regionLabel,
   renderRecord,
 }: {
   rows: ExactObject[];
   columns: string[];
   positions?: number[];
   caption?: string;
+  regionLabel?: string;
   renderRecord?: (row: ExactObject) => ReactNode;
 }) {
   const searchId = useId();
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<number | undefined>();
+  const [followupSlot, setFollowupSlot] = useState<HTMLDivElement | null>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -86,7 +99,7 @@ export function ResultTable({
         className="table-scroll"
         tabIndex={0}
         role="region"
-        aria-label="Data records; scroll horizontally for more fields"
+        aria-label={regionLabel ?? `${caption}; scroll horizontally for more fields`}
       >
         <table className="data-table">
           <caption className="sr-only">{caption}</caption>
@@ -169,10 +182,13 @@ export function ResultTable({
           </div>
           <p className="muted">Each listed item is kept separately, including repeated values.</p>
           <div key={selected}>
-            {renderRecord ? renderRecord(rows[selected]) : <Value value={rows[selected]} full />}
+            <FollowupSlotContext.Provider value={followupSlot}>
+              {renderRecord ? renderRecord(rows[selected]) : <Value value={rows[selected]} full />}
+            </FollowupSlotContext.Provider>
           </div>
         </section>
       )}
+      <div className="result-followup-slot" ref={setFollowupSlot} />
     </div>
   );
 }

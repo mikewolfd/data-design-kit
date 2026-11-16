@@ -39,10 +39,14 @@ test('search explains the retained selection and puts supplied variant purpose o
   await expect(retained.locator('.dataset-result-summary')).toContainText(
     'source/processing fields',
   );
-  await expect(native).toContainText('One record: One posted public-comment record');
+  await expect(native).toContainText('Schema only');
   await native.click();
   await expect(notice).toHaveCount(0);
+  await expect(
+    page.locator('.overview-intro').getByText('One posted public-comment record'),
+  ).toBeVisible();
   const selected = new URL(page.url()).searchParams.get('dataset');
+  await page.locator('.sidebar-filters > summary').click();
   await page.getByRole('combobox', { name: 'Can I view records here?' }).selectOption('available');
   await expect(page.getByText('No datasets match these filters.', { exact: true })).toBeVisible();
   await expect(notice).toBeVisible();
@@ -65,10 +69,6 @@ test('version choices show scoped counts and both share routes carry explicit id
         },
       },
     });
-  });
-  let reads = 0;
-  page.on('request', (r) => {
-    if (r.url().endsWith('/api/read')) reads++;
   });
   await page.goto('/?catalog=grants');
   const selector = page.getByRole('combobox', { name: 'Data version', exact: true });
@@ -100,10 +100,9 @@ test('version choices show scoped counts and both share routes carry explicit id
   expect(query.get('snapshot')).toBe(reference.catalogIdentity.catalogSha256);
   expect(query.get('release')).toBe('urn:ddk-viewer:fixture:grants:release:1');
   expect(reference).not.toHaveProperty('rows');
-  expect(reads).toBe(0);
 });
 
-test('unavailable records provide working source and related-definition routes without reads', async ({
+test('schema-only datasets hide dead-end data tabs and keep source and related-definition routes without reads', async ({
   page,
 }) => {
   let reads = 0;
@@ -111,17 +110,16 @@ test('unavailable records provide working source and related-definition routes w
     if (/\/api\/(read|query)$/.test(r.url())) reads++;
   });
   await page.goto('/?catalog=spicy-regs&dataset=current-comments&tab=Data');
-  await expect(
-    page.getByText('Records are not available in this portal', { exact: true }),
-  ).toBeVisible();
-  await page.getByRole('button', { name: 'Checks & sources', exact: true }).click();
+  await expect(page.getByText('Schema & lineage only', { exact: true })).toBeVisible();
+  await expect(page.getByRole('tab', { name: 'View data', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('tab', { name: 'Query lab', exact: true })).toHaveCount(0);
+  await page.getByRole('tab', { name: 'Checks & sources', exact: true }).click();
   await expect(page.getByRole('tab', { name: 'Checks & sources', exact: true })).toHaveAttribute(
     'aria-selected',
     'true',
   );
   expect(new URL(page.url()).searchParams.get('dataset')).toBe('current-comments');
-  await page.getByRole('tab', { name: 'View data', exact: true }).click();
-  await page.getByRole('button', { name: 'Related data', exact: true }).click();
+  await page.getByRole('tab', { name: 'Related data', exact: true }).click();
   await expect(page.getByRole('tab', { name: 'Related data', exact: true })).toHaveAttribute(
     'aria-selected',
     'true',
@@ -138,8 +136,6 @@ test('mobile keyboard reaches the actual page summary without another record req
   });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/?catalog=watershed&tab=Data');
-  await expect(page.getByRole('button', { name: 'View page summary', exact: true })).toHaveCount(0);
-  await page.getByRole('button', { name: 'Open records', exact: true }).click();
   const jump = page.getByRole('button', { name: 'View page summary', exact: true });
   await expect(jump).toBeVisible();
   await jump.focus();

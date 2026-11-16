@@ -14,11 +14,13 @@ const MAX_RETAINED_PANELS = 6;
 export function RetainedTaskPanels({
   taskKey,
   tab,
+  availableTabs = [],
   children,
   active: parentActive = true,
 }: {
   taskKey: string;
   tab: string;
+  availableTabs?: readonly string[];
   children: ReactNode;
   active?: boolean;
 }) {
@@ -39,6 +41,7 @@ export function RetainedTaskPanels({
     }
     setLastKey(taskKey);
   }
+  const placeholderTabs = availableTabs.filter((name) => name !== tab);
   return (
     <>
       {evicted && (
@@ -56,8 +59,8 @@ export function RetainedTaskPanels({
             key={panel.key}
             role="tabpanel"
             tabIndex={active ? 0 : -1}
-            aria-labelledby={active ? `tab-${tab}` : undefined}
-            id={active ? `panel-${tab}` : undefined}
+            aria-labelledby={selected ? `tab-${tab}` : undefined}
+            id={selected ? `panel-${tab}` : undefined}
             className="tab-content"
             hidden={!active}
             inert={!active}
@@ -70,6 +73,15 @@ export function RetainedTaskPanels({
           </div>
         );
       })}
+      {placeholderTabs.map((name) => (
+        <div
+          key={`placeholder-${name}`}
+          id={`panel-${name}`}
+          role="tabpanel"
+          aria-labelledby={`tab-${name}`}
+          hidden
+        />
+      ))}
     </>
   );
 }
