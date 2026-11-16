@@ -6,7 +6,7 @@ import type {
   CatalogSnapshot,
 } from '../domain/types';
 import { datasetIntroduction, datasetRecordAccess } from './content';
-import { pathLabel, titleOf } from './display';
+import { titleOf } from './display';
 
 export const LAYER_ORDER = ['original', 'source', 'linked', 'answers'] as const;
 export type LayerId = (typeof LAYER_ORDER)[number];
@@ -61,6 +61,21 @@ export function isLayerId(value: string | null | undefined): value is LayerId {
 
 function normalizeDatasetRef(ref: string): string {
   return ref.startsWith('/') ? ref.slice(1) : ref;
+}
+
+function formatFieldPath(path: { field?: string; each?: boolean }[]): string {
+  return path
+    .map((step, index) => {
+      if ('each' in step && step.each) return '[]';
+      const name = step.field ?? '';
+      return index === 0 ? name : `.${name}`;
+    })
+    .join('');
+}
+
+function formatKeyTuple(paths: { field?: string; each?: boolean }[][]): string {
+  const parts = paths.map(formatFieldPath);
+  return parts.length > 1 ? `(${parts.join(', ')})` : (parts[0] ?? '');
 }
 
 /**
@@ -332,8 +347,8 @@ export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
       downstreamId: downstream.id,
       fromLayer: upstream.layer,
       toLayer: downstream.layer,
-      sourceFields: rel.source.paths.map(pathLabel).join(', '),
-      targetFields: rel.target.paths.map(pathLabel).join(', '),
+      sourceFields: formatKeyTuple(rel.source.paths),
+      targetFields: formatKeyTuple(rel.target.paths),
       cardinality: rel.cardinality,
       match: rel.match,
       meaning: rel.meaning,
@@ -387,7 +402,7 @@ export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
           datasetId: node.id,
           datasetTitle: node.title,
           layer: node.layer,
-          fieldPath: pathLabel(f.path),
+          fieldPath: formatFieldPath(f.path),
         });
       }
       const shortName = c.definition || c.concept.split(':').pop() || c.concept;

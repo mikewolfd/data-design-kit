@@ -444,10 +444,10 @@
   margin-right: 4px;
 }
 
-/* Main Split Workspace: 4-Column Flow Canvas + Focused Inspector */
+/* Main Split Workspace: Full-Width 4-Column Flow Canvas + Focused Inspector */
 .datamap-workbench {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 330px;
+  grid-template-columns: minmax(0, 1fr);
   gap: 18px;
   align-items: start;
 }
@@ -465,7 +465,7 @@
 
 .datamap-canvas {
   position: relative;
-  min-width: 860px;
+  min-width: 760px;
 }
 
 .datamap-svg-overlay {
@@ -518,11 +518,11 @@
   position: relative;
   z-index: 2;
   display: grid;
-  grid-template-columns: minmax(168px, 0.9fr) minmax(230px, 1.25fr) minmax(185px, 1fr) minmax(
-      185px,
-      1fr
+  grid-template-columns: minmax(145px, 0.85fr) minmax(205px, 1.25fr) minmax(165px, 0.95fr) minmax(
+      165px,
+      0.95fr
     );
-  gap: 34px;
+  gap: 26px;
   align-items: start;
 }
 
@@ -887,16 +887,22 @@
   text-decoration: underline;
 }
 
-@media (max-width: 1220px) {
-  .datamap-strata-strip {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+@media (min-width: 1580px) {
   .datamap-workbench {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) 330px;
   }
+}
+
+@media (max-width: 1579px) {
   .datamap-inspector {
     position: static;
     max-height: none;
+  }
+}
+
+@media (max-width: 1120px) {
+  .datamap-strata-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
