@@ -1,6 +1,7 @@
 import type {
   CatalogConcept,
   CatalogDataset,
+  CatalogField,
   CatalogRecipe,
   CatalogRelationship,
   CatalogSnapshot,
@@ -78,6 +79,44 @@ function formatKeyTuple(paths: { field?: string; each?: boolean }[][]): string {
   return parts.length > 1 ? `(${parts.join(', ')})` : (parts[0] ?? '');
 }
 
+function compactTypeLabel(prop: CatalogField): string {
+  const phys = typeof prop.physicalType === 'string' ? prop.physicalType.toUpperCase() : '';
+  const log = typeof prop.logicalType === 'string' ? prop.logicalType.toLowerCase() : '';
+  if (phys.startsWith('STRUCT') && phys.endsWith('[]')) return 'struct[]';
+  if (phys.endsWith('[]') || log === 'array') return 'array';
+  if (phys === 'BIGINT') return 'int64';
+  if (phys === 'INTEGER' || phys === 'SMALLINT') return 'int32';
+  if (phys.startsWith('DECIMAL') || phys === 'DOUBLE') return 'num';
+  if (phys === 'BOOLEAN' || log === 'boolean') return 'bool';
+  if (phys === 'DATE' || log === 'date') return 'date';
+  if (phys.includes('TIMESTAMP') || log === 'timestamp') return 'ts';
+  if (phys === 'JSON' || log === 'object') return 'json';
+  if (log === 'integer') return 'int';
+  if (log === 'number') return 'num';
+  return 'str';
+}
+
+export function formatSampleValue(val: unknown, maxLen = 28): string {
+  if (val === null || val === undefined) return 'null';
+  let text: string;
+  if (typeof val === 'string') {
+    // Format 64-char hex digests compactly so both prefix and suffix are readable
+    if (/^[0-9a-f]{64}$/i.test(val)) {
+      return `${val.slice(0, 8)}…${val.slice(-4)}`;
+    }
+    text = val;
+  } else if (typeof val === 'number' || typeof val === 'boolean') {
+    return String(val);
+  } else {
+    try {
+      text = JSON.stringify(val);
+    } catch {
+      text = String(val);
+    }
+  }
+  return text.length > maxLen ? `${text.slice(0, maxLen - 1)}…` : text;
+}
+
 /**
  * Determine which architectural stratum (L0–L3) a dataset belongs to.
  * Uses explicit multi-layer namespace prefixes (`original/`, `source/`, `linked/`, `answers/`)
@@ -93,7 +132,6 @@ export function datasetLayer(snapshot: CatalogSnapshot, dataset: CatalogDataset)
   if (dataset.role === 'evidence') {
     return dataset.origin === 'publisher' ? 'original' : 'linked';
   }
-  // For derived tables in a flat catalog, check whether downstream recipes/productions read it
   const fedDownstream =
     snapshot.catalog.recipes.some(
       (r) =>
@@ -149,6 +187,17 @@ export function datasetFamily(snapshot: CatalogSnapshot, dataset: CatalogDataset
   return { id: `layer-${layer}`, label: LAYER_META[layer].title };
 }
 
+export type DataMapColumnPreview = {
+  name: string;
+  typeLabel: string;
+  fullType: string;
+  isPrimaryKey: boolean;
+  required: boolean;
+  description?: string;
+  examples: unknown[];
+  formattedExamples: string[];
+};
+
 export type DataMapNode = {
   id: string;
   alias: string;
@@ -163,6 +212,8 @@ export type DataMapNode = {
   role?: string;
   fieldCount: number;
   primaryKeys: string[];
+  columns: DataMapColumnPreview[];
+  schemaSampleRows: Record<string, string>[];
   accessState: string;
   concepts: string[];
   dataset: CatalogDataset;
@@ -175,13 +226,15 @@ export type DataMapEdge = {
   kind: DataMapEdgeKind;
   fromId: string;
   toId: string;
-  /** Ordered left-to-right flow endpoint (upstream lower layer -> downstream higher layer). */
+  /** Ordered upstream (source/parent hub) -> downstream (dependent/child view). */
   upstreamId: string;
   downstreamId: string;
   fromLayer: LayerId;
   toLayer: LayerId;
   sourceFields: string;
   targetFields: string;
+  upstreamFields: string;
+  downstreamFields: string;
   cardinality?: string;
   match?: string;
   meaning: string;
@@ -244,9 +297,40 @@ export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
     const intro = datasetIntroduction(snapshot, ds);
     const def = snapshot.definitions?.[ds.alias];
     const props = def?.properties ?? [];
-    const pks = props
-      .filter((p) => p.primaryKey === true)
-      .map((p) => p.name);
+    const pks = props.filter((p) => p.primaryKey === true).map((p) => p.name);
+
+    const columns: DataMapColumnPreview[] = props.map((p) => {
+      const rawExamples = Array.isArray(p.examples) ? (p.examples as unknown[]) : [];
+      return {
+        name: p.name,
+        typeLabel: compactTypeLabel(p),
+        fullType: String(p.physicalType || p.logicalType || 'string'),
+        isPrimaryKey: p.primaryKey === true,
+        required: p.required === true,
+        description: typeof p.description === 'string' ? p.description : undefined,
+        examples: rawExamples,
+        formattedExamples: rawExamples.map((v) => formatSampleValue(v, 36)),
+      };
+    });
+
+    // Assemble coherent schema sample rows when ODCS examples are present on columns
+    const maxSampleCount = columns.reduce((acc, c) => Math.max(acc, c.examples.length), 0);
+    const sampleRowCount = Math.min(2, maxSampleCount);
+    const schemaSampleRows: Record<string, string>[] = [];
+    for (let rIdx = 0; rIdx < sampleRowCount; rIdx += 1) {
+      const row: Record<string, string> = {};
+      for (const col of columns) {
+        const val =
+          col.examples[rIdx] !== undefined
+            ? col.examples[rIdx]
+            : col.examples[0] !== undefined
+              ? col.examples[0]
+              : undefined;
+        row[col.name] = val !== undefined ? formatSampleValue(val, 44) : '—';
+      }
+      schemaSampleRows.push(row);
+    }
+
     const shortAlias = ds.alias.includes('/') ? ds.alias.split('/').slice(1).join('/') : ds.alias;
     const concepts = [...(conceptMap.get(ds.alias) ?? conceptMap.get(ds.id) ?? [])];
     const node: DataMapNode = {
@@ -263,6 +347,8 @@ export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
       role: ds.role,
       fieldCount: props.length,
       primaryKeys: pks,
+      columns,
+      schemaSampleRows,
       accessState: datasetRecordAccess(snapshot, ds).state,
       concepts,
       dataset: ds,
@@ -329,14 +415,19 @@ export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
     const tgtNode = resolveDatasetNode(rel.target.dataset, nodeById, nodeByAlias);
     if (!tgtNode || tgtNode.id === srcNode.id) continue;
 
-    // In DDK, foreign keys often point from a higher/child table (e.g. linked/rulemakings or comments)
-    // to a lower/parent table (e.g. source/regulations-dockets). Normalize left-to-right dataflow
-    // so upstream is the lower stratum (or parent target when in the same stratum).
+    // Across layers: lower layer rank (L0 < L1 < L2 < L3) is always upstream.
+    // Within the same layer: DDK relationships declare the child/referencing dataset as `source`
+    // and the parent/referenced hub dataset (e.g. `originals`, `congress-bills`, `members`, `meetings`)
+    // as `target` (except explicit `one_to_many`).
     const srcRank = layerRank(srcNode.layer);
     const tgtRank = layerRank(tgtNode.layer);
-    const targetIsUpstream = tgtRank < srcRank || (tgtRank === srcRank && rel.cardinality === 'many_to_one');
+    const targetIsUpstream =
+      tgtRank < srcRank || (tgtRank === srcRank && rel.cardinality !== 'one_to_many');
     const upstream = targetIsUpstream ? tgtNode : srcNode;
     const downstream = targetIsUpstream ? srcNode : tgtNode;
+
+    const srcFields = formatKeyTuple(rel.source.paths);
+    const tgtFields = formatKeyTuple(rel.target.paths);
 
     edges.push({
       id: rel.id,
@@ -347,8 +438,10 @@ export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
       downstreamId: downstream.id,
       fromLayer: upstream.layer,
       toLayer: downstream.layer,
-      sourceFields: formatKeyTuple(rel.source.paths),
-      targetFields: formatKeyTuple(rel.target.paths),
+      sourceFields: srcFields,
+      targetFields: tgtFields,
+      upstreamFields: targetIsUpstream ? tgtFields : srcFields,
+      downstreamFields: targetIsUpstream ? srcFields : tgtFields,
       cardinality: rel.cardinality,
       match: rel.match,
       meaning: rel.meaning,
@@ -380,6 +473,8 @@ export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
         toLayer: outNode.layer,
         sourceFields: paramAlias,
         targetFields: outNode.shortAlias,
+        upstreamFields: paramAlias,
+        downstreamFields: outNode.shortAlias,
         cardinality: 'sql_derivation',
         match: recipe.dialect,
         meaning: recipe.title || `Derived by SQL recipe (${recipe.sql})`,
@@ -429,6 +524,171 @@ export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
   };
 }
 
+export type HierarchicalNodeItem = {
+  node: DataMapNode;
+  /** Depth inside this tier/shelf tree: 0 = Tier Root/Hub, 1 = direct child, 2 = grandchild */
+  depth: number;
+  parentNode?: DataMapNode;
+  parentEdge?: DataMapEdge;
+  isLastSibling: boolean;
+  /** Number of transitive dependents inside the same tier/shelf */
+  intraDescendantCount: number;
+  /** Total direct downstream dependents across all layers */
+  totalDownstreamCount: number;
+  /** Other upstream parents (from earlier layers or sibling shelves/hubs) */
+  otherUpstreamSources: { id: string; title: string; layer: LayerId; joinKey: string }[];
+};
+
+/**
+ * Arrange nodes within a tier (or L1 Source Family shelf) into an explicit parent -> child
+ * dependency tree so foundational hub tables (like `originals`, `congress-bills`, `members`,
+ * `reference-committees`, `meetings`, `dockets`) appear at the top of their tree with their
+ * dependent child and grandchild tables indented hierarchically underneath.
+ */
+export function arrangeHierarchicalGroup(
+  groupNodes: DataMapNode[],
+  graph: DataMapGraph,
+): HierarchicalNodeItem[] {
+  if (groupNodes.length === 0) return [];
+  const groupIds = new Set(groupNodes.map((n) => n.id));
+  const nodeMap = new Map(groupNodes.map((n) => [n.id, n]));
+
+  // Global downstream count per node (for hub prominence tie-breaking)
+  const globalDownCount = new Map<string, number>();
+  for (const e of graph.edges) {
+    globalDownCount.set(e.upstreamId, (globalDownCount.get(e.upstreamId) ?? 0) + 1);
+  }
+
+  // Intra-group parent -> child edges
+  const intraParents = new Map<string, DataMapEdge[]>();
+  const intraOutCount = new Map<string, number>();
+  for (const e of graph.edges) {
+    if (groupIds.has(e.upstreamId) && groupIds.has(e.downstreamId) && e.upstreamId !== e.downstreamId) {
+      const list = intraParents.get(e.downstreamId) ?? [];
+      list.push(e);
+      intraParents.set(e.downstreamId, list);
+      intraOutCount.set(e.upstreamId, (intraOutCount.get(e.upstreamId) ?? 0) + 1);
+    }
+  }
+
+  // Compute longest acyclic depth within the group (cycle-safe)
+  const depthMemo = new Map<string, number>();
+  const visiting = new Set<string>();
+  function computeDepth(id: string): number {
+    if (depthMemo.has(id)) return depthMemo.get(id)!;
+    if (visiting.has(id)) return 0;
+    visiting.add(id);
+    let maxParentDepth = -1;
+    for (const edge of intraParents.get(id) ?? []) {
+      const pDepth = computeDepth(edge.upstreamId);
+      if (pDepth > maxParentDepth) maxParentDepth = pDepth;
+    }
+    visiting.delete(id);
+    const d = Math.min(3, maxParentDepth + 1);
+    depthMemo.set(id, d);
+    return d;
+  }
+  for (const n of groupNodes) computeDepth(n.id);
+
+  // Assign each non-root node to a single primary tree parent (deepest acyclic parent, tie-broken by hub degree)
+  const primaryParentEdge = new Map<string, DataMapEdge>();
+  const childrenByParent = new Map<string, DataMapNode[]>();
+  const roots: DataMapNode[] = [];
+
+  for (const n of groupNodes) {
+    const myDepth = depthMemo.get(n.id) ?? 0;
+    const candidates = (intraParents.get(n.id) ?? []).filter(
+      (e) => (depthMemo.get(e.upstreamId) ?? 0) < myDepth,
+    );
+    if (candidates.length === 0) {
+      roots.push(n);
+      continue;
+    }
+    candidates.sort((a, b) => {
+      const dDiff = (depthMemo.get(b.upstreamId) ?? 0) - (depthMemo.get(a.upstreamId) ?? 0);
+      if (dDiff !== 0) return dDiff;
+      const intraDiff = (intraOutCount.get(b.upstreamId) ?? 0) - (intraOutCount.get(a.upstreamId) ?? 0);
+      if (intraDiff !== 0) return intraDiff;
+      return (globalDownCount.get(b.upstreamId) ?? 0) - (globalDownCount.get(a.upstreamId) ?? 0);
+    });
+    const chosen = candidates[0];
+    primaryParentEdge.set(n.id, chosen);
+    const sibs = childrenByParent.get(chosen.upstreamId) ?? [];
+    sibs.push(n);
+    childrenByParent.set(chosen.upstreamId, sibs);
+  }
+
+  // Count transitive descendants in the assigned tree
+  const descendantCount = new Map<string, number>();
+  function countDescendants(id: string): number {
+    if (descendantCount.has(id)) return descendantCount.get(id)!;
+    let total = 0;
+    for (const child of childrenByParent.get(id) ?? []) {
+      total += 1 + countDescendants(child.id);
+    }
+    descendantCount.set(id, total);
+    return total;
+  }
+  for (const n of groupNodes) countDescendants(n.id);
+
+  const sortNodes = (list: DataMapNode[]) =>
+    list.sort((a, b) => {
+      const descDiff = (descendantCount.get(b.id) ?? 0) - (descendantCount.get(a.id) ?? 0);
+      if (descDiff !== 0) return descDiff;
+      const downDiff = (globalDownCount.get(b.id) ?? 0) - (globalDownCount.get(a.id) ?? 0);
+      if (downDiff !== 0) return downDiff;
+      return a.title.localeCompare(b.title);
+    });
+
+  sortNodes(roots);
+  for (const sibs of childrenByParent.values()) sortNodes(sibs);
+
+  // Collect all upstream edges per node for cross-tier / secondary-parent provenance pills
+  const allUpstreamByNode = new Map<string, DataMapEdge[]>();
+  for (const e of graph.edges) {
+    const arr = allUpstreamByNode.get(e.downstreamId) ?? [];
+    arr.push(e);
+    allUpstreamByNode.set(e.downstreamId, arr);
+  }
+
+  const ordered: HierarchicalNodeItem[] = [];
+  function walk(node: DataMapNode, depth: number, isLastSibling: boolean) {
+    const pEdge = primaryParentEdge.get(node.id);
+    const pNode = pEdge ? nodeMap.get(pEdge.upstreamId) : undefined;
+    const otherUp = (allUpstreamByNode.get(node.id) ?? [])
+      .filter((e) => e.id !== pEdge?.id)
+      .map((e) => {
+        const up = graph.nodeById.get(e.upstreamId);
+        return up
+          ? { id: up.id, title: up.title, layer: up.layer, joinKey: e.downstreamFields }
+          : null;
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    ordered.push({
+      node,
+      depth,
+      parentNode: pNode,
+      parentEdge: pEdge,
+      isLastSibling,
+      intraDescendantCount: descendantCount.get(node.id) ?? 0,
+      totalDownstreamCount: globalDownCount.get(node.id) ?? 0,
+      otherUpstreamSources: otherUp,
+    });
+
+    const kids = childrenByParent.get(node.id) ?? [];
+    kids.forEach((child, idx) => {
+      walk(child, depth + 1, idx === kids.length - 1);
+    });
+  }
+
+  roots.forEach((root, idx) => {
+    walk(root, 0, idx === roots.length - 1);
+  });
+
+  return ordered;
+}
+
 export type LineageNeighborhood = {
   focusId: string;
   upstreamIds: Set<string>;
@@ -453,7 +713,6 @@ export function computeLineageNeighborhood(
   const downstreamIds = new Set<string>();
   const activeEdgeIds = new Set<string>();
 
-  // Walk upstream (inputs / lower-layer parents)
   const upQueue = [focusId];
   const seenUp = new Set<string>([focusId]);
   while (upQueue.length > 0) {
@@ -470,7 +729,6 @@ export function computeLineageNeighborhood(
     }
   }
 
-  // Walk downstream (dependents / higher-layer views)
   const downQueue = [focusId];
   const seenDown = new Set<string>([focusId]);
   while (downQueue.length > 0) {
