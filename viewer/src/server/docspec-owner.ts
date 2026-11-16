@@ -1995,10 +1995,35 @@ export async function createDocSpecCatalogOwner(
           fail('evidence_refused', 'Evidence file is not valid UTF-8 text or JSON.', 422);
         }
 
-        const document =
-          ext === '.txt' || ext === '.log' || ext === '.md'
-            ? ({ text } as ExactObject)
-            : parseExactData(text);
+        let document: ExactObject;
+        if (ext === '.xml') {
+          document = { xml: text } as ExactObject;
+        } else if (
+          ext === '.txt' ||
+          ext === '.log' ||
+          ext === '.md' ||
+          ext === '.html' ||
+          ext === '.htm' ||
+          ext === '.xhtml' ||
+          ext === '.yaml' ||
+          ext === '.yml'
+        ) {
+          document = { text } as ExactObject;
+        } else if (ext === '.json') {
+          try {
+            document = parseExactData(text) as ExactObject;
+          } catch (error) {
+            if (error instanceof ViewerError) throw error;
+            fail('evidence_refused', 'Evidence file is not valid UTF-8 text or JSON.', 422);
+          }
+        } else {
+          try {
+            document = parseExactData(text) as ExactObject;
+          } catch (error) {
+            if (error instanceof ViewerError) throw error;
+            document = (text.trimStart().startsWith('<') ? { xml: text } : { text }) as ExactObject;
+          }
+        }
 
         return {
           record: { uri: record.uri, sha256: record.sha256 },

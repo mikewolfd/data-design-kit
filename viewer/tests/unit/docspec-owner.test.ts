@@ -262,6 +262,13 @@ single_bytes = single_path.read_bytes()
         uri: pathToFileURL(evidencePath).href,
         sha256: sha256(Buffer.from(evidenceDoc, 'utf8')),
       };
+      const xmlEvidenceDoc = '<?xml version="1.0" encoding="UTF-8"?>\n<rollcall-vote><vote-metadata><rollcall-num>99</rollcall-num></vote-metadata></rollcall-vote>\n';
+      const xmlEvidencePath = join(dataDir, 'roll099.xml');
+      await writeFile(xmlEvidencePath, xmlEvidenceDoc, 'utf8');
+      const xmlEvidenceRef = {
+        uri: pathToFileURL(xmlEvidencePath).href,
+        sha256: sha256(Buffer.from(xmlEvidenceDoc, 'utf8')),
+      };
 
       const catalogBase: Omit<Catalog, 'files' | 'runs'> = {
         specVersion: '0.1',
@@ -398,6 +405,14 @@ single_bytes = single_path.read_bytes()
             status: 'passed',
             record: evidenceRef,
           },
+          {
+            subject: 'urn:test:owner:dataset:single',
+            rule: { id: 'urn:ddk:rule:original-xml', version: '1.0' },
+            evaluator: { id: 'urn:ddk:eval:test', version: '1.0' },
+            scope: 'dataset',
+            status: 'passed',
+            record: xmlEvidenceRef,
+          },
         ],
       };
 
@@ -531,6 +546,14 @@ single_bytes = single_path.read_bytes()
         assert.equal(ev.scope, 'owner-evidence');
         assert.equal(exactObjectField(ev.document as any, 'check'), 'ok');
         assert.deepEqual(exactObjectField(ev.document as any, 'rowsVerified'), { $number: '5' });
+
+        const evXml = await access.evidence({
+          catalogId: 'synthetic-owner',
+          catalogSha256: snapshot.identity.catalogSha256,
+          record: xmlEvidenceRef,
+        });
+        assert.equal(evXml.scope, 'owner-evidence');
+        assert.equal(exactObjectField(evXml.document as any, 'xml'), xmlEvidenceDoc);
 
         await assert.rejects(
           () =>
