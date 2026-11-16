@@ -81,7 +81,13 @@ export type CatalogDataset = {
   rowMeaning?: string;
   role?: string;
   origin?: CatalogDatasetOrigin;
-  model?: { id: string; version: string };
+  model?: {
+    id: string;
+    version: string;
+    configurationSha256?: string;
+    review?: string;
+    reviewer?: string;
+  };
   methodColumn?: string;
   status?: string;
   description?: string;

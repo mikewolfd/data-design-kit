@@ -272,7 +272,13 @@ export default function Workspace({
     );
   });
   const layerCounts = useMemo(() => {
-    const counts: Record<LayerId, number> = { original: 0, source: 0, linked: 0, answers: 0 };
+    const counts: Record<LayerId, number> = {
+      original: 0,
+      source: 0,
+      extracted: 0,
+      linked: 0,
+      answers: 0,
+    };
     for (const item of baseMatchingItems) {
       const l = layerByDatasetId.get(item.dataset.id) ?? 'source';
       counts[l] += 1;

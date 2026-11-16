@@ -9,12 +9,12 @@ import type {
 import { datasetIntroduction, datasetRecordAccess } from './content';
 import { titleOf } from './display';
 
-export const LAYER_ORDER = ['original', 'source', 'linked', 'answers'] as const;
+export const LAYER_ORDER = ['original', 'source', 'extracted', 'linked', 'answers'] as const;
 export type LayerId = (typeof LAYER_ORDER)[number];
 
 export type LayerMeta = {
   id: LayerId;
-  code: 'L0' | 'L1' | 'L2' | 'L3';
+  code: 'L0' | 'L1' | 'L2' | 'L3' | 'L4';
   shortLabel: string;
   title: string;
   rule: string;
@@ -27,7 +27,7 @@ export const LAYER_META: Record<LayerId, LayerMeta> = {
     code: 'L0',
     shortLabel: 'L0 Original',
     title: 'Original files & receipts',
-    rule: 'Intake receipts, stored bytes & custody gates',
+    rule: 'Intake receipts, stored bytes & crawl custody',
     summary:
       'Append-only capture/acquisition receipts, content-addressed original bytes, and custody state.',
   },
@@ -35,25 +35,36 @@ export const LAYER_META: Record<LayerId, LayerMeta> = {
     id: 'source',
     code: 'L1',
     shortLabel: 'L1 Source',
-    title: 'Publisher source tables',
-    rule: 'Normalize within one source · no cross-publisher joins',
-    summary: 'One table per publisher record type, keeping raw publisher text beside parsed values.',
+    title: 'Normalized publisher tables',
+    rule: '1:1 publisher feeds, codebooks & 3rd-party tables',
+    summary: 'One table per publisher record type, preserving native keys, codes, and grain.',
+  },
+  extracted: {
+    id: 'extracted',
+    code: 'L2',
+    shortLabel: 'L2 Extracted',
+    title: 'Segmented & extracted artifacts',
+    rule: 'Document readings, section/turn splits & extractions',
+    summary:
+      'Single-source structural segmentation, OCR/Docling readings, statutory chunks, and parsed citations.',
   },
   linked: {
     id: 'linked',
-    code: 'L2',
-    shortLabel: 'L2 Linked',
-    title: 'Cross-source linked entities',
-    rule: 'Entity resolution, citations & bridges',
-    summary: 'The same bill, rule, meeting, person, or organization connected across publishers.',
+    code: 'L3',
+    shortLabel: 'L3 Linked',
+    title: 'Canonical entities & graph',
+    rule: 'Entity resolution, match evidence & cross-source bridges',
+    summary:
+      'Meetings, witnesses, people, organizations, and rulemakings resolved across publishers with human overrides.',
   },
   answers: {
     id: 'answers',
-    code: 'L3',
-    shortLabel: 'L3 Answers',
-    title: 'Question-oriented views & recipes',
-    rule: 'Rollups & parameterized SQL for named questions',
-    summary: 'Consumer-aligned summaries, coverage rollups, and saved analytical queries.',
+    code: 'L4',
+    shortLabel: 'L4 Answers',
+    title: 'Answers, analytics & summaries',
+    rule: 'SQL rollups, coverage audits & grounded LLM briefs',
+    summary:
+      'Consumer-aligned views, parameterized SQL recipes, completeness audits, and grounded model syntheses.',
   },
 };
 
@@ -118,8 +129,8 @@ export function formatSampleValue(val: unknown, maxLen = 28): string {
 }
 
 /**
- * Determine which architectural stratum (L0–L3) a dataset belongs to.
- * Uses explicit multi-layer namespace prefixes (`original/`, `source/`, `linked/`, `answers/`)
+ * Determine which architectural stratum (L0–L4) a dataset belongs to.
+ * Uses explicit multi-layer namespace prefixes (`original/`, `source/`, `extracted/`, `linked/`, `answers/`)
  * when present, and falls back deterministically to DDK role/derivation topology for flat catalogs.
  */
 export function datasetLayer(snapshot: CatalogSnapshot, dataset: CatalogDataset): LayerId {
@@ -129,6 +140,7 @@ export function datasetLayer(snapshot: CatalogSnapshot, dataset: CatalogDataset)
   }
   if (dataset.role === 'original') return 'original';
   if (dataset.role === 'source_record') return 'source';
+  if (dataset.role === 'application') return 'answers';
   if (dataset.role === 'evidence') {
     return dataset.origin === 'publisher' ? 'original' : 'linked';
   }
@@ -149,13 +161,17 @@ export function datasetLayer(snapshot: CatalogSnapshot, dataset: CatalogDataset)
         p.inputs.includes(dataset.alias) &&
         p.outputs.some((out) => out !== dataset.alias && out !== dataset.id),
     );
-  return fedDownstream ? 'linked' : 'answers';
+  if (!fedDownstream) return 'answers';
+  if (/(section|reading|extract|chunk|heading|segment|body)/i.test(dataset.alias)) {
+    return 'extracted';
+  }
+  return 'linked';
 }
 
 function humanizeSlug(slug: string): string {
   const cleaned = slug
     .replace(/-product$/i, '')
-    .replace(/^(original|source|linked|answers)[-/]/i, '')
+    .replace(/^(original|source|extracted|linked|answers)[-/]/i, '')
     .replace(/[-_]+/g, ' ')
     .trim();
   if (!cleaned) return 'General';
@@ -198,6 +214,18 @@ export type DataMapColumnPreview = {
   formattedExamples: string[];
 };
 
+export type DataMapPeerBridge = {
+  id: string;
+  sourceDatasetId: string;
+  sourceFields: string;
+  peerCatalog: string;
+  peerCatalogLabel: string;
+  peerDataset?: string;
+  peerKeyFields: string;
+  externalTarget: string;
+  meaning: string;
+};
+
 export type DataMapNode = {
   id: string;
   alias: string;
@@ -210,12 +238,14 @@ export type DataMapNode = {
   familyLabel: string;
   origin?: string;
   role?: string;
+  model?: CatalogDataset['model'];
   physicalKind: 'table' | 'view';
   fieldCount: number;
   primaryKeys: string[];
   columns: DataMapColumnPreview[];
   schemaSampleRows: Record<string, string>[];
   operationalLoops: { targetId: string; targetTitle: string }[];
+  peerBridges: DataMapPeerBridge[];
   accessState: string;
   concepts: string[];
   dataset: CatalogDataset;
@@ -262,15 +292,18 @@ export type DataMapGraph = {
   nodeById: Map<string, DataMapNode>;
   byLayer: Record<LayerId, DataMapNode[]>;
   familiesInSource: { id: string; label: string; count: number }[];
+  familiesInExtracted: { id: string; label: string; count: number }[];
   edges: DataMapEdge[];
   concepts: DataMapConceptSummary[];
-  externalRelationships: {
-    id: string;
-    sourceDatasetId: string;
-    externalTarget: string;
-    meaning: string;
-  }[];
+  externalRelationships: DataMapPeerBridge[];
 };
+
+function friendlyPeerCatalogLabel(urn: string): string {
+  if (/spicygov/i.test(urn)) return 'SpicyGov';
+  if (/spicycongress/i.test(urn)) return 'SpicyCongress';
+  const tail = urn.split(':').filter(Boolean).slice(-2).join(':');
+  return tail || urn;
+}
 
 function resolveDatasetNode(
   ref: string,
@@ -386,12 +419,14 @@ export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
       familyLabel: family.label,
       origin: ds.origin,
       role: ds.role,
+      model: ds.model,
       physicalKind,
       fieldCount: props.length,
       primaryKeys: pks,
       columns,
       schemaSampleRows,
       operationalLoops: [],
+      peerBridges: [],
       accessState: datasetRecordAccess(snapshot, ds).state,
       concepts,
       dataset: ds,
@@ -418,6 +453,7 @@ export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
   const byLayer: Record<LayerId, DataMapNode[]> = {
     original: [],
     source: [],
+    extracted: [],
     linked: [],
     answers: [],
   };
@@ -430,15 +466,20 @@ export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
     );
   }
 
-  const familyCounts = new Map<string, { id: string; label: string; count: number }>();
-  for (const node of byLayer.source) {
-    const existing = familyCounts.get(node.familyId);
-    if (existing) existing.count += 1;
-    else familyCounts.set(node.familyId, { id: node.familyId, label: node.familyLabel, count: 1 });
+  function summarizeFamilies(layerNodes: DataMapNode[]) {
+    const counts = new Map<string, { id: string; label: string; count: number }>();
+    for (const node of layerNodes) {
+      const existing = counts.get(node.familyId);
+      if (existing) existing.count += 1;
+      else counts.set(node.familyId, { id: node.familyId, label: node.familyLabel, count: 1 });
+    }
+    return [...counts.values()].sort(
+      (a, b) => b.count - a.count || a.label.localeCompare(b.label),
+    );
   }
-  const familiesInSource = [...familyCounts.values()].sort(
-    (a, b) => b.count - a.count || a.label.localeCompare(b.label),
-  );
+
+  const familiesInSource = summarizeFamilies(byLayer.source);
+  const familiesInExtracted = summarizeFamilies(byLayer.extracted);
 
   // 1. Collect authoritative DDK causal derivations (`upstream -> downstream`) from:
   //    (a) catalog.recipes (inputs -> resultDataset)
@@ -532,23 +573,37 @@ export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
     const srcNode = resolveDatasetNode(rel.source.dataset, nodeById, nodeByAlias);
     if (!srcNode) continue;
     if ('external' in rel.target && rel.target.external) {
-      externalRelationships.push({
+      const bridge: DataMapPeerBridge = {
         id: rel.id,
         sourceDatasetId: srcNode.id,
+        sourceFields: formatKeyTuple(rel.source.paths),
+        peerCatalog: rel.target.external,
+        peerCatalogLabel: friendlyPeerCatalogLabel(rel.target.external),
+        peerDataset: rel.target.externalDataset,
+        peerKeyFields: (rel.target.externalKeyFields ?? []).join(', '),
         externalTarget: rel.target.externalDataset
           ? `${rel.target.external}:${rel.target.externalDataset}`
           : rel.target.external,
         meaning: rel.meaning,
-      });
+      };
+      externalRelationships.push(bridge);
+      srcNode.peerBridges.push(bridge);
       continue;
     }
     if ('catalog' in rel.target && rel.target.catalog) {
-      externalRelationships.push({
+      const bridge: DataMapPeerBridge = {
         id: rel.id,
         sourceDatasetId: srcNode.id,
+        sourceFields: formatKeyTuple(rel.source.paths),
+        peerCatalog: rel.target.catalog,
+        peerCatalogLabel: friendlyPeerCatalogLabel(rel.target.catalog),
+        peerDataset: rel.target.dataset,
+        peerKeyFields: formatKeyTuple(rel.target.paths),
         externalTarget: `${rel.target.catalog}:${rel.target.dataset}`,
         meaning: rel.meaning,
-      });
+      };
+      externalRelationships.push(bridge);
+      srcNode.peerBridges.push(bridge);
       continue;
     }
     if (!('dataset' in rel.target) || !rel.target.dataset) continue;
@@ -678,6 +733,7 @@ export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
     nodeById,
     byLayer,
     familiesInSource,
+    familiesInExtracted,
     edges,
     concepts,
     externalRelationships,

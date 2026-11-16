@@ -42,6 +42,13 @@ test('datasetLayer classifies explicit multi-layer prefixes and flat role/recipe
       definition: snap.catalog.datasets[0].definition,
     },
     {
+      alias: 'extracted/bill-sections',
+      id: 'urn:test:bill-sections',
+      role: 'derived',
+      origin: 'rule',
+      definition: snap.catalog.datasets[0].definition,
+    },
+    {
       alias: 'linked/meetings',
       id: 'urn:test:meetings',
       role: 'derived',
@@ -96,6 +103,7 @@ test('datasetLayer classifies explicit multi-layer prefixes and flat role/recipe
   assert.deepEqual(layers, {
     'original/originals': 'original',
     'source/bills': 'source',
+    'extracted/bill-sections': 'extracted',
     'linked/meetings': 'linked',
     'answers/hearing-list': 'answers',
     'flat-source': 'source',
@@ -359,9 +367,27 @@ test('DataMapExplorer cards show title + per-table description without inline fi
       alias: 'answers/hearing-list',
       id: 'urn:test:hearing-list',
       title: 'Hearing list',
+      role: 'application',
+      origin: 'model',
+      model: {
+        id: 'gemini-2.5-pro-hearing-brief',
+        version: '1.0.0',
+        configurationSha256: 'a4f09d8b31e2c54a761f82c9e0b13d456789abcdeffedcba9876543210fedcba',
+        review: 'spot_checked',
+      },
       description: 'Searchable directory of congressional hearings with committee and bill counts.',
       contract: sharedContract,
       definition: { ...sharedDef, object: 'hearing_list' },
+    },
+    {
+      alias: 'linked/entity-overrides',
+      id: 'urn:test:entity-overrides',
+      title: 'Entity overrides',
+      role: 'evidence',
+      origin: 'human',
+      description: 'Reviewed human adjudication overrides for witness-to-person merges.',
+      contract: sharedContract,
+      definition: { ...sharedDef, object: 'entity_overrides' },
     },
     {
       alias: 'answers/document-detail',
@@ -385,23 +411,48 @@ test('DataMapExplorer cards show title + per-table description without inline fi
     },
   };
 
+  snap.catalog.relationships = [
+    {
+      id: 'urn:test:rel:peer-spicygov',
+      source: { dataset: 'answers/hearing-list', paths: [[{ field: 'event_id' }]] },
+      target: {
+        external: 'urn:spicygov:map:catalog',
+        externalDataset: 'linked/rulemakings',
+        externalKeyFields: ['rulemaking_id'],
+      },
+      match: 'equal',
+      cardinality: 'many_to_many',
+      scope: 'external',
+      resolution: 'external',
+      nulls: 'skip',
+      meaning: 'Cross-catalog peer bridge to SpicyGov rulemakings.',
+    },
+  ];
+
   assert.equal(
     datasetIntroduction(snap, snap.catalog.datasets[0]).purpose,
     'Searchable directory of congressional hearings with committee and bill counts.',
   );
   assert.equal(
-    datasetIntroduction(snap, snap.catalog.datasets[1]).purpose,
+    datasetIntroduction(snap, snap.catalog.datasets[2]).purpose,
     'Full single-document dossier joining transcript text, witnesses, and citations.',
   );
 
   const html = renderToStaticMarkup(
     createElement(DataMapExplorer, {
       snapshot: snap,
+      initialDatasetId: 'urn:test:hearing-list',
       activeLayerFilter: '',
       onSelectLayerFilter: () => {},
       onOpenDataset: () => {},
     }),
   );
+  assert.match(html, /L2 Extracted/);
+  assert.match(html, /L3 Linked/);
+  assert.match(html, /L4 Answers/);
+  assert.match(html, /gemini-2\.5-pro-hearing-brief@1\.0\.0/);
+  assert.match(html, /Cross-catalog peer bridges/);
+  assert.match(html, /SpicyGov · linked\/rulemakings/);
   assert.match(html, /class="datamap-node-title">Hearing list<\/span>/);
   assert.match(
     html,

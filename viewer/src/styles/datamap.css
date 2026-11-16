@@ -8,13 +8,17 @@
   --stratum-l1-bg: #e7f0f7;
   --stratum-l1-border: #b5cde0;
 
-  --stratum-l2-ink: #1c5945;
-  --stratum-l2-bg: #e4f2ec;
-  --stratum-l2-border: #add4c4;
+  --stratum-l2-ink: #4b337a;
+  --stratum-l2-bg: #efeaf9;
+  --stratum-l2-border: #cabce8;
 
-  --stratum-l3-ink: #762b44;
-  --stratum-l3-bg: #f6e7ec;
-  --stratum-l3-border: #dbb4c2;
+  --stratum-l3-ink: #1c5945;
+  --stratum-l3-bg: #e4f2ec;
+  --stratum-l3-border: #add4c4;
+
+  --stratum-l4-ink: #762b44;
+  --stratum-l4-bg: #f6e7ec;
+  --stratum-l4-border: #dbb4c2;
 }
 
 /* Stratum badges used in Sidebar, Dataset Header, and Data Map */
@@ -51,16 +55,22 @@
   border-color: var(--stratum-l1-border);
 }
 
-.layer-pill.layer-linked {
+.layer-pill.layer-extracted {
   color: var(--stratum-l2-ink);
   background: var(--stratum-l2-bg);
   border-color: var(--stratum-l2-border);
 }
 
-.layer-pill.layer-answers {
+.layer-pill.layer-linked {
   color: var(--stratum-l3-ink);
   background: var(--stratum-l3-bg);
   border-color: var(--stratum-l3-border);
+}
+
+.layer-pill.layer-answers {
+  color: var(--stratum-l4-ink);
+  background: var(--stratum-l4-bg);
+  border-color: var(--stratum-l4-border);
 }
 
 /* Sidebar Layer Filter */
@@ -88,7 +98,7 @@
 
 .sidebar-layer-pills {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 4px;
 }
 
@@ -270,11 +280,11 @@
   color: var(--muted);
 }
 
-/* 4-Stratum Architecture Strip */
+/* 5-Stratum Architecture Strip */
 .datamap-strata-strip {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
   margin: 20px 0;
 }
 
@@ -283,7 +293,7 @@
   flex-direction: column;
   align-items: flex-start;
   text-align: left;
-  padding: 13px 15px;
+  padding: 12px 13px;
   background: var(--surface);
   border: 1px solid var(--line);
   border-top-width: 3px;
@@ -302,11 +312,14 @@
 .stratum-card.layer-source {
   border-top-color: var(--stratum-l1-ink);
 }
-.stratum-card.layer-linked {
+.stratum-card.layer-extracted {
   border-top-color: var(--stratum-l2-ink);
 }
-.stratum-card.layer-answers {
+.stratum-card.layer-linked {
   border-top-color: var(--stratum-l3-ink);
+}
+.stratum-card.layer-answers {
+  border-top-color: var(--stratum-l4-ink);
 }
 
 .stratum-card[aria-pressed='true'] {
@@ -464,7 +477,7 @@
 
 .datamap-canvas {
   position: relative;
-  min-width: 680px;
+  min-width: 780px;
 }
 
 .datamap-svg-overlay {
@@ -517,11 +530,13 @@
   position: relative;
   z-index: 2;
   display: grid;
-  grid-template-columns: minmax(145px, 0.95fr) minmax(175px, 1.15fr) minmax(150px, 1fr) minmax(
-      150px,
-      1fr
-    );
-  gap: 18px;
+  grid-template-columns:
+    minmax(132px, 0.9fr)
+    minmax(162px, 1.15fr)
+    minmax(152px, 1.05fr)
+    minmax(142px, 1fr)
+    minmax(142px, 1fr);
+  gap: 14px;
   align-items: start;
 }
 
@@ -677,11 +692,14 @@
 .datamap-node.layer-source {
   border-left-color: var(--stratum-l1-ink);
 }
-.datamap-node.layer-linked {
+.datamap-node.layer-extracted {
   border-left-color: var(--stratum-l2-ink);
 }
-.datamap-node.layer-answers {
+.datamap-node.layer-linked {
   border-left-color: var(--stratum-l3-ink);
+}
+.datamap-node.layer-answers {
+  border-left-color: var(--stratum-l4-ink);
 }
 
 .datamap-node:hover {
@@ -823,6 +841,16 @@
   color: var(--ink);
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;
+}
+
+.datamap-model-card {
+  margin-top: 6px;
+  padding: 5px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  background: var(--stratum-l2-bg);
+  color: var(--stratum-l2-ink);
+  border: 1px solid var(--stratum-l2-border);
 }
 
 .datamap-node-desc {

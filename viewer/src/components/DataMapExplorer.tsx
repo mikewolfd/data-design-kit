@@ -80,6 +80,7 @@ export function DataMapExplorer({
   const [query, setQuery] = useState('');
   const [selectedFamily, setSelectedFamily] = useState('');
   const [selectedConcept, setSelectedConcept] = useState('');
+  const [selectedAssurance, setSelectedAssurance] = useState('');
   const [showRelationships, setShowRelationships] = useState(true);
   const [showRecipes, setShowRecipes] = useState(true);
   const [expandedShelves, setExpandedShelves] = useState<Record<string, boolean>>({});
@@ -193,38 +194,61 @@ export function DataMapExplorer({
     [normalizedQuery],
   );
 
-  // Hierarchical arrangement for L0, L2, L3, and flat L1
+  const assuranceMatchesNode = useCallback(
+    (node: DataMapNode): boolean => {
+      if (!selectedAssurance) return true;
+      if (selectedAssurance === 'evidence') return node.role === 'evidence';
+      if (selectedAssurance === 'peer') return node.peerBridges.length > 0;
+      return node.origin === selectedAssurance;
+    },
+    [selectedAssurance],
+  );
+
+  // Hierarchical arrangement across all 5 layers (L0 -> L4)
   const hierarchicalByLayer = useMemo(() => {
     return {
       original: arrangeHierarchicalGroup(graph.byLayer.original.filter(nodeMatchesQuery), graph),
       source: arrangeHierarchicalGroup(graph.byLayer.source.filter(nodeMatchesQuery), graph),
+      extracted: arrangeHierarchicalGroup(graph.byLayer.extracted.filter(nodeMatchesQuery), graph),
       linked: arrangeHierarchicalGroup(graph.byLayer.linked.filter(nodeMatchesQuery), graph),
       answers: arrangeHierarchicalGroup(graph.byLayer.answers.filter(nodeMatchesQuery), graph),
     };
   }, [graph, nodeMatchesQuery]);
 
-  // Group L1 Source nodes into ODPS Product / Source Family shelves, each arranged as a hierarchy tree
-  const sourceShelves = useMemo(() => {
-    const groups = new Map<string, { id: string; label: string; nodes: DataMapNode[] }>();
-    for (const node of graph.byLayer.source) {
-      if (selectedFamily && node.familyId !== selectedFamily) continue;
-      if (!nodeMatchesQuery(node)) continue;
-      const g = groups.get(node.familyId) ?? {
-        id: node.familyId,
-        label: node.familyLabel,
-        nodes: [],
-      };
-      g.nodes.push(node);
-      groups.set(node.familyId, g);
-    }
-    return [...groups.values()]
-      .map((g) => ({
-        id: g.id,
-        label: g.label,
-        items: arrangeHierarchicalGroup(g.nodes, graph),
-      }))
-      .sort((a, b) => b.items.length - a.items.length || a.label.localeCompare(b.label));
-  }, [graph, selectedFamily, nodeMatchesQuery]);
+  // Group multi-product L1 Source and L2 Extracted nodes into ODPS Family shelves
+  const buildShelves = useCallback(
+    (layerNodes: DataMapNode[], filterBySelectedFamily: boolean) => {
+      const groups = new Map<string, { id: string; label: string; nodes: DataMapNode[] }>();
+      for (const node of layerNodes) {
+        if (filterBySelectedFamily && selectedFamily && node.familyId !== selectedFamily) continue;
+        if (!nodeMatchesQuery(node)) continue;
+        const g = groups.get(node.familyId) ?? {
+          id: node.familyId,
+          label: node.familyLabel,
+          nodes: [],
+        };
+        g.nodes.push(node);
+        groups.set(node.familyId, g);
+      }
+      return [...groups.values()]
+        .map((g) => ({
+          id: g.id,
+          label: g.label,
+          items: arrangeHierarchicalGroup(g.nodes, graph),
+        }))
+        .sort((a, b) => b.items.length - a.items.length || a.label.localeCompare(b.label));
+    },
+    [graph, selectedFamily, nodeMatchesQuery],
+  );
+
+  const sourceShelves = useMemo(
+    () => buildShelves(graph.byLayer.source, true),
+    [buildShelves, graph.byLayer.source],
+  );
+  const extractedShelves = useMemo(
+    () => buildShelves(graph.byLayer.extracted, false),
+    [buildShelves, graph.byLayer.extracted],
+  );
 
   // Quick lookup of each node's hierarchical metadata for the Inspector panel
   const hierarchyItemById = useMemo(() => {
@@ -234,14 +258,24 @@ export function DataMapExplorer({
         for (const shelf of sourceShelves) {
           for (const item of shelf.items) map.set(item.node.id, item);
         }
+      } else if (layer === 'extracted' && graph.familiesInExtracted.length > 1) {
+        for (const shelf of extractedShelves) {
+          for (const item of shelf.items) map.set(item.node.id, item);
+        }
       } else {
         for (const item of hierarchicalByLayer[layer]) map.set(item.node.id, item);
       }
     }
     return map;
-  }, [graph.familiesInSource.length, hierarchicalByLayer, sourceShelves]);
+  }, [
+    extractedShelves,
+    graph.familiesInExtracted.length,
+    graph.familiesInSource.length,
+    hierarchicalByLayer,
+    sourceShelves,
+  ]);
 
-  // Measure DOM anchors to render live directional Bezier curves across L0 -> L1 -> L2 -> L3
+  // Measure DOM anchors to render live directional Bezier curves across L0 -> L1 -> L2 -> L3 -> L4
   const canvasRef = useRef<HTMLDivElement>(null);
   const nodeElementsRef = useRef<Map<string, HTMLElement>>(new Map());
   const shelfElementsRef = useRef<Map<string, HTMLElement>>(new Map());
@@ -267,7 +301,10 @@ export function DataMapExplorer({
       const nodeEl = nodeElementsRef.current.get(nodeId);
       const node = graph.nodeById.get(nodeId);
       const targetEl =
-        nodeEl ?? (node?.layer === 'source' ? shelfElementsRef.current.get(node.familyId) : undefined);
+        nodeEl ??
+        (node?.layer === 'source' || node?.layer === 'extracted'
+          ? shelfElementsRef.current.get(node.familyId)
+          : undefined);
       if (!targetEl) return null;
       const r = targetEl.getBoundingClientRect();
       if (r.width === 0 && r.height === 0) return null;
@@ -391,11 +428,14 @@ export function DataMapExplorer({
     const isUpstream = lineage?.upstreamIds.has(node.id) ?? false;
     const isDownstream = lineage?.downstreamIds.has(node.id) ?? false;
     const isConceptMatch = selectedConcept ? conceptNodeIds.has(node.id) : false;
-    const isDimmed = selectedConcept
-      ? !isConceptMatch
-      : activeLayerFilter
-        ? node.layer !== activeLayerFilter && !isFocused && !isUpstream && !isDownstream
-        : Boolean(lineage && !lineage.activeNodeIds.has(node.id) && graph.edges.length > 0);
+    const isAssuranceMatch = selectedAssurance ? assuranceMatchesNode(node) : false;
+    const isDimmed = selectedAssurance
+      ? !isAssuranceMatch
+      : selectedConcept
+        ? !isConceptMatch
+        : activeLayerFilter
+          ? node.layer !== activeLayerFilter && !isFocused && !isUpstream && !isDownstream
+          : Boolean(lineage && !lineage.activeNodeIds.has(node.id) && graph.edges.length > 0);
 
     const isTierHub = depth === 0 && (intraDescendantCount > 0 || item.totalDownstreamCount >= 3);
     const description = node.purpose || node.rowMeaning;
@@ -408,7 +448,7 @@ export function DataMapExplorer({
       isFocused ? 'is-focused' : '',
       !isFocused && isUpstream ? 'is-upstream' : '',
       !isFocused && isDownstream ? 'is-downstream' : '',
-      isConceptMatch ? 'is-concept-match' : '',
+      isConceptMatch || isAssuranceMatch ? 'is-concept-match' : '',
       isDimmed ? 'is-dimmed' : '',
     ]
       .filter(Boolean)
@@ -450,21 +490,110 @@ export function DataMapExplorer({
       : (focusedNode?.schemaSampleRows ?? []);
   const isLiveSample = Boolean(focusedLiveCache && focusedLiveCache.rows.length > 0);
 
+  const assuranceOptions = useMemo(() => {
+    const opts: { id: string; label: string; count: number }[] = [
+      { id: 'publisher', label: 'Publisher', count: graph.nodes.filter((n) => n.origin === 'publisher').length },
+      { id: 'rule', label: 'Rule / SQL', count: graph.nodes.filter((n) => n.origin === 'rule').length },
+      { id: 'model', label: 'Model / LLM', count: graph.nodes.filter((n) => n.origin === 'model').length },
+      { id: 'third_party', label: '3rd-party', count: graph.nodes.filter((n) => n.origin === 'third_party').length },
+      { id: 'human', label: 'Human override', count: graph.nodes.filter((n) => n.origin === 'human').length },
+      { id: 'evidence', label: 'Evidence / audit', count: graph.nodes.filter((n) => n.role === 'evidence').length },
+      { id: 'peer', label: '↔ Peer bridges', count: graph.nodes.filter((n) => n.peerBridges.length > 0).length },
+    ];
+    return opts.filter((o) => o.count > 0);
+  }, [graph.nodes]);
+
+  function renderFamilyShelves(
+    shelves: { id: string; label: string; items: HierarchicalNodeItem[] }[],
+    emptyText: string,
+  ) {
+    if (shelves.length === 0) {
+      return <p className="muted">{emptyText}</p>;
+    }
+    return shelves.map((shelf) => {
+      const isCollapsed = !!collapsedShelves[shelf.id];
+      const isExpanded = !!expandedShelves[shelf.id] || Boolean(normalizedQuery);
+      const visibleItems = isExpanded
+        ? shelf.items
+        : shelf.items.filter(
+            (item, idx) =>
+              idx < DEFAULT_SHELF_LIMIT ||
+              (lineage?.activeNodeIds.has(item.node.id) ?? false) ||
+              (selectedConcept ? conceptNodeIds.has(item.node.id) : false) ||
+              (selectedAssurance ? assuranceMatchesNode(item.node) : false),
+          );
+      const hiddenCount = shelf.items.length - visibleItems.length;
+
+      return (
+        <div
+          key={shelf.id}
+          className="datamap-family-shelf"
+          ref={(el) => setShelfRef(shelf.id, el)}
+        >
+          <button
+            className="datamap-family-header"
+            aria-expanded={!isCollapsed}
+            onClick={() =>
+              setCollapsedShelves((prev) => ({
+                ...prev,
+                [shelf.id]: !prev[shelf.id],
+              }))
+            }
+          >
+            <span>
+              {isCollapsed ? '▸ ' : '▾ '}
+              {shelf.label}
+            </span>
+            <span className="datamap-family-count">{shelf.items.length}</span>
+          </button>
+          {!isCollapsed && (
+            <>
+              {visibleItems.map(renderHierarchicalNode)}
+              {hiddenCount > 0 && (
+                <button
+                  className="datamap-family-more"
+                  onClick={() =>
+                    setExpandedShelves((prev) => ({ ...prev, [shelf.id]: true }))
+                  }
+                >
+                  Show {hiddenCount} more in {shelf.label}
+                </button>
+              )}
+              {isExpanded &&
+                !normalizedQuery &&
+                shelf.items.length > DEFAULT_SHELF_LIMIT && (
+                  <button
+                    className="datamap-family-more"
+                    onClick={() =>
+                      setExpandedShelves((prev) => ({
+                        ...prev,
+                        [shelf.id]: false,
+                      }))
+                    }
+                  >
+                    Show fewer in {shelf.label}
+                  </button>
+                )}
+            </>
+          )}
+        </div>
+      );
+    });
+  }
+
   return (
     <section className="datamap-page" aria-label="Data map and layer lineage">
       <div className="datamap-hero">
         <div>
-          <p className="eyebrow">Architecture, tier hierarchy & data samples</p>
+          <p className="eyebrow">5-layer architecture (L0–L4), epistemic assurance &amp; peer lineage</p>
           <h1>{snapshot.title}</h1>
           <p className="datamap-hero-sub">
-            Tables flow <strong>left-to-right across L0 → L3</strong> and{' '}
-            <strong>top-to-bottom by causal derivation &amp; entity hierarchy</strong> within each
-            tier (for example, append-only <code>captures</code> and <code>acquisitions</code> at the
-            intake root of L0 storing content-addressed bytes into <code>originals</code>, rolling up
-            into <code>url_state</code>, and classifying via <code>response_roles</code>). DDK
-            distinguishes causal derivations (SQL recipes, jobs, ODCS{' '}
-            <code>transformSourceObjects</code>) from foreign-key joins so deduplicated N:1 stores
-            never invert upstream provenance.
+            Tables flow <strong>left-to-right across L0 → L4</strong> — raw byte custody (
+            <code>L0</code>), 1:1 normalized publisher feeds (<code>L1</code>), segmented &amp;
+            extracted readings/sections (<code>L2</code>), cross-source canonical entities &amp;
+            human overrides (<code>L3</code>), and SQL answers &amp; grounded LLM briefs (
+            <code>L4</code>) — and <strong>top-to-bottom by causal derivation</strong> within each
+            tier.
           </p>
         </div>
         <div className="datamap-metrics" aria-label="Data map summary">
@@ -480,6 +609,12 @@ export function DataMapExplorer({
             <div className="datamap-metric">
               <strong>{recipeEdgeCount}</strong>
               <span>SQL derivations</span>
+            </div>
+          )}
+          {graph.externalRelationships.length > 0 && (
+            <div className="datamap-metric">
+              <strong>{graph.externalRelationships.length}</strong>
+              <span>Peer bridges</span>
             </div>
           )}
           {graph.concepts.length > 0 && (
@@ -549,13 +684,18 @@ export function DataMapExplorer({
                 SQL derivations ({recipeEdgeCount})
               </button>
             )}
-            {(activeLayerFilter || selectedFamily || selectedConcept || query) && (
+            {(activeLayerFilter ||
+              selectedFamily ||
+              selectedConcept ||
+              selectedAssurance ||
+              query) && (
               <button
                 className="datamap-chip"
                 onClick={() => {
                   onSelectLayerFilter('');
                   setSelectedFamily('');
                   setSelectedConcept('');
+                  setSelectedAssurance('');
                   setQuery('');
                 }}
               >
@@ -564,6 +704,29 @@ export function DataMapExplorer({
             )}
           </div>
         </div>
+
+        {assuranceOptions.length > 1 && (
+          <div className="datamap-lens-bar" role="group" aria-label="Origin and assurance lens">
+            <span className="datamap-lens-label">Origin &amp; assurance</span>
+            <button
+              className="datamap-chip"
+              aria-pressed={!selectedAssurance}
+              onClick={() => setSelectedAssurance('')}
+            >
+              All ({graph.nodes.length})
+            </button>
+            {assuranceOptions.map((opt) => (
+              <button
+                key={opt.id}
+                className="datamap-chip"
+                aria-pressed={selectedAssurance === opt.id}
+                onClick={() => setSelectedAssurance(selectedAssurance === opt.id ? '' : opt.id)}
+              >
+                {opt.label} ({opt.count})
+              </button>
+            ))}
+          </div>
+        )}
 
         {graph.familiesInSource.length > 1 && (
           <div className="datamap-lens-bar" role="group" aria-label="L1 source families">
@@ -665,78 +828,9 @@ export function DataMapExplorer({
                     </div>
 
                     {layer === 'source' && graph.familiesInSource.length > 1 ? (
-                      sourceShelves.length > 0 ? (
-                        sourceShelves.map((shelf) => {
-                          const isCollapsed = !!collapsedShelves[shelf.id];
-                          const isExpanded = !!expandedShelves[shelf.id] || Boolean(normalizedQuery);
-                          const visibleItems = isExpanded
-                            ? shelf.items
-                            : shelf.items.filter(
-                                (item, idx) =>
-                                  idx < DEFAULT_SHELF_LIMIT ||
-                                  (lineage?.activeNodeIds.has(item.node.id) ?? false) ||
-                                  (selectedConcept ? conceptNodeIds.has(item.node.id) : false),
-                              );
-                          const hiddenCount = shelf.items.length - visibleItems.length;
-
-                          return (
-                            <div
-                              key={shelf.id}
-                              className="datamap-family-shelf"
-                              ref={(el) => setShelfRef(shelf.id, el)}
-                            >
-                              <button
-                                className="datamap-family-header"
-                                aria-expanded={!isCollapsed}
-                                onClick={() =>
-                                  setCollapsedShelves((prev) => ({
-                                    ...prev,
-                                    [shelf.id]: !prev[shelf.id],
-                                  }))
-                                }
-                              >
-                                <span>
-                                  {isCollapsed ? '▸ ' : '▾ '}
-                                  {shelf.label}
-                                </span>
-                                <span className="datamap-family-count">{shelf.items.length}</span>
-                              </button>
-                              {!isCollapsed && (
-                                <>
-                                  {visibleItems.map(renderHierarchicalNode)}
-                                  {hiddenCount > 0 && (
-                                    <button
-                                      className="datamap-family-more"
-                                      onClick={() =>
-                                        setExpandedShelves((prev) => ({ ...prev, [shelf.id]: true }))
-                                      }
-                                    >
-                                      Show {hiddenCount} more in {shelf.label}
-                                    </button>
-                                  )}
-                                  {isExpanded &&
-                                    !normalizedQuery &&
-                                    shelf.items.length > DEFAULT_SHELF_LIMIT && (
-                                      <button
-                                        className="datamap-family-more"
-                                        onClick={() =>
-                                          setExpandedShelves((prev) => ({
-                                            ...prev,
-                                            [shelf.id]: false,
-                                          }))
-                                        }
-                                      >
-                                        Show fewer in {shelf.label}
-                                      </button>
-                                    )}
-                                </>
-                              )}
-                            </div>
-                          );
-                        })
-                      ) : (
-                        <p className="muted">No L1 tables match this filter.</p>
-                      )
+                      renderFamilyShelves(sourceShelves, 'No L1 tables match this filter.')
+                    ) : layer === 'extracted' && graph.familiesInExtracted.length > 1 ? (
+                      renderFamilyShelves(extractedShelves, 'No L2 tables match this filter.')
                     ) : layerItems.length > 0 ? (
                       layerItems.map(renderHierarchicalNode)
                     ) : (
@@ -775,8 +869,26 @@ export function DataMapExplorer({
                   <h2>{focusedNode.title}</h2>
                   <p className="datamap-inspector-alias">
                     {focusedNode.alias} · {focusedNode.physicalKind}
+                    {focusedNode.role ? ` · role: ${focusedNode.role}` : ''}
                     {focusedNode.origin ? ` · origin: ${focusedNode.origin}` : ''}
                   </p>
+                  {focusedNode.model && (
+                    <div className="datamap-model-card">
+                      <strong>Model provenance:</strong>{' '}
+                      <code>
+                        {focusedNode.model.id}@{focusedNode.model.version}
+                      </code>
+                      {focusedNode.model.review && (
+                        <span> · review: {focusedNode.model.review}</span>
+                      )}
+                      {focusedNode.model.configurationSha256 && (
+                        <span>
+                          {' '}
+                          · config <code>{focusedNode.model.configurationSha256.slice(0, 10)}…</code>
+                        </span>
+                      )}
+                    </div>
+                  )}
                   {focusedNode.operationalLoops.length > 0 && (
                     <div style={{ marginTop: 6 }}>
                       {focusedNode.operationalLoops.map((loop) => (
@@ -838,6 +950,33 @@ export function DataMapExplorer({
                           </button>
                         );
                       })}
+                    </div>
+                  </div>
+                )}
+
+                {focusedNode.peerBridges.length > 0 && (
+                  <div className="datamap-inspector-section">
+                    <h3>
+                      <span>↔ Cross-catalog peer bridges</span>
+                      <span>{focusedNode.peerBridges.length}</span>
+                    </h3>
+                    <div className="datamap-hop-list">
+                      {focusedNode.peerBridges.map((bridge) => (
+                        <div key={bridge.id} className="datamap-hop-item">
+                          <div className="datamap-hop-top">
+                            <strong>
+                              {bridge.peerCatalogLabel}
+                              {bridge.peerDataset ? ` · ${bridge.peerDataset}` : ''}
+                            </strong>
+                            <span className="datamap-key-pill">external peer</span>
+                          </div>
+                          <span className="datamap-hop-keys">
+                            {bridge.sourceFields}
+                            {bridge.peerKeyFields ? ` ↔ ${bridge.peerKeyFields}` : ''}
+                          </span>
+                          <p className="datamap-hop-meaning">{bridge.meaning}</p>
+                        </div>
+                      ))}
                     </div>
                   </div>
                 )}
@@ -1022,9 +1161,10 @@ export function DataMapExplorer({
               { id: 'all', label: 'All transitions' },
               { id: 'cross', label: 'Cross-layer only' },
               { id: 'original->source', label: 'L0 → L1' },
-              { id: 'source->linked', label: 'L1 → L2' },
-              { id: 'linked->answers', label: 'L2 → L3' },
-              { id: 'source->answers', label: 'L1 → L3' },
+              { id: 'source->extracted', label: 'L1 → L2' },
+              { id: 'extracted->linked', label: 'L2 → L3' },
+              { id: 'source->linked', label: 'L1 → L3' },
+              { id: 'linked->answers', label: 'L3 → L4' },
               { id: 'intra', label: 'Within same layer' },
             ].map((opt) => (
               <button
