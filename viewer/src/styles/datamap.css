@@ -621,26 +621,43 @@
 
 /* Node Cards inside Stratum Columns */
 .datamap-node {
-  cursor: pointer;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: stretch;
   flex: 1;
   min-width: 0;
-  text-align: left;
-  padding: 8px 9px;
+  padding: 0;
   background: var(--surface);
   border: 1px solid var(--line);
   border-left-width: 3px;
   border-radius: 5px;
   color: var(--ink);
-  gap: 2px;
   box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 4%, transparent);
   transition:
     border-color 140ms ease,
     background 140ms ease,
     opacity 140ms ease,
     box-shadow 140ms ease;
+}
+
+.datamap-node-main {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  min-width: 0;
+  text-align: left;
+  padding: 8px 9px;
+  gap: 2px;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  font-weight: 400;
+}
+
+.datamap-node-main:hover {
+  background: transparent;
 }
 
 .datamap-node.is-tier-hub {
@@ -853,14 +870,35 @@
   text-align: right;
 }
 
-.datamap-card-expand-cols {
+.datamap-card-more-hint {
   margin-top: 2px;
-  padding: 2px 4px;
+  font-size: 9px;
+  color: var(--muted);
+}
+
+.datamap-card-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding: 0 8px 7px;
+}
+
+.datamap-card-expand-cols {
+  flex: 0 0 auto;
+  width: fit-content;
+  padding: 2px 7px;
+  min-height: 0;
   font-size: 9.5px;
   font-weight: 600;
+  line-height: 1.3;
   color: var(--accent);
-  text-align: left;
-  border-radius: 3px;
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+  border-radius: 999px;
+}
+
+.datamap-card-expand-cols:hover {
+  background: var(--soft);
+  border-color: var(--accent);
 }
 
 /* Selected Dataset Deep-Dive Dock (2-Column Split: Lineage + Sample Data/Schema) */

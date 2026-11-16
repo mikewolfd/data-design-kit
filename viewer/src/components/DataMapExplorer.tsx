@@ -440,121 +440,127 @@ export function DataMapExplorer({
             {isLastSibling ? '└─' : '├─'}
           </span>
         )}
-        <div
-          ref={(el) => setNodeRef(node.id, el)}
-          className={classes}
-          role="button"
-          tabIndex={0}
-          aria-pressed={isFocused}
-          onClick={() => setFocusedId(node.id)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              setFocusedId(node.id);
-            }
-          }}
-        >
-          {/* Intra-tier & cross-tier hierarchy header */}
-          <div className="datamap-node-role-row">
-            {depth === 0 && intraDescendantCount > 0 ? (
-              <span className="datamap-role-badge hub" title="Foundational intake/hub table feeding dependents in this tier">
-                ★ ROOT · feeds {intraDescendantCount}
-              </span>
-            ) : depth === 0 && item.secondaryIntraTargets.length > 0 ? (
-              <span
-                className="datamap-role-badge hub"
-                title={`Intake root also feeding ${item.secondaryIntraTargets.map((t) => t.title).join(', ')}`}
-              >
-                ★ ROOT → {item.secondaryIntraTargets[0].title}
-              </span>
-            ) : depth > 0 && parentNode ? (
-              <span
-                className="datamap-role-badge child"
-                title={`Derived/scoped from ${parentNode.title} (${parentEdge?.downstreamFields} → ${parentEdge?.upstreamFields})`}
-              >
-                ↳ {parentNode.title}
-                {parentEdge?.downstreamFields ? ` · ${parentEdge.downstreamFields}` : ''}
-              </span>
-            ) : item.otherUpstreamSources.length > 0 ? (
-              <span
-                className="datamap-role-badge cross"
-                title={`Reads from ${item.otherUpstreamSources.map((s) => s.title).join(', ')}`}
-              >
-                ← {LAYER_META[item.otherUpstreamSources[0].layer].code}{' '}
-                {item.otherUpstreamSources[0].title}
-                {item.otherUpstreamSources.length > 1
-                  ? ` +${item.otherUpstreamSources.length - 1}`
-                  : ''}
-              </span>
-            ) : (
-              <span className="datamap-role-badge standalone">Root table</span>
-            )}
-
-            {deg > 0 && (
-              <span
-                className="datamap-node-degree"
-                title={`${deg} connected relationships or derivations`}
-              >
-                {deg}
-              </span>
-            )}
-          </div>
-
-          <span className="datamap-node-title">{node.title}</span>
-          <span className="datamap-node-subrow">
-            <span className="datamap-node-alias" title={node.alias}>
-              {node.shortAlias}
-            </span>
-            {node.physicalKind === 'view' && (
-              <span className="datamap-view-tag" title="Derived SQL / rule view">
-                view
-              </span>
-            )}
-          </span>
-          {node.operationalLoops.length > 0 && (
-            <span
-              className="datamap-loop-badge"
-              title={`Cross-run operational feedback loop: schedules future work into ${node.operationalLoops.map((l) => l.targetTitle).join(', ')}`}
-            >
-              ↺ Schedules: {node.operationalLoops.map((l) => l.targetTitle).join(', ')}
-            </span>
-          )}
-
-          {/* Inline Column & Sample Preview for each card */}
-          {showCardSamples && shownCols.length > 0 && (
-            <div className="datamap-card-preview">
-              {shownCols.map((col) => {
-                const liveVal = nodeCache?.rows?.[0]?.[col.name];
-                const sample = liveVal ?? col.formattedExamples[0];
-                return (
-                  <div key={col.name} className="datamap-card-col-row">
-                    <span className="datamap-card-col-name" title={col.description || col.name}>
-                      {col.isPrimaryKey ? '🔑 ' : ''}
-                      {col.name}
-                    </span>
-                    <span className="datamap-card-col-type">{col.typeLabel}</span>
-                    {sample !== undefined && (
-                      <span className="datamap-card-col-sample" title={String(col.examples[0] ?? sample)}>
-                        {sample}
-                      </span>
-                    )}
-                  </div>
-                );
-              })}
-              {(hiddenColCount > 0 || cardExpanded) && (
-                <button
-                  type="button"
-                  className="datamap-card-expand-cols"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setExpandedCardCols((prev) => ({ ...prev, [node.id]: !prev[node.id] }));
-                  }}
+        <div ref={(el) => setNodeRef(node.id, el)} className={classes}>
+          <button
+            type="button"
+            className="datamap-node-main"
+            aria-pressed={isFocused}
+            onClick={() => setFocusedId(node.id)}
+          >
+            {/* Intra-tier & cross-tier hierarchy header */}
+            <span className="datamap-node-role-row">
+              {depth === 0 && intraDescendantCount > 0 ? (
+                <span
+                  className="datamap-role-badge hub"
+                  title="Foundational intake/hub table feeding dependents in this tier"
                 >
-                  {cardExpanded
-                    ? '▴ Fewer columns'
-                    : `+${hiddenColCount} more ${hiddenColCount === 1 ? 'col' : 'cols'} ▾`}
-                </button>
+                  ★ ROOT · feeds {intraDescendantCount}
+                </span>
+              ) : depth === 0 && item.secondaryIntraTargets.length > 0 ? (
+                <span
+                  className="datamap-role-badge hub"
+                  title={`Intake root also feeding ${item.secondaryIntraTargets.map((t) => t.title).join(', ')}`}
+                >
+                  ★ ROOT → {item.secondaryIntraTargets[0].title}
+                </span>
+              ) : depth > 0 && parentNode ? (
+                <span
+                  className="datamap-role-badge child"
+                  title={`Derived/scoped from ${parentNode.title} (${parentEdge?.downstreamFields} → ${parentEdge?.upstreamFields})`}
+                >
+                  ↳ {parentNode.title}
+                  {parentEdge?.downstreamFields ? ` · ${parentEdge.downstreamFields}` : ''}
+                </span>
+              ) : item.otherUpstreamSources.length > 0 ? (
+                <span
+                  className="datamap-role-badge cross"
+                  title={`Reads from ${item.otherUpstreamSources.map((s) => s.title).join(', ')}`}
+                >
+                  ← {LAYER_META[item.otherUpstreamSources[0].layer].code}{' '}
+                  {item.otherUpstreamSources[0].title}
+                  {item.otherUpstreamSources.length > 1
+                    ? ` +${item.otherUpstreamSources.length - 1}`
+                    : ''}
+                </span>
+              ) : (
+                <span className="datamap-role-badge standalone">Root table</span>
               )}
+
+              {deg > 0 && (
+                <span
+                  className="datamap-node-degree"
+                  title={`${deg} connected relationships or derivations`}
+                >
+                  {deg}
+                </span>
+              )}
+            </span>
+
+            <span className="datamap-node-title">{node.title}</span>
+            <span className="datamap-node-subrow">
+              <span className="datamap-node-alias" title={node.alias}>
+                {node.shortAlias}
+              </span>
+              {node.physicalKind === 'view' && (
+                <span className="datamap-view-tag" title="Derived SQL / rule view">
+                  view
+                </span>
+              )}
+            </span>
+            {node.operationalLoops.length > 0 && (
+              <span
+                className="datamap-loop-badge"
+                title={`Cross-run operational feedback loop: schedules future work into ${node.operationalLoops.map((l) => l.targetTitle).join(', ')}`}
+              >
+                ↺ Schedules: {node.operationalLoops.map((l) => l.targetTitle).join(', ')}
+              </span>
+            )}
+
+            {/* Inline Column & Sample Preview (non-overlapping part of main card selection hit-box) */}
+            {showCardSamples && shownCols.length > 0 && (
+              <span className="datamap-card-preview">
+                {shownCols.map((col) => {
+                  const liveVal = nodeCache?.rows?.[0]?.[col.name];
+                  const sample = liveVal ?? col.formattedExamples[0];
+                  return (
+                    <span key={col.name} className="datamap-card-col-row">
+                      <span className="datamap-card-col-name" title={col.description || col.name}>
+                        {col.isPrimaryKey ? '🔑 ' : ''}
+                        {col.name}
+                      </span>
+                      <span className="datamap-card-col-type">{col.typeLabel}</span>
+                      {sample !== undefined && (
+                        <span
+                          className="datamap-card-col-sample"
+                          title={String(col.examples[0] ?? sample)}
+                        >
+                          {sample}
+                        </span>
+                      )}
+                    </span>
+                  );
+                })}
+                {!isFocused && !cardExpanded && hiddenColCount > 0 && (
+                  <span className="datamap-card-more-hint">
+                    +{hiddenColCount} more {hiddenColCount === 1 ? 'column' : 'columns'}
+                  </span>
+                )}
+              </span>
+            )}
+          </button>
+
+          {showCardSamples && (isFocused || cardExpanded) && (hiddenColCount > 0 || cardExpanded) && (
+            <div className="datamap-card-footer">
+              <button
+                type="button"
+                className="datamap-card-expand-cols"
+                aria-expanded={cardExpanded}
+                onClick={() =>
+                  setExpandedCardCols((prev) => ({ ...prev, [node.id]: !prev[node.id] }))
+                }
+              >
+                {cardExpanded ? '▴ Fewer cols' : `All ${previewCols.length} cols ▾`}
+              </button>
             </div>
           )}
         </div>
