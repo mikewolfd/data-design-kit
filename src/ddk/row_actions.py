@@ -84,6 +84,35 @@ class JoinProvenanceRefusalError(RowActionError):
     """Raised when a join explanation lacks explicit rule provenance or relies solely on shared hash/concept."""
 
 
+class DiscriminatorMismatchError(RowActionError):
+    """Raised when a row fails an endpoint or row-action `when` discriminator predicate."""
+
+
+def _validate_when_spec(when: Mapping[str, Any] | None, *, label: str = "when") -> dict[str, Any] | None:
+    if when is None:
+        return None
+    if not isinstance(when, Mapping) or set(when.keys()) != {"field", "equals"}:
+        raise RowActionError("ACTION-WHEN-INVALID", f"{label} must be a mapping with exact keys 'field' and 'equals'.")
+    field_name = when["field"]
+    equals_val = when["equals"]
+    if not isinstance(field_name, str) or not field_name.strip():
+        raise RowActionError("ACTION-WHEN-INVALID", f"{label}.field must be a non-empty string.")
+    if not isinstance(equals_val, (str, int, bool)):
+        raise RowActionError("ACTION-WHEN-INVALID", f"{label}.equals must be a string, integer, or boolean.")
+    return {"field": field_name, "equals": equals_val}
+
+
+def row_matches_when(row: Mapping[str, Any], when: Mapping[str, Any] | None) -> bool:
+    """Return True when *row* matches the optional endpoint discriminator ``when``."""
+    if not when:
+        return True
+    val = row.get(when["field"])
+    expected = when["equals"]
+    if isinstance(expected, bool) or isinstance(val, bool):
+        return type(val) is type(expected) and val == expected
+    return val == expected
+
+
 # ---------------------------------------------------------------------------
 # Exact Number Helpers
 # ---------------------------------------------------------------------------
@@ -416,6 +445,8 @@ class RowActionDefinition:
     source_version: str | None = None
     content_digest: str | None = None
     locator: SourceLocator | None = None
+    when: Mapping[str, Any] | None = None
+    target_when: Mapping[str, Any] | None = None
 
     def __post_init__(self):
         if not self.id.strip():
@@ -427,6 +458,10 @@ class RowActionDefinition:
                 "ACTION-KIND-INVALID",
                 f"kind {self.kind!r} not supported. Must be one of {sorted(SUPPORTED_ACTION_KINDS)}",
             )
+        if self.when is not None:
+            object.__setattr__(self, "when", _validate_when_spec(self.when, label="when"))
+        if self.target_when is not None:
+            object.__setattr__(self, "target_when", _validate_when_spec(self.target_when, label="target_when"))
 
         if self.kind == "related_rows" and not self.recipe_id:
             raise RowActionError("ACTION-RECIPE-REQUIRED", "related_rows action requires a recipe_id.")
@@ -518,6 +553,14 @@ def bind_row_action_parameters(
             f"Action {action.id} bound to version ({action.context.dataset_id}, {action.context.version_id}) "
             f"cannot be executed in context ({invocation_context.dataset_id}, {invocation_context.version_id}). "
             "Refusing stale/mismatched release context.",
+        )
+
+    # 1b. Endpoint discriminator check
+    if action.when is not None and not row_matches_when(row_values, action.when):
+        raise DiscriminatorMismatchError(
+            "ACTION-WHEN-MISMATCH",
+            f"Action {action.id} requires {action.when['field']!r} == {action.when['equals']!r}, "
+            f"got {row_values.get(action.when['field'])!r}.",
         )
 
     # 2. Composite scope requirements
@@ -676,6 +719,73 @@ def build_comment_to_document_action(
             ),
         ),
     )
+
+
+def is_row_action_applicable(action: RowActionDefinition, row_values: Mapping[str, Any]) -> bool:
+    """Return True if *row_values* satisfies the action's optional `when` discriminator."""
+    return row_matches_when(row_values, action.when)
+
+
+def evaluate_relationship_row_action(
+    relationship: Mapping[str, Any],
+    source_row: Mapping[str, Any],
+    target_rows: Sequence[Mapping[str, Any]],
+) -> RowActionOutcome:
+    """Evaluate a declared catalog relationship for *source_row* against *target_rows*, honoring `when` on source & target."""
+    source = relationship.get("source") or {}
+    target = relationship.get("target") or {}
+    if not row_matches_when(source_row, source.get("when")):
+        return RowActionOutcome(status="missing", records=[])
+
+    src_paths = source.get("paths") or ()
+    tgt_paths = target.get("paths") or ()
+    if not src_paths or len(src_paths) != len(tgt_paths):
+        raise RowActionError("ACTION-RELATIONSHIP-PATHS", "Relationship endpoints must declare equal-length key paths.")
+
+    nulls = relationship.get("nulls", "skip")
+    src_vals = []
+    for path in src_paths:
+        if len(path) != 1 or "field" not in path[0]:
+            raise RowActionError("ACTION-RELATIONSHIP-PATHS", "Row action relationship evaluation requires top-level scalar paths.")
+        src_vals.append(source_row.get(path[0]["field"]))
+
+    if any(v is None for v in src_vals):
+        if nulls == "reject":
+            return RowActionOutcome(
+                status="refused",
+                refusal_code="ACTION-KEY-NULL",
+                refusal_reason="Source row contains a rejected null key component.",
+            )
+        if nulls == "skip":
+            return RowActionOutcome(status="missing", records=[])
+
+    tgt_when = target.get("when")
+    tgt_fields = [p[0]["field"] for p in tgt_paths]
+    matched: list[dict[str, Any]] = []
+    for t_row in target_rows:
+        if not row_matches_when(t_row, tgt_when):
+            continue
+        t_vals = [t_row.get(f) for f in tgt_fields]
+        if any(v is None for v in t_vals):
+            if nulls == "reject":
+                return RowActionOutcome(
+                    status="refused",
+                    refusal_code="ACTION-KEY-NULL",
+                    refusal_reason="Target row contains a rejected null key component.",
+                )
+            if nulls == "skip":
+                continue
+        if all(
+            (type(sv) is type(tv) and sv == tv) if (isinstance(sv, bool) or isinstance(tv, bool)) else (sv == tv)
+            for sv, tv in zip(src_vals, t_vals)
+        ):
+            matched.append(dict(t_row))
+
+    if not matched:
+        return RowActionOutcome(status="missing", records=[])
+    if len(matched) == 1:
+        return RowActionOutcome(status="singular", records=matched)
+    return RowActionOutcome(status="multiple", records=matched)
 
 
 def build_join_explanation(

@@ -4,6 +4,7 @@ import {
   formatExactNumber,
   JoinProvenanceRefusalError,
   LocatorSemanticsError,
+  matchesWhenDiscriminator,
   MAX_SAFE_INTEGER,
   MIN_SAFE_INTEGER,
 } from '../../domain/row-actions';
@@ -55,6 +56,14 @@ export function resolveRowAction(
     return {
       kind: 'unavailable',
       reason: `Action ${action.id} bound to version ${action.context.versionId} cannot be executed in context version ${invocationContext.versionId}. Refusing stale/mismatched release context.`,
+    };
+  }
+
+  // 1b. Polymorphic when discriminator check
+  if (action.when && !matchesWhenDiscriminator(row, action.when)) {
+    return {
+      kind: 'unavailable',
+      reason: `Action ${action.id} applies only when ${action.when.field} = ${JSON.stringify(action.when.equals)}.`,
     };
   }
 

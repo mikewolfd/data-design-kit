@@ -1,4 +1,13 @@
 import type { APIRoute } from 'astro';
+import { Server } from '@modelcontextprotocol/sdk/server';
+import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import {
+  CallToolRequestSchema,
+  ErrorCode,
+  ListToolsRequestSchema,
+  type JSONRPCMessage,
+} from '@modelcontextprotocol/sdk/types.js';
+import type { CatalogDataset, CatalogRecipe, CatalogSnapshot, ExactBinding } from '../../domain/types';
 import { disclosedDatasetColumns, type CatalogAccess } from '../../server/access';
 import { ViewerError, type CatalogStore } from '../../server/catalog-store';
 import { body, json, withApi } from '../../server/http';
@@ -19,7 +28,7 @@ export const MCP_TOOLS = [
     description:
       'List registered catalogs or inspect disclosed datasets, columns, versions, representations, and recipes for a catalogId.',
     inputSchema: {
-      type: 'object',
+      type: 'object' as const,
       properties: {
         catalogId: { type: 'string' },
       },
@@ -29,23 +38,25 @@ export const MCP_TOOLS = [
   {
     name: 'catalog_read',
     description:
-      'Read or compound-key point-lookup rows from a disclosed dataset version with column projection, typed filters, deterministic sort, and bound continuation cursor.',
+      'Read or compound-key point-lookup rows from a disclosed dataset (by dataset alias or datasetId; auto-resolves active version & Parquet representation when omitted) with column projection, typed filters, deterministic sort, and bound continuation cursor.',
     inputSchema: {
-      type: 'object',
-      required: ['catalogId', 'datasetId', 'versionId', 'representationId'],
+      type: 'object' as const,
+      required: ['catalogId'],
       properties: {
         catalogId: { type: 'string' },
         catalogSha256: { type: 'string' },
+        dataset: { type: 'string' },
         datasetId: { type: 'string' },
         versionId: { type: 'string' },
         representationId: { type: 'string' },
+        releaseId: { type: 'string' },
         limit: { type: 'integer', minimum: 1, maximum: 100 },
         offset: { type: 'integer', minimum: 0 },
         cursor: { type: 'string' },
         columns: { type: 'array', items: { type: 'string' } },
         filters: { type: 'array', items: { type: 'object' } },
         sort: { type: 'array', items: { type: 'object' } },
-        pointLookup: { type: 'boolean' },
+        pointLookup: { oneOf: [{ type: 'boolean' }, { type: 'object' }] },
       },
       additionalProperties: false,
     },
@@ -53,15 +64,18 @@ export const MCP_TOOLS = [
   {
     name: 'catalog_query',
     description:
-      'Execute a pinned prepared catalog recipe (recipeId) or bounded read-only SELECT/WITH SQL query over explicitly bound versions.',
+      'Execute a pinned prepared catalog recipe (by recipeId or short name, auto-resolving input bindings when omitted) or bounded read-only SELECT/WITH SQL query over bound dataset aliases or versions.',
     inputSchema: {
-      type: 'object',
-      required: ['catalogId', 'bindings'],
+      type: 'object' as const,
+      required: ['catalogId'],
       properties: {
         catalogId: { type: 'string' },
         catalogSha256: { type: 'string' },
         recipeId: { type: 'string' },
+        recipe: { type: 'string' },
         sql: { type: 'string' },
+        dataset: { type: 'string' },
+        releaseId: { type: 'string' },
         bindings: { type: 'object' },
         parameters: { type: 'object' },
         columnsByBinding: { type: 'object' },
@@ -74,13 +88,16 @@ export const MCP_TOOLS = [
   {
     name: 'catalog_row_action',
     description:
-      'Execute a version-scoped typed compound-key row action (recipe, point-lookup, source witness locator, or join explanation) on a record.',
+      'Execute a version-scoped typed compound-key row action (recipe, point-lookup, source witness locator, or join explanation) on a record, supporting dataset aliases and active release auto-resolution.',
     inputSchema: {
-      type: 'object',
+      type: 'object' as const,
       required: ['catalogId', 'action', 'row'],
       properties: {
         catalogId: { type: 'string' },
         catalogSha256: { type: 'string' },
+        dataset: { type: 'string' },
+        datasetId: { type: 'string' },
+        releaseId: { type: 'string' },
         action: { type: 'object' },
         row: { type: 'object' },
         context: { type: 'object' },
@@ -90,59 +107,672 @@ export const MCP_TOOLS = [
   },
 ] as const;
 
-export async function handleMcpRequest(payload: unknown, deps: McpDeps): Promise<Record<string, unknown>> {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    return {
-      jsonrpc: '2.0',
-      id: null,
-      error: { code: -32600, message: 'Invalid JSON-RPC request' },
-    };
+function rpcError(code: number, message: string, data?: Record<string, unknown>): Error {
+  return Object.assign(new Error(message), {
+    code,
+    ...(data !== undefined ? { data } : {}),
+  });
+}
+
+function findDatasetByAliasOrId(
+  snapshot: CatalogSnapshot,
+  ref: string,
+): CatalogDataset | undefined {
+  const exact = snapshot.catalog.datasets.find((d) => d.id === ref || d.alias === ref);
+  if (exact) return exact;
+  const suffixMatches = snapshot.catalog.datasets.filter(
+    (d) => d.id.endsWith(`:${ref}`) || d.id.endsWith(`/${ref}`) || d.alias.endsWith(`/${ref}`),
+  );
+  return suffixMatches.length === 1 ? suffixMatches[0] : undefined;
+}
+
+function findRecipeByIdOrAlias(
+  snapshot: CatalogSnapshot,
+  ref: string,
+): CatalogRecipe | undefined {
+  const exact = snapshot.catalog.recipes.find((r) => r.id === ref);
+  if (exact) return exact;
+  const suffixMatches = snapshot.catalog.recipes.filter(
+    (r) => r.id.endsWith(`:${ref}`) || r.id.endsWith(`/${ref}`),
+  );
+  return suffixMatches.length === 1 ? suffixMatches[0] : undefined;
+}
+
+function activeReleaseForDataset(
+  snapshot: CatalogSnapshot,
+  ds: CatalogDataset,
+  explicitReleaseId?: string,
+): { releaseId?: string; memberSet?: ReadonlySet<string> } {
+  const { catalog } = snapshot;
+  if (explicitReleaseId) {
+    const rel = catalog.releases.find((r) => r.id === explicitReleaseId);
+    if (!rel) {
+      throw new ViewerError('release_mismatch', `Unknown releaseId: ${explicitReleaseId}`, 409);
+    }
+    return { releaseId: rel.id, memberSet: new Set(rel.members) };
   }
-  const req = payload as Record<string, unknown>;
-  const reqId = (req.id ?? null) as string | number | null;
-  if (req.jsonrpc !== '2.0' || typeof req.method !== 'string') {
+
+  const dsVersionIds = new Set(
+    catalog.versions
+      .filter((v) => v.dataset === ds.alias || v.dataset === ds.id)
+      .map((v) => v.id),
+  );
+
+  if (catalog.currentSelection) {
+    const { authority, purpose } = catalog.currentSelection;
+    const matchingSelections = catalog.selections.filter(
+      (s) => s.authority === authority && s.purpose === purpose,
+    );
+    for (const sel of matchingSelections) {
+      const rel = catalog.releases.find((r) => r.id === sel.release);
+      if (rel && rel.members.some((m) => dsVersionIds.has(m))) {
+        return {
+          ...(rel.membership === 'complete' ? { releaseId: rel.id } : {}),
+          memberSet: new Set(rel.members),
+        };
+      }
+    }
+  }
+
+  if (catalog.selections?.length === 1) {
+    const rel = catalog.releases.find((r) => r.id === catalog.selections[0]!.release);
+    if (rel && rel.members.some((m) => dsVersionIds.has(m))) {
+      return {
+        ...(rel.membership === 'complete' ? { releaseId: rel.id } : {}),
+        memberSet: new Set(rel.members),
+      };
+    }
+  }
+
+  const completeReleasesWithDs = catalog.releases.filter(
+    (r) => r.membership === 'complete' && r.members.some((m) => dsVersionIds.has(m)),
+  );
+  if (completeReleasesWithDs.length === 1) {
     return {
-      jsonrpc: '2.0',
-      id: reqId,
-      error: { code: -32600, message: 'Invalid JSON-RPC 2.0 envelope' },
+      releaseId: completeReleasesWithDs[0]!.id,
+      memberSet: new Set(completeReleasesWithDs[0]!.members),
     };
   }
 
+  return {};
+}
+
+function isParquetRepresentation(rep: Record<string, unknown>): boolean {
+  const mediaType = typeof rep.mediaType === 'string' ? rep.mediaType.toLowerCase() : '';
+  const loc = typeof rep.location === 'string' ? rep.location.toLowerCase() : '';
+  const kind = typeof rep.kind === 'string' ? rep.kind.toLowerCase() : '';
+  return (
+    mediaType.includes('parquet') ||
+    loc.endsWith('.parquet') ||
+    kind === 'parquet' ||
+    Array.isArray(rep.members)
+  );
+}
+
+export function resolveCatalogDatasetBinding(
+  snapshot: CatalogSnapshot,
+  input: {
+    datasetRef: string;
+    versionId?: string;
+    representationId?: string;
+    releaseId?: string;
+  },
+): ExactBinding {
+  const ds = findDatasetByAliasOrId(snapshot, input.datasetRef);
+  if (!ds) {
+    if (input.versionId && input.representationId) {
+      return {
+        datasetId: input.datasetRef,
+        versionId: input.versionId,
+        representationId: input.representationId,
+        ...(input.releaseId ? { releaseId: input.releaseId } : {}),
+      };
+    }
+    throw new ViewerError(
+      'binding_mismatch',
+      `Dataset '${input.datasetRef}' is absent from catalog '${snapshot.id}'.`,
+      404,
+    );
+  }
+
+  let versionId = input.versionId;
+  let inferredReleaseId = input.releaseId;
+
+  if (!versionId) {
+    const activeRel = activeReleaseForDataset(snapshot, ds, input.releaseId);
+    if (inferredReleaseId === undefined && activeRel.releaseId) {
+      inferredReleaseId = activeRel.releaseId;
+    }
+    let candidates = snapshot.catalog.versions.filter(
+      (v) => v.dataset === ds.alias || v.dataset === ds.id,
+    );
+    if (activeRel.memberSet) {
+      const inRel = candidates.filter((v) => activeRel.memberSet!.has(v.id));
+      if (inRel.length > 0) candidates = inRel;
+    }
+    const presentDisclosed = candidates.filter(
+      (v) => v.retention === 'present' && v.referenceDisclosure !== 'withheld',
+    );
+    if (presentDisclosed.length > 0) {
+      const withAvailableParquet = presentDisclosed.filter((v) =>
+        snapshot.catalog.representations.some(
+          (r) =>
+            r.version === v.id &&
+            r.availability === 'available' &&
+            isParquetRepresentation(r as unknown as Record<string, unknown>),
+        ),
+      );
+      const withAvailableAny = presentDisclosed.filter((v) =>
+        snapshot.catalog.representations.some(
+          (r) => r.version === v.id && r.availability === 'available',
+        ),
+      );
+      const pool =
+        withAvailableParquet.length > 0
+          ? withAvailableParquet
+          : withAvailableAny.length > 0
+            ? withAvailableAny
+            : presentDisclosed;
+      if (pool.length > 1 && !activeRel.memberSet) {
+        throw new ViewerError(
+          'ambiguous_version',
+          `Dataset '${ds.alias}' has multiple candidate versions; specify versionId or releaseId.`,
+          409,
+        );
+      }
+      versionId = pool[0]!.id;
+    } else if (candidates.length === 1) {
+      versionId = candidates[0]!.id;
+    } else {
+      throw new ViewerError(
+        'binding_mismatch',
+        `No available version could be resolved for dataset '${ds.alias}'.`,
+        409,
+      );
+    }
+  }
+
+  let representationId = input.representationId;
+  if (!representationId) {
+    const reps = snapshot.catalog.representations.filter((r) => r.version === versionId);
+    const availableParquet = reps.filter(
+      (r) =>
+        r.availability === 'available' &&
+        isParquetRepresentation(r as unknown as Record<string, unknown>),
+    );
+    const availableAny = reps.filter((r) => r.availability === 'available');
+    const chosen = availableParquet[0] ?? availableAny[0] ?? reps[0];
+    if (!chosen) {
+      throw new ViewerError(
+        'binding_mismatch',
+        `No representation found for dataset '${ds.alias}' version '${versionId}'.`,
+        409,
+      );
+    }
+    representationId = chosen.id;
+  }
+
+  return {
+    datasetId: ds.id,
+    versionId,
+    representationId,
+    ...(input.releaseId ? { releaseId: input.releaseId } : {}),
+  };
+}
+
+async function resolveCatalogSnapshot(
+  deps: McpDeps,
+  rawCatalogId: string,
+): Promise<{ catalogId: string; snapshot: CatalogSnapshot | undefined }> {
   try {
-    if (req.method === 'initialize') {
+    const snap = await deps.store.snapshot(rawCatalogId);
+    return {
+      catalogId: snap?.id ?? rawCatalogId,
+      snapshot: snap?.catalog ? snap : undefined,
+    };
+  } catch (err) {
+    if (err instanceof ViewerError && err.code === 'unknown_catalog') {
+      const listed = await deps.store.list();
+      const catalogList = Array.isArray(listed) ? listed : listed?.catalogs ?? [];
+      const byUrn = catalogList.find((c: any) => c.catalogId === rawCatalogId);
+      if (byUrn) {
+        const snap = await deps.store.snapshot(byUrn.id);
+        return { catalogId: snap.id, snapshot: snap?.catalog ? snap : undefined };
+      }
+    }
+    throw err;
+  }
+}
+
+async function resolveReadArguments(
+  args: Record<string, unknown>,
+  deps: McpDeps,
+): Promise<Parameters<CatalogAccess['read']>[0]> {
+  const rawCatalogId = typeof args.catalogId === 'string' ? args.catalogId : '';
+  if (!rawCatalogId) {
+    throw new ViewerError('invalid_request', 'catalog_read requires catalogId.', 400);
+  }
+  const datasetRef =
+    typeof args.dataset === 'string' && args.dataset.trim()
+      ? args.dataset.trim()
+      : typeof args.datasetId === 'string' && args.datasetId.trim()
+        ? args.datasetId.trim()
+        : '';
+  if (!datasetRef) {
+    throw new ViewerError(
+      'invalid_request',
+      'catalog_read requires dataset (alias) or datasetId.',
+      400,
+    );
+  }
+
+  const hasExplicitFullBinding =
+    typeof args.catalogSha256 === 'string' &&
+    typeof args.datasetId === 'string' &&
+    typeof args.versionId === 'string' &&
+    typeof args.representationId === 'string' &&
+    args.dataset === undefined;
+
+  if (hasExplicitFullBinding) {
+    const { snapshot, catalogId } = await resolveCatalogSnapshot(deps, rawCatalogId);
+    if (snapshot) {
+      const ds = findDatasetByAliasOrId(snapshot, datasetRef);
+      const mappedDatasetId = ds ? ds.id : (args.datasetId as string);
+      const { dataset: _omitDataset, ...rest } = args;
       return {
-        jsonrpc: '2.0',
-        id: reqId,
-        result: {
-          protocolVersion: '2024-11-05',
-          serverInfo: { name: 'ddk-catalog-mcp', version: '0.1.0' },
-          capabilities: { tools: {} },
-        },
+        ...(rest as any),
+        catalogId,
+        datasetId: mappedDatasetId,
       };
     }
+    return args as Parameters<CatalogAccess['read']>[0];
+  }
 
-    if (req.method === 'tools/list') {
-      return {
-        jsonrpc: '2.0',
-        id: reqId,
-        result: { tools: MCP_TOOLS },
-      };
+  const { snapshot, catalogId } = await resolveCatalogSnapshot(deps, rawCatalogId);
+  if (!snapshot) {
+    return args as Parameters<CatalogAccess['read']>[0];
+  }
+
+  const binding = resolveCatalogDatasetBinding(snapshot, {
+    datasetRef,
+    versionId: typeof args.versionId === 'string' ? args.versionId : undefined,
+    representationId:
+      typeof args.representationId === 'string' ? args.representationId : undefined,
+    releaseId: typeof args.releaseId === 'string' ? args.releaseId : undefined,
+  });
+
+  const { dataset: _omitDataset, ...rest } = args;
+  return {
+    ...(rest as any),
+    catalogId,
+    catalogSha256:
+      typeof args.catalogSha256 === 'string' && args.catalogSha256
+        ? args.catalogSha256
+        : snapshot.identity.catalogSha256,
+    datasetId: binding.datasetId,
+    versionId: binding.versionId,
+    representationId: binding.representationId,
+    ...(binding.releaseId ? { releaseId: binding.releaseId } : {}),
+  };
+}
+
+function resolveBindingEntry(
+  snapshot: CatalogSnapshot,
+  tableAlias: string,
+  rawEntry: unknown,
+  defaultReleaseId?: string,
+): ExactBinding {
+  if (typeof rawEntry === 'string' && rawEntry.trim()) {
+    return resolveCatalogDatasetBinding(snapshot, {
+      datasetRef: rawEntry.trim(),
+      releaseId: defaultReleaseId,
+    });
+  }
+  if (rawEntry && typeof rawEntry === 'object' && !Array.isArray(rawEntry)) {
+    const entry = rawEntry as Record<string, unknown>;
+    const datasetRef =
+      typeof entry.dataset === 'string' && entry.dataset.trim()
+        ? entry.dataset.trim()
+        : typeof entry.datasetId === 'string' && entry.datasetId.trim()
+          ? entry.datasetId.trim()
+          : tableAlias;
+    return resolveCatalogDatasetBinding(snapshot, {
+      datasetRef,
+      versionId: typeof entry.versionId === 'string' ? entry.versionId : undefined,
+      representationId:
+        typeof entry.representationId === 'string' ? entry.representationId : undefined,
+      releaseId:
+        typeof entry.releaseId === 'string' ? entry.releaseId : defaultReleaseId,
+    });
+  }
+  return resolveCatalogDatasetBinding(snapshot, {
+    datasetRef: tableAlias,
+    releaseId: defaultReleaseId,
+  });
+}
+
+function inferSqlDatasetBindings(
+  snapshot: CatalogSnapshot,
+  sql: string,
+  defaultReleaseId?: string,
+): Record<string, ExactBinding> {
+  const stripped = sql
+    .replace(/'(?:''|[^'])*'/g, "''")
+    .replace(/--[^\n]*/g, ' ')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ');
+  const cteNames = new Set<string>();
+  const cteRegex = /\b(?:WITH(?:\s+RECURSIVE)?|,)\s*(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*))\s+AS\s*\(/gi;
+  let match: RegExpExecArray | null;
+  while ((match = cteRegex.exec(stripped)) !== null) {
+    cteNames.add((match[1] ?? match[2]!).toLowerCase());
+  }
+  const out: Record<string, ExactBinding> = {};
+  const tableRegex = /\b(?:FROM|JOIN)\s+(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_/-]*))/gi;
+  while ((match = tableRegex.exec(stripped)) !== null) {
+    const rawIdent = (match[1] ?? match[2]!).trim();
+    if (!rawIdent || cteNames.has(rawIdent.toLowerCase())) continue;
+    const ds = findDatasetByAliasOrId(snapshot, rawIdent);
+    if (!ds) continue;
+    const key = /^[A-Za-z_][A-Za-z0-9_-]*$/.test(rawIdent) ? rawIdent : ds.alias;
+    if (!out[key]) {
+      out[key] = resolveCatalogDatasetBinding(snapshot, {
+        datasetRef: ds.id,
+        releaseId: defaultReleaseId,
+      });
+    }
+  }
+  return out;
+}
+
+async function resolveQueryArguments(
+  args: Record<string, unknown>,
+  deps: McpDeps,
+): Promise<
+  | { mode: 'sql'; req: Parameters<CatalogAccess['sql']>[0] }
+  | { mode: 'recipe'; req: Parameters<CatalogAccess['query']>[0] }
+> {
+  const rawCatalogId = typeof args.catalogId === 'string' ? args.catalogId : '';
+  if (!rawCatalogId) {
+    throw new ViewerError('invalid_request', 'catalog_query requires catalogId.', 400);
+  }
+  const rawSql = typeof args.sql === 'string' ? args.sql : undefined;
+  const rawRecipeRef =
+    typeof args.recipeId === 'string' && args.recipeId.trim()
+      ? args.recipeId.trim()
+      : typeof args.recipe === 'string' && args.recipe.trim()
+        ? args.recipe.trim()
+        : undefined;
+
+  if (rawSql === undefined && rawRecipeRef === undefined) {
+    throw new ViewerError(
+      'invalid_request',
+      'catalog_query requires either sql or recipeId.',
+      400,
+    );
+  }
+
+  const { snapshot, catalogId } = await resolveCatalogSnapshot(deps, rawCatalogId);
+  const defaultReleaseId = typeof args.releaseId === 'string' ? args.releaseId : undefined;
+
+  if (rawSql !== undefined) {
+    if (!snapshot) {
+      return { mode: 'sql', req: args as Parameters<CatalogAccess['sql']>[0] };
+    }
+    const resolvedBindings: Record<string, ExactBinding> = {};
+    const rawBindings =
+      args.bindings && typeof args.bindings === 'object' && !Array.isArray(args.bindings)
+        ? (args.bindings as Record<string, unknown>)
+        : undefined;
+
+    if (rawBindings && Object.keys(rawBindings).length > 0) {
+      for (const [alias, val] of Object.entries(rawBindings)) {
+        resolvedBindings[alias] = resolveBindingEntry(snapshot, alias, val, defaultReleaseId);
+      }
+    } else if (typeof args.dataset === 'string' && args.dataset.trim()) {
+      const ds = findDatasetByAliasOrId(snapshot, args.dataset.trim());
+      const sqlAlias =
+        ds && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(ds.alias) ? ds.alias : 'records';
+      resolvedBindings[sqlAlias] = resolveCatalogDatasetBinding(snapshot, {
+        datasetRef: args.dataset.trim(),
+        releaseId: defaultReleaseId,
+      });
+    } else {
+      Object.assign(resolvedBindings, inferSqlDatasetBindings(snapshot, rawSql, defaultReleaseId));
     }
 
-    if (req.method === 'tools/call') {
-      const params = (req.params && typeof req.params === 'object' ? req.params : {}) as Record<
-        string,
-        unknown
-      >;
-      const toolName = params.name;
-      const args = (params.arguments && typeof params.arguments === 'object'
-        ? params.arguments
-        : {}) as Record<string, unknown>;
+    const { dataset: _omitDataset, recipe: _omitRecipe, releaseId: _omitRel, ...rest } = args;
+    return {
+      mode: 'sql',
+      req: {
+        ...(rest as any),
+        catalogId,
+        catalogSha256:
+          typeof args.catalogSha256 === 'string' && args.catalogSha256
+            ? args.catalogSha256
+            : snapshot.identity.catalogSha256,
+        bindings: resolvedBindings,
+        sql: rawSql,
+      },
+    };
+  }
 
+  if (!snapshot) {
+    return {
+      mode: 'recipe',
+      req: {
+        ...(args as any),
+        recipeId: rawRecipeRef!,
+        parameters: (args.parameters as any) ?? {},
+      },
+    };
+  }
+
+  const recipe = findRecipeByIdOrAlias(snapshot, rawRecipeRef!);
+  const resolvedRecipeId = recipe ? recipe.id : rawRecipeRef!;
+  let effectiveReleaseId = defaultReleaseId;
+
+  if (recipe && !effectiveReleaseId) {
+    const requiresSameRelease = snapshot.catalog.relationships
+      .filter((rel) => recipe.relationships.includes(rel.id))
+      .some((rel) => rel.scope === 'same_release');
+    if (requiresSameRelease) {
+      const completeReleases = snapshot.catalog.releases.filter(
+        (r) => r.membership === 'complete',
+      );
+      if (snapshot.catalog.currentSelection) {
+        const { authority, purpose } = snapshot.catalog.currentSelection;
+        const sel = snapshot.catalog.selections.find(
+          (s) => s.authority === authority && s.purpose === purpose,
+        );
+        const selectedRel = sel
+          ? completeReleases.find((r) => r.id === sel.release)
+          : undefined;
+        if (selectedRel) effectiveReleaseId = selectedRel.id;
+      }
+      if (!effectiveReleaseId && completeReleases.length === 1) {
+        effectiveReleaseId = completeReleases[0]!.id;
+      }
+    }
+  }
+
+  const rawBindings =
+    args.bindings && typeof args.bindings === 'object' && !Array.isArray(args.bindings)
+      ? (args.bindings as Record<string, unknown>)
+      : undefined;
+  const resolvedBindings: Record<string, ExactBinding> = {};
+
+  if (recipe) {
+    for (const [inputName, spec] of Object.entries(recipe.inputs)) {
+      if (rawBindings && rawBindings[inputName] !== undefined) {
+        resolvedBindings[inputName] = resolveBindingEntry(
+          snapshot,
+          typeof spec === 'string' ? spec : inputName,
+          rawBindings[inputName],
+          effectiveReleaseId,
+        );
+      } else if (typeof spec === 'string') {
+        const bound = resolveCatalogDatasetBinding(snapshot, {
+          datasetRef: spec,
+          releaseId: effectiveReleaseId,
+        });
+        resolvedBindings[inputName] = {
+          ...bound,
+          ...(effectiveReleaseId ? { releaseId: effectiveReleaseId } : {}),
+        };
+      }
+    }
+  } else if (rawBindings) {
+    for (const [inputName, val] of Object.entries(rawBindings)) {
+      resolvedBindings[inputName] = resolveBindingEntry(
+        snapshot,
+        inputName,
+        val,
+        effectiveReleaseId,
+      );
+    }
+  }
+
+  const { dataset: _omitDataset, recipe: _omitRecipe, ...rest } = args;
+  return {
+    mode: 'recipe',
+    req: {
+      ...(rest as any),
+      catalogId,
+      catalogSha256:
+        typeof args.catalogSha256 === 'string' && args.catalogSha256
+          ? args.catalogSha256
+          : snapshot.identity.catalogSha256,
+      recipeId: resolvedRecipeId,
+      bindings: resolvedBindings,
+      parameters:
+        args.parameters && typeof args.parameters === 'object' && !Array.isArray(args.parameters)
+          ? (args.parameters as any)
+          : {},
+      ...(effectiveReleaseId ? { releaseId: effectiveReleaseId } : {}),
+    },
+  };
+}
+
+async function resolveRowActionArguments(
+  args: Record<string, unknown>,
+  deps: McpDeps,
+): Promise<Parameters<NonNullable<CatalogAccess['rowAction']>>[0]> {
+  const rawCatalogId = typeof args.catalogId === 'string' ? args.catalogId : '';
+  const { snapshot, catalogId } = await resolveCatalogSnapshot(deps, rawCatalogId);
+  if (!snapshot) {
+    return args as any;
+  }
+
+  const defaultReleaseId = typeof args.releaseId === 'string' ? args.releaseId : undefined;
+  const topDatasetRef =
+    typeof args.dataset === 'string' && args.dataset.trim()
+      ? args.dataset.trim()
+      : typeof args.datasetId === 'string' && args.datasetId.trim()
+        ? args.datasetId.trim()
+        : undefined;
+
+  let actionObj =
+    args.action && typeof args.action === 'object' && !Array.isArray(args.action)
+      ? { ...(args.action as Record<string, unknown>) }
+      : args.action;
+
+  if (actionObj && typeof actionObj === 'object') {
+    const actRec = actionObj as Record<string, unknown>;
+    if (typeof actRec.recipeId === 'string' && actRec.recipeId.trim()) {
+      const matchedRecipe = findRecipeByIdOrAlias(snapshot, actRec.recipeId.trim());
+      if (matchedRecipe) actRec.recipeId = matchedRecipe.id;
+    } else if (typeof actRec.recipe === 'string' && actRec.recipe.trim()) {
+      const matchedRecipe = findRecipeByIdOrAlias(snapshot, actRec.recipe.trim());
+      actRec.recipeId = matchedRecipe ? matchedRecipe.id : actRec.recipe.trim();
+      delete actRec.recipe;
+    }
+
+    const rawActCtx =
+      actRec.context && typeof actRec.context === 'object' && !Array.isArray(actRec.context)
+        ? (actRec.context as Record<string, unknown>)
+        : undefined;
+    const ctxDatasetRef =
+      typeof rawActCtx?.dataset === 'string' && rawActCtx.dataset.trim()
+        ? rawActCtx.dataset.trim()
+        : typeof rawActCtx?.datasetId === 'string' && rawActCtx.datasetId.trim()
+          ? rawActCtx.datasetId.trim()
+          : typeof actRec.dataset === 'string' && actRec.dataset.trim()
+            ? actRec.dataset.trim()
+            : topDatasetRef;
+
+    if (ctxDatasetRef) {
+      const resolvedCtx = resolveCatalogDatasetBinding(snapshot, {
+        datasetRef: ctxDatasetRef,
+        versionId: typeof rawActCtx?.versionId === 'string' ? rawActCtx.versionId : undefined,
+        representationId:
+          typeof rawActCtx?.representationId === 'string'
+            ? rawActCtx.representationId
+            : undefined,
+        releaseId:
+          typeof rawActCtx?.releaseId === 'string' ? rawActCtx.releaseId : defaultReleaseId,
+      });
+      actRec.context = resolvedCtx;
+      delete actRec.dataset;
+    }
+  }
+
+  let resolvedInvocationCtx = args.context;
+  if (args.context && typeof args.context === 'object' && !Array.isArray(args.context)) {
+    const rawInv = args.context as Record<string, unknown>;
+    const invDsRef =
+      typeof rawInv.dataset === 'string' && rawInv.dataset.trim()
+        ? rawInv.dataset.trim()
+        : typeof rawInv.datasetId === 'string' && rawInv.datasetId.trim()
+          ? rawInv.datasetId.trim()
+          : topDatasetRef;
+    if (invDsRef) {
+      resolvedInvocationCtx = resolveCatalogDatasetBinding(snapshot, {
+        datasetRef: invDsRef,
+        versionId: typeof rawInv.versionId === 'string' ? rawInv.versionId : undefined,
+        representationId:
+          typeof rawInv.representationId === 'string' ? rawInv.representationId : undefined,
+        releaseId: typeof rawInv.releaseId === 'string' ? rawInv.releaseId : defaultReleaseId,
+      });
+    }
+  }
+
+  const { dataset: _omitDataset, datasetId: _omitDatasetId, releaseId: _omitRel, ...rest } = args;
+  return {
+    ...(rest as any),
+    catalogId,
+    catalogSha256:
+      typeof args.catalogSha256 === 'string' && args.catalogSha256
+        ? args.catalogSha256
+        : snapshot.identity.catalogSha256,
+    action: actionObj as any,
+    ...(resolvedInvocationCtx !== undefined ? { context: resolvedInvocationCtx as any } : {}),
+  };
+}
+
+export function createCatalogMcpServer(deps: McpDeps): Server {
+  const server = new Server(
+    { name: 'ddk-catalog-mcp', version: '0.1.0' },
+    { capabilities: { tools: {} } },
+  );
+
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: MCP_TOOLS.map((tool) => ({ ...tool })),
+  }));
+
+  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    const toolName = request.params.name;
+    const args = (
+      request.params.arguments && typeof request.params.arguments === 'object'
+        ? request.params.arguments
+        : {}
+    ) as Record<string, unknown>;
+
+    try {
       let toolOutput: unknown;
       if (toolName === 'catalog_browse') {
         if (typeof args.catalogId === 'string' && args.catalogId.length > 0) {
-          const snapshot = await deps.store.snapshot(args.catalogId);
+          const { snapshot: resolvedSnap } = await resolveCatalogSnapshot(deps, args.catalogId);
+          const snapshot = resolvedSnap ?? (await deps.store.snapshot(args.catalogId));
           const catalog = snapshot.catalog;
           const isPublic = catalog.audience === 'public';
           toolOutput = {
@@ -175,11 +805,14 @@ export async function handleMcpRequest(payload: unknown, deps: McpDeps): Promise
                 kind: r.kind,
                 availability: r.availability,
                 mediaType: r.mediaType,
-                ...(!withheld && (!isPublic || isRemote) && r.location ? { location: r.location } : {}),
+                ...(!withheld && (!isPublic || isRemote) && r.location
+                  ? { location: r.location }
+                  : {}),
               };
             }),
             recipes: catalog.recipes.map((rec) => ({
               id: rec.id,
+              ...(rec.title ? { title: rec.title } : {}),
               inputs: rec.inputs,
               dialect: rec.dialect,
             })),
@@ -198,18 +831,14 @@ export async function handleMcpRequest(payload: unknown, deps: McpDeps): Promise
           toolOutput = { catalogs: await deps.store.list() };
         }
       } else if (toolName === 'catalog_read') {
-        toolOutput = await deps.access.read(args as Parameters<CatalogAccess['read']>[0]);
+        const readReq = await resolveReadArguments(args, deps);
+        toolOutput = await deps.access.read(readReq);
       } else if (toolName === 'catalog_query') {
-        if (typeof args.sql === 'string') {
-          toolOutput = await deps.access.sql(args as Parameters<CatalogAccess['sql']>[0]);
-        } else if (typeof args.recipeId === 'string') {
-          toolOutput = await deps.access.query(args as Parameters<CatalogAccess['query']>[0]);
+        const resolved = await resolveQueryArguments(args, deps);
+        if (resolved.mode === 'sql') {
+          toolOutput = await deps.access.sql(resolved.req);
         } else {
-          throw new ViewerError(
-            'invalid_request',
-            'catalog_query requires either sql or recipeId.',
-            400,
-          );
+          toolOutput = await deps.access.query(resolved.req);
         }
       } else if (toolName === 'catalog_row_action') {
         if (!deps.access.rowAction) {
@@ -219,48 +848,117 @@ export async function handleMcpRequest(payload: unknown, deps: McpDeps): Promise
             501,
           );
         }
-        toolOutput = await deps.access.rowAction(args as any);
+        const actionReq = await resolveRowActionArguments(args, deps);
+        toolOutput = await deps.access.rowAction(actionReq);
       } else {
-        return {
-          jsonrpc: '2.0',
-          id: reqId,
-          error: { code: -32601, message: `Unknown MCP tool: ${String(toolName)}` },
-        };
+        throw rpcError(ErrorCode.MethodNotFound, `Unknown MCP tool: ${String(toolName)}`);
       }
 
+      const structured =
+        toolOutput && typeof (toolOutput as any).toJSON === 'function'
+          ? ((toolOutput as any).toJSON() as Record<string, unknown>)
+          : (toolOutput as Record<string, unknown>);
+
       return {
-        jsonrpc: '2.0',
-        id: reqId,
-        result: {
-          content: [{ type: 'text', text: JSON.stringify(toolOutput) }],
-          structuredContent: toolOutput,
+        content: [{ type: 'text' as const, text: JSON.stringify(structured) }],
+        structuredContent: structured,
+      };
+    } catch (error) {
+      if (error instanceof ViewerError) {
+        throw rpcError(-32000, error.message, {
+          viewerCode: error.code,
+          status: error.status,
+        });
+      }
+      if (error && typeof error === 'object' && typeof (error as any).code === 'number') {
+        throw error;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      throw rpcError(-32000, message);
+    }
+  });
+
+  return server;
+}
+
+class StatelessOneShotTransport implements Transport {
+  onclose?: () => void;
+  onerror?: (error: Error) => void;
+  onmessage?: (message: JSONRPCMessage) => void;
+  private resolveReply?: (msg: JSONRPCMessage) => void;
+  readonly replyPromise: Promise<JSONRPCMessage>;
+
+  constructor() {
+    this.replyPromise = new Promise<JSONRPCMessage>((resolve) => {
+      this.resolveReply = resolve;
+    });
+  }
+
+  async start(): Promise<void> {}
+
+  async send(message: JSONRPCMessage): Promise<void> {
+    this.resolveReply?.(message);
+  }
+
+  async close(): Promise<void> {
+    this.onclose?.();
+  }
+}
+
+export async function handleMcpRequest(
+  payload: unknown,
+  deps: McpDeps,
+): Promise<Record<string, unknown>> {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return {
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: ErrorCode.InvalidRequest, message: 'Invalid JSON-RPC request' },
+    };
+  }
+  const req = payload as Record<string, unknown>;
+  const hasId = Object.prototype.hasOwnProperty.call(req, 'id');
+  const reqId = (req.id ?? null) as string | number | null;
+  if (req.jsonrpc !== '2.0' || typeof req.method !== 'string') {
+    return {
+      jsonrpc: '2.0',
+      id: reqId,
+      error: { code: ErrorCode.InvalidRequest, message: 'Invalid JSON-RPC 2.0 envelope' },
+    };
+  }
+
+  const server = createCatalogMcpServer(deps);
+  const transport = new StatelessOneShotTransport();
+  await server.connect(transport);
+
+  try {
+    if (!hasId) {
+      transport.onmessage?.(req as unknown as JSONRPCMessage);
+      return { jsonrpc: '2.0', id: null, result: {} };
+    }
+
+    let normalizedMessage: Record<string, unknown> = req;
+    if (req.method === 'initialize') {
+      const rawParams =
+        req.params && typeof req.params === 'object' && !Array.isArray(req.params)
+          ? (req.params as Record<string, unknown>)
+          : {};
+      normalizedMessage = {
+        ...req,
+        params: {
+          protocolVersion: '2024-11-05',
+          capabilities: {},
+          clientInfo: { name: 'ddk-mcp-client', version: '0.1.0' },
+          ...rawParams,
         },
       };
     }
 
-    return {
-      jsonrpc: '2.0',
-      id: reqId,
-      error: { code: -32601, message: `Method not found: ${req.method}` },
-    };
-  } catch (error) {
-    if (error instanceof ViewerError) {
-      return {
-        jsonrpc: '2.0',
-        id: reqId,
-        error: {
-          code: -32000,
-          message: error.message,
-          data: { viewerCode: error.code, status: error.status },
-        },
-      };
-    }
-    const message = error instanceof Error ? error.message : String(error);
-    return {
-      jsonrpc: '2.0',
-      id: reqId,
-      error: { code: -32000, message },
-    };
+    transport.onmessage?.(normalizedMessage as unknown as JSONRPCMessage);
+    const response = await transport.replyPromise;
+    return response as unknown as Record<string, unknown>;
+  } finally {
+    await server.close();
   }
 }
 

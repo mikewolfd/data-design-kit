@@ -913,6 +913,35 @@ class Assembly:
                                        "physicalType": field.get("physicalType") or field.get("logicalType", "unknown")})
         self.identities[alias].append(identity)
 
+    @staticmethod
+    def _validate_endpoint_when(identifier, side, endpoint, schema):
+        when = endpoint.get("when")
+        if not when:
+            return
+        when_name = when["field"]
+        when_field = field_at(schema, [{"field": when_name}])
+        if when_field is None:
+            raise CatalogError(
+                "CATALOG-KEY-PATH",
+                f"Relationship {identifier!r} {side} discriminator field {when_name!r} is missing.",
+            )
+        expected = when["equals"]
+        if isinstance(expected, bool):
+            wanted_type = "boolean"
+        elif isinstance(expected, int):
+            wanted_type = "integer"
+        elif isinstance(expected, str):
+            wanted_type = "string"
+        else:
+            wanted_type = None
+        actual_type = when_field.get("logicalType")
+        if wanted_type is None or actual_type != wanted_type:
+            raise CatalogError(
+                "CATALOG-KEY-TYPE",
+                f"Relationship {identifier!r} {side} discriminator field {when_name!r} "
+                f"has logicalType {actual_type!r}, expected {wanted_type!r}.",
+            )
+
     def relationship(self, declaration, namespace, path):
         row = deepcopy(declaration)
         identifier = row["id"]
@@ -964,11 +993,15 @@ class Assembly:
                 peer_ids = [item for item in peer.catalog.get("identities", ()) if item["dataset"] == peer_ds]
                 side_identities[side] = peer_ids
                 peer_schema = peer_defs.get(peer_ds)
+                peer_req_paths = [
+                    *endpoint["paths"],
+                    *([[{"field": endpoint["when"]["field"]}]] if "when" in endpoint else ()),
+                ]
                 if peer.catalog["audience"] == "public" and (
                     peer_schema is None
                     or (peer_ds in peer_disclosed
-                        and any(kp not in peer_disclosed[peer_ds] for kp in endpoint["paths"]))
-                    or any(field_at(peer_schema, kp) is None for kp in endpoint["paths"])
+                        and any(kp not in peer_disclosed[peer_ds] for kp in peer_req_paths))
+                    or any(field_at(peer_schema, kp) is None for kp in peer_req_paths)
                 ):
                     key_ids = [item for item in peer_ids if item["kind"] in {"key", "row_position"}]
                     if row["cardinality"] in {"one_to_one", "many_to_one"} and key_ids and not any(
@@ -985,6 +1018,7 @@ class Assembly:
                     continue
                 if peer_schema is None:
                     raise CatalogError("CATALOG-KEY-PATH", "Peer dataset definition is unavailable.")
+                self._validate_endpoint_when(identifier, side, endpoint, peer_schema)
                 fields = []
                 for key_path in endpoint["paths"]:
                     field = field_at(peer_schema, key_path)
@@ -1006,6 +1040,7 @@ class Assembly:
             alias = self.alias(endpoint["dataset"], namespace)
             endpoint["dataset"] = alias
             side_identities[side] = self.identities[alias]
+            self._validate_endpoint_when(identifier, side, endpoint, self.dataset_schemas[alias])
             fields = []
             for key_path in endpoint["paths"]:
                 release_position = any(identity["kind"] == "row_position" and identity["scope"] == "release"
@@ -1057,15 +1092,16 @@ class Assembly:
                     for left, right in zip(keys["source"], keys["target"])
                 ):
                     raise CatalogError("CATALOG-KEY-TYPE", "Equal key components need compatible declared types.")
-                for left, right in zip(keys["source"], keys["target"]):
-                    ldef, rdef = left.definition, right.definition
-                    if ldef.get("logicalType") == "string" and rdef.get("logicalType") == "string":
-                        lopts = ldef.get("logicalTypeOptions") or {}
-                        ropts = rdef.get("logicalTypeOptions") or {}
-                        if (("pattern" in lopts and "pattern" in ropts and lopts["pattern"] != ropts["pattern"])
-                                or ("format" in lopts and "format" in ropts and lopts["format"] != ropts["format"])):
-                            raise CatalogError("CATALOG-KEY-FORMAT-CONFLICT",
-                                               f"Relationship {identifier!r} pairs string keys with incompatible format or pattern options.")
+                if not row["source"].get("when"):
+                    for left, right in zip(keys["source"], keys["target"]):
+                        ldef, rdef = left.definition, right.definition
+                        if ldef.get("logicalType") == "string" and rdef.get("logicalType") == "string":
+                            lopts = ldef.get("logicalTypeOptions") or {}
+                            ropts = rdef.get("logicalTypeOptions") or {}
+                            if (("pattern" in lopts and "pattern" in ropts and lopts["pattern"] != ropts["pattern"])
+                                    or ("format" in lopts and "format" in ropts and lopts["format"] != ropts["format"])):
+                                raise CatalogError("CATALOG-KEY-FORMAT-CONFLICT",
+                                                   f"Relationship {identifier!r} pairs string keys with incompatible format or pattern options.")
         error = None
         if row["match"] == "project_rule" or row["nulls"] == "unknown" or any(
             field.shared_type is None for parts in keys.values() for field in parts

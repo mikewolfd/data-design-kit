@@ -1,8 +1,16 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createReadStream, existsSync } from 'node:fs';
-import { lstat, opendir, readFile, realpath, stat } from 'node:fs/promises';
+import { lstat, open, opendir, readFile, realpath, stat } from 'node:fs/promises';
 import { delimiter, extname, isAbsolute, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  DataType,
+  DateUnit,
+  TimeUnit,
+  tableFromIPC,
+  type Data,
+  type Vector,
+} from 'apache-arrow';
 import {
   exactObjectEntries,
   exactObjectField,
@@ -35,12 +43,20 @@ import type {
 } from './access';
 import { disclosedDatasetColumns } from './access';
 import { fail, LIMITS, sha256, ViewerError, type CatalogRegistration } from './catalog-store';
-import { createLocalCatalogSql, type LocalSqlConfig } from './local-sql';
 import {
   isHttpUrl,
   queryRemoteParquetShards,
   type RemoteParquetShardInput,
-} from './remote-parquet';
+} from './hyparquet-shards';
+
+/** Backwards-compatible config shape for operator owner JSON files; executes natively via DocSpecNativeWorkerPool. */
+export interface LocalSqlConfig {
+  python?: string;
+  pythonPath?: string[];
+  evidenceDirectory?: string;
+  maxInputBytes?: number;
+  maxMembers?: number;
+}
 
 export const DEFAULT_DOCSPEC_SHA256 =
   process.env.DDK_DOCSPEC_SHA256 || 'b7db534f6e2b73afff6c066e3c133cdb212e71f889c76da9e2ee6afa7365bcc2';
@@ -77,7 +93,8 @@ export function parquetMemberInventorySha256(inventory: readonly [string, string
 }
 
 const MAX_WORKER_STDOUT_LINE = 8 * 1024 * 1024;
-const DEFAULT_VERIFY_DIGEST_MAX_BYTES = 256 * 1024 * 1024;
+export const MAX_LOCAL_SQL_INPUT_BYTES = 4 * 1024 * 1024 * 1024; // 4 GiB
+const DEFAULT_VERIFY_DIGEST_MAX_BYTES = MAX_LOCAL_SQL_INPUT_BYTES;
 const FORBIDDEN_EVIDENCE_EXTENSIONS = new Set([
   '.parquet',
   '.arrow',
@@ -116,9 +133,11 @@ function collectEvidenceRecordUris(node: unknown, out: Set<string>, depth = 0): 
 export interface PinnedParquetShard {
   path: string;
   sha256?: string;
+  footerSha256?: string;
   byteSize?: number;
   rowCount?: number;
   rowRange?: [number, number];
+  skipRehash?: boolean;
 }
 
 export interface DocSpecStartupReceipt {
@@ -252,6 +271,350 @@ export function encodeExactOwnerValue(
 
 export const evidenceMapKey = (record: RecordRef): string =>
   `${record.uri}\0${record.sha256 ?? ''}`;
+
+function arrowDecimalWordsToBigInt(words: Uint32Array): bigint {
+  let acc = 0n;
+  for (let i = words.length - 1; i >= 0; i--) {
+    acc = (acc << 32n) | BigInt(words[i]! >>> 0);
+  }
+  if (words.length > 0 && (words[words.length - 1]! & 0x80000000) !== 0) {
+    acc -= 1n << BigInt(words.length * 32);
+  }
+  return acc;
+}
+
+function formatScaledBigInt(raw: bigint, scale: number): string {
+  if (scale <= 0) return raw.toString();
+  const neg = raw < 0n;
+  const abs = neg ? -raw : raw;
+  const digits = abs.toString().padStart(scale + 1, '0');
+  const split = digits.length - scale;
+  return `${neg ? '-' : ''}${digits.slice(0, split)}.${digits.slice(split)}`;
+}
+
+function divModFloor(a: bigint, b: bigint): [bigint, bigint] {
+  let q = a / b;
+  let r = a % b;
+  if (r < 0n) {
+    q -= 1n;
+    r += b;
+  }
+  return [q, r];
+}
+
+function readRawInt64FromVector(vec: Vector, rowIdx: number): bigint {
+  let cursor = 0;
+  for (const chunk of vec.data as readonly Data[]) {
+    if (rowIdx < cursor + chunk.length) {
+      const physical = chunk.offset + (rowIdx - cursor);
+      const arr = new BigInt64Array(
+        chunk.values.buffer,
+        chunk.values.byteOffset,
+        chunk.offset + chunk.length,
+      );
+      return arr[physical]!;
+    }
+    cursor += chunk.length;
+  }
+  return BigInt(vec.get(rowIdx) ?? 0);
+}
+
+function formatArrowUtcTimestamp(raw: bigint, unit: TimeUnit): string {
+  let totalNs: bigint;
+  if (unit === TimeUnit.SECOND) totalNs = raw * 1_000_000_000n;
+  else if (unit === TimeUnit.MILLISECOND) totalNs = raw * 1_000_000n;
+  else if (unit === TimeUnit.MICROSECOND) totalNs = raw * 1_000n;
+  else totalNs = raw;
+
+  const [sec, remNs] = divModFloor(totalNs, 1_000_000_000n);
+  const isoPrefix = new Date(Number(sec) * 1000).toISOString().slice(0, 19);
+  if (remNs === 0n) return `${isoPrefix}Z`;
+  if (remNs % 1_000_000n === 0n) {
+    return `${isoPrefix}.${String(remNs / 1_000_000n).padStart(3, '0')}Z`;
+  }
+  if (remNs % 1_000n === 0n) {
+    return `${isoPrefix}.${String(remNs / 1_000n).padStart(6, '0')}Z`;
+  }
+  return `${isoPrefix}.${String(remNs).padStart(9, '0')}Z`;
+}
+
+function decodeArrowVectorAt(vec: Vector, rowIdx: number, dtype: any, depth = 0): ExactValue {
+  if (depth > 48) {
+    fail('adapter_budget', 'Arrow IPC nested value exceeds depth budget.', 413);
+  }
+  if (!vec.isValid(rowIdx)) return null;
+  if (DataType.isNull(dtype)) return null;
+
+  if (DataType.isTimestamp(dtype)) {
+    const raw = readRawInt64FromVector(vec, rowIdx);
+    const unit = dtype.unit as TimeUnit;
+    if (dtype.timezone) {
+      return formatArrowUtcTimestamp(raw, unit);
+    }
+    const unitName =
+      unit === TimeUnit.SECOND
+        ? 's'
+        : unit === TimeUnit.MILLISECOND
+          ? 'ms'
+          : unit === TimeUnit.MICROSECOND
+            ? 'us'
+            : 'ns';
+    return { type: 'timestamp', unit: unitName, value: { $number: raw.toString() } };
+  }
+
+  if (DataType.isStruct(dtype)) {
+    const entries: [string, ExactValue][] = dtype.children.map((field: any, cIdx: number) => {
+      const childVec = vec.getChildAt(cIdx);
+      return [
+        field.name as string,
+        childVec ? decodeArrowVectorAt(childVec, rowIdx, field.type, depth + 1) : null,
+      ];
+    });
+    return entries.some(([k]) => k === '$number' || k === '$object')
+      ? { $object: entries }
+      : Object.fromEntries(entries);
+  }
+
+  const val = vec.get(rowIdx);
+  if (val === null || val === undefined) return null;
+
+  if (DataType.isBool(dtype)) return Boolean(val);
+  if (DataType.isInt(dtype)) {
+    return { $number: typeof val === 'bigint' ? val.toString() : String(val) };
+  }
+  if (DataType.isFloat(dtype)) {
+    const num = Number(val);
+    if (!Number.isFinite(num)) {
+      fail('owner_unsupported_type', 'Arrow IPC contains a non-finite float value.', 422);
+    }
+    return { $number: Object.is(num, -0) ? '-0' : String(num) };
+  }
+  if (DataType.isDecimal(dtype)) {
+    const raw =
+      val instanceof Uint32Array
+        ? arrowDecimalWordsToBigInt(val)
+        : typeof val === 'bigint'
+          ? val
+          : BigInt(String(val));
+    return { $number: formatScaledBigInt(raw, dtype.scale ?? 0) };
+  }
+  if (DataType.isDate(dtype)) {
+    const num = Number(val);
+    const days =
+      dtype.unit === DateUnit.DAY ? Math.round(num / 86_400_000) : Math.trunc(num / 86_400_000);
+    return { type: 'date', days: { $number: String(days) } };
+  }
+  if (DataType.isUtf8(dtype) || DataType.isLargeUtf8(dtype)) {
+    return String(val);
+  }
+  if (
+    DataType.isBinary(dtype) ||
+    DataType.isLargeBinary(dtype) ||
+    DataType.isFixedSizeBinary(dtype)
+  ) {
+    const bytes = val instanceof Uint8Array ? val : Buffer.from(val);
+    return {
+      type: 'binary',
+      encoding: 'base64',
+      value: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64'),
+    };
+  }
+  if (
+    DataType.isList(dtype) ||
+    DataType.isLargeList(dtype) ||
+    DataType.isFixedSizeList(dtype)
+  ) {
+    const childVec = val as Vector;
+    const itemType = dtype.children[0]?.type;
+    const out: ExactValue[] = [];
+    for (let i = 0; i < childVec.length; i++) {
+      out.push(decodeArrowVectorAt(childVec, i, itemType, depth + 1));
+    }
+    return out;
+  }
+  if (DataType.isMap(dtype)) {
+    const entryField = dtype.children[0];
+    const valType = entryField?.type?.children?.[1]?.type;
+    const entries: [string, ExactValue][] = [];
+    if (typeof (val as any)[Symbol.iterator] === 'function') {
+      for (const [k, v] of val as Iterable<[unknown, unknown]>) {
+        entries.push([String(k), encodeExactOwnerValue(v)]);
+      }
+    } else if (isObject(val)) {
+      for (const [k, v] of Object.entries(val)) {
+        entries.push([
+          k,
+          valType && v instanceof Uint32Array && DataType.isDecimal(valType)
+            ? { $number: formatScaledBigInt(arrowDecimalWordsToBigInt(v), valType.scale ?? 0) }
+            : encodeExactOwnerValue(v),
+        ]);
+      }
+    }
+    return entries.some(([k]) => k === '$number' || k === '$object')
+      ? { $object: entries }
+      : Object.fromEntries(entries);
+  }
+
+  return encodeExactOwnerValue(val);
+}
+
+/** Decode an Apache Arrow IPC stream or file buffer into lossless ddk-exact-json-v1 rows. */
+export function decodeArrowIpcRows(ipcBytes: Uint8Array | ArrayBuffer): {
+  rows: ExactObject[];
+  columns: string[];
+  rowPositions: number[];
+} {
+  const bytes = ipcBytes instanceof Uint8Array ? ipcBytes : new Uint8Array(ipcBytes);
+  const table = tableFromIPC(bytes);
+  const fields = table.schema.fields;
+  const columns = fields.map((f) => f.name);
+  const vectors = fields.map((_, idx) => table.getChildAt(idx)!);
+  const rows: ExactObject[] = new Array(table.numRows);
+  const rowPositions: number[] = new Array(table.numRows);
+
+  for (let r = 0; r < table.numRows; r++) {
+    const entries: [string, ExactValue][] = [];
+    for (let c = 0; c < fields.length; c++) {
+      entries.push([fields[c]!.name, decodeArrowVectorAt(vectors[c]!, r, fields[c]!.type)]);
+    }
+    rows[r] = (
+      entries.some(([k]) => k === '$number' || k === '$object')
+        ? { $object: entries }
+        : Object.fromEntries(entries)
+    ) as ExactObject;
+    rowPositions[r] = r;
+  }
+
+  return { rows, columns, rowPositions };
+}
+
+/** Decode an Apache Arrow IPC payload directly into a complete viewer QueryResult. */
+export function decodeArrowIpcQueryResult(
+  ipcBytes: Uint8Array | ArrayBuffer,
+  options: {
+    bindings: Record<string, ExactBinding>;
+    recipeId?: string;
+    sqlSha256: string;
+    inputs?: string[];
+    contextualRelationships?: string[];
+    engine?: QueryEngineProvenance;
+    elapsedMs?: number;
+    record?: RecordRef;
+    hasMore?: boolean;
+    total?: number;
+    plan?: string[];
+  },
+): QueryResult & { plan?: string[] } {
+  const { rows, columns, rowPositions } = decodeArrowIpcRows(ipcBytes);
+  const hasMore = Boolean(options.hasMore);
+  return {
+    status: 'ok',
+    bindings: options.bindings,
+    rows,
+    columns,
+    returned: rows.length,
+    ...(options.total !== undefined ? { total: options.total } : !hasMore ? { total: rows.length } : {}),
+    hasMore,
+    continuation: hasMore ? 'more' : 'complete',
+    rowPositions,
+    rowOrder: 'query-result',
+    transport: 'ddk-exact-json-v1',
+    ...(options.plan ? { plan: options.plan } : {}),
+    execution: {
+      kind: 'owner',
+      recipeId: options.recipeId ?? '__sql__',
+      sqlSha256: options.sqlSha256,
+      inputs: options.inputs ?? Object.keys(options.bindings).sort(),
+      contextualRelationships: options.contextualRelationships ?? [],
+      ...(options.engine ? { engine: options.engine } : {}),
+      consumedBindings: options.bindings,
+      ...(options.elapsedMs !== undefined ? { elapsedMs: options.elapsedMs } : {}),
+      ...(options.record ? { record: options.record } : {}),
+    },
+  };
+}
+
+function extractAnswerRows(answer: any): {
+  rows: ExactObject[];
+  columns: string[];
+  rowPositions: number[];
+} {
+  if (answer?.ipc instanceof Uint8Array) {
+    return decodeArrowIpcRows(answer.ipc);
+  }
+  const b64 =
+    typeof answer?.ipcBase64 === 'string'
+      ? answer.ipcBase64
+      : typeof answer?.arrowIpcBase64 === 'string'
+        ? answer.arrowIpcBase64
+        : undefined;
+  if (b64) {
+    return decodeArrowIpcRows(Buffer.from(b64, 'base64'));
+  }
+  const rows = Array.isArray(answer?.rows) ? (answer.rows as ExactObject[]) : [];
+  const columns = Array.isArray(answer?.columns)
+    ? (answer.columns as string[])
+    : [...new Set(rows.flatMap((row) => exactObjectEntries(row).map(([key]) => key)))];
+  const rowPositions = Array.isArray(answer?.rowPositions)
+    ? (answer.rowPositions as number[])
+    : rows.map((_, idx) => idx);
+  return { rows, columns, rowPositions };
+}
+
+/** Read and hash only the Parquet footer bytes of a local file without scanning row-group payloads. */
+export async function readLocalParquetFooterSha256(
+  filePath: string,
+  knownByteSize?: number,
+): Promise<{ footerSha256: string; footerTrailerSha256: string; byteSize: number }> {
+  const fh = await open(filePath, 'r');
+  try {
+    const size = knownByteSize ?? (await fh.stat()).size;
+    if (size < 12) {
+      fail('integrity_mismatch', 'Local Parquet file is too small to contain a valid footer.', 409);
+    }
+    const trailer = Buffer.allocUnsafe(8);
+    const { bytesRead: tRead } = await fh.read(trailer, 0, 8, size - 8);
+    if (tRead !== 8 || trailer.subarray(4, 8).toString('ascii') !== 'PAR1') {
+      fail('integrity_mismatch', 'Local Parquet file is missing PAR1 trailer.', 409);
+    }
+    const footerLen = trailer.readUInt32LE(0);
+    const footerStart = size - 8 - footerLen;
+    if (footerLen <= 0 || footerStart < 4 || footerLen > 64 * 1024 * 1024) {
+      fail('integrity_mismatch', 'Local Parquet footer length is invalid.', 409);
+    }
+    const buf = Buffer.allocUnsafe(footerLen + 8);
+    let offset = 0;
+    while (offset < buf.length) {
+      const { bytesRead } = await fh.read(buf, offset, buf.length - offset, footerStart + offset);
+      if (bytesRead <= 0) {
+        fail('integrity_mismatch', 'Truncated read while verifying local Parquet footer.', 409);
+      }
+      offset += bytesRead;
+    }
+    return {
+      footerSha256: sha256(buf.subarray(0, footerLen)),
+      footerTrailerSha256: sha256(buf),
+      byteSize: size,
+    };
+  } finally {
+    await fh.close().catch(() => {});
+  }
+}
+
+async function verifyLocalParquetFooterPin(
+  filePath: string,
+  byteSize: number | undefined,
+  expectedFooterSha256: string,
+): Promise<void> {
+  const norm = expectedFooterSha256.trim().toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(norm)) {
+    fail('integrity_mismatch', 'Pinned Parquet footerSha256 must be a 64-hex digest.', 409);
+  }
+  const actual = await readLocalParquetFooterSha256(filePath, byteSize);
+  if (norm !== actual.footerSha256 && norm !== actual.footerTrailerSha256) {
+    fail('integrity_mismatch', 'Parquet footer bytes differ from pinned footerSha256.', 409);
+  }
+}
 
 function isWithinRoots(resolvedPath: string, roots: readonly string[]): boolean {
   return roots.some((root) => resolvedPath === root || resolvedPath.startsWith(root + sep));
@@ -413,7 +776,8 @@ function buildLocalStructuredReadSql(options: {
 }
 
 interface LockPinRecord {
-  sha256: string;
+  sha256?: string;
+  footerSha256?: string;
   byteSize?: number;
   identities: Set<string>;
 }
@@ -653,6 +1017,20 @@ async function resolveVersionInputCached(options: {
     if (memberUrls.length > 0 && !memberUrls.every((u) => isHttpUrl(u))) {
       fail('binding_mismatch', 'Remote representation cannot mix http(s) and local members.', 409);
     }
+    const repFooterSha =
+      typeof (representation as any).footerSha256 === 'string'
+        ? ((representation as any).footerSha256 as string)
+        : isObject(version.reference?.value) &&
+            typeof exactObjectField(version.reference.value, 'footerSha256') === 'string'
+          ? (exactObjectField(version.reference.value, 'footerSha256') as string)
+          : undefined;
+    const repEtag =
+      typeof (representation as any).etag === 'string'
+        ? ((representation as any).etag as string)
+        : isObject(version.reference?.value) &&
+            typeof exactObjectField(version.reference.value, 'etag') === 'string'
+          ? (exactObjectField(version.reference.value, 'etag') as string)
+          : undefined;
     const remoteShards: RemoteParquetShardInput[] =
       rawMembers.length > 0
         ? rawMembers.map((m) => {
@@ -662,12 +1040,16 @@ async function resolveVersionInputCached(options: {
               url: u,
               ...(typeof m.byteSize === 'number' ? { byteSize: m.byteSize } : {}),
               ...(typeof m.sha256 === 'string' ? { sha256: m.sha256 } : {}),
+              ...(typeof m.footerSha256 === 'string' ? { footerSha256: m.footerSha256 } : {}),
+              ...(typeof m.etag === 'string' ? { etag: m.etag } : {}),
             };
           })
         : [
             {
               url: String(rawLoc),
               ...(typeof representation.byteSize === 'number' ? { byteSize: representation.byteSize } : {}),
+              ...(repFooterSha ? { footerSha256: repFooterSha } : {}),
+              ...(repEtag ? { etag: repEtag } : {}),
             },
           ];
     return { kind: 'remote', remoteShards, admitted: false };
@@ -738,15 +1120,20 @@ async function resolveVersionInputCached(options: {
 
   if (locStat.isFile()) {
     const pin = lockPinsByPath.get(realLoc);
+    const refObj = isObject(version.reference?.value) ? version.reference.value : undefined;
     const refVal =
-      version.reference?.scheme === 'urn:ddk:version:local-file-sha256' &&
-      isObject(version.reference?.value)
-        ? version.reference.value
-        : undefined;
+      version.reference?.scheme === 'urn:ddk:version:local-file-sha256' ? refObj : undefined;
     const rawVerSha = refVal ? exactObjectField(refVal, 'sha256') : undefined;
     const verSha = typeof rawVerSha === 'string' ? rawVerSha : undefined;
-    const rawVerLoc = refVal ? exactObjectField(refVal, 'location') : undefined;
-    if (typeof rawVerLoc === 'string') {
+    const rawFooterSha =
+      pin?.footerSha256 ??
+      (refObj && typeof exactObjectField(refObj, 'footerSha256') === 'string'
+        ? (exactObjectField(refObj, 'footerSha256') as string)
+        : typeof (representation as any).footerSha256 === 'string'
+          ? ((representation as any).footerSha256 as string)
+          : undefined);
+    const rawVerLoc = (refVal ?? refObj) ? exactObjectField((refVal ?? refObj)!, 'location') : undefined;
+    if (typeof rawVerLoc === 'string' && !isHttpUrl(rawVerLoc)) {
       const resolvedRefLoc = await resolvePermittedFile(rawVerLoc, catalogDirectory, permittedRoots);
       if (resolvedRefLoc !== realLoc) {
         fail(
@@ -757,15 +1144,22 @@ async function resolveVersionInputCached(options: {
       }
     }
     const expectedSha = pin?.sha256 ?? verSha;
-    if (!expectedSha) {
-      fail('integrity_mismatch', 'Parquet file lacks a pinned SHA-256 in catalog or lock.', 409);
+    if (!expectedSha && !rawFooterSha) {
+      fail('integrity_mismatch', 'Parquet file lacks a pinned SHA-256 or footerSha256 in catalog or lock.', 409);
     }
-    if (pin?.byteSize !== undefined && pin.byteSize !== locStat.size) {
-      fail('integrity_mismatch', 'Parquet file byteSize disagrees with catalog lock.', 409);
+    const expectedSize =
+      pin?.byteSize ??
+      (typeof representation.byteSize === 'number' ? representation.byteSize : undefined);
+    if (expectedSize !== undefined && expectedSize !== locStat.size) {
+      fail('integrity_mismatch', 'Parquet file byteSize disagrees with catalog pin.', 409);
+    }
+    if (rawFooterSha) {
+      await verifyLocalParquetFooterPin(realLoc, locStat.size, rawFooterSha);
     }
     shards.push({
       path: realLoc,
-      sha256: expectedSha,
+      ...(expectedSha ? { sha256: expectedSha } : {}),
+      ...(rawFooterSha ? { footerSha256: rawFooterSha } : {}),
       byteSize: locStat.size,
       ...(typeof representation.rowCount === 'number'
         ? { rowCount: representation.rowCount, rowRange: [0, representation.rowCount] as [number, number] }
@@ -798,21 +1192,29 @@ async function resolveVersionInputCached(options: {
           fail('integrity_mismatch', `Declared directory member is missing: ${rawMemPath}`, 409);
         }
         const mSha = typeof rawM.sha256 === 'string' ? rawM.sha256 : undefined;
+        const mFooterSha = typeof rawM.footerSha256 === 'string' ? rawM.footerSha256 : undefined;
         const pin = lockPinsByPath.get(found.absPath);
         const expectedSha = pin?.sha256 ?? mSha;
-        if (!expectedSha || (mSha && expectedSha !== mSha)) {
+        const expectedFooterSha = pin?.footerSha256 ?? mFooterSha;
+        if ((!expectedSha && !expectedFooterSha) || (mSha && expectedSha && expectedSha !== mSha)) {
           fail('integrity_mismatch', `Directory member digest mismatch for ${rawMemPath}`, 409);
         }
         if (typeof rawM.byteSize === 'number' && rawM.byteSize !== found.size) {
           fail('integrity_mismatch', `Directory member byteSize mismatch for ${rawMemPath}`, 409);
         }
+        if (expectedFooterSha) {
+          await verifyLocalParquetFooterPin(found.absPath, found.size, expectedFooterSha);
+        }
         shards.push({
           path: found.absPath,
-          sha256: expectedSha,
+          ...(expectedSha ? { sha256: expectedSha } : {}),
+          ...(expectedFooterSha ? { footerSha256: expectedFooterSha } : {}),
           byteSize: found.size,
         });
         statsParts.push(`${found.absPath}:${found.mtimeMs}:${found.size}`);
-        inventory.push([rawMemPath, expectedSha, found.size]);
+        if (expectedSha) {
+          inventory.push([rawMemPath, expectedSha, found.size]);
+        }
       }
       const dirVal =
         version.reference?.scheme === 'urn:ddk:version:docspec-parquet-directory-sha256' &&
@@ -836,7 +1238,15 @@ async function resolveVersionInputCached(options: {
         if (pin.byteSize !== undefined && pin.byteSize !== pf.size) {
           fail('integrity_mismatch', `Shard byteSize mismatch for ${pf.relPosix}`, 409);
         }
-        shards.push({ path: pf.absPath, sha256: pin.sha256, byteSize: pf.size });
+        if (pin.footerSha256) {
+          await verifyLocalParquetFooterPin(pf.absPath, pf.size, pin.footerSha256);
+        }
+        shards.push({
+          path: pf.absPath,
+          ...(pin.sha256 ? { sha256: pin.sha256 } : {}),
+          ...(pin.footerSha256 ? { footerSha256: pin.footerSha256 } : {}),
+          byteSize: pf.size,
+        });
         statsParts.push(`${pf.absPath}:${pf.mtimeMs}:${pf.size}`);
       }
     }
@@ -1310,7 +1720,11 @@ export async function createDocSpecCatalogOwner(
     const rawP = typeof row.path === 'string' ? row.path : undefined;
     const sha =
       typeof row.sha256 === 'string' && /^[a-f0-9]{64}$/.test(row.sha256) ? row.sha256 : undefined;
-    if (!rawP || !sha) continue;
+    const footerSha =
+      typeof row.footerSha256 === 'string' && /^[a-f0-9]{64}$/.test(row.footerSha256)
+        ? row.footerSha256
+        : undefined;
+    if (!rawP || (!sha && !footerSha)) continue;
     const cand = isAbsolute(rawP) ? rawP : resolve(catalogDirectory, rawP);
     let realP: string;
     try {
@@ -1322,16 +1736,24 @@ export async function createDocSpecCatalogOwner(
     const bs = typeof row.byteSize === 'number' ? row.byteSize : undefined;
     const ident = typeof row.identity === 'string' ? row.identity : undefined;
     if (existing) {
-      if (existing.sha256 !== sha) {
+      if ((sha && existing.sha256 && existing.sha256 !== sha) ||
+          (footerSha && existing.footerSha256 && existing.footerSha256 !== footerSha)) {
         lockPinsByPath.delete(realP);
         continue;
       }
+      if (!existing.sha256 && sha) existing.sha256 = sha;
+      if (!existing.footerSha256 && footerSha) existing.footerSha256 = footerSha;
       if (existing.byteSize === undefined && bs !== undefined) existing.byteSize = bs;
       if (ident) existing.identities.add(ident);
     } else {
       const identities = new Set<string>();
       if (ident) identities.add(ident);
-      lockPinsByPath.set(realP, { sha256: sha, byteSize: bs, identities });
+      lockPinsByPath.set(realP, {
+        ...(sha ? { sha256: sha } : {}),
+        ...(footerSha ? { footerSha256: footerSha } : {}),
+        byteSize: bs,
+        identities,
+      });
     }
   }
   const shardCache = new Map<string, ShardCacheEntry>();
@@ -1353,6 +1775,15 @@ export async function createDocSpecCatalogOwner(
     } finally {
       activeCalls--;
     }
+  }
+
+  function toWorkerShard(shard: PinnedParquetShard): PinnedParquetShard {
+    const pin = lockPinsByPath.get(shard.path);
+    if (!shard.footerSha256 || pin?.footerSha256 === shard.footerSha256) {
+      return shard;
+    }
+    const { footerSha256: _omitFooter, ...rest } = shard;
+    return rest;
   }
 
   function verifySnapshotIdentity(snapshot: CatalogSnapshot) {
@@ -1403,12 +1834,24 @@ export async function createDocSpecCatalogOwner(
                 deadline,
                 signal,
               });
+              for (const shard of resolved.shards) {
+                if (shard.footerSha256) {
+                  await verifyLocalParquetFooterPin(shard.path, shard.byteSize, shard.footerSha256);
+                }
+              }
+              const resolvedAdmitted =
+                resolved.shards.length > 0 &&
+                resolved.shards.every((s) => {
+                  const pin = lockPinsByPath.get(s.path);
+                  return Boolean(pin && (!s.sha256 || !pin.sha256 || pin.sha256 === s.sha256));
+                });
               const page = await workerPool.call(
                 'read_page',
                 {
-                  shards: resolved.shards,
+                  shards: resolved.shards.map(toWorkerShard),
                   offset,
                   limit,
+                  admittedVersion: resolvedAdmitted,
                   verifyDigestMaxBytes,
                   versionId: binding.versionId,
                 },
@@ -1532,7 +1975,7 @@ export async function createDocSpecCatalogOwner(
                     [tableAlias]: {
                       versionId: binding.versionId,
                       admittedVersion: resolved.admitted,
-                      shards: resolved.shards,
+                      shards: resolved.shards.map(toWorkerShard),
                       ...(disclosedCols ? { columns: disclosedCols } : {}),
                     },
                   },
@@ -1540,9 +1983,7 @@ export async function createDocSpecCatalogOwner(
                 deadline,
                 signal,
               );
-              const decodedRows = Array.isArray(sqlResp?.rows)
-                ? (sqlResp.rows as ExactObject[])
-                : [];
+              const { rows: decodedRows } = extractAnswerRows(sqlResp);
               if (pointLookup && decodedRows.length > 1) {
                 return {
                   rows: [],
@@ -1576,7 +2017,7 @@ export async function createDocSpecCatalogOwner(
             const page = await workerPool.call(
               'read_page',
               {
-                shards: resolved.shards,
+                shards: resolved.shards.map(toWorkerShard),
                 offset,
                 limit,
                 verifyDigestMaxBytes,
@@ -1769,10 +2210,7 @@ export async function createDocSpecCatalogOwner(
               });
             }
 
-            const rows = answer.rows as ExactObject[];
-            const columns = [
-              ...new Set(rows.flatMap((row) => exactObjectEntries(row).map(([key]) => key))),
-            ];
+            const { rows, columns, rowPositions } = extractAnswerRows(answer);
             const consumedBindings: Record<string, ExactBinding> = {};
             for (const name of inputNames) {
               consumedBindings[name] = { ...bindings[name] };
@@ -1787,7 +2225,7 @@ export async function createDocSpecCatalogOwner(
               ...(typeof answer.total === 'number' ? { total: answer.total } : {}),
               hasMore,
               continuation: hasMore ? 'more' : 'complete',
-              rowPositions: answer.rowPositions as number[],
+              rowPositions,
               rowOrder: 'query-result',
               transport: 'ddk-exact-json-v1',
               execution: {
@@ -1865,7 +2303,7 @@ export async function createDocSpecCatalogOwner(
               resolvedInputs[name] = {
                 versionId: binding.versionId,
                 admittedVersion: resolved.admitted,
-                shards: resolved.shards,
+                shards: resolved.shards.map(toWorkerShard),
                 ...(cols ? { columns: cols } : {}),
               };
             }
@@ -1899,10 +2337,7 @@ export async function createDocSpecCatalogOwner(
               });
             }
 
-            const rows = answer.rows as ExactObject[];
-            const columns = [
-              ...new Set(rows.flatMap((row) => exactObjectEntries(row).map(([key]) => key))),
-            ];
+            const { rows, columns, rowPositions } = extractAnswerRows(answer);
             const consumedBindings: Record<string, ExactBinding> = {};
             for (const name of inputNames) {
               consumedBindings[name] = { ...bindings[name] };
@@ -1926,7 +2361,7 @@ export async function createDocSpecCatalogOwner(
               ...(typeof answer.total === 'number' ? { total: answer.total } : {}),
               hasMore,
               continuation: hasMore ? 'more' : 'complete',
-              rowPositions: answer.rowPositions as number[],
+              rowPositions,
               rowOrder: 'query-result',
               transport: 'ddk-exact-json-v1',
               ...(Array.isArray(answer.plan) ? { plan: answer.plan as string[] } : {}),
@@ -2117,9 +2552,22 @@ export async function loadOperatorOwnerConfig(
       fail('invalid_registration', 'DocSpecCatalogOwner docspecBinary must be an absolute path.');
 
     if (entry.localSql) {
-      for (const val of [entry.localSql.python, entry.localSql.evidenceDirectory, ...(entry.localSql.pythonPath ?? [])]) {
-        if (typeof val !== 'string' || !isAbsolute(val))
+      for (const val of [
+        entry.localSql.python,
+        entry.localSql.evidenceDirectory,
+        ...(entry.localSql.pythonPath ?? []),
+      ]) {
+        if (val !== undefined && (typeof val !== 'string' || !isAbsolute(val))) {
           fail('invalid_registration', 'Local SQL placement requires absolute operator paths.');
+        }
+      }
+      if (
+        entry.localSql.maxInputBytes !== undefined &&
+        (!Number.isSafeInteger(entry.localSql.maxInputBytes) ||
+          entry.localSql.maxInputBytes < 1 ||
+          entry.localSql.maxInputBytes > MAX_LOCAL_SQL_INPUT_BYTES)
+      ) {
+        fail('invalid_registration', 'Local SQL maxInputBytes must be between 1 and 4 GiB.');
       }
     }
 
@@ -2206,7 +2654,7 @@ export async function loadOperatorOwnerConfig(
       }
     }
 
-    if ((audience === 'local' && entry.permittedRoots?.length) || attachPublicOwner) {
+    if ((audience === 'local' && (entry.permittedRoots?.length || entry.localSql)) || attachPublicOwner) {
       let owner: DocSpecCatalogOwner | undefined;
       try {
         const ownerRoots =
@@ -2220,6 +2668,9 @@ export async function loadOperatorOwnerConfig(
           ...(entry.docspecSha256 ? { docspecSha256: entry.docspecSha256 } : {}),
           ...(entry.docspecLimits ? { docspecLimits: entry.docspecLimits } : {}),
           ...(entry.maxConcurrent !== undefined ? { maxConcurrent: entry.maxConcurrent } : {}),
+          ...(entry.localSql?.maxInputBytes !== undefined
+            ? { verifyDigestMaxBytes: entry.localSql.maxInputBytes }
+            : {}),
           ...(entry.allowInsecureRemoteHttp !== undefined
             ? { allowInsecureRemoteHttp: entry.allowInsecureRemoteHttp }
             : {}),
@@ -2230,36 +2681,6 @@ export async function loadOperatorOwnerConfig(
           enableEvidence: entry.enableEvidence ?? true,
           ...(entry.retainReceiptsDir ? { retainReceiptsDir: entry.retainReceiptsDir } : {}),
         });
-        if (entry.localSql && audience === 'local' && (!owner.sql || !owner.query)) {
-          const local = await createLocalCatalogSql(entry.localSql, {
-            directory: selectedDir,
-            lockSha256: selectedLockSha,
-            docspecBinary: resolvedEntryBinary,
-            docspecSha256:
-              entry.docspecSha256 ?? process.env.DDK_VIEWER_DOCSPEC_SHA256 ?? DEFAULT_DOCSPEC_SHA256,
-            docspecLimits: entry.docspecLimits ?? {
-              compute_threads: 2,
-              memory_bytes: 268435456,
-              scratch_bytes: 67108864,
-              batch_rows: 8192,
-              max_batch_bytes: 8388608,
-              max_metadata_bytes: 4194304,
-            },
-            permittedRoots: ownerRoots,
-          });
-          if (!owner.sql) owner.sql = local.sql;
-          if (!owner.query) owner.query = local.query;
-          const originalEvidence = owner.evidence;
-          owner.evidence = async (input) => {
-            try {
-              return await local.evidence(input);
-            } catch (error) {
-              if (error instanceof ViewerError && error.code === 'evidence_refused' && originalEvidence)
-                return originalEvidence(input);
-              throw error;
-            }
-          };
-        }
         owners.set(entry.id, owner);
       } catch (error: any) {
         if (owner) {

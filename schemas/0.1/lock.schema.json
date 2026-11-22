@@ -131,6 +131,50 @@
       },
       "minItems": 0
     },
+    "icebergSnapshots": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "tableName": {
+            "$ref": "common.schema.json#/$defs/name"
+          },
+          "tableUuid": {
+            "type": "string",
+            "minLength": 1
+          },
+          "metadataLocation": {
+            "$ref": "common.schema.json#/$defs/identifier"
+          },
+          "metadataSha256": {
+            "$ref": "common.schema.json#/$defs/digest"
+          },
+          "snapshotId": {
+            "type": "integer"
+          },
+          "schemaId": {
+            "type": "integer"
+          },
+          "manifestList": {
+            "type": "string",
+            "minLength": 1
+          },
+          "remoteKey": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "metadataLocation",
+          "metadataSha256",
+          "snapshotId",
+          "schemaId",
+          "manifestList"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 0
+    },
     "catalogOptions": {
       "type": "object",
       "properties": {

@@ -69,8 +69,8 @@ def test_exact_stream_completed_before_maintained_scalar_metrics(producer, tmp_p
     manifest = read_json(result['evaluator']['sourceManifest']['path']).value
     assert any(item['path'] == 'ddk/adapters/docspec_stream.py' for item in manifest['files'])
     assert {'ddk/quality.py', 'ddk/documents.py', 'ddk/fixtures.py'} <= {item['path'] for item in manifest['files']}
-    assert manifest['dependencies']['sqlglot'] == '30.29.0'
-    assert any(item['path'].startswith('sqlglot/') for item in manifest['files'])
+    assert 'sqlglot' in manifest['dependencies'] and 'datacontract-cli' in manifest['distributions']
+    assert not any(item['path'].startswith(('datacontract/', 'sqlglot/')) for item in manifest['files'])
 
 
 @pytest.mark.parametrize('mode', ['bad-hash', 'bad-rows', 'bad-field-id', 'missing-receipt', 'truncated', 'late-trailing', 'exit-fail'])

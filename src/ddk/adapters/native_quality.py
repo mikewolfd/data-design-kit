@@ -10,8 +10,10 @@ from contextlib import nullcontext
 from copy import deepcopy
 from hashlib import sha256
 from importlib import metadata
+import json
 import math
 from pathlib import Path
+import re
 import stat
 import tempfile
 
@@ -21,9 +23,15 @@ from .native import file_sha256, write_json
 from .docspec_stream import ExactVersionStream, NativeStreamError, StreamLimits
 
 MAPPING = {"id": "urn:ddk:quality:duckdb-direct-view", "revision": "2"}
-PIN = "1.2.9"
-DEPENDENCIES = {"datacontract-cli": PIN, "open-data-contract-standard": "3.2.0", "duckdb": "1.5.6",
-                "ibis-framework": "12.0.0", "pyarrow": "26.0.1", "sqlglot": "30.29.0", "pandas": "3.1.1"}
+DEPENDENCY_NAMES = (
+    "datacontract-cli",
+    "open-data-contract-standard",
+    "duckdb",
+    "ibis-framework",
+    "pyarrow",
+    "sqlglot",
+    "pandas",
+)
 
 
 def _evidence(path, value, maximum=None):
@@ -37,34 +45,56 @@ def _evidence(path, value, maximum=None):
     return {"path": str(path.resolve()), "sha256": sha256(data).hexdigest()}
 
 
+def _distribution_metadata(name: str) -> dict:
+    dist = metadata.distribution(name)
+    record: dict = {"version": dist.version}
+    summary = dist.metadata.get("Summary")
+    if summary:
+        record["summary"] = summary
+    try:
+        raw_direct = dist.read_text("direct_url.json")
+    except (OSError, UnicodeError):
+        raw_direct = None
+    if raw_direct:
+        try:
+            direct = json.loads(raw_direct)
+        except ValueError:
+            direct = None
+        if isinstance(direct, dict):
+            url = direct.get("url")
+            if isinstance(url, str):
+                record["url"] = url
+            archive = direct.get("archive_info")
+            if isinstance(archive, dict):
+                hashes = archive.get("hashes")
+                digest = hashes.get("sha256") if isinstance(hashes, dict) else None
+                if digest is None:
+                    legacy = archive.get("hash")
+                    if isinstance(legacy, str) and legacy.startswith("sha256="):
+                        digest = legacy.removeprefix("sha256=")
+                if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest):
+                    record["archiveSha256"] = digest
+            vcs = direct.get("vcs_info")
+            if isinstance(vcs, dict) and isinstance(vcs.get("commit_id"), str):
+                record["commit"] = vcs["commit_id"]
+    return record
+
+
 def _identity(folder, maximum=None):
-    distribution = metadata.distribution("datacontract-cli")
-    if distribution.version != PIN:
-        raise ValueError(f"This native engine adapter requires datacontract-cli {PIN}")
     files = []
-    for member in sorted(distribution.files or (), key=str):
-        if str(member).startswith("datacontract/") and str(member).endswith(".py"):
-            path = distribution.locate_file(member)
-            files.append({"path": str(member), "sha256": file_sha256(path)})
-    parser = metadata.distribution("sqlglot")
-    if parser.version != "30.29.0":
-        raise ValueError("The bounded scalar SQL profile requires sqlglot 30.29.0")
-    for member in sorted(parser.files or (), key=str):
-        if str(member).startswith("sqlglot/") and str(member).endswith(".py"):
-            files.append({"path": str(member), "sha256": file_sha256(parser.locate_file(member))})
     for filename in ("native.py", "native_worker.py", "native_quality.py", "docspec.py", "docspec_stream.py"):
         files.append({"path": "ddk/adapters/" + filename,
                       "sha256": file_sha256(Path(__file__).with_name(filename))})
     for filename in ("quality.py", "documents.py", "fixtures.py"):
         files.append({"path": "ddk/" + filename, "sha256": file_sha256(Path(__file__).parents[1] / filename)})
-    dependencies = {name: metadata.version(name) for name in DEPENDENCIES}
-    if dependencies != DEPENDENCIES:
-        raise ValueError("Quality execution requires the exact pinned evaluator dependency tuple")
-    manifest = {"files": files, "dependencies": dependencies}
+    dependencies = {name: metadata.version(name) for name in DEPENDENCY_NAMES}
+    distributions = {name: _distribution_metadata(name) for name in DEPENDENCY_NAMES}
+    dcc_version = dependencies["datacontract-cli"]
+    manifest = {"files": files, "dependencies": dependencies, "distributions": distributions}
     identity = sha256(json_dumps(manifest, sort_keys=True).encode()).hexdigest()
     ref = _evidence(folder / "evaluator-sources.json", manifest, maximum)
     return {"name": "ddk-datacontract-cli", "id": "urn:ddk:quality:datacontract-cli",
-            "version": PIN, "distributionSha256": identity,
+            "version": dcc_version, "distributionSha256": identity,
             "sourceManifest": ref, "dependencies": dependencies}
 
 

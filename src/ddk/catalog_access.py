@@ -114,8 +114,29 @@ def compare_equal(source_key, target_key, types, nulls):
     return {"status": "passed", "matched": tuple(source_key) == tuple(target_key)}
 
 
-def relationship_keys(row, paths):
+def endpoint_matches_row(endpoint, row):
+    """Return True when *row* satisfies an endpoint's optional ``when`` discriminator."""
+    when = endpoint.get("when") if isinstance(endpoint, dict) else None
+    if not when:
+        return True
+    if not isinstance(row, dict):
+        return False
+    val = row.get(when["field"])
+    expected = when["equals"]
+    if isinstance(expected, bool) or isinstance(val, bool):
+        return type(val) is type(expected) and val == expected
+    return val == expected
+
+
+def relationship_keys(row, paths, *, when=None):
     """Return keys with list positions so components from separate occurrences remain distinguishable."""
+    if isinstance(paths, dict):
+        if when is None:
+            when = paths.get("when")
+        paths = paths["paths"]
+    if when is not None and not endpoint_matches_row({"when": when}, row):
+        return []
+
     def occurrences(value, path, prefix=(), positions=()):
         if not path:
             yield value, positions
@@ -142,6 +163,45 @@ def relationship_keys(row, paths):
                     next_keys.append(((*components, value), {**context, **dict(positions)}))
         keys = next_keys
     return keys
+
+
+def match_relationship_rows(relationship, source_rows, target_rows, *, types=None):
+    """Match *source_rows* to *target_rows* under ``relationship``, honoring ``when`` on source and target."""
+    source = relationship["source"]
+    target = relationship["target"]
+    nulls = relationship.get("nulls", "skip")
+    matches = []
+    eligible_targets = [
+        (t_idx, t_row, relationship_keys(t_row, target))
+        for t_idx, t_row in enumerate(target_rows)
+        if endpoint_matches_row(target, t_row)
+    ]
+    for s_idx, s_row in enumerate(source_rows):
+        if not endpoint_matches_row(source, s_row):
+            continue
+        for s_key, s_pos in relationship_keys(s_row, source):
+            eff_types = types
+            if eff_types is None:
+                eff_types = tuple(
+                    "integer" if (isinstance(v, int) and not isinstance(v, bool))
+                    else "binary" if isinstance(v, bytes)
+                    else "date" if (isinstance(v, date) and not isinstance(v, datetime))
+                    else "string"
+                    for v in s_key
+                )
+            for t_idx, t_row, t_keys in eligible_targets:
+                for t_key, t_pos in t_keys:
+                    cmp_res = compare_equal(s_key, t_key, eff_types, nulls)
+                    if cmp_res.get("matched"):
+                        matches.append({
+                            "sourceIndex": s_idx,
+                            "targetIndex": t_idx,
+                            "sourceRow": s_row,
+                            "targetRow": t_row,
+                            "sourcePositions": s_pos,
+                            "targetPositions": t_pos,
+                        })
+    return matches
 
 
 def _record(records, identity, role):
@@ -744,65 +804,155 @@ def _row_group_might_match(rg_meta, arrow_schema, filters) -> bool:
     return True
 
 
-def _arrow_cell_to_python(val, arrow_type):
-    if val is None:
+def _coerce_arrow_scalar(val, arrow_type, pa):
+    coerced = _coerce_comparable(val, arrow_type)
+    if coerced is None:
         return None
-    if isinstance(val, datetime) and val.tzinfo is None:
-        return val.replace(tzinfo=timezone.utc)
-    return val
+    if pa.types.is_timestamp(arrow_type) and isinstance(coerced, datetime):
+        if arrow_type.tz is None and coerced.tzinfo is not None:
+            coerced = coerced.astimezone(timezone.utc).replace(tzinfo=None)
+        elif arrow_type.tz is not None and coerced.tzinfo is None:
+            coerced = coerced.replace(tzinfo=timezone.utc)
+    return pa.scalar(coerced, type=arrow_type)
 
 
-def _row_matches_filters(row: dict, arrow_schema, filters) -> bool:
+def _build_arrow_filter_expression(arrow_schema, filters, pa, pc):
+    """Compile normalized filter specifications into one vectorized ``pyarrow.compute.Expression``."""
+    if not filters:
+        return None
+    expr = None
     for f in filters:
         col = f["column"]
-        field = arrow_schema.field(arrow_schema.get_field_index(col))
-        cell = row.get(col)
+        idx = arrow_schema.get_field_index(col)
+        if idx < 0:
+            raise CatalogError("CATALOG-UNKNOWN-COLUMN", f"Filter column {col!r} is absent from Parquet schema")
+        field = arrow_schema.field(idx)
+        col_expr = pc.field(col)
         op = f["op"]
         if op == "in":
-            targets = [_coerce_comparable(v, field.type) for v in f["value"]]
-            if cell not in targets:
-                return False
-            continue
-        target = _coerce_comparable(f["value"], field.type)
-        if cell is None:
-            if op == "eq" and target is None:
-                continue
-            if op == "ne" and target is not None:
-                continue
-            return False
-        if target is None:
-            if op == "ne":
-                continue
-            return False
-        if op == "eq" and not (cell == target):
-            return False
-        if op == "ne" and not (cell != target):
-            return False
-        if op == "lt" and not (cell < target):
-            return False
-        if op == "lte" and not (cell <= target):
-            return False
-        if op == "gt" and not (cell > target):
-            return False
-        if op == "gte" and not (cell >= target):
-            return False
-    return True
+            raw_vals = f["value"]
+            if not isinstance(raw_vals, (list, tuple)):
+                raise CatalogError("CATALOG-INVALID-FILTER", f"'in' filter on {col!r} requires a list of values")
+            scalars = [_coerce_arrow_scalar(v, field.type, pa) for v in raw_vals]
+            has_null = any(s is None for s in scalars)
+            non_null_py = [s.as_py() for s in scalars if s is not None]
+            if non_null_py:
+                value_set = pa.array(non_null_py, type=field.type)
+                clause = pc.is_in(col_expr, value_set=value_set)
+                if has_null:
+                    clause = pc.or_kleene(clause, pc.is_null(col_expr))
+            elif has_null:
+                clause = pc.is_null(col_expr)
+            else:
+                clause = pa.scalar(False, type=pa.bool_())
+        else:
+            lit = _coerce_arrow_scalar(f["value"], field.type, pa)
+            if lit is None:
+                if op == "eq":
+                    clause = pc.is_null(col_expr)
+                elif op == "ne":
+                    clause = pc.is_valid(col_expr)
+                else:
+                    clause = pa.scalar(False, type=pa.bool_())
+            elif op == "eq":
+                clause = pc.equal(col_expr, lit)
+            elif op == "ne":
+                clause = pc.or_kleene(pc.is_null(col_expr), pc.not_equal(col_expr, lit))
+            elif op == "lt":
+                clause = pc.less(col_expr, lit)
+            elif op == "lte":
+                clause = pc.less_equal(col_expr, lit)
+            elif op == "gt":
+                clause = pc.greater(col_expr, lit)
+            elif op == "gte":
+                clause = pc.greater_equal(col_expr, lit)
+            else:
+                raise CatalogError("CATALOG-INVALID-FILTER", f"Unsupported filter operator {op!r}")
+        expr = clause if expr is None else pc.and_kleene(expr, clause)
+    return expr
 
 
-def _sort_value_key(val):
-    if val is None:
-        return (1, "")
-    if isinstance(val, bool):
-        return (0, int(val))
-    if isinstance(val, (int, float, Decimal)):
-        return (0, val)
-    if isinstance(val, datetime):
-        return (0, val.timestamp())
-    if isinstance(val, date):
-        return (0, val.toordinal())
-    if isinstance(val, bytes):
-        return (0, val)
-    return (0, str(val))
+def _normalize_arrow_table_rows(table, arrow_schema):
+    """Convert a sliced PyArrow Table page into Python row dicts with UTC-normalized timestamps."""
+    import pyarrow as pa
+
+    rows = table.to_pylist()
+    naive_ts_cols = [
+        field.name for field in table.schema
+        if pa.types.is_timestamp(field.type) and field.type.tz is None
+    ]
+    if naive_ts_cols:
+        for r in rows:
+            for col in naive_ts_cols:
+                v = r.get(col)
+                if isinstance(v, datetime) and v.tzinfo is None:
+                    r[col] = v.replace(tzinfo=timezone.utc)
+    return rows
+
+
+def resolve_catalog_dataset(catalog, dataset_ref):
+    """Resolve a dataset record by exact catalog ``id`` or human-friendly ``alias``."""
+    if not isinstance(dataset_ref, str) or not dataset_ref.strip():
+        raise CatalogError("CATALOG-BINDING-MISMATCH", "Dataset identifier or alias is required")
+    datasets = [d for d in catalog.get("datasets", ()) if isinstance(d, dict)]
+    by_id = [d for d in datasets if d.get("id") == dataset_ref]
+    if len(by_id) == 1:
+        return by_id[0]
+    cleaned = dataset_ref.lstrip("/")
+    by_alias = [d for d in datasets if d.get("alias") == dataset_ref or d.get("alias") == cleaned]
+    if len(by_alias) == 1:
+        return by_alias[0]
+    if len(by_id) > 1 or len(by_alias) > 1:
+        raise CatalogError("CATALOG-AMBIGUOUS", f"Ambiguous dataset reference {dataset_ref!r}", status="ambiguous")
+    raise CatalogError("CATALOG-BINDING-MISMATCH", f"Unknown dataset {dataset_ref!r}")
+
+
+def resolve_active_dataset_version(catalog, dataset_alias, version_id=None):
+    """Resolve explicit ``version_id`` or auto-select from the active selection / sole release / sole version."""
+    all_versions = [v for v in catalog.get("versions", ()) if isinstance(v, dict)]
+    versions_by_id = {v["id"]: v for v in all_versions if "id" in v}
+    cand_versions = [
+        v for v in all_versions
+        if v.get("dataset") == dataset_alias and (version_id is None or v.get("id") == version_id)
+    ]
+    if version_id is not None or len(cand_versions) <= 1:
+        if len(cand_versions) > 1:
+            raise CatalogError("CATALOG-AMBIGUOUS", f"Multiple versions match dataset {dataset_alias!r}", status="ambiguous")
+        if not cand_versions:
+            raise CatalogError("CATALOG-BINDING-MISMATCH", f"No matching version for dataset {dataset_alias!r}")
+        return cand_versions[0]
+
+    releases_by_id = {r["id"]: r for r in catalog.get("releases", ()) if isinstance(r, dict) and "id" in r}
+
+    # 1. Active selection(s) covering dataset_alias
+    selected_version_ids = set()
+    for sel in catalog.get("selections", ()) or ():
+        rel = releases_by_id.get(sel.get("release"))
+        if rel:
+            for member_vid in rel.get("members", ()):
+                ver = versions_by_id.get(member_vid)
+                if ver and ver.get("dataset") == dataset_alias:
+                    selected_version_ids.add(member_vid)
+    if len(selected_version_ids) == 1:
+        chosen_id = next(iter(selected_version_ids))
+        return versions_by_id[chosen_id]
+
+    # 2. Sole release covering dataset_alias
+    release_version_ids = set()
+    for rel in releases_by_id.values():
+        for member_vid in rel.get("members", ()):
+            ver = versions_by_id.get(member_vid)
+            if ver and ver.get("dataset") == dataset_alias:
+                release_version_ids.add(member_vid)
+    if len(release_version_ids) == 1:
+        chosen_id = next(iter(release_version_ids))
+        return versions_by_id[chosen_id]
+
+    raise CatalogError(
+        "CATALOG-AMBIGUOUS",
+        f"Multiple versions match dataset {dataset_alias!r}; supply explicit version_id",
+        status="ambiguous",
+    )
 
 
 def serve_catalog_browse(directory, *, expected_lock_sha256, audience=None):
@@ -873,21 +1023,10 @@ def _resolve_representation_sources(directory, captured, dataset_id, version_id,
     from .docspec_file_inputs import DIRECTORY_SCHEME
 
     catalog = captured.catalog
-    matches_ds = [d for d in catalog.get("datasets", ()) if d.get("id") == dataset_id]
-    if len(matches_ds) != 1:
-        raise CatalogError("CATALOG-BINDING-MISMATCH", f"Unknown dataset {dataset_id!r}")
-    dataset = matches_ds[0]
+    dataset = resolve_catalog_dataset(catalog, dataset_id)
     disclosed_cols = disclosed_dataset_columns(catalog, dataset)
 
-    cand_versions = [v for v in catalog.get("versions", ())
-                     if v.get("dataset") == dataset.get("alias")
-                     and (version_id is None or v.get("id") == version_id)]
-    if len(cand_versions) > 1:
-        raise CatalogError("CATALOG-AMBIGUOUS", f"Multiple versions match dataset {dataset_id!r}; supply explicit version_id",
-                           status="ambiguous")
-    if not cand_versions:
-        raise CatalogError("CATALOG-BINDING-MISMATCH", f"No matching version for dataset {dataset_id!r}")
-    version = cand_versions[0]
+    version = resolve_active_dataset_version(catalog, dataset.get("alias"), version_id=version_id)
     if version.get("referenceDisclosure") == "withheld":
         raise CatalogError("CATALOG-VERSION-WITHHELD", "The exact version reference is withheld")
     if version.get("retention") != "present":
@@ -896,6 +1035,13 @@ def _resolve_representation_sources(directory, captured, dataset_id, version_id,
     cand_reps = [r for r in catalog.get("representations", ())
                  if r.get("version") == version["id"]
                  and (representation_id is None or r.get("id") == representation_id)]
+    if len(cand_reps) > 1 and representation_id is None:
+        parquet_reps = [
+            r for r in cand_reps
+            if r.get("availability") == "available" and r.get("mediaType") == "application/vnd.apache.parquet"
+        ]
+        if len(parquet_reps) == 1:
+            cand_reps = parquet_reps
     if len(cand_reps) > 1:
         raise CatalogError("CATALOG-AMBIGUOUS", "Multiple representations match; supply explicit representation_id",
                            status="ambiguous")
@@ -912,6 +1058,7 @@ def _resolve_representation_sources(directory, captured, dataset_id, version_id,
     if not isinstance(location, str) or not location:
         raise CatalogError("CATALOG-REMOTE-INCOMPLETE", "Representation lacks a verifiable location", status="incomplete")
 
+    iceberg_snap = rep.get("icebergSnapshot") or ref_val.get("icebergSnapshot")
     members = rep.get("members") or ()
     sources = []
     if location.startswith("http://") or location.startswith("https://"):
@@ -921,12 +1068,15 @@ def _resolve_representation_sources(directory, captured, dataset_id, version_id,
                 rel = m["path"].lstrip("/")
                 _validate_remote_parquet_url(f"{base}/{rel}", allow_insecure_http=allow_insecure_http)
                 sources.append({"kind": "remote", "url": f"{base}/{rel}",
-                                "byteSize": m.get("byteSize"), "sha256": m.get("sha256")})
+                                "byteSize": m.get("byteSize"), "sha256": m.get("sha256"),
+                                "footerSha256": m.get("footerSha256"), "icebergSnapshot": iceberg_snap})
         else:
             _validate_remote_parquet_url(location, allow_insecure_http=allow_insecure_http)
             sources.append({"kind": "remote", "url": location,
                             "byteSize": rep.get("byteSize") or ref_val.get("byteSize"),
-                            "sha256": ref_val.get("sha256")})
+                            "sha256": ref_val.get("sha256"),
+                            "footerSha256": rep.get("footerSha256") or ref_val.get("footerSha256"),
+                            "icebergSnapshot": iceberg_snap})
     else:
         roots = tuple(Path(r).resolve(strict=True) for r in (permitted_roots or (directory,)))
         parts = urlsplit(location)
@@ -938,26 +1088,194 @@ def _resolve_representation_sources(directory, captured, dataset_id, version_id,
         if not any(resolved.is_relative_to(r) for r in roots):
             raise CatalogError("CATALOG-LOCAL-QUERY", "Data input is outside permitted roots")
         if scheme == DIRECTORY_SCHEME or members:
+            member_footer_by_rel = {
+                m["path"]: m.get("footerSha256")
+                for m in members if isinstance(m, dict) and isinstance(m.get("path"), str)
+            }
             resolved_members = resolve_directory_members(resolved, members, max_members=max(128, len(members)))
             for m_path, m_size, m_sha in resolved_members:
-                sources.append({"kind": "local", "path": m_path, "byteSize": m_size, "sha256": m_sha})
+                rel_key = m_path.relative_to(resolved).as_posix()
+                sources.append({
+                    "kind": "local", "path": m_path, "byteSize": m_size, "sha256": m_sha,
+                    "footerSha256": member_footer_by_rel.get(rel_key), "icebergSnapshot": iceberg_snap,
+                })
         elif scheme == FILE_SCHEME or resolved.is_file():
-            sources.append({"kind": "local", "path": resolved,
-                            "byteSize": rep.get("byteSize"), "sha256": ref_val.get("sha256")})
+            sources.append({
+                "kind": "local", "path": resolved,
+                "byteSize": rep.get("byteSize"), "sha256": ref_val.get("sha256"),
+                "footerSha256": rep.get("footerSha256") or ref_val.get("footerSha256"),
+                "icebergSnapshot": iceberg_snap,
+            })
         else:
             raise CatalogError("CATALOG-UNAVAILABLE", "Unsupported representation location scheme")
 
     return dataset, version, rep, disclosed_cols, sources
 
 
-def serve_catalog_read(directory, *, expected_lock_sha256, dataset_id, version_id=None, representation_id=None,
+def _read_parquet_representation(sources, *, requested_cols, norm_filters, norm_sort,
+                                 effective_offset, limit, point_lookup,
+                                 timeout, max_requests, max_bytes_fetched, allow_insecure_http):
+    """Vectorized PyArrow Parquet reader using ``pyarrow.compute`` pushdown, ``Table.sort_by``, and ``slice``."""
+    from .catalog_query import _verify_and_read_schema
+    import pyarrow as pa
+    import pyarrow.compute as pc
+    import pyarrow.parquet as pq
+
+    telemetry = {
+        "rangeRequests": 0,
+        "bytesFetched": 0,
+        "fileBytes": 0,
+        "rowGroupsTotal": 0,
+        "rowGroupsScanned": 0,
+        "rowGroupsPruned": 0,
+        "shardsRead": 0,
+    }
+    shard_tables: list[pa.Table] = []
+    matched_count = 0
+    schema_cols: list[str] | None = None
+    first_arrow_schema = None
+
+    for shard_idx, src in enumerate(sources):
+        if src["kind"] == "remote":
+            reader = _HttpRangeParquetFile(
+                src["url"],
+                expected_byte_size=src.get("byteSize"),
+                timeout=timeout,
+                max_requests=max(1, max_requests - telemetry["rangeRequests"]),
+                max_bytes_fetched=max(1, max_bytes_fetched - telemetry["bytesFetched"]),
+                allow_insecure_http=allow_insecure_http,
+            )
+            try:
+                pf = pq.ParquetFile(reader)
+                arrow_schema = pf.schema_arrow
+                telemetry["fileBytes"] += reader.size
+            except CatalogError:
+                raise
+            except Exception as exc:
+                raise CatalogError("CATALOG-REMOTE-INCOMPLETE", f"Invalid remote Parquet metadata: {exc}",
+                                   status="incomplete") from exc
+        else:
+            local_path = src["path"]
+            if src.get("byteSize") is not None and (src.get("sha256") or src.get("footerSha256") or src.get("icebergSnapshot")):
+                arrow_schema = _verify_and_read_schema(
+                    local_path, src["byteSize"], src.get("sha256"), pq,
+                    footer_sha256=src.get("footerSha256"),
+                    iceberg_snapshot=src.get("icebergSnapshot"),
+                )
+            pf = pq.ParquetFile(local_path)
+            arrow_schema = pf.schema_arrow
+            telemetry["fileBytes"] += local_path.stat().st_size
+            reader = None
+
+        if first_arrow_schema is None:
+            first_arrow_schema = arrow_schema
+        telemetry["shardsRead"] += 1
+        all_names = [arrow_schema.field(i).name for i in range(len(arrow_schema))]
+        all_names_set = set(all_names)
+        proj_cols = list(requested_cols) if requested_cols is not None else all_names
+        missing_proj = [c for c in proj_cols if c not in all_names_set]
+        if missing_proj:
+            raise CatalogError("CATALOG-UNKNOWN-COLUMN", f"Projected column(s) missing: {', '.join(missing_proj)}")
+        for s in norm_sort:
+            if s["column"] not in all_names_set:
+                raise CatalogError("CATALOG-UNKNOWN-COLUMN", f"Sort column {s['column']!r} is absent from Parquet schema")
+        if schema_cols is None:
+            schema_cols = proj_cols
+
+        filter_expr = _build_arrow_filter_expression(arrow_schema, norm_filters, pa, pc)
+        needed_cols = list(dict.fromkeys([
+            *proj_cols,
+            *(f["column"] for f in norm_filters),
+            *(s["column"] for s in norm_sort),
+        ]))
+
+        num_rgs = pf.metadata.num_row_groups
+        telemetry["rowGroupsTotal"] += num_rgs
+        matching_rgs: list[int] = []
+        for rg_idx in range(num_rgs):
+            rg_meta = pf.metadata.row_group(rg_idx)
+            if not _row_group_might_match(rg_meta, arrow_schema, norm_filters):
+                telemetry["rowGroupsPruned"] += 1
+            else:
+                matching_rgs.append(rg_idx)
+
+        row_base = 0
+        if matching_rgs:
+            if point_lookup and not norm_sort:
+                for rg_idx in matching_rgs:
+                    telemetry["rowGroupsScanned"] += 1
+                    tbl = pf.read_row_group(rg_idx, columns=needed_cols)
+                    if filter_expr is not None and tbl.num_rows > 0:
+                        tbl = tbl.filter(filter_expr)
+                    if tbl.num_rows > 0:
+                        shard_tables.append(tbl.select(proj_cols))
+                        matched_count += tbl.num_rows
+                        if matched_count >= 2:
+                            break
+            else:
+                telemetry["rowGroupsScanned"] += len(matching_rgs)
+                tbl = pf.read_row_groups(matching_rgs, columns=needed_cols)
+                if filter_expr is not None and tbl.num_rows > 0:
+                    if norm_sort:
+                        tbl = tbl.append_column("__ddk_shard__", pa.repeat(pa.scalar(shard_idx, pa.int32()), tbl.num_rows))
+                        tbl = tbl.append_column("__ddk_row__", pa.arange(row_base, row_base + tbl.num_rows))
+                    tbl = tbl.filter(filter_expr)
+                elif norm_sort and tbl.num_rows > 0:
+                    tbl = tbl.append_column("__ddk_shard__", pa.repeat(pa.scalar(shard_idx, pa.int32()), tbl.num_rows))
+                    tbl = tbl.append_column("__ddk_row__", pa.arange(row_base, row_base + tbl.num_rows))
+                if tbl.num_rows > 0:
+                    shard_tables.append(tbl if norm_sort else tbl.select(proj_cols))
+                    matched_count += tbl.num_rows
+
+        if reader is not None:
+            telemetry["rangeRequests"] += reader.range_requests
+            telemetry["bytesFetched"] += reader.bytes_fetched
+        if point_lookup and not norm_sort and matched_count >= 2:
+            break
+
+    proj_cols = schema_cols or (requested_cols or [])
+    if point_lookup and matched_count > 1:
+        return "ambiguous", [], proj_cols, matched_count, telemetry
+
+    if not shard_tables or matched_count == 0:
+        return "ok", [], proj_cols, 0, telemetry
+
+    combined = shard_tables[0] if len(shard_tables) == 1 else pa.concat_tables(shard_tables)
+    if norm_sort:
+        pa_major = int(pa.__version__.split(".", 1)[0])
+        if pa_major >= 25:
+            sort_keys = [
+                *((s["column"], "ascending" if s["direction"] == "asc" else "descending", "at_end") for s in norm_sort),
+                ("__ddk_shard__", "ascending", "at_end"),
+                ("__ddk_row__", "ascending", "at_end"),
+            ]
+            combined = combined.sort_by(sort_keys)
+        else:
+            sort_keys = [
+                *((s["column"], "ascending" if s["direction"] == "asc" else "descending") for s in norm_sort),
+                ("__ddk_shard__", "ascending"),
+                ("__ddk_row__", "ascending"),
+            ]
+            combined = combined.sort_by(sort_keys, null_placement="at_end")
+
+    total_matched = combined.num_rows
+    page_table = combined.select(proj_cols).slice(effective_offset, limit)
+    page_rows = _normalize_arrow_table_rows(page_table, first_arrow_schema) if page_table.num_rows > 0 else []
+    return "ok", page_rows, proj_cols, total_matched, telemetry
+
+
+def serve_catalog_read(directory, *, expected_lock_sha256, dataset_id=None, dataset=None,
+                       version_id=None, representation_id=None,
                        columns=None, filters=None, sort=None, limit=25, offset=0, cursor=None,
                        point_lookup=False, cursor_secret=None, audience=None, permitted_roots=(),
                        max_requests=64, max_bytes_fetched=16 << 20, timeout=15.0,
                        allow_insecure_http=False):
     """Bounded shared read / compound-key remote lookup / typed filtering / deterministic paging."""
     from .catalog_delivery import load_catalog_artifacts
-    from .catalog_query import _verify_and_read_schema
+
+    target_dataset_ref = dataset_id if dataset_id is not None else dataset
+    if target_dataset_ref is None:
+        raise CatalogError("CATALOG-BINDING-MISMATCH", "Supply dataset_id or dataset alias")
 
     if type(limit) is not int or not 1 <= limit <= 100:
         raise CatalogError("CATALOG-INVALID-LIMIT", "Read limit must be an integer between 1 and 100")
@@ -966,8 +1284,8 @@ def serve_catalog_read(directory, *, expected_lock_sha256, dataset_id, version_i
 
     captured = load_catalog_artifacts(directory, expected_lock_sha256=expected_lock_sha256, audience=audience)
     catalog_sha = sha256(captured.artifacts["catalog.ddk.json"]).hexdigest()
-    dataset, version, rep, disclosed_cols, sources = _resolve_representation_sources(
-        directory, captured, dataset_id, version_id, representation_id,
+    dataset_rec, version, rep, disclosed_cols, sources = _resolve_representation_sources(
+        directory, captured, target_dataset_ref, version_id, representation_id,
         permitted_roots=permitted_roots, allow_insecure_http=allow_insecure_http,
     )
 
@@ -985,7 +1303,7 @@ def serve_catalog_read(directory, *, expected_lock_sha256, dataset_id, version_i
 
     scope = {
         "catalogSha256": catalog_sha,
-        "datasetId": dataset["id"],
+        "datasetId": dataset_rec["id"],
         "versionId": version["id"],
         "representationId": rep["id"],
         "columns": requested_cols,
@@ -997,86 +1315,20 @@ def serve_catalog_read(directory, *, expected_lock_sha256, dataset_id, version_i
         cursor_payload = verify_continuation_cursor(cursor, scope, secret=cursor_secret)
         effective_offset = cursor_payload["offset"]
 
-    import pyarrow.parquet as pq
-
-    telemetry = {
-        "rangeRequests": 0,
-        "bytesFetched": 0,
-        "fileBytes": 0,
-        "rowGroupsTotal": 0,
-        "rowGroupsScanned": 0,
-        "rowGroupsPruned": 0,
-        "shardsRead": 0,
-    }
-    matched_rows: list[tuple[tuple[int, int], dict]] = []
-    schema_cols: list[str] | None = None
-
     try:
-        for shard_idx, src in enumerate(sources):
-            if src["kind"] == "remote":
-                reader = _HttpRangeParquetFile(
-                    src["url"],
-                    expected_byte_size=src.get("byteSize"),
-                    timeout=timeout,
-                    max_requests=max(1, max_requests - telemetry["rangeRequests"]),
-                    max_bytes_fetched=max(1, max_bytes_fetched - telemetry["bytesFetched"]),
-                    allow_insecure_http=allow_insecure_http,
-                )
-                try:
-                    pf = pq.ParquetFile(reader)
-                    arrow_schema = pf.schema_arrow
-                    telemetry["fileBytes"] += reader.size
-                except CatalogError:
-                    raise
-                except Exception as exc:
-                    raise CatalogError("CATALOG-REMOTE-INCOMPLETE", f"Invalid remote Parquet metadata: {exc}",
-                                       status="incomplete") from exc
-            else:
-                local_path = src["path"]
-                if src.get("sha256") and src.get("byteSize") is not None:
-                    arrow_schema = _verify_and_read_schema(local_path, src["byteSize"], src["sha256"], pq)
-                pf = pq.ParquetFile(local_path)
-                arrow_schema = pf.schema_arrow
-                telemetry["fileBytes"] += local_path.stat().st_size
-                reader = None
-
-            telemetry["shardsRead"] += 1
-            all_names = [arrow_schema.field(i).name for i in range(len(arrow_schema))]
-            proj_cols = list(requested_cols) if requested_cols is not None else all_names
-            missing_proj = [c for c in proj_cols if c not in set(all_names)]
-            if missing_proj:
-                raise CatalogError("CATALOG-UNKNOWN-COLUMN", f"Projected column(s) missing: {', '.join(missing_proj)}")
-            if schema_cols is None:
-                schema_cols = proj_cols
-            needed_cols = list(dict.fromkeys([
-                *proj_cols,
-                *(f["column"] for f in norm_filters),
-                *(s["column"] for s in norm_sort),
-            ]))
-
-            num_rgs = pf.metadata.num_row_groups
-            telemetry["rowGroupsTotal"] += num_rgs
-            for rg_idx in range(num_rgs):
-                rg_meta = pf.metadata.row_group(rg_idx)
-                if not _row_group_might_match(rg_meta, arrow_schema, norm_filters):
-                    telemetry["rowGroupsPruned"] += 1
-                    continue
-                telemetry["rowGroupsScanned"] += 1
-                tbl = pf.read_row_group(rg_idx, columns=needed_cols)
-                col_dicts = {col: tbl.column(col).to_pylist() for col in needed_cols}
-                for row_idx in range(tbl.num_rows):
-                    full_row = {
-                        col: _arrow_cell_to_python(col_dicts[col][row_idx], arrow_schema.field(col).type)
-                        for col in needed_cols
-                    }
-                    if _row_matches_filters(full_row, arrow_schema, norm_filters):
-                        projected_row = {col: full_row[col] for col in proj_cols}
-                        if point_lookup and not norm_sort and len(matched_rows) >= 2:
-                            break
-                        matched_rows.append(((shard_idx, row_idx), full_row if norm_sort else projected_row))
-            if reader is not None:
-                telemetry["rangeRequests"] += reader.range_requests
-                telemetry["bytesFetched"] += reader.bytes_fetched
+        read_status, page_rows, proj_cols, total_matched, telemetry = _read_parquet_representation(
+            sources,
+            requested_cols=requested_cols,
+            norm_filters=norm_filters,
+            norm_sort=norm_sort,
+            effective_offset=effective_offset,
+            limit=limit,
+            point_lookup=point_lookup,
+            timeout=timeout,
+            max_requests=max_requests,
+            max_bytes_fetched=max_bytes_fetched,
+            allow_insecure_http=allow_insecure_http,
+        )
     except CatalogError as exc:
         if exc.status in {"incomplete", "interrupted"}:
             return {
@@ -1085,57 +1337,33 @@ def serve_catalog_read(directory, *, expected_lock_sha256, dataset_id, version_i
                 "reason": str(exc),
                 "rows": [],
                 "exactRows": [],
-                "columns": schema_cols or (requested_cols or []),
+                "columns": requested_cols or [],
                 "returned": 0,
                 "hasMore": False,
                 "nextCursor": None,
-                "telemetry": telemetry,
-                "consumed": {"datasetId": dataset["id"], "versionId": version["id"], "representationId": rep["id"]},
+                "telemetry": {
+                    "rangeRequests": 0, "bytesFetched": 0, "fileBytes": 0,
+                    "rowGroupsTotal": 0, "rowGroupsScanned": 0, "rowGroupsPruned": 0, "shardsRead": 0,
+                },
+                "consumed": {"datasetId": dataset_rec["id"], "versionId": version["id"], "representationId": rep["id"]},
             }
         raise
 
-    if point_lookup and len(matched_rows) > 1:
+    if read_status == "ambiguous":
         return {
             "status": "ambiguous",
             "outcome": "ambiguous",
             "reason": "Compound-key point lookup matched more than one row",
             "rows": [],
             "exactRows": [],
-            "columns": schema_cols or (requested_cols or []),
+            "columns": proj_cols,
             "returned": 0,
             "hasMore": False,
             "nextCursor": None,
             "telemetry": telemetry,
-            "consumed": {"datasetId": dataset["id"], "versionId": version["id"], "representationId": rep["id"]},
+            "consumed": {"datasetId": dataset_rec["id"], "versionId": version["id"], "representationId": rep["id"]},
         }
 
-    proj_cols = schema_cols or (requested_cols or [])
-    if norm_sort:
-        def _row_cmp_key(item):
-            (s_idx, r_idx), r_data = item
-            # Sort key handles mixed asc/desc cleanly
-            key_parts = []
-            for spec in norm_sort:
-                val_key = _sort_value_key(r_data.get(spec["column"]))
-                if spec["direction"] == "desc":
-                    # Invert numeric/bool/ordinal/bytes/string ordering cleanly
-                    null_flag, inner = val_key
-                    if isinstance(inner, (int, float, Decimal)):
-                        val_key = (null_flag, -inner)
-                    elif isinstance(inner, (bytes, str)):
-                        raw = inner.encode("utf-8") if isinstance(inner, str) else inner
-                        val_key = (null_flag, bytes(255 - b for b in raw) + (b"\xff",)[0:1])
-                key_parts.append(val_key)
-            key_parts.append((s_idx, r_idx))
-            return tuple(key_parts)
-
-        matched_rows.sort(key=_row_cmp_key)
-        ordered_rows = [{col: r_data[col] for col in proj_cols} for _, r_data in matched_rows]
-    else:
-        ordered_rows = [r_data for _, r_data in matched_rows]
-
-    total_matched = len(ordered_rows)
-    page_rows = ordered_rows[effective_offset : effective_offset + limit]
     has_more = (effective_offset + len(page_rows)) < total_matched
     next_cursor = (
         bind_continuation_cursor(
@@ -1163,14 +1391,109 @@ def serve_catalog_read(directory, *, expected_lock_sha256, dataset_id, version_i
         "hasMore": has_more,
         "nextCursor": next_cursor,
         "telemetry": telemetry,
-        "consumed": {"datasetId": dataset["id"], "versionId": version["id"], "representationId": rep["id"]},
+        "consumed": {"datasetId": dataset_rec["id"], "versionId": version["id"], "representationId": rep["id"]},
     }
+
+
+def follow_catalog_relationship(directory, *, expected_lock_sha256, relationship_id, source_row,
+                                target_version_id=None, target_representation_id=None,
+                                columns=None, limit=25, audience=None, permitted_roots=(),
+                                allow_insecure_http=False):
+    """Follow a declared catalog relationship from ``source_row``, honoring ``when`` discriminators."""
+    from .catalog_delivery import load_catalog_artifacts
+
+    captured = load_catalog_artifacts(directory, expected_lock_sha256=expected_lock_sha256, audience=audience)
+    catalog = captured.catalog
+    relationship = _record(catalog.get("relationships", ()), relationship_id, "relationship")
+    source = relationship["source"]
+    target = relationship["target"]
+    if "external" in target or "catalog" in target:
+        raise CatalogError("CATALOG-BINDING-UNRESOLVED",
+                           "Following external or cross-catalog relationships requires peer catalog resolution",
+                           status="unknown")
+    if not endpoint_matches_row(source, source_row):
+        return {
+            "status": "ok",
+            "outcome": "exhausted_empty",
+            "relationshipId": relationship_id,
+            "rows": [],
+            "exactRows": [],
+            "columns": list(columns) if columns else [],
+            "returned": 0,
+            "total": 0,
+            "hasMore": False,
+            "nextCursor": None,
+        }
+    src_paths = source.get("paths") or ()
+    tgt_paths = target.get("paths") or ()
+    if not src_paths or len(src_paths) != len(tgt_paths):
+        raise CatalogError("CATALOG-KEY-INCOMPLETE", "Relationship endpoints must declare matching key paths")
+    nulls = relationship.get("nulls", "skip")
+    filters = []
+    for sp, tp in zip(src_paths, tgt_paths):
+        if len(sp) != 1 or "field" not in sp[0] or len(tp) != 1 or "field" not in tp[0]:
+            raise CatalogError("CATALOG-KEY-PATH", "Relationship lookup requires top-level scalar field paths")
+        s_val = source_row.get(sp[0]["field"])
+        if s_val is None:
+            if nulls == "reject":
+                raise CatalogError("CATALOG-KEY-NULL", "A rejected null occurred in the source relationship key")
+            if nulls == "skip":
+                return {
+                    "status": "ok",
+                    "outcome": "exhausted_empty",
+                    "relationshipId": relationship_id,
+                    "rows": [],
+                    "exactRows": [],
+                    "columns": list(columns) if columns else [],
+                    "returned": 0,
+                    "total": 0,
+                    "hasMore": False,
+                    "nextCursor": None,
+                }
+        filters.append({"column": tp[0]["field"], "op": "eq", "value": s_val})
+    tgt_when = target.get("when")
+    if tgt_when:
+        filters.append({"column": tgt_when["field"], "op": "eq", "value": tgt_when["equals"]})
+    res = serve_catalog_read(
+        directory,
+        expected_lock_sha256=expected_lock_sha256,
+        dataset=target["dataset"],
+        version_id=target_version_id,
+        representation_id=target_representation_id,
+        columns=columns,
+        filters=filters,
+        limit=limit,
+        audience=audience,
+        permitted_roots=permitted_roots,
+        allow_insecure_http=allow_insecure_http,
+    )
+    return {**res, "relationshipId": relationship_id}
+
+
+def _resolve_bindings_or_aliases(catalog, raw_bindings):
+    """Allow binding values to be either exact version IDs or human-friendly dataset aliases/IDs."""
+    if not raw_bindings:
+        return raw_bindings
+    version_ids = {v["id"] for v in catalog.get("versions", ()) if isinstance(v, dict) and "id" in v}
+    resolved = {}
+    for name, ref in raw_bindings.items():
+        if ref in version_ids:
+            resolved[name] = ref
+        else:
+            try:
+                ds = resolve_catalog_dataset(catalog, ref)
+                ver = resolve_active_dataset_version(catalog, ds["alias"])
+                resolved[name] = ver["id"]
+            except CatalogError:
+                # Preserve exact original ref so downstream validation reports canonical error code
+                resolved[name] = ref
+    return resolved
 
 
 def serve_catalog_query(directory, *, expected_lock_sha256, adapter, scratch, permitted_roots,
                         sql=None, recipe_id=None, bindings=None, parameters=None,
                         columns_by_binding=None, limit=100, audience=None,
-                        admitted_version=False, explain=False, max_input_bytes=16 << 20,
+                        admitted_version=False, explain=False, max_input_bytes=4 << 30,
                         max_members=128):
     """Unified shared query handler for both prepared recipes and bounded read-only SELECT/WITH SQL."""
     from .catalog_delivery import load_catalog_artifacts
@@ -1178,10 +1501,30 @@ def serve_catalog_query(directory, *, expected_lock_sha256, adapter, scratch, pe
 
     captured = load_catalog_artifacts(directory, expected_lock_sha256=expected_lock_sha256, audience=audience)
     catalog = captured.catalog
+    if bindings is not None and isinstance(bindings, dict):
+        bindings = _resolve_bindings_or_aliases(catalog, bindings)
     if recipe_id is not None:
+        # Support matching recipe by exact ID or unique short suffix/name
+        recipes = catalog.get("recipes", ()) or ()
+        if not any(r.get("id") == recipe_id for r in recipes):
+            suffix_matches = [
+                r for r in recipes
+                if isinstance(r.get("id"), str) and (
+                    r["id"].endswith(f":{recipe_id}") or r["id"].endswith(f"/{recipe_id}")
+                )
+            ]
+            if len(suffix_matches) == 1:
+                recipe_id = suffix_matches[0]["id"]
+        recipe = _record(recipes, recipe_id, "query recipe")
+        effective_versions = bindings
+        if effective_versions is None:
+            effective_versions = {}
+            for input_name, input_ref in (recipe.get("inputs") or {}).items():
+                if isinstance(input_ref, str):
+                    ver = resolve_active_dataset_version(catalog, input_ref)
+                    effective_versions[input_name] = ver["id"]
         resolved = resolve_query(catalog, recipe_id, parameters=parameters or {},
-                                 versions=(bindings or None))
-        recipe = _record(catalog["recipes"], recipe_id, "query recipe")
+                                 versions=(effective_versions or None))
         sql_path_rel = recipe["sql"]
         sql_bytes = captured.companions.get(sql_path_rel)
         if sql_bytes is None:

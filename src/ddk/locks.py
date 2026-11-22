@@ -344,6 +344,28 @@ def verify_remote_release_lock_pin(lock_bytes, release_manifest, *, expected_loc
         for name, expected_sha in pinned_set.items():
             if name not in by_name or by_name[name].get("sha256") != expected_sha:
                 raise ValueError(f"Remote release artifact {name} disagrees with catalog.lock.json pin")
+    lock_snapshots = doc.get("icebergSnapshots")
+    if isinstance(lock_snapshots, list) and lock_snapshots:
+        manifest_snaps = release_manifest.get("iceberg_snapshots")
+        if not isinstance(manifest_snaps, list):
+            raise ValueError("Remote release manifest omits iceberg_snapshots pinned in catalog.lock.json")
+        manifest_by_loc = {
+            item.get("metadata_location"): item
+            for item in manifest_snaps
+            if isinstance(item, dict) and isinstance(item.get("metadata_location"), str)
+        }
+        for pinned in lock_snapshots:
+            loc = pinned.get("metadataLocation")
+            actual = manifest_by_loc.get(loc)
+            if actual is None:
+                raise ValueError(f"Remote release manifest missing pinned Iceberg metadata {loc!r}")
+            if (
+                actual.get("metadata_sha256") != pinned.get("metadataSha256")
+                or actual.get("snapshot_id") != pinned.get("snapshotId")
+                or actual.get("schema_id") != pinned.get("schemaId")
+                or actual.get("manifest_list") != pinned.get("manifestList")
+            ):
+                raise ValueError(f"Remote release manifest Iceberg snapshot {loc!r} disagrees with catalog.lock.json")
     return {
         "lock": doc,
         "lock_sha256": lock_sha,

@@ -147,6 +147,219 @@ class ExpectedPointer:
 
 
 @dataclass(frozen=True)
+class IcebergTableSnapshotSpec:
+    """Immutable Apache Iceberg v2 table snapshot pin for DDK locks and remote pointer releases."""
+
+    metadata_location: str
+    metadata_sha256: str
+    snapshot_id: int
+    schema_id: int
+    manifest_list: str
+    table_name: str | None = None
+    table_uuid: str | None = None
+    metadata_bytes: bytes | None = None
+    remote_rel_key: str | None = None
+
+    def __post_init__(self):
+        _need(isinstance(self.metadata_location, str) and bool(self.metadata_location.strip()),
+              "Iceberg snapshot requires nonempty metadata_location")
+        _need(isinstance(self.metadata_sha256, str) and bool(_HEX64.fullmatch(self.metadata_sha256)),
+              "Iceberg snapshot requires 64-character lowercase hex metadata_sha256")
+        _need(type(self.snapshot_id) is int, "Iceberg snapshot requires integer snapshot_id")
+        _need(type(self.schema_id) is int and self.schema_id >= 0,
+              "Iceberg snapshot requires non-negative integer schema_id")
+        _need(isinstance(self.manifest_list, str) and bool(self.manifest_list.strip()),
+              "Iceberg snapshot requires nonempty manifest_list")
+        if self.table_name is not None:
+            _need(_SAFE_KEY_PART.fullmatch(self.table_name),
+                  f"Invalid Iceberg logical table_name: {self.table_name!r}")
+        if self.table_uuid is not None:
+            _need(isinstance(self.table_uuid, str) and bool(self.table_uuid.strip()),
+                  "Iceberg table_uuid must be a nonempty string when provided")
+        if self.remote_rel_key is not None:
+            _safe_rel_path(self.remote_rel_key, allow_equals=False)
+        if self.metadata_bytes is not None:
+            raw = bytes(self.metadata_bytes)
+            _need(sha256(raw).hexdigest() == self.metadata_sha256,
+                  "Supplied Iceberg metadata_bytes SHA-256 differs from metadata_sha256")
+            object.__setattr__(self, "metadata_bytes", raw)
+
+    @classmethod
+    def from_metadata(cls, metadata_json_bytes_or_path, *, metadata_location=None,
+                      table_name=None, remote_rel_key=None, include_bytes=False):
+        raw = _read_iceberg_metadata_bytes(metadata_json_bytes_or_path)
+        inspected = inspect_iceberg_table_metadata(raw)
+        loc = metadata_location or inspected.get("location")
+        if not loc and isinstance(metadata_json_bytes_or_path, (str, Path)):
+            p = Path(metadata_json_bytes_or_path)
+            if p.is_file():
+                loc = p.resolve().as_uri()
+        _need(isinstance(loc, str) and bool(loc),
+              "Supply metadata_location or Iceberg metadata containing a table location")
+        _need(inspected["current_snapshot_id"] is not None and inspected["manifest_list"] is not None,
+              "Iceberg metadata has no active current snapshot or manifest-list")
+        return cls(
+            metadata_location=loc,
+            metadata_sha256=inspected["metadata_sha256"],
+            snapshot_id=inspected["current_snapshot_id"],
+            schema_id=inspected["current_schema_id"],
+            manifest_list=inspected["manifest_list"],
+            table_name=table_name,
+            table_uuid=inspected["table_uuid"],
+            metadata_bytes=raw if include_bytes else None,
+            remote_rel_key=remote_rel_key,
+        )
+
+    def to_catalog_dict(self):
+        return {
+            **({"tableUuid": self.table_uuid} if self.table_uuid else {}),
+            "metadataLocation": self.metadata_location,
+            "metadataSha256": self.metadata_sha256,
+            "snapshotId": self.snapshot_id,
+            "schemaId": self.schema_id,
+            "manifestList": self.manifest_list,
+        }
+
+    def to_lock_dict(self, *, remote_key=None):
+        return {
+            **({"tableName": self.table_name} if self.table_name else {}),
+            **({"tableUuid": self.table_uuid} if self.table_uuid else {}),
+            "metadataLocation": self.metadata_location,
+            "metadataSha256": self.metadata_sha256,
+            "snapshotId": self.snapshot_id,
+            "schemaId": self.schema_id,
+            "manifestList": self.manifest_list,
+            **({"remoteKey": remote_key} if remote_key else {}),
+        }
+
+    def to_manifest_dict(self, *, remote_key=None):
+        return {
+            **({"table_name": self.table_name} if self.table_name else {}),
+            **({"table_uuid": self.table_uuid} if self.table_uuid else {}),
+            "metadata_location": self.metadata_location,
+            "metadata_sha256": self.metadata_sha256,
+            "snapshot_id": self.snapshot_id,
+            "schema_id": self.schema_id,
+            "manifest_list": self.manifest_list,
+            **({"remote_key": remote_key} if remote_key else {}),
+        }
+
+
+def _read_iceberg_metadata_bytes(metadata_json_bytes_or_path) -> bytes:
+    if isinstance(metadata_json_bytes_or_path, (bytes, bytearray, memoryview)):
+        return bytes(metadata_json_bytes_or_path)
+    if isinstance(metadata_json_bytes_or_path, Path):
+        return metadata_json_bytes_or_path.read_bytes()
+    if isinstance(metadata_json_bytes_or_path, str):
+        stripped = metadata_json_bytes_or_path.lstrip()
+        if stripped.startswith("{"):
+            return metadata_json_bytes_or_path.encode("utf-8")
+        return Path(metadata_json_bytes_or_path).read_bytes()
+    raise CatalogError("CATALOG-PUBLICATION", "Iceberg metadata must be bytes, JSON text, or a file Path")
+
+
+def inspect_iceberg_table_metadata(metadata_json_bytes_or_path) -> dict:
+    """Parse standard Apache Iceberg v2 ``metadata.json`` and extract snapshot & schema pins."""
+    raw = _read_iceberg_metadata_bytes(metadata_json_bytes_or_path)
+    doc = parse_json(raw)
+    _need(isinstance(doc, dict), "Iceberg table metadata must be a JSON object")
+    fmt_version = doc.get("format-version")
+    _need(type(fmt_version) is int and fmt_version >= 2,
+          f"Expected Apache Iceberg format-version >= 2, got {fmt_version!r}")
+    table_uuid = doc.get("table-uuid")
+    _need(isinstance(table_uuid, str) and bool(table_uuid.strip()),
+          "Iceberg v2 metadata requires a nonempty string 'table-uuid'")
+
+    current_schema_id = doc.get("current-schema-id")
+    _need(type(current_schema_id) is int and current_schema_id >= 0,
+          "Iceberg v2 metadata requires non-negative integer 'current-schema-id'")
+
+    schemas = doc.get("schemas")
+    _need(isinstance(schemas, list) and bool(schemas),
+          "Iceberg v2 metadata requires a nonempty 'schemas' array")
+    matched_schemas = [
+        s for s in schemas
+        if isinstance(s, dict) and s.get("schema-id") == current_schema_id
+    ]
+    _need(len(matched_schemas) == 1,
+          f"Iceberg v2 metadata must contain exactly one schema matching current-schema-id {current_schema_id}")
+    active_schema = matched_schemas[0]
+    raw_fields = active_schema.get("fields")
+    _need(isinstance(raw_fields, list), "Iceberg schema requires a 'fields' list")
+    schema_fields = []
+    for f in raw_fields:
+        _need(isinstance(f, dict) and type(f.get("id")) is int and isinstance(f.get("name"), str) and "type" in f,
+              "Invalid field entry in Iceberg schema")
+        schema_fields.append({
+            "id": f["id"],
+            "name": f["name"],
+            "required": bool(f.get("required", False)),
+            "type": deepcopy(f["type"]),
+            **({"doc": f["doc"]} if isinstance(f.get("doc"), str) else {}),
+        })
+
+    current_snapshot_id = doc.get("current-snapshot-id")
+    manifest_list = None
+    if current_snapshot_id is not None and current_snapshot_id != -1:
+        _need(type(current_snapshot_id) is int,
+              "Iceberg 'current-snapshot-id' must be an integer")
+        snapshots = doc.get("snapshots") or ()
+        matched_snaps = [
+            s for s in snapshots
+            if isinstance(s, dict) and s.get("snapshot-id") == current_snapshot_id
+        ]
+        _need(len(matched_snaps) == 1,
+              f"Iceberg metadata missing snapshot entry for current-snapshot-id {current_snapshot_id}")
+        snap = matched_snaps[0]
+        manifest_list = snap.get("manifest-list")
+        _need(isinstance(manifest_list, str) and bool(manifest_list.strip()),
+              "Active Iceberg v2 snapshot requires a nonempty 'manifest-list'")
+    else:
+        current_snapshot_id = None
+
+    meta_sha = sha256(raw).hexdigest()
+    meta_b3 = blake3(raw).hexdigest()
+    return {
+        "format_version": fmt_version,
+        "format-version": fmt_version,
+        "table_uuid": table_uuid,
+        "table-uuid": table_uuid,
+        "location": doc.get("location"),
+        "current_snapshot_id": current_snapshot_id,
+        "current-snapshot-id": current_snapshot_id,
+        "current_schema_id": current_schema_id,
+        "current-schema-id": current_schema_id,
+        "manifest_list": manifest_list,
+        "manifest-list": manifest_list,
+        "fields": schema_fields,
+        "metadata_sha256": meta_sha,
+        "metadata_blake3": meta_b3,
+        "size": len(raw),
+    }
+
+
+def bind_iceberg_snapshots_to_lock(lock_doc_or_bytes, snapshots):
+    """Bind one or more ``IcebergTableSnapshotSpec`` pins into ``catalog.lock.json``."""
+    from .documents import validate_document
+
+    as_bytes = isinstance(lock_doc_or_bytes, (bytes, bytearray, memoryview))
+    doc = deepcopy(parse_json(bytes(lock_doc_or_bytes)) if as_bytes else lock_doc_or_bytes)
+    _need(isinstance(doc, dict) and doc.get("kind") == "lock", "Expected a DDK catalog.lock.json document")
+    entries = []
+    seen_locs = set()
+    for snap in snapshots:
+        spec = snap if isinstance(snap, IcebergTableSnapshotSpec) else IcebergTableSnapshotSpec(**snap)
+        _need(spec.metadata_location not in seen_locs,
+              f"Duplicate Iceberg metadata_location in lock: {spec.metadata_location!r}")
+        seen_locs.add(spec.metadata_location)
+        entries.append(spec.to_lock_dict())
+    doc["icebergSnapshots"] = sorted(entries, key=lambda x: (x.get("tableName", ""), x["metadataLocation"]))
+    issues = validate_document(doc, "lock")
+    _need(not issues, f"Updated lock failed schema validation: {issues[0].message if issues else ''}")
+    return (_canonical_json_bytes(doc) + b"\n") if as_bytes else doc
+
+
+@dataclass(frozen=True)
 class LogicalTableMemberSpec:
     """Mapping from one sealed whole-job Parquet output to one logical-table partition."""
 
@@ -168,11 +381,12 @@ class LogicalTableMemberSpec:
 
 @dataclass(frozen=True)
 class LogicalTableSpec:
-    """Logical dataset table grouping one or more whole-job Parquet partitions/members."""
+    """Logical dataset table grouping one or more whole-job Parquet partitions/members and/or an Iceberg snapshot."""
 
     table_name: str
     partition_keys: tuple[str, ...] = ()
     members: tuple[LogicalTableMemberSpec, ...] = ()
+    iceberg_snapshot: IcebergTableSnapshotSpec | None = None
 
     def __post_init__(self):
         _need(_SAFE_KEY_PART.fullmatch(self.table_name or ""),
@@ -181,7 +395,11 @@ class LogicalTableSpec:
         _need(len(keys) == len(set(keys)) and all(_SAFE_KEY_PART.fullmatch(k or "") for k in keys),
               f"Invalid or duplicate partition keys for table {self.table_name!r}")
         members = tuple(self.members)
-        _need(bool(members), f"Logical table {self.table_name!r} requires at least one member")
+        if self.iceberg_snapshot is not None:
+            _need(isinstance(self.iceberg_snapshot, IcebergTableSnapshotSpec),
+                  f"iceberg_snapshot on {self.table_name!r} must be an IcebergTableSnapshotSpec")
+        _need(bool(members) or self.iceberg_snapshot is not None,
+              f"Logical table {self.table_name!r} requires at least one member or iceberg_snapshot")
         object.__setattr__(self, "partition_keys", keys)
         object.__setattr__(self, "members", members)
 
@@ -209,7 +427,7 @@ def _normalize_catalog_release(catalog_release):
     raise CatalogError("CATALOG-PUBLICATION", "Unsupported catalog_release type for remote publication")
 
 
-def _compute_release_id(job_inputs, release, logical_tables_payload, private_outputs):
+def _compute_release_id(job_inputs, release, logical_tables_payload, private_outputs, iceberg_snapshots_payload=()):
     seed = {
         "dataset": job_inputs["dataset"],
         "candidate_manifest_digest": job_inputs["candidate"]["manifest"]["digest"],
@@ -218,6 +436,7 @@ def _compute_release_id(job_inputs, release, logical_tables_payload, private_out
         "catalog_sha256": release.catalog_sha256,
         "logical_tables": logical_tables_payload,
         "private_outputs": sorted(private_outputs),
+        **({"iceberg_snapshots": iceberg_snapshots_payload} if iceberg_snapshots_payload else {}),
     }
     return sha256(_canonical_json_bytes(seed)).hexdigest()
 
@@ -252,6 +471,7 @@ def build_remote_publication_plan(
     destination,
     operation,
     expected_pointer,
+    iceberg_snapshots=(),
     private_outputs=(),
     expected_epoch=None,
     expected_selection_revision=None,
@@ -327,6 +547,37 @@ def build_remote_publication_plan(
     _need(not missing_outputs,
           f"Non-private whole-job outputs missing from logical_tables: {missing_outputs!r}")
 
+    collected_snapshots: list[IcebergTableSnapshotSpec] = []
+    seen_snap_locs = set()
+    for table, _ in rel_member_specs:
+        if table.iceberg_snapshot is not None:
+            snap = table.iceberg_snapshot
+            if snap.table_name is None:
+                snap = IcebergTableSnapshotSpec(
+                    metadata_location=snap.metadata_location,
+                    metadata_sha256=snap.metadata_sha256,
+                    snapshot_id=snap.snapshot_id,
+                    schema_id=snap.schema_id,
+                    manifest_list=snap.manifest_list,
+                    table_name=table.table_name,
+                    table_uuid=snap.table_uuid,
+                    metadata_bytes=snap.metadata_bytes,
+                    remote_rel_key=snap.remote_rel_key,
+                )
+            _need(snap.metadata_location not in seen_snap_locs,
+                  f"Duplicate Iceberg snapshot metadata_location {snap.metadata_location!r}")
+            seen_snap_locs.add(snap.metadata_location)
+            collected_snapshots.append(snap)
+    for extra_snap in iceberg_snapshots or ():
+        _need(isinstance(extra_snap, IcebergTableSnapshotSpec),
+              "iceberg_snapshots entries must be IcebergTableSnapshotSpec")
+        _need(extra_snap.metadata_location not in seen_snap_locs,
+              f"Duplicate Iceberg snapshot metadata_location {extra_snap.metadata_location!r}")
+        seen_snap_locs.add(extra_snap.metadata_location)
+        collected_snapshots.append(extra_snap)
+
+    snap_id_basis = [s.to_manifest_dict() for s in collected_snapshots]
+
     if release_id is None:
         id_basis = [
             {
@@ -341,10 +592,11 @@ def build_remote_publication_plan(
                     }
                     for member, out, rel_key in members
                 ],
+                **({"iceberg_snapshot": table.iceberg_snapshot.to_manifest_dict()} if table.iceberg_snapshot else {}),
             }
             for table, members in rel_member_specs
         ]
-        release_id = _compute_release_id(job_inputs, frozen_catalog, id_basis, private_set)
+        release_id = _compute_release_id(job_inputs, frozen_catalog, id_basis, private_set, snap_id_basis)
     else:
         _need(isinstance(release_id, str) and bool(_HEX64.fullmatch(release_id)),
               "Explicit release_id must be 64-character lowercase hex")
@@ -354,6 +606,31 @@ def build_remote_publication_plan(
     manifest_tables = []
     all_remote_keys = []
     used_remote_keys = set()
+    snap_remote_keys_by_loc = {}
+    staged_iceberg_artifacts = []
+    for idx, snap in enumerate(collected_snapshots):
+        if snap.metadata_bytes is not None:
+            rel_meta_key = snap.remote_rel_key or (
+                f"iceberg/{snap.table_name or f'table-{idx}'}/metadata/{snap.snapshot_id}.metadata.json"
+            )
+            _safe_rel_path(rel_meta_key, allow_equals=False)
+            remote_key = f"{prefix}/{rel_meta_key}"
+            _need(remote_key not in used_remote_keys, f"Duplicate remote key {remote_key!r}")
+            used_remote_keys.add(remote_key)
+            all_remote_keys.append(remote_key)
+            snap_remote_keys_by_loc[snap.metadata_location] = remote_key
+            staged_iceberg_artifacts.append((
+                {
+                    "name": rel_meta_key,
+                    "content_type": JSON_CONTENT_TYPE,
+                    "size": len(snap.metadata_bytes),
+                    "sha256": snap.metadata_sha256,
+                    "blake3": blake3(snap.metadata_bytes).hexdigest(),
+                    "bytes": snap.metadata_bytes,
+                },
+                remote_key,
+            ))
+
     for table, members in rel_member_specs:
         cmd_members = []
         man_members = []
@@ -385,19 +662,35 @@ def build_remote_publication_plan(
                 "rows": out["rows"],
                 "size": out["size"],
             })
-        logical_tables_cmd.append({
-            "table_name": table.table_name,
-            "partition_keys": list(table.partition_keys),
-            "members": cmd_members,
-        })
+        tbl_snap_dict = None
+        if table.iceberg_snapshot is not None:
+            rk = snap_remote_keys_by_loc.get(table.iceberg_snapshot.metadata_location)
+            tbl_snap_dict = table.iceberg_snapshot.to_manifest_dict(remote_key=rk)
+        if cmd_members:
+            logical_tables_cmd.append({
+                "table_name": table.table_name,
+                "partition_keys": list(table.partition_keys),
+                "members": cmd_members,
+                **({"iceberg_snapshot": tbl_snap_dict} if tbl_snap_dict else {}),
+            })
         manifest_tables.append({
             "table_name": table.table_name,
             "partition_keys": list(table.partition_keys),
             "members": man_members,
+            **({"iceberg_snapshot": tbl_snap_dict} if tbl_snap_dict else {}),
         })
 
-    catalog_dicts = []
-    manifest_catalog_pins = []
+    catalog_dicts = list(staged_iceberg_artifacts)
+    manifest_catalog_pins = [
+        {
+            "name": art_dict["name"],
+            "remote_key": r_key,
+            "sha256": art_dict["sha256"],
+            "blake3": art_dict["blake3"],
+            "size": art_dict["size"],
+        }
+        for art_dict, r_key in staged_iceberg_artifacts
+    ]
     for art in frozen_catalog.artifacts:
         _safe_rel_path(art.name, allow_equals=False)
         remote_key = f"{prefix}/catalog/{art.name}"
@@ -423,6 +716,10 @@ def build_remote_publication_plan(
             "size": art.size,
         })
 
+    manifest_iceberg_snaps = [
+        s.to_manifest_dict(remote_key=snap_remote_keys_by_loc.get(s.metadata_location))
+        for s in collected_snapshots
+    ]
     manifest_doc = {
         "schema_version": POINTER_SCHEMA_VERSION,
         "release_id": release_id,
@@ -432,6 +729,7 @@ def build_remote_publication_plan(
         "selection_revision": selection_rev,
         "catalog_artifacts": manifest_catalog_pins,
         "logical_tables": manifest_tables,
+        **({"iceberg_snapshots": manifest_iceberg_snaps} if manifest_iceberg_snaps else {}),
     }
     manifest_bytes = _canonical_json_bytes(manifest_doc)
     manifest_sha = sha256(manifest_bytes).hexdigest()
@@ -467,6 +765,7 @@ def build_remote_publication_plan(
                 "blake3": manifest_b3,
                 "size": len(manifest_bytes),
             },
+            **({"iceberg_snapshots": manifest_iceberg_snaps} if manifest_iceberg_snaps else {}),
         }
     else:
         pointer_doc = manifest_doc
@@ -691,6 +990,28 @@ def verify_http_consumer_readback(
                     "rows": member["rows"],
                 })
 
+    verified_iceberg_snapshots = []
+    for snap in manifest_doc.get("iceberg_snapshots", ()):
+        if snap.get("remote_key"):
+            raw_meta = next(
+                (raw for name, raw in catalog_bytes_by_name.items()
+                 if any(e.get("name") == name and e.get("remote_key") == snap["remote_key"]
+                        for e in manifest_doc.get("catalog_artifacts", ()))),
+                None,
+            )
+            if raw_meta is None:
+                raw_meta, _ = fetch_object(snap["remote_key"])
+            if sha256(raw_meta).hexdigest() != snap["metadata_sha256"]:
+                raise ValueError(f"Remote Iceberg metadata {snap['remote_key']} failed SHA-256 verification")
+            inspected = inspect_iceberg_table_metadata(raw_meta)
+            if (
+                inspected["current_snapshot_id"] != snap["snapshot_id"]
+                or inspected["current_schema_id"] != snap["schema_id"]
+                or inspected["manifest_list"] != snap["manifest_list"]
+            ):
+                raise ValueError(f"Remote Iceberg metadata {snap['remote_key']} disagrees with pinned snapshot")
+        verified_iceberg_snapshots.append(dict(snap))
+
     return {
         "release_id": live_release_id,
         "etag": live_etag,
@@ -700,5 +1021,6 @@ def verify_http_consumer_readback(
         "lock_sha256": lock_info["lock_sha256"],
         "manifest": manifest_doc,
         "verified_members": verified_members,
+        "verified_iceberg_snapshots": verified_iceberg_snapshots,
         "catalog_artifacts": set(catalog_bytes_by_name),
     }

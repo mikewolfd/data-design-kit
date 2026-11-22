@@ -178,20 +178,36 @@ export type CatalogRelationshipJoinMetrics = {
   basis: string;
   record: RecordRef;
 };
+export type RelationshipWhenDiscriminator = {
+  field: string;
+  equals: string | number | boolean | ExactNumber;
+};
 export type CatalogRelationship = {
   id: string;
-  source: { dataset: string; paths: FieldPath[] };
+  when?: RelationshipWhenDiscriminator;
+  source: {
+    dataset: string;
+    paths: FieldPath[];
+    when?: RelationshipWhenDiscriminator;
+  };
   target:
-    | { catalog?: string; dataset: string; paths: FieldPath[]; external?: never }
-      | {
-          external: string;
-          externalDataset?: string;
-          externalKeyFields?: string[];
-          limitations?: string;
-          catalog?: never;
-          dataset?: never;
-          paths?: never;
-        };
+    | {
+        catalog?: string;
+        dataset: string;
+        paths: FieldPath[];
+        when?: RelationshipWhenDiscriminator;
+        external?: never;
+      }
+    | {
+        external: string;
+        externalDataset?: string;
+        externalKeyFields?: string[];
+        limitations?: string;
+        when?: RelationshipWhenDiscriminator;
+        catalog?: never;
+        dataset?: never;
+        paths?: never;
+      };
   match: string;
   rule?: { id: string; version: string };
   cardinality: string;

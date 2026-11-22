@@ -53,7 +53,15 @@ export type PublisherWorkflow = {
   defaults?: Record<string, string>;
   emptyMessage?: string;
 };
-export type PublisherRowAction = { id: string; label: string } & (
+export type PublisherWhenDiscriminator = {
+  field: string;
+  equals: string | number | boolean;
+};
+export type PublisherRowAction = {
+  id: string;
+  label: string;
+  when?: PublisherWhenDiscriminator;
+} & (
   | { kind: 'recipe'; workflowId: string; parameters: Record<string, string> }
   | {
       kind: 'original';
@@ -242,6 +250,19 @@ const namedFields = {
   minProperties: 1,
 };
 const path = { ...list(short, 8), minItems: 1 };
+const whenDiscriminator = object(
+  {
+    field: short,
+    equals: {
+      oneOf: [
+        { type: 'string', maxLength: 256 },
+        { type: 'number' },
+        { type: 'boolean' },
+      ],
+    },
+  },
+  ['field', 'equals'],
+);
 const rowAction = {
   oneOf: [
     object(
@@ -249,6 +270,7 @@ const rowAction = {
         id: short,
         label: short,
         kind: choice('recipe', 'related_rows'),
+        when: whenDiscriminator,
         workflowId: short,
         recipeId: short,
         parameters: {
@@ -296,6 +318,7 @@ const rowAction = {
         id: short,
         label: short,
         kind: choice('original', 'open_source_witness'),
+        when: whenDiscriminator,
         fields: object({ uri: short, sha256: short, version: short }, ['uri', 'sha256', 'version']),
         sourceReference: object({ scheme: identity, uriPath: path, versionPath: path }, [
           'scheme',

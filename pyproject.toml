@@ -1,0 +1,46 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "data-design-kit"
+version = "0.2.0"
+description = "Data Design Kit: offline checks, evidence-bound catalogs, and explicitly selected integrations"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.12"
+dependencies = [
+    "jsonschema>=4.23",
+    "referencing>=0.35",
+    "rdflib>=7.1",
+    "blake3>=0.4",
+    "pyarrow>=18.0",
+    "mcp>=1.2",
+]
+
+[project.optional-dependencies]
+quality-cli = [
+    "datacontract-cli>=1.2.9",
+    "open-data-contract-standard>=3.2.0",
+    "duckdb>=1.1",
+    "sqlglot>=25.0",
+    "ibis-framework>=9.0",
+    "pandas>=2.2",
+]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+ddk = "ddk.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ddk"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"schemas" = "ddk/resources/schemas"
+"vendor" = "ddk/resources/vendor"
+"vocab" = "ddk/resources/vocab"
+"conformance" = "ddk/resources/conformance"
+"implementation" = "ddk/resources/implementation"
+"examples" = "ddk/resources/examples"

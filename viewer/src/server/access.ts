@@ -42,6 +42,7 @@ import {
   MissingCompositeScopeError,
   RowActionContext,
   RowActionDefinition,
+  RowActionError,
   RowActionOutcome,
   StaleContextRefusalError,
 } from '../domain/row-actions';
@@ -66,6 +67,7 @@ export type ReadOutcome =
   | 'interrupted';
 
 export type ExtendedReadRequest = ReadRequest & {
+  offset?: number;
   columns?: string[];
   filters?: StructuredFilterSpec[];
   sort?: StructuredSortSpec[];
@@ -859,7 +861,8 @@ export class CatalogAccess {
       if (
         err instanceof StaleContextRefusalError ||
         err instanceof MissingCompositeScopeError ||
-        err instanceof ExactTypeMismatchError
+        err instanceof ExactTypeMismatchError ||
+        (err instanceof RowActionError && err.code === 'ACTION-WHEN-MISMATCH')
       ) {
         return new RowActionOutcome({
           status: 'refused',
@@ -1248,7 +1251,17 @@ export class CatalogAccess {
     if (reqSort) scopePayload.sort = reqSort;
     if (isPointLookup) scopePayload.pointLookup = true;
     const scope = sha256(JSON.stringify(scopePayload));
-    const offset = this.offset(request.cursor, scope);
+    let offset = this.offset(request.cursor, scope);
+    if (request.cursor === undefined && request.offset !== undefined) {
+      if (
+        typeof request.offset !== 'number' ||
+        !Number.isSafeInteger(request.offset) ||
+        request.offset < 0
+      ) {
+        fail('invalid_request', 'offset must be a non-negative safe integer.', 400);
+      }
+      offset = request.offset;
+    }
     const reader: OwnerReader | undefined =
       loaded.registration.mode === 'fixture'
         ? this.fixture

@@ -960,6 +960,14 @@ export function Connections({
                           </code>
                         )),
                       ],
+                      ...(r.source.when
+                        ? ([
+                            [
+                              'Source condition',
+                              <code>{`${r.source.when.field} = ${textValue(r.source.when.equals)}`}</code>,
+                            ],
+                          ] as [string, React.ReactNode][])
+                        : []),
                       [
                         'Target keys',
                         r.target.paths?.map((p, i) => (
@@ -968,6 +976,22 @@ export function Connections({
                           </code>
                         )) || 'External target',
                       ],
+                      ...(r.target.when
+                        ? ([
+                            [
+                              'Target condition',
+                              <code>{`${r.target.when.field} = ${textValue(r.target.when.equals)}`}</code>,
+                            ],
+                          ] as [string, React.ReactNode][])
+                        : []),
+                      ...(r.when
+                        ? ([
+                            [
+                              'Condition',
+                              <code>{`${r.when.field} = ${textValue(r.when.equals)}`}</code>,
+                            ],
+                          ] as [string, React.ReactNode][])
+                        : []),
                       [
                         'Match & cardinality',
                         `${enumLabel(r.match)} · ${enumLabel(r.cardinality)}`,

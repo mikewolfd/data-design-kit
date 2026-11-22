@@ -422,7 +422,8 @@ def public_view(catalog, policy, details_key):
                 or ("rule" in relationship and relationship["rule"]["id"] not in ids)):
             continue
         source["dataset"] = aliases[source["dataset"]]
-        if not _paths_disclosed(source["dataset"], source["paths"]):
+        src_paths = [*source["paths"], *([[{"field": source["when"]["field"]}]] if "when" in source else ())]
+        if not _paths_disclosed(source["dataset"], src_paths):
             continue
         if "catalog" in target:
             peer_alias = target["catalog"]
@@ -431,15 +432,17 @@ def public_view(catalog, policy, details_key):
                 continue
             target["dataset"] = mapping[target["dataset"]]
             peer_summary = public_peer_summaries.get(peer_alias, {})
+            tgt_paths = [*target["paths"], *([[{"field": target["when"]["field"]}]] if "when" in target else ())]
             if ("disclosedDefinitionPaths" in peer_summary
                     and not all(path in peer_summary["disclosedDefinitionPaths"].get(target["dataset"], ())
-                                for path in target["paths"])):
+                                for path in tgt_paths)):
                 continue
         elif "dataset" in target:
             if target["dataset"] not in aliases:
                 continue
             target["dataset"] = aliases[target["dataset"]]
-            if not _paths_disclosed(target["dataset"], target["paths"]):
+            tgt_paths = [*target["paths"], *([[{"field": target["when"]["field"]}]] if "when" in target else ())]
+            if not _paths_disclosed(target["dataset"], tgt_paths):
                 continue
         elif target["external"] not in ids:
             continue

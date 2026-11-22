@@ -29,6 +29,8 @@ from .documents import ResourceLimit, json_dumps, parse_json
 
 _WORKER_POOL_LOCK = threading.Lock()
 _WORKER_POOL = {}
+DEFAULT_MAX_INPUT_BYTES = 4 << 30
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def _require(condition, message):
@@ -174,15 +176,60 @@ def resolve_directory_members(root, members, *, max_members=128):
     return resolved
 
 
-def _verify_and_read_schema(file_path, expected_size, expected_sha256, pq_module):
-    """Stream-verify SHA-256 without buffering the Parquet file and read only its footer schema."""
+def compute_parquet_footer_sha256(stream_or_path, file_size=None):
+    """Read and SHA-256 hash only the Parquet FileMetaData footer bytes (matching docspec)."""
+    if isinstance(stream_or_path, (str, Path)):
+        p = Path(stream_or_path)
+        size = p.stat().st_size if file_size is None else file_size
+        with p.open("rb") as f:
+            return compute_parquet_footer_sha256(f, size)
+    stream = stream_or_path
+    if file_size is None:
+        cur = stream.tell()
+        stream.seek(0, os.SEEK_END)
+        file_size = stream.tell()
+        stream.seek(cur)
+    _require(file_size >= 12, "Input Parquet file is too small to contain a valid footer")
+    stream.seek(0)
+    head_magic = stream.read(4)
+    _require(head_magic == b"PAR1", "Input file is missing Parquet header magic")
+    stream.seek(file_size - 8)
+    tail = stream.read(8)
+    _require(len(tail) == 8 and tail[4:] == b"PAR1", "Input file is missing Parquet footer magic")
+    footer_len = int.from_bytes(tail[:4], "little")
+    _require(0 < footer_len <= file_size - 12, "Input Parquet footer length is invalid")
+    stream.seek(file_size - 8 - footer_len)
+    footer_bytes = stream.read(footer_len)
+    _require(len(footer_bytes) == footer_len, "Truncated Parquet footer bytes")
+    return sha256(footer_bytes).hexdigest()
+
+
+def _verify_and_read_schema(file_path, expected_size, expected_sha256, pq_module, *,
+                            footer_sha256=None, admitted_version=False, iceberg_snapshot=None):
+    """Verify Parquet file admission and read its footer schema.
+
+    When ``footer_sha256`` + ``expected_size`` (or ``admitted_version`` / ``iceberg_snapshot``)
+    verifies the file, only the Parquet header/footer is hashed instead of streaming
+    100% of a multi-gigabyte file's payload bytes on cold query. When only ``expected_sha256``
+    is pinned without fast footer/snapshot admission, full streaming SHA-256 verification runs.
+    """
     fd = os.open(file_path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     with os.fdopen(fd, "rb") as stream:
         before = os.fstat(stream.fileno())
         _require(stat.S_ISREG(before.st_mode) and before.st_size == expected_size,
                  "Input bytes changed before schema admission")
-        observed_sha = file_digest(stream, "sha256").hexdigest()
-        _require(observed_sha == expected_sha256, "Input bytes changed before schema admission")
+        if footer_sha256 is not None:
+            _require(isinstance(footer_sha256, str) and bool(_HEX64_RE.fullmatch(footer_sha256)),
+                     "Expected footerSha256 must be a 64-character lowercase hex digest")
+            observed_footer = compute_parquet_footer_sha256(stream, expected_size)
+            _require(observed_footer == footer_sha256, "Input Parquet footer changed before schema admission")
+        elif admitted_version or iceberg_snapshot is not None:
+            compute_parquet_footer_sha256(stream, expected_size)
+        elif expected_sha256 is not None:
+            observed_sha = file_digest(stream, "sha256").hexdigest()
+            _require(observed_sha == expected_sha256, "Input bytes changed before schema admission")
+        else:
+            compute_parquet_footer_sha256(stream, expected_size)
         after = os.fstat(stream.fileno())
         _require((before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
                  == (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns),
@@ -373,7 +420,7 @@ def _can_use_owner_worker(adapter, exact_json):
 
 
 def execute_catalog_sql(directory, *, expected_lock_sha256, bindings, sql, adapter,
-                        scratch, permitted_roots, max_rows=100, max_input_bytes=16 << 20,
+                        scratch, permitted_roots, max_rows=100, max_input_bytes=DEFAULT_MAX_INPUT_BYTES,
                         max_members=128, audience="local", columns_by_binding=None,
                         admitted_version=False, explain=False, exact_json=None):
     """Return native evidence and at most max_rows, refusing truncated answers.
@@ -395,7 +442,7 @@ def execute_catalog_sql(directory, *, expected_lock_sha256, bindings, sql, adapt
     captured = load_catalog_artifacts(directory, expected_lock_sha256=expected_lock_sha256, audience=audience)
     catalog = captured.catalog
     datasets_by_alias = {ds["alias"]: ds for ds in catalog.get("datasets", ()) if "alias" in ds}
-    inputs, pins, total, members_count, schema_files = [], {}, 0, 0, {}
+    inputs, pins, footer_pins, iceberg_pins, total, members_count, schema_files = [], {}, {}, {}, 0, 0, {}
     worker_inputs = {}
     columns_map = dict(columns_by_binding or {})
     for name, version_id in bindings.items():
@@ -435,13 +482,21 @@ def execute_catalog_sql(directory, *, expected_lock_sha256, bindings, sql, adapt
                  "Representation must match the exact available Parquet reference")
         path = _local_path(value["location"], roots)
         members = representation.get("members", ())
+        iceberg_snap = representation.get("icebergSnapshot") or value.get("icebergSnapshot")
         schema_files[name] = []
         if reference["scheme"] == DIRECTORY_SCHEME:
+            member_footer_by_rel = {
+                m["path"]: m.get("footerSha256")
+                for m in members if isinstance(m, dict) and isinstance(m.get("path"), str)
+            }
             resolved_members = resolve_directory_members(path, members, max_members=max_members)
             shards_spec = []
             for member_path, member_size, member_sha in resolved_members:
                 _require(str(member_path) not in pins, "Duplicate input member")
                 pins[str(member_path)] = member_sha
+                rel_key = member_path.relative_to(path).as_posix()
+                footer_pins[str(member_path)] = member_footer_by_rel.get(rel_key)
+                iceberg_pins[str(member_path)] = iceberg_snap
                 schema_files[name].append((member_path, member_size))
                 shards_spec.append({"path": str(member_path), "sha256": member_sha, "byteSize": member_size})
                 total += member_size
@@ -460,6 +515,8 @@ def execute_catalog_sql(directory, *, expected_lock_sha256, bindings, sql, adapt
             members_count += 1
             schema_files[name].append((path, size))
             pins[str(path)] = value["sha256"]
+            footer_pins[str(path)] = representation.get("footerSha256") or value.get("footerSha256")
+            iceberg_pins[str(path)] = iceberg_snap
             worker_inputs[name] = {
                 "versionId": version_id,
                 "path": str(path),
@@ -489,7 +546,12 @@ def execute_catalog_sql(directory, *, expected_lock_sha256, bindings, sql, adapt
                 if len(files) <= 1:
                     continue
                 schemas = [
-                    _verify_and_read_schema(file_path, size, pins[str(file_path)], pq)
+                    _verify_and_read_schema(
+                        file_path, size, pins[str(file_path)], pq,
+                        footer_sha256=footer_pins.get(str(file_path)),
+                        admitted_version=bool(admitted_version),
+                        iceberg_snapshot=iceberg_pins.get(str(file_path)),
+                    )
                     for file_path, size in files
                 ]
                 _require(all(schema.equals(schemas[0], check_metadata=True) for schema in schemas),
@@ -571,7 +633,12 @@ def execute_catalog_sql(directory, *, expected_lock_sha256, bindings, sql, adapt
     declared = []
     for name, files in schema_files.items():
         schemas = [
-            _verify_and_read_schema(file_path, size, pins[str(file_path)], pq)
+            _verify_and_read_schema(
+                file_path, size, pins[str(file_path)], pq,
+                footer_sha256=footer_pins.get(str(file_path)),
+                admitted_version=bool(admitted_version),
+                iceberg_snapshot=iceberg_pins.get(str(file_path)),
+            )
             for file_path, size in files
         ]
         _require(all(schema.equals(schemas[0], check_metadata=True) for schema in schemas),

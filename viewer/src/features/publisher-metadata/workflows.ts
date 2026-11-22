@@ -59,6 +59,13 @@ export function validWorkflows(
     for (const action of record.rowActions ?? []) {
       if (actionIds.has(action.id)) return false;
       actionIds.add(action.id);
+      if (
+        action.when &&
+        fields.length > 0 &&
+        !fields.some((f) => f.name === action.when!.field && !f.items && !f.properties)
+      ) {
+        return false;
+      }
       if (action.kind === 'original') {
         if (!Object.values(action.fields).every(textField)) return false;
       } else {

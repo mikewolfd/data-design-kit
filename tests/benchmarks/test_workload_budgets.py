@@ -9,11 +9,15 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import sys
 
 import pytest
 
-from ddk.adapters.docspec import DocSpecAdapter
-from ddk.benchmarks import (
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from benchmarks.ddk_benchmarks import (
     BUDGETS,
     SQL_ONLY_RUNTIME_PIN_SHA,
     WAVE2_RUNTIME_PIN_SHA,
@@ -30,6 +34,7 @@ from ddk.benchmarks import (
     run_full_benchmark_suite,
     start_range_server,
 )
+from ddk.adapters.docspec import DocSpecAdapter
 from ddk.catalog_access import CatalogError
 from ddk.catalog_query import execute_catalog_sql, resolve_directory_members
 from ddk.docspec_recipe_gate import DEFAULT_DOCSPEC_GATE_LIMITS

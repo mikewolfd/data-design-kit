@@ -608,19 +608,33 @@ def compile_relationship_join_metrics_queries(catalog, *, table_schema="outputs"
 
         src_cols_sql = ", ".join(quote_sql_ident(f) for f in src_fields)
         tgt_cols_sql = ", ".join(quote_sql_ident(f) for f in tgt_fields)
+        src_when = source.get("when") if isinstance(source.get("when"), dict) else None
+        tgt_when = target.get("when") if isinstance(target.get("when"), dict) else None
+        src_when_pred = (
+            f"{quote_sql_ident(src_when['field'])} = {format_sql_literal(src_when['equals'])}"
+            if src_when and "field" in src_when and "equals" in src_when
+            else None
+        )
+        tgt_when_pred = (
+            f"{quote_sql_ident(tgt_when['field'])} = {format_sql_literal(tgt_when['equals'])}"
+            if tgt_when and "field" in tgt_when and "equals" in tgt_when
+            else None
+        )
+        s_where = f" WHERE {src_when_pred}" if src_when_pred else ""
         if nulls == "match":
             eligible_pred = "TRUE"
-            tgt_where = ""
-            src_where = ""
+            tgt_where = f" WHERE {tgt_when_pred}" if tgt_when_pred else ""
+            src_where = f" WHERE {src_when_pred}" if src_when_pred else ""
             join_cond = " AND ".join(
                 f"_tgt.{quote_sql_ident(tf)} IS NOT DISTINCT FROM _src.{quote_sql_ident(sf)}"
                 for sf, tf in zip(src_fields, tgt_fields)
             )
         else:
             eligible_pred = " AND ".join(f"{quote_sql_ident(sf)} IS NOT NULL" for sf in src_fields)
-            tgt_nn = " AND ".join(f"{quote_sql_ident(tf)} IS NOT NULL" for tf in tgt_fields)
-            tgt_where = f" WHERE {tgt_nn}"
-            src_where = f" WHERE {eligible_pred}"
+            tgt_clauses = [*([tgt_when_pred] if tgt_when_pred else ()), *(f"{quote_sql_ident(tf)} IS NOT NULL" for tf in tgt_fields)]
+            src_clauses = [*([src_when_pred] if src_when_pred else ()), *(f"{quote_sql_ident(sf)} IS NOT NULL" for sf in src_fields)]
+            tgt_where = f" WHERE {' AND '.join(tgt_clauses)}"
+            src_where = f" WHERE {' AND '.join(src_clauses)}"
             join_cond = " AND ".join(
                 f"_tgt.{quote_sql_ident(tf)} = _src.{quote_sql_ident(sf)}"
                 for sf, tf in zip(src_fields, tgt_fields)
@@ -642,7 +656,7 @@ def compile_relationship_join_metrics_queries(catalog, *, table_schema="outputs"
             "u.unmatched_rows "
             f"FROM (SELECT COUNT(*) AS source_row_count, "
             f"COUNT(CASE WHEN {eligible_pred} THEN 1 END) AS eligible_source_rows "
-            f"FROM {src_ref}) AS s "
+            f"FROM {src_ref}{s_where}) AS s "
             "CROSS JOIN ("
             "SELECT COUNT(*) AS unmatched_rows "
             f"FROM (SELECT {tgt_cols_sql} FROM {tgt_ref}{tgt_where} GROUP BY {tgt_cols_sql}) AS _tgt "

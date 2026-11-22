@@ -29,9 +29,9 @@ def main():
                         raise ValueError("Unexpected native worker allocation arguments")
                     result = native_quality.evaluate(request, folder, plan_only=action == "quality-plan",
                                                      scratch=allocation[0] if allocation else None)
-            elif action in ("files", "stage", "fixture-files"):
+            elif action == "fixture-files":
                 from . import native_intake
-                result = getattr(native_intake, action.replace("-", "_"))(request, folder)
+                result = native_intake.fixture_files(request, folder)
             else:
                 raise ValueError("Unknown native action: " + action)
     except (QualityOperationalError, NativeStreamError) as exc:

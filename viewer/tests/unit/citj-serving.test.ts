@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { exactObjectField } from '../../src/domain/exact';
@@ -22,10 +22,16 @@ import {
   clearParquetFooterCache,
   getParquetFooterCacheSize,
   queryRemoteParquetShards,
-} from '../../src/server/remote-parquet';
+} from '../../src/server/hyparquet-shards';
 
 function resolvePyarrowPython(): string {
-  const candidates = [process.env.DDK_TEST_PYTHON, 'python3'].filter((v): v is string => Boolean(v));
+  const candidates = [
+    process.env.DDK_TEST_PYTHON,
+    process.env.VIRTUAL_ENV ? join(process.env.VIRTUAL_ENV, 'bin', 'python') : undefined,
+    resolve(process.cwd(), '../.venv/bin/python'),
+    'python3',
+    '/usr/bin/python3',
+  ].filter((v): v is string => Boolean(v));
   for (const cand of candidates) {
     try {
       execFileSync(cand, ['-c', 'import pyarrow, pyarrow.parquet'], { stdio: 'ignore' });
@@ -952,7 +958,10 @@ w.close()
     assert.ok(getParquetFooterCacheSize() >= 1, 'Footer metadata should be cached');
 
     const reqsAfterFirst = rangeSrv.getRequests();
-    assert.equal(reqsAfterFirst, 3, 'Initial read should perform 1 tail and 2 column data requests');
+    assert.ok(
+      reqsAfterFirst >= 2 && reqsAfterFirst <= 3,
+      `Initial read should perform 1 tail and 1-2 coalesced column data requests (got ${reqsAfterFirst})`,
+    );
 
     // 2. Second read (page 2) should hit footer cache without refetching tail
     const out2 = await queryRemoteParquetShards({
@@ -968,8 +977,12 @@ w.close()
     assert.equal(out2.telemetry.rowGroupsScanned, 1);
 
     const reqsAfterSecond = rangeSrv.getRequests();
-    // Cache hit: only fetched the 2 column data ranges, no tail range fetch!
-    assert.equal(reqsAfterSecond - reqsAfterFirst, 2, 'Repeated read should only fetch column data ranges, not tail');
+    // Cache hit: only fetched the column data range(s), no tail range fetch!
+    const deltaReqs = reqsAfterSecond - reqsAfterFirst;
+    assert.ok(
+      deltaReqs >= 1 && deltaReqs <= 2 && deltaReqs < reqsAfterFirst,
+      `Repeated read should only fetch column data ranges without tail (got ${deltaReqs} vs initial ${reqsAfterFirst})`,
+    );
 
     // 3. Compare with sorted query: must scan all 4 row groups to establish order
     const outSorted = await queryRemoteParquetShards({

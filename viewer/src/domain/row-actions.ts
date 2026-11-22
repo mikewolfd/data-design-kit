@@ -521,18 +521,41 @@ export class JoinExplanation {
   }
 }
 
+export interface RowActionWhenDiscriminator {
+  field: string;
+  equals: string | number | boolean;
+}
+
+export function matchesWhenDiscriminator(
+  rowValues: Record<string, unknown>,
+  when: RowActionWhenDiscriminator | undefined,
+): boolean {
+  if (!when) return true;
+  const actual = exactObjectField(rowValues, when.field);
+  if (actual === undefined || actual === null) return false;
+  if (isExactNumber(actual)) {
+    if (typeof when.equals === 'number') {
+      return actual.$number === String(when.equals) || Number(actual.$number) === when.equals;
+    }
+    return actual.$number === String(when.equals);
+  }
+  return actual === when.equals;
+}
+
 export interface RowActionDefinitionInit {
   id: string;
   label: string;
   kind: ActionKind;
-  context: RowActionContext;
-  parameters?: readonly ParameterDeclaration[];
-  compositeScopes?: readonly CompositeScopeRequirement[];
+  context: RowActionContext | RowActionContextInit;
+  parameters?: readonly (ParameterDeclaration | ParameterDeclarationInit)[];
+  compositeScopes?: readonly (CompositeScopeRequirement | CompositeScopeRequirementInit)[];
+  when?: RowActionWhenDiscriminator;
   recipeId?: string;
   sourceUri?: string;
   sourceVersion?: string;
   contentDigest?: string;
-  locator?: SourceLocator;
+  locator?: SourceLocator | SourceLocatorInit;
+  joinExplanation?: JoinExplanation;
 }
 
 export class RowActionDefinition {
@@ -542,11 +565,13 @@ export class RowActionDefinition {
   readonly context: RowActionContext;
   readonly parameters: readonly ParameterDeclaration[];
   readonly compositeScopes: readonly CompositeScopeRequirement[];
+  readonly when?: RowActionWhenDiscriminator;
   readonly recipeId?: string;
   readonly sourceUri?: string;
   readonly sourceVersion?: string;
   readonly contentDigest?: string;
   readonly locator?: SourceLocator;
+  readonly joinExplanation?: JoinExplanation;
 
   constructor(init: RowActionDefinitionInit) {
     if (!init.id?.trim()) {
@@ -579,18 +604,49 @@ export class RowActionDefinition {
         );
       }
     }
+    if (init.when !== undefined) {
+      if (
+        !init.when ||
+        typeof init.when !== 'object' ||
+        typeof init.when.field !== 'string' ||
+        !init.when.field.trim() ||
+        !['string', 'number', 'boolean'].includes(typeof init.when.equals)
+      ) {
+        throw new RowActionError(
+          'ACTION-WHEN-INVALID',
+          'when discriminator requires a non-empty field name and scalar equals value.',
+        );
+      }
+    }
 
     this.id = init.id.trim();
     this.label = init.label.trim();
     this.kind = init.kind;
-    this.context = init.context;
-    this.parameters = init.parameters ? [...init.parameters] : [];
-    this.compositeScopes = init.compositeScopes ? [...init.compositeScopes] : [];
+    this.context =
+      init.context instanceof RowActionContext
+        ? init.context
+        : new RowActionContext(init.context);
+    this.parameters = init.parameters
+      ? init.parameters.map((p) => (p instanceof ParameterDeclaration ? p : new ParameterDeclaration(p)))
+      : [];
+    this.compositeScopes = init.compositeScopes
+      ? init.compositeScopes.map((c) =>
+          c instanceof CompositeScopeRequirement ? c : new CompositeScopeRequirement(c),
+        )
+      : [];
+    this.when = init.when
+      ? { field: init.when.field.trim(), equals: init.when.equals }
+      : undefined;
     this.recipeId = init.recipeId;
     this.sourceUri = init.sourceUri;
     this.sourceVersion = init.sourceVersion;
     this.contentDigest = init.contentDigest;
-    this.locator = init.locator;
+    this.locator = init.locator
+      ? init.locator instanceof SourceLocator
+        ? init.locator
+        : new SourceLocator(init.locator)
+      : undefined;
+    this.joinExplanation = init.joinExplanation;
   }
 
   toJSON(): Record<string, unknown> {
@@ -601,11 +657,13 @@ export class RowActionDefinition {
       context: this.context.toJSON(),
       parameters: this.parameters.map((p) => p.toJSON()),
       compositeScopes: this.compositeScopes.map((c) => c.toJSON()),
+      ...(this.when ? { when: { ...this.when } } : {}),
       ...(this.recipeId ? { recipeId: this.recipeId } : {}),
       ...(this.sourceUri ? { sourceUri: this.sourceUri } : {}),
       ...(this.sourceVersion ? { sourceVersion: this.sourceVersion } : {}),
       ...(this.contentDigest ? { contentDigest: this.contentDigest } : {}),
       ...(this.locator ? { locator: this.locator.toJSON() } : {}),
+      ...(this.joinExplanation ? { joinExplanation: this.joinExplanation.toJSON() } : {}),
     };
   }
 }
@@ -705,6 +763,14 @@ export function bindRowActionParameters(
       `Action ${action.id} bound to version (${action.context.datasetId}, ${action.context.versionId}) ` +
         `cannot be executed in context (${invocationContext.datasetId}, ${invocationContext.versionId}). ` +
         'Refusing stale/mismatched release context.',
+    );
+  }
+
+  // 1b. Polymorphic when discriminator check
+  if (action.when && !matchesWhenDiscriminator(rowValues, action.when)) {
+    throw new MissingCompositeScopeError(
+      'ACTION-WHEN-MISMATCH',
+      `Action ${action.id} applies only when ${action.when.field} = ${JSON.stringify(action.when.equals)}.`,
     );
   }
 

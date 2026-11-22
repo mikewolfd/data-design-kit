@@ -39,22 +39,27 @@ export const applicationRegistrations: readonly CatalogRegistration[] = [
 ];
 
 const audience = process.env.DDK_VIEWER_AUDIENCE === 'local' ? 'local' : 'public';
-const builtinRegistrations = [
+const includeExamples = process.env.DDK_VIEWER_INCLUDE_EXAMPLES !== '0';
+
+const selected = (process.env.DDK_VIEWER_APPLICATIONS ?? '')
+  .split(',')
+  .map((value) => value.trim())
+  .filter(Boolean);
+
+const legacyBuiltinPool = [
   ...applicationRegistrations,
   commerceRegistration,
   congressRegistration,
 ];
+const builtinRegistrations = legacyBuiltinPool.filter(
+  (row) => includeExamples || selected.includes(row.id),
+);
 
 const operatorConfigPath = process.env.DDK_VIEWER_OWNER_CONFIG?.trim();
 const operatorLoaded = operatorConfigPath
   ? await loadOperatorOwnerConfig(operatorConfigPath, audience)
   : { registrations: [], owners: new Map(), unavailableOwners: new Map<string, ViewerError>() };
 const operatorIds = new Set(operatorLoaded.registrations.map((row) => row.id));
-
-const selected = (process.env.DDK_VIEWER_APPLICATIONS ?? '')
-  .split(',')
-  .map((value) => value.trim())
-  .filter(Boolean);
 
 if (
   selected.some(
@@ -69,7 +74,7 @@ if (
 
 export const store = new CatalogStore(
   [
-    ...(process.env.DDK_VIEWER_INCLUDE_EXAMPLES === '0' ? [] : fixturePins).map((row) => ({
+    ...(includeExamples ? fixturePins : []).map((row) => ({
       ...row,
       navigationLabel: row.id === 'watershed' ? 'Watershed observatory' : 'Public-service grants',
       directory: resolve(process.cwd(), 'fixtures', row.id),
@@ -78,7 +83,9 @@ export const store = new CatalogStore(
     ...builtinRegistrations.filter(
       (row) => selected.includes(row.id) && !operatorIds.has(row.id),
     ),
-    ...operatorLoaded.registrations,
+    ...operatorLoaded.registrations.filter(
+      (row) => selected.length === 0 || selected.includes(row.id) || selected.every((id) => !operatorIds.has(id)),
+    ),
   ],
   audience,
 );

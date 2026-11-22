@@ -1,0 +1,1112 @@
+import {
+  parquetMetadataAsync,
+  parquetReadObjects,
+  parquetSchema,
+  type AsyncBuffer,
+  type FileMetaData,
+  type ParquetParsers,
+  type ParquetQueryFilter,
+  type SchemaElement,
+  type SchemaTree,
+} from 'hyparquet';
+import { compressors } from 'hyparquet-compressors';
+import type { ExactObject, ExactValue } from '../domain/types';
+import { fail, sha256, ViewerError } from './catalog-store';
+
+export interface RemoteFilterSpec {
+  column: string;
+  op: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte' | 'in';
+  value: unknown;
+}
+
+export interface RemoteSortSpec {
+  column: string;
+  direction: 'asc' | 'desc';
+}
+
+export interface RemoteParquetShardInput {
+  url: string;
+  byteSize?: number;
+  sha256?: string;
+  footerSha256?: string;
+  etag?: string;
+}
+
+export interface RemoteReadTelemetry {
+  rangeRequests: number;
+  bytesFetched: number;
+  fileBytes: number;
+  rowGroupsTotal: number;
+  rowGroupsScanned: number;
+  rowGroupsPruned: number;
+  pagesScanned: number;
+  pagesPruned: number;
+  shardsRead: number;
+}
+
+export interface RemoteReadOptions {
+  shards: readonly RemoteParquetShardInput[];
+  columns?: readonly string[];
+  disclosedColumns?: readonly string[];
+  filters?: readonly RemoteFilterSpec[];
+  sort?: readonly RemoteSortSpec[];
+  limit: number;
+  offset?: number;
+  pointLookup?: boolean;
+  deadline: number;
+  signal?: AbortSignal;
+  maxRequests?: number;
+  maxBytesFetched?: number;
+  allowInsecureHttp?: boolean;
+}
+
+export interface RemoteReadOutput {
+  outcome: 'complete' | 'more' | 'exhausted_empty' | 'ambiguous' | 'incomplete' | 'interrupted';
+  rows: ExactObject[];
+  columns: string[];
+  totalMatched: number;
+  hasMore: boolean;
+  nextOffset?: number;
+  telemetry: RemoteReadTelemetry;
+  reason?: string;
+}
+
+const LOOPBACK_HOSTS = new Set([
+  '127.0.0.1',
+  'localhost',
+  '::1',
+  '[::1]',
+  '0:0:0:0:0:0:0:1',
+  '[0:0:0:0:0:0:0:1]',
+]);
+
+function isLoopbackHost(host: string): boolean {
+  if (LOOPBACK_HOSTS.has(host)) return true;
+  if (/^127(?:\.\d{1,3}){3}$/.test(host)) return true;
+  const bare = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+  return bare === '::1' || bare === '::ffff:127.0.0.1' || bare === '::ffff:7f00:1';
+}
+
+function isPrivateOrForbiddenHost(host: string): boolean {
+  const bare = (host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host).toLowerCase();
+  if (
+    bare === '0.0.0.0' ||
+    bare === '::' ||
+    bare === '0:0:0:0:0:0:0:0' ||
+    bare === 'metadata.google.internal' ||
+    bare.endsWith('.internal')
+  ) {
+    return true;
+  }
+  const v4Mapped = bare.startsWith('::ffff:') ? bare.slice(7) : bare;
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(v4Mapped);
+  if (ipv4) {
+    const a = Number(ipv4[1]);
+    const b = Number(ipv4[2]);
+    if (a === 0 || a === 10 || a === 127) return a !== 127;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  }
+  if (bare.includes(':')) {
+    if (bare.startsWith('fc') || bare.startsWith('fd')) return true;
+    if (/^fe[89ab]/.test(bare)) return true;
+  }
+  return false;
+}
+
+export function isHttpUrl(location: string): boolean {
+  return location.startsWith('http://') || location.startsWith('https://');
+}
+
+export function validateRemoteParquetUrl(rawUrl: string, allowInsecureHttp = false): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    fail('remote_url', 'Remote Parquet location must be a valid http(s) URL.', 400);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    fail('remote_url', 'Remote Parquet location requires http(s) scheme.', 400);
+  }
+  if (parsed.username || parsed.password) {
+    fail('remote_url', 'Remote Parquet URL must not embed credentials.', 400);
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!host) {
+    fail('remote_url', 'Remote Parquet URL requires a host.', 400);
+  }
+  if (isPrivateOrForbiddenHost(host)) {
+    fail('remote_url', 'Remote Parquet host address is forbidden.', 403);
+  }
+  const loopback = isLoopbackHost(host);
+  if (loopback && !allowInsecureHttp) {
+    fail('remote_url', 'Loopback remote Parquet host is forbidden unless explicitly configured.', 403);
+  }
+  if (parsed.protocol === 'http:' && !allowInsecureHttp) {
+    fail('remote_url', 'Plain http:// is forbidden unless explicitly configured.', 403);
+  }
+  return parsed;
+}
+
+function normalizeEtag(raw: string): string {
+  return raw.trim().replace(/^W\//i, '').replace(/^"|"$/g, '');
+}
+
+function formatIfMatchHeader(etag: string): string {
+  const trimmed = etag.trim();
+  if (!trimmed) return trimmed;
+  if (trimmed.startsWith('"') || trimmed.startsWith('W/') || trimmed === '*') {
+    return trimmed;
+  }
+  return `"${trimmed}"`;
+}
+
+// --- Exact Temporal Markers for Hyparquet Custom Parsers ---
+
+class ExactDateDays {
+  constructor(readonly days: number) {}
+}
+
+class ExactTimestampValue {
+  constructor(
+    readonly unit: 'ms' | 'us' | 'ns',
+    readonly value: bigint,
+  ) {}
+}
+
+const EXACT_PARQUET_PARSERS: Partial<ParquetParsers> = {
+  dateFromDays: (days: number) => new ExactDateDays(days),
+  timestampFromMilliseconds: (millis: bigint) => new ExactTimestampValue('ms', BigInt(millis)),
+  timestampFromMicroseconds: (micros: bigint) => new ExactTimestampValue('us', BigInt(micros)),
+  timestampFromNanoseconds: (nanos: bigint) => new ExactTimestampValue('ns', BigInt(nanos)),
+};
+
+function decodeDecimalBigInt(bytes: Uint8Array): bigint {
+  if (bytes.length === 0) return 0n;
+  const negative = (bytes[0]! & 0x80) !== 0;
+  let val = 0n;
+  for (const b of bytes) val = (val << 8n) | BigInt(b);
+  if (negative) {
+    val -= 1n << BigInt(bytes.length * 8);
+  }
+  return val;
+}
+
+function formatDecimalString(raw: bigint, scale: number): string {
+  if (scale <= 0) return raw.toString();
+  const neg = raw < 0n;
+  const abs = neg ? -raw : raw;
+  const digits = abs.toString().padStart(scale + 1, '0');
+  const split = digits.length - scale;
+  return `${neg ? '-' : ''}${digits.slice(0, split)}.${digits.slice(split)}`;
+}
+
+function isDecimalElement(el: SchemaElement | undefined): boolean {
+  if (!el) return false;
+  return el.converted_type === 'DECIMAL' || el.logical_type?.type === 'DECIMAL';
+}
+
+function decimalScaleOf(el: SchemaElement | undefined): number {
+  if (!el) return 0;
+  if (el.logical_type?.type === 'DECIMAL') return el.logical_type.scale;
+  return el.scale ?? 0;
+}
+
+function isListTree(node: SchemaTree | undefined): boolean {
+  if (!node) return false;
+  const { element } = node;
+  return element.converted_type === 'LIST' || element.logical_type?.type === 'LIST';
+}
+
+function listItemTree(node: SchemaTree | undefined): SchemaTree | undefined {
+  if (!node || node.children.length === 0) return undefined;
+  const first = node.children[0]!;
+  if (first.children.length === 1 && first.element.repetition_type === 'REPEATED') {
+    return first.children[0];
+  }
+  return first;
+}
+
+function isMapTree(node: SchemaTree | undefined): boolean {
+  if (!node) return false;
+  const { element } = node;
+  return (
+    element.converted_type === 'MAP' ||
+    element.converted_type === 'MAP_KEY_VALUE' ||
+    element.logical_type?.type === 'MAP'
+  );
+}
+
+function mapValueTree(node: SchemaTree | undefined): SchemaTree | undefined {
+  if (!node || node.children.length === 0) return undefined;
+  const kv = node.children[0];
+  if (!kv || kv.children.length < 2) return undefined;
+  return kv.children[1];
+}
+
+function buildLosslessReadMetadata(meta: FileMetaData): FileMetaData {
+  let modified = false;
+  const schema = meta.schema.map((el) => {
+    if (isDecimalElement(el)) {
+      modified = true;
+      return {
+        ...el,
+        converted_type: undefined,
+        logical_type: undefined,
+      };
+    }
+    return el;
+  });
+  return modified ? { ...meta, schema } : meta;
+}
+
+type ComparableValue = bigint | number | string | boolean | Buffer | null;
+
+function toExactAndComparable(
+  raw: unknown,
+  node: SchemaTree | undefined,
+  depth = 0,
+): { exact: ExactValue; comp: ComparableValue } {
+  if (depth > 48) {
+    fail('adapter_budget', 'Remote Parquet nested structure exceeds depth limit.', 413);
+  }
+  if (raw === null || raw === undefined) {
+    return { exact: null, comp: null };
+  }
+  const el = node?.element;
+  if (isDecimalElement(el)) {
+    const scale = decimalScaleOf(el);
+    const rawInt =
+      typeof raw === 'bigint'
+        ? raw
+        : typeof raw === 'number'
+          ? BigInt(Math.trunc(raw))
+          : raw instanceof Uint8Array
+            ? decodeDecimalBigInt(raw)
+            : BigInt(String(raw));
+    const formatted = formatDecimalString(rawInt, scale);
+    return { exact: { $number: formatted }, comp: rawInt };
+  }
+  if (raw instanceof ExactDateDays) {
+    const days = BigInt(raw.days);
+    return { exact: { type: 'date', days: { $number: days.toString() } }, comp: days };
+  }
+  if (raw instanceof ExactTimestampValue) {
+    return {
+      exact: { type: 'timestamp', unit: raw.unit, value: { $number: raw.value.toString() } },
+      comp: raw.value,
+    };
+  }
+  if (raw instanceof Date) {
+    const ms = BigInt(raw.getTime());
+    return {
+      exact: { type: 'timestamp', unit: 'ms', value: { $number: ms.toString() } },
+      comp: ms,
+    };
+  }
+  if (typeof raw === 'boolean') return { exact: raw, comp: raw };
+  if (typeof raw === 'string') return { exact: raw, comp: raw };
+  if (typeof raw === 'bigint') return { exact: { $number: raw.toString() }, comp: raw };
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) {
+      fail('owner_unsupported_type', 'Remote Parquet contains non-finite float values.', 422);
+    }
+    const lexeme = Object.is(raw, -0) ? '-0' : String(raw);
+    return { exact: { $number: lexeme }, comp: raw };
+  }
+  if (raw instanceof Uint8Array) {
+    const buf = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
+    return {
+      exact: { type: 'binary', encoding: 'base64', value: buf.toString('base64') },
+      comp: buf,
+    };
+  }
+  if (Array.isArray(raw) || (ArrayBuffer.isView(raw) && !(raw instanceof DataView))) {
+    const arr = Array.isArray(raw) ? raw : Array.from(raw as unknown as ArrayLike<unknown>);
+    const itemNode = isListTree(node) ? listItemTree(node) : node?.children[0];
+    const converted = arr.map((item) => toExactAndComparable(item, itemNode, depth + 1).exact);
+    return { exact: converted, comp: JSON.stringify(converted) };
+  }
+  if (typeof raw === 'object') {
+    const isMap = isMapTree(node);
+    const valNode = isMap ? mapValueTree(node) : undefined;
+    const entries = Object.entries(raw as Record<string, unknown>).map(([key, val]) => {
+      const childNode = isMap ? valNode : node?.children.find((c) => c.element.name === key);
+      return [key, toExactAndComparable(val, childNode, depth + 1).exact] as [string, ExactValue];
+    });
+    const exactObj: ExactValue = entries.some(([k]) => k === '$number' || k === '$object')
+      ? { $object: entries }
+      : Object.fromEntries(entries);
+    return { exact: exactObj, comp: JSON.stringify(exactObj) };
+  }
+  return { exact: String(raw), comp: String(raw) };
+}
+
+function parseFilterComparable(node: SchemaTree, rawVal: unknown): ComparableValue {
+  if (rawVal === null || rawVal === undefined) return null;
+  let val = rawVal;
+  if (typeof val === 'object' && val !== null && '$number' in val) {
+    val = (val as { $number: string }).$number;
+  }
+  const el = node.element;
+  if (isDecimalElement(el)) {
+    const scale = decimalScaleOf(el);
+    const text = String(val).trim();
+    const m = /^(-?)(\d+)(?:\.(\d+))?$/.exec(text);
+    if (!m) fail('invalid_parameters', `Invalid decimal filter value for ${el.name}.`, 400);
+    const neg = m[1] === '-';
+    const whole = m[2]!;
+    const frac = (m[3] ?? '').padEnd(scale, '0').slice(0, scale);
+    const scaled = BigInt(whole + frac);
+    return neg ? -scaled : scaled;
+  }
+  if (el.converted_type === 'DATE' || el.logical_type?.type === 'DATE') {
+    if (typeof val === 'number' || typeof val === 'bigint') return BigInt(val);
+    const text = String(val).trim();
+    if (/^-?\d+$/.test(text)) return BigInt(text);
+    const ms = Date.parse(`${text}T00:00:00Z`);
+    if (!Number.isFinite(ms)) fail('invalid_parameters', `Invalid date filter value for ${el.name}.`, 400);
+    return BigInt(Math.trunc(ms / 86_400_000));
+  }
+  const tsUnit =
+    el.logical_type?.type === 'TIMESTAMP'
+      ? el.logical_type.unit === 'MILLIS'
+        ? 'ms'
+        : el.logical_type.unit === 'MICROS'
+          ? 'us'
+          : 'ns'
+      : el.converted_type === 'TIMESTAMP_MILLIS'
+        ? 'ms'
+        : el.converted_type === 'TIMESTAMP_MICROS'
+          ? 'us'
+          : undefined;
+  if (tsUnit) {
+    if (typeof val === 'number' || typeof val === 'bigint') return BigInt(val);
+    const text = String(val).trim();
+    if (/^-?\d+$/.test(text)) return BigInt(text);
+    const ms = Date.parse(text);
+    if (!Number.isFinite(ms)) fail('invalid_parameters', `Invalid timestamp filter value for ${el.name}.`, 400);
+    if (tsUnit === 'ms') return BigInt(ms);
+    if (tsUnit === 'us') return BigInt(ms) * 1000n;
+    return BigInt(ms) * 1_000_000n;
+  }
+  if (el.type === 'BOOLEAN') return Boolean(val);
+  if (el.type === 'INT32') return Number(val);
+  if (el.type === 'INT64') return BigInt(String(val));
+  if (el.type === 'FLOAT' || el.type === 'DOUBLE') return Number(val);
+  if (el.type === 'BYTE_ARRAY' || el.type === 'FIXED_LEN_BYTE_ARRAY') {
+    const isStr = el.converted_type === 'UTF8' || el.logical_type?.type === 'STRING' || el.converted_type === 'ENUM';
+    return isStr ? String(val) : Buffer.from(String(val));
+  }
+  return String(val);
+}
+
+function compareValues(
+  a: Exclude<ComparableValue, null>,
+  b: Exclude<ComparableValue, null>,
+): number {
+  if (typeof a === 'bigint' && typeof b === 'bigint') return a < b ? -1 : a > b ? 1 : 0;
+  if (typeof a === 'number' && typeof b === 'number') return a < b ? -1 : a > b ? 1 : 0;
+  if (typeof a === 'bigint' && typeof b === 'number') {
+    const nb = BigInt(Math.trunc(b));
+    if (a !== nb) return a < nb ? -1 : 1;
+    const diff = Number(a) - b;
+    return diff < 0 ? -1 : diff > 0 ? 1 : 0;
+  }
+  if (typeof a === 'number' && typeof b === 'bigint') return -compareValues(b, a);
+  if (typeof a === 'boolean' && typeof b === 'boolean') return (a ? 1 : 0) - (b ? 1 : 0);
+  if (Buffer.isBuffer(a) && Buffer.isBuffer(b)) return Buffer.compare(a, b);
+  const sa = String(a);
+  const sb = String(b);
+  return sa < sb ? -1 : sa > sb ? 1 : 0;
+}
+
+function scalarMatchesFilter(
+  node: SchemaTree,
+  comp: ComparableValue,
+  filter: RemoteFilterSpec,
+): boolean {
+  if (filter.op === 'in') {
+    const arr = Array.isArray(filter.value) ? filter.value : [];
+    return arr.some((item) => {
+      const target = parseFilterComparable(node, item);
+      return comp === null ? target === null : target !== null && compareValues(comp, target) === 0;
+    });
+  }
+  const target = parseFilterComparable(node, filter.value);
+  if (comp === null) {
+    if (filter.op === 'eq') return target === null;
+    if (filter.op === 'ne') return target !== null;
+    return false;
+  }
+  if (target === null) return filter.op === 'ne';
+  const cmp = compareValues(comp, target);
+  if (filter.op === 'eq') return cmp === 0;
+  if (filter.op === 'ne') return cmp !== 0;
+  if (filter.op === 'lt') return cmp < 0;
+  if (filter.op === 'lte') return cmp <= 0;
+  if (filter.op === 'gt') return cmp > 0;
+  if (filter.op === 'gte') return cmp >= 0;
+  return true;
+}
+
+function toHyparquetPushdownValue(
+  node: SchemaTree,
+  rawVal: unknown,
+): string | number | bigint | boolean | null | undefined {
+  if (rawVal === null) return null;
+  if (rawVal === undefined) return undefined;
+  if (node.children.length > 0) return undefined;
+  const el = node.element;
+  if (
+    isDecimalElement(el) ||
+    el.converted_type === 'DATE' ||
+    el.logical_type?.type === 'DATE' ||
+    el.converted_type === 'TIMESTAMP_MILLIS' ||
+    el.converted_type === 'TIMESTAMP_MICROS' ||
+    el.logical_type?.type === 'TIMESTAMP'
+  ) {
+    return undefined;
+  }
+  let val = rawVal;
+  if (typeof val === 'object' && val !== null && '$number' in val) {
+    val = (val as { $number: string }).$number;
+  }
+  if (el.type === 'BOOLEAN') return Boolean(val);
+  if (el.type === 'INT64') {
+    try {
+      return BigInt(String(val));
+    } catch {
+      return undefined;
+    }
+  }
+  if (el.type === 'INT32' || el.type === 'FLOAT' || el.type === 'DOUBLE') {
+    const n = Number(val);
+    return Number.isFinite(n) ? n : undefined;
+  }
+  if (
+    el.type === 'BYTE_ARRAY' &&
+    (el.converted_type === 'UTF8' || el.logical_type?.type === 'STRING' || el.converted_type === 'ENUM')
+  ) {
+    return String(val);
+  }
+  return undefined;
+}
+
+function buildHyparquetFilter(
+  filters: readonly RemoteFilterSpec[],
+  colByName: ReadonlyMap<string, SchemaTree>,
+): ParquetQueryFilter | undefined {
+  const clauses: ParquetQueryFilter[] = [];
+  for (const f of filters) {
+    const node = colByName.get(f.column);
+    if (!node) continue;
+    if (f.op === 'in') {
+      if (!Array.isArray(f.value) || f.value.length === 0) continue;
+      const converted = f.value.map((item) => toHyparquetPushdownValue(node, item));
+      if (converted.some((v) => v === undefined)) continue;
+      clauses.push({ [f.column]: { $in: converted } });
+      continue;
+    }
+    const target = toHyparquetPushdownValue(node, f.value);
+    if (target === undefined) continue;
+    const opKey: '$eq' | '$ne' | '$lt' | '$lte' | '$gt' | '$gte' =
+      f.op === 'eq'
+        ? '$eq'
+        : f.op === 'ne'
+          ? '$ne'
+          : f.op === 'lt'
+            ? '$lt'
+            : f.op === 'lte'
+              ? '$lte'
+              : f.op === 'gt'
+                ? '$gt'
+                : '$gte';
+    clauses.push({ [f.column]: { [opKey]: target } });
+  }
+  if (clauses.length === 0) return undefined;
+  return clauses.length === 1 ? clauses[0]! : { $and: clauses };
+}
+
+// --- Bounded HTTP Range Client with ETag / If-Match & Span Caching ---
+
+class HttpRangeSession {
+  private spans: { start: number; endExcl: number; buf: Buffer }[] = [];
+  rangeRequests = 0;
+  bytesFetched = 0;
+  fileSize = 0;
+  etag = '';
+  private readonly pinnedEtagNorm: string | undefined;
+  private readonly ifMatchHeader: string | undefined;
+
+  constructor(
+    private readonly url: string,
+    private readonly expectedByteSize: number | undefined,
+    expectedEtag: string | undefined,
+    private readonly maxRequests: number,
+    private readonly maxBytesFetched: number,
+    private readonly deadline: number,
+    private readonly signal?: AbortSignal,
+    allowInsecureHttp = false,
+  ) {
+    validateRemoteParquetUrl(url, allowInsecureHttp);
+    if (expectedEtag && expectedEtag.trim()) {
+      this.pinnedEtagNorm = normalizeEtag(expectedEtag);
+      this.ifMatchHeader = formatIfMatchHeader(expectedEtag);
+      this.etag = this.pinnedEtagNorm;
+    }
+  }
+
+  private checkLimits(nextBytes: number) {
+    if (this.signal?.aborted) {
+      throw new ViewerError('read_interrupted', 'Remote read aborted by caller.', 408);
+    }
+    if (Date.now() >= this.deadline) {
+      throw new ViewerError('read_interrupted', 'Remote read exceeded deadline.', 408);
+    }
+    if (this.rangeRequests >= this.maxRequests) {
+      throw new ViewerError('remote_budget', 'Remote Parquet Range request limit reached.', 409);
+    }
+    if (this.bytesFetched + nextBytes > this.maxBytesFetched) {
+      throw new ViewerError('remote_budget', 'Remote Parquet byte fetch limit reached.', 413);
+    }
+  }
+
+  private verifyResponseEtag(resp: Response) {
+    if (resp.status === 412) {
+      throw new ViewerError(
+        'upstream_mutated',
+        'Remote Parquet shard mutated upstream (HTTP 412 Precondition Failed).',
+        412,
+      );
+    }
+    const etagHdr = resp.headers.get('etag');
+    if (etagHdr) {
+      const observed = normalizeEtag(etagHdr);
+      if (this.pinnedEtagNorm && observed !== this.pinnedEtagNorm) {
+        throw new ViewerError(
+          'upstream_mutated',
+          'Remote Parquet ETag disagrees with pinned precondition.',
+          412,
+        );
+      }
+      if (this.etag && observed !== this.etag) {
+        throw new ViewerError(
+          'upstream_mutated',
+          'Remote Parquet ETag mutated across range requests.',
+          412,
+        );
+      }
+      this.etag = observed;
+    }
+  }
+
+  private async httpRange(start: number, endIncl: number): Promise<{ body: Buffer; totalSize: number }> {
+    const reqLen = endIncl - start + 1;
+    this.checkLimits(reqLen);
+    this.rangeRequests++;
+    let resp: Response;
+    const remaining = Math.max(50, this.deadline - Date.now());
+    const ctrl = new AbortController();
+    const timer = setTimeout(
+      () => ctrl.abort(new ViewerError('read_interrupted', 'Remote HTTP Range timed out.', 408)),
+      remaining,
+    );
+    const onAbort = () => ctrl.abort(this.signal?.reason);
+    this.signal?.addEventListener('abort', onAbort, { once: true });
+    const headers: Record<string, string> = {
+      Range: `bytes=${start}-${endIncl}`,
+      'Accept-Encoding': 'identity',
+    };
+    if (this.ifMatchHeader) {
+      headers['If-Match'] = this.ifMatchHeader;
+    }
+    try {
+      resp = await fetch(this.url, {
+        method: 'GET',
+        headers,
+        redirect: 'manual',
+        signal: ctrl.signal,
+      });
+    } catch (err: any) {
+      clearTimeout(timer);
+      this.signal?.removeEventListener('abort', onAbort);
+      if (err instanceof ViewerError) throw err;
+      throw new ViewerError('read_interrupted', `Remote Range request failed: ${err?.message ?? err}`, 502);
+    }
+    clearTimeout(timer);
+    this.signal?.removeEventListener('abort', onAbort);
+
+    if (resp.status >= 300 && resp.status < 400) {
+      throw new ViewerError('remote_url', 'Remote Parquet redirects are refused.', 403);
+    }
+    this.verifyResponseEtag(resp);
+
+    let arrBuf: ArrayBuffer;
+    try {
+      arrBuf = await resp.arrayBuffer();
+    } catch (err: any) {
+      throw new ViewerError('read_interrupted', `Remote Range body interrupted: ${err?.message ?? err}`, 502);
+    }
+    let body = Buffer.from(arrBuf);
+    let totalSize: number;
+    if (resp.status === 206) {
+      const cr = resp.headers.get('content-range') ?? '';
+      const m = /^bytes\s+(\d+)-(\d+)\/(\d+)$/.exec(cr.trim());
+      if (!m || Number(m[1]) !== start || Number(m[2]) !== start + body.length - 1 || body.length !== reqLen) {
+        throw new ViewerError('remote_incomplete', 'Remote server returned an invalid or truncated byte range.', 409);
+      }
+      totalSize = Number(m[3]);
+    } else if (resp.status === 200 && start === 0) {
+      totalSize = body.length;
+      if (body.length > this.maxBytesFetched) {
+        throw new ViewerError('remote_budget', 'Remote full payload exceeds byte budget.', 413);
+      }
+      body = body.subarray(0, Math.min(body.length, endIncl + 1));
+    } else {
+      throw new ViewerError('remote_incomplete', `Remote Parquet server returned HTTP ${resp.status}.`, 409);
+    }
+
+    if (this.expectedByteSize !== undefined && totalSize !== this.expectedByteSize) {
+      throw new ViewerError('integrity_mismatch', 'Remote Parquet byte size disagrees with catalog pin.', 409);
+    }
+    this.bytesFetched += body.length;
+    this.spans.push({ start, endExcl: start + body.length, buf: body });
+    return { body, totalSize };
+  }
+
+  async initTail(): Promise<{ tailBuf: Buffer; tailStart: number }> {
+    let total = this.expectedByteSize;
+    if (total === undefined) {
+      this.checkLimits(0);
+      this.rangeRequests++;
+      let resp: Response;
+      const headHeaders: Record<string, string> = {};
+      if (this.ifMatchHeader) headHeaders['If-Match'] = this.ifMatchHeader;
+      try {
+        resp = await fetch(this.url, {
+          method: 'HEAD',
+          headers: headHeaders,
+          redirect: 'manual',
+          signal: this.signal,
+        });
+      } catch (err: any) {
+        throw new ViewerError('read_interrupted', `Remote HEAD interrupted: ${err?.message ?? err}`, 502);
+      }
+      if (resp.status >= 300 && resp.status < 400) {
+        throw new ViewerError('remote_incomplete', 'Remote Parquet redirects are refused.', 409);
+      }
+      this.verifyResponseEtag(resp);
+      if (!resp.ok) {
+        throw new ViewerError('remote_incomplete', `Remote HEAD failed with HTTP ${resp.status}.`, 409);
+      }
+      const cl = resp.headers.get('content-length');
+      if (!cl || !/^\d+$/.test(cl) || Number(cl) < 12) {
+        throw new ViewerError('remote_incomplete', 'Remote Parquet lacks a valid Content-Length.', 409);
+      }
+      total = Number(cl);
+    }
+    if (total < 12) {
+      throw new ViewerError('remote_incomplete', 'Remote Parquet is too small.', 409);
+    }
+    this.fileSize = total;
+    const tailLen = Math.min(16384, total);
+    const tailStart = total - tailLen;
+    const { body } = await this.httpRange(tailStart, total - 1);
+    return { tailBuf: body, tailStart };
+  }
+
+  async readRange(start: number, length: number): Promise<Buffer> {
+    if (length <= 0) return Buffer.alloc(0);
+    const endExcl = Math.min(this.fileSize, start + length);
+    for (const sp of this.spans) {
+      if (sp.start <= start && endExcl <= sp.endExcl) {
+        return sp.buf.subarray(start - sp.start, endExcl - sp.start);
+      }
+    }
+    const { body } = await this.httpRange(start, endExcl - 1);
+    return body;
+  }
+
+  asAsyncBuffer(): AsyncBuffer {
+    const self = this;
+    return {
+      byteLength: self.fileSize,
+      async slice(start: number, end?: number): Promise<ArrayBuffer> {
+        const effectiveEnd = end === undefined ? self.fileSize : Math.min(self.fileSize, end);
+        const buf = await self.readRange(start, Math.max(0, effectiveEnd - start));
+        const out = new ArrayBuffer(buf.byteLength);
+        new Uint8Array(out).set(buf);
+        return out;
+      },
+    };
+  }
+}
+
+// --- Bounded in-memory Parquet footer metadata cache ---
+
+export interface CachedParquetFooter {
+  metadata: FileMetaData;
+  rawMetadata: FileMetaData;
+  schemaTree: SchemaTree;
+  footerStart: number;
+  footerLen: number;
+  footerSha256: string;
+  footerTrailerSha256: string;
+  fileSize: number;
+  etag: string;
+}
+
+const MAX_PARQUET_FOOTER_CACHE_ENTRIES = 64;
+const parquetFooterCache = new Map<string, CachedParquetFooter>();
+const latestEtagByUrl = new Map<string, { etag: string; byteSize: number }>();
+
+export function clearParquetFooterCache(): void {
+  parquetFooterCache.clear();
+  latestEtagByUrl.clear();
+}
+
+export function getParquetFooterCacheSize(): number {
+  return parquetFooterCache.size;
+}
+
+function footerCacheKey(url: string, etag: string, byteSize: number): string {
+  return `${url}\0${etag}\0${byteSize}`;
+}
+
+export function getCachedParquetFooter(
+  url: string,
+  etag: string,
+  byteSize: number,
+): CachedParquetFooter | undefined {
+  const key = footerCacheKey(url, etag, byteSize);
+  const entry = parquetFooterCache.get(key);
+  if (entry) {
+    parquetFooterCache.delete(key);
+    parquetFooterCache.set(key, entry);
+  }
+  return entry;
+}
+
+export function setCachedParquetFooter(
+  url: string,
+  etag: string,
+  byteSize: number,
+  entry: CachedParquetFooter,
+): void {
+  const key = footerCacheKey(url, etag, byteSize);
+  if (parquetFooterCache.size >= MAX_PARQUET_FOOTER_CACHE_ENTRIES) {
+    const oldest = parquetFooterCache.keys().next().value;
+    if (oldest !== undefined) parquetFooterCache.delete(oldest);
+  }
+  parquetFooterCache.set(key, entry);
+  latestEtagByUrl.set(url, { etag, byteSize });
+}
+
+function verifyFooterPin(
+  expectedFooterSha256: string | undefined,
+  footerOnlySha: string,
+  footerTrailerSha: string,
+): void {
+  if (!expectedFooterSha256) return;
+  const norm = expectedFooterSha256.trim().toLowerCase();
+  if (norm !== footerOnlySha && norm !== footerTrailerSha) {
+    throw new ViewerError(
+      'integrity_mismatch',
+      'Remote Parquet footerSha256 disagrees with catalog pin.',
+      409,
+    );
+  }
+}
+
+export async function queryRemoteParquetShards(options: RemoteReadOptions): Promise<RemoteReadOutput> {
+  const telemetry: RemoteReadTelemetry = {
+    rangeRequests: 0,
+    bytesFetched: 0,
+    fileBytes: 0,
+    rowGroupsTotal: 0,
+    rowGroupsScanned: 0,
+    rowGroupsPruned: 0,
+    pagesScanned: 0,
+    pagesPruned: 0,
+    shardsRead: 0,
+  };
+  const filters = options.filters ?? [];
+  const sort = options.sort ?? [];
+  const disclosedSet = options.disclosedColumns ? new Set(options.disclosedColumns) : null;
+
+  if (options.columns) {
+    if (options.columns.length === 0) fail('invalid_request', 'columns cannot be empty.');
+    if (disclosedSet && options.columns.some((c) => !disclosedSet.has(c))) {
+      fail('disclosure_withheld', 'Requested projection includes undisclosed columns.', 403);
+    }
+  }
+  for (const f of filters) {
+    if (disclosedSet && !disclosedSet.has(f.column)) {
+      fail('disclosure_withheld', `Filter column ${f.column} is withheld.`, 403);
+    }
+  }
+  for (const s of sort) {
+    if (disclosedSet && !disclosedSet.has(s.column)) {
+      fail('disclosure_withheld', `Sort column ${s.column} is withheld.`, 403);
+    }
+  }
+
+  const matched: {
+    shardIdx: number;
+    rowIdx: number;
+    projected: ExactObject;
+    sortComps: ComparableValue[];
+  }[] = [];
+  let outputColumns: string[] | undefined;
+  let earlyExit = false;
+
+  const maxReq = options.maxRequests ?? 64;
+  const maxBytes = options.maxBytesFetched ?? 32 * 1024 * 1024;
+
+  try {
+    for (let shardIdx = 0; shardIdx < options.shards.length; shardIdx++) {
+      const shard = options.shards[shardIdx]!;
+      const session = new HttpRangeSession(
+        shard.url,
+        shard.byteSize,
+        shard.etag,
+        Math.max(1, maxReq - telemetry.rangeRequests),
+        Math.max(1, maxBytes - telemetry.bytesFetched),
+        options.deadline,
+        options.signal,
+        options.allowInsecureHttp ?? false,
+      );
+
+      const candidateEtag = shard.etag
+        ? normalizeEtag(shard.etag)
+        : latestEtagByUrl.get(shard.url)?.etag ?? '';
+      const candidateByteSize = shard.byteSize ?? latestEtagByUrl.get(shard.url)?.byteSize;
+      let cachedFooter =
+        candidateByteSize !== undefined
+          ? getCachedParquetFooter(shard.url, candidateEtag, candidateByteSize)
+          : undefined;
+
+      if (cachedFooter) {
+        verifyFooterPin(
+          shard.footerSha256,
+          cachedFooter.footerSha256,
+          cachedFooter.footerTrailerSha256,
+        );
+        session.fileSize = cachedFooter.fileSize;
+        if (!shard.etag) session.etag = cachedFooter.etag;
+        telemetry.fileBytes += cachedFooter.fileSize;
+        telemetry.shardsRead++;
+        telemetry.rowGroupsTotal += cachedFooter.metadata.row_groups.length;
+      } else {
+        const { tailBuf } = await session.initTail();
+        telemetry.fileBytes += session.fileSize;
+        if (tailBuf.subarray(tailBuf.length - 4).toString('ascii') !== 'PAR1') {
+          throw new ViewerError('remote_incomplete', 'Remote file is missing Parquet PAR1 trailer.', 409);
+        }
+        const footerLen = tailBuf.readUInt32LE(tailBuf.length - 8);
+        const footerStart = session.fileSize - 8 - footerLen;
+        if (footerLen <= 0 || footerStart < 4) {
+          throw new ViewerError('remote_incomplete', 'Remote Parquet footer length is invalid.', 409);
+        }
+        const footerAndTrailer = await session.readRange(footerStart, footerLen + 8);
+        const footerOnlySha = sha256(footerAndTrailer.subarray(0, footerLen));
+        const footerTrailerSha = sha256(footerAndTrailer);
+        verifyFooterPin(shard.footerSha256, footerOnlySha, footerTrailerSha);
+
+        const asyncBuf = session.asAsyncBuffer();
+        const metadata = await parquetMetadataAsync(asyncBuf, {
+          initialFetchSize: Math.min(session.fileSize, Math.max(16384, footerLen + 8)),
+        });
+        const rawMetadata = buildLosslessReadMetadata(metadata);
+        const schemaTree = parquetSchema(metadata);
+        telemetry.shardsRead++;
+        telemetry.rowGroupsTotal += metadata.row_groups.length;
+
+        cachedFooter = {
+          metadata,
+          rawMetadata,
+          schemaTree,
+          footerStart,
+          footerLen,
+          footerSha256: footerOnlySha,
+          footerTrailerSha256: footerTrailerSha,
+          fileSize: session.fileSize,
+          etag: session.etag,
+        };
+        setCachedParquetFooter(shard.url, session.etag, session.fileSize, cachedFooter);
+      }
+
+      const { metadata, rawMetadata, schemaTree } = cachedFooter;
+      const topChildren = schemaTree.children;
+      const colByName = new Map<string, SchemaTree>(
+        topChildren.map((child) => [child.element.name, child]),
+      );
+      const allCols = topChildren.map((child) => child.element.name);
+      const projCols = options.columns
+        ? [...new Set(options.columns)]
+        : options.disclosedColumns
+          ? [...options.disclosedColumns]
+          : allCols;
+
+      for (const c of projCols) {
+        if (!colByName.has(c)) fail('unknown_column', `Unknown Parquet column ${c}.`, 400);
+      }
+      for (const f of filters) {
+        if (!colByName.has(f.column)) fail('unknown_column', `Unknown filter column ${f.column}.`, 400);
+      }
+      for (const s of sort) {
+        if (!colByName.has(s.column)) fail('unknown_column', `Unknown sort column ${s.column}.`, 400);
+      }
+      if (!outputColumns) outputColumns = projCols;
+
+      const neededCols = [
+        ...new Set([...projCols, ...filters.map((f) => f.column), ...sort.map((s) => s.column)]),
+      ];
+      const pushdownFilter = buildHyparquetFilter(filters, colByName);
+      const asyncBuf = session.asAsyncBuffer();
+
+      let rgRowStart = 0;
+      for (let rgIdx = 0; rgIdx < metadata.row_groups.length; rgIdx++) {
+        const rg = metadata.row_groups[rgIdx]!;
+        const rgRows = Number(rg.num_rows);
+        const rgRowEnd = rgRowStart + rgRows;
+        if (rgRows <= 0) {
+          rgRowStart = rgRowEnd;
+          continue;
+        }
+
+        let rgPagesScanned = 0;
+        const rawRows = await parquetReadObjects({
+          file: asyncBuf,
+          metadata: rawMetadata,
+          compressors,
+          utf8: false,
+          parsers: EXACT_PARQUET_PARSERS,
+          columns: neededCols,
+          ...(pushdownFilter ? { filter: pushdownFilter } : {}),
+          rowStart: rgRowStart,
+          rowEnd: rgRowEnd,
+          useOffsetIndex: true,
+          usePageIndex: true,
+          useBloomFilters: true,
+          onPage: () => {
+            rgPagesScanned++;
+          },
+        });
+
+        if (rgPagesScanned === 0) {
+          telemetry.rowGroupsPruned++;
+          rgRowStart = rgRowEnd;
+          continue;
+        }
+        telemetry.rowGroupsScanned++;
+        telemetry.pagesScanned += rgPagesScanned;
+
+        for (let localIdx = 0; localIdx < rawRows.length; localIdx++) {
+          const rawRow = rawRows[localIdx]!;
+          let rowOk = true;
+          for (const f of filters) {
+            const node = colByName.get(f.column)!;
+            const { comp } = toExactAndComparable(rawRow[f.column], node);
+            if (!scalarMatchesFilter(node, comp, f)) {
+              rowOk = false;
+              break;
+            }
+          }
+          if (!rowOk) continue;
+
+          const projected: ExactObject = {};
+          for (const pCol of projCols) {
+            const node = colByName.get(pCol)!;
+            projected[pCol] = toExactAndComparable(rawRow[pCol], node).exact;
+          }
+          const sortComps = sort.map((s) => {
+            const node = colByName.get(s.column)!;
+            return toExactAndComparable(rawRow[s.column], node).comp;
+          });
+          matched.push({ shardIdx, rowIdx: rgRowStart + localIdx, projected, sortComps });
+
+          if (
+            sort.length === 0 &&
+            !options.pointLookup &&
+            matched.length >= (options.offset ?? 0) + options.limit
+          ) {
+            earlyExit = true;
+            break;
+          }
+        }
+        rgRowStart = rgRowEnd;
+        if (earlyExit) break;
+      }
+
+      telemetry.rangeRequests += session.rangeRequests;
+      telemetry.bytesFetched += session.bytesFetched;
+      if (earlyExit) break;
+    }
+  } catch (err: any) {
+    if (
+      err instanceof ViewerError &&
+      (err.code === 'read_interrupted' ||
+        err.code === 'remote_incomplete' ||
+        err.code === 'remote_budget')
+    ) {
+      const outcome = err.code === 'read_interrupted' ? 'interrupted' : 'incomplete';
+      return {
+        outcome,
+        rows: [],
+        columns: outputColumns ?? [...(options.columns ?? [])],
+        totalMatched: 0,
+        hasMore: false,
+        telemetry,
+        reason: err.message,
+      };
+    }
+    throw err;
+  }
+
+  if (options.pointLookup && matched.length > 1) {
+    return {
+      outcome: 'ambiguous',
+      rows: [],
+      columns: outputColumns ?? [],
+      totalMatched: matched.length,
+      hasMore: false,
+      telemetry,
+      reason: 'Compound-key point lookup matched multiple rows.',
+    };
+  }
+
+  if (sort.length > 0) {
+    matched.sort((a, b) => {
+      for (let i = 0; i < sort.length; i++) {
+        const av = a.sortComps[i] ?? null;
+        const bv = b.sortComps[i] ?? null;
+        if (av === null && bv === null) continue;
+        if (av === null) return 1;
+        if (bv === null) return -1;
+        const cmp = compareValues(av, bv);
+        if (cmp !== 0) return sort[i]!.direction === 'desc' ? -cmp : cmp;
+      }
+      if (a.shardIdx !== b.shardIdx) return a.shardIdx - b.shardIdx;
+      return a.rowIdx - b.rowIdx;
+    });
+  }
+
+  const offset = options.offset ?? 0;
+  const page = matched.slice(offset, offset + options.limit);
+  const rows = page.map((item) => item.projected);
+  const hasMore = earlyExit || offset + page.length < matched.length;
+  const outcome = page.length === 0 ? 'exhausted_empty' : hasMore ? 'more' : 'complete';
+  return {
+    outcome,
+    rows,
+    columns: outputColumns ?? [],
+    totalMatched: matched.length,
+    hasMore,
+    ...(hasMore ? { nextOffset: offset + page.length } : {}),
+    telemetry,
+  };
+}

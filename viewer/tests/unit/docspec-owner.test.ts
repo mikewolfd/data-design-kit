@@ -24,7 +24,9 @@ function resolveTestParquetWriterPython(): string {
   const candidates = [
     process.env.DDK_TEST_PYTHON,
     process.env.VIRTUAL_ENV ? join(process.env.VIRTUAL_ENV, 'bin', 'python') : undefined,
+    resolve(process.cwd(), '../.venv/bin/python'),
     'python3',
+    '/usr/bin/python3',
   ].filter((v): v is string => Boolean(v));
   for (const cand of candidates) {
     try {
