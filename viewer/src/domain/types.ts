@@ -350,6 +350,8 @@ export type CatalogReport = {
   version: string;
   decision: 'passed' | 'failed' | 'incomplete' | 'error';
   checks: ReportCheck[];
+  checksDeferred?: boolean;
+  checkCount?: number;
   scope: Record<string, unknown>;
   coverage: Record<string, unknown>;
   lock: { verified: boolean; path?: string };

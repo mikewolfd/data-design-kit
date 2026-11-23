@@ -318,3 +318,48 @@ def test_backwards_compatible_catalog_mcp_server_json_rpc(layered_mcp_catalog):
         },
     })
     assert resp["result"]["structuredContent"]["exactRows"][0]["title"] == "Tax Relief Act"
+
+    # Dict-form pointLookup and object-form catalog_row_action work identically under shared schema
+    pt_resp = srv.handle_rpc({
+        "jsonrpc": "2.0",
+        "id": 11,
+        "method": "tools/call",
+        "params": {
+            "name": "catalog_read",
+            "arguments": {"dataset": "source/bills", "pointLookup": {"congress": 119, "bill_number": 2}},
+        },
+    })
+    assert pt_resp["result"]["structuredContent"]["exactRows"][0]["title"] == "Clean Grid Act"
+
+    obj_act = srv.handle_rpc({
+        "jsonrpc": "2.0",
+        "id": 12,
+        "method": "tools/call",
+        "params": {
+            "name": "catalog_row_action",
+            "arguments": {
+                "dataset": "source/bills",
+                "action": {"kind": "inspect_row"},
+                "row": {"congress": 119, "bill_number": 1},
+            },
+        },
+    })
+    assert obj_act["result"]["structuredContent"]["actionStatus"] == "singular"
+    assert obj_act["result"]["structuredContent"]["exactRows"][0]["title"] == "Tax Relief Act"
+
+
+def test_mcp_tools_schema_file_and_ddk_mcp_cli_parser(tmp_path):
+    from ddk.catalog_mcp import MCP_TOOLS, SEARCH_MCP_TOOLS
+    from ddk.cli import _parser
+
+    schema_file = Path(__file__).resolve().parents[2] / "src" / "ddk" / "schemas" / "mcp-tools.schema.json"
+    assert schema_file.is_file()
+    raw = json.loads(schema_file.read_text(encoding="utf-8"))
+    assert tuple(raw["core"]) == MCP_TOOLS
+    assert tuple(raw["search"]) == SEARCH_MCP_TOOLS
+
+    args = _parser().parse_args(["mcp", str(tmp_path), "--audience", "public", "--jsonl"])
+    assert args.command == "mcp"
+    assert args.catalog_dir == str(tmp_path)
+    assert args.audience == "public"
+    assert args.jsonl is True

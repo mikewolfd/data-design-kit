@@ -410,6 +410,40 @@ class DocSpecAdapter:
             response["error"] = error
         return response
 
+    def inspect_dataset(self, workspace, dataset, *, work_dir=None):
+        """Inspect retained native authority metadata for one dataset via ``docspec inspect``."""
+        if _binary_identity(self.executable) != self._executable_stat:
+            raise ValueError("Selected DocSpec executable changed after adapter initialization")
+        safe_ds = re.sub(r"[^A-Za-z0-9_-]+", "_", str(dataset)) or "dataset"
+        if work_dir is not None:
+            folder = Path(work_dir).resolve()
+            folder.mkdir(parents=True, exist_ok=True)
+            limits_path = folder / f"inspect-{safe_ds}-limits.json"
+        else:
+            folder = Path(tempfile.mkdtemp(prefix=f"inspect-{safe_ds}-", dir=self.evidence_dir))
+            limits_path = folder / "limits.json"
+        limits_path.write_text(json.dumps(self.limits, sort_keys=True) + "\n", encoding="utf-8")
+        transport = run_bounded(
+            [
+                str(self.executable),
+                "--workspace",
+                str(Path(workspace).resolve()),
+                "--limits",
+                str(limits_path),
+                "inspect",
+                "--dataset",
+                dataset,
+            ],
+            timeout=self.timeout,
+            limit=self.capture_bytes,
+            stop_on_stdout_limit=True,
+            new_process_group=self.new_process_group,
+        )
+        if transport["exitCode"] != 0 or not transport["stdout"]:
+            return None
+        out = transport["stdout"]
+        return parse_json(out if isinstance(out, bytes) else out.encode("utf-8"))
+
     def _invoke(self, command, request, *, input_digests=None, prefix=(), operation_context=None,
                 prior=None, confirmation=None, original_request=None, identity_constraint=None,
                 refusal=None, semantic_profile=None, cancel_event=None, spec_path=None,

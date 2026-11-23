@@ -73,6 +73,18 @@ def _parser():
             command.add_argument("--prior", help="Retained managed receipt or report for reconciliation")
             command.add_argument("--name", help="Dataset name for managed observe")
             command.add_argument("--etag", help="Expected ETag for managed observe")
+    mcp_cmd = commands.add_parser("mcp", help="Run stdio MCP server for a compiled catalog directory")
+    mcp_cmd.add_argument("catalog_dir", help="Path to directory containing catalog.lock.json")
+    mcp_cmd.add_argument("--lock-sha256")
+    mcp_cmd.add_argument("--audience", choices=("public", "local"))
+    mcp_cmd.add_argument("--permit-root", action="append", default=[])
+    mcp_cmd.add_argument("--docspec")
+    mcp_cmd.add_argument("--limits")
+    mcp_cmd.add_argument("--timeout", type=float, default=120)
+    mcp_cmd.add_argument("--allow-insecure-http", action="store_true")
+    mcp_cmd.add_argument("--jsonl", action="store_true", help="Serve raw newline-delimited JSON-RPC 2.0 on stdin/stdout")
+    mcp_cmd.add_argument("--format", choices=("json", "human"), default="json")
+    mcp_cmd.add_argument("--severity", choices=("error", "warning", "info"), action="append")
     return parser
 
 
@@ -233,6 +245,53 @@ def _render_human(report, severities):
             print(f"  {record['code']}: {record['message']}")
 
 
+def _run_mcp_cli(args) -> int:
+    from .catalog_mcp import CatalogMcpServer, create_mcp_server
+
+    adapter = None
+    if args.docspec:
+        if not args.limits:
+            raise UsageError("--docspec requires explicit --limits")
+        from .adapters.docspec import DocSpecAdapter
+        adapter = DocSpecAdapter(args.docspec, read_json(args.limits).value, timeout=args.timeout)
+
+    if args.jsonl:
+        srv = CatalogMcpServer(
+            args.catalog_dir,
+            expected_lock_sha256=args.lock_sha256,
+            permitted_roots=args.permit_root,
+            adapter=adapter,
+            audience=args.audience,
+            allow_insecure_http=args.allow_insecure_http,
+        )
+        for line in sys.stdin:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            sys.stdout.write(json_dumps(srv.handle_rpc(stripped)) + "\n")
+            sys.stdout.flush()
+        return 0
+
+    import asyncio
+    from mcp.server.stdio import stdio_server
+
+    server = create_mcp_server(
+        args.catalog_dir,
+        expected_lock_sha256=args.lock_sha256,
+        permitted_roots=args.permit_root,
+        adapter=adapter,
+        audience=args.audience,
+        allow_insecure_http=args.allow_insecure_http,
+    )
+
+    async def _serve():
+        async with stdio_server() as (read_stream, write_stream):
+            await server.run(read_stream, write_stream, server.create_initialization_options())
+
+    asyncio.run(_serve())
+    return 0
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     code = None
@@ -241,6 +300,8 @@ def main(argv=None):
     try:
         args = _parser().parse_args(argv)
         severities = args.severity or ()
+        if args.command == "mcp":
+            return _run_mcp_cli(args)
         if args.progress:
             print(f"DDK {args.command} started", file=sys.stderr)
         report = _execute(args)

@@ -11,13 +11,14 @@ One product-agnostic publication layer for any DDK catalog and DocSpec managed j
 """
 
 import base64
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from hashlib import md5, sha256
 from pathlib import Path, PurePosixPath
 import re
 from types import MappingProxyType
+from typing import Any
 
 from blake3 import blake3
 
@@ -1061,3 +1062,118 @@ def verify_http_consumer_readback(
         "verified_iceberg_snapshots": verified_iceberg_snapshots,
         "catalog_artifacts": set(catalog_bytes_by_name),
     }
+
+
+def odcs_to_iceberg_type(prop: Mapping[str, Any], *, default_integer: str = "int") -> str:
+    """Map an ODCS field definition property to an Apache Iceberg v2 primitive type name."""
+    logical = str(prop.get("logicalType") or "string").lower()
+    physical = str(prop.get("physicalType") or "").upper()
+    fmt = str((prop.get("logicalTypeOptions") or {}).get("format") or "").lower()
+    if logical == "integer":
+        if "BIGINT" in physical or fmt == "i64":
+            return "long"
+        return default_integer
+    if logical in {"number", "float", "double"}:
+        return "double"
+    if logical == "boolean":
+        return "boolean"
+    if logical == "date":
+        return "date"
+    if logical == "timestamp":
+        return "timestamptz"
+    if logical == "binary":
+        return "binary"
+    return "string"
+
+
+def synthesize_iceberg_v2_snapshot(
+    *,
+    table_name: str,
+    properties: Sequence[Mapping[str, Any]],
+    table_location: str,
+    metadata_location: str,
+    table_uuid: str,
+    snapshot_id: int,
+    timestamp_ms: int,
+    manifest_list: str,
+    partition_keys: Sequence[str] = (),
+    summary: Mapping[str, str] | None = None,
+    metadata_out_path: Path | None = None,
+    remote_rel_key: str | None = None,
+    include_bytes: bool = True,
+    default_integer: str = "int",
+) -> IcebergTableSnapshotSpec:
+    """Synthesize, validate, and optionally write an Apache Iceberg v2 table ``metadata.json`` snapshot."""
+    fields: list[dict[str, Any]] = []
+    col_id_by_name: dict[str, int] = {}
+    for idx, prop in enumerate(properties, start=1):
+        col_name = str(prop["name"])
+        col_id_by_name[col_name] = idx
+        field_entry: dict[str, Any] = {
+            "id": idx,
+            "name": col_name,
+            "required": bool(prop.get("required", False)),
+            "type": odcs_to_iceberg_type(prop, default_integer=default_integer),
+        }
+        if prop.get("description"):
+            field_entry["doc"] = str(prop["description"])
+        fields.append(field_entry)
+
+    part_fields = [
+        {
+            "source-id": col_id_by_name[pkey],
+            "field-id": 1000 + offset,
+            "name": pkey,
+            "transform": "identity",
+        }
+        for offset, pkey in enumerate(partition_keys)
+        if pkey in col_id_by_name
+    ]
+
+    clean_location = table_location.rstrip("/")
+    iceberg_doc = {
+        "format-version": 2,
+        "table-uuid": table_uuid,
+        "location": clean_location,
+        "last-sequence-number": 1,
+        "last-updated-ms": timestamp_ms,
+        "last-column-id": len(fields),
+        "current-schema-id": 0,
+        "schemas": [
+            {
+                "type": "struct",
+                "schema-id": 0,
+                "fields": fields,
+            }
+        ],
+        "default-spec-id": 0,
+        "partition-specs": [{"spec-id": 0, "fields": part_fields}],
+        "last-partition-id": 999 + len(part_fields),
+        "default-sort-order-id": 0,
+        "sort-orders": [{"order-id": 0, "fields": []}],
+        "current-snapshot-id": snapshot_id,
+        "snapshots": [
+            {
+                "snapshot-id": snapshot_id,
+                "sequence-number": 1,
+                "timestamp-ms": timestamp_ms,
+                "manifest-list": manifest_list,
+                "summary": dict(summary) if summary is not None else {"operation": "append"},
+                "schema-id": 0,
+            }
+        ],
+    }
+
+    raw_bytes = (json_dumps(iceberg_doc, sort_keys=True) + "\n").encode("utf-8")
+    inspect_iceberg_table_metadata(raw_bytes)
+    if metadata_out_path is not None:
+        metadata_out_path.parent.mkdir(parents=True, exist_ok=True)
+        metadata_out_path.write_bytes(raw_bytes)
+
+    return IcebergTableSnapshotSpec.from_metadata(
+        raw_bytes,
+        metadata_location=metadata_location,
+        table_name=table_name,
+        include_bytes=include_bytes,
+        remote_rel_key=remote_rel_key,
+    )

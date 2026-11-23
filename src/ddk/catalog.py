@@ -741,19 +741,58 @@ class Assembly:
             if urls:
                 row["canonicalUrls"] = urls
             row_exact = set(row.get("exactMatch", ()))
-            for peer_alias, peer in sorted(self.peers.items()):
-                for p_row in peer.catalog.get("concepts", ()):
-                    p_exact = set(p_row.get("exactMatch", ()))
-                    if (p_row["concept"] == row["concept"] or p_row["concept"] in row_exact
-                            or row["concept"] in p_exact
-                            or (kind == "identifier" and p_row.get("conceptKind", "attribute") == "identifier"
-                                and bool(row_exact & p_exact))):
-                        for pf in p_row.get("fields", ()):
-                            if "catalog" not in pf:
-                                candidate_field = {"catalog": peer_alias, "dataset": pf["dataset"],
-                                                   "path": deepcopy(pf["path"])}
-                                if candidate_field not in row["fields"]:
-                                    row["fields"].append(candidate_field)
+            peer_index = getattr(self, "_peer_concept_index", None)
+            if peer_index is None:
+                by_concept: dict[str, list[tuple[int, str, dict]]] = {}
+                by_exact: dict[str, list[tuple[int, str, dict]]] = {}
+                order_idx = 0
+                for peer_alias, peer in sorted(self.peers.items()):
+                    for p_row in peer.catalog.get("concepts", ()):
+                        item = (order_idx, peer_alias, p_row)
+                        order_idx += 1
+                        by_concept.setdefault(p_row["concept"], []).append(item)
+                        for iri in p_row.get("exactMatch", ()):
+                            by_exact.setdefault(iri, []).append(item)
+                peer_index = (by_concept, by_exact)
+                self._peer_concept_index = peer_index
+            by_concept, by_exact = peer_index
+            matched_peers: dict[int, tuple[str, dict]] = {}
+            for item in by_concept.get(row["concept"], ()):
+                matched_peers[item[0]] = (item[1], item[2])
+            for iri in row_exact:
+                for item in by_concept.get(iri, ()):
+                    matched_peers[item[0]] = (item[1], item[2])
+            for item in by_exact.get(row["concept"], ()):
+                matched_peers[item[0]] = (item[1], item[2])
+            if kind == "identifier":
+                for iri in row_exact:
+                    for item in by_exact.get(iri, ()):
+                        if item[2].get("conceptKind", "attribute") == "identifier":
+                            matched_peers[item[0]] = (item[1], item[2])
+            seen_fields = {
+                (
+                    f.get("catalog"),
+                    f["dataset"],
+                    tuple((step.get("field"), step.get("each")) for step in f["path"]),
+                )
+                for f in row["fields"]
+            }
+            for order_idx in sorted(matched_peers):
+                peer_alias, p_row = matched_peers[order_idx]
+                for pf in p_row.get("fields", ()):
+                    if "catalog" not in pf:
+                        field_key = (
+                            peer_alias,
+                            pf["dataset"],
+                            tuple((step.get("field"), step.get("each")) for step in pf["path"]),
+                        )
+                        if field_key not in seen_fields:
+                            seen_fields.add(field_key)
+                            row["fields"].append({
+                                "catalog": peer_alias,
+                                "dataset": pf["dataset"],
+                                "path": deepcopy(pf["path"]),
+                            })
             rows.append(row)
         return rows
 

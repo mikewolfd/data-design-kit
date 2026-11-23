@@ -6,6 +6,7 @@ import type {
 } from '../domain/types';
 import { publisherMetadata } from '../features/publisher-metadata';
 import { versionsOf, words } from './display';
+import { getSnapshotIndex } from './snapshot-index';
 
 /** Keep publisher prose intact while separating its explicitly labelled limits. */
 export function datasetIntroduction(snapshot: CatalogSnapshot, dataset: CatalogDataset) {
@@ -26,9 +27,9 @@ export function datasetIntroduction(snapshot: CatalogSnapshot, dataset: CatalogD
       ? describedPurpose!.slice(describedPurpose!.indexOf(purposeMarker) + 2).trim()
       : describedPurpose;
   const contractId = dataset.definition?.contractId;
+  const snapIdx = getSnapshotIndex(snapshot);
   const multiObjectContract = Boolean(
-    contractId &&
-      snapshot.catalog.datasets.filter((d) => d.definition?.contractId === contractId).length > 1,
+    contractId && (snapIdx.datasetCountByContract.get(contractId) ?? 0) > 1,
   );
   const objectPurpose = !technicalDescription
     ? dataset.description?.trim() || legacyPurpose?.trim() || undefined
@@ -122,7 +123,7 @@ export function recordAccess(
       label: 'Choose a data version',
       detail: 'Choose a data version to view its access details.',
     };
-  const listed = snapshot.catalog.representations.filter((row) => row.version === version.id);
+  const listed = getSnapshotIndex(snapshot).repsByVersion.get(version.id) ?? [];
   const files = listed.filter((row) => isRecordResource(snapshot, row));
   if (listed.length && !files.length)
     return {

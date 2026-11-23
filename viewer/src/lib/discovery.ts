@@ -2,6 +2,7 @@ import type { CatalogDataset, CatalogSnapshot } from '../domain/types';
 import { publisherMetadata } from '../features/publisher-metadata';
 import { datasetIntroduction, datasetRecordAccess, formatLabel } from './content';
 import { titleOf, versionsOf } from './display';
+import { getSnapshotIndex } from './snapshot-index';
 
 export const facetLabels = {
   topic: 'Topic',
@@ -47,8 +48,8 @@ export function discoveryItems(snapshot: CatalogSnapshot) {
       place: distinct(scoped.map((row) => row?.coverage?.geography)),
       period: distinct(period),
       format: distinct(
-        snapshot.catalog.representations
-          .filter((row) => versionIds.has(row.version))
+        versions
+          .flatMap((v) => getSnapshotIndex(snapshot).repsByVersion.get(v.id) ?? [])
           .map((row) => (row.mediaType ? formatLabel(row.mediaType, row.kind) : undefined)),
       ),
       update: distinct(scoped.map((row) => row?.updateFrequency)),

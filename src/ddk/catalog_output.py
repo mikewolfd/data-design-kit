@@ -283,6 +283,7 @@ def public_view(catalog, policy, details_key):
     details = view["extensions"][details_key]
     authored_details = catalog.get("extensions", {}).get(details_key, {})
     dataset_ids = {row["id"]: row["alias"] for row in catalog["datasets"]}
+    dataset_objects = {row["id"]: row["definition"]["object"] for row in datasets}
     disclosed_definitions = {}
     disclosed_paths = {}
     for identifier, paths in policy["definitionFields"].items():
@@ -295,8 +296,7 @@ def public_view(catalog, policy, details_key):
         if paths:
             disclosed_definitions[aliases[alias]] = _definition_view(definition, paths, policy["descriptions"])
             disclosed_definitions[aliases[alias]].pop("physicalType", None)
-            disclosed_definitions[aliases[alias]]["name"] = next(
-                row["definition"]["object"] for row in datasets if row["id"] == identifier)
+            disclosed_definitions[aliases[alias]]["name"] = dataset_objects[identifier]
             disclosed_paths[aliases[alias]] = deepcopy(paths)
     for grant, attribute in TYPE_DETAIL_GRANTS.items():
         for identifier, paths in policy[grant].items():

@@ -35,9 +35,14 @@ def test_cli_has_one_json_report_and_distinct_exit_codes(tmp_path):
 
 
 def test_cli_help_exposes_only_greenfield_subcommands():
-    help_run = subprocess.run([sys.executable, "-m", "ddk", "--help"], capture_output=True, text=True)
+    help_run = subprocess.run(
+        [sys.executable, "-m", "ddk", "--help"],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+    )
     assert help_run.returncode == 0
-    assert "{check,impact,catalog,managed}" in help_run.stdout
+    assert "{check,impact,catalog,managed,mcp}" in help_run.stdout
 
 
 @pytest.mark.parametrize("command", ("build", "test", "lock", "files", "stage", "quality"))

@@ -649,3 +649,98 @@ def test_catalog_mcp_server_rpc_lifecycle(partitioned_catalog, adapter):
     structured = sql_resp["result"]["structuredContent"]
     assert structured["status"] == "succeeded"
     assert len(structured["exactRows"]) == 4
+
+
+def test_streaming_parquet_row_group_skip_and_bounded_top_k_sort(tmp_path):
+    """Unfiltered offset skips leading row groups via metadata; sorted reads use bounded top-K across row groups."""
+    rg_tables = [
+        pa.table({
+            "id": list(range(rg * 10, (rg + 1) * 10)),
+            "score": [1000 - (rg * 10 + i) for i in range(10)],
+        })
+        for rg in range(3)
+    ]
+    pq_path = tmp_path / "three_rg.parquet"
+    writer = pq.ParquetWriter(pq_path, rg_tables[0].schema)
+    for tbl in rg_tables:
+        writer.write_table(tbl)
+    writer.close()
+
+    file_sha = sha256(pq_path.read_bytes()).hexdigest()
+    _write_json(tmp_path / "stream.odcs.json", {
+        "apiVersion": "v3.2.0", "kind": "DataContract", "id": "urn:test:contract:stream",
+        "version": "1.0.0", "status": "active",
+        "schema": [{"name": "stream", "logicalType": "object", "properties": [
+            {"name": "id", "logicalType": "integer"}, {"name": "score", "logicalType": "integer"},
+        ]}],
+    })
+    _write_json(tmp_path / "product.odps.json", {
+        "apiVersion": "v1.1.0", "kind": "DataProduct", "id": "urn:test:product:stream",
+        "version": "1.0.0", "name": "Stream", "status": "active",
+        "outputPorts": [{"name": "stream", "version": "1.0.0", "contractId": "urn:test:contract:stream"}],
+    })
+    _write_json(tmp_path / "project.ddk.json", {
+        "specVersion": "0.1", "kind": "project", "id": "urn:test:project:stream", "version": "1.0.0",
+        "artifacts": {
+            "stream": {"kind": "dataset", "path": "stream.odcs.json", "object": "stream", "catalogId": "urn:test:dataset:stream"},
+            "product": {"kind": "product", "path": "product.odps.json"},
+        },
+        "imports": {}, "requiredChecks": ["core.documents", "core.references", "core.datasets", "core.policies"],
+        "catalog": {"id": "urn:test:catalog:stream", "ports": [
+            {"product": "product", "direction": "output", "port": "stream", "version": "1.0.0", "dataset": "stream"},
+        ]},
+    })
+    _write_json(tmp_path / "metadata.json", {
+        "versions": [{
+            "id": "urn:test:version:stream", "dataset": "stream",
+            "reference": {
+                "scheme": "urn:ddk:version:local-file-sha256",
+                "authority": "urn:test:owner",
+                "value": {"location": pq_path.as_uri(), "sha256": file_sha},
+            },
+            "retention": "present", "scope": "Three row groups",
+            "record": {"uri": (tmp_path / "metadata.json").as_uri()}, "sources": [],
+        }],
+        "representations": [{
+            "id": "urn:test:rep:stream", "version": "urn:test:version:stream",
+            "kind": "file", "availability": "available", "location": pq_path.as_uri(),
+            "mediaType": "application/vnd.apache.parquet", "byteSize": pq_path.stat().st_size,
+            "rowCount": 30, "record": {"uri": (tmp_path / "metadata.json").as_uri()},
+        }],
+    })
+    out_dir = tmp_path / "catalog"
+    rep = build_catalog(
+        tmp_path / "project.ddk.json",
+        metadata=tmp_path / "metadata.json",
+        metadata_adapter="local",
+        output=out_dir,
+        permitted_roots=(tmp_path,),
+    )
+    assert rep["decision"] == "passed", rep
+    lock_sha = sha256((out_dir / "catalog.lock.json").read_bytes()).hexdigest()
+
+    skipped = serve_catalog_read(
+        out_dir, expected_lock_sha256=lock_sha,
+        dataset_id="urn:test:dataset:stream",
+        offset=22, limit=3,
+        permitted_roots=(tmp_path,),
+    )
+    assert skipped["status"] == "ok"
+    assert [r["id"] for r in skipped["rows"]] == [22, 23, 24]
+    assert skipped["hasMore"] is True
+    assert skipped["total"] == 30
+    assert skipped["telemetry"]["rowGroupsPruned"] >= 2
+    assert skipped["telemetry"]["rowGroupsScanned"] == 1
+
+    sorted_page = serve_catalog_read(
+        out_dir, expected_lock_sha256=lock_sha,
+        dataset_id="urn:test:dataset:stream",
+        sort=[{"column": "score", "direction": "asc"}],
+        offset=1, limit=2,
+        permitted_roots=(tmp_path,),
+    )
+    assert sorted_page["status"] == "ok"
+    assert [r["score"] for r in sorted_page["rows"]] == [972, 973]
+    assert [r["id"] for r in sorted_page["rows"]] == [28, 27]
+    assert sorted_page["hasMore"] is True
+    assert sorted_page["total"] == 30

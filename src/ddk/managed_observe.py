@@ -79,3 +79,25 @@ def managed_observe(
         tmp_file.replace(out_file)
 
     return report
+
+
+def observe_external_parquet(
+    target: str | Path,
+    *,
+    docspec_bin: str | Path,
+    name: str | None = None,
+    output_path: str | Path | None = None,
+    etag: str | None = None,
+    indexing_fields: list[str] | None = None,
+    include_fields: list[str] | None = None,
+) -> dict[str, Any]:
+    """Observe external Parquet partitions without copying corpora (ADR-016 Stage 1)."""
+    return managed_observe(
+        target=str(target),
+        name=name,
+        docspec_bin=str(docspec_bin),
+        output_path=output_path,
+        etag=etag,
+        indexing_fields=indexing_fields,
+        include_fields=include_fields,
+    )

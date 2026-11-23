@@ -30,6 +30,11 @@ quality-cli = [
 dev = [
     "pytest>=8.0",
 ]
+conformance = [
+    "pytest>=8.0",
+    "duckdb>=1.1",
+    "sqlglot>=25.0",
+]
 
 [project.scripts]
 ddk = "ddk.cli:main"

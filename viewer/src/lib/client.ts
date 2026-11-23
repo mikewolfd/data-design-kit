@@ -70,16 +70,25 @@ export async function readText(response: Response, maxBytes: number): Promise<st
   }
   return new TextDecoder('utf-8', { fatal: true }).decode(all);
 }
-export async function request<T>(url: string, signal?: AbortSignal, body?: unknown): Promise<T> {
+export async function request<T>(
+  url: string,
+  signal?: AbortSignal,
+  body?: unknown,
+  extraHeaders?: Record<string, string>,
+): Promise<T> {
   const timeout = AbortSignal.timeout(15_000);
+  const headers: Record<string, string> = {
+    ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+    ...(extraHeaders ?? {}),
+  };
   const response = await fetch(url, {
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     cache: 'no-store',
+    ...(Object.keys(headers).length > 0 ? { headers } : {}),
     ...(body === undefined
       ? {}
       : {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
         }),
   });

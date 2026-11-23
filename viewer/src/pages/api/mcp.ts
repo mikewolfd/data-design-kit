@@ -29,11 +29,12 @@ export const MCP_TOOLS = [
   {
     name: 'catalog_browse',
     description:
-      'List registered catalogs or inspect disclosed datasets, columns, versions, representations, and recipes for a catalogId.',
+      'List registered catalogs or inspect disclosed datasets, columns, versions, representations, relationships, and recipes for a catalogId.',
     inputSchema: {
       type: 'object' as const,
       properties: {
         catalogId: { type: 'string' },
+        audience: { type: ['string', 'null'], enum: ['public', 'local', null] },
       },
       additionalProperties: false,
     },
@@ -58,7 +59,7 @@ export const MCP_TOOLS = [
         cursor: { type: 'string' },
         columns: { type: 'array', items: { type: 'string' } },
         filters: { type: 'array', items: { type: 'object' } },
-        sort: { type: 'array', items: { type: 'object' } },
+        sort: { type: 'array', items: { type: ['object', 'string'] } },
         pointLookup: { oneOf: [{ type: 'boolean' }, { type: 'object' }] },
       },
       additionalProperties: false,
@@ -91,19 +92,33 @@ export const MCP_TOOLS = [
   {
     name: 'catalog_row_action',
     description:
-      'Execute a version-scoped typed compound-key row action (recipe, point-lookup, source witness locator, or join explanation) on a record, supporting dataset aliases and active release auto-resolution.',
+      'Execute a version-scoped typed compound-key row action (inspect_row, follow_relationship, related_rows recipe, or RowActionDefinition object) on a record, supporting dataset aliases and active release auto-resolution.',
     inputSchema: {
       type: 'object' as const,
-      required: ['catalogId', 'action', 'row'],
+      required: ['catalogId'],
       properties: {
         catalogId: { type: 'string' },
         catalogSha256: { type: 'string' },
         dataset: { type: 'string' },
         datasetId: { type: 'string' },
+        versionId: { type: 'string' },
+        representationId: { type: 'string' },
         releaseId: { type: 'string' },
-        action: { type: 'object' },
+        action: {
+          oneOf: [
+            { type: 'string', enum: ['inspect_row', 'follow_relationship', 'related_rows'] },
+            { type: 'object' },
+          ],
+        },
+        relationshipId: { type: 'string' },
+        recipe: { type: 'string' },
+        recipeId: { type: 'string' },
         row: { type: 'object' },
+        parameters: { type: 'object' },
+        columns: { type: 'array', items: { type: 'string' } },
+        when: { type: 'object' },
         context: { type: 'object' },
+        limit: { type: 'integer', minimum: 1, maximum: 100 },
       },
       additionalProperties: false,
     },
@@ -674,10 +689,78 @@ async function resolveRowActionArguments(
         ? args.datasetId.trim()
         : undefined;
 
-  let actionObj =
-    args.action && typeof args.action === 'object' && !Array.isArray(args.action)
-      ? { ...(args.action as Record<string, unknown>) }
-      : args.action;
+  const rowInput =
+    args.row && typeof args.row === 'object' && !Array.isArray(args.row)
+      ? (args.row as Record<string, unknown>)
+      : args.parameters && typeof args.parameters === 'object' && !Array.isArray(args.parameters)
+        ? (args.parameters as Record<string, unknown>)
+        : {};
+
+  let actionObj: unknown;
+  if (args.action && typeof args.action === 'object' && !Array.isArray(args.action)) {
+    actionObj = { ...(args.action as Record<string, unknown>) };
+  } else {
+    const rawKind =
+      typeof args.action === 'string' && args.action.trim()
+        ? args.action.trim()
+        : typeof args.relationshipId === 'string' && args.relationshipId.trim()
+          ? 'follow_relationship'
+          : typeof args.recipeId === 'string' || typeof args.recipe === 'string'
+            ? 'related_rows'
+            : 'inspect_row';
+    const matchedDs = topDatasetRef ? findDatasetByAliasOrId(snapshot, topDatasetRef) : undefined;
+    const keyIdent = matchedDs
+      ? snapshot.catalog.identities.find(
+          (i) => (i.dataset === matchedDs.alias || i.dataset === matchedDs.id) && i.kind === 'key',
+        )
+      : undefined;
+    const keyFields =
+      keyIdent?.fields
+        ?.map((f) => (f.path.length === 1 && 'field' in f.path[0] ? f.path[0].field : ''))
+        .filter((f) => f.length > 0) ?? [];
+    const paramNames = keyFields.length > 0 ? keyFields : Object.keys(rowInput);
+    const dsDef = matchedDs ? (snapshot.definitions?.[matchedDs.alias] as any) : undefined;
+    const propTypes = new Map<string, string>();
+    if (Array.isArray(dsDef?.properties)) {
+      for (const p of dsDef.properties) {
+        if (p && typeof p.name === 'string' && typeof p.logicalType === 'string') {
+          propTypes.set(p.name, p.logicalType);
+        }
+      }
+    }
+    const parameters = paramNames.map((name) => {
+      const defType = propTypes.get(name);
+      const val = rowInput[name];
+      const inferred =
+        defType && ['integer', 'number', 'string', 'date', 'boolean'].includes(defType)
+          ? defType
+          : typeof val === 'boolean'
+            ? 'boolean'
+            : typeof val === 'number'
+              ? Number.isInteger(val)
+                ? 'integer'
+                : 'number'
+              : val && typeof val === 'object' && '$number' in (val as Record<string, unknown>)
+                ? 'integer'
+                : 'string';
+      return { name, type: inferred, required: true };
+    });
+    actionObj = {
+      id: `mcp-${rawKind}-${matchedDs?.alias ?? 'row'}`,
+      label: `MCP ${rawKind}`,
+      kind: rawKind,
+      ...(typeof args.recipeId === 'string' && args.recipeId.trim()
+        ? { recipeId: args.recipeId.trim() }
+        : typeof args.recipe === 'string' && args.recipe.trim()
+          ? { recipeId: args.recipe.trim() }
+          : {}),
+      ...(typeof args.relationshipId === 'string' && args.relationshipId.trim()
+        ? { relationshipId: args.relationshipId.trim() }
+        : {}),
+      ...(args.when !== undefined ? { when: args.when } : {}),
+      parameters,
+    };
+  }
 
   if (actionObj && typeof actionObj === 'object') {
     const actRec = actionObj as Record<string, unknown>;
@@ -706,11 +789,18 @@ async function resolveRowActionArguments(
     if (ctxDatasetRef) {
       const resolvedCtx = resolveCatalogDatasetBinding(snapshot, {
         datasetRef: ctxDatasetRef,
-        versionId: typeof rawActCtx?.versionId === 'string' ? rawActCtx.versionId : undefined,
+        versionId:
+          typeof rawActCtx?.versionId === 'string'
+            ? rawActCtx.versionId
+            : typeof args.versionId === 'string'
+              ? args.versionId
+              : undefined,
         representationId:
           typeof rawActCtx?.representationId === 'string'
             ? rawActCtx.representationId
-            : undefined,
+            : typeof args.representationId === 'string'
+              ? args.representationId
+              : undefined,
         releaseId:
           typeof rawActCtx?.releaseId === 'string' ? rawActCtx.releaseId : defaultReleaseId,
       });
@@ -739,7 +829,21 @@ async function resolveRowActionArguments(
     }
   }
 
-  const { dataset: _omitDataset, datasetId: _omitDatasetId, releaseId: _omitRel, ...rest } = args;
+  const {
+    dataset: _omitDataset,
+    datasetId: _omitDatasetId,
+    versionId: _omitVer,
+    representationId: _omitRep,
+    releaseId: _omitRel,
+    relationshipId: _omitRelId,
+    recipe: _omitRecipe,
+    recipeId: _omitRecipeId,
+    when: _omitWhen,
+    parameters: _omitParams,
+    columns: _omitCols,
+    limit: _omitLim,
+    ...rest
+  } = args;
   return {
     ...(rest as any),
     catalogId,
@@ -748,6 +852,7 @@ async function resolveRowActionArguments(
         ? args.catalogSha256
         : snapshot.identity.catalogSha256,
     action: actionObj as any,
+    row: rowInput as any,
     ...(resolvedInvocationCtx !== undefined ? { context: resolvedInvocationCtx as any } : {}),
   };
 }
@@ -763,16 +868,17 @@ export const MCP_SEARCH_TOOLS = [
         catalogId: { type: 'string' },
         dataset: { type: 'string' },
         query: { type: 'string' },
-        identifier: { type: 'string' },
+        identifier: { type: ['string', 'null'] },
         limit: { type: 'integer', minimum: 1, maximum: 100 },
         page: { type: 'integer', minimum: 1 },
         sort: { type: 'string' },
         must: { type: 'array', items: { type: 'string' } },
-        matching: { type: 'string' },
-        date_from: { type: 'string' },
-        date_to: { type: 'string' },
+        matching: { type: 'string', enum: ['all', 'any'] },
+        date_from: { type: ['string', 'null'] },
+        date_to: { type: ['string', 'null'] },
+        date_field: { type: 'string' },
         filters: { type: 'object' },
-        configVersion: { type: 'string' },
+        configVersion: { type: ['string', 'null'] },
       },
       additionalProperties: false,
     },
@@ -787,13 +893,13 @@ export const MCP_SEARCH_TOOLS = [
         catalogId: { type: 'string' },
         dataset: { type: 'string' },
         query: { type: 'string' },
-        identifier: { type: 'string' },
+        identifier: { type: ['string', 'null'] },
         must: { type: 'array', items: { type: 'string' } },
-        matching: { type: 'string' },
-        date_from: { type: 'string' },
-        date_to: { type: 'string' },
+        matching: { type: 'string', enum: ['all', 'any'] },
+        date_from: { type: ['string', 'null'] },
+        date_to: { type: ['string', 'null'] },
         filters: { type: 'object' },
-        configVersion: { type: 'string' },
+        configVersion: { type: ['string', 'null'] },
       },
       additionalProperties: false,
     },

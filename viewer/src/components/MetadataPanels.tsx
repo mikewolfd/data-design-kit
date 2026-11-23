@@ -20,6 +20,7 @@ import {
   words,
 } from '../lib/display';
 import { datasetIntroduction, enumLabel, isRecordResource, recordAccess } from '../lib/content';
+import { getSnapshotIndex } from '../lib/snapshot-index';
 import { request } from '../lib/client';
 import { publisherMetadata } from '../features/publisher-metadata';
 import { CapturedSources } from '../features/dataset-context/CapturedSources';
@@ -44,7 +45,7 @@ function OverviewSamplePreview({
     snapshot.capabilities.read &&
     (!snapshot.capabilities.readDatasetIds ||
       snapshot.capabilities.readDatasetIds.includes(dataset.id));
-  const reps = snapshot.catalog.representations.filter((r) => r.version === version?.id);
+  const reps = version ? getSnapshotIndex(snapshot).repsByVersion.get(version.id) ?? [] : [];
   const availableRep =
     readSupported && version
       ? reps.find(
@@ -192,15 +193,14 @@ export function Overview({
   const definition = snapshot.definitions[dataset.alias];
   const introduction = datasetIntroduction(snapshot, dataset);
   const access = recordAccess(snapshot, dataset, version);
-  const representations = snapshot.catalog.representations.filter((r) => r.version === version?.id);
+  const snapIdx = getSnapshotIndex(snapshot);
+  const representations = version ? snapIdx.repsByVersion.get(version.id) ?? [] : [];
   const fileAvailability = representations.some((r) => r.availability === 'available')
     ? 'available'
     : !representations.length || representations.some((r) => r.availability === 'unknown')
       ? 'unknown'
       : 'unavailable';
-  const identities = snapshot.catalog.identities.filter(
-    (i) => i.dataset === dataset.alias || i.dataset === dataset.id,
-  );
+  const identities = [...snapIdx.identitiesForDataset(dataset)];
   const products = snapshot.catalog.products.filter((p) =>
     p.ports.some((port) => port.dataset === dataset.alias || port.dataset === dataset.id),
   );
@@ -407,14 +407,66 @@ export function Overview({
 }
 export function Evidence({ snapshot, dataset, version }: Context) {
   const [all, setAll] = useState(false);
-  const relevant = snapshot.report.checks.filter(
+  const [deferred, setDeferred] = useState<{
+    key: string;
+    checks: CatalogSnapshot['report']['checks'];
+    loading: boolean;
+  }>({ key: '', checks: [], loading: false });
+  const deferredKey = `${snapshot.id}:${snapshot.identity.catalogSha256}`;
+
+  useEffect(() => {
+    if (!snapshot.report.checksDeferred) return;
+    if (deferred.key === deferredKey && !deferred.loading) return;
+    const abort = new AbortController();
+    setDeferred({ key: deferredKey, checks: [], loading: true });
+    const hasReportCompanion = snapshot.catalog.files.some(
+      (f) => f.path === 'catalog.report.json',
+    );
+    const loadChecks = async () => {
+      if (hasReportCompanion) {
+        try {
+          const companionDoc = await request<{ checks?: CatalogSnapshot['report']['checks'] }>(
+            `/api/companion?catalogId=${encodeURIComponent(snapshot.id)}&catalogSha256=${encodeURIComponent(snapshot.identity.catalogSha256)}&path=catalog.report.json`,
+            abort.signal,
+          );
+          if (Array.isArray(companionDoc?.checks)) {
+            return companionDoc.checks;
+          }
+        } catch {
+          if (abort.signal.aborted) return [];
+        }
+      }
+      const full = await request<CatalogSnapshot>(
+        `/api/catalogs/${encodeURIComponent(snapshot.id)}`,
+        abort.signal,
+      );
+      return Array.isArray(full?.report?.checks) ? full.report.checks : [];
+    };
+    loadChecks()
+      .then((checks) => {
+        if (!abort.signal.aborted) setDeferred({ key: deferredKey, checks, loading: false });
+      })
+      .catch(() => {
+        if (!abort.signal.aborted) setDeferred({ key: deferredKey, checks: [], loading: false });
+      });
+    return () => abort.abort();
+  }, [snapshot.report.checksDeferred, deferredKey]);
+
+  const snapIdx = getSnapshotIndex(snapshot);
+  const activeReportChecks = snapshot.report.checksDeferred
+    ? deferred.key === deferredKey
+      ? deferred.checks
+      : []
+    : snapshot.report.checks;
+  const checksLoading = Boolean(snapshot.report.checksDeferred) && deferred.loading;
+  const relevant = activeReportChecks.filter(
     (c) => c.subject === dataset.alias || c.subject === dataset.id || c.subject === version?.id,
   );
-  const checks = all ? snapshot.report.checks : relevant;
-  const required = snapshot.report.checks.filter(
+  const checks = all ? activeReportChecks : relevant;
+  const required = activeReportChecks.filter(
     (c) => c.required && c.applicable && c.status !== 'passed',
   );
-  const observed = snapshot.catalog.checks.filter((c) => c.subject === version?.id);
+  const observed = version ? snapIdx.checksBySubject.get(version.id) ?? [] : [];
   return (
     <>
       <Section title="What has been checked">
@@ -518,7 +570,11 @@ export function Evidence({ snapshot, dataset, version }: Context) {
           </label>
         }
       >
-        {checks.length ? (
+        {checksLoading ? (
+          <p className="muted" role="status">
+            Loading catalog check report…
+          </p>
+        ) : checks.length ? (
           checks.slice(0, 80).map((c, i) => (
             <div className="check-row" key={`${c.id}:${i}`}>
               <div>
@@ -637,13 +693,10 @@ function RecordedProcessingEvidence({
 }
 export function Activity({ snapshot, dataset, version }: Context) {
   const { catalog } = snapshot;
-  const runs = catalog.runs.filter(
-    (r) => r.outputs.includes(version?.id || '') || r.inputs.includes(version?.id || ''),
-  );
-  const releases = catalog.releases.filter((r) => r.members.includes(version?.id || ''));
-  const productions = catalog.productions.filter(
-    (p) => p.inputs.includes(dataset.alias) || p.outputs.includes(dataset.alias),
-  );
+  const snapIdx = getSnapshotIndex(snapshot);
+  const runs = version ? snapIdx.runsByVersion.get(version.id) ?? [] : [];
+  const releases = version ? snapIdx.releasesByVersion.get(version.id) ?? [] : [];
+  const productions = snapIdx.productionsForDataset(dataset);
   return (
     <>
       <Section title="Publisher change notes">
@@ -703,9 +756,7 @@ export function Activity({ snapshot, dataset, version }: Context) {
                 {r.members.length === 1 ? 'version' : 'versions'} listed.
               </p>
               <Raw value={r.members} label="Inspect exact release membership" />
-              {catalog.selections
-                .filter((s) => s.release === r.id)
-                .map((s, i) => (
+              {(snapIdx.selectionsByRelease.get(r.id) ?? []).map((s, i) => (
                   <Facts
                     key={i}
                     items={[
@@ -724,7 +775,7 @@ export function Activity({ snapshot, dataset, version }: Context) {
                     ]}
                   />
                 ))}
-              {!catalog.selections.some((s) => s.release === r.id) && (
+              {!(snapIdx.selectionsByRelease.get(r.id)?.length) && (
                 <p>No publisher selection is recorded for this release.</p>
               )}
             </article>

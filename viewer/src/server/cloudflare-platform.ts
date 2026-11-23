@@ -1,5 +1,3 @@
-import { compressors } from 'hyparquet-compressors';
-import { parquetMetadataAsync, parquetReadObjects } from 'hyparquet';
 import { isObject, parseMetadata } from '../domain/exact';
 import type {
   Catalog,
@@ -8,32 +6,42 @@ import type {
   CatalogLock,
   CatalogReport,
   CatalogSnapshot,
+  ExactBinding,
 } from '../domain/types';
+import { queryRemoteParquetShards, type RemoteParquetShardInput } from './hyparquet-shards';
 import type {
   CatalogServicePort,
   CloudflareR2BucketLike,
   CloudflareWorkerEnv,
   ObjectByteStorePort,
 } from './ports';
+import {
+  checkedColumns,
+  checkedFilters,
+  checkedReadBinding,
+  checkedSort,
+  emptyReadResult,
+  enforceColumnDisclosure,
+  LIMITS,
+  omitExactColumns,
+  pageLimit,
+  parsePointLookupInput,
+  resultBudget,
+  sha256HexWeb,
+  TRANSPORT,
+  ViewerError,
+} from './shared';
 
 const ASSEMBLY_EXT = 'urn:ddk:catalog:assembly';
 const OUTPUT_MANIFEST_EXT = 'urn:ddk:catalog:output-set';
 
-export class EdgeViewerError extends Error {
-  constructor(
-    public readonly code: string,
-    message: string,
-    public readonly status: number = 400,
-  ) {
-    super(message);
-  }
-}
+export { sha256HexWeb };
 
-export async function sha256HexWeb(bytes: Uint8Array): Promise<string> {
-  const buf = await crypto.subtle.digest('SHA-256', bytes as unknown as BufferSource);
-  return Array.from(new Uint8Array(buf))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
+export class EdgeViewerError extends ViewerError {
+  constructor(code: string, message: string, status: number = 400) {
+    super(code, message, status);
+    this.name = 'EdgeViewerError';
+  }
 }
 
 export interface CloudflareCatalogRegistrationConfig {
@@ -95,20 +103,14 @@ export class CloudflareR2ObjectStore implements ObjectByteStorePort {
   ): Promise<Uint8Array> {
     const clean = this.cleanKey(key);
     if (this.options.bucket) {
-      if (opts.ifMatch) {
-        const head = await this.options.bucket.head(clean);
-        if (!head) throw new EdgeViewerError('object_missing', `R2 object not found: ${clean}`, 404);
-        if (head.etag !== opts.ifMatch) {
-          throw new EdgeViewerError('upstream_mutated', `R2 object ${clean} ETag changed since pin.`, 412);
-        }
-      }
+      // Single atomic R2 operation: onlyIf.etagMatches rejects stale ETags without an extra head() round-trip
       const obj = await this.options.bucket.get(clean, {
         ...(opts.offset !== undefined && opts.length !== undefined
           ? { range: { offset: opts.offset, length: opts.length } }
           : {}),
         ...(opts.ifMatch ? { onlyIf: { etagMatches: opts.ifMatch } } : {}),
       });
-      if (!obj) {
+      if (!obj || typeof obj.arrayBuffer !== 'function') {
         throw new EdgeViewerError(
           opts.ifMatch ? 'upstream_mutated' : 'object_missing',
           opts.ifMatch ? `R2 object ${clean} failed ETag precondition.` : `R2 object not found: ${clean}`,
@@ -181,18 +183,53 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
   }
 
   private async loadPinnedJson(prefix: string, relPath: string, expectedSha256: string): Promise<any> {
+    const cacheStorage = (globalThis as any).caches?.default;
+    const cacheUrl = `https://ddk-cache.internal/${expectedSha256}`;
+    if (cacheStorage) {
+      try {
+        const hit = await cacheStorage.match(cacheUrl);
+        if (hit) {
+          const cachedBytes = new Uint8Array(await hit.arrayBuffer());
+          if ((await sha256HexWeb(cachedBytes)) === expectedSha256) {
+            return parseMetadata(new TextDecoder('utf-8', { fatal: true }).decode(cachedBytes));
+          }
+        }
+      } catch {
+        // Ignore Cache API availability errors in non-Worker runtimes
+      }
+    }
+
     const key = prefix ? `${prefix.replace(/\/+$/, '')}/${relPath}` : relPath;
     const bytes = await this.store.getBytes(key);
     const actual = await sha256HexWeb(bytes);
     if (actual !== expectedSha256) {
       throw new EdgeViewerError('digest_mismatch', `R2 artifact ${key} SHA-256 mismatch against lock pin.`, 409);
     }
+    if (cacheStorage) {
+      try {
+        await cacheStorage.put(
+          cacheUrl,
+          new Response(bytes as unknown as BodyInit, {
+            headers: {
+              'content-type': 'application/json; charset=utf-8',
+              'cache-control': 'public, max-age=31536000, immutable',
+            },
+          }),
+        );
+      } catch {
+        // Best-effort edge Cache API fill
+      }
+    }
     return parseMetadata(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   }
 
   private async loadBundle(id: string) {
     const existing = this.cache.get(id);
-    if (existing) return existing;
+    if (existing) {
+      this.cache.delete(id);
+      this.cache.set(id, existing);
+      return existing;
+    }
     const reg = this.registrations.get(id);
     if (!reg) throw new EdgeViewerError('unknown_catalog', `Unknown catalog ${id}`, 404);
 
@@ -244,6 +281,10 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     };
 
     const bundle = { snapshot, outputFiles };
+    if (this.cache.size >= LIMITS.parsedCatalogs) {
+      const oldestKey = this.cache.keys().next().value;
+      if (oldestKey !== undefined) this.cache.delete(oldestKey);
+    }
     this.cache.set(id, bundle);
     return bundle;
   }
@@ -268,71 +309,182 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     return bytes;
   }
 
-  /** Read Parquet rows directly from Cloudflare R2 via Hyparquet byte-range slices! */
-  async readParquetObject(
-    r2Key: string,
-    options: { columns?: string[]; limit?: number; offset?: number; ifMatch?: string } = {},
-  ): Promise<{ columns: string[]; rows: Record<string, unknown>[]; totalRows: number }> {
-    const head = await this.store.head(r2Key);
-    const byteLength = head.size ?? 0;
-    if (byteLength < 12) {
-      throw new EdgeViewerError('invalid_parquet', `R2 Parquet object ${r2Key} is smaller than 12 bytes.`, 422);
+  private resolveObjectKey(prefix: string, location: string): string {
+    if (location.startsWith('r2://') || location.startsWith('s3://')) {
+      const withoutScheme = location.slice(5);
+      const slash = withoutScheme.indexOf('/');
+      return slash >= 0 ? withoutScheme.slice(slash + 1) : withoutScheme;
     }
-    const etag = options.ifMatch ?? head.etag;
-    const asyncBuffer = {
-      byteLength,
-      slice: async (start: number, end?: number): Promise<ArrayBuffer> => {
-        const s = Math.max(0, start);
-        const e = end === undefined ? byteLength : Math.min(byteLength, end);
-        const bytes = await this.store.getBytes(r2Key, {
-          offset: s,
-          length: Math.max(0, e - s),
-          ifMatch: etag,
-        });
-        return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-      },
-    };
-    const metadata = await parquetMetadataAsync(asyncBuffer);
-    const limit = Math.min(Math.max(1, Number(options.limit ?? 50)), 100);
-    const rowStart = Math.max(0, Number(options.offset ?? 0));
-    const rowEnd = Math.min(Number(metadata.num_rows), rowStart + limit);
-    const rows = (await parquetReadObjects({
-      file: asyncBuffer,
-      metadata,
-      compressors,
-      columns: options.columns?.length ? options.columns : undefined,
-      rowStart,
-      rowEnd,
-    })) as Record<string, unknown>[];
-    const cols = options.columns?.length
-      ? options.columns
-      : rows[0]
-        ? Object.keys(rows[0])
-        : metadata.schema.slice(1).map((s) => s.name);
-    return { columns: cols, rows, totalRows: Number(metadata.num_rows) };
+    const clean = location.replace(/^\/+/, '');
+    const cleanPrefix = prefix.replace(/\/+$/, '');
+    if (!cleanPrefix || clean.startsWith(`${cleanPrefix}/`)) return clean;
+    return `${cleanPrefix}/${clean}`;
   }
 
+  /** Unified edge Parquet reader delegating to Web-Standard `queryRemoteParquetShards()`. */
   async read(body: unknown): Promise<unknown> {
     if (!isObject(body) || typeof body.catalogId !== 'string') {
       throw new EdgeViewerError('invalid_request', 'Read request requires catalogId.', 400);
     }
     const snapshot = await this.snapshot(body.catalogId);
-    const r2Key = typeof (body as any).r2Key === 'string' ? (body as any).r2Key : undefined;
-    if (!r2Key) {
+    const reg = this.registrations.get(body.catalogId)!;
+    const req = body as Record<string, any>;
+
+    // Legacy direct r2Key escape hatch (retains backwards-compat for direct bucket tests)
+    if (typeof req.r2Key === 'string' && !req.datasetId) {
+      const out = await queryRemoteParquetShards({
+        shards: [{ url: `r2://${req.r2Key}`, objectKey: req.r2Key }],
+        objectStore: this.store,
+        columns: Array.isArray(req.columns) ? (req.columns as string[]) : undefined,
+        limit: pageLimit(req.limit),
+        offset: typeof req.offset === 'number' && Number.isSafeInteger(req.offset) ? Math.max(0, req.offset) : 0,
+        deadline: Date.now() + LIMITS.deadlineMs,
+      });
+      return {
+        catalogSha256: snapshot.identity.catalogSha256,
+        columns: out.columns,
+        rows: out.rows,
+        totalRows: out.totalMatched,
+      };
+    }
+
+    if (typeof req.catalogSha256 === 'string' && req.catalogSha256 !== snapshot.identity.catalogSha256) {
+      throw new EdgeViewerError('catalog_mismatch', 'Catalog SHA-256 mismatch.', 409);
+    }
+
+    const binding: ExactBinding = {
+      datasetId: String(req.datasetId ?? ''),
+      versionId: String(req.versionId ?? ''),
+      representationId: String(req.representationId ?? ''),
+      ...(req.releaseId !== undefined ? { releaseId: String(req.releaseId) } : {}),
+    };
+    const checked = checkedReadBinding(snapshot, binding);
+    if (checked.refusal) return checked.refusal;
+
+    const limit = pageLimit(req.limit);
+    const offset =
+      req.offset === undefined
+        ? 0
+        : typeof req.offset === 'number' && Number.isSafeInteger(req.offset) && req.offset >= 0
+          ? req.offset
+          : (() => {
+              throw new EdgeViewerError('invalid_request', 'offset must be a non-negative safe integer.', 400);
+            })();
+
+    const reqColumns = checkedColumns(req.columns);
+    const baseFilters = checkedFilters(req.filters) ?? [];
+    const reqSort = checkedSort(req.sort);
+    const { isPointLookup, pointFilters } = parsePointLookupInput(req.pointLookup);
+    const reqFilters = [...baseFilters, ...pointFilters];
+    if (isPointLookup && reqFilters.length === 0) {
+      throw new EdgeViewerError('invalid_filter', 'pointLookup requires key filter predicates.', 400);
+    }
+
+    const { disclosedCols, withheldSet, emptyRefusal } = enforceColumnDisclosure(
+      snapshot,
+      binding.datasetId,
+      reqColumns,
+      reqFilters,
+      reqSort,
+    );
+    if (emptyRefusal) {
+      return emptyReadResult(
+        binding,
+        'refused',
+        'No columns of this dataset are disclosed in this catalog view.',
+      );
+    }
+
+    const rep = snapshot.catalog.representations.find((r) => r.id === binding.representationId)!;
+    const toShard = (loc: string, byteSize?: number, sha256?: string): RemoteParquetShardInput => {
+      if (loc.startsWith('https://') || loc.startsWith('http://')) {
+        return { url: loc, byteSize, footerSha256: undefined, sha256 };
+      }
+      const objectKey = this.resolveObjectKey(reg.prefix, loc);
+      return { url: `r2://${objectKey}`, objectKey, byteSize, sha256 };
+    };
+
+    const shards: RemoteParquetShardInput[] = [];
+    if (Array.isArray(rep.members) && rep.members.length > 0) {
+      for (const m of rep.members) {
+        shards.push(toShard(m.path, m.byteSize, m.sha256));
+      }
+    } else if (rep.location) {
+      shards.push(toShard(rep.location, rep.byteSize));
+    } else {
       throw new EdgeViewerError(
         'edge_representation_required',
-        'Supply r2Key or bind an R2 Parquet representation to read rows on Cloudflare Edge.',
+        'Selected representation has no readable R2 or HTTPS Parquet location.',
         422,
       );
     }
-    return {
-      catalogSha256: snapshot.identity.catalogSha256,
-      ...(await this.readParquetObject(r2Key, {
-        columns: Array.isArray((body as any).columns) ? ((body as any).columns as string[]) : undefined,
-        limit: typeof (body as any).limit === 'number' ? (body as any).limit : 50,
-        offset: typeof (body as any).offset === 'number' ? (body as any).offset : 0,
-      })),
-    };
+
+    const out = await queryRemoteParquetShards({
+      shards,
+      objectStore: this.store,
+      columns: reqColumns,
+      disclosedColumns: disclosedCols,
+      filters: reqFilters,
+      sort: reqSort,
+      limit,
+      offset,
+      pointLookup: isPointLookup,
+      deadline: Date.now() + LIMITS.deadlineMs,
+    });
+
+    if (out.outcome === 'incomplete' || out.outcome === 'interrupted') {
+      return {
+        ...emptyReadResult(binding, 'unknown', out.reason ?? 'The bounded read did not complete.'),
+        outcome: out.outcome,
+      };
+    }
+    const finalRows =
+      !disclosedCols && withheldSet.size > 0
+        ? out.rows.map((r) => omitExactColumns(r, withheldSet))
+        : out.rows;
+    const finalColumns =
+      !disclosedCols && withheldSet.size > 0
+        ? out.columns.filter((c) => !withheldSet.has(c))
+        : out.columns;
+    if (out.outcome === 'ambiguous') {
+      return resultBudget({
+        status: 'ok' as const,
+        outcome: 'ambiguous' as const,
+        reason: out.reason ?? 'Point lookup matched multiple candidate rows.',
+        binding,
+        rows: [],
+        rowPositions: [],
+        columns: [],
+        returned: 0,
+        total: out.totalMatched,
+        hasMore: false,
+        continuation: 'complete' as const,
+        transport: TRANSPORT,
+        ...(checked.release ? { release: checked.release } : {}),
+      });
+    }
+
+    const continuation = out.hasMore ? ('more' as const) : ('complete' as const);
+    return resultBudget({
+      status: 'ok' as const,
+      outcome: out.outcome,
+      binding,
+      rows: finalRows,
+      rowPositions: finalRows.map((_, idx) => offset + idx),
+      rowOrder: reqSort?.length ? ('query-result' as const) : ('source-row' as const),
+      columns: finalColumns,
+      returned: finalRows.length,
+      ...(!out.hasMore || out.totalMatched > offset + finalRows.length ? { total: out.totalMatched } : {}),
+      hasMore: out.hasMore,
+      continuation,
+      transport: TRANSPORT,
+      readEvidence: {
+        kind: 'owner' as const,
+        consumed: binding,
+        details: out.telemetry as unknown as Record<string, any>,
+      },
+      ...(checked.release ? { release: checked.release } : {}),
+    });
   }
 
   async query(_body: unknown): Promise<unknown> {

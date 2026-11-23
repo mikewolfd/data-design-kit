@@ -37,133 +37,13 @@ from .row_actions import (
 )
 
 
-MCP_TOOLS = (
-    {
-        "name": "catalog_browse",
-        "description": "List datasets, disclosed columns, versions, representations, relationships, and recipes in a pinned DDK catalog.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "audience": {"type": ["string", "null"], "enum": ["public", "local", None]},
-            },
-            "additionalProperties": False,
-        },
-    },
-    {
-        "name": "catalog_read",
-        "description": "Read or point-lookup rows from a disclosed dataset (by alias like 'source/bills' or datasetId) with typed filters, column projection, deterministic sort, and bound continuation cursor.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "dataset": {"type": "string", "description": "Human-friendly dataset alias (e.g. 'source/bills') or dataset ID."},
-                "datasetId": {"type": "string", "description": "Explicit catalog dataset ID or alias."},
-                "versionId": {"type": "string"},
-                "representationId": {"type": "string"},
-                "columns": {"type": "array", "items": {"type": "string"}},
-                "filters": {"type": "array", "items": {"type": "object"}},
-                "sort": {"type": "array", "items": {"type": ["object", "string"]}},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 100},
-                "offset": {"type": "integer", "minimum": 0},
-                "cursor": {"type": "string"},
-                "pointLookup": {"type": "boolean"},
-            },
-            "anyOf": [
-                {"required": ["dataset"]},
-                {"required": ["datasetId"]},
-            ],
-            "additionalProperties": False,
-        },
-    },
-    {
-        "name": "catalog_query",
-        "description": "Run a pinned prepared catalog recipe (by recipeId/recipe) or bounded read-only SELECT/WITH SQL query over bound versions or dataset aliases.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "recipe": {"type": "string", "description": "Prepared recipe ID or unique short name."},
-                "recipeId": {"type": "string", "description": "Prepared recipe ID."},
-                "sql": {"type": "string"},
-                "bindings": {"type": "object"},
-                "parameters": {"type": "object"},
-                "columnsByBinding": {"type": "object"},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 100},
-                "explain": {"type": "boolean"},
-            },
-            "additionalProperties": False,
-        },
-    },
-    {
-        "name": "catalog_row_action",
-        "description": "Execute a version-scoped compound-key row action (inspect_row, follow_relationship, or related_rows recipe) using dataset aliases or explicit IDs.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "action": {
-                    "type": "string",
-                    "enum": ["inspect_row", "follow_relationship", "related_rows"],
-                },
-                "dataset": {"type": "string"},
-                "datasetId": {"type": "string"},
-                "versionId": {"type": "string"},
-                "representationId": {"type": "string"},
-                "relationshipId": {"type": "string"},
-                "recipe": {"type": "string"},
-                "recipeId": {"type": "string"},
-                "row": {"type": "object"},
-                "parameters": {"type": "object"},
-                "columns": {"type": "array", "items": {"type": "string"}},
-                "when": {"type": "object"},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 100},
-            },
-            "additionalProperties": False,
-        },
-    },
-)
+def _load_mcp_tool_schemas() -> tuple[tuple[dict[str, Any], ...], tuple[dict[str, Any], ...]]:
+    schema_path = Path(__file__).with_name("schemas") / "mcp-tools.schema.json"
+    doc = parse_json(schema_path.read_bytes())
+    return tuple(doc["core"]), tuple(doc["search"])
 
-SEARCH_MCP_TOOLS = (
-    {
-        "name": "catalog_search",
-        "description": "Search full-text and identifier fields via SereneDB (spicyengine), returning BM25/hybrid ranked hits, safe snippets, DDK primary-key locators, and completeness disclosures.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "query": {"type": "string", "description": "Search query terms or quoted phrases."},
-                "dataset": {"type": "string", "description": "Optional dataset alias filter (e.g. 'source/regulations-comments')."},
-                "identifier": {"type": ["string", "null"], "description": "Optional exact identifier filter."},
-                "must": {"type": "array", "items": {"type": "string"}},
-                "matching": {"type": "string", "enum": ["all", "any"]},
-                "filters": {"type": "object"},
-                "date_from": {"type": ["string", "null"]},
-                "date_to": {"type": ["string", "null"]},
-                "date_field": {"type": "string"},
-                "sort": {"type": "string"},
-                "page": {"type": "integer", "minimum": 1},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 100},
-                "configVersion": {"type": ["string", "null"]},
-            },
-            "additionalProperties": False,
-        },
-    },
-    {
-        "name": "catalog_facets",
-        "description": "Compute matching value counts and missing-value counts across facet fields via SereneDB (spicyengine).",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "query": {"type": "string"},
-                "dataset": {"type": "string"},
-                "identifier": {"type": ["string", "null"]},
-                "must": {"type": "array", "items": {"type": "string"}},
-                "matching": {"type": "string", "enum": ["all", "any"]},
-                "filters": {"type": "object"},
-                "date_from": {"type": ["string", "null"]},
-                "date_to": {"type": ["string", "null"]},
-                "configVersion": {"type": ["string", "null"]},
-            },
-            "additionalProperties": False,
-        },
-    },
-)
+
+MCP_TOOLS, SEARCH_MCP_TOOLS = _load_mcp_tool_schemas()
 
 
 def _wire_payload(payload: Any) -> Any:
@@ -213,7 +93,19 @@ class CatalogMcpServer:
         row_values = dict(args.get("row") or args.get("parameters") or {})
         rel_id = args.get("relationshipId")
         rec_id = args.get("recipeId") or args.get("recipe")
-        kind = args.get("action")
+        raw_action = args.get("action")
+        when_spec = args.get("when")
+        if isinstance(raw_action, dict):
+            kind = raw_action.get("kind")
+            rel_id = rel_id or raw_action.get("relationshipId")
+            rec_id = rec_id or raw_action.get("recipeId") or raw_action.get("recipe")
+            act_params = raw_action.get("parameters")
+            if isinstance(act_params, dict):
+                row_values = {**act_params, **row_values}
+            if when_spec is None:
+                when_spec = raw_action.get("when")
+        else:
+            kind = raw_action
         if kind is None:
             if rel_id:
                 kind = "follow_relationship"
@@ -330,7 +222,7 @@ class CatalogMcpServer:
             context=context,
             parameters=param_decls,
             composite_scopes=comp_scopes,
-            when=args.get("when"),
+            when=when_spec,
         )
         bound = bind_row_action_parameters(action_def, row_values)
         filters = [{"column": k, "op": "eq", "value": bound[k]} for k in key_fields]
@@ -380,6 +272,19 @@ class CatalogMcpServer:
             ds_ref = args.get("datasetId") if args.get("datasetId") is not None else args.get("dataset")
             if ds_ref is None:
                 raise CatalogError("CATALOG-MCP-ARGUMENTS", "catalog_read requires 'dataset' or 'datasetId'")
+            base_filters = list(args.get("filters") or ())
+            raw_point = args.get("pointLookup", False)
+            is_point_lookup = False
+            if isinstance(raw_point, dict):
+                if not 1 <= len(raw_point) <= 16:
+                    raise CatalogError("CATALOG-MCP-ARGUMENTS", "pointLookup mapping must have 1 to 16 key fields")
+                is_point_lookup = True
+                for k, v in raw_point.items():
+                    if not isinstance(k, str) or not k or len(k) > 128:
+                        raise CatalogError("CATALOG-MCP-ARGUMENTS", "pointLookup key name must be a nonempty string <= 128 chars")
+                    base_filters.append({"column": k, "op": "eq", "value": v})
+            else:
+                is_point_lookup = bool(raw_point)
             return serve_catalog_read(
                 self.directory,
                 expected_lock_sha256=self.expected_lock_sha256,
@@ -387,12 +292,12 @@ class CatalogMcpServer:
                 version_id=args.get("versionId"),
                 representation_id=args.get("representationId"),
                 columns=args.get("columns"),
-                filters=args.get("filters"),
+                filters=base_filters or None,
                 sort=args.get("sort"),
                 limit=args.get("limit", 25),
                 offset=args.get("offset", 0),
                 cursor=args.get("cursor"),
-                point_lookup=bool(args.get("pointLookup", False)),
+                point_lookup=is_point_lookup,
                 cursor_secret=self.cursor_secret,
                 audience=self.audience,
                 permitted_roots=self.permitted_roots,

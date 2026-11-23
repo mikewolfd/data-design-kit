@@ -1,0 +1,146 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "version": "1.0.0",
+  "core": [
+    {
+      "name": "catalog_browse",
+      "description": "List registered catalogs or inspect disclosed datasets, columns, versions, representations, relationships, and recipes.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "catalogId": { "type": "string" },
+          "audience": { "type": ["string", "null"], "enum": ["public", "local", null] }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "catalog_read",
+      "description": "Read or point-lookup rows from a disclosed dataset (by alias like 'source/bills' or datasetId) with column projection, typed filters, deterministic sort, and bound continuation cursor.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "catalogId": { "type": "string" },
+          "catalogSha256": { "type": "string" },
+          "dataset": { "type": "string", "description": "Human-friendly dataset alias (e.g. 'source/bills') or dataset ID." },
+          "datasetId": { "type": "string", "description": "Explicit catalog dataset ID or alias." },
+          "versionId": { "type": "string" },
+          "representationId": { "type": "string" },
+          "releaseId": { "type": "string" },
+          "columns": { "type": "array", "items": { "type": "string" } },
+          "filters": { "type": "array", "items": { "type": "object" } },
+          "sort": { "type": "array", "items": { "type": ["object", "string"] } },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
+          "offset": { "type": "integer", "minimum": 0 },
+          "cursor": { "type": "string" },
+          "pointLookup": { "oneOf": [{ "type": "boolean" }, { "type": "object" }] }
+        },
+        "anyOf": [
+          { "required": ["dataset"] },
+          { "required": ["datasetId"] }
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "catalog_query",
+      "description": "Run a pinned prepared catalog recipe (by recipeId/recipe) or bounded read-only SELECT/WITH SQL query over bound versions or dataset aliases.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "catalogId": { "type": "string" },
+          "catalogSha256": { "type": "string" },
+          "recipe": { "type": "string", "description": "Prepared recipe ID or unique short name." },
+          "recipeId": { "type": "string", "description": "Prepared recipe ID." },
+          "sql": { "type": "string" },
+          "dataset": { "type": "string" },
+          "releaseId": { "type": "string" },
+          "bindings": { "type": "object" },
+          "parameters": { "type": "object" },
+          "columnsByBinding": { "type": "object" },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
+          "explain": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "catalog_row_action",
+      "description": "Execute a version-scoped compound-key row action (inspect_row, follow_relationship, or related_rows recipe) using dataset aliases, explicit IDs, or RowActionDefinition objects.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "catalogId": { "type": "string" },
+          "catalogSha256": { "type": "string" },
+          "action": {
+            "oneOf": [
+              { "type": "string", "enum": ["inspect_row", "follow_relationship", "related_rows"] },
+              { "type": "object" }
+            ]
+          },
+          "dataset": { "type": "string" },
+          "datasetId": { "type": "string" },
+          "versionId": { "type": "string" },
+          "representationId": { "type": "string" },
+          "releaseId": { "type": "string" },
+          "relationshipId": { "type": "string" },
+          "recipe": { "type": "string" },
+          "recipeId": { "type": "string" },
+          "row": { "type": "object" },
+          "parameters": { "type": "object" },
+          "columns": { "type": "array", "items": { "type": "string" } },
+          "when": { "type": "object" },
+          "context": { "type": "object" },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+        },
+        "additionalProperties": false
+      }
+    }
+  ],
+  "search": [
+    {
+      "name": "catalog_search",
+      "description": "Search full-text and identifier fields via SereneDB (spicyengine), returning BM25/hybrid ranked hits, safe snippets, DDK primary-key locators, and completeness disclosures.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "catalogId": { "type": "string" },
+          "query": { "type": "string", "description": "Search query terms or quoted phrases." },
+          "dataset": { "type": "string", "description": "Optional dataset alias filter (e.g. 'source/regulations-comments')." },
+          "identifier": { "type": ["string", "null"], "description": "Optional exact identifier filter." },
+          "must": { "type": "array", "items": { "type": "string" } },
+          "matching": { "type": "string", "enum": ["all", "any"] },
+          "filters": { "type": "object" },
+          "date_from": { "type": ["string", "null"] },
+          "date_to": { "type": ["string", "null"] },
+          "date_field": { "type": "string" },
+          "sort": { "type": "string" },
+          "page": { "type": "integer", "minimum": 1 },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
+          "configVersion": { "type": ["string", "null"] }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "catalog_facets",
+      "description": "Compute matching value counts and missing-value counts across facet fields via SereneDB (spicyengine).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "catalogId": { "type": "string" },
+          "query": { "type": "string" },
+          "dataset": { "type": "string" },
+          "identifier": { "type": ["string", "null"] },
+          "must": { "type": "array", "items": { "type": "string" } },
+          "matching": { "type": "string", "enum": ["all", "any"] },
+          "filters": { "type": "object" },
+          "date_from": { "type": ["string", "null"] },
+          "date_to": { "type": ["string", "null"] },
+          "configVersion": { "type": ["string", "null"] }
+        },
+        "additionalProperties": false
+      }
+    }
+  ]
+}

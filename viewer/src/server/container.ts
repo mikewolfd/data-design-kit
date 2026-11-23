@@ -162,6 +162,21 @@ export function createPlatformContainer(
 let cachedNodeContainer: Promise<ViewerPlatformContainer> | undefined;
 let testContainerOverride: ViewerPlatformContainer | undefined;
 
+const MAX_ISOLATE_CONTAINERS = 4;
+const cachedCloudflareByStringKey = new Map<string, ViewerPlatformContainer>();
+const cachedCloudflareByBucket = new WeakMap<object, Map<string, ViewerPlatformContainer>>();
+
+function cloudflareCacheKey(env: CloudflareWorkerEnv): string {
+  return [
+    typeof env.DDK_CATALOG_REGISTRATIONS === 'string' ? env.DDK_CATALOG_REGISTRATIONS : '',
+    typeof env.DDK_R2_PUBLIC_URL === 'string' ? env.DDK_R2_PUBLIC_URL : '',
+    typeof env.DDK_SERENEDB_URL === 'string' ? env.DDK_SERENEDB_URL : (typeof env.SERENEDB_URL === 'string' ? env.SERENEDB_URL : ''),
+    typeof env.DDK_VIEWER_AUDIENCE === 'string' ? env.DDK_VIEWER_AUDIENCE : '',
+    typeof env.DO_DROPLET_ID === 'string' ? env.DO_DROPLET_ID : '',
+    typeof env.DO_DROPLET_TAG === 'string' ? env.DO_DROPLET_TAG : '',
+  ].join('|');
+}
+
 /** Test hook allowing deterministic container injection in route-level unit tests. */
 export function setTestPlatformContainer(container: ViewerPlatformContainer | undefined): void {
   testContainerOverride = container;
@@ -182,7 +197,32 @@ export async function resolveRequestContainer(locals?: unknown): Promise<ViewerP
   );
 
   if (isWorkerd && mergedEnv.DDK_PLATFORM !== 'node-local' && mergedEnv.DDK_PLATFORM !== 'local') {
-    return createPlatformContainer({ provider: 'cloudflare', env: mergedEnv });
+    const key = cloudflareCacheKey(mergedEnv);
+    const bucketObj =
+      mergedEnv.DDK_R2_BUCKET && typeof mergedEnv.DDK_R2_BUCKET === 'object'
+        ? (mergedEnv.DDK_R2_BUCKET as object)
+        : undefined;
+    const pool = bucketObj
+      ? (cachedCloudflareByBucket.get(bucketObj) ??
+          (() => {
+            const m = new Map<string, ViewerPlatformContainer>();
+            cachedCloudflareByBucket.set(bucketObj, m);
+            return m;
+          })())
+      : cachedCloudflareByStringKey;
+    const cached = pool.get(key);
+    if (cached) {
+      pool.delete(key);
+      pool.set(key, cached);
+      return cached;
+    }
+    const created = createPlatformContainer({ provider: 'cloudflare', env: mergedEnv });
+    if (pool.size >= MAX_ISOLATE_CONTAINERS) {
+      const oldest = pool.keys().next().value;
+      if (oldest !== undefined) pool.delete(oldest);
+    }
+    pool.set(key, created);
+    return created;
   }
 
   cachedNodeContainer ??= (async () => {

@@ -1112,10 +1112,27 @@ def _resolve_representation_sources(directory, captured, dataset_id, version_id,
     return dataset, version, rep, disclosed_cols, sources
 
 
+def _sort_arrow_table(tbl, norm_sort, pa):
+    pa_major = int(pa.__version__.split(".", 1)[0])
+    if pa_major >= 25:
+        sort_keys = [
+            *((s["column"], "ascending" if s["direction"] == "asc" else "descending", "at_end") for s in norm_sort),
+            ("__ddk_shard__", "ascending", "at_end"),
+            ("__ddk_row__", "ascending", "at_end"),
+        ]
+        return tbl.sort_by(sort_keys)
+    sort_keys = [
+        *((s["column"], "ascending" if s["direction"] == "asc" else "descending") for s in norm_sort),
+        ("__ddk_shard__", "ascending"),
+        ("__ddk_row__", "ascending"),
+    ]
+    return tbl.sort_by(sort_keys, null_placement="at_end")
+
+
 def _read_parquet_representation(sources, *, requested_cols, norm_filters, norm_sort,
                                  effective_offset, limit, point_lookup,
                                  timeout, max_requests, max_bytes_fetched, allow_insecure_http):
-    """Vectorized PyArrow Parquet reader using ``pyarrow.compute`` pushdown, ``Table.sort_by``, and ``slice``."""
+    """Stream-bounded PyArrow Parquet reader with metadata RG offset-skip, O(limit) filter windowing, and top-K sort."""
     from .catalog_query import _verify_and_read_schema
     import pyarrow as pa
     import pyarrow.compute as pc
@@ -1134,6 +1151,18 @@ def _read_parquet_representation(sources, *, requested_cols, norm_filters, norm_
     matched_count = 0
     schema_cols: list[str] | None = None
     first_arrow_schema = None
+
+    unfiltered_slice_mode = not norm_filters and not norm_sort and not point_lookup
+    filtered_window_mode = bool(norm_filters) and not norm_sort and not point_lookup
+    top_k = max(2 if point_lookup else 0, effective_offset + limit + 1)
+    trim_threshold = max(top_k * 2, 4096)
+
+    global_row = 0
+    collected_window = 0
+    more_exist = False
+    early_exited = False
+    single_shard_total_rows: int | None = None
+    buffered_rows = 0
 
     for shard_idx, src in enumerate(sources):
         if src["kind"] == "remote":
@@ -1191,6 +1220,9 @@ def _read_parquet_representation(sources, *, requested_cols, norm_filters, norm_
 
         num_rgs = pf.metadata.num_row_groups
         telemetry["rowGroupsTotal"] += num_rgs
+        if len(sources) == 1:
+            single_shard_total_rows = pf.metadata.num_rows
+
         matching_rgs: list[int] = []
         for rg_idx in range(num_rgs):
             rg_meta = pf.metadata.row_group(rg_idx)
@@ -1200,7 +1232,34 @@ def _read_parquet_representation(sources, *, requested_cols, norm_filters, norm_
                 matching_rgs.append(rg_idx)
 
         row_base = 0
-        if matching_rgs:
+        if unfiltered_slice_mode:
+            needed_end = effective_offset + limit + 1
+            for rg_idx in matching_rgs:
+                rg_rows = pf.metadata.row_group(rg_idx).num_rows
+                if global_row + rg_rows <= effective_offset:
+                    telemetry["rowGroupsPruned"] += 1
+                    global_row += rg_rows
+                    continue
+                if global_row >= needed_end:
+                    early_exited = True
+                    break
+                telemetry["rowGroupsScanned"] += 1
+                tbl = pf.read_row_group(rg_idx, columns=proj_cols)
+                local_start = max(0, effective_offset - global_row)
+                local_end = min(tbl.num_rows, needed_end - global_row)
+                if local_end > local_start:
+                    sliced = tbl.slice(local_start, local_end - local_start)
+                    take = min(sliced.num_rows, max(0, limit - collected_window))
+                    if take > 0:
+                        shard_tables.append(sliced.slice(0, take))
+                    collected_window += sliced.num_rows
+                    matched_count += sliced.num_rows
+                global_row += rg_rows
+                if collected_window >= limit + 1:
+                    more_exist = True
+                    early_exited = True
+                    break
+        elif matching_rgs:
             if point_lookup and not norm_sort:
                 for rg_idx in matching_rgs:
                     telemetry["rowGroupsScanned"] += 1
@@ -1211,26 +1270,59 @@ def _read_parquet_representation(sources, *, requested_cols, norm_filters, norm_
                         shard_tables.append(tbl.select(proj_cols))
                         matched_count += tbl.num_rows
                         if matched_count >= 2:
+                            early_exited = True
+                            break
+            elif filtered_window_mode:
+                needed_end = effective_offset + limit + 1
+                for rg_idx in matching_rgs:
+                    telemetry["rowGroupsScanned"] += 1
+                    tbl = pf.read_row_group(rg_idx, columns=needed_cols)
+                    if filter_expr is not None and tbl.num_rows > 0:
+                        tbl = tbl.filter(filter_expr)
+                    rg_matches = tbl.num_rows
+                    if rg_matches > 0:
+                        win_start = max(0, effective_offset - matched_count)
+                        win_end = min(rg_matches, needed_end - matched_count)
+                        if win_end > win_start:
+                            sliced = tbl.select(proj_cols).slice(win_start, win_end - win_start)
+                            take = min(sliced.num_rows, max(0, limit - collected_window))
+                            if take > 0:
+                                shard_tables.append(sliced.slice(0, take))
+                            collected_window += sliced.num_rows
+                        matched_count += rg_matches
+                        if matched_count >= needed_end:
+                            more_exist = True
+                            early_exited = True
                             break
             else:
-                telemetry["rowGroupsScanned"] += len(matching_rgs)
-                tbl = pf.read_row_groups(matching_rgs, columns=needed_cols)
-                if filter_expr is not None and tbl.num_rows > 0:
-                    if norm_sort:
-                        tbl = tbl.append_column("__ddk_shard__", pa.repeat(pa.scalar(shard_idx, pa.int32()), tbl.num_rows))
-                        tbl = tbl.append_column("__ddk_row__", pa.arange(row_base, row_base + tbl.num_rows))
-                    tbl = tbl.filter(filter_expr)
-                elif norm_sort and tbl.num_rows > 0:
-                    tbl = tbl.append_column("__ddk_shard__", pa.repeat(pa.scalar(shard_idx, pa.int32()), tbl.num_rows))
-                    tbl = tbl.append_column("__ddk_row__", pa.arange(row_base, row_base + tbl.num_rows))
-                if tbl.num_rows > 0:
-                    shard_tables.append(tbl if norm_sort else tbl.select(proj_cols))
-                    matched_count += tbl.num_rows
+                for rg_idx in matching_rgs:
+                    telemetry["rowGroupsScanned"] += 1
+                    rg_rows = pf.metadata.row_group(rg_idx).num_rows
+                    tbl = pf.read_row_group(rg_idx, columns=needed_cols)
+                    if tbl.num_rows > 0:
+                        if norm_sort:
+                            tbl = tbl.append_column("__ddk_shard__", pa.repeat(pa.scalar(shard_idx, pa.int32()), tbl.num_rows))
+                            tbl = tbl.append_column("__ddk_row__", pa.arange(row_base, row_base + tbl.num_rows))
+                        if filter_expr is not None:
+                            tbl = tbl.filter(filter_expr)
+                        if tbl.num_rows > 0:
+                            shard_tables.append(tbl)
+                            matched_count += tbl.num_rows
+                            buffered_rows += tbl.num_rows
+                            if norm_sort and buffered_rows > trim_threshold:
+                                trimmed = _sort_arrow_table(
+                                    shard_tables[0] if len(shard_tables) == 1 else pa.concat_tables(shard_tables),
+                                    norm_sort,
+                                    pa,
+                                ).slice(0, top_k)
+                                shard_tables = [trimmed]
+                                buffered_rows = trimmed.num_rows
+                    row_base += rg_rows
 
         if reader is not None:
             telemetry["rangeRequests"] += reader.range_requests
             telemetry["bytesFetched"] += reader.bytes_fetched
-        if point_lookup and not norm_sort and matched_count >= 2:
+        if early_exited:
             break
 
     proj_cols = schema_cols or (requested_cols or [])
@@ -1238,28 +1330,30 @@ def _read_parquet_representation(sources, *, requested_cols, norm_filters, norm_
         return "ambiguous", [], proj_cols, matched_count, telemetry
 
     if not shard_tables or matched_count == 0:
+        if unfiltered_slice_mode and single_shard_total_rows is not None:
+            return "ok", [], proj_cols, single_shard_total_rows, telemetry
         return "ok", [], proj_cols, 0, telemetry
 
     combined = shard_tables[0] if len(shard_tables) == 1 else pa.concat_tables(shard_tables)
     if norm_sort:
-        pa_major = int(pa.__version__.split(".", 1)[0])
-        if pa_major >= 25:
-            sort_keys = [
-                *((s["column"], "ascending" if s["direction"] == "asc" else "descending", "at_end") for s in norm_sort),
-                ("__ddk_shard__", "ascending", "at_end"),
-                ("__ddk_row__", "ascending", "at_end"),
-            ]
-            combined = combined.sort_by(sort_keys)
+        combined = _sort_arrow_table(combined, norm_sort, pa)
+        total_matched = matched_count
+        page_table = combined.select(proj_cols).slice(effective_offset, limit)
+    elif unfiltered_slice_mode:
+        page_table = combined.select(proj_cols).slice(0, limit)
+        if single_shard_total_rows is not None:
+            total_matched = single_shard_total_rows
+        elif early_exited or more_exist:
+            total_matched = effective_offset + page_table.num_rows + 1
         else:
-            sort_keys = [
-                *((s["column"], "ascending" if s["direction"] == "asc" else "descending") for s in norm_sort),
-                ("__ddk_shard__", "ascending"),
-                ("__ddk_row__", "ascending"),
-            ]
-            combined = combined.sort_by(sort_keys, null_placement="at_end")
+            total_matched = global_row
+    elif filtered_window_mode:
+        page_table = combined.select(proj_cols).slice(0, limit)
+        total_matched = matched_count
+    else:
+        total_matched = combined.num_rows
+        page_table = combined.select(proj_cols).slice(effective_offset, limit)
 
-    total_matched = combined.num_rows
-    page_table = combined.select(proj_cols).slice(effective_offset, limit)
     page_rows = _normalize_arrow_table_rows(page_table, first_arrow_schema) if page_table.num_rows > 0 else []
     return "ok", page_rows, proj_cols, total_matched, telemetry
 

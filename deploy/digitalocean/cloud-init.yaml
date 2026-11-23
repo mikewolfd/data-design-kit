@@ -48,7 +48,7 @@ write_files:
       Group=docker
       WorkingDirectory=/var/lib/spicyengine
       EnvironmentFile=/etc/spicyengine/spicyengine.env
-      ExecStart=/usr/local/bin/uv run --project /opt/spicyengine spicyengine serve --port 8090
+      ExecStart=/usr/local/bin/uv run --project /opt/spicyengine spicyengine serve --host 127.0.0.1 --port 8090
       Restart=on-failure
       RestartSec=3
       NoNewPrivileges=true
@@ -58,8 +58,48 @@ write_files:
       [Install]
       WantedBy=multi-user.target
 
+  - path: /etc/spicyengine/cloudflared.env.example
+    permissions: '0600'
+    content: |
+      # Cloudflare Tunnel token terminating public TLS / Zero-Trust Access before forwarding to 127.0.0.1:8090
+      CLOUDFLARE_TUNNEL_TOKEN=CHANGE_ME
+
+  - path: /etc/systemd/system/cloudflared-serenedb.service
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=Cloudflare Tunnel for SereneDB (spicyengine)
+      After=network-online.target spicyengine-serve.service
+      Wants=network-online.target spicyengine-serve.service
+
+      [Service]
+      Type=simple
+      User=serenedb
+      EnvironmentFile=/etc/spicyengine/cloudflared.env
+      ExecStart=/usr/bin/cloudflared tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
+      Restart=on-failure
+      RestartSec=5
+      NoNewPrivileges=true
+      ProtectSystem=strict
+
+      [Install]
+      WantedBy=multi-user.target
+
+  - path: /etc/caddy/Caddyfile.example
+    permissions: '0644'
+    content: |
+      # Optional HTTPS + Service-Auth terminator when exposing without cloudflared:
+      serenedb.example.org {
+        @missing_auth {
+          not header Authorization "Bearer *"
+          not header Cf-Access-Client-Id *
+        }
+        respond @missing_auth 401
+        reverse_proxy 127.0.0.1:8090
+      }
+
 runcmd:
-  - mkdir -p /var/lib/spicyengine/runtime /var/lib/spicyengine/data /var/lib/spicyengine/releases /etc/spicyengine
+  - mkdir -p /var/lib/spicyengine/runtime /var/lib/spicyengine/data /var/lib/spicyengine/releases /etc/spicyengine /etc/caddy
   - chown -R serenedb:docker /var/lib/spicyengine
   - ufw default deny incoming
   - ufw default allow outgoing

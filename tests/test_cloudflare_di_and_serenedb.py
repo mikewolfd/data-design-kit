@@ -441,3 +441,111 @@ def test_serenedb_droplet_auth_disclosure_redaction_409_refresh_and_outage_isola
     assert "SUPER_SECRET_DO_TOKEN" not in str(down_exc.value)
     assert "CF_SEC_SECRET" not in str(down_exc.value)
     assert "[REDACTED]" in str(down_exc.value)
+
+
+def test_serenedb_corpus_sql_and_deployment_manifests(tmp_path):
+    """serenedb.search.json includes multi-dataset corpus SQL & manifest while keeping datasets[] backwards compatible."""
+    from ddk.serenedb import serenedb_catalog_document
+
+    catalog = {
+        "id": "urn:test:catalog:multi",
+        "title": "Multi-dataset corpus",
+        "version": "1.0.0",
+        "audience": "public",
+        "datasets": [
+            {"alias": "source/bills", "id": "urn:test:ds:bills", "title": "Bills"},
+            {"alias": "source/comments", "id": "urn:test:ds:comments", "title": "Comments"},
+        ],
+        "extensions": {
+            "urn:ddk:catalog:assembly": {
+                "datasetDefinitions": {
+                    "source/bills": {
+                        "name": "bills",
+                        "properties": [
+                            {"name": "congress", "logicalType": "integer", "primaryKey": True, "primaryKeyPosition": 1},
+                            {"name": "bill_id", "logicalType": "string", "primaryKey": True, "primaryKeyPosition": 2},
+                            {"name": "title", "logicalType": "string"},
+                            {"name": "summary", "logicalType": "string"},
+                            {"name": "html_url", "logicalType": "string"},
+                            {"name": "internal_reviewer_notes", "logicalType": "string"},
+                        ],
+                    },
+                    "source/comments": {
+                        "name": "comments",
+                        "properties": [
+                            {"name": "comment_id", "logicalType": "string", "primaryKey": True},
+                            {"name": "title", "logicalType": "string"},
+                            {"name": "body", "logicalType": "string"},
+                            {"name": "docket_ids", "logicalType": "array"},
+                            {"name": "posted_date", "logicalType": "date"},
+                        ],
+                    },
+                },
+                "disclosedDefinitionPaths": {
+                    "source/bills": [
+                        [{"field": "congress"}],
+                        [{"field": "bill_id"}],
+                        [{"field": "title"}],
+                        [{"field": "summary"}],
+                        [{"field": "html_url"}],
+                    ],
+                    "source/comments": [
+                        [{"field": "comment_id"}],
+                        [{"field": "title"}],
+                        [{"field": "body"}],
+                        [{"field": "docket_ids"}],
+                        [{"field": "posted_date"}],
+                    ],
+                },
+            }
+        },
+    }
+    doc = serenedb_catalog_document(catalog, r2_base_url="https://acct.r2.cloudflarestorage.com/lake/prefix")
+    assert [d["sourceId"] for d in doc["datasets"]] == ["source--bills", "source--comments"]
+    corpus = doc["corpus"]
+    assert corpus["parquetUri"] == "https://acct.r2.cloudflarestorage.com/lake/prefix/_serenedb/corpus.parquet"
+    assert corpus["sources"] == ["source--bills", "source--comments"]
+    assert corpus["manifest"]["input"] == {"parquet": corpus["parquetUri"]}
+    assert corpus["manifest"]["fields"]["text"] == ["body"]
+    assert "UNION ALL" in corpus["sql"]
+    assert 'AS "source_id"' in corpus["sql"]
+    assert 'AS "member_key"' in corpus["sql"]
+    assert 'CAST("congress" AS VARCHAR) || \':\' || CAST("bill_id" AS VARCHAR)' in corpus["sql"]
+    assert "internal_reviewer_notes" not in corpus["sql"]
+
+    repo_root = Path(__file__).resolve().parents[1]
+    cloud_init = (repo_root / "deploy" / "digitalocean" / "cloud-init.yaml").read_text(encoding="utf-8")
+    assert "--host 127.0.0.1 --port 8090" in cloud_init
+    assert "cloudflared-serenedb.service" in cloud_init
+    assert "Caddyfile.example" in cloud_init
+
+    wf_text = (repo_root / ".github" / "workflows" / "deploy-cloudflare-digitalocean.yml").read_text(encoding="utf-8")
+    assert 'uv run ddk catalog "$PROJECT_PATH"' in wf_text
+    assert "ddk catalog build" not in wf_text
+    assert "--peer-catalog" in wf_text
+    assert "CloudflareR2StorageAdapter" in wf_text
+    assert "serene_doc.get(\"corpus\", {}).get(\"manifest\")" in wf_text or 'serene_doc.get("corpus") or {}' in wf_text
+
+
+def test_zero_developer_paths_in_ddk():
+    """Ensure production source, deploy, and workflow files contain no hardcoded developer workstation paths."""
+    repo_root = Path(__file__).resolve().parents[1]
+    forbidden_tokens = ("/Use" + "rs/", "mike" + "wolfd")
+    allowlist_file = (repo_root / "src" / "ddk" / "catalog.py").resolve()
+    hits: list[str] = []
+    for rel_dir in ("src", "viewer/src", "deploy", ".github"):
+        base = repo_root / rel_dir
+        if not base.exists():
+            continue
+        for p in sorted(base.rglob("*")):
+            if "__pycache__" in p.parts:
+                continue
+            if not p.is_file() or p.suffix in {".png", ".jpg", ".ico", ".woff2", ".parquet", ".pyc", ".pyo"}:
+                continue
+            text = p.read_text(encoding="utf-8", errors="ignore")
+            for idx, line in enumerate(text.splitlines(), 1):
+                if any(tok in line for tok in forbidden_tokens):
+                    if p.resolve() == allowlist_file and '"/private/tmp/"' in line:
+                        continue
+                    hits.append(f"{p.relative_to(repo_root)}:{idx}: {line.strip()}")
+    assert hits == [], "Found hardcoded developer path(s):\n" + "\n".join(hits)

@@ -8,6 +8,7 @@ import type {
 } from '../domain/types';
 import { datasetIntroduction, datasetRecordAccess } from './content';
 import { titleOf } from './display';
+import { getSnapshotIndex } from './snapshot-index';
 
 export const LAYER_ORDER = ['original', 'source', 'extracted', 'linked', 'answers'] as const;
 export type LayerId = (typeof LAYER_ORDER)[number];
@@ -156,11 +157,13 @@ export function datasetLayer(snapshot: CatalogSnapshot, dataset: CatalogDataset)
             (normalizeDatasetRef(inp) === dataset.alias || inp === dataset.id),
         ),
     ) ||
-    snapshot.catalog.productions.some(
-      (p) =>
-        p.inputs.includes(dataset.alias) &&
-        p.outputs.some((out) => out !== dataset.alias && out !== dataset.id),
-    );
+    getSnapshotIndex(snapshot)
+      .productionsForDataset(dataset)
+      .some(
+        (p) =>
+          p.inputs.includes(dataset.alias) &&
+          p.outputs.some((out) => out !== dataset.alias && out !== dataset.id),
+      );
   if (!fedDownstream) return 'answers';
   if (/(section|reading|extract|chunk|heading|segment|body)/i.test(dataset.alias)) {
     return 'extracted';

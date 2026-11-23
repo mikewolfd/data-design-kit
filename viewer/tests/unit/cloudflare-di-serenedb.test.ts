@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { exactObjectEntries, exactObjectField } from '../../src/domain/exact';
 import type { CatalogSnapshot } from '../../src/domain/types';
+import { GET as catalogByIdGet } from '../../src/pages/api/catalogs/[id]';
 import { GET as icebergGet } from '../../src/pages/api/iceberg/[...path]';
 import { handleMcpRequest } from '../../src/pages/api/mcp';
 import { POST as searchPost } from '../../src/pages/api/search';
@@ -14,8 +18,10 @@ import {
 } from '../../src/server/cloudflare-platform';
 import {
   createPlatformContainer,
+  resolveRequestContainer,
   setTestPlatformContainer,
 } from '../../src/server/container';
+import { queryRemoteParquetShards } from '../../src/server/hyparquet-shards';
 import { DigitalOceanDropletSearchHost } from '../../src/server/digitalocean-host';
 import { fixturePins } from '../../src/server/fixture-pins';
 import type { CloudflareR2BucketLike } from '../../src/server/ports';
@@ -31,12 +37,14 @@ const VIEWER_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 class MockR2Bucket implements CloudflareR2BucketLike {
   readonly objects = new Map<string, { bytes: Uint8Array; etag: string; contentType?: string }>();
   readonly rangeReads: Array<{ key: string; offset?: number; length?: number }> = [];
+  readonly headCalls: string[] = [];
 
   put(key: string, bytes: Uint8Array, etag: string, contentType?: string) {
     this.objects.set(key.replace(/^\/+/, ''), { bytes, etag, contentType });
   }
 
   async head(key: string) {
+    this.headCalls.push(key);
     const found = this.objects.get(key);
     if (!found) return null;
     return {
@@ -405,6 +413,270 @@ test('/api/search, /api/iceberg/v1/*, and MCP catalog_search work end-to-end via
     const toolNames = toolsReply.result.tools.map((t: any) => t.name);
     assert.ok(toolNames.includes('catalog_search'));
     assert.ok(toolNames.includes('catalog_facets'));
+  } finally {
+    setTestPlatformContainer(undefined);
+  }
+});
+
+function buildMultiRowGroupInt64Parquet(): Uint8Array {
+  const candidates = [
+    process.env.DDK_TEST_PYTHON,
+    process.env.VIRTUAL_ENV ? join(process.env.VIRTUAL_ENV, 'bin', 'python') : undefined,
+    resolve(VIEWER_ROOT, '../.venv/bin/python'),
+    'python3',
+  ].filter((v): v is string => Boolean(v));
+  let pythonBin: string | undefined;
+  for (const cand of candidates) {
+    try {
+      execFileSync(cand, ['-c', 'import pyarrow, pyarrow.parquet'], { stdio: 'ignore' });
+      pythonBin = cand;
+      break;
+    } catch {}
+  }
+  assert.ok(pythonBin, 'PyArrow Python required for Parquet Edge tests');
+  const tmpDir = mkdtempSync(join(tmpdir(), 'ddk-cf-parquet-'));
+  try {
+    const outPath = join(tmpDir, 'multi_int64.parquet');
+    execFileSync(
+      pythonBin,
+      [
+        '-c',
+        `import sys, pyarrow as pa, pyarrow.parquet as pq
+rows = 30
+tbl = pa.table({
+  'big_id': pa.array([9007199254740993 + i for i in range(rows)], type=pa.int64()),
+  'score': pa.array([1000 - i for i in range(rows)], type=pa.int64()),
+  'secret_note': pa.array([f'internal-{i}' for i in range(rows)], type=pa.string()),
+})
+pq.write_table(tbl, sys.argv[1], row_group_size=10)`,
+        outPath,
+      ],
+      { stdio: 'pipe' },
+    );
+    return new Uint8Array(readFileSync(outPath));
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+test('CloudflareEdgeCatalogService executes standard ReadRequest->ReadResult with BigInt exact encoding, disclosure, single-op getBytes, isolate reuse, and row-group skip + top-K sort', async () => {
+  const parquetBytes = buildMultiRowGroupInt64Parquet();
+  const parquetSha = await sha256HexWeb(parquetBytes);
+  const wsDir = resolve(VIEWER_ROOT, 'fixtures/watershed');
+
+  const catalogDoc = JSON.parse(readFileSync(resolve(wsDir, 'catalog.ddk.json'), 'utf8'));
+  const reportDoc = JSON.parse(readFileSync(resolve(wsDir, 'catalog.report.json'), 'utf8'));
+  const lockDoc = JSON.parse(readFileSync(resolve(wsDir, 'catalog.lock.json'), 'utf8'));
+
+  catalogDoc.datasets[0].withheldColumns = ['secret_note'];
+  catalogDoc.extensions['urn:ddk:catalog:assembly'].datasetDefinitions.observations.properties = [
+    { name: 'big_id', logicalType: 'integer', physicalType: 'int64' },
+    { name: 'score', logicalType: 'integer', physicalType: 'int64' },
+    { name: 'secret_note', logicalType: 'string', physicalType: 'string' },
+  ];
+  delete catalogDoc.extensions?.['urn:ddk:catalog:assembly']?.disclosedDefinitionPaths?.observations;
+  catalogDoc.representations[0].mediaType = 'application/vnd.apache.parquet';
+  catalogDoc.representations[0].location = 'r2://ddk-catalog/edge-parquet/data/multi_int64.parquet';
+  lockDoc.files = lockDoc.files.map((entry: any) =>
+    entry.identity === 'urn:ddk-viewer:fixture:watershed:observations:v1:json'
+      ? {
+          ...entry,
+          path: 'data/multi_int64.parquet',
+          sha256: parquetSha,
+          sizeBytes: parquetBytes.byteLength,
+        }
+      : entry,
+  );
+
+  const catalogBytes = new TextEncoder().encode(JSON.stringify(catalogDoc));
+  const catalogSha = await sha256HexWeb(catalogBytes);
+  const reportBytes = new TextEncoder().encode(JSON.stringify(reportDoc));
+  const reportSha = await sha256HexWeb(reportBytes);
+  lockDoc.extensions['urn:ddk:catalog:output-set'] = lockDoc.extensions['urn:ddk:catalog:output-set'].map(
+    (entry: any) =>
+      entry.path === 'catalog.ddk.json'
+        ? { ...entry, sha256: catalogSha }
+        : entry.path === 'catalog.report.json'
+          ? { ...entry, sha256: reportSha }
+          : entry,
+  );
+  const lockBytes = new TextEncoder().encode(JSON.stringify(lockDoc));
+  const lockSha = await sha256HexWeb(lockBytes);
+
+  const bucket = new MockR2Bucket();
+  bucket.put('edge-parquet/catalog.lock.json', lockBytes, '"etag-lock"', 'application/json');
+  bucket.put('edge-parquet/catalog.ddk.json', catalogBytes, '"etag-cat"', 'application/json');
+  bucket.put('edge-parquet/catalog.report.json', reportBytes, '"etag-rep"', 'application/json');
+  bucket.put('edge-parquet/data/multi_int64.parquet', parquetBytes, '"etag-pq"', 'application/vnd.apache.parquet');
+
+  const env = {
+    DDK_R2_BUCKET: bucket,
+    DDK_SERENEDB_URL: 'https://serenedb.droplet.example.org',
+    DDK_CATALOG_REGISTRATIONS: JSON.stringify([
+      { id: 'edge-parquet', prefix: 'edge-parquet', lockSha256: lockSha },
+    ]),
+  };
+
+  // (c) Isolate container LRU reuse across resolveRequestContainer calls
+  const c1 = await resolveRequestContainer({ runtime: { env } });
+  const c2 = await resolveRequestContainer({ runtime: { env } });
+  assert.equal(c1, c2);
+  assert.equal(c1.provider, 'cloudflare');
+  const distinctBucket = new MockR2Bucket();
+  const c3 = await resolveRequestContainer({ runtime: { env: { ...env, DDK_R2_BUCKET: distinctBucket } } });
+  assert.notEqual(c3, c1);
+
+  // (b) Single-op bucket.get inside getBytes (must NOT invoke bucket.head)
+  const r2Store = new CloudflareR2ObjectStore({ bucket });
+  bucket.headCalls.length = 0;
+  const headerSlice = await r2Store.getBytes('edge-parquet/data/multi_int64.parquet', {
+    offset: 0,
+    length: 4,
+    ifMatch: '"etag-pq"',
+  });
+  assert.equal(new TextDecoder().decode(headerSlice), 'PAR1');
+  assert.equal(bucket.headCalls.length, 0);
+
+  // (a) Standard ReadRequest -> ReadResult with INT64 BigInt exact encoding & disclosure enforcement
+  const snapshot = await c1.catalogService.snapshot('edge-parquet');
+  bucket.headCalls.length = 0;
+  const readOut = (await c1.catalogService.read({
+    catalogId: 'edge-parquet',
+    catalogSha256: snapshot.identity.catalogSha256,
+    datasetId: 'urn:ddk-viewer:fixture:watershed:dataset:observations',
+    versionId: 'urn:ddk-viewer:fixture:watershed:observations:v1',
+    representationId: 'urn:ddk-viewer:fixture:watershed:observations:v1:json',
+    offset: 22,
+    limit: 3,
+  })) as any;
+
+  assert.equal(readOut.status, 'ok');
+  assert.equal(readOut.rows.length, 3);
+  assert.equal(readOut.hasMore, true);
+  assert.equal(bucket.headCalls.length, 1);
+  const firstBigId = exactObjectField(readOut.rows[0], 'big_id');
+  assert.deepEqual(firstBigId, { $number: '9007199254741015' });
+  const colNames = new Set(exactObjectEntries(readOut.rows[0]).map(([k]) => k));
+  assert.ok(!colNames.has('secret_note'));
+
+  await assert.rejects(
+    () =>
+      c1.catalogService.read({
+        catalogId: 'edge-parquet',
+        catalogSha256: snapshot.identity.catalogSha256,
+        datasetId: 'urn:ddk-viewer:fixture:watershed:dataset:observations',
+        versionId: 'urn:ddk-viewer:fixture:watershed:observations:v1',
+        representationId: 'urn:ddk-viewer:fixture:watershed:observations:v1:json',
+        columns: ['secret_note'],
+        limit: 1,
+      }),
+    (err: any) => err?.code === 'disclosure_refused' && err?.status === 403,
+  );
+
+  // (d) queryRemoteParquetShards row-group offset skipping and bounded top-K sort
+  const shardSpec = [
+    {
+      url: 'r2://edge-parquet/data/multi_int64.parquet',
+      objectKey: 'edge-parquet/data/multi_int64.parquet',
+      sha256: parquetSha,
+      byteSize: parquetBytes.byteLength,
+    },
+  ];
+  const skipped = await queryRemoteParquetShards({
+    shards: shardSpec,
+    objectStore: r2Store,
+    columns: ['big_id', 'score'],
+    offset: 22,
+    limit: 3,
+    deadline: Date.now() + 15_000,
+  });
+  assert.ok(skipped.telemetry.rowGroupsPruned >= 2, `Expected >=2 pruned row groups, got ${skipped.telemetry.rowGroupsPruned}`);
+  assert.equal(skipped.telemetry.rowGroupsScanned, 1);
+  assert.equal(skipped.hasMore, true);
+  assert.deepEqual(exactObjectField(skipped.rows[0], 'big_id'), { $number: '9007199254741015' });
+
+  const sortedTopK = await queryRemoteParquetShards({
+    shards: shardSpec,
+    objectStore: r2Store,
+    columns: ['big_id', 'score'],
+    sort: [{ column: 'score', direction: 'asc' }],
+    offset: 1,
+    limit: 2,
+    deadline: Date.now() + 15_000,
+  });
+  assert.equal(sortedTopK.rows.length, 2);
+  assert.equal(sortedTopK.hasMore, true);
+  assert.deepEqual(exactObjectField(sortedTopK.rows[0], 'score'), { $number: '972' });
+  assert.deepEqual(exactObjectField(sortedTopK.rows[1], 'score'), { $number: '973' });
+
+  // MCP tool schema parity between Python src/ddk/schemas/mcp-tools.schema.json and Viewer /api/mcp
+  const sharedSchema = JSON.parse(
+    readFileSync(resolve(VIEWER_ROOT, '../src/ddk/schemas/mcp-tools.schema.json'), 'utf8'),
+  );
+  const expectedNames = [...sharedSchema.core, ...sharedSchema.search].map((t: any) => t.name);
+  const viewerToolsReply = (await handleMcpRequest(
+    { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
+    {
+      access: c1.catalogService as any,
+      store: c1.catalogService,
+      searchEngine: c1.searchEngine,
+    },
+  )) as any;
+  const viewerTools: any[] = viewerToolsReply.result.tools;
+  assert.deepEqual(
+    viewerTools.map((t) => t.name),
+    expectedNames,
+  );
+  const viewerByName = new Map(viewerTools.map((t) => [t.name, t]));
+  for (const spec of [...sharedSchema.core, ...sharedSchema.search]) {
+    const vt = viewerByName.get(spec.name);
+    assert.ok(vt, `Missing Viewer MCP tool ${spec.name}`);
+    assert.deepEqual(
+      Object.keys(vt.inputSchema.properties).sort(),
+      Object.keys(spec.inputSchema.properties).sort(),
+      `Property mismatch on MCP tool ${spec.name}`,
+    );
+  }
+  assert.deepEqual(viewerByName.get('catalog_read').inputSchema.properties.pointLookup, sharedSchema.core[1].inputSchema.properties.pointLookup);
+  assert.deepEqual(viewerByName.get('catalog_row_action').inputSchema.properties.action, sharedSchema.core[3].inputSchema.properties.action);
+
+  // /api/catalogs/[id]?compact=1 and X-DDK-Compact: 1 defer report.checks while default /api/catalogs/[id] preserves them
+  setTestPlatformContainer(c1);
+  try {
+    const compactRes = await catalogByIdGet({
+      params: { id: 'edge-parquet' },
+      url: new URL('https://viewer.example.org/api/catalogs/edge-parquet?compact=1'),
+      locals: {},
+    } as any);
+    assert.equal(compactRes.status, 200);
+    const compactJson = await compactRes.json();
+    assert.deepEqual(compactJson.report.checks, []);
+    assert.equal(compactJson.report.checksDeferred, true);
+    assert.ok(compactJson.report.checkCount > 0);
+
+    const headerCompactRes = await catalogByIdGet({
+      params: { id: 'edge-parquet' },
+      url: new URL('https://viewer.example.org/api/catalogs/edge-parquet'),
+      request: new Request('https://viewer.example.org/api/catalogs/edge-parquet', {
+        headers: { 'X-DDK-Compact': '1' },
+      }),
+      locals: {},
+    } as any);
+    assert.equal(headerCompactRes.status, 200);
+    const headerCompactJson = await headerCompactRes.json();
+    assert.deepEqual(headerCompactJson.report.checks, []);
+    assert.equal(headerCompactJson.report.checksDeferred, true);
+    assert.equal(headerCompactJson.report.checkCount, compactJson.report.checkCount);
+
+    const fullRes = await catalogByIdGet({
+      params: { id: 'edge-parquet' },
+      url: new URL('https://viewer.example.org/api/catalogs/edge-parquet'),
+      locals: {},
+    } as any);
+    assert.equal(fullRes.status, 200);
+    const fullJson = await fullRes.json();
+    assert.equal(fullJson.report.checks.length, compactJson.report.checkCount);
+    assert.equal(fullJson.report.checksDeferred, undefined);
   } finally {
     setTestPlatformContainer(undefined);
   }

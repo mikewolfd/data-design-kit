@@ -16,6 +16,11 @@ on:
         required: false
         default: ddk-serenedb
         type: string
+      peer_catalogs:
+        description: Optional comma/newline-separated ALIAS=DIR peer catalog bindings
+        required: false
+        default: ''
+        type: string
       rebuild_index:
         description: Force full SereneDB index rebuild even when input URI is unchanged
         required: false
@@ -37,6 +42,11 @@ on:
         description: DigitalOcean Droplet tag running SereneDB
         required: false
         default: ddk-serenedb
+        type: string
+      peer_catalogs:
+        description: Optional comma/newline-separated ALIAS=DIR peer catalog bindings
+        required: false
+        default: ''
         type: string
       rebuild_index:
         description: Force full SereneDB index rebuild
@@ -68,9 +78,20 @@ jobs:
         id: build
         env:
           PROJECT_PATH: ${{ inputs.project_path }}
+          PEER_CATALOGS: ${{ inputs.peer_catalogs }}
         run: |
           mkdir -p dist-catalog
-          uv run ddk catalog build "$PROJECT_PATH" --export serenedb --output dist-catalog
+          PEER_ARGS=()
+          if [[ -n "$PEER_CATALOGS" ]]; then
+            while IFS= read -r entry; do
+              entry="${entry#"${entry%%[![:space:]]*}"}"
+              entry="${entry%"${entry##*[![:space:]]}"}"
+              if [[ -n "$entry" ]]; then
+                PEER_ARGS+=(--peer-catalog "$entry")
+              fi
+            done < <(printf '%s\n' "${PEER_CATALOGS//,/$'\n'}")
+          fi
+          uv run ddk catalog "$PROJECT_PATH" "${PEER_ARGS[@]}" --export serenedb --output dist-catalog
           test -f dist-catalog/catalog.lock.json
           test -f dist-catalog/serenedb.search.json
           LOCK_SHA="$(sha256sum dist-catalog/catalog.lock.json | awk '{print $1}')"
@@ -82,30 +103,63 @@ jobs:
           retention-days: 7
 
   publish-r2:
-    name: 2. Publish Immutable Shards & Lock Pointer to Cloudflare R2
+    name: 2. Publish Immutable Shards & CAS Lock Pointer to Cloudflare R2
     needs: qualify-catalog
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 15
     steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: catalog-bundle-${{ inputs.catalog_prefix }}
           path: dist-catalog/
-      - name: Upload companion artifacts first, then catalog.lock.json pointer
+      - name: Upload immutable companion artifacts first, then CAS swap catalog.lock.json pointer
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_R2_BEARER_TOKEN: ${{ secrets.CLOUDFLARE_R2_BEARER_TOKEN }}
           R2_BUCKET: ${{ vars.DDK_R2_BUCKET_NAME }}
           PREFIX: ${{ inputs.catalog_prefix }}
         run: |
-          for f in dist-catalog/*; do
-            base="$(basename "$f")"
-            if [[ "$base" != "catalog.lock.json" ]]; then
-              npx --yes wrangler@4 r2 object put "${R2_BUCKET}/${PREFIX}/${base}" --file "$f" --remote
-            fi
-          done
-          npx --yes wrangler@4 r2 object put "${R2_BUCKET}/${PREFIX}/catalog.lock.json" --file dist-catalog/catalog.lock.json --remote
+          uv run python - <<'PY'
+          import os
+          from pathlib import Path
+          from ddk.catalog_access import CatalogError
+          from ddk.platform import CloudflareR2StorageAdapter
+
+          adapter = CloudflareR2StorageAdapter(
+              bucket=os.environ["R2_BUCKET"],
+              account_id=os.environ["CLOUDFLARE_ACCOUNT_ID"],
+              bearer_token=os.environ["CLOUDFLARE_R2_BEARER_TOKEN"],
+          )
+          prefix = os.environ["PREFIX"].strip("/")
+          bundle = Path("dist-catalog")
+          for p in sorted(bundle.rglob("*")):
+              if p.is_file() and p.name != "catalog.lock.json":
+                  rel = p.relative_to(bundle).as_posix()
+                  ctype = "application/json" if p.suffix == ".json" else "application/octet-stream"
+                  try:
+                      adapter.put_bytes(f"{prefix}/{rel}", p.read_bytes(), content_type=ctype, if_none_match=True)
+                  except CatalogError as exc:
+                      if exc.code != "CATALOG-REMOTE-CONFLICT":
+                          raise
+          lock_key = f"{prefix}/catalog.lock.json"
+          prior_etag = None
+          try:
+              prior_etag = adapter.head_object(lock_key).get("etag")
+          except CatalogError as exc:
+              if exc.code != "CATALOG-OBJECT-MISSING":
+                  raise
+          lock_bytes = (bundle / "catalog.lock.json").read_bytes()
+          if prior_etag:
+              adapter.put_bytes(lock_key, lock_bytes, content_type="application/json", if_match=prior_etag)
+          else:
+              adapter.put_bytes(lock_key, lock_bytes, content_type="application/json", if_none_match=True)
+          PY
 
   rollout-digitalocean-serenedb:
     name: 3. Discover DigitalOcean Droplet & Atomic SereneDB Index Rollout
@@ -141,9 +195,10 @@ jobs:
           endpoint = container.search_host.resolve_endpoint() or ""
           serene_doc = json.loads(Path("dist-catalog/serenedb.search.json").read_text("utf-8"))
           datasets = serene_doc.get("datasets") or []
-          if datasets:
+          manifest = (serene_doc.get("corpus") or {}).get("manifest") or (datasets[0]["manifest"] if datasets else None)
+          if manifest:
               Path("dist-catalog/dataset.json").write_text(
-                  json.dumps(datasets[0]["manifest"], indent=2) + "\n",
+                  json.dumps(manifest, indent=2) + "\n",
                   encoding="utf-8",
               )
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as gh:

@@ -24,6 +24,7 @@ import {
 } from '../lib/display';
 import { Badge, Facts, Notice, Raw, RecordLink, Section, BlankValuesHelp } from './Primitives';
 import { enumLabel, formatLabel, isRecordResource } from '../lib/content';
+import { getSnapshotIndex } from '../lib/snapshot-index';
 import { ResultTable } from './DataPanel';
 import { EvidenceRecord } from './EvidenceRecord';
 import { exactEqual } from '../domain/exact';
@@ -755,27 +756,10 @@ export function Connections({
         )
         ?.scrollIntoView({ block: 'start' });
   }, [focusedRecipeId, active]);
-  const relationships = snapshot.catalog.relationships.filter(
-    (r) =>
-      r.source.dataset === dataset.alias ||
-      r.source.dataset === dataset.id ||
-      (!r.target.catalog &&
-        (r.target.dataset === dataset.alias || r.target.dataset === dataset.id)),
-  );
-  const concepts = (snapshot.catalog.concepts ?? []).filter((concept) =>
-    concept.fields.some(
-      (field) =>
-        !field.catalog && (field.dataset === dataset.alias || field.dataset === dataset.id),
-    ),
-  );
-  const recipes = snapshot.catalog.recipes.filter(
-    (r) =>
-      Object.values(r.inputs).some(
-        (entry) => typeof entry === 'string' && (entry === dataset.alias || entry === dataset.id),
-      ) ||
-      r.resultDataset === dataset.alias ||
-      r.resultDataset === dataset.id,
-  );
+  const snapIdx = getSnapshotIndex(snapshot);
+  const relationships = snapIdx.relationshipsForDataset(dataset);
+  const concepts = snapIdx.conceptsForDataset(dataset);
+  const recipes = snapIdx.recipesForDataset(dataset);
   const assembly = objectOf(snapshot.catalog.extensions?.['urn:ddk:catalog:assembly']);
   const assessmentScope = objectOf(assembly.relationshipAssessmentScope);
   return (
@@ -803,17 +787,13 @@ export function Connections({
             const peerAlias = outgoing && !r.target.external ? r.target.catalog : undefined;
             const peerInfo = peerAlias ? resolvePeer(snapshot, catalogs, peerAlias) : undefined;
             const otherAlias = outgoing ? r.target.dataset : r.source.dataset;
-            const target = peerAlias
-              ? undefined
-              : snapshot.catalog.datasets.find(
-                  (d) => d.alias === otherAlias || d.id === otherAlias,
-                );
-            const release = snapshot.catalog.releases.find((item) => item.id === releaseId);
-            const targetVersions = snapshot.catalog.versions.filter(
-              (v) =>
-                (v.dataset === target?.alias || v.dataset === target?.id) &&
-                release?.members.includes(v.id),
-            );
+            const target = peerAlias ? undefined : snapIdx.datasetByRef(otherAlias);
+            const release = releaseId ? snapIdx.releasesById.get(releaseId) : undefined;
+            const releaseMemberSet = release ? new Set(release.members) : undefined;
+            const targetVersions =
+              target && releaseMemberSet
+                ? snapIdx.versionsForDataset(target).filter((v) => releaseMemberSet.has(v.id))
+                : [];
             const boundTarget =
               r.scope === 'same_release' &&
               release?.membership === 'complete' &&

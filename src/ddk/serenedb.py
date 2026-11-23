@@ -8,12 +8,13 @@ Cloudflare R2 at zero egress).
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 import json
 import os
 import re
-from typing import Any, Callable
+from typing import Any
 import urllib.error
 from urllib.parse import quote, urlencode, urlsplit
 import urllib.request
@@ -291,6 +292,88 @@ def compile_serenedb_index_sql(
     }
 
 
+def compile_serenedb_corpus_sql(
+    entries: Sequence[Mapping[str, Any]],
+    *,
+    defs: Mapping[str, Any] | None = None,
+) -> str:
+    """Compile a DataFusion ``UNION ALL`` query unifying all disclosed searchable datasets into ``spicyengine``'s schema."""
+    if not entries:
+        return ""
+    selects: list[str] = []
+    for entry in entries:
+        alias = str(entry["dataset"])
+        source_id = str(entry["sourceId"])
+        pk = list(entry.get("primaryKey") or ())
+        manifest = entry["manifest"]
+        input_spec = manifest["input"]
+        kind, location = _validate_input_source(input_spec)
+        if kind == "table":
+            scan_sql = ".".join(_quote_ident(part) for part in location.split("."))
+        else:
+            fn = "read_parquet" if kind == "parquet" else "iceberg_scan"
+            scan_sql = f"{fn}({_quote_literal(location)})"
+
+        fields = manifest.get("fields") or {}
+        schema_props = {
+            p["name"]: p
+            for p in ((defs or {}).get(alias) or {}).get("properties", ())
+            if isinstance(p, dict) and isinstance(p.get("name"), str)
+        }
+
+        if len(pk) == 1:
+            mk_expr = f"CAST({_quote_ident(pk[0])} AS VARCHAR)"
+        else:
+            mk_expr = "(" + " || ':' || ".join(f"CAST({_quote_ident(k)} AS VARCHAR)" for k in pk) + ")"
+
+        text_cols = [c for c in (fields.get("text") or ()) if isinstance(c, str) and c]
+        title_col = fields.get("title") or (text_cols[0] if text_cols else None)
+        title_expr = (
+            f"COALESCE(CAST({_quote_ident(title_col)} AS VARCHAR), '')"
+            if title_col
+            else "CAST(NULL AS VARCHAR)"
+        )
+        if len(text_cols) == 1:
+            body_expr = f"COALESCE(CAST({_quote_ident(text_cols[0])} AS VARCHAR), '')"
+        elif len(text_cols) > 1:
+            cols_sql = ", ".join(f"CAST({_quote_ident(c)} AS VARCHAR)" for c in text_cols)
+            body_expr = f"CONCAT_WS(' ', {cols_sql})"
+        else:
+            body_expr = "''"
+
+        url_col = fields.get("url")
+        url_expr = f"CAST({_quote_ident(url_col)} AS VARCHAR)" if url_col else "CAST(NULL AS VARCHAR)"
+
+        ident_col = fields.get("identifiers")
+        if ident_col:
+            prop_meta = schema_props.get(ident_col) or {}
+            is_arr = prop_meta.get("logicalType") == "array" or "[]" in str(prop_meta.get("physicalType", ""))
+            ident_expr = (
+                _quote_ident(ident_col)
+                if is_arr or not schema_props
+                else f"make_array(CAST({_quote_ident(ident_col)} AS VARCHAR))"
+            )
+        else:
+            ident_expr = "CAST(NULL AS VARCHAR[])"
+
+        date_col = fields.get("date_default")
+        pub_expr = f"CAST({_quote_ident(date_col)} AS TIMESTAMP)" if date_col else "CAST(NULL AS TIMESTAMP)"
+
+        tags_expr = f"make_array({_quote_literal(alias)}, {_quote_literal(source_id)})"
+        cols = [
+            f"{_quote_literal(source_id)} AS {_quote_ident('source_id')}",
+            f"{mk_expr} AS {_quote_ident('member_key')}",
+            f"{title_expr} AS {_quote_ident('title')}",
+            f"{body_expr} AS {_quote_ident('body')}",
+            f"{url_expr} AS {_quote_ident('source_url')}",
+            f"{ident_expr} AS {_quote_ident('identifiers')}",
+            f"{pub_expr} AS {_quote_ident('published')}",
+            f"{tags_expr} AS {_quote_ident('dataset_tags')}",
+        ]
+        selects.append(f"SELECT {', '.join(cols)} FROM {scan_sql}")
+    return "\nUNION ALL\n".join(selects)
+
+
 def serenedb_catalog_document(
     catalog: dict[str, Any],
     *,
@@ -303,6 +386,7 @@ def serenedb_catalog_document(
     base = (r2_base_url or "s3://ddk-catalog").rstrip("/")
 
     entries: list[dict[str, Any]] = []
+    filtered_defs: dict[str, Any] = {}
     for ds in catalog.get("datasets") or ():
         alias = ds["alias"]
         schema = defs.get(alias)
@@ -323,6 +407,7 @@ def serenedb_catalog_document(
         fields = infer_serenedb_fields(filtered_schema)
         if not pk or not fields.get("text"):
             continue
+        filtered_defs[alias] = filtered_schema
         input_source = {"parquet": f"{base}/{alias}/*.parquet"}
         manifest = compile_serenedb_dataset_manifest(ds, filtered_schema, input_source=input_source)
         ddl = compile_serenedb_index_sql(alias, filtered_schema, input_source=input_source)
@@ -335,7 +420,7 @@ def serenedb_catalog_document(
             "ddl": ddl,
         })
 
-    return {
+    doc: dict[str, Any] = {
         "schemaVersion": "ddk-serenedb-export-v1",
         "catalogId": catalog["id"],
         "catalogVersion": catalog["version"],
@@ -343,6 +428,26 @@ def serenedb_catalog_document(
         "adapter": SERENEDB_ADAPTER,
         "datasets": entries,
     }
+    if entries:
+        corpus_parquet_uri = f"{base}/_serenedb/corpus.parquet"
+        corpus_label = str(catalog.get("title") or catalog.get("id") or "Search corpus").strip()[:200] or "Search corpus"
+        doc["corpus"] = {
+            "parquetUri": corpus_parquet_uri,
+            "sql": compile_serenedb_corpus_sql(entries, defs=filtered_defs),
+            "sources": [entry["sourceId"] for entry in entries],
+            "manifest": {
+                "input": {"parquet": corpus_parquet_uri},
+                "label": corpus_label,
+                "fields": {
+                    "title": "title",
+                    "text": ["body"],
+                    "url": "source_url",
+                    "identifiers": "identifiers",
+                    "date_default": "published",
+                },
+            },
+        }
+    return doc
 
 
 def decode_member_key(member_key: str, pk_fields: list[tuple[str, str | None]]) -> dict[str, Any]:

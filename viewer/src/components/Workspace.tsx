@@ -215,7 +215,12 @@ export default function Workspace({
     setSourceFilter('');
     setFacets({});
     setLimit(40);
-    request<CatalogSnapshot>(`/api/catalogs/${encodeURIComponent(route.catalog)}`, abort.signal)
+    request<CatalogSnapshot>(
+      `/api/catalogs/${encodeURIComponent(route.catalog)}`,
+      abort.signal,
+      undefined,
+      { 'X-DDK-Compact': '1' },
+    )
       .then((s) => {
         if (abort.signal.aborted) return;
         if (route.digest && route.digest !== s.identity.catalogSha256)
@@ -291,30 +296,42 @@ export default function Workspace({
     }
     return map;
   }, [snapshot]);
-  const baseMatchingItems = discovery.filter((item) => {
-    const recordState = item.access.state;
-    return (
-      item.searchRank(route.search) >= 0 &&
-      (!sourceFilter || item.sourceIds.includes(sourceFilter)) &&
-      (availability === 'all' ||
-        (availability === 'available'
-          ? recordState === 'available'
-          : availability === 'unknown'
-            ? recordState === 'unknown'
-            : recordState !== 'available' && recordState !== 'unknown'))
-    );
-  });
-  const filteredItems = baseMatchingItems.filter(
-    (item) => !route.layer || layerByDatasetId.get(item.dataset.id) === route.layer,
+  const baseMatchingItems = useMemo(
+    () =>
+      discovery.filter((item) => {
+        const recordState = item.access.state;
+        return (
+          item.searchRank(route.search) >= 0 &&
+          (!sourceFilter || item.sourceIds.includes(sourceFilter)) &&
+          (availability === 'all' ||
+            (availability === 'available'
+              ? recordState === 'available'
+              : availability === 'unknown'
+                ? recordState === 'unknown'
+                : recordState !== 'available' && recordState !== 'unknown'))
+        );
+      }),
+    [discovery, route.search, sourceFilter, availability],
   );
-  const datasets = filteredItems
-    .filter((item) => matchesFacets(item, facets))
-    .sort((a, b) => a.searchRank(route.search) - b.searchRank(route.search));
+  const filteredItems = useMemo(
+    () =>
+      baseMatchingItems.filter(
+        (item) => !route.layer || layerByDatasetId.get(item.dataset.id) === route.layer,
+      ),
+    [baseMatchingItems, route.layer, layerByDatasetId],
+  );
+  const datasets = useMemo(
+    () =>
+      filteredItems
+        .filter((item) => matchesFacets(item, facets))
+        .sort((a, b) => a.searchRank(route.search) - b.searchRank(route.search)),
+    [filteredItems, facets, route.search],
+  );
   const metadata = snapshot ? publisherMetadata(snapshot) : undefined;
   const hasStart = !!metadata?.workflows.length;
   const isDataMapView = route.view === 'datamap';
   const showStart = !isDataMapView && hasStart && !route.dataset && route.tab === 'Overview';
-  const hasSourceLinks = discovery.some((item) => item.sourceIds.length > 0);
+  const hasSourceLinks = useMemo(() => discovery.some((item) => item.sourceIds.length > 0), [discovery]);
   const openStart = () =>
     navigate({
       dataset: '',
@@ -332,11 +349,14 @@ export default function Workspace({
     setRoute(routeFromUrl(defaultView));
     setExportOpen(false);
   }
-  const titleCounts = new Map<string, number>();
-  for (const item of snapshot?.catalog.datasets ?? []) {
-    const title = titleOf(item);
-    titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1);
-  }
+  const titleCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of snapshot?.catalog.datasets ?? []) {
+      const title = titleOf(item);
+      counts.set(title, (counts.get(title) ?? 0) + 1);
+    }
+    return counts;
+  }, [snapshot]);
   const { description, technicalDescription, coverageNote, summary } =
     snapshot && dataset ? datasetIntroduction(snapshot, dataset) : {};
   const exampleDataset =

@@ -6,6 +6,7 @@ import type {
   ExactValue,
 } from '../domain/types';
 import { formatExactValue } from '../domain/exact';
+import { getSnapshotIndex } from './snapshot-index';
 
 export const textValue = (value: unknown): string => {
   if (value === undefined) return 'Not recorded';
@@ -27,33 +28,16 @@ export const titleOf = (dataset: CatalogDataset) => {
   return dataset.title || words(dataset.alias);
 };
 export const versionsOf = (snapshot: CatalogSnapshot, dataset: CatalogDataset) =>
-  snapshot.catalog.versions.filter((v) => v.dataset === dataset.alias || v.dataset === dataset.id);
+  [...getSnapshotIndex(snapshot).versionsForDataset(dataset)];
 export function selectedVersion(
   snapshot: CatalogSnapshot,
   dataset: CatalogDataset,
 ): CatalogVersion | undefined {
-  const { catalog } = snapshot;
-  if (!catalog.currentSelection) return undefined;
-  const versions = versionsOf(snapshot, dataset);
-  const matches = catalog.selections
-    .filter(
-      (s) =>
-        s.authority === catalog.currentSelection!.authority &&
-        s.purpose === catalog.currentSelection!.purpose,
-    )
-    .map((selection) => ({
-      selection,
-      versions: versions.filter((v) =>
-        catalog.releases.find((r) => r.id === selection.release)?.members.includes(v.id),
-      ),
-    }))
-    .filter((match) => match.versions.length > 0);
-  return matches.length === 1 && matches[0].versions.length === 1
-    ? matches[0].versions[0]
-    : undefined;
+  return getSnapshotIndex(snapshot).selectedVersionForDataset(dataset);
 }
 export function releaseFor(snapshot: CatalogSnapshot, versionId?: string) {
-  const releases = snapshot.catalog.releases.filter((r) => r.members.includes(versionId ?? ''));
+  if (!versionId) return undefined;
+  const releases = getSnapshotIndex(snapshot).releasesByVersion.get(versionId) ?? [];
   return releases.length === 1 && releases[0].membership === 'complete' ? releases[0] : undefined;
 }
 export function objectOf(value: unknown): Record<string, unknown> {
