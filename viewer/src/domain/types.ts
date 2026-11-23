@@ -358,6 +358,16 @@ export type CatalogReport = {
   limits: Record<string, unknown>;
   [key: string]: unknown;
 };
+export type CatalogIcebergSnapshotPin = {
+  tableName?: string;
+  tableUuid?: string;
+  metadataLocation: string;
+  metadataSha256: string;
+  snapshotId: number;
+  schemaId: number;
+  manifestList: string;
+  remoteKey?: string;
+};
 export type CatalogLock = {
   specVersion: '0.1';
   kind: 'lock';
@@ -367,6 +377,7 @@ export type CatalogLock = {
   files: { path: string; sha256: string; role: string; identity?: string }[];
   tools: Record<string, unknown>;
   standards: Record<string, string>;
+  icebergSnapshots?: CatalogIcebergSnapshotPin[];
   extensions?: Record<string, unknown>;
   catalogOptions?: { audience: 'public' | 'local'; exports: string[]; [key: string]: unknown };
 };
@@ -394,6 +405,7 @@ export type CatalogSnapshot = CatalogSummary & {
     query: boolean;
     sql?: boolean;
     evidence?: boolean;
+    search?: boolean;
     readDatasetIds?: readonly string[];
     queryRecipeIds?: readonly string[];
     description?: string;

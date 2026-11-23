@@ -1,0 +1,208 @@
+name: Deploy Cloudflare R2 + DigitalOcean SereneDB + Worker
+
+on:
+  workflow_call:
+    inputs:
+      project_path:
+        description: Path to project.ddk.json
+        required: true
+        type: string
+      catalog_prefix:
+        description: Owned prefix inside Cloudflare R2 bucket (e.g. spicycongress or spicygov)
+        required: true
+        type: string
+      droplet_tag:
+        description: DigitalOcean Droplet tag running SereneDB (spicyengine)
+        required: false
+        default: ddk-serenedb
+        type: string
+      rebuild_index:
+        description: Force full SereneDB index rebuild even when input URI is unchanged
+        required: false
+        default: false
+        type: boolean
+  workflow_dispatch:
+    inputs:
+      project_path:
+        description: Path to project.ddk.json
+        required: true
+        default: examples/minimal/project.ddk.json
+        type: string
+      catalog_prefix:
+        description: Owned prefix inside Cloudflare R2 bucket
+        required: true
+        default: ddk-minimal
+        type: string
+      droplet_tag:
+        description: DigitalOcean Droplet tag running SereneDB
+        required: false
+        default: ddk-serenedb
+        type: string
+      rebuild_index:
+        description: Force full SereneDB index rebuild
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ inputs.catalog_prefix }}
+  cancel-in-progress: false
+
+jobs:
+  qualify-catalog:
+    name: 1. Build Catalog, Verify Lock & Compile SereneDB Export
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      lock_sha256: ${{ steps.build.outputs.lock_sha256 }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - name: Build catalog with SereneDB search manifest
+        id: build
+        env:
+          PROJECT_PATH: ${{ inputs.project_path }}
+        run: |
+          mkdir -p dist-catalog
+          uv run ddk catalog build "$PROJECT_PATH" --export serenedb --output dist-catalog
+          test -f dist-catalog/catalog.lock.json
+          test -f dist-catalog/serenedb.search.json
+          LOCK_SHA="$(sha256sum dist-catalog/catalog.lock.json | awk '{print $1}')"
+          echo "lock_sha256=${LOCK_SHA}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: catalog-bundle-${{ inputs.catalog_prefix }}
+          path: dist-catalog/
+          retention-days: 7
+
+  publish-r2:
+    name: 2. Publish Immutable Shards & Lock Pointer to Cloudflare R2
+    needs: qualify-catalog
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: catalog-bundle-${{ inputs.catalog_prefix }}
+          path: dist-catalog/
+      - name: Upload companion artifacts first, then catalog.lock.json pointer
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          R2_BUCKET: ${{ vars.DDK_R2_BUCKET_NAME }}
+          PREFIX: ${{ inputs.catalog_prefix }}
+        run: |
+          for f in dist-catalog/*; do
+            base="$(basename "$f")"
+            if [[ "$base" != "catalog.lock.json" ]]; then
+              npx --yes wrangler@4 r2 object put "${R2_BUCKET}/${PREFIX}/${base}" --file "$f" --remote
+            fi
+          done
+          npx --yes wrangler@4 r2 object put "${R2_BUCKET}/${PREFIX}/catalog.lock.json" --file dist-catalog/catalog.lock.json --remote
+
+  rollout-digitalocean-serenedb:
+    name: 3. Discover DigitalOcean Droplet & Atomic SereneDB Index Rollout
+    needs: [qualify-catalog, publish-r2]
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 20
+    outputs:
+      serenedb_endpoint: ${{ steps.discover.outputs.serenedb_endpoint }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
+      - run: uv sync --frozen
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: catalog-bundle-${{ inputs.catalog_prefix }}
+          path: dist-catalog/
+      - name: Resolve DigitalOcean Droplet via DDK SearchHostPort DI adapter
+        id: discover
+        env:
+          DIGITALOCEAN_TOKEN: ${{ secrets.DIGITALOCEAN_TOKEN }}
+          DO_DROPLET_ID: ${{ vars.DO_DROPLET_ID }}
+          DO_DROPLET_TAG: ${{ inputs.droplet_tag }}
+          DDK_SERENEDB_URL: ${{ vars.DDK_SERENEDB_URL }}
+        run: |
+          uv run python - <<'PY'
+          import json, os
+          from pathlib import Path
+          from ddk.platform import create_platform_container
+
+          container = create_platform_container(search_host_provider="digitalocean")
+          info = container.search_host.describe_host()
+          endpoint = container.search_host.resolve_endpoint() or ""
+          serene_doc = json.loads(Path("dist-catalog/serenedb.search.json").read_text("utf-8"))
+          datasets = serene_doc.get("datasets") or []
+          if datasets:
+              Path("dist-catalog/dataset.json").write_text(
+                  json.dumps(datasets[0]["manifest"], indent=2) + "\n",
+                  encoding="utf-8",
+              )
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as gh:
+              gh.write(f"droplet_ip={info.get('publicIpv4') or ''}\n")
+              gh.write(f"serenedb_endpoint={endpoint}\n")
+          PY
+      - name: Push dataset manifest & execute atomic SereneDB rollout over SSH
+        if: steps.discover.outputs.droplet_ip != ''
+        env:
+          DROPLET_IP: ${{ steps.discover.outputs.droplet_ip }}
+          DO_SSH_USER: ${{ vars.DO_SSH_USER || 'root' }}
+          DO_SSH_PRIVATE_KEY: ${{ secrets.DO_SSH_PRIVATE_KEY }}
+          DO_SSH_KNOWN_HOSTS: ${{ secrets.DO_SSH_KNOWN_HOSTS }}
+          LOCK_SHA: ${{ needs.qualify-catalog.outputs.lock_sha256 }}
+          REBUILD: ${{ inputs.rebuild_index }}
+        run: |
+          install -m 0700 -d ~/.ssh
+          printf '%s\n' "$DO_SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          chmod 0600 ~/.ssh/id_ed25519
+          printf '%s\n' "$DO_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 0644 ~/.ssh/known_hosts
+          if [[ -f dist-catalog/dataset.json ]]; then
+            scp dist-catalog/dataset.json deploy/digitalocean/rollout-serenedb.sh \
+              "${DO_SSH_USER}@${DROPLET_IP}:/var/lib/spicyengine/releases/"
+            REBUILD_ARG=""
+            if [[ "$REBUILD" == "true" ]]; then
+              REBUILD_ARG="--rebuild"
+            fi
+            ssh "${DO_SSH_USER}@${DROPLET_IP}" \
+              "bash /var/lib/spicyengine/releases/rollout-serenedb.sh --dataset-manifest /var/lib/spicyengine/releases/dataset.json --lock-sha256 '${LOCK_SHA}' ${REBUILD_ARG}"
+          fi
+
+  deploy-worker:
+    name: 4. Deploy Cloudflare Worker Pinned to Lock & SereneDB Endpoint
+    needs: [qualify-catalog, publish-r2, rollout-digitalocean-serenedb]
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: viewer/package-lock.json
+      - run: npm --prefix viewer ci
+      - run: npm --prefix viewer run build
+      - name: Deploy Worker via Wrangler
+        working-directory: viewer
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          LOCK_SHA: ${{ needs.qualify-catalog.outputs.lock_sha256 }}
+          PREFIX: ${{ inputs.catalog_prefix }}
+          SERENEDB_ENDPOINT: ${{ needs.rollout-digitalocean-serenedb.outputs.serenedb_endpoint }}
+        run: |
+          REG_JSON="$(jq -cn --arg id "$PREFIX" --arg prefix "$PREFIX" --arg sha "$LOCK_SHA" '[{id:$id,prefix:$prefix,lockSha256:$sha}]')"
+          npx --yes wrangler@4 deploy \
+            --var "DDK_PLATFORM:cloudflare" \
+            --var "DDK_SEARCH_HOST:digitalocean" \
+            --var "DDK_SERENEDB_URL:${SERENEDB_ENDPOINT}" \
+            --var "DDK_CATALOG_REGISTRATIONS:${REG_JSON}"

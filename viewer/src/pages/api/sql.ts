@@ -1,5 +1,9 @@
 import type { APIRoute } from 'astro';
-import { access } from '../../server/registry';
+import { resolveRequestContainer } from '../../server/container';
 import { body, json, withApi } from '../../server/http';
-export const POST: APIRoute = ({ request }) =>
-  withApi(async () => json(await access.sql(await body(request))));
+
+export const POST: APIRoute = ({ request, locals }) =>
+  withApi(async () => {
+    const { catalogService } = await resolveRequestContainer(locals);
+    return json(await catalogService.sql(await body(request)));
+  });

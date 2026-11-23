@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, 'refactor/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    name: Python Core, Cloudflare DI & SereneDB Adapter
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
+        with:
+          enable-cache: true
+          python-version: '3.12'
+      - run: uv sync --frozen
+      - name: Run Python test suite
+        run: uv run pytest tests/ -p no:cacheprovider -q
+
+  viewer:
+    name: Viewer Unit Tests, Cloudflare Worker Build & Node Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: viewer/package-lock.json
+      - run: npm --prefix viewer ci
+      - name: Run Viewer TypeScript unit tests (Cloudflare R2 + DigitalOcean SereneDB DI)
+        run: npm --prefix viewer test
+      - name: Build default Cloudflare Worker bundle
+        run: npm --prefix viewer run build
+      - name: Build Node standalone bundle
+        run: npm --prefix viewer run build:node
+
+  browser:
+    name: Viewer Playwright Accessibility & UI Suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: viewer/package-lock.json
+      - run: npm --prefix viewer ci
+      - run: npx --prefix viewer playwright install --with-deps chromium
+      - run: npm --prefix viewer run build:node
+      - name: Run Playwright browser suite
+        working-directory: viewer
+        env:
+          PLAYWRIGHT_AUTO_SERVER: '1'
+        run: npx playwright test

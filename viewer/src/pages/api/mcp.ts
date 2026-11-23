@@ -8,10 +8,12 @@ import {
   type JSONRPCMessage,
 } from '@modelcontextprotocol/sdk/types.js';
 import type { CatalogDataset, CatalogRecipe, CatalogSnapshot, ExactBinding } from '../../domain/types';
-import { disclosedDatasetColumns, type CatalogAccess } from '../../server/access';
-import { ViewerError, type CatalogStore } from '../../server/catalog-store';
+import type { CatalogAccess } from '../../server/access';
+import type { CatalogStore } from '../../server/catalog-store';
+import { resolveRequestContainer } from '../../server/container';
 import { body, json, withApi } from '../../server/http';
-import { access, store } from '../../server/registry';
+import type { SearchEnginePort, SereneDbSearchRequestInput } from '../../server/ports';
+import { ViewerError, disclosedDatasetColumns, isHttpErrorLike } from '../../server/shared';
 
 export interface McpDeps {
   access: Pick<CatalogAccess, 'read' | 'query' | 'sql'> & {
@@ -20,6 +22,7 @@ export interface McpDeps {
     availabilitySummary?: CatalogAccess['availabilitySummary'];
   };
   store: Pick<CatalogStore, 'list' | 'snapshot'>;
+  searchEngine?: SearchEnginePort;
 }
 
 export const MCP_TOOLS = [
@@ -749,14 +752,66 @@ async function resolveRowActionArguments(
   };
 }
 
+export const MCP_SEARCH_TOOLS = [
+  {
+    name: 'catalog_search',
+    description:
+      'Execute BM25 / exact-phrase / identifier / hybrid full-text search via SereneDB (spicyengine), returning ranked snippets and disclosed compound-key record locators.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        catalogId: { type: 'string' },
+        dataset: { type: 'string' },
+        query: { type: 'string' },
+        identifier: { type: 'string' },
+        limit: { type: 'integer', minimum: 1, maximum: 100 },
+        page: { type: 'integer', minimum: 1 },
+        sort: { type: 'string' },
+        must: { type: 'array', items: { type: 'string' } },
+        matching: { type: 'string' },
+        date_from: { type: 'string' },
+        date_to: { type: 'string' },
+        filters: { type: 'object' },
+        configVersion: { type: 'string' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'catalog_facets',
+    description:
+      'Compute faceted value distributions for a SereneDB full-text search query across disclosed catalog fields.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        catalogId: { type: 'string' },
+        dataset: { type: 'string' },
+        query: { type: 'string' },
+        identifier: { type: 'string' },
+        must: { type: 'array', items: { type: 'string' } },
+        matching: { type: 'string' },
+        date_from: { type: 'string' },
+        date_to: { type: 'string' },
+        filters: { type: 'object' },
+        configVersion: { type: 'string' },
+      },
+      additionalProperties: false,
+    },
+  },
+] as const;
+
 export function createCatalogMcpServer(deps: McpDeps): Server {
   const server = new Server(
     { name: 'ddk-catalog-mcp', version: '0.1.0' },
     { capabilities: { tools: {} } },
   );
 
+  const activeTools = deps.searchEngine?.isConfigured()
+    ? [...MCP_TOOLS, ...MCP_SEARCH_TOOLS]
+    : MCP_TOOLS;
+
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: MCP_TOOLS.map((tool) => ({ ...tool })),
+    tools: activeTools.map((tool) => ({ ...tool })),
   }));
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
@@ -850,6 +905,34 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         }
         const actionReq = await resolveRowActionArguments(args, deps);
         toolOutput = await deps.access.rowAction(actionReq);
+      } else if (toolName === 'catalog_search') {
+        if (!deps.searchEngine?.isConfigured()) {
+          throw new ViewerError(
+            'search_unavailable',
+            'SereneDB search is not configured on this instance.',
+            503,
+          );
+        }
+        const rawCatalogId = typeof args.catalogId === 'string' ? args.catalogId.trim() : '';
+        const resolved = rawCatalogId ? await resolveCatalogSnapshot(deps, rawCatalogId) : undefined;
+        toolOutput = await deps.searchEngine.search(args as SereneDbSearchRequestInput, {
+          snapshot: resolved?.snapshot,
+          audience: resolved?.snapshot?.audience,
+        });
+      } else if (toolName === 'catalog_facets') {
+        if (!deps.searchEngine?.isConfigured()) {
+          throw new ViewerError(
+            'search_unavailable',
+            'SereneDB search is not configured on this instance.',
+            503,
+          );
+        }
+        const rawCatalogId = typeof args.catalogId === 'string' ? args.catalogId.trim() : '';
+        const resolved = rawCatalogId ? await resolveCatalogSnapshot(deps, rawCatalogId) : undefined;
+        toolOutput = await deps.searchEngine.facets(args as SereneDbSearchRequestInput, {
+          snapshot: resolved?.snapshot,
+          audience: resolved?.snapshot?.audience,
+        });
       } else {
         throw rpcError(ErrorCode.MethodNotFound, `Unknown MCP tool: ${String(toolName)}`);
       }
@@ -864,7 +947,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         structuredContent: structured,
       };
     } catch (error) {
-      if (error instanceof ViewerError) {
+      if (isHttpErrorLike(error)) {
         throw rpcError(-32000, error.message, {
           viewerCode: error.code,
           status: error.status,
@@ -962,5 +1045,14 @@ export async function handleMcpRequest(
   }
 }
 
-export const POST: APIRoute = ({ request }) =>
-  withApi(async () => json(await handleMcpRequest(await body(request), { access, store })));
+export const POST: APIRoute = ({ request, locals }) =>
+  withApi(async () => {
+    const container = await resolveRequestContainer(locals);
+    return json(
+      await handleMcpRequest(await body(request), {
+        access: container.catalogService as unknown as McpDeps['access'],
+        store: container.catalogService,
+        searchEngine: container.searchEngine,
+      }),
+    );
+  });

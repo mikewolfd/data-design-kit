@@ -1,0 +1,25 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "ddk-viewer",
+  "compatibility_date": "2026-03-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "vars": {
+    "DDK_PLATFORM": "cloudflare",
+    "DDK_VIEWER_AUDIENCE": "public"
+    // Point DDK_SERENEDB_URL at your remote SereneDB (spicyengine) VM / DigitalOcean Droplet
+    // over HTTPS or a Cloudflare Zero Trust Tunnel (reads Parquet/Iceberg from R2 at $0 egress):
+    // "DDK_SERENEDB_URL": "https://search.example.org"
+    //
+    // Configure secrets via `wrangler secret put` (never commit tokens to wrangler.jsonc):
+    //   wrangler secret put DDK_SERENEDB_TOKEN
+    //   wrangler secret put CF_ACCESS_CLIENT_ID
+    //   wrangler secret put CF_ACCESS_CLIENT_SECRET
+  }
+  // Bind your Cloudflare R2 bucket for zero-egress edge catalog & Hyparquet range reads:
+  // "r2_buckets": [
+  //   {
+  //     "binding": "DDK_R2_BUCKET",
+  //     "bucket_name": "ddk-catalog"
+  //   }
+  // ]
+}

@@ -112,6 +112,43 @@ class RemoteDestination:
         }
 
 
+def cloudflare_r2_destination(
+    account_id: str,
+    bucket: str,
+    prefix: str,
+    *,
+    access_key_env: str = "R2_ACCESS_KEY_ID",
+    secret_key_env: str = "R2_SECRET_ACCESS_KEY",
+    public_base_url: str | None = None,
+    release_prefix: str = "releases",
+    pointer_key: str = "current.json",
+) -> RemoteDestination:
+    """Construct a default Cloudflare R2 ``RemoteDestination`` without inline secrets."""
+    acct = (account_id or "").strip()
+    bkt = (bucket or "").strip().strip("/")
+    pfx = (prefix or "").strip().strip("/")
+    _need(bool(acct) and "/" not in acct, "Cloudflare R2 destination requires a valid account_id")
+    _need(bool(bkt) and "/" not in bkt, "Cloudflare R2 destination requires a valid bucket")
+    _need(bool(pfx), "Cloudflare R2 destination requires a nonempty prefix")
+    props: dict[str, str] = {
+        "endpoint": f"https://{acct}.r2.cloudflarestorage.com",
+        "region": "auto",
+        "provider": "cloudflare-r2",
+    }
+    if public_base_url:
+        props["public_base_url"] = public_base_url.rstrip("/")
+    return RemoteDestination(
+        owned_prefix=f"s3://{bkt}/{pfx}",
+        properties=props,
+        secret_env={
+            "access_key_id": access_key_env,
+            "secret_access_key": secret_key_env,
+        },
+        release_prefix=release_prefix,
+        pointer_key=pointer_key,
+    )
+
+
 @dataclass(frozen=True)
 class ExpectedPointer:
     """Optimistic concurrency precondition on the live CAS pointer."""

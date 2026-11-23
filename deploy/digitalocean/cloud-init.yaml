@@ -1,0 +1,69 @@
+#cloud-config
+# DigitalOcean Droplet cloud-init template for DDK SereneDB (spicyengine)
+# Reads immutable Parquet / Apache Iceberg v2 tables from Cloudflare R2 at $0 egress
+# and serves /v1/catalogs, /v1/search, /v1/facets, /v1/record behind Cloudflare Tunnel or TLS.
+
+package_update: true
+package_upgrade: true
+packages:
+  - ca-certificates
+  - curl
+  - docker.io
+  - docker-compose-v2
+  - jq
+  - ufw
+
+users:
+  - name: serenedb
+    system: true
+    home: /var/lib/spicyengine
+    shell: /usr/sbin/nologin
+    groups: [docker]
+
+write_files:
+  - path: /etc/spicyengine/spicyengine.env.example
+    permissions: '0600'
+    content: |
+      SPICYENGINE_STATE_DIR=/var/lib/spicyengine/runtime
+      SPICYENGINE_PORT=17910
+      COMPOSE_PROJECT_NAME=ddk-serenedb
+      # Generate with: openssl rand -hex 32 -> /etc/spicyengine/spicyengine.env
+      SPICYENGINE_DATABASE_PASSWORD=CHANGE_ME
+      # Optional Cloudflare R2 read-only credentials when bucket is private:
+      # R2_ACCESS_KEY_ID=CHANGE_ME
+      # R2_SECRET_ACCESS_KEY=CHANGE_ME
+
+  - path: /etc/systemd/system/spicyengine-serve.service
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=DDK SereneDB (spicyengine) HTTP Search API
+      After=network-online.target docker.service
+      Wants=network-online.target
+      Requires=docker.service
+
+      [Service]
+      Type=simple
+      User=serenedb
+      Group=docker
+      WorkingDirectory=/var/lib/spicyengine
+      EnvironmentFile=/etc/spicyengine/spicyengine.env
+      ExecStart=/usr/local/bin/uv run --project /opt/spicyengine spicyengine serve --port 8090
+      Restart=on-failure
+      RestartSec=3
+      NoNewPrivileges=true
+      ProtectSystem=strict
+      ReadWritePaths=/var/lib/spicyengine
+
+      [Install]
+      WantedBy=multi-user.target
+
+runcmd:
+  - mkdir -p /var/lib/spicyengine/runtime /var/lib/spicyengine/data /var/lib/spicyengine/releases /etc/spicyengine
+  - chown -R serenedb:docker /var/lib/spicyengine
+  - ufw default deny incoming
+  - ufw default allow outgoing
+  - ufw allow OpenSSH
+  - ufw --force enable
+  - curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh
+  - systemctl daemon-reload

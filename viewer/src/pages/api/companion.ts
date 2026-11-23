@@ -1,10 +1,12 @@
 import type { APIRoute } from 'astro';
-import { store } from '../../server/registry';
+import { resolveRequestContainer } from '../../server/container';
 import { withApi } from '../../server/http';
-export const GET: APIRoute = ({ url }) =>
+
+export const GET: APIRoute = ({ url, locals }) =>
   withApi(async () => {
+    const { catalogService } = await resolveRequestContainer(locals);
     const path = url.searchParams.get('path') ?? '';
-    const bytes = await store.companion(
+    const bytes = await catalogService.companion(
       url.searchParams.get('catalogId') ?? '',
       url.searchParams.get('catalogSha256') ?? '',
       path,

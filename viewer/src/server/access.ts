@@ -392,67 +392,8 @@ function projectExactRow(row: ExactObject, columns?: readonly string[]): ExactOb
   return out as ExactObject;
 }
 
-export function disclosedDatasetColumns(
-  snapshot: CatalogSnapshot,
-  datasetId: string,
-): string[] | undefined {
-  const ds = snapshot.catalog.datasets.find((d) => d.id === datasetId || d.alias === datasetId);
-  if (!ds) return undefined;
-  const dsAny = ds as Record<string, unknown>;
-  if (dsAny.disclosure === 'withheld') return [];
-  const assembly = (snapshot.catalog.extensions?.['urn:ddk:catalog:assembly'] ?? {}) as Record<
-    string,
-    unknown
-  >;
-  const disclosedPathsMap = isObject(assembly.disclosedDefinitionPaths)
-    ? (assembly.disclosedDefinitionPaths as Record<string, unknown>)
-    : undefined;
-  const hasDisclosedPaths = disclosedPathsMap !== undefined;
-  const def = snapshot.definitions?.[ds.alias] as Record<string, unknown> | undefined;
-  const withheld = new Set<string>();
-  for (const src of [dsAny.withheldColumns, def?.withheldColumns]) {
-    if (Array.isArray(src)) {
-      for (const col of src) {
-        if (typeof col === 'string' && col.length > 0) withheld.add(col);
-      }
-    }
-  }
-  const props = Array.isArray(def?.properties) ? def.properties : undefined;
-  const propNames = props
-    ? props
-        .map((p) => (isObject(p) && typeof p.name === 'string' ? p.name : ''))
-        .filter((name) => name.length > 0)
-    : undefined;
-
-  if (snapshot.audience === 'public' && disclosedPathsMap) {
-    const rawPaths = disclosedPathsMap[ds.alias];
-    if (!Array.isArray(rawPaths)) return [];
-    const allowedSet = propNames ? new Set(propNames) : undefined;
-    const cols: string[] = [];
-    for (const item of rawPaths) {
-      if (
-        Array.isArray(item) &&
-        item.length === 1 &&
-        isObject(item[0]) &&
-        typeof item[0].field === 'string'
-      ) {
-        const name = item[0].field;
-        if ((!allowedSet || allowedSet.has(name)) && !withheld.has(name)) {
-          cols.push(name);
-        }
-      }
-    }
-    return cols;
-  }
-
-  if (!hasDisclosedPaths && withheld.size === 0) return undefined;
-
-  if (propNames && propNames.length > 0) {
-    return propNames.filter((name) => !withheld.has(name));
-  }
-  if (hasDisclosedPaths) return [];
-  return undefined;
-}
+import { disclosedDatasetColumns } from './shared';
+export { disclosedDatasetColumns };
 
 function withheldDatasetColumns(snapshot: CatalogSnapshot, datasetId: string): Set<string> {
   const ds = snapshot.catalog.datasets.find((d) => d.id === datasetId || d.alias === datasetId);

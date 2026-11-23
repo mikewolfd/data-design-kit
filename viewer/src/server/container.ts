@@ -1,0 +1,202 @@
+import {
+  CloudflareEdgeCatalogService,
+  CloudflareR2ObjectStore,
+  parseCloudflareRegistrations,
+  type CloudflareCatalogRegistrationConfig,
+} from './cloudflare-platform';
+import { DigitalOceanDropletSearchHost, LocalSearchHost } from './digitalocean-host';
+import type {
+  CatalogServicePort,
+  CloudflareWorkerEnv,
+  ObjectByteStorePort,
+  SearchEnginePort,
+  SearchHostPort,
+  ViewerPlatformContainer,
+} from './ports';
+import { getCloudflareWorkerEnv, loadNodeCatalogService } from './runtime-target';
+import { SereneDbSearchClient } from './serenedb-search';
+
+export interface CreatePlatformContainerOptions {
+  /** Edge/storage provider; **defaults to `'cloudflare'`** across DDK. */
+  provider?: 'cloudflare' | 'node-local';
+  /** Search compute host provider; **defaults to `'digitalocean'`** (SereneDB Droplet). */
+  searchHostProvider?: 'digitalocean' | 'local';
+  env?: CloudflareWorkerEnv;
+  registrations?: readonly CloudflareCatalogRegistrationConfig[];
+  objectStore?: ObjectByteStorePort;
+  searchHost?: SearchHostPort;
+  catalogService?: CatalogServicePort;
+  searchEngine?: SearchEnginePort;
+  fetchImpl?: typeof fetch;
+}
+
+function envFromProcess(): CloudflareWorkerEnv {
+  const proc = (globalThis as any).process;
+  if (!proc?.env) return {};
+  return proc.env as CloudflareWorkerEnv;
+}
+
+export function createSereneDbSearchFromEnv(
+  env: CloudflareWorkerEnv = {},
+  fetchImpl?: typeof fetch,
+): SereneDbSearchClient {
+  const baseUrl =
+    (typeof env.DDK_SERENEDB_URL === 'string' && env.DDK_SERENEDB_URL.trim()) ||
+    (typeof env.SERENEDB_URL === 'string' && env.SERENEDB_URL.trim()) ||
+    undefined;
+  const timeoutRaw =
+    typeof env.DDK_SERENEDB_TIMEOUT_MS === 'string' ? Number(env.DDK_SERENEDB_TIMEOUT_MS) : NaN;
+  return new SereneDbSearchClient({
+    baseUrl,
+    serviceBinding: env.SERENEDB,
+    bearerToken:
+      typeof env.DDK_SERENEDB_TOKEN === 'string' ? env.DDK_SERENEDB_TOKEN : undefined,
+    cfAccessClientId:
+      typeof env.CF_ACCESS_CLIENT_ID === 'string' ? env.CF_ACCESS_CLIENT_ID : undefined,
+    cfAccessClientSecret:
+      typeof env.CF_ACCESS_CLIENT_SECRET === 'string' ? env.CF_ACCESS_CLIENT_SECRET : undefined,
+    timeoutMs: Number.isFinite(timeoutRaw) && timeoutRaw > 0 ? timeoutRaw : 10_000,
+    fetchImpl,
+  });
+}
+
+export function createSearchHostFromEnv(
+  env: CloudflareWorkerEnv = {},
+  defaultProvider: 'digitalocean' | 'local' = 'digitalocean',
+  fetchImpl?: typeof fetch,
+): SearchHostPort {
+  const selected =
+    env.DDK_SEARCH_HOST === 'local'
+      ? 'local'
+      : env.DDK_SEARCH_HOST === 'digitalocean'
+        ? 'digitalocean'
+        : defaultProvider;
+  const explicitUrl =
+    (typeof env.DDK_SERENEDB_URL === 'string' && env.DDK_SERENEDB_URL.trim()) ||
+    (typeof env.SERENEDB_URL === 'string' && env.SERENEDB_URL.trim()) ||
+    undefined;
+  if (selected === 'local') {
+    return new LocalSearchHost({ explicitUrl });
+  }
+  const portRaw = typeof env.DO_SERENEDB_PORT === 'string' ? Number(env.DO_SERENEDB_PORT) : NaN;
+  return new DigitalOceanDropletSearchHost({
+    dropletId: typeof env.DO_DROPLET_ID === 'string' ? env.DO_DROPLET_ID : undefined,
+    dropletTag: typeof env.DO_DROPLET_TAG === 'string' ? env.DO_DROPLET_TAG : undefined,
+    apiToken: typeof env.DIGITALOCEAN_TOKEN === 'string' ? env.DIGITALOCEAN_TOKEN : undefined,
+    explicitUrl,
+    networkScope: env.DO_NETWORK_SCOPE === 'private' ? 'private' : 'public',
+    scheme: env.DO_SERENEDB_SCHEME === 'http' ? 'http' : 'https',
+    port: Number.isFinite(portRaw) && portRaw > 0 ? portRaw : undefined,
+    fetchImpl,
+  });
+}
+
+/**
+ * Synchronous DI composition root for DDK Viewer.
+ * **Defaults to `provider: 'cloudflare'` + `searchHostProvider: 'digitalocean'`**
+ * (Cloudflare R2/Workers + SereneDB on a DigitalOcean Droplet).
+ */
+export function createPlatformContainer(
+  options: CreatePlatformContainerOptions = {},
+): ViewerPlatformContainer {
+  const env = options.env ?? envFromProcess();
+  const provider =
+    options.provider ??
+    (env.DDK_PLATFORM === 'node-local' || env.DDK_PLATFORM === 'local'
+      ? 'node-local'
+      : 'cloudflare');
+
+  const defaultHost = provider === 'node-local' ? 'local' : 'digitalocean';
+  const searchHost =
+    options.searchHost ??
+    createSearchHostFromEnv(env, options.searchHostProvider ?? defaultHost, options.fetchImpl);
+  const searchEngine =
+    options.searchEngine ?? createSereneDbSearchFromEnv(env, options.fetchImpl);
+
+  if (provider === 'node-local') {
+    if (!options.catalogService) {
+      throw new Error(
+        'Synchronous createPlatformContainer({ provider: "node-local" }) requires catalogService; use resolveRequestContainer() for async Node boot.',
+      );
+    }
+    return {
+      provider: 'node-local',
+      searchHostProvider: searchHost.provider,
+      objectStore: options.objectStore,
+      searchHost,
+      catalogService: options.catalogService,
+      searchEngine,
+    };
+  }
+
+  const objectStore =
+    options.objectStore ??
+    new CloudflareR2ObjectStore({
+      bucket: env.DDK_R2_BUCKET,
+      publicBaseUrl:
+        typeof env.DDK_R2_PUBLIC_URL === 'string' ? env.DDK_R2_PUBLIC_URL : undefined,
+      fetchImpl: options.fetchImpl,
+    });
+
+  const registrations = options.registrations ?? parseCloudflareRegistrations(env);
+  const audience = env.DDK_VIEWER_AUDIENCE === 'local' ? 'local' : 'public';
+  const catalogService =
+    options.catalogService ??
+    new CloudflareEdgeCatalogService(
+      objectStore,
+      registrations,
+      audience,
+      searchEngine.isConfigured(),
+    );
+
+  return {
+    provider: 'cloudflare',
+    searchHostProvider: searchHost.provider,
+    objectStore,
+    searchHost,
+    catalogService,
+    searchEngine,
+  };
+}
+
+let cachedNodeContainer: Promise<ViewerPlatformContainer> | undefined;
+let testContainerOverride: ViewerPlatformContainer | undefined;
+
+/** Test hook allowing deterministic container injection in route-level unit tests. */
+export function setTestPlatformContainer(container: ViewerPlatformContainer | undefined): void {
+  testContainerOverride = container;
+}
+
+export async function resolveRequestContainer(locals?: unknown): Promise<ViewerPlatformContainer> {
+  if (testContainerOverride) return testContainerOverride;
+
+  const localsEnv = (locals as any)?.runtime?.env as CloudflareWorkerEnv | undefined;
+  const workerEnv = localsEnv ?? (await getCloudflareWorkerEnv());
+  const procEnv = envFromProcess();
+  const mergedEnv: CloudflareWorkerEnv = workerEnv ? { ...procEnv, ...workerEnv } : procEnv;
+
+  const isWorkerd = Boolean(
+    workerEnv ||
+      (globalThis as any).navigator?.userAgent === 'Cloudflare-Workers' ||
+      mergedEnv.DDK_PLATFORM === 'cloudflare',
+  );
+
+  if (isWorkerd && mergedEnv.DDK_PLATFORM !== 'node-local' && mergedEnv.DDK_PLATFORM !== 'local') {
+    return createPlatformContainer({ provider: 'cloudflare', env: mergedEnv });
+  }
+
+  cachedNodeContainer ??= (async () => {
+    const searchHost = createSearchHostFromEnv(mergedEnv, 'local');
+    const searchEngine = createSereneDbSearchFromEnv(mergedEnv);
+    const catalogService = await loadNodeCatalogService(searchEngine);
+    return {
+      provider: 'node-local',
+      searchHostProvider: searchHost.provider,
+      searchHost,
+      catalogService,
+      searchEngine,
+    };
+  })();
+
+  return await cachedNodeContainer;
+}

@@ -120,6 +120,51 @@ MCP_TOOLS = (
     },
 )
 
+SEARCH_MCP_TOOLS = (
+    {
+        "name": "catalog_search",
+        "description": "Search full-text and identifier fields via SereneDB (spicyengine), returning BM25/hybrid ranked hits, safe snippets, DDK primary-key locators, and completeness disclosures.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Search query terms or quoted phrases."},
+                "dataset": {"type": "string", "description": "Optional dataset alias filter (e.g. 'source/regulations-comments')."},
+                "identifier": {"type": ["string", "null"], "description": "Optional exact identifier filter."},
+                "must": {"type": "array", "items": {"type": "string"}},
+                "matching": {"type": "string", "enum": ["all", "any"]},
+                "filters": {"type": "object"},
+                "date_from": {"type": ["string", "null"]},
+                "date_to": {"type": ["string", "null"]},
+                "date_field": {"type": "string"},
+                "sort": {"type": "string"},
+                "page": {"type": "integer", "minimum": 1},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+                "configVersion": {"type": ["string", "null"]},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "catalog_facets",
+        "description": "Compute matching value counts and missing-value counts across facet fields via SereneDB (spicyengine).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "dataset": {"type": "string"},
+                "identifier": {"type": ["string", "null"]},
+                "must": {"type": "array", "items": {"type": "string"}},
+                "matching": {"type": "string", "enum": ["all", "any"]},
+                "filters": {"type": "object"},
+                "date_from": {"type": ["string", "null"]},
+                "date_to": {"type": ["string", "null"]},
+                "configVersion": {"type": ["string", "null"]},
+            },
+            "additionalProperties": False,
+        },
+    },
+)
+
 
 def _wire_payload(payload: Any) -> Any:
     """Strip Python-decoded ``rows`` when ``exactRows`` is present so JSON output preserves lossless ddk-exact-json-v1."""
@@ -138,7 +183,7 @@ class CatalogMcpServer:
     """In-process & JSON-RPC 2.0 MCP dispatcher bound to one pinned catalog root."""
 
     def __init__(self, directory, *, expected_lock_sha256: str | None = None, permitted_roots=(), adapter=None,
-                 scratch=None, audience=None, cursor_secret=None, allow_insecure_http=False):
+                 scratch=None, audience=None, cursor_secret=None, allow_insecure_http=False, search_engine=None):
         self.directory = Path(directory).resolve(strict=True)
         if expected_lock_sha256 is None:
             lock_path = self.directory / "catalog.lock.json"
@@ -152,8 +197,16 @@ class CatalogMcpServer:
         self.audience = audience
         self.cursor_secret = cursor_secret
         self.allow_insecure_http = allow_insecure_http
+        if search_engine is None:
+            from .serenedb import SereneDbConfig, SereneDbSearchAdapter
+            cfg = SereneDbConfig.from_env()
+            if cfg is not None:
+                search_engine = SereneDbSearchAdapter(cfg)
+        self.search_engine = search_engine
 
     def list_tools(self):
+        if self.search_engine is not None:
+            return [*MCP_TOOLS, *SEARCH_MCP_TOOLS]
         return list(MCP_TOOLS)
 
     def _handle_row_action(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -369,6 +422,19 @@ class CatalogMcpServer:
         if name == "catalog_row_action":
             return self._handle_row_action(args)
 
+        if name in {"catalog_search", "catalog_facets"}:
+            if self.search_engine is None:
+                raise CatalogError("CATALOG-SEARCH-UNAVAILABLE", "No SereneDB search engine configured for this catalog server")
+            captured = load_catalog_artifacts(
+                self.directory,
+                expected_lock_sha256=self.expected_lock_sha256,
+                audience=self.audience,
+            )
+            eff_audience = self.audience or captured.catalog.get("audience", "public")
+            if name == "catalog_search":
+                return self.search_engine.search(args, catalog=captured.catalog, audience=eff_audience)
+            return self.search_engine.facets(args, catalog=captured.catalog, audience=eff_audience)
+
         raise CatalogError("CATALOG-MCP-UNKNOWN-TOOL", f"Unknown MCP tool {name!r}")
 
     def handle_rpc(self, request):
@@ -420,6 +486,7 @@ def create_mcp_server(
     audience=None,
     cursor_secret=None,
     allow_insecure_http=False,
+    search_engine=None,
     server_name: str = "ddk-catalog-mcp",
 ):
     """Create an official ``mcp.server.Server`` bound to an admitted DDK catalog directory."""
@@ -436,9 +503,10 @@ def create_mcp_server(
         audience=audience,
         cursor_secret=cursor_secret,
         allow_insecure_http=allow_insecure_http,
+        search_engine=search_engine,
     )
 
-    tool_schemas_by_name = {t["name"]: t["inputSchema"] for t in MCP_TOOLS}
+    tool_schemas_by_name = {t["name"]: t["inputSchema"] for t in (*MCP_TOOLS, *SEARCH_MCP_TOOLS)}
 
     def _build_sdk_tools() -> list[types.Tool]:
         sdk_tools = []

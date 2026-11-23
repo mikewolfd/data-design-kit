@@ -1,5 +1,5 @@
 import { parseRequest } from '../domain/exact';
-import { LIMITS, ViewerError, fail } from './catalog-store';
+import { LIMITS, ViewerError, fail, isHttpErrorLike } from './shared';
 
 let active = 0;
 const MAX_ACTIVE = 32;
@@ -22,7 +22,7 @@ export async function withApi(action: () => Promise<Response>): Promise<Response
   try {
     return await action();
   } catch (error) {
-    if (error instanceof ViewerError)
+    if (isHttpErrorLike(error))
       return json({ error: { code: error.code, message: error.message } }, error.status);
     if (error instanceof SyntaxError)
       return json(

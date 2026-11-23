@@ -38,6 +38,7 @@ EXPORTS = {
     "openlineage": "lineage.openlineage", "lineage.openlineage": "lineage.openlineage",
     "graph": "catalog.graph", "graph.ttl": "catalog.graph", "catalog.graph": "catalog.graph",
     "rml": "catalog.rml", "catalog.rml": "catalog.rml",
+    "serenedb": "catalog.serenedb", "catalog.serenedb": "catalog.serenedb",
 }
 METADATA_ADAPTERS = {"local": LOCAL_ADAPTER, "example": EXAMPLE_ADAPTER,
                      "example-commerce-metadata": EXAMPLE_ADAPTER}
@@ -55,7 +56,7 @@ CHECK_IDS = {name: f"DDK-CATALOG-{number:03d}" for name, number in {
     "assembly": 7, "exports": 7, "metadata": 1, "products": 2, "datasets": 3, "concepts": 4,
     "relationships": 4, "qualification": 5, "catalog.dcat": 8, "lineage.openlineage": 9,
     "recipes": 11, "jobs": 12, "catalog.graph": 13, "catalog.rml": 14, "federation": 15,
-    "definitions": 7,
+    "catalog.serenedb": 7, "definitions": 7,
 }.items()}
 DETAILS = "urn:ddk:catalog:assembly"
 URL_CREDENTIAL_PATTERN = re.compile(r"https?://[^/\s:@\"']+:[^/\s@\"']+@")
@@ -1595,6 +1596,14 @@ class Assembly:
                 self.report.completed_profiles.add("lineage.openlineage")
             except CatalogError as error:
                 self.check("lineage.openlineage", "export", error)
+        if "catalog.serenedb" in self.exports:
+            try:
+                from .serenedb import serenedb_catalog_document
+                self.add_file("serenedb.search.json", "consumer", _bytes(serenedb_catalog_document(self.catalog)))
+                self.check("catalog.serenedb", "export")
+                self.report.completed_profiles.add("catalog.serenedb")
+            except CatalogError as error:
+                self.check("catalog.serenedb", "export", error)
 
 
 def assemble_catalog(project_path, *, metadata=None, metadata_adapter=None, exports=(), output=None,

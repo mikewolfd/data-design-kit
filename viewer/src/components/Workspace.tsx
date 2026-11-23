@@ -15,6 +15,7 @@ import { PublisherMetadataNotice } from '../features/dataset-context';
 import { parseViewerTheme, type ViewerTheme } from '../lib/theme';
 import { ViewerBrand } from './ViewerBrand';
 import { QueryLab } from './QueryLab';
+import { SearchPanel } from './SearchPanel';
 import { RetainedTaskPanels } from './RetainedTaskPanels';
 import { DataMapExplorer, LayerPill } from './DataMapExplorer';
 import {
@@ -35,6 +36,7 @@ import {
 const tabs = [
   'Overview',
   'Data',
+  'Search',
   'Connections',
   'Query',
   'Evidence',
@@ -47,6 +49,7 @@ type WorkspaceView = 'datasets' | 'datamap';
 const tabLabels: Record<Tab, string> = {
   Overview: 'Overview',
   Data: 'View data',
+  Search: 'Text search',
   Connections: 'Related data',
   Query: 'Query lab',
   Evidence: 'Checks & sources',
@@ -268,10 +271,12 @@ export default function Workspace({
   const boundRelease =
     route.release || (snapshot ? releaseFor(snapshot, effectiveVersion?.id)?.id : undefined);
   const invalidVersion = !!route.version && !version;
-  const visibleTabs =
-    versions.length === 0
-      ? tabs.filter((t) => !['Data', 'Query', 'Activity', 'Compare'].includes(t))
-      : tabs;
+  const searchTabEnabled = Boolean(snapshot?.capabilities?.search) || route.tab === 'Search';
+  const visibleTabs = tabs.filter((t) => {
+    if (t === 'Search' && !searchTabEnabled) return false;
+    if (versions.length === 0 && ['Data', 'Query', 'Activity', 'Compare'].includes(t)) return false;
+    return true;
+  });
   const activeTab: Tab = visibleTabs.includes(route.tab) ? route.tab : 'Overview';
   const discovery = useMemo(() => (snapshot ? discoveryItems(snapshot) : []), [snapshot]);
   const dataMapSummary = useMemo(
@@ -1153,6 +1158,13 @@ export default function Workspace({
                     releaseId={boundRelease}
                     initialRepresentationId={route.resource}
                     onShowMetadata={switchTab}
+                  />
+                )}
+                {activeTab === 'Search' && (
+                  <SearchPanel
+                    snapshot={snapshot}
+                    dataset={dataset}
+                    onSelectDataset={(targetId) => chooseDataset(targetId)}
                   />
                 )}
                 {activeTab === 'Connections' && (

@@ -11,48 +11,19 @@ import type {
   CatalogSnapshot,
 } from '../domain/types';
 
-export const ASSEMBLY = 'urn:ddk:catalog:assembly';
-export const OUTPUT_SET = 'urn:ddk:catalog:output-set';
-export const LIMITS = Object.freeze({
-  lockBytes: 4 * 1024 * 1024,
-  fileBytes: 16 * 1024 * 1024,
-  retainedBytes: 128 * 1024 * 1024,
-  files: 2048,
-  catalogs: 32,
-  parsedCatalogs: 2,
-  rows: 10_000,
-  pageRows: 100,
-  resultBytes: 512 * 1024,
-  requestBytes: 64 * 1024,
-  deadlineMs: 5000,
-});
-export class ViewerError extends Error {
-  constructor(
-    public code: string,
-    message: string,
-    public status = 400,
-  ) {
-    super(message);
-  }
-}
-export function fail(code: string, message: string, status = 400): never {
-  throw new ViewerError(code, message, status);
-}
+import {
+  ASSEMBLY,
+  fail,
+  LIMITS,
+  OUTPUT_SET,
+  relativePath,
+  ViewerError,
+} from './shared';
+export { ASSEMBLY, fail, LIMITS, OUTPUT_SET, relativePath, ViewerError };
 export const sha256 = (bytes: Uint8Array | string): string =>
   createHash('sha256').update(bytes).digest('hex');
 const digest = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
-export function relativePath(value: unknown): string {
-  if (
-    typeof value !== 'string' ||
-    !value ||
-    /[\\%?#:\x00-\x1f]/.test(value) ||
-    value.startsWith('/') ||
-    value.split('/').some((part) => !part || part === '.' || part === '..')
-  )
-    fail('invalid_path', 'The requested file is not a safe catalog-relative companion.');
-  return value;
-}
 export type CatalogRegistration = {
   id: string;
   catalogId?: string;

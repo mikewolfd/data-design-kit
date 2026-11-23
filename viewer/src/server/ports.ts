@@ -1,0 +1,126 @@
+import type { CatalogAudience, CatalogSnapshot } from '../domain/types';
+
+/** Minimal Cloudflare Workers R2Bucket structural interface (zero @cloudflare/workers-types runtime dependency). */
+export interface CloudflareR2ObjectBodyLike {
+  readonly etag: string;
+  readonly size: number;
+  readonly httpMetadata?: { contentType?: string };
+  arrayBuffer(): Promise<ArrayBuffer>;
+}
+
+export interface CloudflareR2BucketLike {
+  head(key: string): Promise<{ etag: string; size: number; httpMetadata?: { contentType?: string } } | null>;
+  get(
+    key: string,
+    options?: {
+      range?: { offset: number; length: number };
+      onlyIf?: { etagMatches?: string };
+    },
+  ): Promise<CloudflareR2ObjectBodyLike | null>;
+}
+
+export interface CloudflareServiceFetcherLike {
+  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+}
+
+export interface CloudflareWorkerEnv {
+  DDK_PLATFORM?: string;
+  DDK_SEARCH_HOST?: string;
+  DDK_VIEWER_AUDIENCE?: string;
+  DDK_VIEWER_INCLUDE_EXAMPLES?: string;
+  DDK_VIEWER_THEME_JSON?: string;
+  DDK_CATALOG_REGISTRATIONS?: string;
+  DDK_R2_PUBLIC_URL?: string;
+  DDK_R2_BUCKET?: CloudflareR2BucketLike;
+  SERENEDB?: CloudflareServiceFetcherLike;
+  DDK_SERENEDB_URL?: string;
+  SERENEDB_URL?: string;
+  DDK_SERENEDB_TOKEN?: string;
+  CF_ACCESS_CLIENT_ID?: string;
+  CF_ACCESS_CLIENT_SECRET?: string;
+  DDK_SERENEDB_TIMEOUT_MS?: string;
+  DIGITALOCEAN_TOKEN?: string;
+  DO_DROPLET_ID?: string;
+  DO_DROPLET_TAG?: string;
+  DO_NETWORK_SCOPE?: string;
+  DO_SERENEDB_SCHEME?: string;
+  DO_SERENEDB_PORT?: string;
+  [key: string]: unknown;
+}
+
+export interface ObjectByteStorePort {
+  head(key: string): Promise<{ etag?: string; size?: number; contentType?: string }>;
+  getBytes(
+    key: string,
+    options?: { offset?: number; length?: number; ifMatch?: string; signal?: AbortSignal },
+  ): Promise<Uint8Array>;
+}
+
+export interface SereneDbSearchRequestInput {
+  catalogId?: string;
+  dataset?: string;
+  query?: string;
+  identifier?: string | null;
+  limit?: number;
+  page?: number;
+  sort?: string;
+  must?: string[];
+  matching?: 'all' | 'any' | string;
+  date_from?: string | null;
+  date_to?: string | null;
+  date_field?: string;
+  filters?: Record<string, string[]>;
+  include_descendants?: string[];
+  missing_filters?: string[];
+  configVersion?: string | null;
+  hybrid?: { model: string; exact: boolean };
+}
+
+export interface SearchEnginePort {
+  isConfigured(): boolean;
+  catalogs(signal?: AbortSignal): Promise<Record<string, unknown>>;
+  search(
+    request: SereneDbSearchRequestInput,
+    options?: { snapshot?: CatalogSnapshot; audience?: CatalogAudience; signal?: AbortSignal },
+  ): Promise<Record<string, unknown>>;
+  facets(
+    request: SereneDbSearchRequestInput,
+    options?: { snapshot?: CatalogSnapshot; audience?: CatalogAudience; signal?: AbortSignal },
+  ): Promise<Record<string, unknown>>;
+  record(
+    recordId: string,
+    options?: { snapshot?: CatalogSnapshot; audience?: CatalogAudience; signal?: AbortSignal },
+  ): Promise<Record<string, unknown>>;
+}
+
+export interface CatalogServicePort {
+  list(): Promise<{ catalogs: any[]; unavailable: any[] }>;
+  snapshot(id: string): Promise<CatalogSnapshot>;
+  companion(id: string, catalogSha256: string, path: string): Promise<Uint8Array>;
+  read(body: unknown): Promise<unknown>;
+  query(body: unknown): Promise<unknown>;
+  sql(body: unknown): Promise<unknown>;
+  evidence(body: unknown): Promise<unknown>;
+  impact(catalogId: string, catalogSha256: string): Promise<unknown>;
+  rowAction?(body: unknown): Promise<unknown>;
+}
+
+export interface SearchHostPort {
+  readonly provider: 'digitalocean' | 'local';
+  describeHost(signal?: AbortSignal): Promise<Record<string, unknown>>;
+  resolveEndpoint(signal?: AbortSignal): Promise<string | undefined>;
+  buildRolloutPlan(options: {
+    lockSha256: string;
+    datasetCount?: number;
+    rebuild?: boolean;
+  }): Record<string, unknown>;
+}
+
+export interface ViewerPlatformContainer {
+  readonly provider: 'cloudflare' | 'node-local';
+  readonly searchHostProvider: 'digitalocean' | 'local';
+  readonly objectStore?: ObjectByteStorePort;
+  readonly searchHost: SearchHostPort;
+  readonly catalogService: CatalogServicePort;
+  readonly searchEngine: SearchEnginePort;
+}

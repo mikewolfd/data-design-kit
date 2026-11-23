@@ -7,14 +7,17 @@
     "node": ">=22.12.0"
   },
   "scripts": {
-    "dev": "astro dev --host 127.0.0.1 --port 4321",
+    "dev": "DDK_ASTRO_ADAPTER=node astro dev --host 127.0.0.1 --port 4321",
     "build": "astro check && astro build",
+    "build:cloudflare": "DDK_ASTRO_ADAPTER=cloudflare astro check && DDK_ASTRO_ADAPTER=cloudflare astro build",
+    "build:node": "DDK_ASTRO_ADAPTER=node astro check && DDK_ASTRO_ADAPTER=node astro build",
     "preview": "HOST=127.0.0.1 PORT=4321 node dist/server/entry.mjs",
     "check": "astro check",
     "test": "tsx --test tests/unit/*.test.ts",
     "test:browser": "playwright test"
   },
   "dependencies": {
+    "@astrojs/cloudflare": "^14.4.9",
     "@astrojs/node": "11.1.11",
     "@astrojs/react": "6.0.6",
     "@modelcontextprotocol/sdk": "^1.32.2",
