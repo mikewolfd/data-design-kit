@@ -17,12 +17,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from hashlib import md5, sha256
 import io
+import ipaddress
 from pathlib import Path, PurePosixPath
 import re
 import tempfile
 from types import MappingProxyType
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 import urllib.error
 import urllib.request
 from uuid import NAMESPACE_URL, uuid5
@@ -60,14 +61,75 @@ def _canonical_json_bytes(value):
     return json_dumps(value, sort_keys=True).encode("utf-8")
 
 
-def _validate_external_http_url(url: str) -> str:
+def _validate_external_http_url(
+    url: str,
+    *,
+    allow_insecure_http: bool = False,
+    allow_query: bool = False,
+) -> str:
     _need(isinstance(url, str) and bool(url.strip()), "External URL must be a nonempty string")
-    parsed = urlsplit(url.strip())
-    _need(parsed.scheme in {"http", "https"} and bool(parsed.netloc),
-          f"External URL must use http:// or https://: {url!r}")
+    cleaned = url.strip()
+    parsed = urlsplit(cleaned)
+    _need(parsed.scheme in {"http", "https"} and bool(parsed.hostname),
+          f"External URL must use http:// or https:// with a valid host: {url!r}")
     _need(not parsed.username and not parsed.password,
           f"External URL must not embed credentials: {url!r}")
-    return url.strip()
+    if parsed.fragment:
+        raise CatalogError("CATALOG-REMOTE-URL", f"External URL must not include a fragment: {url!r}")
+    if not allow_query and parsed.query:
+        raise CatalogError("CATALOG-REMOTE-URL", f"External URL must not include a query string: {url!r}")
+    host = parsed.hostname.lower()
+    is_loopback = host in {"localhost", "127.0.0.1", "::1"}
+    if not is_loopback:
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            ip = None
+        if ip is not None:
+            if ip.is_loopback:
+                is_loopback = True
+            elif ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_private or ip.is_reserved:
+                raise CatalogError("CATALOG-REMOTE-URL", f"External URL host address is not permitted: {url!r}")
+    if is_loopback and not allow_insecure_http:
+        raise CatalogError(
+            "CATALOG-REMOTE-URL",
+            f"Loopback external URL requires allow_insecure_http=True: {url!r}",
+        )
+    if parsed.scheme == "http" and not allow_insecure_http:
+        raise CatalogError(
+            "CATALOG-REMOTE-URL",
+            f"Plain http:// external URL requires allow_insecure_http=True: {url!r}",
+        )
+    return cleaned
+
+
+class _NoRedirectHttpHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse HTTP redirects during remote verification and anonymous readback."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise CatalogError("CATALOG-REMOTE-REDIRECT", f"HTTP redirects are refused during verification (HTTP {code})")
+
+
+def _no_redirect_http_get(
+    url: str,
+    *,
+    allow_insecure_http: bool = False,
+    timeout: float = 15.0,
+) -> tuple[bytes, str | None]:
+    clean_url = _validate_external_http_url(url, allow_insecure_http=allow_insecure_http, allow_query=True)
+    opener = urllib.request.build_opener(_NoRedirectHttpHandler())
+    req = urllib.request.Request(clean_url, method="GET")
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            return resp.read(), resp.headers.get("ETag")
+    except CatalogError:
+        raise
+    except urllib.error.HTTPError as exc:
+        if exc.code in (301, 302, 303, 307, 308):
+            raise CatalogError("CATALOG-REMOTE-REDIRECT", f"HTTP redirect refused for {clean_url}") from exc
+        raise CatalogError("CATALOG-REMOTE-IO", f"Anonymous HTTP GET {clean_url} failed with HTTP {exc.code}") from exc
+    except urllib.error.URLError as exc:
+        raise CatalogError("CATALOG-REMOTE-IO", f"Anonymous HTTP GET {clean_url} failed: {exc.reason}") from exc
 
 
 def _safe_rel_path(path_str, *, allow_equals=True):
@@ -427,6 +489,7 @@ class LogicalTableMemberSpec:
     external_url: str | None = None
     preserve_remote_key: bool = False
     footer_sha256: str | None = None
+    allow_insecure_http: bool = False
 
     def __post_init__(self):
         _need(isinstance(self.output_name, str) and bool(self.output_name),
@@ -441,7 +504,11 @@ class LogicalTableMemberSpec:
             _need(self.remote_rel_key is not None,
                   "preserve_remote_key=True requires an explicit remote_rel_key")
         if self.external_url is not None:
-            _validate_external_http_url(self.external_url)
+            object.__setattr__(
+                self,
+                "external_url",
+                _validate_external_http_url(self.external_url, allow_insecure_http=self.allow_insecure_http),
+            )
         if self.footer_sha256 is not None:
             _need(isinstance(self.footer_sha256, str) and bool(_HEX64.fullmatch(self.footer_sha256)),
                   "Logical table member footer_sha256 must be 64-character lowercase hex")
@@ -705,15 +772,20 @@ def build_remote_publication_plan(
         cmd_members = []
         man_members = []
         for member, out, rel_key in members:
+            is_external = (
+                member.preserve_remote_key
+                or member.external_url is not None
+                or ("completion" not in out)
+            )
             remote_key = rel_key if member.preserve_remote_key else f"{prefix}/{rel_key}"
             _need(remote_key not in used_remote_keys, f"Duplicate remote key {remote_key!r}")
             used_remote_keys.add(remote_key)
             all_remote_keys.append(remote_key)
-            if member.preserve_remote_key:
+            if is_external:
                 external_member_keys.append(remote_key)
             obj_ref = out.get("completion")
             blake3_digest = obj_ref["digest"] if isinstance(obj_ref, Mapping) else out.get("blake3")
-            if isinstance(obj_ref, Mapping):
+            if isinstance(obj_ref, Mapping) and not is_external:
                 cmd_members.append({
                     "output_name": member.output_name,
                     "partition_values": dict(member.partition_values),
@@ -746,7 +818,7 @@ def build_remote_publication_plan(
                 "partition_values": dict(member.partition_values),
                 "remote_key": remote_key,
                 **({"url": member.external_url} if member.external_url else {}),
-                **({"external": True} if member.preserve_remote_key else {}),
+                **({"external": True} if is_external else {}),
                 "sha256": out["sha256"],
                 **({"blake3": blake3_digest} if blake3_digest else {}),
                 **({"md5": out["md5"]} if out.get("md5") else {}),
@@ -919,7 +991,24 @@ class RemotePublisher:
         return validate_remote_publication_receipt(action, response)
 
     def publish(self, plan, *, secret_env=None, cancel_event=None):
-        cmd = plan.publish_command if isinstance(plan, RemotePublicationPlan) else plan
+        if isinstance(plan, RemotePublicationPlan):
+            if plan.external_member_keys:
+                raise CatalogError(
+                    "CATALOG-EXTERNAL-PUBLISHER",
+                    "RemotePublisher cannot publish plans referencing external Parquet objects",
+                )
+            cmd = plan.publish_command
+        else:
+            cmd = plan
+        if any(
+            m.get("external")
+            for t in (cmd.get("logical_tables") or ())
+            for m in (t.get("members") or ())
+        ):
+            raise CatalogError(
+                "CATALOG-EXTERNAL-PUBLISHER",
+                "RemotePublisher refuses commands containing external Parquet members",
+            )
         return self._run("publish", cmd, secret_env=secret_env, cancel_event=cancel_event)
 
     def reconcile(self, dataset, operation, destination, *, secret_env=None, cancel_event=None):
@@ -1019,9 +1108,18 @@ def verify_http_consumer_readback(
     expected_lock_sha256=None,
     verify_member_bytes=True,
     staged_pointer_bytes=None,
+    allow_insecure_http=False,
 ):
     """Independently read and verify the live (or staged) pointer, frozen catalog, lock, and Parquet members."""
     pointer_key = destination.pointer_key if isinstance(destination, RemoteDestination) else destination["pointer_key"]
+    pub_base = (
+        (
+            destination.properties.get("public_base_url")
+            if isinstance(destination, RemoteDestination)
+            else (destination.get("properties") or {}).get("public_base_url")
+        )
+        or ""
+    ).rstrip("/")
     if staged_pointer_bytes is not None:
         ptr_bytes = bytes(staged_pointer_bytes)
         live_etag = None
@@ -1072,7 +1170,17 @@ def verify_http_consumer_readback(
     if verify_member_bytes:
         for table in manifest_doc.get("logical_tables", ()):
             for member in table.get("members", ()):
-                raw, _ = fetch_object(member["remote_key"])
+                m_url = member.get("url")
+                if isinstance(m_url, str) and m_url:
+                    _validate_external_http_url(m_url, allow_insecure_http=allow_insecure_http)
+                    if pub_base and m_url.startswith(pub_base + "/"):
+                        raw, _ = fetch_object(m_url[len(pub_base) + 1 :])
+                    elif hasattr(fetch_object, "fetch_url"):
+                        raw, _ = fetch_object.fetch_url(m_url)
+                    else:
+                        raw, _ = _no_redirect_http_get(m_url, allow_insecure_http=allow_insecure_http)
+                else:
+                    raw, _ = fetch_object(member["remote_key"])
                 if (len(raw) != member["size"]
                         or sha256(raw).hexdigest() != member["sha256"]
                         or (member.get("blake3") is not None and blake3(raw).hexdigest() != member["blake3"])
@@ -1124,16 +1232,37 @@ def verify_http_consumer_readback(
     }
 
 
-def odcs_to_iceberg_type(prop: Mapping[str, Any], *, default_integer: str = "int") -> str:
-    """Map an ODCS field definition property to an Apache Iceberg v2 primitive type name."""
+def odcs_to_iceberg_type(
+    prop: Mapping[str, Any],
+    *,
+    default_integer: str = "int",
+    _alloc_id: Any = None,
+) -> str | dict[str, Any]:
+    """Map an ODCS field definition property to an Apache Iceberg v2 primitive or nested type."""
     logical = str(prop.get("logicalType") or "string").lower()
-    physical = str(prop.get("physicalType") or "").upper()
-    fmt = str((prop.get("logicalTypeOptions") or {}).get("format") or "").lower()
+    physical_raw = str(prop.get("physicalType") or "").strip()
+    physical = physical_raw.upper()
+    options = prop.get("logicalTypeOptions") or {}
+    fmt = str(options.get("format") or "").lower()
+
     if logical == "integer":
-        if "BIGINT" in physical or fmt == "i64":
+        if "BIGINT" in physical or "INT64" in physical or physical in {"I64", "INT8"} or fmt == "i64":
             return "long"
+        if (
+            "INT32" in physical
+            or physical in {"I32", "INT", "INTEGER", "INT4", "SMALLINT", "TINYINT", "I16", "I8"}
+            or fmt in {"i32", "i16", "i8"}
+        ):
+            return "int"
         return default_integer
-    if logical in {"number", "float", "double"}:
+    if logical in {"number", "float", "double", "decimal"}:
+        dec_match = re.fullmatch(r"(?:DECIMAL(?:128|256)?|NUMERIC)\(\s*(\d+)\s*,\s*(\d+)\s*\)", physical)
+        if dec_match:
+            return f"decimal({int(dec_match[1])}, {int(dec_match[2])})"
+        if isinstance(options.get("precision"), int) and isinstance(options.get("scale"), int):
+            return f"decimal({options['precision']}, {options['scale']})"
+        if fmt == "f32" or physical in {"FLOAT", "FLOAT32", "REAL", "F32"}:
+            return "float"
         return "double"
     if logical == "boolean":
         return "boolean"
@@ -1141,8 +1270,32 @@ def odcs_to_iceberg_type(prop: Mapping[str, Any], *, default_integer: str = "int
         return "date"
     if logical == "timestamp":
         return "timestamptz"
-    if logical == "binary":
+    if logical == "binary" or fmt == "binary" or physical in {"BINARY", "LARGE_BINARY", "BYTEA"} or physical.startswith("FIXED["):
         return "binary"
+    if logical == "object":
+        alloc = _alloc_id or (lambda _counter=[100]: (_counter.__setitem__(0, _counter[0] + 1) or _counter[0]))
+        sub_fields = []
+        for sub in prop.get("properties") or ():
+            if not isinstance(sub, Mapping) or "name" not in sub:
+                continue
+            fid = alloc()
+            sub_fields.append({
+                "id": fid,
+                "name": str(sub["name"]),
+                "required": bool(sub.get("required", False)),
+                "type": odcs_to_iceberg_type(sub, default_integer=default_integer, _alloc_id=alloc),
+            })
+        return {"type": "struct", "fields": sub_fields}
+    if logical == "array" and isinstance(prop.get("items"), Mapping):
+        alloc = _alloc_id or (lambda _counter=[100]: (_counter.__setitem__(0, _counter[0] + 1) or _counter[0]))
+        elem_id = alloc()
+        items = prop["items"]
+        return {
+            "type": "list",
+            "element-id": elem_id,
+            "element-required": bool(items.get("required", False)),
+            "element": odcs_to_iceberg_type(items, default_integer=default_integer, _alloc_id=alloc),
+        }
     return "string"
 
 
@@ -1164,16 +1317,23 @@ def synthesize_iceberg_v2_snapshot(
     default_integer: str = "int",
 ) -> IcebergTableSnapshotSpec:
     """Synthesize, validate, and optionally write an Apache Iceberg v2 table ``metadata.json`` snapshot."""
+    next_id = [0]
+
+    def _alloc_id() -> int:
+        next_id[0] += 1
+        return next_id[0]
+
     fields: list[dict[str, Any]] = []
     col_id_by_name: dict[str, int] = {}
-    for idx, prop in enumerate(properties, start=1):
+    for prop in properties:
         col_name = str(prop["name"])
-        col_id_by_name[col_name] = idx
+        fid = _alloc_id()
+        col_id_by_name[col_name] = fid
         field_entry: dict[str, Any] = {
-            "id": idx,
+            "id": fid,
             "name": col_name,
             "required": bool(prop.get("required", False)),
-            "type": odcs_to_iceberg_type(prop, default_integer=default_integer),
+            "type": odcs_to_iceberg_type(prop, default_integer=default_integer, _alloc_id=_alloc_id),
         }
         if prop.get("description"):
             field_entry["doc"] = str(prop["description"])
@@ -1197,7 +1357,7 @@ def synthesize_iceberg_v2_snapshot(
         "location": clean_location,
         "last-sequence-number": 1,
         "last-updated-ms": timestamp_ms,
-        "last-column-id": len(fields),
+        "last-column-id": next_id[0],
         "current-schema-id": 0,
         "schemas": [
             {
@@ -1345,6 +1505,36 @@ def _extract_odcs_schema_object(
     return doc, None
 
 
+def _uses_managed_schema_v3(declaration: Mapping[str, Any]) -> bool:
+    """Detect declarations authored using MANAGED_SCHEMA_V3 exact physicalType/logicalTypeOptions conventions."""
+    v3_formats = {"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "binary"}
+
+    def _walk(node: Mapping[str, Any]) -> bool:
+        for prop in node.get("properties") or ():
+            if not isinstance(prop, Mapping):
+                continue
+            phys = str(prop.get("physicalType") or "").strip().lower()
+            opts = prop.get("logicalTypeOptions") if isinstance(prop.get("logicalTypeOptions"), Mapping) else {}
+            fmt = str(opts.get("format") or "").lower()
+            if phys.startswith(("decimal128(", "decimal256(")):
+                return True
+            if fmt in v3_formats:
+                return True
+            if _walk(prop):
+                return True
+        if isinstance(node.get("items"), Mapping):
+            item = node["items"]
+            phys = str(item.get("physicalType") or "").strip().lower()
+            opts = item.get("logicalTypeOptions") if isinstance(item.get("logicalTypeOptions"), Mapping) else {}
+            if phys.startswith(("decimal128(", "decimal256(")) or str(opts.get("format") or "").lower() in v3_formats:
+                return True
+            if _walk(item):
+                return True
+        return False
+
+    return _walk(declaration)
+
+
 def verify_parquet_schema_parity(
     parquet_source: Any,
     odcs_contract_or_schema: Mapping[str, Any] | Path | str,
@@ -1364,12 +1554,16 @@ def verify_parquet_schema_parity(
     import pyarrow as pa
     import pyarrow.parquet as pq
 
+    from .arrow_observation import MANAGED_SCHEMA_V3
     from .catalog_access import _HttpRangeParquetFile
     from .catalog_query import _verify_and_read_schema, compute_parquet_footer_sha256
     from .docspec_job_evidence import interpret_output_schema
 
     declaration, _ = _extract_odcs_schema_object(odcs_contract_or_schema, table_name=table_name)
     target_name = table_name or declaration.get("name") or "<unknown>"
+    eff_profile = profile if profile is not None else (
+        MANAGED_SCHEMA_V3 if _uses_managed_schema_v3(declaration) else None
+    )
 
     observed_size: int | None = expected_size
     observed_footer_sha: str | None = None
@@ -1440,10 +1634,11 @@ def verify_parquet_schema_parity(
     writer.close()
     schema_ipc_bytes = sink.getvalue().to_pybytes()
 
-    interpreted = interpret_output_schema(schema_ipc_bytes, declaration, profile=profile)
+    interpreted = interpret_output_schema(schema_ipc_bytes, declaration, profile=eff_profile)
     result = {
         "table_name": target_name,
         "status": interpreted.status,
+        "profile": eff_profile,
         "reasons": list(interpreted.reasons),
         "fields": list(interpreted.fields),
         "obligations": list(interpreted.obligations),
@@ -1483,6 +1678,7 @@ class ExternalParquetObjectSpec:
     partition_values: Mapping[str, str] = field(default_factory=dict)
     output_name: str | None = None
     content_type: str = PARQUET_CONTENT_TYPE
+    allow_insecure_http: bool = False
 
     def __post_init__(self):
         _need(_SAFE_KEY_PART.fullmatch(self.table_name or ""),
@@ -1495,7 +1691,11 @@ class ExternalParquetObjectSpec:
         _need(isinstance(self.rows, int) and not isinstance(self.rows, bool) and self.rows >= 0,
               f"External Parquet object {self.remote_key!r} requires non-negative integer rows")
         if self.url is not None:
-            object.__setattr__(self, "url", _validate_external_http_url(self.url))
+            object.__setattr__(
+                self,
+                "url",
+                _validate_external_http_url(self.url, allow_insecure_http=self.allow_insecure_http),
+            )
         if self.blake3 is not None:
             _need(isinstance(self.blake3, str) and bool(_HEX64.fullmatch(self.blake3)),
                   f"External Parquet object {self.remote_key!r} blake3 must be 64-hex lowercase")
@@ -1529,6 +1729,7 @@ class ExternalTableSpec:
     withheld_columns: tuple[str, ...] = ()
     iceberg_snapshot: IcebergTableSnapshotSpec | None = None
     default_integer: str = "long"
+    schema_profile: str | None = None
 
     def __post_init__(self):
         _need(_SAFE_KEY_PART.fullmatch(self.table_name or ""),
@@ -1567,6 +1768,8 @@ class ExternalGenerationBundle:
     schema_parity: tuple[Mapping[str, Any], ...]
     lock_sha256: str
     catalog_sha256: str
+    expected_prior_release_id: Any = ...
+    has_explicit_expected_pointer: bool = False
 
 
 def _resolve_contract_input(
@@ -1600,6 +1803,7 @@ def normalize_external_generation_descriptor(
     base_url: str | None = None,
     key_template: str | None = None,
     contracts_base_dir: Path | None = None,
+    allow_insecure_http: bool = False,
 ) -> dict[str, Any]:
     """Normalize a generic external-generation descriptor/manifest into canonical ``ExternalTableSpec`` inputs."""
     base_dir = contracts_base_dir
@@ -1701,7 +1905,13 @@ def normalize_external_generation_descriptor(
             _need(isinstance(m_key, str) and bool(m_key),
                   f"External member #{idx} on table {table_name!r} requires remote_key (or key_template)")
             if m_url is None and eff_base_url:
-                m_url = f"{eff_base_url}/{m_key.lstrip('/')}"
+                clean_base = _validate_external_http_url(eff_base_url, allow_insecure_http=allow_insecure_http).rstrip("/")
+                m_url = urljoin(clean_base + "/", m_key.lstrip("/"))
+            m_sha = m.get("sha256")
+            _need(
+                isinstance(m_sha, str) and bool(_HEX64.fullmatch(m_sha)),
+                f"External member #{idx} on table {table_name!r} requires 64-hex lowercase sha256",
+            )
             m_size = m.get("size") if "size" in m else (m.get("byte_size") if "byte_size" in m else m.get("bytes"))
             m_rows = m.get("rows") if "rows" in m else m.get("row_count")
             out_name = m.get("output_name") or (table_name if len(raw_members) == 1 else f"{table_name}__{idx}")
@@ -1709,7 +1919,7 @@ def normalize_external_generation_descriptor(
                 ExternalParquetObjectSpec(
                     table_name=table_name,
                     remote_key=m_key,
-                    sha256=m["sha256"],
+                    sha256=m_sha,
                     size=m_size,
                     rows=m_rows,
                     url=m_url,
@@ -1719,6 +1929,7 @@ def normalize_external_generation_descriptor(
                     etag=m.get("etag"),
                     partition_values=m.get("partition_values") or {},
                     output_name=out_name,
+                    allow_insecure_http=allow_insecure_http,
                 )
             )
 
@@ -1748,6 +1959,7 @@ def normalize_external_generation_descriptor(
                 withheld_columns=tuple(entry.get("withheld_columns") or ()),
                 iceberg_snapshot=ice_snap,
                 default_integer=entry.get("default_integer", "long"),
+                schema_profile=entry.get("schema_profile") or entry.get("profile") or raw.get("schema_profile") or raw.get("profile"),
             )
         )
 
@@ -1831,7 +2043,7 @@ def build_external_generation_bundle(
     dataset: str | None = None,
     operation: str | None = None,
     expected_pointer: ExpectedPointer | None = None,
-    expected_prior_release_id: str | None = None,
+    expected_prior_release_id: Any = ...,
     catalog_id: str | None = None,
     project_id: str | None = None,
     version: str | None = None,
@@ -1844,6 +2056,7 @@ def build_external_generation_bundle(
     product: Mapping[str, Any] | None = None,
     exports: Sequence[str] = ("dcat", "graph"),
     verify_schema_parity: bool = True,
+    schema_profile: str | None = None,
     synthesize_iceberg: bool = True,
     storage: Any | None = None,
     local_parquet_paths: Mapping[str, Path | str] | None = None,
@@ -1864,10 +2077,37 @@ def build_external_generation_bundle(
 
     _need(isinstance(destination, RemoteDestination), "destination must be a RemoteDestination")
     _need(audience in {"public", "local"}, f"audience must be 'public' or 'local', got {audience!r}")
-    if expected_pointer is None:
-        expected_pointer = ExpectedPointer.absent()
-    else:
+    has_explicit_exp_ptr = (expected_pointer is not None) or (expected_prior_release_id is not ...)
+    if expected_pointer is not None:
         _need(isinstance(expected_pointer, ExpectedPointer), "expected_pointer must be an ExpectedPointer")
+        if expected_prior_release_id is None and expected_pointer.kind != "absent":
+            raise CatalogError(
+                "CATALOG-REMOTE-CONFLICT",
+                "Conflicting CAS preconditions: expected_prior_release_id=None disagrees with present ExpectedPointer",
+            )
+        if isinstance(expected_prior_release_id, str) and expected_pointer.kind != "present":
+            raise CatalogError(
+                "CATALOG-REMOTE-CONFLICT",
+                f"Conflicting CAS preconditions: expected_prior_release_id={expected_prior_release_id!r} disagrees with absent ExpectedPointer",
+            )
+    elif expected_prior_release_id is None:
+        expected_pointer = ExpectedPointer.absent()
+    elif expected_prior_release_id is not ...:
+        _need(isinstance(expected_prior_release_id, str) and bool(expected_prior_release_id),
+              f"expected_prior_release_id must be a nonempty string or None, got {expected_prior_release_id!r}")
+        if storage is not None:
+            live_bytes, live_etag = _check_live_pointer_cas(
+                storage,
+                destination.pointer_key,
+                expected_prior_release_id=expected_prior_release_id,
+            )
+            _need(isinstance(live_etag, str) and bool(live_etag),
+                  f"Existing {destination.pointer_key!r} lacks ETag required for CAS ExpectedPointer")
+            expected_pointer = ExpectedPointer.present(live_etag, sha256(live_bytes).hexdigest(), len(live_bytes))
+        else:
+            expected_pointer = ExpectedPointer.absent()
+    else:
+        expected_pointer = ExpectedPointer.absent()
 
     parsed_desc: dict[str, Any] = {}
     if descriptor is not None:
@@ -1875,6 +2115,7 @@ def build_external_generation_bundle(
             descriptor,
             base_url=base_url or destination.properties.get("public_base_url"),
             key_template=key_template,
+            allow_insecure_http=allow_insecure_http,
         )
     resolved_tables: tuple[ExternalTableSpec, ...] = tuple(tables) if tables is not None else parsed_desc.get("tables", ())
     _need(bool(resolved_tables), "build_external_generation_bundle requires at least one external table")
@@ -1913,6 +2154,8 @@ def build_external_generation_bundle(
         schema_objs[t.table_name] = (schema_obj, contract_doc)
         for m in t.members:
             url = m.url or (f"{eff_public_base}/{m.remote_key.lstrip('/')}" if eff_public_base else None)
+            if url is not None and url.startswith(("http://", "https://")):
+                url = _validate_external_http_url(url, allow_insecure_http=allow_insecure_http)
             if url is None:
                 url = f"{destination.owned_prefix.rstrip('/')}/{m.remote_key.lstrip('/')}"
             resolved_member_urls[(t.table_name, m.remote_key)] = url
@@ -1936,6 +2179,7 @@ def build_external_generation_bundle(
                     pq_src,
                     schema_obj,
                     table_name=t.table_name,
+                    profile=t.schema_profile if t.schema_profile is not None else schema_profile,
                     storage=r_storage,
                     remote_key=r_key,
                     expected_size=m.size,
@@ -2295,6 +2539,7 @@ def build_external_generation_bundle(
                     external_url=resolved_url if resolved_url.startswith(("http://", "https://")) else None,
                     preserve_remote_key=True,
                     footer_sha256=m.footer_sha256,
+                    allow_insecure_http=allow_insecure_http,
                 )
             )
         logical_tables.append(
@@ -2351,6 +2596,8 @@ def build_external_generation_bundle(
         schema_parity=tuple(parity_reports),
         lock_sha256=frozen_release.lock_sha256,
         catalog_sha256=frozen_release.catalog_sha256,
+        expected_prior_release_id=expected_prior_release_id,
+        has_explicit_expected_pointer=has_explicit_exp_ptr,
     )
 
 
@@ -2417,24 +2664,73 @@ def _check_live_pointer_cas(
     return live_bytes, live_etag
 
 
+def _resolve_cas_preconditions(
+    plan: RemotePublicationPlan,
+    bundle: ExternalGenerationBundle | None,
+    expected_prior_release_id: Any,
+) -> tuple[ExpectedPointer | None, Any]:
+    """Reconcile ExpectedPointer and expected_prior_release_id without silently dropping either precondition."""
+    expected_ptr_cfg = plan.publish_command["expected_pointer"]
+    exp_ptr = (
+        ExpectedPointer.absent()
+        if expected_ptr_cfg["kind"] == "absent"
+        else ExpectedPointer.present(expected_ptr_cfg["etag"], expected_ptr_cfg["sha256"], expected_ptr_cfg["size"])
+    )
+    bundle_prior = bundle.expected_prior_release_id if bundle is not None else ...
+    if bundle_prior is not ... and expected_prior_release_id is not ... and expected_prior_release_id != bundle_prior:
+        raise CatalogError(
+            "CATALOG-REMOTE-CONFLICT",
+            f"Conflicting CAS preconditions: caller expected_prior_release_id={expected_prior_release_id!r} disagrees with bundle {bundle_prior!r}",
+        )
+    eff_prior = bundle_prior if expected_prior_release_id is ... else expected_prior_release_id
+
+    if bundle is None:
+        return exp_ptr, eff_prior
+
+    if exp_ptr.kind == "present":
+        if eff_prior is None:
+            raise CatalogError(
+                "CATALOG-REMOTE-CONFLICT",
+                "Conflicting CAS preconditions: present ExpectedPointer disagrees with expected_prior_release_id=None",
+            )
+        return exp_ptr, eff_prior
+
+    # exp_ptr.kind == "absent"
+    if bundle.has_explicit_expected_pointer:
+        if bundle.expected_prior_release_id is None:
+            if isinstance(eff_prior, str):
+                raise CatalogError(
+                    "CATALOG-REMOTE-CONFLICT",
+                    f"Conflicting CAS preconditions: absent ExpectedPointer disagrees with expected_prior_release_id={eff_prior!r}",
+                )
+            return exp_ptr, eff_prior
+        # Bundle had a string expected_prior_release_id resolved offline without storage
+        return None, eff_prior
+
+    if eff_prior is not ...:
+        return (exp_ptr if eff_prior is None else None), eff_prior
+    return exp_ptr, ...
+
+
 def _build_anonymous_http_fetcher(public_base_url: str, *, allow_insecure_http: bool = False, timeout: float = 15.0):
-    clean_base = _validate_external_http_url(public_base_url).rstrip("/")
-    parsed = urlsplit(clean_base)
-    if parsed.scheme == "http" and not allow_insecure_http:
-        raise CatalogError("CATALOG-REMOTE-URL", "Plain http:// anonymous readback requires allow_insecure_http=True")
+    clean_base = _validate_external_http_url(
+        public_base_url,
+        allow_insecure_http=allow_insecure_http,
+        allow_query=False,
+    ).rstrip("/")
 
     def _fetch(rel_key: str) -> tuple[bytes, str | None]:
-        _safe_rel_path(rel_key.lstrip("/"), allow_equals=True)
-        url = f"{clean_base}/{rel_key.lstrip('/')}"
-        req = urllib.request.Request(url, method="GET")
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return resp.read(), resp.headers.get("ETag")
-        except urllib.error.HTTPError as exc:
-            raise CatalogError("CATALOG-REMOTE-IO", f"Anonymous HTTP GET {url} failed with HTTP {exc.code}") from exc
-        except urllib.error.URLError as exc:
-            raise CatalogError("CATALOG-REMOTE-IO", f"Anonymous HTTP GET {url} failed: {exc.reason}") from exc
+        clean_rel = rel_key.lstrip("/")
+        _safe_rel_path(clean_rel, allow_equals=True)
+        base_with_slash = clean_base + "/"
+        url = urljoin(base_with_slash, clean_rel)
+        _need(url.startswith(base_with_slash), f"Resolved URL {url!r} escaped base {clean_base!r}")
+        return _no_redirect_http_get(url, allow_insecure_http=allow_insecure_http, timeout=timeout)
 
+    def _fetch_url(full_url: str) -> tuple[bytes, str | None]:
+        return _no_redirect_http_get(full_url, allow_insecure_http=allow_insecure_http, timeout=timeout)
+
+    _fetch.fetch_url = _fetch_url
     return _fetch
 
 
@@ -2453,18 +2749,12 @@ def dry_run_remote_publication(
 
     dest_cfg = plan.publish_command["destination"]
     pointer_key = dest_cfg["pointer_key"]
-    expected_ptr_cfg = plan.publish_command["expected_pointer"]
-    exp_ptr = (
-        ExpectedPointer.absent()
-        if expected_ptr_cfg["kind"] == "absent"
-        else ExpectedPointer.present(expected_ptr_cfg["etag"], expected_ptr_cfg["sha256"], expected_ptr_cfg["size"])
-    )
-    use_exp_ptr = exp_ptr if expected_prior_release_id is ... else None
+    use_exp_ptr, eff_prior = _resolve_cas_preconditions(plan, bundle, expected_prior_release_id)
     live_bytes, live_etag = _check_live_pointer_cas(
         storage,
         pointer_key,
         expected_pointer=use_exp_ptr,
-        expected_prior_release_id=expected_prior_release_id,
+        expected_prior_release_id=eff_prior,
     )
 
     parity_results: list[dict[str, Any]] = []
@@ -2480,6 +2770,7 @@ def dry_run_remote_publication(
                         m.remote_key,
                         schemas_by_table[t.table_name],
                         table_name=t.table_name,
+                        profile=t.schema_profile,
                         storage=storage,
                         remote_key=m.remote_key,
                         expected_size=m.size,
@@ -2553,13 +2844,24 @@ def publish_and_verify_remote_publication(
     verify_schema_parity: bool = True,
     verify_member_bytes: bool = True,
     allow_insecure_http: bool = False,
+    allow_authenticated_readback: bool = False,
 ) -> dict[str, Any]:
     """Execute guarded CAS publication, enforce schema parity & anonymous HTTP readback before advancing current.json."""
     bundle = plan_or_bundle if isinstance(plan_or_bundle, ExternalGenerationBundle) else None
     plan = bundle.plan if bundle is not None else plan_or_bundle
     _need(isinstance(plan, RemotePublicationPlan), "Expected RemotePublicationPlan or ExternalGenerationBundle")
 
-    if publisher is not None and not plan.external_member_keys:
+    has_external_members = bool(plan.external_member_keys) or any(
+        m.get("external")
+        for t in (plan.publish_command.get("logical_tables") or ())
+        for m in (t.get("members") or ())
+    )
+    if publisher is not None:
+        if has_external_members:
+            raise CatalogError(
+                "CATALOG-EXTERNAL-PUBLISHER",
+                "External-generation plans cannot run through DocSpec RemotePublisher",
+            )
         if anonymous_fetch is None:
             raise CatalogError("CATALOG-PUBLICATION", "publish_and_verify_remote_publication requires anonymous_fetch")
         pub_res = publisher.publish(plan, secret_env=secret_env)
@@ -2573,6 +2875,7 @@ def publish_and_verify_remote_publication(
             expected_release_id=plan.release_id,
             expected_lock_sha256=bundle.lock_sha256 if bundle is not None else None,
             verify_member_bytes=verify_member_bytes,
+            allow_insecure_http=allow_insecure_http,
         )
         return {
             "action": "publish",
@@ -2586,20 +2889,14 @@ def publish_and_verify_remote_publication(
     _need(storage is not None, "External-generation remote publication requires an ObjectStoragePort 'storage'")
     dest_cfg = plan.publish_command["destination"]
     pointer_key = dest_cfg["pointer_key"]
-    expected_ptr_cfg = plan.publish_command["expected_pointer"]
-    exp_ptr = (
-        ExpectedPointer.absent()
-        if expected_ptr_cfg["kind"] == "absent"
-        else ExpectedPointer.present(expected_ptr_cfg["etag"], expected_ptr_cfg["sha256"], expected_ptr_cfg["size"])
-    )
-    use_exp_ptr = exp_ptr if expected_prior_release_id is ... else None
+    use_exp_ptr, eff_prior = _resolve_cas_preconditions(plan, bundle, expected_prior_release_id)
 
     # 1. Enforce CAS precondition against live current.json before touching anything
     live_bytes, live_etag = _check_live_pointer_cas(
         storage,
         pointer_key,
         expected_pointer=use_exp_ptr,
-        expected_prior_release_id=expected_prior_release_id,
+        expected_prior_release_id=eff_prior,
     )
 
     # 2. Enforce Parquet schema parity against ODCS contracts
@@ -2616,6 +2913,7 @@ def publish_and_verify_remote_publication(
                         m.remote_key,
                         schemas_by_table[t.table_name],
                         table_name=t.table_name,
+                        profile=t.schema_profile,
                         storage=storage,
                         remote_key=m.remote_key,
                         expected_size=m.size,
@@ -2669,6 +2967,13 @@ def publish_and_verify_remote_publication(
         if pub_url:
             eff_fetch = _build_anonymous_http_fetcher(pub_url, allow_insecure_http=allow_insecure_http)
         else:
+            eff_audience = bundle.catalog_release.catalog.get("audience") if bundle is not None else "public"
+            if eff_audience == "public" and not allow_authenticated_readback:
+                raise CatalogError(
+                    "CATALOG-PUBLICATION",
+                    "Public audience publication requires public_base_url or anonymous_fetch (refusing silent authenticated storage fallback)",
+                )
+
             def _storage_fetch(key: str) -> tuple[bytes, str | None]:
                 return storage.get_bytes(key), storage.head_object(key).get("etag")
 
@@ -2684,6 +2989,7 @@ def publish_and_verify_remote_publication(
         expected_lock_sha256=expected_lock_sha,
         verify_member_bytes=verify_member_bytes,
         staged_pointer_bytes=plan.pointer_bytes,
+        allow_insecure_http=allow_insecure_http,
     )
 
     # 7. Atomically advance current.json via CAS precondition
@@ -2713,6 +3019,7 @@ def publish_and_verify_remote_publication(
         expected_release_id=plan.release_id,
         expected_lock_sha256=expected_lock_sha,
         verify_member_bytes=verify_member_bytes,
+        allow_insecure_http=allow_insecure_http,
     )
 
     return {

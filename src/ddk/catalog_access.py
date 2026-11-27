@@ -12,7 +12,7 @@ import io
 import ipaddress
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import secrets
 import stat
@@ -466,17 +466,20 @@ def _validate_remote_parquet_url(url: str, *, allow_insecure_http: bool = False)
         raise CatalogError("CATALOG-REMOTE-URL", "Remote Parquet location must be an http(s) URL with a host")
     if parts.username or parts.password:
         raise CatalogError("CATALOG-REMOTE-URL", "Remote Parquet URLs must not contain embedded credentials")
+    if parts.fragment:
+        raise CatalogError("CATALOG-REMOTE-URL", "Remote Parquet URLs must not contain fragments")
     host = parts.hostname.lower()
     is_loopback = host in {"localhost", "127.0.0.1", "::1"}
     if not is_loopback:
         try:
             ip = ipaddress.ip_address(host)
-            if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
-                raise CatalogError("CATALOG-REMOTE-URL", "Remote Parquet host address is not permitted")
+        except ValueError:
+            ip = None
+        if ip is not None:
             if ip.is_loopback:
                 is_loopback = True
-        except ValueError:
-            pass
+            elif ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_private or ip.is_reserved:
+                raise CatalogError("CATALOG-REMOTE-URL", "Remote Parquet host address is not permitted")
     if parts.scheme == "http" and not (is_loopback or allow_insecure_http):
         raise CatalogError("CATALOG-REMOTE-URL", "Insecure http:// is allowed only for loopback test servers unless configured")
     return parts
@@ -1062,21 +1065,45 @@ def _resolve_representation_sources(directory, captured, dataset_id, version_id,
     members = rep.get("members") or ()
     sources = []
     if location.startswith("http://") or location.startswith("https://"):
+        base_parts = _validate_remote_parquet_url(location, allow_insecure_http=allow_insecure_http)
+        base_origin = (
+            base_parts.scheme.lower(),
+            (base_parts.hostname or "").lower(),
+            base_parts.port or (443 if base_parts.scheme == "https" else 80),
+        )
         if members:
             base = location.rstrip("/")
             for m in members:
-                raw_member_path = m["path"]
-                member_url = (
-                    raw_member_path
-                    if raw_member_path.startswith(("http://", "https://"))
-                    else f"{base}/{raw_member_path.lstrip('/')}"
-                )
-                _validate_remote_parquet_url(member_url, allow_insecure_http=allow_insecure_http)
+                raw_member_path = m.get("path")
+                if not isinstance(raw_member_path, str) or not raw_member_path:
+                    raise CatalogError("CATALOG-REMOTE-URL", "Remote representation member path must be a nonempty string")
+                if raw_member_path.startswith(("http://", "https://")):
+                    m_parts = _validate_remote_parquet_url(raw_member_path, allow_insecure_http=allow_insecure_http)
+                    m_origin = (
+                        m_parts.scheme.lower(),
+                        (m_parts.hostname or "").lower(),
+                        m_parts.port or (443 if m_parts.scheme == "https" else 80),
+                    )
+                    if m_origin != base_origin:
+                        raise CatalogError(
+                            "CATALOG-REMOTE-URL",
+                            f"Remote representation member origin differs from catalog location: {raw_member_path!r}",
+                        )
+                    member_url = raw_member_path
+                else:
+                    if "?" in raw_member_path or "#" in raw_member_path or "\\" in raw_member_path:
+                        raise CatalogError("CATALOG-REMOTE-URL", f"Unsafe remote member path: {raw_member_path!r}")
+                    rel = PurePosixPath(raw_member_path)
+                    if rel.is_absolute() or rel.as_posix() != raw_member_path or any(
+                        part in {"", ".", ".."} for part in rel.parts
+                    ):
+                        raise CatalogError("CATALOG-REMOTE-URL", f"Unsafe remote member path: {raw_member_path!r}")
+                    member_url = f"{base}/{raw_member_path}"
+                    _validate_remote_parquet_url(member_url, allow_insecure_http=allow_insecure_http)
                 sources.append({"kind": "remote", "url": member_url,
                                 "byteSize": m.get("byteSize"), "sha256": m.get("sha256"),
                                 "footerSha256": m.get("footerSha256"), "icebergSnapshot": iceberg_snap})
         else:
-            _validate_remote_parquet_url(location, allow_insecure_http=allow_insecure_http)
             sources.append({"kind": "remote", "url": location,
                             "byteSize": rep.get("byteSize") or ref_val.get("byteSize"),
                             "sha256": ref_val.get("sha256"),

@@ -14,23 +14,34 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
+from decimal import Decimal
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from ddk.catalog_access import CatalogError
+from ddk.arrow_observation import MANAGED_SCHEMA_V3
+from ddk.catalog_access import CatalogError, _resolve_representation_sources
 from ddk.catalog_delivery import load_catalog_artifacts
 from ddk.catalog_mcp import CatalogMcpServer
 from ddk.locks import verify_remote_release_lock_pin
 from ddk.platform import CloudflareR2StorageAdapter, LocalFilesystemStorageAdapter
 from ddk.publication import (
+    ExpectedPointer,
     ExternalParquetObjectSpec,
     ExternalTableSpec,
+    LogicalTableMemberSpec,
+    LogicalTableSpec,
     RemoteDestination,
+    RemotePublisher,
+    _build_anonymous_http_fetcher,
+    _validate_external_http_url,
     build_external_generation_bundle,
+    build_remote_publication_plan,
     dry_run_remote_publication,
     normalize_external_generation_descriptor,
+    odcs_to_iceberg_type,
     publish_and_verify_remote_publication,
+    verify_http_consumer_readback,
     verify_parquet_schema_parity,
 )
 
@@ -1034,3 +1045,495 @@ def test_cli_publish_external_e2e_and_local_storage(tmp_path: Path) -> None:
         local_proc = subprocess.run(local_pub_cmd, capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
         assert local_proc.returncode == 0, f"STDERR:{local_proc.stderr}\nSTDOUT:{local_proc.stdout}"
         assert (local_root / "ddk/current.json").is_file()
+
+
+def test_p1_1_external_plan_and_remote_publisher_refuse_parquet_uploads(tmp_path: Path) -> None:
+    tbl = pa.table({"id": ["A"]})
+    pq_info = _parquet_bytes_and_stats(tbl)
+    contract = _odcs_contract(
+        contract_id="urn:p1:ext",
+        table_name="ext",
+        columns=[{"name": "id", "logicalType": "string", "physicalType": "string", "required": True}],
+    )
+    local_root = tmp_path / "p1_store"
+    local_storage = LocalFilesystemStorageAdapter(local_root)
+    local_storage.put_bytes("ext/part.parquet", pq_info["bytes"])
+    dest = RemoteDestination(
+        owned_prefix="s3://bkt/ddk",
+        properties={"public_base_url": "https://cdn.example.org"},
+    )
+    base_bundle = build_external_generation_bundle(
+        tables=[ExternalTableSpec(table_name="ext", contract=contract, members=(
+            ExternalParquetObjectSpec(table_name="ext", remote_key="ext/part.parquet", sha256=pq_info["sha256"], size=pq_info["size"], rows=pq_info["rows"]),
+        ))],
+        destination=dest,
+        output_dir=tmp_path / "cat",
+        storage=local_storage,
+    )
+    frozen = base_bundle.catalog_release
+
+    dest = RemoteDestination(
+        owned_prefix="s3://bkt/ddk",
+        properties={"public_base_url": "https://cdn.example.org"},
+    )
+    # external_url WITHOUT preserve_remote_key=True must STILL register in external_member_keys & refuse RemotePublisher
+    plan = build_remote_publication_plan(
+        job_inputs={
+            "dataset": "p1-ds",
+            "operation": "op-1",
+            "expected_epoch": 1,
+            "expected_selection_revision": 1,
+            "job_request_digest": "a" * 64,
+            "policy_id": "urn:p1:policy",
+            "candidate": {"manifest": {"digest": "a" * 64}},
+            "accepted_qualification": {"status": "passed"},
+            "completed_outputs": {"ext": {"sha256": "b" * 64, "size": 100, "rows": 2, "completion": {"digest": "c" * 64}}},
+        },
+        catalog_release=frozen,
+        logical_tables=[
+            LogicalTableSpec(
+                table_name="ext",
+                members=(
+                    LogicalTableMemberSpec(
+                        output_name="ext",
+                        remote_rel_key="ext/part.parquet",
+                        external_url="https://cdn.example.org/ext/part.parquet",
+                        preserve_remote_key=False,
+                    ),
+                ),
+            )
+        ],
+        destination=dest,
+        operation="op-1",
+        expected_pointer=ExpectedPointer.absent(),
+    )
+    assert plan.external_member_keys == (f"releases/{plan.release_id}/ext/part.parquet",)
+    assert plan.publish_command["logical_tables"][0]["members"][0]["external"] is True
+    assert "object" not in plan.publish_command["logical_tables"][0]["members"][0]
+
+    class _NoCallAdapter:
+        def remote_publication(self, *args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("RemotePublisher must refuse external plans before invoking native adapter")
+
+    publisher = RemotePublisher(_NoCallAdapter(), tmp_path)
+    with pytest.raises(CatalogError) as exc1:
+        publisher.publish(plan)
+    assert exc1.value.code == "CATALOG-EXTERNAL-PUBLISHER"
+
+    with pytest.raises(CatalogError) as exc2:
+        publish_and_verify_remote_publication(plan, publisher=publisher, anonymous_fetch=lambda _k: (b"", None))
+    assert exc2.value.code == "CATALOG-EXTERNAL-PUBLISHER"
+
+
+def test_p1_2_expected_pointer_and_prior_release_cas_both_enforced(tmp_path: Path) -> None:
+    tbl1 = pa.table({"id": ["1"], "v": [10]})
+    tbl2 = pa.table({"id": ["1", "2"], "v": [10, 20]})
+    pq1 = _parquet_bytes_and_stats(tbl1)
+    pq2 = _parquet_bytes_and_stats(tbl2)
+    contract = _odcs_contract(
+        contract_id="urn:p12:items",
+        table_name="items",
+        columns=[
+            {"name": "id", "logicalType": "string", "physicalType": "string", "required": True},
+            {"name": "v", "logicalType": "integer", "physicalType": "int64", "required": True},
+        ],
+    )
+
+    with _MockS3HttpServer() as srv:
+        k1 = "generations/items/aaa/items.parquet"
+        k2 = "generations/items/bbb/items.parquet"
+        srv.seed(k1, pq1["bytes"])
+        srv.seed(k2, pq2["bytes"])
+        adapter = CloudflareR2StorageAdapter(bucket="cas-bkt", public_base_url=srv.base_url)
+        dest = RemoteDestination(
+            owned_prefix="s3://cas-bkt/ddk",
+            properties={"public_base_url": srv.base_url},
+            release_prefix="ddk/releases",
+            pointer_key="ddk/current.json",
+        )
+
+        b1 = build_external_generation_bundle(
+            tables=[ExternalTableSpec(table_name="items", contract=contract, members=(
+                ExternalParquetObjectSpec(table_name="items", remote_key=k1, sha256=pq1["sha256"], size=pq1["size"], rows=pq1["rows"]),
+            ))],
+            destination=dest,
+            output_dir=tmp_path / "b1",
+            dataset="cas-ds",
+            expected_prior_release_id=None,
+            storage=adapter,
+            allow_insecure_http=True,
+        )
+        publish_and_verify_remote_publication(b1, storage=adapter, allow_insecure_http=True)
+
+        # Building b2 with expected_prior_release_id=b1.release_id resolves and freezes ExpectedPointer.present(...)
+        b2 = build_external_generation_bundle(
+            tables=[ExternalTableSpec(table_name="items", contract=contract, members=(
+                ExternalParquetObjectSpec(table_name="items", remote_key=k2, sha256=pq2["sha256"], size=pq2["size"], rows=pq2["rows"]),
+            ))],
+            destination=dest,
+            output_dir=tmp_path / "b2",
+            dataset="cas-ds",
+            expected_prior_release_id=b1.release_id,
+            storage=adapter,
+            allow_insecure_http=True,
+        )
+        assert b2.plan.publish_command["expected_pointer"]["kind"] == "present"
+
+        # Passing an explicit ExpectedPointer with a WRONG ETag alongside matching expected_prior_release_id MUST NOT ignore ExpectedPointer!
+        b2_wrong_etag = build_external_generation_bundle(
+            tables=[ExternalTableSpec(table_name="items", contract=contract, members=(
+                ExternalParquetObjectSpec(table_name="items", remote_key=k2, sha256=pq2["sha256"], size=pq2["size"], rows=pq2["rows"]),
+            ))],
+            destination=dest,
+            output_dir=tmp_path / "b2_bad_ptr",
+            dataset="cas-ds",
+            expected_pointer=ExpectedPointer.present('"wrong-etag"', b1.plan.pointer_sha256, b1.plan.pointer_size),
+            expected_prior_release_id=b1.release_id,
+            storage=adapter,
+            allow_insecure_http=True,
+        )
+        with pytest.raises(CatalogError) as exc_dry:
+            dry_run_remote_publication(b2_wrong_etag, storage=adapter, expected_prior_release_id=b1.release_id, allow_insecure_http=True)
+        assert exc_dry.value.code == "CATALOG-REMOTE-CONFLICT"
+
+        with pytest.raises(CatalogError) as exc_pub:
+            publish_and_verify_remote_publication(b2_wrong_etag, storage=adapter, expected_prior_release_id=b1.release_id, allow_insecure_http=True)
+        assert exc_pub.value.code == "CATALOG-REMOTE-CONFLICT"
+
+        # Contradictory preconditions raise CATALOG-REMOTE-CONFLICT
+        with pytest.raises(CatalogError) as exc_conflict:
+            build_external_generation_bundle(
+                tables=[ExternalTableSpec(table_name="items", contract=contract, members=(
+                    ExternalParquetObjectSpec(table_name="items", remote_key=k2, sha256=pq2["sha256"], size=pq2["size"], rows=pq2["rows"]),
+                ))],
+                destination=dest,
+                output_dir=tmp_path / "b2_conflict",
+                expected_pointer=ExpectedPointer.absent(),
+                expected_prior_release_id=b1.release_id,
+                storage=adapter,
+                allow_insecure_http=True,
+            )
+        assert exc_conflict.value.code == "CATALOG-REMOTE-CONFLICT"
+
+        # Matching both ExpectedPointer and expected_prior_release_id succeeds cleanly
+        pub2 = publish_and_verify_remote_publication(b2, storage=adapter, allow_insecure_http=True)
+        assert pub2["status"] == "committed"
+
+
+def test_p1_3_ssrf_cross_origin_traversal_and_no_redirect_guards(tmp_path: Path) -> None:
+    # _validate_external_http_url SSRF & scheme/query/fragment enforcement
+    for bad_url in (
+        "http://169.254.169.254/latest/meta-data",
+        "https://169.254.169.254/latest/meta-data",
+        "https://10.0.0.5/data.parquet",
+        "https://172.16.0.1/data.parquet",
+        "https://192.168.1.10/data.parquet",
+        "https://224.0.0.1/data.parquet",
+        "https://0.0.0.0/data.parquet",
+        "https://user:pass@cdn.example.org/data.parquet",
+        "https://cdn.example.org/data.parquet#frag",
+        "https://cdn.example.org/base?token=leak",
+        "http://cdn.example.org/data.parquet",
+        "https://127.0.0.1/data.parquet",
+    ):
+        with pytest.raises(CatalogError) as exc:
+            _validate_external_http_url(bad_url, allow_insecure_http=False)
+        assert exc.value.code in {"CATALOG-REMOTE-URL", "CATALOG-PUBLICATION"}, bad_url
+
+    # Private/link-local remain forbidden EVEN when allow_insecure_http=True
+    for always_bad in ("http://169.254.169.254/meta", "http://10.0.0.1/x", "http://192.168.1.1/x"):
+        with pytest.raises(CatalogError) as exc:
+            _validate_external_http_url(always_bad, allow_insecure_http=True)
+        assert exc.value.code == "CATALOG-REMOTE-URL", always_bad
+
+    # Redirect refusal on _build_anonymous_http_fetcher
+    class _RedirectHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def do_GET(self) -> None:
+            self.send_response(302)
+            self.send_header("Location", "https://evil.example.org/pwned")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    class _RedirServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        daemon_threads = True
+
+    redir_srv = _RedirServer(("127.0.0.1", 0), _RedirectHandler)
+    t = threading.Thread(target=redir_srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        fetcher = _build_anonymous_http_fetcher(f"http://127.0.0.1:{redir_srv.server_address[1]}", allow_insecure_http=True)
+        with pytest.raises(CatalogError) as redir_exc:
+            fetcher("ddk/current.json")
+        assert redir_exc.value.code == "CATALOG-REMOTE-REDIRECT"
+    finally:
+        redir_srv.shutdown()
+        redir_srv.server_close()
+
+    # Cross-origin & traversal rejection in catalog_access._resolve_representation_sources
+    valid_pq = _parquet_bytes_and_stats(pa.table({"id": ["x"]}))
+    base_contract = _odcs_contract(contract_id="urn:p13:items", table_name="items", columns=[{"name": "id", "logicalType": "string", "physicalType": "string", "required": True}])
+    fake_store = LocalFilesystemStorageAdapter(tmp_path / "p13_store")
+    fake_store.put_bytes("base/p.parquet", valid_pq["bytes"])
+    fake_bundle = build_external_generation_bundle(
+        tables=[ExternalTableSpec(table_name="items", contract=base_contract, members=(
+            ExternalParquetObjectSpec(table_name="items", remote_key="base/p.parquet", url="https://cdn.example.org/base/p.parquet", sha256=valid_pq["sha256"], size=valid_pq["size"], rows=1),
+        ))],
+        destination=RemoteDestination(owned_prefix="s3://p13/ddk", properties={"public_base_url": "https://cdn.example.org"}),
+        output_dir=tmp_path / "p13_cat",
+        storage=fake_store,
+    )
+
+    class _FakeCaptured:
+        def __init__(self, location: str, member_paths: list[str]) -> None:
+            from copy import deepcopy
+
+            self.catalog = deepcopy(fake_bundle.catalog_release.catalog)
+            rep = self.catalog["representations"][0]
+            rep["location"] = location
+            rep["members"] = [{"path": p, "sha256": "a" * 64, "byteSize": 100} for p in member_paths]
+
+    for bad_member in (
+        "https://other-origin.example.org/evil.parquet",
+        "../secret.parquet",
+        "sub/part.parquet?x=1",
+        "sub/part.parquet#frag",
+    ):
+        with pytest.raises(CatalogError) as cat_exc:
+            _resolve_representation_sources(tmp_path, _FakeCaptured("https://cdn.example.org/base", [bad_member]), "items", None, None)
+        assert cat_exc.value.code == "CATALOG-REMOTE-URL", bad_member
+
+
+def test_p2_1_public_readback_fail_closed_cross_base_url_and_cli_value_error(tmp_path: Path) -> None:
+    tbl = pa.table({"id": ["X1"], "n": [7]})
+    pq_info = _parquet_bytes_and_stats(tbl)
+    contract = _odcs_contract(
+        contract_id="urn:p21:t",
+        table_name="t",
+        columns=[
+            {"name": "id", "logicalType": "string", "physicalType": "string", "required": True},
+            {"name": "n", "logicalType": "integer", "physicalType": "int64", "required": True},
+        ],
+    )
+
+    # 1. Public audience without public_base_url or anonymous_fetch MUST fail closed
+    local_root = tmp_path / "pub_fail_closed"
+    local_storage = LocalFilesystemStorageAdapter(local_root)
+    local_storage.put_bytes("generations/t/abc/t.parquet", pq_info["bytes"])
+    no_pub_dest = RemoteDestination(owned_prefix="s3://bkt/ddk", release_prefix="ddk/releases", pointer_key="ddk/current.json")
+    b_no_pub = build_external_generation_bundle(
+        tables=[ExternalTableSpec(table_name="t", contract=contract, members=(
+            ExternalParquetObjectSpec(
+                table_name="t",
+                remote_key="generations/t/abc/t.parquet",
+                url="https://cdn.example.org/generations/t/abc/t.parquet",
+                sha256=pq_info["sha256"],
+                size=pq_info["size"],
+                rows=pq_info["rows"],
+            ),
+        ))],
+        destination=no_pub_dest,
+        output_dir=tmp_path / "out_no_pub",
+        audience="public",
+        synthesize_iceberg=False,
+        storage=local_storage,
+    )
+    with pytest.raises(CatalogError) as no_pub_exc:
+        publish_and_verify_remote_publication(b_no_pub, storage=local_storage)
+    assert no_pub_exc.value.code == "CATALOG-PUBLICATION"
+    assert not (local_root / "ddk/current.json").exists()
+
+    # 2. Cross-base member URL on a DIFFERENT server from public_base_url verifies via member['url'] cleanly
+    with _MockS3HttpServer() as cat_srv, _MockS3HttpServer() as pq_srv:
+        parquet_key = "external-bucket/generations/t/t.parquet"
+        pq_srv.seed(parquet_key, pq_info["bytes"])
+        member_url = f"{pq_srv.base_url}/{parquet_key}"
+
+        cat_adapter = CloudflareR2StorageAdapter(bucket="cat-bkt", public_base_url=cat_srv.base_url)
+        pq_adapter = CloudflareR2StorageAdapter(bucket="pq-bkt", public_base_url=pq_srv.base_url)
+        # Seed head visibility on cat_adapter only via custom wrapper or same key? Notice member['remote_key'] is checked via storage.head_object;
+        # use dual-routed storage or seed Parquet in both HEAD & GET? Even cleaner: test verifies anonymous HTTP readback hits pq_srv ONLY!
+        cat_srv.seed(parquet_key, pq_info["bytes"])
+        dest_cross = RemoteDestination(
+            owned_prefix="s3://cat-bkt/ddk",
+            properties={"public_base_url": cat_srv.base_url},
+            release_prefix="ddk/releases",
+            pointer_key="ddk/current.json",
+        )
+        b_cross = build_external_generation_bundle(
+            tables=[ExternalTableSpec(table_name="t", contract=contract, members=(
+                ExternalParquetObjectSpec(
+                    table_name="t",
+                    remote_key=parquet_key,
+                    url=member_url,
+                    sha256=pq_info["sha256"],
+                    size=pq_info["size"],
+                    rows=pq_info["rows"],
+                    allow_insecure_http=True,
+                ),
+            ))],
+            destination=dest_cross,
+            output_dir=tmp_path / "out_cross",
+            storage=pq_adapter,
+            allow_insecure_http=True,
+        )
+        cat_srv.clear_requests()
+        pq_srv.clear_requests()
+        pub_cross = publish_and_verify_remote_publication(b_cross, storage=cat_adapter, allow_insecure_http=True)
+        assert pub_cross["status"] == "committed"
+        assert all(
+            r["range"] is not None
+            for r in cat_srv.requests
+            if r["method"] == "GET" and r["key"] == parquet_key
+        )
+        cat_srv.clear_requests()
+        pq_srv.clear_requests()
+        direct_rb = verify_http_consumer_readback(
+            _build_anonymous_http_fetcher(cat_srv.base_url, allow_insecure_http=True),
+            b_cross.plan.publish_command["destination"],
+            expected_release_id=b_cross.release_id,
+            expected_lock_sha256=b_cross.lock_sha256,
+            allow_insecure_http=True,
+        )
+        assert direct_rb["verified_members"][0]["sha256"] == pq_info["sha256"]
+        # Anonymous GET for Parquet member went directly to pq_srv (member['url']), NOT cat_srv!
+        assert any(r["method"] == "GET" and r["range"] is None and not r["has_auth"] and r["key"] == parquet_key for r in pq_srv.requests)
+        assert not any(r["key"] == parquet_key for r in cat_srv.requests)
+
+        # 3. CLI surfaces ValueError readback integrity failure cleanly as failed JSON report with DDK-PUBLICATION-001
+        cat_srv.objects.pop("ddk/current.json", None)
+        pq_srv.corrupt_anonymous_get_keys = {parquet_key}
+        c_file = tmp_path / "c.odcs.json"
+        c_file.write_text(json.dumps(contract), encoding="utf-8")
+        d_file = tmp_path / "d.json"
+        d_file.write_text(
+            json.dumps({
+                "dataset": "external-catalog",
+                "tables": [{
+                    "table_name": "t",
+                    "contract": str(c_file),
+                    "remote_key": parquet_key,
+                    "url": member_url,
+                    "sha256": pq_info["sha256"],
+                    "size": pq_info["size"],
+                    "rows": pq_info["rows"],
+                }],
+            }),
+            encoding="utf-8",
+        )
+        cli_fail = subprocess.run(
+            [
+                sys.executable, "-m", "ddk", "publish-external", str(d_file),
+                "--output", str(tmp_path / "cli_corrupt_out"),
+                "--owned-prefix", "s3://cat-bkt/ddk",
+                "--public-base-url", cat_srv.base_url,
+                "--release-prefix", "ddk/releases",
+                "--pointer-key", "ddk/current.json",
+                "--expected-prior-release-id", "absent",
+                "--publish",
+                "--allow-insecure-http",
+                "--format", "json",
+            ],
+            capture_output=True,
+            text=True,
+            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+        )
+        assert cli_fail.returncode != 0
+        assert not cli_fail.stderr
+        fail_rep = json.loads(cli_fail.stdout)
+        assert fail_rep["decision"] == "failed"
+        assert fail_rep["checks"][0]["diagnostics"][0]["code"] == "DDK-PUBLICATION-001"
+
+
+def test_p2_2_managed_schema_v3_iceberg_types_and_missing_sha256(tmp_path: Path) -> None:
+    # Direct odcs_to_iceberg_type checks
+    assert odcs_to_iceberg_type({"logicalType": "integer", "physicalType": "int32"}, default_integer="long") == "int"
+    assert odcs_to_iceberg_type({"logicalType": "integer", "logicalTypeOptions": {"format": "i32"}}, default_integer="long") == "int"
+    assert odcs_to_iceberg_type({"logicalType": "integer", "physicalType": "int64"}, default_integer="int") == "long"
+    assert odcs_to_iceberg_type({"logicalType": "integer"}, default_integer="long") == "long"
+    assert odcs_to_iceberg_type({"logicalType": "string", "physicalType": "binary", "logicalTypeOptions": {"format": "binary"}}) == "binary"
+    assert odcs_to_iceberg_type({"logicalType": "binary"}) == "binary"
+    assert odcs_to_iceberg_type({"logicalType": "number", "physicalType": "decimal128(12,4)"}) == "decimal(12, 4)"
+    assert odcs_to_iceberg_type({"logicalType": "array", "items": {"logicalType": "integer", "physicalType": "int32", "required": True}}) == {
+        "type": "list",
+        "element-id": 101,
+        "element-required": True,
+        "element": "int",
+    }
+    struct_t = odcs_to_iceberg_type({
+        "logicalType": "object",
+        "properties": [{"name": "k", "logicalType": "string", "required": True}],
+    })
+    assert isinstance(struct_t, dict) and struct_t["type"] == "struct" and struct_t["fields"][0]["name"] == "k"
+
+    # Missing sha256 in descriptor raises CatalogError, not raw KeyError
+    with pytest.raises(CatalogError) as missing_sha_exc:
+        normalize_external_generation_descriptor({
+            "tables": [{
+                "table_name": "t",
+                "contract": _odcs_contract(contract_id="urn:m:t", table_name="t", columns=[{"name": "a", "logicalType": "string"}]),
+                "remote_key": "releases/r1/t.parquet",
+                "size": 100,
+                "rows": 1,
+            }]
+        })
+    assert missing_sha_exc.value.code == "CATALOG-PUBLICATION"
+
+    # End-to-end MANAGED_SCHEMA_V3 parity + Iceberg v2 decimal/binary/i32/list/struct synthesis
+    rich_tbl = pa.table({
+        "id": pa.array([1, 2], type=pa.int32()),
+        "amount": pa.array([Decimal("12.34"), Decimal("56.78")], type=pa.decimal128(10, 2)),
+        "ratio": pa.array([0.25, 0.75], type=pa.float64()),
+        "payload": pa.array([b"ab", b"cd"], type=pa.binary()),
+        "tags": pa.array([["x"], ["y"]], type=pa.list_(pa.string())),
+    })
+    rich_pq = _parquet_bytes_and_stats(rich_tbl)
+    rich_contract = _odcs_contract(
+        contract_id="urn:p22:rich",
+        table_name="rich",
+        columns=[
+            {"name": "id", "logicalType": "integer", "logicalTypeOptions": {"format": "i32"}, "required": True},
+            {"name": "amount", "logicalType": "number", "physicalType": "decimal128(10,2)", "required": True},
+            {"name": "ratio", "logicalType": "number", "logicalTypeOptions": {"format": "f64"}, "required": True},
+            {"name": "payload", "logicalType": "string", "physicalType": "binary", "logicalTypeOptions": {"format": "binary"}, "required": True},
+            {"name": "tags", "logicalType": "array", "items": {"logicalType": "string", "required": False}, "required": True},
+        ],
+    )
+    pq_path = tmp_path / "rich.parquet"
+    pq_path.write_bytes(rich_pq["bytes"])
+
+    parity = verify_parquet_schema_parity(pq_path, rich_contract, table_name="rich", profile=MANAGED_SCHEMA_V3)
+    assert parity["status"] == "passed"
+    assert parity["profile"] == MANAGED_SCHEMA_V3
+
+    # Also auto-selects MANAGED_SCHEMA_V3 when profile=None on v3 contract
+    parity_auto = verify_parquet_schema_parity(pq_path, rich_contract, table_name="rich")
+    assert parity_auto["status"] == "passed"
+    assert parity_auto["profile"] == MANAGED_SCHEMA_V3
+
+    local_root = tmp_path / "v3_store"
+    local_storage = LocalFilesystemStorageAdapter(local_root)
+    local_storage.put_bytes("releases/r1/rich.parquet", rich_pq["bytes"])
+    dest = RemoteDestination(owned_prefix="s3://v3-bkt/ddk", release_prefix="ddk/releases", pointer_key="ddk/current.json")
+    bundle = build_external_generation_bundle(
+        tables=[ExternalTableSpec(
+            table_name="rich",
+            contract=rich_contract,
+            schema_profile=MANAGED_SCHEMA_V3,
+            members=(ExternalParquetObjectSpec(table_name="rich", remote_key="releases/r1/rich.parquet", sha256=rich_pq["sha256"], size=rich_pq["size"], rows=rich_pq["rows"]),),
+        )],
+        destination=dest,
+        output_dir=tmp_path / "v3_cat",
+        audience="local",
+        storage=local_storage,
+    )
+    ice_doc = json.loads(bundle.iceberg_snapshots[0].metadata_bytes.decode("utf-8"))
+    by_name = {f["name"]: f["type"] for f in ice_doc["schemas"][0]["fields"]}
+    assert by_name["id"] == "int"
+    assert by_name["amount"] == "decimal(10, 2)"
+    assert by_name["ratio"] == "double"
+    assert by_name["payload"] == "binary"
+    assert isinstance(by_name["tags"], dict) and by_name["tags"]["type"] == "list" and by_name["tags"]["element"] == "string"
+    assert ice_doc["last-column-id"] == 6

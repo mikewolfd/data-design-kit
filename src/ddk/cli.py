@@ -396,6 +396,8 @@ def _run_publish_external_cli(args):
         has_prior_arg = args.expected_prior_release_id is not None
         if has_prior_arg:
             exp_prior = None if args.expected_prior_release_id == "absent" else args.expected_prior_release_id
+        elif "expected_prior_release_id" in desc_doc:
+            exp_prior = desc_doc["expected_prior_release_id"]
         else:
             exp_prior = ...
 
@@ -405,7 +407,7 @@ def _run_publish_external_cli(args):
             output_dir=args.output,
             bundle_dir=args.bundle_dir,
             dataset=args.dataset,
-            expected_prior_release_id=exp_prior if exp_prior is not ... else None,
+            expected_prior_release_id=exp_prior,
             catalog_id=args.catalog_id,
             project_id=args.project_id,
             version=args.version,
@@ -472,13 +474,14 @@ def _run_publish_external_cli(args):
             "iceberg_tables": [snap.table_name for snap in bundle.iceberg_snapshots],
         }
         return builder.build()
-    except CatalogError as exc:
+    except (CatalogError, ValueError) as exc:
+        err_code = exc.code if isinstance(exc, CatalogError) else "DDK-PUBLICATION-001"
         builder.add(
             "DDK-PUBLICATION-001",
             "catalog.publication",
             "publish-external",
             "failed",
-            diagnostics=[diagnostic(exc.code, str(exc))],
+            diagnostics=[diagnostic(err_code, str(exc))],
         )
         return builder.build()
 
