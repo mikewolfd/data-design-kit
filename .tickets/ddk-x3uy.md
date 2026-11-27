@@ -2,7 +2,7 @@
 id: ddk-x3uy
 status: closed
 deps: [ddk-5svu, ddk-citj]
-links: [ddk-z8mp]
+links: [ddk-z8mp, ddk-8ror, ddk-7kgq]
 created: 2026-11-13T19:03:49Z
 type: task
 priority: 1

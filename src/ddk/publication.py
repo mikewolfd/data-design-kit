@@ -11,16 +11,18 @@ One product-agnostic publication layer for any DDK catalog and DocSpec managed j
 """
 
 import base64
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 from hashlib import md5, sha256
 import io
 import ipaddress
+import json
 from pathlib import Path, PurePosixPath
 import re
 import tempfile
+from tempfile import TemporaryDirectory
 from types import MappingProxyType
 from typing import Any
 from urllib.parse import urljoin, urlsplit
@@ -599,6 +601,34 @@ def _stage_artifact_entry(artifact, remote_key, staging_dir):
     return entry
 
 
+def _resolve_plan_member_schema_source(
+    output_name: str,
+    out: Mapping[str, Any],
+    member_paths: Mapping[str, Path | str] | None,
+    evidence_schemas: Mapping[str, str],
+) -> Any:
+    if member_paths is not None and output_name in member_paths:
+        return member_paths[output_name]
+    raw_path = out.get("path")
+    if isinstance(raw_path, (str, Path)) and Path(raw_path).is_file():
+        return Path(raw_path)
+    comp = out.get("completion")
+    if isinstance(comp, Mapping):
+        comp_path = comp.get("path") or comp.get("locator")
+        if isinstance(comp_path, (str, Path)) and Path(comp_path).is_file():
+            return Path(comp_path)
+    schema_sha = out.get("schema_sha256")
+    if isinstance(schema_sha, str) and schema_sha in evidence_schemas:
+        return base64.b64decode(evidence_schemas[schema_sha])
+    ipc_b64 = out.get("schema_ipc_base64")
+    if isinstance(ipc_b64, str) and ipc_b64:
+        return base64.b64decode(ipc_b64)
+    raise _schema_error(
+        f"Cannot resolve Parquet file or Arrow schema IPC for output {output_name!r}; "
+        "supply member_paths or completed job schema evidence"
+    )
+
+
 def build_remote_publication_plan(
     *,
     job_inputs,
@@ -617,6 +647,10 @@ def build_remote_publication_plan(
     pointer_cache_control=DEFAULT_POINTER_CACHE_CONTROL,
     authority=None,
     witness_reader=None,
+    declared_schemas: Mapping[str, Any] | None = None,
+    member_paths: Mapping[str, Path | str] | None = None,
+    schema_check_order: bool = True,
+    schema_check_nullability: bool = False,
 ):
     """Assemble and validate one deterministic `docspec remote-publication` publish plan."""
     if not (isinstance(job_inputs, Mapping) and "completed_outputs" in job_inputs
@@ -682,6 +716,30 @@ def build_remote_publication_plan(
     missing_outputs = sorted(set(completed_outputs) - seen_outputs - private_set)
     _need(not missing_outputs,
           f"Non-private whole-job outputs missing from logical_tables: {missing_outputs!r}")
+
+    if declared_schemas is not None:
+        evidence = job_inputs.get("evidence")
+        evidence_manifest = getattr(evidence, "manifest", None)
+        evidence_schemas = (
+            evidence_manifest.get("schemas", {}) if isinstance(evidence_manifest, Mapping) else {}
+        )
+        schema_candidates: dict[str, list[Any]] = {}
+        has_iceberg_only = False
+        for table, table_members in rel_member_specs:
+            if not table_members:
+                has_iceberg_only = True
+                continue
+            schema_candidates[table.table_name] = [
+                _resolve_plan_member_schema_source(member.output_name, out, member_paths, evidence_schemas)
+                for member, out, _rel_key in table_members
+            ]
+        verify_parquet_schema_parity(
+            declared_schemas,
+            schema_candidates,
+            check_order=schema_check_order,
+            check_nullability=schema_check_nullability,
+            allow_subset_tables=has_iceberg_only,
+        )
 
     collected_snapshots: list[IcebergTableSnapshotSpec] = []
     seen_snap_locs = set()
@@ -1109,8 +1167,14 @@ def verify_http_consumer_readback(
     verify_member_bytes=True,
     staged_pointer_bytes=None,
     allow_insecure_http=False,
+    declared_schemas: Mapping[str, Any] | None = None,
+    schema_check_order: bool = True,
+    schema_check_nullability: bool = False,
 ):
     """Independently read and verify the live (or staged) pointer, frozen catalog, lock, and Parquet members."""
+    if declared_schemas is not None and not verify_member_bytes:
+        raise ValueError("verify_member_bytes=True is required when declared_schemas is supplied")
+
     pointer_key = destination.pointer_key if isinstance(destination, RemoteDestination) else destination["pointer_key"]
     pub_base = (
         (
@@ -1123,8 +1187,10 @@ def verify_http_consumer_readback(
     if staged_pointer_bytes is not None:
         ptr_bytes = bytes(staged_pointer_bytes)
         live_etag = None
+        total_bytes_read = 0
     else:
         ptr_bytes, live_etag = fetch_object(pointer_key)
+        total_bytes_read = len(ptr_bytes)
     if expected_etag is not None and _norm_etag(live_etag) != _norm_etag(expected_etag):
         raise ValueError(f"Live CAS pointer ETag {live_etag!r} differs from expected {expected_etag!r}")
     ptr_doc = parse_json(ptr_bytes)
@@ -1137,6 +1203,7 @@ def verify_http_consumer_readback(
     if "release_manifest" in ptr_doc:
         rm = ptr_doc["release_manifest"]
         man_bytes, _ = fetch_object(rm["remote_key"])
+        total_bytes_read += len(man_bytes)
         if (len(man_bytes) != rm["size"]
                 or sha256(man_bytes).hexdigest() != rm["sha256"]
                 or blake3(man_bytes).hexdigest() != rm["blake3"]):
@@ -1150,6 +1217,7 @@ def verify_http_consumer_readback(
     catalog_bytes_by_name = {}
     for entry in manifest_doc.get("catalog_artifacts", ()):
         raw, _ = fetch_object(entry["remote_key"])
+        total_bytes_read += len(raw)
         if (len(raw) != entry["size"]
                 or sha256(raw).hexdigest() != entry["sha256"]
                 or blake3(raw).hexdigest() != entry["blake3"]):
@@ -1167,9 +1235,16 @@ def verify_http_consumer_readback(
         raise ValueError("Published catalog.report.json does not carry decision='passed'")
 
     verified_members = []
+    member_bytes_by_table: dict[str, list[bytes]] = {}
+    has_iceberg_only = False
     if verify_member_bytes:
         for table in manifest_doc.get("logical_tables", ()):
-            for member in table.get("members", ()):
+            members = table.get("members", ())
+            if not members:
+                has_iceberg_only = True
+                continue
+            tbl_bytes = member_bytes_by_table.setdefault(table["table_name"], [])
+            for member in members:
                 m_url = member.get("url")
                 if isinstance(m_url, str) and m_url:
                     _validate_external_http_url(m_url, allow_insecure_http=allow_insecure_http)
@@ -1181,11 +1256,13 @@ def verify_http_consumer_readback(
                         raw, _ = _no_redirect_http_get(m_url, allow_insecure_http=allow_insecure_http)
                 else:
                     raw, _ = fetch_object(member["remote_key"])
+                total_bytes_read += len(raw)
                 if (len(raw) != member["size"]
                         or sha256(raw).hexdigest() != member["sha256"]
                         or (member.get("blake3") is not None and blake3(raw).hexdigest() != member["blake3"])
                         or (member.get("md5") is not None and md5(raw).hexdigest() != member["md5"])):
                     raise ValueError(f"Remote Parquet member {member['remote_key']} failed digest verification")
+                tbl_bytes.append(bytes(raw))
                 verified_members.append({
                     "table_name": table["table_name"],
                     "output_name": member["output_name"],
@@ -1195,6 +1272,16 @@ def verify_http_consumer_readback(
                     "sha256": member["sha256"],
                     "rows": member["rows"],
                 })
+
+    verified_schemas = None
+    if declared_schemas is not None:
+        verified_schemas = verify_parquet_schema_parity(
+            declared_schemas,
+            member_bytes_by_table,
+            check_order=schema_check_order,
+            check_nullability=schema_check_nullability,
+            allow_subset_tables=has_iceberg_only,
+        )
 
     verified_iceberg_snapshots = []
     for snap in manifest_doc.get("iceberg_snapshots", ()):
@@ -1207,6 +1294,7 @@ def verify_http_consumer_readback(
             )
             if raw_meta is None:
                 raw_meta, _ = fetch_object(snap["remote_key"])
+                total_bytes_read += len(raw_meta)
             if sha256(raw_meta).hexdigest() != snap["metadata_sha256"]:
                 raise ValueError(f"Remote Iceberg metadata {snap['remote_key']} failed SHA-256 verification")
             inspected = inspect_iceberg_table_metadata(raw_meta)
@@ -1229,6 +1317,8 @@ def verify_http_consumer_readback(
         "verified_members": verified_members,
         "verified_iceberg_snapshots": verified_iceberg_snapshots,
         "catalog_artifacts": set(catalog_bytes_by_name),
+        "public_bytes_read": total_bytes_read,
+        **({"verified_schemas": verified_schemas} if verified_schemas is not None else {}),
     }
 
 
@@ -1622,6 +1712,198 @@ def _normalize_arrow_schema(
     return pa.schema(fields, metadata=arrow_schema.metadata)
 
 
+def _schema_error(message: str) -> CatalogError:
+    return CatalogError("CATALOG-PUBLICATION-SCHEMA", message)
+
+
+def _resolve_expected_arrow_schema(expected: Any, pa: Any):
+    """Normalize a PyArrow Schema, ODCS definition dict, or DDK Arrow mapping into ``pa.Schema``."""
+    if isinstance(expected, pa.Schema):
+        return expected
+    if isinstance(expected, Mapping):
+        if "properties" in expected:
+            from .docspec_recipe_gate import UnmappedSchemaError, odcs_schema_to_pyarrow
+
+            try:
+                return odcs_schema_to_pyarrow(dict(expected), pa)
+            except UnmappedSchemaError as exc:
+                raise _schema_error(str(exc)) from exc
+        if "fields" in expected:
+            from .arrow_mapping import MappingUnavailable, pyarrow_schema
+
+            try:
+                return pyarrow_schema(dict(expected), pa)
+            except MappingUnavailable as exc:
+                raise _schema_error(str(exc)) from exc
+    raise _schema_error(
+        "Expected declared schema must be a pyarrow.Schema, ODCS object dict ('properties'), "
+        "or declared Arrow schema dict ('fields')"
+    )
+
+
+def _resolve_actual_arrow_schema(actual: Any, pa: Any, pq: Any):
+    """Read an actual ``pa.Schema`` from a PyArrow Schema, Parquet path, Parquet bytes, or Arrow IPC bytes."""
+    if isinstance(actual, pa.Schema):
+        return actual
+    if isinstance(actual, (str, Path)):
+        path = Path(actual)
+        if not path.is_file():
+            raise _schema_error(f"Parquet file missing for schema parity check: {path}")
+        try:
+            return pq.read_schema(path)
+        except Exception as exc:
+            raise _schema_error(f"Could not read Parquet schema from {path}: {exc}") from exc
+    if isinstance(actual, (bytes, bytearray, memoryview)):
+        raw = bytes(actual)
+        try:
+            if raw[:4] == b"PAR1":
+                return pq.read_schema(pa.BufferReader(raw))
+            return pa.ipc.read_schema(pa.py_buffer(raw))
+        except Exception as exc:
+            raise _schema_error(f"Could not read Arrow/Parquet schema from bytes: {exc}") from exc
+    raise _schema_error(f"Unsupported actual schema input type: {type(actual).__name__}")
+
+
+def _schema_fingerprint(schema: Any) -> str:
+    canonical = [[field.name, str(field.type), bool(field.nullable)] for field in schema]
+    return sha256(_canonical_json_bytes(canonical)).hexdigest()
+
+
+def parquet_schema_diff(
+    expected: Any,
+    actual: Any,
+    *,
+    check_order: bool = True,
+    check_nullability: bool = False,
+) -> list[str]:
+    """Compare an expected schema contract against an actual Parquet/Arrow schema.
+
+    Returns a list of human-readable drift descriptions, empty when schemas match.
+    """
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    exp_schema = _resolve_expected_arrow_schema(expected, pa)
+    act_schema = _resolve_actual_arrow_schema(actual, pa, pq)
+
+    expected_fields = {f.name: f for f in exp_schema}
+    actual_fields = {f.name: f for f in act_schema}
+    issues: list[str] = []
+
+    if missing := [f.name for f in exp_schema if f.name not in actual_fields]:
+        issues.append(f"missing columns {missing}")
+    if extra := [f.name for f in act_schema if f.name not in expected_fields]:
+        issues.append(f"unexpected columns {extra}")
+    if mismatched := [
+        f"{f.name} (expected {expected_fields[f.name].type}, got {f.type})"
+        for f in act_schema
+        if f.name in expected_fields and f.type != expected_fields[f.name].type
+    ]:
+        issues.append(f"type mismatch on {mismatched}")
+    if check_nullability:
+        if null_diffs := [
+            f"{f.name} (expected nullable={expected_fields[f.name].nullable}, got {f.nullable})"
+            for f in act_schema
+            if f.name in expected_fields and f.nullable != expected_fields[f.name].nullable
+        ]:
+            issues.append(f"nullability mismatch on {null_diffs}")
+    if not issues and check_order and list(act_schema.names) != list(exp_schema.names):
+        issues.append(f"column order differs (expected {list(exp_schema.names)}, got {list(act_schema.names)})")
+    return issues
+
+
+def _normalize_schema_table_map(items: Mapping[str, Any], kind: str) -> dict[str, Any]:
+    normalized: dict[str, Any] = {}
+    for raw_name, value in items.items():
+        if not isinstance(raw_name, str) or not raw_name:
+            raise _schema_error(f"{kind} table name must be a non-empty string")
+        table_name = raw_name.removesuffix(".parquet")
+        if table_name in normalized:
+            raise _schema_error(f"Duplicate {kind} table entry after .parquet normalization: {table_name!r}")
+        normalized[table_name] = value
+    return normalized
+
+
+def _expand_schema_candidate_items(table_name: str, candidate: Any) -> list[tuple[str, Any]]:
+    if isinstance(candidate, (str, Path)):
+        path = Path(candidate)
+        if path.is_dir():
+            files = sorted(path.rglob("*.parquet"))
+            if not files:
+                raise _schema_error(
+                    f"Partitioned table {table_name!r} directory {path} contains no Parquet member files"
+                )
+            return [(p.relative_to(path).as_posix(), p) for p in files]
+        if not path.is_file():
+            raise _schema_error(f"Table {table_name!r} Parquet file is missing: {path}")
+        return [(path.name, path)]
+    if isinstance(candidate, (bytes, bytearray, memoryview)):
+        return [(f"{table_name}[0]", bytes(candidate))]
+    if isinstance(candidate, Sequence):
+        items = list(candidate)
+        if not items:
+            raise _schema_error(f"Table {table_name!r} has an empty Parquet candidate sequence")
+        expanded: list[tuple[str, Any]] = []
+        for idx, item in enumerate(items):
+            if isinstance(item, (str, Path)):
+                label = str(item)
+            else:
+                label = f"{table_name}[{idx}]"
+            expanded.append((label, item))
+        return expanded
+    return [(table_name, candidate)]
+
+
+def _verify_batch_parquet_schema_parity(
+    declared_schemas: Mapping[str, Any],
+    candidates: Mapping[str, Any],
+    *,
+    check_order: bool = True,
+    check_nullability: bool = False,
+    allow_subset_tables: bool = False,
+) -> dict[str, dict[str, Any]]:
+    """Verify every candidate table/shard strictly matches its declared Arrow or ODCS schema."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    norm_declared = _normalize_schema_table_map(declared_schemas, "declared")
+    norm_candidates = _normalize_schema_table_map(candidates, "candidate")
+
+    if unexpected := sorted(set(norm_candidates) - set(norm_declared)):
+        raise _schema_error(
+            f"Candidate generation declares unexpected table(s) {unexpected!r}; "
+            f"declared tables are {sorted(norm_declared)}"
+        )
+    if not allow_subset_tables:
+        if missing_tables := sorted(set(norm_declared) - set(norm_candidates)):
+            raise _schema_error(
+                f"Candidate generation missing declared table(s): {missing_tables!r}"
+            )
+
+    summary: dict[str, dict[str, Any]] = {}
+    for table_name in sorted(norm_candidates):
+        expected_raw = norm_declared[table_name]
+        expected_schema = _resolve_expected_arrow_schema(expected_raw, pa)
+        items = _expand_schema_candidate_items(table_name, norm_candidates[table_name])
+        for label, item in items:
+            actual_schema = _resolve_actual_arrow_schema(item, pa, pq)
+            if issues := parquet_schema_diff(
+                expected_schema,
+                actual_schema,
+                check_order=check_order,
+                check_nullability=check_nullability,
+            ):
+                raise _schema_error(
+                    f"Schema parity check failed for {table_name!r} ({label}): " + "; ".join(issues)
+                )
+        summary[table_name] = {
+            "files_checked": len(items),
+            "columns": list(expected_schema.names),
+            "schema_sha256": _schema_fingerprint(expected_schema),
+        }
+    return summary
+
+
 def verify_parquet_schema_parity(
     parquet_source: Any,
     odcs_contract_or_schema: Mapping[str, Any] | Path | str,
@@ -1637,9 +1919,38 @@ def verify_parquet_schema_parity(
     timeout: float = 15.0,
     raise_on_error: bool = True,
     normalize_arrow_encodings: bool = False,
-    check_column_order: bool = True,
+    check_column_order: bool | None = None,
+    check_order: bool = True,
+    check_nullability: bool = False,
+    allow_subset_tables: bool = False,
 ) -> dict[str, Any]:
-    """Verify Parquet footer Arrow schema parity against an ODCS v3.2.0 contract without copying payloads."""
+    """Verify Parquet schema parity against ODCS v3.2.0 or declared batch Arrow schemas.
+
+    Supports both single-table/remote-range parity verification
+    ``verify_parquet_schema_parity(parquet_source, odcs_contract_or_schema, ...)``
+    and batch mapping verification
+    ``verify_parquet_schema_parity(declared_schemas, candidates, ...)``.
+    """
+    eff_check_order = check_order if check_column_order is None else check_column_order
+    if (
+        isinstance(parquet_source, Mapping)
+        and isinstance(odcs_contract_or_schema, Mapping)
+        and storage is None
+        and remote_key is None
+        and table_name is None
+        and profile is None
+        and expected_size is None
+        and expected_sha256 is None
+        and expected_footer_sha256 is None
+    ):
+        return _verify_batch_parquet_schema_parity(
+            parquet_source,
+            odcs_contract_or_schema,
+            check_order=eff_check_order,
+            check_nullability=check_nullability,
+            allow_subset_tables=allow_subset_tables,
+        )
+
     import pyarrow as pa
     import pyarrow.parquet as pq
 
@@ -1728,13 +2039,13 @@ def verify_parquet_schema_parity(
             f"Parquet footer SHA-256 {observed_footer_sha} disagrees with expected {expected_footer_sha256} for {target_name!r}",
         )
 
-    if normalize_arrow_encodings or not check_column_order:
+    if normalize_arrow_encodings or not eff_check_order:
         arrow_schema = _normalize_arrow_schema(
             arrow_schema,
             declaration,
             pa,
             normalize_arrow_encodings=normalize_arrow_encodings,
-            check_column_order=check_column_order,
+            check_column_order=eff_check_order,
         )
 
     sink = pa.BufferOutputStream()
@@ -2908,85 +3219,521 @@ def _verify_bundle_tables_schema_parity(
     return parity_results
 
 
+class DryRunObjectStore:
+    """Credential-free scratch disk store simulating S3/R2 conditional CAS writes for dry runs."""
+
+    def __init__(self, root: Path):
+        self.root = Path(root).resolve()
+        self.root.mkdir(parents=True, exist_ok=True)
+        self._objects: dict[str, dict[str, Any]] = {}
+        self._calls: list[dict[str, Any]] = []
+        self._seq = 0
+
+    def _next_etag(self) -> str:
+        self._seq += 1
+        return f'"dryrun-etag-{self._seq}"'
+
+    def _resolve_key_path(self, remote_key: str) -> Path:
+        _safe_rel_path(remote_key, allow_equals=True)
+        target = (self.root / PurePosixPath(remote_key)).resolve()
+        try:
+            target.relative_to(self.root)
+        except ValueError as exc:
+            raise CatalogError("CATALOG-PUBLICATION", f"Dry-run key escapes scratch root: {remote_key!r}") from exc
+        return target
+
+    @property
+    def calls(self) -> tuple[dict[str, Any], ...]:
+        return tuple(dict(entry) for entry in self._calls)
+
+    def seed(
+        self,
+        remote_key: str,
+        data: bytes,
+        *,
+        etag: str | None = None,
+        content_type: str = "application/octet-stream",
+        cache_control: str | None = None,
+    ) -> dict[str, Any]:
+        """Seed pre-existing state (e.g. a live CAS pointer) before recording publication writes."""
+        raw = bytes(data)
+        path = self._resolve_key_path(remote_key)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
+        assigned_etag = etag or self._next_etag()
+        meta = {
+            "remote_key": remote_key,
+            "path": path,
+            "size": len(raw),
+            "sha256": sha256(raw).hexdigest(),
+            "etag": assigned_etag,
+            "content_type": content_type,
+            "cache_control": cache_control,
+        }
+        self._objects[remote_key] = meta
+        self._calls.append({"method": "seed", "key": remote_key, "bytes": len(raw), "etag": assigned_etag})
+        return dict(meta)
+
+    def put(
+        self,
+        remote_key: str,
+        data: bytes,
+        *,
+        content_type: str = "application/octet-stream",
+        cache_control: str | None = None,
+        if_none_match: bool = False,
+        if_match: str | None = None,
+    ) -> dict[str, Any]:
+        """Write an object with S3/R2 ``If-None-Match`` / ``If-Match`` CAS semantics."""
+        path = self._resolve_key_path(remote_key)
+        existing = self._objects.get(remote_key)
+        if if_none_match and existing is not None:
+            raise CatalogError(
+                "CATALOG-PUBLICATION-PRECONDITION",
+                f"Dry-run CAS precondition failed for {remote_key!r}: expected absent, found ETag {existing['etag']!r}",
+            )
+        if if_match is not None:
+            if existing is None or _norm_etag(if_match) != _norm_etag(existing["etag"]):
+                raise CatalogError(
+                    "CATALOG-PUBLICATION-PRECONDITION",
+                    f"Dry-run CAS precondition failed for {remote_key!r}: expected ETag {if_match!r}, "
+                    f"found {existing['etag'] if existing else None!r}",
+                )
+        raw = bytes(data)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
+        etag = self._next_etag()
+        meta = {
+            "remote_key": remote_key,
+            "path": path,
+            "size": len(raw),
+            "sha256": sha256(raw).hexdigest(),
+            "etag": etag,
+            "content_type": content_type,
+            "cache_control": cache_control,
+        }
+        self._objects[remote_key] = meta
+        self._calls.append({"method": "put", "key": remote_key, "bytes": len(raw), "etag": etag})
+        return dict(meta)
+
+    def get(self, remote_key: str) -> tuple[bytes, str]:
+        meta = self._objects.get(remote_key)
+        if meta is None:
+            raise FileNotFoundError(remote_key)
+        return Path(meta["path"]).read_bytes(), str(meta["etag"])
+
+    def fetch_object(self, remote_key: str) -> tuple[bytes, str]:
+        return self.get(remote_key)
+
+    def headers(self, remote_key: str) -> tuple[str, str | None] | None:
+        meta = self._objects.get(remote_key)
+        if meta is None:
+            return None
+        return str(meta["content_type"]), meta["cache_control"]
+
+
+def _verify_expected_prior(
+    live_pointer_bytes: bytes | None,
+    live_pointer_etag: str | None,
+    *,
+    expected_prior_release_id: str | None = None,
+    expected_prior_etag: str | None = None,
+    expected_pointer_spec: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Refuse when the live CAS pointer disagrees with declared prior release or CAS preconditions."""
+    if expected_pointer_spec is not None:
+        kind = expected_pointer_spec.get("kind")
+        if kind == "absent" and live_pointer_bytes is not None:
+            raise CatalogError(
+                "CATALOG-PUBLICATION-PRECONDITION",
+                f"Expected absent live CAS pointer, but found live pointer with ETag {live_pointer_etag!r}",
+            )
+        if kind == "present":
+            if live_pointer_bytes is None:
+                raise CatalogError(
+                    "CATALOG-PUBLICATION-PRECONDITION",
+                    "Expected present live CAS pointer, but live pointer is absent",
+                )
+            exp_etag = expected_pointer_spec.get("etag")
+            if exp_etag is not None and _norm_etag(live_pointer_etag) != _norm_etag(exp_etag):
+                raise CatalogError(
+                    "CATALOG-PUBLICATION-PRECONDITION",
+                    f"Live CAS pointer ETag {live_pointer_etag!r} differs from plan precondition {exp_etag!r}",
+                )
+            live_sha = sha256(live_pointer_bytes).hexdigest()
+            exp_sha = expected_pointer_spec.get("sha256")
+            if exp_sha is not None and live_sha != exp_sha:
+                raise CatalogError(
+                    "CATALOG-PUBLICATION-PRECONDITION",
+                    f"Live CAS pointer SHA-256 {live_sha!r} differs from plan precondition {exp_sha!r}",
+                )
+            exp_size = expected_pointer_spec.get("size")
+            if exp_size is not None and len(live_pointer_bytes) != exp_size:
+                raise CatalogError(
+                    "CATALOG-PUBLICATION-PRECONDITION",
+                    f"Live CAS pointer size {len(live_pointer_bytes)} differs from plan precondition {exp_size}",
+                )
+
+    live_doc = None
+    live_release_id = None
+    if live_pointer_bytes is not None:
+        try:
+            live_doc = parse_json(live_pointer_bytes)
+        except Exception as exc:
+            raise CatalogError("CATALOG-PUBLICATION-PRIOR", f"Live CAS pointer is invalid JSON: {exc}") from exc
+        if isinstance(live_doc, Mapping) and isinstance(live_doc.get("release_id"), str):
+            live_release_id = live_doc["release_id"]
+
+    if expected_prior_release_id is not None:
+        wanted = str(expected_prior_release_id).strip().lower().removeprefix("sha256:")
+        if not re.fullmatch(r"[0-9a-f]{8,64}", wanted):
+            raise CatalogError(
+                "CATALOG-PUBLICATION-PRIOR",
+                "expected_prior_release_id must be 8..64 lowercase hexadecimal characters",
+            )
+        if live_release_id is None or not live_release_id.lower().startswith(wanted):
+            raise CatalogError(
+                "CATALOG-PUBLICATION-PRIOR",
+                f"Live release_id is {live_release_id or 'absent'}, not expected prior {wanted}; "
+                "re-read live state before publishing",
+            )
+
+    if expected_prior_etag is not None:
+        if live_pointer_bytes is None or _norm_etag(live_pointer_etag) != _norm_etag(expected_prior_etag):
+            raise CatalogError(
+                "CATALOG-PUBLICATION-PRIOR",
+                f"Live ETag is {live_pointer_etag or 'absent'}, not expected prior {expected_prior_etag!r}",
+            )
+
+    if live_pointer_bytes is None:
+        return None
+    return {
+        "release_id": live_release_id,
+        "etag": live_pointer_etag,
+        "sha256": sha256(live_pointer_bytes).hexdigest(),
+        "size": len(live_pointer_bytes),
+    }
+
+
+def _try_resolve_plan_member_path(
+    member_cmd: Mapping[str, Any],
+    member_paths: Mapping[str, Path | str] | None,
+) -> Path | None:
+    output_name = str(member_cmd["output_name"])
+    remote_key = str(member_cmd["remote_key"])
+    if member_paths is not None:
+        if output_name in member_paths:
+            return Path(member_paths[output_name])
+        if remote_key in member_paths:
+            return Path(member_paths[remote_key])
+    obj = member_cmd.get("object")
+    if isinstance(obj, Mapping):
+        cand = obj.get("path") or obj.get("locator")
+        if isinstance(cand, (str, Path)) and Path(cand).is_file():
+            return Path(cand)
+    return None
+
+
+def _resolve_plan_member_bytes(
+    member_cmd: Mapping[str, Any],
+    member_paths: Mapping[str, Path | str] | None = None,
+) -> bytes:
+    output_name = str(member_cmd["output_name"])
+    path = _try_resolve_plan_member_path(member_cmd, member_paths)
+    if path is None or not path.is_file():
+        raise CatalogError(
+            "CATALOG-PUBLICATION",
+            f"Local Parquet member file missing for {output_name!r}; supply member_paths",
+        )
+    raw = path.read_bytes()
+    if (
+        len(raw) != member_cmd["size"]
+        or sha256(raw).hexdigest() != member_cmd["sha256"]
+        or (member_cmd.get("blake3") is not None and blake3(raw).hexdigest() != member_cmd["blake3"])
+        or (member_cmd.get("md5") is not None and md5(raw).hexdigest() != member_cmd["md5"])
+    ):
+        raise CatalogError(
+            "CATALOG-PUBLICATION",
+            f"Local Parquet member {output_name!r} ({path}) failed digest/size verification against plan",
+        )
+    return raw
+
+
+def _load_plan_catalog_artifact_bytes(art_cmd: Mapping[str, Any]) -> bytes:
+    if "bytes_base64" in art_cmd:
+        raw = base64.b64decode(art_cmd["bytes_base64"])
+    elif "path" in art_cmd:
+        raw = Path(art_cmd["path"]).read_bytes()
+    else:
+        raise CatalogError("CATALOG-PUBLICATION", f"Staged artifact {art_cmd.get('name')!r} lacks bytes or path")
+    if (
+        len(raw) != art_cmd["size"]
+        or sha256(raw).hexdigest() != art_cmd["sha256"]
+        or blake3(raw).hexdigest() != art_cmd["blake3"]
+    ):
+        raise CatalogError(
+            "CATALOG-PUBLICATION",
+            f"Staged artifact {art_cmd.get('name')!r} failed digest/size verification against plan",
+        )
+    return raw
+
+
+def _extract_plan_lock_sha256(plan: RemotePublicationPlan) -> str:
+    for art_cmd in plan.publish_command.get("catalog_artifacts", ()):
+        if art_cmd.get("name") == "catalog.lock.json":
+            return str(art_cmd["sha256"])
+    raise CatalogError("CATALOG-PUBLICATION", "Publication plan is missing catalog.lock.json artifact")
+
+
+def _write_receipt_once(receipt_out_dir: Path | str, filename: str, receipt: Mapping[str, Any]) -> None:
+    out_dir = Path(receipt_out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / filename).write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def _read_live_pointer_for_publish(
+    pointer_key: str,
+    *,
+    fetch_public_object: Callable[[str], tuple[bytes, str | None]],
+    fetch_live_pointer: Callable[[str], tuple[bytes, str | None] | None] | None,
+) -> tuple[bytes | None, str | None]:
+    if fetch_live_pointer is not None:
+        fetched = fetch_live_pointer(pointer_key)
+        if fetched is None:
+            return None, None
+        return bytes(fetched[0]), fetched[1]
+    try:
+        raw, etag = fetch_public_object(pointer_key)
+        return bytes(raw), etag
+    except (FileNotFoundError, KeyError):
+        return None, None
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None, None
+        raise
+
+
 def dry_run_remote_publication(
     plan_or_bundle: RemotePublicationPlan | ExternalGenerationBundle,
     *,
-    storage: Any,
+    storage: Any = None,
+    destination: RemoteDestination | None = None,
+    live_pointer_bytes: bytes | None = None,
+    live_pointer_etag: str | None = None,
+    fetch_live_pointer: Callable[[str], tuple[bytes, str | None] | None] | None = None,
     expected_prior_release_id: Any = ...,
+    expected_prior_etag: str | None = None,
+    member_paths: Mapping[str, Path | str] | None = None,
+    declared_schemas: Mapping[str, Any] | None = None,
+    schema_check_order: bool = True,
+    schema_check_nullability: bool = False,
     verify_schema_parity: bool = True,
+    verify_member_bytes: bool = True,
+    receipt_out_dir: Path | None = None,
     allow_insecure_http: bool = False,
     normalize_arrow_encodings: bool = False,
     check_column_order: bool = True,
 ) -> dict[str, Any]:
-    """Dry-run a remote publication plan or external-generation bundle without writing remote objects."""
+    """Rehearse guarded publication against either an ``ObjectStoragePort`` or an isolated scratch disk store."""
     bundle = plan_or_bundle if isinstance(plan_or_bundle, ExternalGenerationBundle) else None
     plan = bundle.plan if bundle is not None else plan_or_bundle
     _need(isinstance(plan, RemotePublicationPlan), "Expected RemotePublicationPlan or ExternalGenerationBundle")
 
-    dest_cfg = plan.publish_command["destination"]
-    pointer_key = dest_cfg["pointer_key"]
-    use_exp_ptr, eff_prior = _resolve_cas_preconditions(plan, bundle, expected_prior_release_id)
-    live_bytes, live_etag = _check_live_pointer_cas(
-        storage,
-        pointer_key,
-        expected_pointer=use_exp_ptr,
-        expected_prior_release_id=eff_prior,
-    )
-
-    parity_results: list[dict[str, Any]] = []
-    if bundle is not None and verify_schema_parity:
-        parity_results = _verify_bundle_tables_schema_parity(
-            bundle,
-            storage=storage,
-            allow_insecure_http=allow_insecure_http,
-            normalize_arrow_encodings=normalize_arrow_encodings,
-            check_column_order=check_column_order,
+    if storage is not None:
+        dest_cfg = plan.publish_command["destination"]
+        pointer_key = dest_cfg["pointer_key"]
+        use_exp_ptr, eff_prior = _resolve_cas_preconditions(plan, bundle, expected_prior_release_id)
+        live_bytes, live_etag = _check_live_pointer_cas(
+            storage,
+            pointer_key,
+            expected_pointer=use_exp_ptr,
+            expected_prior_release_id=eff_prior,
         )
 
-    external_set = set(plan.external_member_keys)
-    parquet_referenced: list[str] = []
-    for table in plan.publish_command["logical_tables"]:
-        for member in table["members"]:
-            rkey = member["remote_key"]
-            _need(rkey in external_set,
-                  f"Non-external Parquet upload {rkey!r} requires DocSpec RemotePublisher")
-            head = storage.head_object(rkey)
-            if isinstance(head.get("size"), int) and not isinstance(head.get("size"), bool) and head["size"] != member["size"]:
-                raise CatalogError(
-                    "CATALOG-REMOTE-INTEGRITY",
-                    f"Existing immutable Parquet object {rkey!r} size {head['size']} disagrees with expected {member['size']}",
-                )
-            parquet_referenced.append(rkey)
+        parity_results: list[dict[str, Any]] = []
+        if bundle is not None and verify_schema_parity:
+            parity_results = _verify_bundle_tables_schema_parity(
+                bundle,
+                storage=storage,
+                allow_insecure_http=allow_insecure_http,
+                normalize_arrow_encodings=normalize_arrow_encodings,
+                check_column_order=check_column_order,
+            )
 
-    catalog_uploads: list[str] = []
-    catalog_reused: list[str] = []
-    for art in plan.publish_command["catalog_artifacts"]:
-        rkey = art["remote_key"]
-        try:
-            head = storage.head_object(rkey)
-            if head.get("size") == art["size"]:
-                catalog_reused.append(rkey)
+        external_set = set(plan.external_member_keys)
+        parquet_referenced: list[str] = []
+        for table in plan.publish_command["logical_tables"]:
+            for member in table["members"]:
+                rkey = member["remote_key"]
+                _need(rkey in external_set,
+                      f"Non-external Parquet upload {rkey!r} requires DocSpec RemotePublisher")
+                head = storage.head_object(rkey)
+                if isinstance(head.get("size"), int) and not isinstance(head.get("size"), bool) and head["size"] != member["size"]:
+                    raise CatalogError(
+                        "CATALOG-REMOTE-INTEGRITY",
+                        f"Existing immutable Parquet object {rkey!r} size {head['size']} disagrees with expected {member['size']}",
+                    )
+                parquet_referenced.append(rkey)
+
+        catalog_uploads: list[str] = []
+        catalog_reused: list[str] = []
+        for art in plan.publish_command["catalog_artifacts"]:
+            rkey = art["remote_key"]
+            try:
+                head = storage.head_object(rkey)
+                if head.get("size") == art["size"]:
+                    catalog_reused.append(rkey)
+                    continue
+            except CatalogError as exc:
+                if exc.code != "CATALOG-OBJECT-MISSING":
+                    raise
+            catalog_uploads.append(rkey)
+
+        return {
+            "action": "dry_run",
+            "status": "ok",
+            "release_id": plan.release_id,
+            "pointer_key": pointer_key,
+            "live_pointer_present": live_bytes is not None,
+            "live_etag": live_etag,
+            "expected_prior_release_id": None if expected_prior_release_id is ... else expected_prior_release_id,
+            "catalog_uploads": catalog_uploads,
+            "catalog_reused": catalog_reused,
+            "parquet_uploads": [],
+            "parquet_upload_count": 0,
+            "parquet_referenced": parquet_referenced,
+            "schema_parity": parity_results,
+        }
+
+    eff_destination = destination
+    if eff_destination is None:
+        raise CatalogError("CATALOG-PUBLICATION", "destination must be a RemoteDestination (or supply storage=)")
+    _need(isinstance(eff_destination, RemoteDestination), "destination must be a RemoteDestination")
+    if declared_schemas is not None and not verify_member_bytes:
+        raise ValueError("verify_member_bytes=True is required when declared_schemas is supplied")
+    if receipt_out_dir is not None and Path(receipt_out_dir).exists():
+        raise CatalogError(
+            "CATALOG-PUBLICATION",
+            f"Dry-run receipt output directory already exists: {receipt_out_dir}",
+        )
+
+    eff_prior_id = None if expected_prior_release_id is ... else expected_prior_release_id
+    if live_pointer_bytes is None and fetch_live_pointer is not None:
+        fetched = fetch_live_pointer(eff_destination.pointer_key)
+        if fetched is not None:
+            live_pointer_bytes, live_pointer_etag = bytes(fetched[0]), fetched[1]
+
+    prior_info = _verify_expected_prior(
+        live_pointer_bytes,
+        live_pointer_etag,
+        expected_prior_release_id=eff_prior_id,
+        expected_prior_etag=expected_prior_etag,
+        expected_pointer_spec=plan.publish_command["expected_pointer"],
+    )
+
+    member_bytes_list: list[tuple[dict[str, Any], bytes]] = []
+    member_bytes_by_table: dict[str, list[bytes]] = {}
+    has_iceberg_only = False
+    if verify_member_bytes:
+        for table_cmd in plan.publish_command.get("logical_tables", ()):
+            members = table_cmd.get("members", ())
+            if not members:
+                has_iceberg_only = True
                 continue
-        except CatalogError as exc:
-            if exc.code != "CATALOG-OBJECT-MISSING":
-                raise
-        catalog_uploads.append(rkey)
+            tbl_list = member_bytes_by_table.setdefault(table_cmd["table_name"], [])
+            for member_cmd in members:
+                raw = _resolve_plan_member_bytes(member_cmd, member_paths)
+                member_bytes_list.append((member_cmd, raw))
+                tbl_list.append(raw)
 
-    return {
-        "action": "dry_run",
-        "status": "ok",
-        "release_id": plan.release_id,
-        "pointer_key": pointer_key,
-        "live_pointer_present": live_bytes is not None,
-        "live_etag": live_etag,
-        "expected_prior_release_id": None if expected_prior_release_id is ... else expected_prior_release_id,
-        "catalog_uploads": catalog_uploads,
-        "catalog_reused": catalog_reused,
-        "parquet_uploads": [],
-        "parquet_upload_count": 0,
-        "parquet_referenced": parquet_referenced,
-        "schema_parity": parity_results,
-    }
+    pre_schema_parity = None
+    if declared_schemas is not None:
+        pre_schema_parity = verify_parquet_schema_parity(
+            declared_schemas,
+            member_bytes_by_table,
+            check_order=schema_check_order and check_column_order,
+            check_nullability=schema_check_nullability,
+            allow_subset_tables=has_iceberg_only,
+        )
+
+    temp_parent = Path(receipt_out_dir).resolve().parent if receipt_out_dir is not None else None
+    if temp_parent is not None:
+        temp_parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=temp_parent, prefix=".ddk-dry-run-store-") as scratch:
+        store = DryRunObjectStore(Path(scratch) / "store")
+        if live_pointer_bytes is not None:
+            store.seed(
+                eff_destination.pointer_key,
+                live_pointer_bytes,
+                etag=live_pointer_etag,
+                content_type=JSON_CONTENT_TYPE,
+            )
+        seed_count = len(store.calls)
+
+        for art_cmd in plan.publish_command.get("catalog_artifacts", ()):
+            raw_art = _load_plan_catalog_artifact_bytes(art_cmd)
+            store.put(
+                art_cmd["remote_key"],
+                raw_art,
+                content_type=art_cmd.get("content_type", JSON_CONTENT_TYPE),
+                cache_control="public, max-age=31536000, immutable",
+            )
+
+        for member_cmd, raw_member in member_bytes_list:
+            store.put(
+                member_cmd["remote_key"],
+                raw_member,
+                content_type=member_cmd.get("content_type", PARQUET_CONTENT_TYPE),
+                cache_control="public, max-age=31536000, immutable",
+            )
+
+        exp_ptr = plan.publish_command["expected_pointer"]
+        ptr_cmd = plan.publish_command["pointer"]
+        ptr_meta = store.put(
+            eff_destination.pointer_key,
+            plan.pointer_bytes,
+            content_type=ptr_cmd.get("content_type", JSON_CONTENT_TYPE),
+            cache_control=ptr_cmd.get("cache_control", DEFAULT_POINTER_CACHE_CONTROL),
+            if_none_match=exp_ptr.get("kind") == "absent",
+            if_match=exp_ptr.get("etag") if exp_ptr.get("kind") == "present" else None,
+        )
+
+        readback = verify_http_consumer_readback(
+            store.fetch_object,
+            eff_destination,
+            expected_etag=ptr_meta["etag"],
+            expected_release_id=plan.release_id,
+            expected_lock_sha256=_extract_plan_lock_sha256(plan),
+            verify_member_bytes=verify_member_bytes,
+            allow_insecure_http=allow_insecure_http,
+            declared_schemas=declared_schemas,
+            schema_check_order=schema_check_order and check_column_order,
+            schema_check_nullability=schema_check_nullability,
+        )
+
+        writes = store.calls[seed_count:]
+        receipt = {
+            "status": "dry_run_accepted",
+            "observed_at": datetime.now(UTC).isoformat(),
+            "release_id": plan.release_id,
+            "dataset": plan.publish_command["dataset"],
+            "operation": plan.publish_command["operation"],
+            "pointer_key": eff_destination.pointer_key,
+            "pointer_sha256": plan.pointer_sha256,
+            "pointer_size": plan.pointer_size,
+            "prior": prior_info,
+            "schema_parity": readback.get("verified_schemas") or pre_schema_parity,
+            "objects_written": len(writes),
+            "bytes_written": sum(call["bytes"] for call in writes),
+            "lock_sha256": readback["lock_sha256"],
+            "verified_members": readback["verified_members"],
+            "verified_iceberg_snapshots": readback["verified_iceberg_snapshots"],
+            "readback_bytes": readback["public_bytes_read"],
+        }
+
+    if receipt_out_dir is not None:
+        _write_receipt_once(receipt_out_dir, "dry-run.json", receipt)
+    return receipt
 
 
 def _decode_staged_artifact_bytes(entry: Mapping[str, Any]) -> bytes:
@@ -3001,12 +3748,25 @@ def publish_and_verify_remote_publication(
     plan_or_bundle: RemotePublicationPlan | ExternalGenerationBundle,
     *,
     storage: Any = None,
+    destination: RemoteDestination | None = None,
+    fetch_public_object: Callable[[str], tuple[bytes, str | None]] | None = None,
     publisher: RemotePublisher | None = None,
+    publish_fn: Callable[[RemotePublicationPlan], Mapping[str, Any]] | None = None,
+    fetch_live_pointer: Callable[[str], tuple[bytes, str | None] | None] | None = None,
     secret_env: Mapping[str, str] | None = None,
     expected_prior_release_id: Any = ...,
+    expected_prior_etag: str | None = None,
+    require_prior_when_live: bool = True,
+    member_paths: Mapping[str, Path | str] | None = None,
+    declared_schemas: Mapping[str, Any] | None = None,
+    schema_check_order: bool = True,
+    schema_check_nullability: bool = False,
     anonymous_fetch: Any = None,
     verify_schema_parity: bool = True,
     verify_member_bytes: bool = True,
+    run_native_readback: bool = True,
+    cancel_event: Any = None,
+    receipt_out_dir: Path | None = None,
     allow_insecure_http: bool = False,
     allow_authenticated_readback: bool = False,
     normalize_arrow_encodings: bool = False,
@@ -3022,172 +3782,309 @@ def publish_and_verify_remote_publication(
         for t in (plan.publish_command.get("logical_tables") or ())
         for m in (t.get("members") or ())
     )
-    if publisher is not None:
-        if has_external_members:
+    if publisher is not None and has_external_members:
+        raise CatalogError(
+            "CATALOG-EXTERNAL-PUBLISHER",
+            "External-generation plans cannot run through DocSpec RemotePublisher",
+        )
+
+    if storage is not None:
+        if publisher is not None or publish_fn is not None:
             raise CatalogError(
-                "CATALOG-EXTERNAL-PUBLISHER",
-                "External-generation plans cannot run through DocSpec RemotePublisher",
+                "CATALOG-PUBLICATION",
+                "Supply either storage= or publisher=/publish_fn=, not both",
             )
-        if anonymous_fetch is None:
-            raise CatalogError("CATALOG-PUBLICATION", "publish_and_verify_remote_publication requires anonymous_fetch")
-        pub_res = publisher.publish(plan, secret_env=secret_env)
-        etag = pub_res["result"]["committed_etag"]
         dest_cfg = plan.publish_command["destination"]
-        publisher.verify_readback(dest_cfg, expected_etag=etag, expected_release_id=plan.release_id, secret_env=secret_env)
-        readback = verify_http_consumer_readback(
-            anonymous_fetch,
+        pointer_key = dest_cfg["pointer_key"]
+        use_exp_ptr, eff_prior = _resolve_cas_preconditions(plan, bundle, expected_prior_release_id)
+
+        # 1. Enforce CAS precondition against live current.json before touching anything
+        live_bytes, live_etag = _check_live_pointer_cas(
+            storage,
+            pointer_key,
+            expected_pointer=use_exp_ptr,
+            expected_prior_release_id=eff_prior,
+        )
+
+        # 2. Enforce Parquet schema parity against ODCS contracts
+        parity_results: list[dict[str, Any]] = []
+        if bundle is not None and verify_schema_parity:
+            parity_results = _verify_bundle_tables_schema_parity(
+                bundle,
+                storage=storage,
+                allow_insecure_http=allow_insecure_http,
+                normalize_arrow_encodings=normalize_arrow_encodings,
+                check_column_order=check_column_order,
+            )
+
+        # 3. Verify pre-existing immutable Parquet objects exist remotely — ZERO Parquet uploads!
+        external_set = set(plan.external_member_keys)
+        referenced_parquet_keys: list[str] = []
+        for table in plan.publish_command["logical_tables"]:
+            for member in table["members"]:
+                rkey = member["remote_key"]
+                _need(rkey in external_set,
+                      f"External publication refuses to upload Parquet object {rkey!r}")
+                head = storage.head_object(rkey)
+                if isinstance(head.get("size"), int) and not isinstance(head.get("size"), bool) and head["size"] != member["size"]:
+                    raise CatalogError(
+                        "CATALOG-REMOTE-INTEGRITY",
+                        f"Existing immutable Parquet object {rkey!r} size {head['size']} disagrees with expected {member['size']}",
+                    )
+                referenced_parquet_keys.append(rkey)
+
+        # 4. Upload immutable DDK catalog, Iceberg metadata, and release.manifest.json objects
+        uploaded_keys: list[str] = []
+        reused_keys: list[str] = []
+        for art in plan.publish_command["catalog_artifacts"]:
+            rkey = art["remote_key"]
+            raw = _decode_staged_artifact_bytes(art)
+            _need(len(raw) == art["size"] and sha256(raw).hexdigest() == art["sha256"],
+                  f"Staged catalog artifact {rkey!r} failed local digest check")
+            try:
+                storage.put_bytes(rkey, raw, content_type=art["content_type"], if_none_match=True)
+                uploaded_keys.append(rkey)
+            except CatalogError as exc:
+                if exc.code != "CATALOG-REMOTE-CONFLICT":
+                    raise
+                existing = storage.get_bytes(rkey)
+                if len(existing) != art["size"] or sha256(existing).hexdigest() != art["sha256"]:
+                    raise CatalogError(
+                        "CATALOG-REMOTE-CONFLICT",
+                        f"Immutable catalog artifact {rkey!r} already exists with different bytes",
+                    ) from exc
+                reused_keys.append(rkey)
+
+        # 5. Build/select anonymous readback fetcher
+        eff_fetch = anonymous_fetch if anonymous_fetch is not None else fetch_public_object
+        if eff_fetch is None:
+            pub_url = (dest_cfg.get("properties") or {}).get("public_base_url")
+            if pub_url:
+                eff_fetch = _build_anonymous_http_fetcher(pub_url, allow_insecure_http=allow_insecure_http)
+            else:
+                eff_audience = bundle.catalog_release.catalog.get("audience") if bundle is not None else "public"
+                if eff_audience == "public" and not allow_authenticated_readback:
+                    raise CatalogError(
+                        "CATALOG-PUBLICATION",
+                        "Public audience publication requires public_base_url or anonymous_fetch (refusing silent authenticated storage fallback)",
+                    )
+
+                def _storage_fetch(key: str) -> tuple[bytes, str | None]:
+                    return storage.get_bytes(key), storage.head_object(key).get("etag")
+
+                eff_fetch = _storage_fetch
+
+        expected_lock_sha = bundle.lock_sha256 if bundle is not None else None
+
+        # 6. Pre-commit anonymous HTTP consumer readback BEFORE advancing current.json
+        verify_http_consumer_readback(
+            eff_fetch,
             dest_cfg,
-            expected_etag=etag,
             expected_release_id=plan.release_id,
-            expected_lock_sha256=bundle.lock_sha256 if bundle is not None else None,
+            expected_lock_sha256=expected_lock_sha,
+            verify_member_bytes=verify_member_bytes,
+            staged_pointer_bytes=plan.pointer_bytes,
+            allow_insecure_http=allow_insecure_http,
+        )
+
+        # 7. Atomically advance current.json via CAS precondition
+        if live_bytes is None:
+            put_res = storage.put_bytes(
+                pointer_key,
+                plan.pointer_bytes,
+                content_type=JSON_CONTENT_TYPE,
+                if_none_match=True,
+            )
+        else:
+            _need(isinstance(live_etag, str) and bool(live_etag),
+                  f"Existing {pointer_key!r} lacks ETag required for CAS update")
+            put_res = storage.put_bytes(
+                pointer_key,
+                plan.pointer_bytes,
+                content_type=JSON_CONTENT_TYPE,
+                if_match=live_etag,
+            )
+        committed_etag = put_res.get("etag")
+
+        # 8. Post-commit anonymous HTTP consumer readback against live current.json
+        live_readback = verify_http_consumer_readback(
+            eff_fetch,
+            dest_cfg,
+            expected_etag=committed_etag,
+            expected_release_id=plan.release_id,
+            expected_lock_sha256=expected_lock_sha,
             verify_member_bytes=verify_member_bytes,
             allow_insecure_http=allow_insecure_http,
         )
+
         return {
             "action": "publish",
             "status": "committed",
             "release_id": plan.release_id,
-            "committed_etag": etag,
-            "parquet_upload_count": len(pub_res["result"].get("uploaded_keys", [])),
-            "readback": readback,
+            "pointer_key": pointer_key,
+            "committed_etag": committed_etag,
+            "uploaded_keys": uploaded_keys,
+            "reused_keys": reused_keys,
+            "parquet_uploads": [],
+            "parquet_upload_count": 0,
+            "parquet_referenced": referenced_parquet_keys,
+            "schema_parity": parity_results,
+            "readback": live_readback,
+            "lock_sha256": live_readback["lock_sha256"],
         }
 
-    _need(storage is not None, "External-generation remote publication requires an ObjectStoragePort 'storage'")
-    dest_cfg = plan.publish_command["destination"]
-    pointer_key = dest_cfg["pointer_key"]
-    use_exp_ptr, eff_prior = _resolve_cas_preconditions(plan, bundle, expected_prior_release_id)
-
-    # 1. Enforce CAS precondition against live current.json before touching anything
-    live_bytes, live_etag = _check_live_pointer_cas(
-        storage,
-        pointer_key,
-        expected_pointer=use_exp_ptr,
-        expected_prior_release_id=eff_prior,
+    eff_destination = (
+        destination
+        if destination is not None
+        else RemoteDestination(**plan.publish_command["destination"])
     )
-
-    # 2. Enforce Parquet schema parity against ODCS contracts
-    parity_results: list[dict[str, Any]] = []
-    if bundle is not None and verify_schema_parity:
-        parity_results = _verify_bundle_tables_schema_parity(
-            bundle,
-            storage=storage,
-            allow_insecure_http=allow_insecure_http,
-            normalize_arrow_encodings=normalize_arrow_encodings,
-            check_column_order=check_column_order,
+    _need(isinstance(eff_destination, RemoteDestination), "destination must be a RemoteDestination")
+    if (publisher is None) == (publish_fn is None):
+        raise CatalogError("CATALOG-PUBLICATION", "Supply exactly one of publisher or publish_fn (or supply storage=)")
+    eff_fetch_public = fetch_public_object if fetch_public_object is not None else anonymous_fetch
+    if eff_fetch_public is None:
+        raise CatalogError(
+            "CATALOG-PUBLICATION",
+            "publish_and_verify_remote_publication requires fetch_public_object or anonymous_fetch",
+        )
+    if declared_schemas is not None and not verify_member_bytes:
+        raise ValueError("verify_member_bytes=True is required when declared_schemas is supplied")
+    if receipt_out_dir is not None and Path(receipt_out_dir).exists():
+        raise CatalogError(
+            "CATALOG-PUBLICATION",
+            f"Publication receipt output directory already exists: {receipt_out_dir}",
         )
 
-    # 3. Verify pre-existing immutable Parquet objects exist remotely — ZERO Parquet uploads!
-    external_set = set(plan.external_member_keys)
-    referenced_parquet_keys: list[str] = []
-    for table in plan.publish_command["logical_tables"]:
-        for member in table["members"]:
-            rkey = member["remote_key"]
-            _need(rkey in external_set,
-                  f"External publication refuses to upload Parquet object {rkey!r}")
-            head = storage.head_object(rkey)
-            if isinstance(head.get("size"), int) and not isinstance(head.get("size"), bool) and head["size"] != member["size"]:
-                raise CatalogError(
-                    "CATALOG-REMOTE-INTEGRITY",
-                    f"Existing immutable Parquet object {rkey!r} size {head['size']} disagrees with expected {member['size']}",
-                )
-            referenced_parquet_keys.append(rkey)
+    eff_prior_id = None if expected_prior_release_id is ... else expected_prior_release_id
+    eff_order = schema_check_order and check_column_order
 
-    # 4. Upload immutable DDK catalog, Iceberg metadata, and release.manifest.json objects
-    uploaded_keys: list[str] = []
-    reused_keys: list[str] = []
-    for art in plan.publish_command["catalog_artifacts"]:
-        rkey = art["remote_key"]
-        raw = _decode_staged_artifact_bytes(art)
-        _need(len(raw) == art["size"] and sha256(raw).hexdigest() == art["sha256"],
-              f"Staged catalog artifact {rkey!r} failed local digest check")
+    pre_schema_parity = None
+    if declared_schemas is not None:
+        local_candidates: dict[str, list[Path]] = {}
+        has_iceberg_only = False
+        all_local = True
+        for table_cmd in plan.publish_command.get("logical_tables", ()):
+            members = table_cmd.get("members", ())
+            if not members:
+                has_iceberg_only = True
+                continue
+            tbl_paths: list[Path] = []
+            for member_cmd in members:
+                path = _try_resolve_plan_member_path(member_cmd, member_paths)
+                if path is None:
+                    all_local = False
+                    if member_paths is not None:
+                        raise _schema_error(
+                            f"Missing local Parquet path for {member_cmd['output_name']!r} in member_paths"
+                        )
+                    break
+                tbl_paths.append(path)
+            if not all_local:
+                break
+            local_candidates[table_cmd["table_name"]] = tbl_paths
+        if all_local and (local_candidates or declared_schemas):
+            pre_schema_parity = verify_parquet_schema_parity(
+                declared_schemas,
+                local_candidates,
+                check_order=eff_order,
+                check_nullability=schema_check_nullability,
+                allow_subset_tables=has_iceberg_only,
+            )
+
+    live_bytes, live_etag = _read_live_pointer_for_publish(
+        eff_destination.pointer_key,
+        fetch_public_object=eff_fetch_public,
+        fetch_live_pointer=fetch_live_pointer,
+    )
+    already_live = False
+    if live_bytes is not None:
         try:
-            storage.put_bytes(rkey, raw, content_type=art["content_type"], if_none_match=True)
-            uploaded_keys.append(rkey)
-        except CatalogError as exc:
-            if exc.code != "CATALOG-REMOTE-CONFLICT":
-                raise
-            existing = storage.get_bytes(rkey)
-            if len(existing) != art["size"] or sha256(existing).hexdigest() != art["sha256"]:
-                raise CatalogError(
-                    "CATALOG-REMOTE-CONFLICT",
-                    f"Immutable catalog artifact {rkey!r} already exists with different bytes",
-                ) from exc
-            reused_keys.append(rkey)
+            live_doc = parse_json(live_bytes)
+        except Exception:
+            live_doc = None
+        if (
+            isinstance(live_doc, Mapping)
+            and live_doc.get("release_id") == plan.release_id
+            and sha256(live_bytes).hexdigest() == plan.pointer_sha256
+        ):
+            already_live = True
 
-    # 5. Build/select anonymous readback fetcher
-    eff_fetch = anonymous_fetch
-    if eff_fetch is None:
-        pub_url = (dest_cfg.get("properties") or {}).get("public_base_url")
-        if pub_url:
-            eff_fetch = _build_anonymous_http_fetcher(pub_url, allow_insecure_http=allow_insecure_http)
+    wrote = not already_live
+    prior_info = None
+    committed_etag = live_etag
+
+    if wrote:
+        if (
+            live_bytes is not None
+            and require_prior_when_live
+            and eff_prior_id is None
+            and expected_prior_etag is None
+            and plan.publish_command["expected_pointer"].get("kind") != "present"
+        ):
+            raise CatalogError(
+                "CATALOG-PUBLICATION-PRIOR",
+                "Live release already exists: pass expected_prior_release_id, expected_prior_etag, "
+                "or ExpectedPointer.present(...) before replacing it",
+            )
+        prior_info = _verify_expected_prior(
+            live_bytes,
+            live_etag,
+            expected_prior_release_id=eff_prior_id,
+            expected_prior_etag=expected_prior_etag,
+            expected_pointer_spec=plan.publish_command["expected_pointer"],
+        )
+
+        if publisher is not None:
+            pub_res = publisher.publish(plan, secret_env=secret_env, cancel_event=cancel_event)
         else:
-            eff_audience = bundle.catalog_release.catalog.get("audience") if bundle is not None else "public"
-            if eff_audience == "public" and not allow_authenticated_readback:
-                raise CatalogError(
-                    "CATALOG-PUBLICATION",
-                    "Public audience publication requires public_base_url or anonymous_fetch (refusing silent authenticated storage fallback)",
-                )
+            pub_res = publish_fn(plan)  # type: ignore[misc]
+        if isinstance(pub_res, Mapping):
+            inner = pub_res.get("result")
+            if isinstance(inner, Mapping) and "committed_etag" in inner:
+                committed_etag = inner["committed_etag"]
+            elif "committed_etag" in pub_res:
+                committed_etag = pub_res["committed_etag"]
 
-            def _storage_fetch(key: str) -> tuple[bytes, str | None]:
-                return storage.get_bytes(key), storage.head_object(key).get("etag")
+        if publisher is not None and run_native_readback:
+            publisher.verify_readback(
+                eff_destination,
+                expected_etag=committed_etag,
+                expected_release_id=plan.release_id,
+                secret_env=secret_env,
+                cancel_event=cancel_event,
+            )
 
-            eff_fetch = _storage_fetch
-
-    expected_lock_sha = bundle.lock_sha256 if bundle is not None else None
-
-    # 6. Pre-commit anonymous HTTP consumer readback BEFORE advancing current.json
-    verify_http_consumer_readback(
-        eff_fetch,
-        dest_cfg,
-        expected_release_id=plan.release_id,
-        expected_lock_sha256=expected_lock_sha,
-        verify_member_bytes=verify_member_bytes,
-        staged_pointer_bytes=plan.pointer_bytes,
-        allow_insecure_http=allow_insecure_http,
-    )
-
-    # 7. Atomically advance current.json via CAS precondition
-    if live_bytes is None:
-        put_res = storage.put_bytes(
-            pointer_key,
-            plan.pointer_bytes,
-            content_type=JSON_CONTENT_TYPE,
-            if_none_match=True,
-        )
-    else:
-        _need(isinstance(live_etag, str) and bool(live_etag),
-              f"Existing {pointer_key!r} lacks ETag required for CAS update")
-        put_res = storage.put_bytes(
-            pointer_key,
-            plan.pointer_bytes,
-            content_type=JSON_CONTENT_TYPE,
-            if_match=live_etag,
-        )
-    committed_etag = put_res.get("etag")
-
-    # 8. Post-commit anonymous HTTP consumer readback against live current.json
-    live_readback = verify_http_consumer_readback(
-        eff_fetch,
-        dest_cfg,
+    readback = verify_http_consumer_readback(
+        eff_fetch_public,
+        eff_destination,
         expected_etag=committed_etag,
         expected_release_id=plan.release_id,
-        expected_lock_sha256=expected_lock_sha,
+        expected_lock_sha256=_extract_plan_lock_sha256(plan),
         verify_member_bytes=verify_member_bytes,
         allow_insecure_http=allow_insecure_http,
+        declared_schemas=declared_schemas,
+        schema_check_order=eff_order,
+        schema_check_nullability=schema_check_nullability,
     )
 
-    return {
-        "action": "publish",
-        "status": "committed",
+    receipt = {
+        "status": "published_public_readback" if wrote else "already_published_public_readback",
+        "observed_at": datetime.now(UTC).isoformat(),
+        "dataset": plan.publish_command["dataset"],
+        "operation": plan.publish_command["operation"],
         "release_id": plan.release_id,
-        "pointer_key": pointer_key,
-        "committed_etag": committed_etag,
-        "uploaded_keys": uploaded_keys,
-        "reused_keys": reused_keys,
-        "parquet_uploads": [],
-        "parquet_upload_count": 0,
-        "parquet_referenced": referenced_parquet_keys,
-        "schema_parity": parity_results,
-        "readback": live_readback,
-        "lock_sha256": live_readback["lock_sha256"],
+        "pointer_key": eff_destination.pointer_key,
+        "pointer_sha256": plan.pointer_sha256,
+        "pointer_size": plan.pointer_size,
+        "etag": readback["etag"],
+        "prior": prior_info,
+        "wrote": wrote,
+        "lock_sha256": readback["lock_sha256"],
+        "verified_members": readback["verified_members"],
+        "verified_iceberg_snapshots": readback["verified_iceberg_snapshots"],
+        "schema_parity": readback.get("verified_schemas") or pre_schema_parity,
+        "public_bytes_read": readback["public_bytes_read"],
     }
+    if receipt_out_dir is not None:
+        _write_receipt_once(receipt_out_dir, "receipt.json", receipt)
+    return receipt
