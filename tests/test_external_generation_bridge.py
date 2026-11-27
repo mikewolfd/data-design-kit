@@ -1537,3 +1537,254 @@ def test_p2_2_managed_schema_v3_iceberg_types_and_missing_sha256(tmp_path: Path)
     assert by_name["payload"] == "binary"
     assert isinstance(by_name["tags"], dict) and by_name["tags"]["type"] == "list" and by_name["tags"]["element"] == "string"
     assert ice_doc["last-column-id"] == 6
+
+
+def test_parity_v3_temporal_detection_and_opt_in_arrow_normalization(tmp_path: Path) -> None:
+    from datetime import date, datetime, timezone
+
+    # 1. Temporal-only v3 contract (date yyyy-MM-dd + timestamp timezone=True, no numeric/binary v3 hints)
+    temporal_contract = _odcs_contract(
+        contract_id="urn:p3:temporal",
+        table_name="events",
+        columns=[
+            {"name": "id", "logicalType": "string", "required": True},
+            {"name": "active", "logicalType": "boolean", "required": True},
+            {"name": "event_date", "logicalType": "date", "logicalTypeOptions": {"format": "yyyy-MM-dd"}, "required": True},
+            {
+                "name": "created_at",
+                "logicalType": "timestamp",
+                "logicalTypeOptions": {
+                    "format": "yyyy-MM-dd'T'HH:mm:ss.SSSSSSXXX",
+                    "timezone": True,
+                    "defaultTimezone": "UTC",
+                },
+                "required": True,
+            },
+            {"name": "tags", "logicalType": "array", "items": {"logicalType": "string", "required": False}, "required": True},
+        ],
+    )
+
+    # Real external PyArrow/DataFusion Parquet: reordered root cols, dictionary<int8, string>, tz="+00:00", list child "item"
+    ext_tbl = pa.table({
+        "tags": pa.array([["a", "b"], ["c"]], type=pa.list_(pa.string())),
+        "created_at": pa.array([datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc), datetime(2026, 11, 27, 13, 0, tzinfo=timezone.utc)], type=pa.timestamp("us", tz="+00:00")),
+        "id": pa.array(["E1", "E2"], type=pa.dictionary(pa.int8(), pa.string())),
+        "event_date": pa.array([date(2026, 11, 27), date(2026, 11, 28)], type=pa.date32()),
+        "active": pa.array([True, False], type=pa.bool_()),
+    })
+    ext_pq = _parquet_bytes_and_stats(ext_tbl)
+    ext_path = tmp_path / "events.parquet"
+    ext_path.write_bytes(ext_pq["bytes"])
+
+    # Strict defaults MUST reject dictionary, '+00:00', 'item', and column order
+    with pytest.raises(CatalogError) as strict_exc:
+        verify_parquet_schema_parity(ext_path, temporal_contract, table_name="events")
+    assert strict_exc.value.code == "CATALOG-SCHEMA-PARITY"
+
+    # Reject if only column order is relaxed (encodings still strict)
+    with pytest.raises(CatalogError):
+        verify_parquet_schema_parity(ext_path, temporal_contract, table_name="events", check_column_order=False)
+
+    # Reject if only encodings are normalized (column order still strict)
+    with pytest.raises(CatalogError):
+        verify_parquet_schema_parity(ext_path, temporal_contract, table_name="events", normalize_arrow_encodings=True)
+
+    # Both opt-ins enabled PASS cleanly and auto-select MANAGED_SCHEMA_V3
+    ok = verify_parquet_schema_parity(
+        ext_path,
+        temporal_contract,
+        table_name="events",
+        expected_size=ext_pq["size"],
+        expected_footer_sha256=ext_pq["footer_sha256"],
+        normalize_arrow_encodings=True,
+        check_column_order=False,
+    )
+    assert ok["status"] == "passed"
+    assert ok["profile"] == MANAGED_SCHEMA_V3
+
+    # Also verifies nested struct containing dictionary + '+00:00' + 'item' list recursively
+    nested_contract = _odcs_contract(
+        contract_id="urn:p3:nested",
+        table_name="nested",
+        columns=[
+            {
+                "name": "meta",
+                "logicalType": "object",
+                "properties": [
+                    {"name": "source", "logicalType": "string", "required": False},
+                    {
+                        "name": "ts",
+                        "logicalType": "timestamp",
+                        "logicalTypeOptions": {
+                            "format": "yyyy-MM-dd'T'HH:mm:ss.SSSSSSXXX",
+                            "timezone": True,
+                            "defaultTimezone": "UTC",
+                        },
+                        "required": False,
+                    },
+                    {"name": "labels", "logicalType": "array", "items": {"logicalType": "string", "required": False}, "required": False},
+                ],
+                "required": False,
+            }
+        ],
+    )
+    nested_schema = pa.schema([
+        pa.field(
+            "meta",
+            pa.struct([
+                pa.field("source", pa.dictionary(pa.int8(), pa.string())),
+                pa.field("ts", pa.timestamp("us", tz="+00:00")),
+                pa.field("labels", pa.list_(pa.string())),
+            ]),
+        )
+    ])
+    nested_ok = verify_parquet_schema_parity(
+        nested_schema,
+        nested_contract,
+        table_name="nested",
+        normalize_arrow_encodings=True,
+    )
+    assert nested_ok["status"] == "passed"
+
+    # Negative checks with opt-ins enabled: real semantic mismatches MUST STILL FAIL
+    # a) Wrong footer SHA-256 fails BEFORE normalization
+    with pytest.raises(CatalogError) as bad_footer:
+        verify_parquet_schema_parity(
+            ext_path,
+            temporal_contract,
+            table_name="events",
+            expected_footer_sha256="f" * 64,
+            normalize_arrow_encodings=True,
+            check_column_order=False,
+        )
+    assert bad_footer.value.code == "CATALOG-SCHEMA-PARITY"
+
+    # b) Wrong list element type (list<int64> with child 'item' vs ODCS list<string>)
+    bad_list_schema = pa.schema([
+        pa.field("tags", pa.list_(pa.int64())),
+        pa.field("created_at", pa.timestamp("us", tz="+00:00")),
+        pa.field("id", pa.string()),
+        pa.field("event_date", pa.date32()),
+        pa.field("active", pa.bool_()),
+    ])
+    with pytest.raises(CatalogError):
+        verify_parquet_schema_parity(
+            bad_list_schema,
+            temporal_contract,
+            table_name="events",
+            normalize_arrow_encodings=True,
+            check_column_order=False,
+        )
+
+    # c) Non-UTC timezone ('America/New_York') MUST NOT be converted to UTC
+    bad_tz_schema = pa.schema([
+        pa.field("tags", pa.list_(pa.string())),
+        pa.field("created_at", pa.timestamp("us", tz="America/New_York")),
+        pa.field("id", pa.string()),
+        pa.field("event_date", pa.date32()),
+        pa.field("active", pa.bool_()),
+    ])
+    with pytest.raises(CatalogError):
+        verify_parquet_schema_parity(
+            bad_tz_schema,
+            temporal_contract,
+            table_name="events",
+            normalize_arrow_encodings=True,
+            check_column_order=False,
+        )
+
+    # d) Missing / extra / duplicate columns still fail even with check_column_order=False
+    extra_col_schema = pa.schema([
+        pa.field("tags", pa.list_(pa.string())),
+        pa.field("created_at", pa.timestamp("us", tz="+00:00")),
+        pa.field("id", pa.string()),
+        pa.field("event_date", pa.date32()),
+        pa.field("active", pa.bool_()),
+        pa.field("unexpected", pa.string()),
+    ])
+    with pytest.raises(CatalogError):
+        verify_parquet_schema_parity(
+            extra_col_schema,
+            temporal_contract,
+            table_name="events",
+            normalize_arrow_encodings=True,
+            check_column_order=False,
+        )
+
+    dup_col_schema = pa.schema([
+        pa.field("tags", pa.list_(pa.string())),
+        pa.field("created_at", pa.timestamp("us", tz="+00:00")),
+        pa.field("id", pa.string()),
+        pa.field("id", pa.string()),
+        pa.field("event_date", pa.date32()),
+        pa.field("active", pa.bool_()),
+    ])
+    with pytest.raises(CatalogError):
+        verify_parquet_schema_parity(
+            dup_col_schema,
+            temporal_contract,
+            table_name="events",
+            normalize_arrow_encodings=True,
+            check_column_order=False,
+        )
+
+    # 2. End-to-end bundle + dry_run + publish via ExternalTableSpec & descriptor opt-ins
+    with _MockS3HttpServer() as srv:
+        rkey = "generations/events/9999/events.parquet"
+        srv.seed(rkey, ext_pq["bytes"])
+        adapter = CloudflareR2StorageAdapter(bucket="norm-bkt", public_base_url=srv.base_url)
+        dest = RemoteDestination(
+            owned_prefix="s3://norm-bkt/ddk",
+            properties={"public_base_url": srv.base_url},
+            release_prefix="ddk/releases",
+            pointer_key="ddk/current.json",
+        )
+        bundle = build_external_generation_bundle(
+            tables=[
+                ExternalTableSpec(
+                    table_name="events",
+                    contract=temporal_contract,
+                    normalize_arrow_encodings=True,
+                    check_column_order=False,
+                    members=(
+                        ExternalParquetObjectSpec(
+                            table_name="events",
+                            remote_key=rkey,
+                            sha256=ext_pq["sha256"],
+                            footer_sha256=ext_pq["footer_sha256"],
+                            size=ext_pq["size"],
+                            rows=ext_pq["rows"],
+                        ),
+                    ),
+                )
+            ],
+            destination=dest,
+            output_dir=tmp_path / "norm_cat",
+            dataset="events-archive",
+            expected_prior_release_id=None,
+            storage=adapter,
+            allow_insecure_http=True,
+        )
+        dry = dry_run_remote_publication(bundle, storage=adapter, allow_insecure_http=True)
+        assert dry["status"] == "ok"
+        assert dry["parquet_upload_count"] == 0
+        pub = publish_and_verify_remote_publication(bundle, storage=adapter, allow_insecure_http=True)
+        assert pub["status"] == "committed"
+        assert pub["parquet_upload_count"] == 0
+
+        # Descriptor-level normalization flags work identically
+        norm = normalize_external_generation_descriptor({
+            "dataset": "events-archive",
+            "normalize_arrow_encodings": True,
+            "check_column_order": False,
+            "tables": [{
+                "table_name": "events",
+                "contract": temporal_contract,
+                "remote_key": rkey,
+                "sha256": ext_pq["sha256"],
+                "size": ext_pq["size"],
+                "rows": ext_pq["rows"],
+            }],
+        })
+        assert norm["tables"][0].normalize_arrow_encodings is True
+        assert norm["tables"][0].check_column_order is False

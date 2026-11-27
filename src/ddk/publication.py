@@ -1509,30 +1509,117 @@ def _uses_managed_schema_v3(declaration: Mapping[str, Any]) -> bool:
     """Detect declarations authored using MANAGED_SCHEMA_V3 exact physicalType/logicalTypeOptions conventions."""
     v3_formats = {"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "binary"}
 
+    def _is_v3_node(node: Mapping[str, Any]) -> bool:
+        phys = str(node.get("physicalType") or "").strip().lower()
+        opts = node.get("logicalTypeOptions") if isinstance(node.get("logicalTypeOptions"), Mapping) else {}
+        logical = str(node.get("logicalType") or "").lower()
+        fmt = str(opts.get("format") or "").lower()
+        if phys.startswith(("decimal128(", "decimal256(")) or fmt in v3_formats:
+            return True
+        if logical == "date" and opts.get("format") == "yyyy-MM-dd":
+            return True
+        if logical == "timestamp" and isinstance(opts.get("timezone"), bool):
+            return True
+        return False
+
     def _walk(node: Mapping[str, Any]) -> bool:
         for prop in node.get("properties") or ():
             if not isinstance(prop, Mapping):
                 continue
-            phys = str(prop.get("physicalType") or "").strip().lower()
-            opts = prop.get("logicalTypeOptions") if isinstance(prop.get("logicalTypeOptions"), Mapping) else {}
-            fmt = str(opts.get("format") or "").lower()
-            if phys.startswith(("decimal128(", "decimal256(")):
-                return True
-            if fmt in v3_formats:
-                return True
-            if _walk(prop):
+            if _is_v3_node(prop) or _walk(prop):
                 return True
         if isinstance(node.get("items"), Mapping):
             item = node["items"]
-            phys = str(item.get("physicalType") or "").strip().lower()
-            opts = item.get("logicalTypeOptions") if isinstance(item.get("logicalTypeOptions"), Mapping) else {}
-            if phys.startswith(("decimal128(", "decimal256(")) or str(opts.get("format") or "").lower() in v3_formats:
-                return True
-            if _walk(item):
+            if _is_v3_node(item) or _walk(item):
                 return True
         return False
 
     return _walk(declaration)
+
+
+def _normalize_arrow_type(dtype: Any, decl_node: Mapping[str, Any] | None, pa: Any) -> Any:
+    """Opt-in normalization of equivalent external Arrow encodings without loosening actual semantic types."""
+    while pa.types.is_dictionary(dtype):
+        dtype = dtype.value_type
+    if pa.types.is_timestamp(dtype):
+        utc_zones = {"UTC", "Etc/UTC", "+00:00"}
+        if dtype.tz in utc_zones:
+            opts = decl_node.get("logicalTypeOptions") if isinstance(decl_node, Mapping) else None
+            decl_tz = opts.get("defaultTimezone") if isinstance(opts, Mapping) else None
+            target_tz = decl_tz if decl_tz in utc_zones else "UTC"
+            if dtype.tz != target_tz:
+                return pa.timestamp(dtype.unit, tz=target_tz)
+        return dtype
+    if pa.types.is_list(dtype) or pa.types.is_large_list(dtype):
+        items_node = decl_node.get("items") if isinstance(decl_node, Mapping) else None
+        vf = dtype.value_field
+        new_name = (
+            "element"
+            if vf.name == "item" and isinstance(items_node, Mapping) and "name" not in items_node
+            else vf.name
+        )
+        norm_child = _normalize_arrow_type(vf.type, items_node if isinstance(items_node, Mapping) else None, pa)
+        new_vf = pa.field(new_name, norm_child, nullable=vf.nullable, metadata=vf.metadata)
+        return pa.large_list(new_vf) if pa.types.is_large_list(dtype) else pa.list_(new_vf)
+    if pa.types.is_struct(dtype):
+        sub_decls = (
+            {
+                p["name"]: p
+                for p in (decl_node.get("properties") or ())
+                if isinstance(p, Mapping) and isinstance(p.get("name"), str)
+            }
+            if isinstance(decl_node, Mapping)
+            else {}
+        )
+        return pa.struct([
+            pa.field(
+                f.name,
+                _normalize_arrow_type(f.type, sub_decls.get(f.name), pa),
+                nullable=f.nullable,
+                metadata=f.metadata,
+            )
+            for f in dtype
+        ])
+    return dtype
+
+
+def _normalize_arrow_schema(
+    arrow_schema: Any,
+    declaration: Mapping[str, Any],
+    pa: Any,
+    *,
+    normalize_arrow_encodings: bool,
+    check_column_order: bool,
+) -> Any:
+    """Apply explicit opt-in encoding normalization and/or root column reordering to an Arrow Schema."""
+    fields = list(arrow_schema)
+    decl_props = [
+        p
+        for p in (declaration.get("properties") or ())
+        if isinstance(p, Mapping) and isinstance(p.get("name"), str)
+    ]
+    if normalize_arrow_encodings:
+        decl_by_name = {p["name"]: p for p in decl_props}
+        fields = [
+            pa.field(
+                f.name,
+                _normalize_arrow_type(f.type, decl_by_name.get(f.name), pa),
+                nullable=f.nullable,
+                metadata=f.metadata,
+            )
+            for f in fields
+        ]
+    if not check_column_order:
+        obs_names = [f.name for f in fields]
+        decl_names = [p["name"] for p in decl_props]
+        if (
+            len(obs_names) == len(set(obs_names))
+            and len(decl_names) == len(set(decl_names))
+            and set(obs_names) == set(decl_names)
+        ):
+            by_name = {f.name: f for f in fields}
+            fields = [by_name[name] for name in decl_names]
+    return pa.schema(fields, metadata=arrow_schema.metadata)
 
 
 def verify_parquet_schema_parity(
@@ -1549,6 +1636,8 @@ def verify_parquet_schema_parity(
     allow_insecure_http: bool = False,
     timeout: float = 15.0,
     raise_on_error: bool = True,
+    normalize_arrow_encodings: bool = False,
+    check_column_order: bool = True,
 ) -> dict[str, Any]:
     """Verify Parquet footer Arrow schema parity against an ODCS v3.2.0 contract without copying payloads."""
     import pyarrow as pa
@@ -1602,15 +1691,25 @@ def verify_parquet_schema_parity(
         arrow_schema = pq.ParquetFile(reader).schema_arrow
     elif isinstance(parquet_source, (Path, str)):
         local_path = Path(parquet_source)
-        observed_size = local_path.stat().st_size if expected_size is None else expected_size
-        if expected_sha256 is not None or expected_footer_sha256 is not None:
-            arrow_schema = _verify_and_read_schema(
-                local_path,
-                observed_size,
-                expected_sha256,
-                pq,
-                footer_sha256=expected_footer_sha256,
+        observed_size = local_path.stat().st_size
+        if expected_size is not None and observed_size != expected_size:
+            raise CatalogError(
+                "CATALOG-SCHEMA-PARITY",
+                f"Parquet byte size {observed_size} disagrees with expected {expected_size} for {target_name!r}",
             )
+        if expected_sha256 is not None or expected_footer_sha256 is not None:
+            try:
+                arrow_schema = _verify_and_read_schema(
+                    local_path,
+                    observed_size,
+                    expected_sha256,
+                    pq,
+                    footer_sha256=expected_footer_sha256,
+                )
+            except CatalogError as exc:
+                if exc.code == "CATALOG-LOCAL-QUERY":
+                    raise CatalogError("CATALOG-SCHEMA-PARITY", str(exc)) from exc
+                raise
             observed_footer_sha = compute_parquet_footer_sha256(local_path, observed_size)
         else:
             observed_footer_sha = compute_parquet_footer_sha256(local_path, observed_size)
@@ -1627,6 +1726,15 @@ def verify_parquet_schema_parity(
         raise CatalogError(
             "CATALOG-SCHEMA-PARITY",
             f"Parquet footer SHA-256 {observed_footer_sha} disagrees with expected {expected_footer_sha256} for {target_name!r}",
+        )
+
+    if normalize_arrow_encodings or not check_column_order:
+        arrow_schema = _normalize_arrow_schema(
+            arrow_schema,
+            declaration,
+            pa,
+            normalize_arrow_encodings=normalize_arrow_encodings,
+            check_column_order=check_column_order,
         )
 
     sink = pa.BufferOutputStream()
@@ -1730,6 +1838,8 @@ class ExternalTableSpec:
     iceberg_snapshot: IcebergTableSnapshotSpec | None = None
     default_integer: str = "long"
     schema_profile: str | None = None
+    normalize_arrow_encodings: bool = False
+    check_column_order: bool = True
 
     def __post_init__(self):
         _need(_SAFE_KEY_PART.fullmatch(self.table_name or ""),
@@ -1960,6 +2070,12 @@ def normalize_external_generation_descriptor(
                 iceberg_snapshot=ice_snap,
                 default_integer=entry.get("default_integer", "long"),
                 schema_profile=entry.get("schema_profile") or entry.get("profile") or raw.get("schema_profile") or raw.get("profile"),
+                normalize_arrow_encodings=bool(
+                    entry.get("normalize_arrow_encodings", raw.get("normalize_arrow_encodings", False))
+                ),
+                check_column_order=bool(
+                    entry.get("check_column_order", raw.get("check_column_order", True))
+                ),
             )
         )
 
@@ -2057,6 +2173,8 @@ def build_external_generation_bundle(
     exports: Sequence[str] = ("dcat", "graph"),
     verify_schema_parity: bool = True,
     schema_profile: str | None = None,
+    normalize_arrow_encodings: bool = False,
+    check_column_order: bool = True,
     synthesize_iceberg: bool = True,
     storage: Any | None = None,
     local_parquet_paths: Mapping[str, Path | str] | None = None,
@@ -2119,6 +2237,26 @@ def build_external_generation_bundle(
         )
     resolved_tables: tuple[ExternalTableSpec, ...] = tuple(tables) if tables is not None else parsed_desc.get("tables", ())
     _need(bool(resolved_tables), "build_external_generation_bundle requires at least one external table")
+    if schema_profile is not None or normalize_arrow_encodings or not check_column_order:
+        resolved_tables = tuple(
+            ExternalTableSpec(
+                table_name=t.table_name,
+                contract=t.contract,
+                members=t.members,
+                partition_keys=t.partition_keys,
+                contract_object=t.contract_object,
+                catalog_id=t.catalog_id,
+                title=t.title,
+                description=t.description,
+                withheld_columns=t.withheld_columns,
+                iceberg_snapshot=t.iceberg_snapshot,
+                default_integer=t.default_integer,
+                schema_profile=t.schema_profile if t.schema_profile is not None else schema_profile,
+                normalize_arrow_encodings=t.normalize_arrow_encodings or normalize_arrow_encodings,
+                check_column_order=t.check_column_order and check_column_order,
+            )
+            for t in resolved_tables
+        )
 
     eff_dataset = dataset or parsed_desc.get("dataset") or "external-catalog"
     eff_version = version or parsed_desc.get("version") or "1.0.0"
@@ -2179,12 +2317,14 @@ def build_external_generation_bundle(
                     pq_src,
                     schema_obj,
                     table_name=t.table_name,
-                    profile=t.schema_profile if t.schema_profile is not None else schema_profile,
+                    profile=t.schema_profile,
                     storage=r_storage,
                     remote_key=r_key,
                     expected_size=m.size,
                     expected_footer_sha256=m.footer_sha256,
                     allow_insecure_http=allow_insecure_http,
+                    normalize_arrow_encodings=t.normalize_arrow_encodings,
+                    check_column_order=t.check_column_order,
                 )
                 parity_reports.append({"remote_key": m.remote_key, **parity})
 
@@ -2734,6 +2874,40 @@ def _build_anonymous_http_fetcher(public_base_url: str, *, allow_insecure_http: 
     return _fetch
 
 
+def _verify_bundle_tables_schema_parity(
+    bundle: ExternalGenerationBundle,
+    *,
+    storage: Any,
+    allow_insecure_http: bool = False,
+    normalize_arrow_encodings: bool = False,
+    check_column_order: bool = True,
+) -> list[dict[str, Any]]:
+    """Verify Parquet schema parity for all tables/members in an ``ExternalGenerationBundle``."""
+    schemas_by_table = {
+        t.table_name: _extract_odcs_schema_object(t.contract, table_name=t.contract_object or t.table_name)[0]
+        for t in bundle.tables
+    }
+    parity_results: list[dict[str, Any]] = []
+    for t in bundle.tables:
+        for m in t.members:
+            parity_results.append(
+                verify_parquet_schema_parity(
+                    m.remote_key,
+                    schemas_by_table[t.table_name],
+                    table_name=t.table_name,
+                    profile=t.schema_profile,
+                    storage=storage,
+                    remote_key=m.remote_key,
+                    expected_size=m.size,
+                    expected_footer_sha256=m.footer_sha256,
+                    allow_insecure_http=allow_insecure_http,
+                    normalize_arrow_encodings=t.normalize_arrow_encodings or normalize_arrow_encodings,
+                    check_column_order=t.check_column_order and check_column_order,
+                )
+            )
+    return parity_results
+
+
 def dry_run_remote_publication(
     plan_or_bundle: RemotePublicationPlan | ExternalGenerationBundle,
     *,
@@ -2741,6 +2915,8 @@ def dry_run_remote_publication(
     expected_prior_release_id: Any = ...,
     verify_schema_parity: bool = True,
     allow_insecure_http: bool = False,
+    normalize_arrow_encodings: bool = False,
+    check_column_order: bool = True,
 ) -> dict[str, Any]:
     """Dry-run a remote publication plan or external-generation bundle without writing remote objects."""
     bundle = plan_or_bundle if isinstance(plan_or_bundle, ExternalGenerationBundle) else None
@@ -2759,25 +2935,13 @@ def dry_run_remote_publication(
 
     parity_results: list[dict[str, Any]] = []
     if bundle is not None and verify_schema_parity:
-        schemas_by_table = {
-            t.table_name: _extract_odcs_schema_object(t.contract, table_name=t.contract_object or t.table_name)[0]
-            for t in bundle.tables
-        }
-        for t in bundle.tables:
-            for m in t.members:
-                parity_results.append(
-                    verify_parquet_schema_parity(
-                        m.remote_key,
-                        schemas_by_table[t.table_name],
-                        table_name=t.table_name,
-                        profile=t.schema_profile,
-                        storage=storage,
-                        remote_key=m.remote_key,
-                        expected_size=m.size,
-                        expected_footer_sha256=m.footer_sha256,
-                        allow_insecure_http=allow_insecure_http,
-                    )
-                )
+        parity_results = _verify_bundle_tables_schema_parity(
+            bundle,
+            storage=storage,
+            allow_insecure_http=allow_insecure_http,
+            normalize_arrow_encodings=normalize_arrow_encodings,
+            check_column_order=check_column_order,
+        )
 
     external_set = set(plan.external_member_keys)
     parquet_referenced: list[str] = []
@@ -2845,6 +3009,8 @@ def publish_and_verify_remote_publication(
     verify_member_bytes: bool = True,
     allow_insecure_http: bool = False,
     allow_authenticated_readback: bool = False,
+    normalize_arrow_encodings: bool = False,
+    check_column_order: bool = True,
 ) -> dict[str, Any]:
     """Execute guarded CAS publication, enforce schema parity & anonymous HTTP readback before advancing current.json."""
     bundle = plan_or_bundle if isinstance(plan_or_bundle, ExternalGenerationBundle) else None
@@ -2902,25 +3068,13 @@ def publish_and_verify_remote_publication(
     # 2. Enforce Parquet schema parity against ODCS contracts
     parity_results: list[dict[str, Any]] = []
     if bundle is not None and verify_schema_parity:
-        schemas_by_table = {
-            t.table_name: _extract_odcs_schema_object(t.contract, table_name=t.contract_object or t.table_name)[0]
-            for t in bundle.tables
-        }
-        for t in bundle.tables:
-            for m in t.members:
-                parity_results.append(
-                    verify_parquet_schema_parity(
-                        m.remote_key,
-                        schemas_by_table[t.table_name],
-                        table_name=t.table_name,
-                        profile=t.schema_profile,
-                        storage=storage,
-                        remote_key=m.remote_key,
-                        expected_size=m.size,
-                        expected_footer_sha256=m.footer_sha256,
-                        allow_insecure_http=allow_insecure_http,
-                    )
-                )
+        parity_results = _verify_bundle_tables_schema_parity(
+            bundle,
+            storage=storage,
+            allow_insecure_http=allow_insecure_http,
+            normalize_arrow_encodings=normalize_arrow_encodings,
+            check_column_order=check_column_order,
+        )
 
     # 3. Verify pre-existing immutable Parquet objects exist remotely — ZERO Parquet uploads!
     external_set = set(plan.external_member_keys)
