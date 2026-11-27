@@ -1065,9 +1065,14 @@ def _resolve_representation_sources(directory, captured, dataset_id, version_id,
         if members:
             base = location.rstrip("/")
             for m in members:
-                rel = m["path"].lstrip("/")
-                _validate_remote_parquet_url(f"{base}/{rel}", allow_insecure_http=allow_insecure_http)
-                sources.append({"kind": "remote", "url": f"{base}/{rel}",
+                raw_member_path = m["path"]
+                member_url = (
+                    raw_member_path
+                    if raw_member_path.startswith(("http://", "https://"))
+                    else f"{base}/{raw_member_path.lstrip('/')}"
+                )
+                _validate_remote_parquet_url(member_url, allow_insecure_http=allow_insecure_http)
+                sources.append({"kind": "remote", "url": member_url,
                                 "byteSize": m.get("byteSize"), "sha256": m.get("sha256"),
                                 "footerSha256": m.get("footerSha256"), "icebergSnapshot": iceberg_snap})
         else:

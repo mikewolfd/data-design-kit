@@ -14,11 +14,18 @@ import base64
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from hashlib import md5, sha256
+import io
 from pathlib import Path, PurePosixPath
 import re
+import tempfile
 from types import MappingProxyType
 from typing import Any
+from urllib.parse import urlsplit
+import urllib.error
+import urllib.request
+from uuid import NAMESPACE_URL, uuid5
 
 from blake3 import blake3
 
@@ -29,7 +36,7 @@ from .adapters.docspec_publication import (
 from .catalog_access import CatalogError
 from .catalog_delivery import CatalogArtifacts, FrozenCatalogRelease, export_frozen_catalog_release
 from .catalog_managed_jobs import managed_job_publication_inputs
-from .documents import json_dumps, parse_json
+from .documents import json_dumps, parse_json, read_json
 from .locks import verify_remote_release_lock_pin
 
 
@@ -40,6 +47,8 @@ DEFAULT_POINTER_CACHE_CONTROL = "no-store"
 _SAFE_PART = re.compile(r"^[A-Za-z0-9._=-]{1,128}$")
 _SAFE_KEY_PART = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
+_HEX32 = re.compile(r"^[0-9a-f]{32}$")
+_ALIAS_SAFE = re.compile(r"^[a-z][a-z0-9-]*$")
 
 
 def _need(condition, message):
@@ -49,6 +58,16 @@ def _need(condition, message):
 
 def _canonical_json_bytes(value):
     return json_dumps(value, sort_keys=True).encode("utf-8")
+
+
+def _validate_external_http_url(url: str) -> str:
+    _need(isinstance(url, str) and bool(url.strip()), "External URL must be a nonempty string")
+    parsed = urlsplit(url.strip())
+    _need(parsed.scheme in {"http", "https"} and bool(parsed.netloc),
+          f"External URL must use http:// or https://: {url!r}")
+    _need(not parsed.username and not parsed.password,
+          f"External URL must not embed credentials: {url!r}")
+    return url.strip()
 
 
 def _safe_rel_path(path_str, *, allow_equals=True):
@@ -399,12 +418,15 @@ def bind_iceberg_snapshots_to_lock(lock_doc_or_bytes, snapshots):
 
 @dataclass(frozen=True)
 class LogicalTableMemberSpec:
-    """Mapping from one sealed whole-job Parquet output to one logical-table partition."""
+    """Mapping from one sealed whole-job or external Parquet output to one logical-table partition."""
 
     output_name: str
     partition_values: Mapping[str, str] = field(default_factory=dict)
     remote_rel_key: str | None = None
     content_type: str = PARQUET_CONTENT_TYPE
+    external_url: str | None = None
+    preserve_remote_key: bool = False
+    footer_sha256: str | None = None
 
     def __post_init__(self):
         _need(isinstance(self.output_name, str) and bool(self.output_name),
@@ -415,6 +437,14 @@ class LogicalTableMemberSpec:
         object.__setattr__(self, "partition_values", MappingProxyType(dict(self.partition_values)))
         if self.remote_rel_key is not None:
             _safe_rel_path(self.remote_rel_key, allow_equals=True)
+        if self.preserve_remote_key:
+            _need(self.remote_rel_key is not None,
+                  "preserve_remote_key=True requires an explicit remote_rel_key")
+        if self.external_url is not None:
+            _validate_external_http_url(self.external_url)
+        if self.footer_sha256 is not None:
+            _need(isinstance(self.footer_sha256, str) and bool(_HEX64.fullmatch(self.footer_sha256)),
+                  "Logical table member footer_sha256 must be 64-character lowercase hex")
 
 
 @dataclass(frozen=True)
@@ -455,6 +485,7 @@ class RemotePublicationPlan:
     manifest_sha256: str
     manifest_blake3: str
     remote_keys: tuple[str, ...]
+    external_member_keys: tuple[str, ...] = ()
 
 
 def _normalize_catalog_release(catalog_release):
@@ -643,6 +674,7 @@ def build_remote_publication_plan(
     logical_tables_cmd = []
     manifest_tables = []
     all_remote_keys = []
+    external_member_keys = []
     used_remote_keys = set()
     snap_remote_keys_by_loc = {}
     staged_iceberg_artifacts = []
@@ -673,30 +705,52 @@ def build_remote_publication_plan(
         cmd_members = []
         man_members = []
         for member, out, rel_key in members:
-            remote_key = f"{prefix}/{rel_key}"
+            remote_key = rel_key if member.preserve_remote_key else f"{prefix}/{rel_key}"
             _need(remote_key not in used_remote_keys, f"Duplicate remote key {remote_key!r}")
             used_remote_keys.add(remote_key)
             all_remote_keys.append(remote_key)
-            obj_ref = out["completion"]
-            cmd_members.append({
-                "output_name": member.output_name,
-                "partition_values": dict(member.partition_values),
-                "object": deepcopy(obj_ref),
-                "remote_key": remote_key,
-                "sha256": out["sha256"],
-                "blake3": obj_ref["digest"],
-                "md5": out["md5"],
-                "rows": out["rows"],
-                "size": out["size"],
-                "content_type": member.content_type,
-            })
+            if member.preserve_remote_key:
+                external_member_keys.append(remote_key)
+            obj_ref = out.get("completion")
+            blake3_digest = obj_ref["digest"] if isinstance(obj_ref, Mapping) else out.get("blake3")
+            if isinstance(obj_ref, Mapping):
+                cmd_members.append({
+                    "output_name": member.output_name,
+                    "partition_values": dict(member.partition_values),
+                    "object": deepcopy(obj_ref),
+                    "remote_key": remote_key,
+                    "sha256": out["sha256"],
+                    "blake3": blake3_digest,
+                    "md5": out["md5"],
+                    "rows": out["rows"],
+                    "size": out["size"],
+                    "content_type": member.content_type,
+                })
+            else:
+                cmd_members.append({
+                    "output_name": member.output_name,
+                    "partition_values": dict(member.partition_values),
+                    "remote_key": remote_key,
+                    **({"url": member.external_url} if member.external_url else {}),
+                    "external": True,
+                    "sha256": out["sha256"],
+                    **({"blake3": blake3_digest} if blake3_digest else {}),
+                    **({"md5": out["md5"]} if out.get("md5") else {}),
+                    **({"footer_sha256": member.footer_sha256} if member.footer_sha256 else {}),
+                    "rows": out["rows"],
+                    "size": out["size"],
+                    "content_type": member.content_type,
+                })
             man_members.append({
                 "output_name": member.output_name,
                 "partition_values": dict(member.partition_values),
                 "remote_key": remote_key,
+                **({"url": member.external_url} if member.external_url else {}),
+                **({"external": True} if member.preserve_remote_key else {}),
                 "sha256": out["sha256"],
-                "blake3": obj_ref["digest"],
-                "md5": out["md5"],
+                **({"blake3": blake3_digest} if blake3_digest else {}),
+                **({"md5": out["md5"]} if out.get("md5") else {}),
+                **({"footer_sha256": member.footer_sha256} if member.footer_sha256 else {}),
                 "rows": out["rows"],
                 "size": out["size"],
             })
@@ -847,6 +901,7 @@ def build_remote_publication_plan(
         manifest_sha256=manifest_sha,
         manifest_blake3=manifest_b3,
         remote_keys=tuple(all_remote_keys),
+        external_member_keys=tuple(external_member_keys),
     )
 
 
@@ -963,10 +1018,15 @@ def verify_http_consumer_readback(
     expected_release_id=None,
     expected_lock_sha256=None,
     verify_member_bytes=True,
+    staged_pointer_bytes=None,
 ):
-    """Independently read and verify the live pointer, frozen catalog, lock, and Parquet members."""
+    """Independently read and verify the live (or staged) pointer, frozen catalog, lock, and Parquet members."""
     pointer_key = destination.pointer_key if isinstance(destination, RemoteDestination) else destination["pointer_key"]
-    ptr_bytes, live_etag = fetch_object(pointer_key)
+    if staged_pointer_bytes is not None:
+        ptr_bytes = bytes(staged_pointer_bytes)
+        live_etag = None
+    else:
+        ptr_bytes, live_etag = fetch_object(pointer_key)
     if expected_etag is not None and _norm_etag(live_etag) != _norm_etag(expected_etag):
         raise ValueError(f"Live CAS pointer ETag {live_etag!r} differs from expected {expected_etag!r}")
     ptr_doc = parse_json(ptr_bytes)
@@ -1015,8 +1075,8 @@ def verify_http_consumer_readback(
                 raw, _ = fetch_object(member["remote_key"])
                 if (len(raw) != member["size"]
                         or sha256(raw).hexdigest() != member["sha256"]
-                        or blake3(raw).hexdigest() != member["blake3"]
-                        or md5(raw).hexdigest() != member["md5"]):
+                        or (member.get("blake3") is not None and blake3(raw).hexdigest() != member["blake3"])
+                        or (member.get("md5") is not None and md5(raw).hexdigest() != member["md5"])):
                     raise ValueError(f"Remote Parquet member {member['remote_key']} failed digest verification")
                 verified_members.append({
                     "table_name": table["table_name"],
@@ -1177,3 +1237,1496 @@ def synthesize_iceberg_v2_snapshot(
         include_bytes=include_bytes,
         remote_rel_key=remote_rel_key,
     )
+
+
+class _ObjectStorageRangeFile(io.RawIOBase):
+    """Seekable range-reader over an ``ObjectStoragePort`` for zero-copy Parquet footer reads."""
+
+    def __init__(self, storage: Any, remote_key: str, *, expected_size: int | None = None):
+        self.storage = storage
+        self.remote_key = remote_key
+        if expected_size is not None:
+            _need(isinstance(expected_size, int) and not isinstance(expected_size, bool) and expected_size >= 12,
+                  f"Invalid Parquet byte size for {remote_key!r}: {expected_size!r}")
+            self.size = expected_size
+        else:
+            head = storage.head_object(remote_key)
+            size = head.get("size")
+            _need(isinstance(size, int) and not isinstance(size, bool) and size >= 12,
+                  f"Remote Parquet object {remote_key!r} missing valid byte size in HEAD response")
+            self.size = size
+        self.pos = 0
+        self._spans: list[tuple[int, int, bytes]] = []
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self.pos
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        if whence == io.SEEK_SET:
+            target = offset
+        elif whence == io.SEEK_CUR:
+            target = self.pos + offset
+        elif whence == io.SEEK_END:
+            target = self.size + offset
+        else:
+            raise OSError("Unsupported seek whence")
+        if target < 0:
+            raise OSError("Negative seek position")
+        self.pos = min(target, self.size)
+        return self.pos
+
+    def _fetch_span(self, start: int, end_inclusive: int) -> bytes:
+        data = self.storage.get_bytes(self.remote_key, byte_range=(start, end_inclusive))
+        self._spans.append((start, start + len(data), data))
+        return data
+
+    def _read_interval(self, start: int, end_excl: int) -> bytes:
+        if start >= end_excl:
+            return b""
+        for sp_start, sp_end, sp_buf in self._spans:
+            if sp_start <= start and end_excl <= sp_end:
+                return sp_buf[start - sp_start : end_excl - sp_start]
+        fetched = self._fetch_span(start, end_excl - 1)
+        return fetched[: end_excl - start]
+
+    def read(self, size: int = -1) -> bytes:
+        if self.pos >= self.size or size == 0:
+            return b""
+        if size is None or size < 0:
+            size = self.size - self.pos
+        end_excl = min(self.size, self.pos + size)
+        out = self._read_interval(self.pos, end_excl)
+        self.pos = end_excl
+        return out
+
+    def readinto(self, b) -> int:
+        data = self.read(len(b))
+        n = len(data)
+        b[:n] = data
+        return n
+
+
+def _extract_odcs_schema_object(
+    odcs_contract_or_schema: Mapping[str, Any] | Path | str,
+    *,
+    table_name: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Load an ODCS v3.2.0 DataContract (if given) and select one target SchemaObject."""
+    if isinstance(odcs_contract_or_schema, (Path, str)):
+        doc = read_json(odcs_contract_or_schema).value
+    elif isinstance(odcs_contract_or_schema, Mapping):
+        doc = deepcopy(dict(odcs_contract_or_schema))
+    else:
+        raise CatalogError("CATALOG-SCHEMA-PARITY", "ODCS contract or schema must be a mapping or JSON path")
+
+    if isinstance(doc, dict) and doc.get("kind") == "DataContract":
+        api_ver = doc.get("apiVersion")
+        _need(api_ver == "v3.2.0", f"External generation requires ODCS apiVersion 'v3.2.0', got {api_ver!r}")
+        schemas = doc.get("schema")
+        _need(isinstance(schemas, list) and bool(schemas), "ODCS DataContract requires a nonempty 'schema' list")
+        if table_name is not None:
+            matches = [s for s in schemas if isinstance(s, dict) and s.get("name") == table_name]
+            if not matches and len(schemas) == 1:
+                matches = [schemas[0]]
+            _need(len(matches) == 1,
+                  f"ODCS DataContract {doc.get('id', '')!r} does not uniquely identify schema object {table_name!r}")
+            return deepcopy(matches[0]), doc
+        _need(len(schemas) == 1, "ODCS DataContract contains multiple schema objects; supply table_name")
+        return deepcopy(schemas[0]), doc
+
+    _need(isinstance(doc, dict) and isinstance(doc.get("properties"), list),
+          "Expected an ODCS v3.2.0 DataContract or SchemaObject with 'properties'")
+    return doc, None
+
+
+def verify_parquet_schema_parity(
+    parquet_source: Any,
+    odcs_contract_or_schema: Mapping[str, Any] | Path | str,
+    *,
+    table_name: str | None = None,
+    profile: str | None = None,
+    storage: Any | None = None,
+    remote_key: str | None = None,
+    expected_size: int | None = None,
+    expected_sha256: str | None = None,
+    expected_footer_sha256: str | None = None,
+    allow_insecure_http: bool = False,
+    timeout: float = 15.0,
+    raise_on_error: bool = True,
+) -> dict[str, Any]:
+    """Verify Parquet footer Arrow schema parity against an ODCS v3.2.0 contract without copying payloads."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from .catalog_access import _HttpRangeParquetFile
+    from .catalog_query import _verify_and_read_schema, compute_parquet_footer_sha256
+    from .docspec_job_evidence import interpret_output_schema
+
+    declaration, _ = _extract_odcs_schema_object(odcs_contract_or_schema, table_name=table_name)
+    target_name = table_name or declaration.get("name") or "<unknown>"
+
+    observed_size: int | None = expected_size
+    observed_footer_sha: str | None = None
+
+    if isinstance(parquet_source, pa.Schema):
+        arrow_schema = parquet_source
+    elif storage is not None and (remote_key is not None or (
+        isinstance(parquet_source, str) and not parquet_source.startswith(("http://", "https://"))
+    )):
+        key = remote_key if remote_key is not None else str(parquet_source)
+        reader = _ObjectStorageRangeFile(storage, key, expected_size=None)
+        observed_size = reader.size
+        if expected_size is not None and observed_size != expected_size:
+            raise CatalogError(
+                "CATALOG-SCHEMA-PARITY",
+                f"Parquet byte size {observed_size} disagrees with expected {expected_size} for {target_name!r}",
+            )
+        observed_footer_sha = compute_parquet_footer_sha256(reader, reader.size)
+        reader.seek(0)
+        arrow_schema = pq.ParquetFile(reader).schema_arrow
+    elif isinstance(parquet_source, str) and parquet_source.startswith(("http://", "https://")):
+        reader = _HttpRangeParquetFile(
+            parquet_source,
+            expected_byte_size=None,
+            timeout=timeout,
+            allow_insecure_http=allow_insecure_http,
+        )
+        observed_size = reader.size
+        if expected_size is not None and observed_size != expected_size:
+            raise CatalogError(
+                "CATALOG-SCHEMA-PARITY",
+                f"Parquet byte size {observed_size} disagrees with expected {expected_size} for {target_name!r}",
+            )
+        observed_footer_sha = compute_parquet_footer_sha256(reader, reader.size)
+        reader.seek(0)
+        arrow_schema = pq.ParquetFile(reader).schema_arrow
+    elif isinstance(parquet_source, (Path, str)):
+        local_path = Path(parquet_source)
+        observed_size = local_path.stat().st_size if expected_size is None else expected_size
+        if expected_sha256 is not None or expected_footer_sha256 is not None:
+            arrow_schema = _verify_and_read_schema(
+                local_path,
+                observed_size,
+                expected_sha256,
+                pq,
+                footer_sha256=expected_footer_sha256,
+            )
+            observed_footer_sha = compute_parquet_footer_sha256(local_path, observed_size)
+        else:
+            observed_footer_sha = compute_parquet_footer_sha256(local_path, observed_size)
+            arrow_schema = pq.read_schema(local_path)
+    else:
+        raise CatalogError("CATALOG-SCHEMA-PARITY", f"Unsupported parquet_source type: {type(parquet_source).__name__}")
+
+    if expected_size is not None and observed_size is not None and observed_size != expected_size:
+        raise CatalogError(
+            "CATALOG-SCHEMA-PARITY",
+            f"Parquet byte size {observed_size} disagrees with expected {expected_size} for {target_name!r}",
+        )
+    if expected_footer_sha256 is not None and observed_footer_sha is not None and observed_footer_sha != expected_footer_sha256:
+        raise CatalogError(
+            "CATALOG-SCHEMA-PARITY",
+            f"Parquet footer SHA-256 {observed_footer_sha} disagrees with expected {expected_footer_sha256} for {target_name!r}",
+        )
+
+    sink = pa.BufferOutputStream()
+    writer = pa.ipc.new_stream(sink, arrow_schema)
+    writer.close()
+    schema_ipc_bytes = sink.getvalue().to_pybytes()
+
+    interpreted = interpret_output_schema(schema_ipc_bytes, declaration, profile=profile)
+    result = {
+        "table_name": target_name,
+        "status": interpreted.status,
+        "reasons": list(interpreted.reasons),
+        "fields": list(interpreted.fields),
+        "obligations": list(interpreted.obligations),
+        **({"byte_size": observed_size} if observed_size is not None else {}),
+        **({"footer_sha256": observed_footer_sha} if observed_footer_sha is not None else {}),
+    }
+    if interpreted.status != "passed" and raise_on_error:
+        detail = "; ".join(interpreted.reasons) if interpreted.reasons else f"status={interpreted.status}"
+        raise CatalogError(
+            "CATALOG-SCHEMA-PARITY",
+            f"Parquet schema parity failed for table {target_name!r} ({interpreted.status}): {detail}",
+        )
+    return result
+
+
+def _normalize_dataset_alias(name: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9-]+", "-", name.strip().lower()).strip("-")
+    _need(bool(cleaned) and bool(_ALIAS_SAFE.fullmatch(cleaned)),
+          f"Cannot normalize table name {name!r} to a valid DDK dataset alias")
+    return cleaned
+
+
+@dataclass(frozen=True)
+class ExternalParquetObjectSpec:
+    """Descriptor for one pre-existing immutable Parquet object referenced without copying."""
+
+    table_name: str
+    remote_key: str
+    sha256: str
+    size: int
+    rows: int
+    url: str | None = None
+    blake3: str | None = None
+    md5: str | None = None
+    footer_sha256: str | None = None
+    etag: str | None = None
+    partition_values: Mapping[str, str] = field(default_factory=dict)
+    output_name: str | None = None
+    content_type: str = PARQUET_CONTENT_TYPE
+
+    def __post_init__(self):
+        _need(_SAFE_KEY_PART.fullmatch(self.table_name or ""),
+              f"Invalid external table_name: {self.table_name!r}")
+        _safe_rel_path(self.remote_key, allow_equals=True)
+        _need(isinstance(self.sha256, str) and bool(_HEX64.fullmatch(self.sha256)),
+              f"External Parquet object {self.remote_key!r} requires 64-hex lowercase sha256")
+        _need(isinstance(self.size, int) and not isinstance(self.size, bool) and self.size > 0,
+              f"External Parquet object {self.remote_key!r} requires positive integer size")
+        _need(isinstance(self.rows, int) and not isinstance(self.rows, bool) and self.rows >= 0,
+              f"External Parquet object {self.remote_key!r} requires non-negative integer rows")
+        if self.url is not None:
+            object.__setattr__(self, "url", _validate_external_http_url(self.url))
+        if self.blake3 is not None:
+            _need(isinstance(self.blake3, str) and bool(_HEX64.fullmatch(self.blake3)),
+                  f"External Parquet object {self.remote_key!r} blake3 must be 64-hex lowercase")
+        if self.md5 is not None:
+            _need(isinstance(self.md5, str) and bool(_HEX32.fullmatch(self.md5)),
+                  f"External Parquet object {self.remote_key!r} md5 must be 32-hex lowercase")
+        if self.footer_sha256 is not None:
+            _need(isinstance(self.footer_sha256, str) and bool(_HEX64.fullmatch(self.footer_sha256)),
+                  f"External Parquet object {self.remote_key!r} footer_sha256 must be 64-hex lowercase")
+        _need(isinstance(self.partition_values, Mapping)
+              and all(isinstance(k, str) and isinstance(v, str) for k, v in self.partition_values.items()),
+              "Partition values must map string partition names to string values")
+        object.__setattr__(self, "partition_values", MappingProxyType(dict(self.partition_values)))
+        if self.output_name is not None:
+            _need(isinstance(self.output_name, str) and bool(self.output_name.strip()),
+                  "output_name must be a nonempty string when provided")
+
+
+@dataclass(frozen=True)
+class ExternalTableSpec:
+    """Logical table pairing an ODCS v3.2.0 contract with pre-existing immutable Parquet objects."""
+
+    table_name: str
+    contract: Mapping[str, Any] | Path | str
+    members: tuple[ExternalParquetObjectSpec, ...]
+    partition_keys: tuple[str, ...] = ()
+    contract_object: str | None = None
+    catalog_id: str | None = None
+    title: str | None = None
+    description: str | None = None
+    withheld_columns: tuple[str, ...] = ()
+    iceberg_snapshot: IcebergTableSnapshotSpec | None = None
+    default_integer: str = "long"
+
+    def __post_init__(self):
+        _need(_SAFE_KEY_PART.fullmatch(self.table_name or ""),
+              f"Invalid external table_name: {self.table_name!r}")
+        members = tuple(self.members)
+        _need(bool(members), f"External table {self.table_name!r} requires at least one Parquet member")
+        for m in members:
+            _need(isinstance(m, ExternalParquetObjectSpec),
+                  f"External table {self.table_name!r} members must be ExternalParquetObjectSpec")
+            _need(m.table_name == self.table_name,
+                  f"External member table_name {m.table_name!r} disagrees with {self.table_name!r}")
+        keys = tuple(self.partition_keys)
+        _need(len(keys) == len(set(keys)) and all(_SAFE_KEY_PART.fullmatch(k or "") for k in keys),
+              f"Invalid or duplicate partition_keys on {self.table_name!r}")
+        if self.iceberg_snapshot is not None:
+            _need(isinstance(self.iceberg_snapshot, IcebergTableSnapshotSpec),
+                  f"iceberg_snapshot on {self.table_name!r} must be IcebergTableSnapshotSpec")
+        object.__setattr__(self, "members", members)
+        object.__setattr__(self, "partition_keys", keys)
+        object.__setattr__(self, "withheld_columns", tuple(self.withheld_columns))
+
+
+@dataclass(frozen=True)
+class ExternalGenerationBundle:
+    """Self-contained DDK catalog + Iceberg v2 + remote CAS publication plan over external Parquet objects."""
+
+    release_id: str
+    dataset: str
+    operation: str
+    destination: RemoteDestination
+    catalog_dir: Path
+    catalog_release: FrozenCatalogRelease
+    plan: RemotePublicationPlan
+    tables: tuple[ExternalTableSpec, ...]
+    iceberg_snapshots: tuple[IcebergTableSnapshotSpec, ...]
+    schema_parity: tuple[Mapping[str, Any], ...]
+    lock_sha256: str
+    catalog_sha256: str
+
+
+def _resolve_contract_input(
+    raw_contract: Any,
+    *,
+    contracts_base_dir: Path | None,
+) -> Mapping[str, Any] | Path:
+    if isinstance(raw_contract, Mapping):
+        return dict(raw_contract)
+    if isinstance(raw_contract, Path):
+        return raw_contract
+    if isinstance(raw_contract, str):
+        p = Path(raw_contract)
+        if not p.is_absolute() and contracts_base_dir is not None:
+            p = (contracts_base_dir / p).resolve()
+        return p
+    raise CatalogError("CATALOG-PUBLICATION", f"Unsupported ODCS contract reference: {raw_contract!r}")
+
+
+def _format_key_template(template: str, ctx: Mapping[str, Any]) -> str:
+    try:
+        rendered = template.format(**ctx)
+    except KeyError as exc:
+        raise CatalogError("CATALOG-PUBLICATION", f"key_template {template!r} missing field {exc}") from exc
+    return _safe_rel_path(rendered.lstrip("/"), allow_equals=True)
+
+
+def normalize_external_generation_descriptor(
+    descriptor: Mapping[str, Any] | Path | str,
+    *,
+    base_url: str | None = None,
+    key_template: str | None = None,
+    contracts_base_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Normalize a generic external-generation descriptor/manifest into canonical ``ExternalTableSpec`` inputs."""
+    base_dir = contracts_base_dir
+    if isinstance(descriptor, (Path, str)):
+        desc_path = Path(descriptor).resolve()
+        raw = read_json(desc_path).value
+        if base_dir is None:
+            base_dir = desc_path.parent
+    elif isinstance(descriptor, Mapping):
+        raw = deepcopy(dict(descriptor))
+    else:
+        raise CatalogError("CATALOG-PUBLICATION", "External generation descriptor must be a mapping or JSON file path")
+
+    _need(isinstance(raw, dict), "External generation descriptor must be a JSON object")
+    eff_base_url = (base_url or raw.get("base_url") or raw.get("public_base_url") or "").rstrip("/") or None
+    eff_template = key_template or raw.get("key_template")
+    manifest_ctx = {
+        k: v for k, v in raw.items()
+        if isinstance(k, str) and isinstance(v, (str, int))
+    }
+
+    raw_tables = raw.get("tables")
+    if raw_tables is None and isinstance(raw.get("files"), (Mapping, list)):
+        contracts_map = raw.get("contracts") or {}
+        files_val = raw["files"]
+        raw_tables = []
+        if isinstance(files_val, Mapping):
+            for fname, entry in files_val.items():
+                if not isinstance(entry, Mapping):
+                    continue
+                if not str(fname).endswith(".parquet") and "table_name" not in entry and "table" not in entry:
+                    continue
+                tname = entry.get("table_name") or entry.get("table") or PurePosixPath(str(fname)).stem
+                contract_ref = entry.get("contract") or entry.get("contract_path") or contracts_map.get(tname) or contracts_map.get(str(fname))
+                _need(contract_ref is not None, f"Missing ODCS contract mapping for file {fname!r}")
+                raw_tables.append({
+                    **dict(entry),
+                    "table_name": tname,
+                    "filename": PurePosixPath(str(fname)).name,
+                    "contract": contract_ref,
+                })
+        else:
+            for entry in files_val:
+                if not isinstance(entry, Mapping):
+                    continue
+                fname = entry.get("filename") or entry.get("path") or entry.get("remote_key") or ""
+                tname = entry.get("table_name") or entry.get("table") or PurePosixPath(str(fname)).stem
+                contract_ref = entry.get("contract") or entry.get("contract_path") or contracts_map.get(tname)
+                _need(contract_ref is not None, f"Missing ODCS contract mapping for table {tname!r}")
+                raw_tables.append({**dict(entry), "table_name": tname, "contract": contract_ref})
+
+    _need(isinstance(raw_tables, (list, Mapping)) and bool(raw_tables),
+          "External generation descriptor requires nonempty 'tables' (or 'files' + 'contracts')")
+
+    if isinstance(raw_tables, Mapping):
+        table_entries = [
+            {**dict(val), "table_name": val.get("table_name") or key}
+            for key, val in raw_tables.items()
+        ]
+    else:
+        table_entries = [dict(item) for item in raw_tables]
+
+    normalized_tables: list[ExternalTableSpec] = []
+    for entry in table_entries:
+        table_name = entry.get("table_name") or entry.get("table") or entry.get("name")
+        _need(isinstance(table_name, str) and bool(table_name), "External table entry requires table_name")
+        contract_in = entry.get("contract") or entry.get("contract_path") or entry.get("odcs")
+        _need(contract_in is not None, f"External table {table_name!r} requires an ODCS v3.2.0 contract")
+        contract = _resolve_contract_input(contract_in, contracts_base_dir=base_dir)
+        partition_keys = tuple(entry.get("partition_keys") or ())
+
+        raw_members = entry.get("members") or entry.get("shards")
+        if raw_members is None:
+            raw_members = [entry]
+
+        table_ctx = {
+            **manifest_ctx,
+            **{k: v for k, v in entry.items() if isinstance(k, str) and isinstance(v, (str, int))},
+            "table": table_name,
+            "table_name": table_name,
+        }
+        if "generation" in table_ctx and isinstance(table_ctx["generation"], str):
+            table_ctx["generation_hex"] = table_ctx["generation"].removeprefix("sha256:")
+
+        member_specs: list[ExternalParquetObjectSpec] = []
+        for idx, m in enumerate(raw_members):
+            m_ctx = {
+                **table_ctx,
+                **{k: v for k, v in m.items() if isinstance(k, str) and isinstance(v, (str, int))},
+            }
+            if "generation" in m_ctx and isinstance(m_ctx["generation"], str):
+                m_ctx["generation_hex"] = m_ctx["generation"].removeprefix("sha256:")
+            m_url = m.get("url")
+            m_key = m.get("remote_key") or m.get("key") or m.get("path")
+            if m_key is None and eff_template:
+                m_key = _format_key_template(eff_template, m_ctx)
+            if m_key is None and isinstance(m_url, str) and eff_base_url and m_url.startswith(eff_base_url + "/"):
+                m_key = m_url[len(eff_base_url) + 1 :]
+            _need(isinstance(m_key, str) and bool(m_key),
+                  f"External member #{idx} on table {table_name!r} requires remote_key (or key_template)")
+            if m_url is None and eff_base_url:
+                m_url = f"{eff_base_url}/{m_key.lstrip('/')}"
+            m_size = m.get("size") if "size" in m else (m.get("byte_size") if "byte_size" in m else m.get("bytes"))
+            m_rows = m.get("rows") if "rows" in m else m.get("row_count")
+            out_name = m.get("output_name") or (table_name if len(raw_members) == 1 else f"{table_name}__{idx}")
+            member_specs.append(
+                ExternalParquetObjectSpec(
+                    table_name=table_name,
+                    remote_key=m_key,
+                    sha256=m["sha256"],
+                    size=m_size,
+                    rows=m_rows,
+                    url=m_url,
+                    blake3=m.get("blake3"),
+                    md5=m.get("md5"),
+                    footer_sha256=m.get("footer_sha256") or m.get("footerSha256"),
+                    etag=m.get("etag"),
+                    partition_values=m.get("partition_values") or {},
+                    output_name=out_name,
+                )
+            )
+
+        ice_snap = None
+        if entry.get("iceberg_snapshot") is not None:
+            raw_snap = entry["iceberg_snapshot"]
+            ice_snap = raw_snap if isinstance(raw_snap, IcebergTableSnapshotSpec) else IcebergTableSnapshotSpec(**raw_snap)
+        elif entry.get("iceberg_metadata") is not None:
+            ice_snap = IcebergTableSnapshotSpec.from_metadata(
+                entry["iceberg_metadata"],
+                metadata_location=entry.get("iceberg_metadata_location"),
+                table_name=table_name,
+                remote_rel_key=entry.get("iceberg_remote_key"),
+                include_bytes=True,
+            )
+
+        normalized_tables.append(
+            ExternalTableSpec(
+                table_name=table_name,
+                contract=contract,
+                members=tuple(member_specs),
+                partition_keys=partition_keys,
+                contract_object=entry.get("contract_object"),
+                catalog_id=entry.get("catalog_id"),
+                title=entry.get("title"),
+                description=entry.get("description"),
+                withheld_columns=tuple(entry.get("withheld_columns") or ()),
+                iceberg_snapshot=ice_snap,
+                default_integer=entry.get("default_integer", "long"),
+            )
+        )
+
+    return {
+        "tables": tuple(normalized_tables),
+        "dataset": raw.get("dataset"),
+        "catalog_id": raw.get("catalog_id"),
+        "project_id": raw.get("project_id"),
+        "version": raw.get("version"),
+        "authority": raw.get("authority"),
+        "purpose": raw.get("purpose"),
+        "observed_at": raw.get("observed_at"),
+        "source_release_id": raw.get("release_id"),
+        "audience": raw.get("audience"),
+        "relationships": tuple(raw.get("relationships") or ()),
+        "product": raw.get("product"),
+        "base_url": eff_base_url,
+    }
+
+
+def _default_iceberg_snapshot_for_table(
+    table: ExternalTableSpec,
+    schema_obj: Mapping[str, Any],
+    *,
+    catalog_id: str,
+    destination: RemoteDestination,
+    seed_release_key: str,
+    timestamp_ms: int,
+    audience: str,
+) -> IcebergTableSnapshotSpec:
+    public_base = (destination.properties.get("public_base_url") or "").rstrip("/")
+    use_https_uris = bool(public_base) and (audience == "public" or public_base.startswith(("http://", "https://")))
+    rel_meta_key = f"iceberg/{table.table_name}/metadata/{seed_release_key[:16]}.metadata.json"
+    if use_https_uris:
+        table_loc = f"{public_base}/{destination.release_prefix}/{seed_release_key}/iceberg/{table.table_name}"
+        meta_loc = f"{public_base}/{destination.release_prefix}/{seed_release_key}/{rel_meta_key}"
+        manifest_list = f"{table_loc}/metadata/snap-{seed_release_key[:16]}.avro"
+    else:
+        table_loc = f"{destination.owned_prefix.rstrip('/')}/{destination.release_prefix}/{seed_release_key}/iceberg/{table.table_name}"
+        meta_loc = f"{destination.owned_prefix.rstrip('/')}/{destination.release_prefix}/{seed_release_key}/{rel_meta_key}"
+        manifest_list = f"{table_loc}/metadata/snap-{seed_release_key[:16]}.avro"
+
+    table_uuid = str(uuid5(NAMESPACE_URL, f"{catalog_id}:{table.table_name}"))
+    snapshot_seed = {
+        "table": table.table_name,
+        "members": [{"remote_key": m.remote_key, "sha256": m.sha256, "size": m.size, "rows": m.rows} for m in table.members],
+    }
+    snapshot_id = int.from_bytes(sha256(_canonical_json_bytes(snapshot_seed)).digest()[:8], "big") & ((1 << 63) - 1)
+    if snapshot_id == 0:
+        snapshot_id = 1
+    total_rows = sum(m.rows for m in table.members)
+    return synthesize_iceberg_v2_snapshot(
+        table_name=table.table_name,
+        properties=schema_obj.get("properties") or (),
+        table_location=table_loc,
+        metadata_location=meta_loc,
+        table_uuid=table_uuid,
+        snapshot_id=snapshot_id,
+        timestamp_ms=timestamp_ms,
+        manifest_list=manifest_list,
+        partition_keys=table.partition_keys,
+        summary={
+            "operation": "append",
+            "total-records": str(total_rows),
+            "total-data-files": str(len(table.members)),
+            "ddk.external-custody": "immutable-zero-copy",
+        },
+        remote_rel_key=rel_meta_key,
+        include_bytes=True,
+        default_integer=table.default_integer,
+    )
+
+
+def build_external_generation_bundle(
+    *,
+    descriptor: Mapping[str, Any] | Path | str | None = None,
+    tables: Sequence[ExternalTableSpec] | None = None,
+    destination: RemoteDestination,
+    output_dir: Path | str,
+    bundle_dir: Path | str | None = None,
+    dataset: str | None = None,
+    operation: str | None = None,
+    expected_pointer: ExpectedPointer | None = None,
+    expected_prior_release_id: str | None = None,
+    catalog_id: str | None = None,
+    project_id: str | None = None,
+    version: str | None = None,
+    authority: str | None = None,
+    purpose: str = "shadow-read",
+    observed_at: str | None = None,
+    audience: str = "public",
+    disclosure_policy: Path | str | Mapping[str, Any] | None = None,
+    relationships: Sequence[Mapping[str, Any]] = (),
+    product: Mapping[str, Any] | None = None,
+    exports: Sequence[str] = ("dcat", "graph"),
+    verify_schema_parity: bool = True,
+    synthesize_iceberg: bool = True,
+    storage: Any | None = None,
+    local_parquet_paths: Mapping[str, Path | str] | None = None,
+    base_url: str | None = None,
+    key_template: str | None = None,
+    allow_insecure_http: bool = False,
+    compact_pointer: bool = True,
+    epoch: int = 1,
+    selection_revision: int = 1,
+) -> ExternalGenerationBundle:
+    """Assemble a verified DDK catalog + Iceberg v2 + remote publication bundle over existing immutable Parquet objects.
+
+    Zero Parquet payloads are copied or uploaded: ``catalog.ddk.json``, ``catalog.lock.json``,
+    ``discovery.graph.jsonld``, Iceberg v2 snapshots, ``release.manifest.json``, and ``current.json``
+    pin directly to the pre-existing immutable Parquet keys/URLs.
+    """
+    from .catalog import assemble_catalog
+
+    _need(isinstance(destination, RemoteDestination), "destination must be a RemoteDestination")
+    _need(audience in {"public", "local"}, f"audience must be 'public' or 'local', got {audience!r}")
+    if expected_pointer is None:
+        expected_pointer = ExpectedPointer.absent()
+    else:
+        _need(isinstance(expected_pointer, ExpectedPointer), "expected_pointer must be an ExpectedPointer")
+
+    parsed_desc: dict[str, Any] = {}
+    if descriptor is not None:
+        parsed_desc = normalize_external_generation_descriptor(
+            descriptor,
+            base_url=base_url or destination.properties.get("public_base_url"),
+            key_template=key_template,
+        )
+    resolved_tables: tuple[ExternalTableSpec, ...] = tuple(tables) if tables is not None else parsed_desc.get("tables", ())
+    _need(bool(resolved_tables), "build_external_generation_bundle requires at least one external table")
+
+    eff_dataset = dataset or parsed_desc.get("dataset") or "external-catalog"
+    eff_version = version or parsed_desc.get("version") or "1.0.0"
+    eff_catalog_id = catalog_id or parsed_desc.get("catalog_id") or f"urn:ddk:catalog:{_normalize_dataset_alias(eff_dataset)}"
+    eff_project_id = project_id or parsed_desc.get("project_id") or f"urn:ddk:project:{_normalize_dataset_alias(eff_dataset)}"
+    eff_authority = authority or parsed_desc.get("authority") or f"urn:ddk:authority:{_normalize_dataset_alias(eff_dataset)}"
+    eff_purpose = parsed_desc.get("purpose") or purpose
+    eff_observed_at = observed_at or parsed_desc.get("observed_at") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    eff_relationships = list(relationships or parsed_desc.get("relationships") or ())
+    eff_product = product or parsed_desc.get("product")
+    eff_public_base = (base_url or parsed_desc.get("base_url") or destination.properties.get("public_base_url") or "").rstrip("/") or None
+
+    # Validate unique table names & normalized aliases
+    alias_by_table: dict[str, str] = {}
+    seen_aliases: set[str] = set()
+    for t in resolved_tables:
+        _need(t.table_name not in alias_by_table, f"Duplicate external table_name {t.table_name!r}")
+        alias = _normalize_dataset_alias(t.table_name)
+        _need(alias not in seen_aliases, f"Table {t.table_name!r} collides on normalized alias {alias!r}")
+        seen_aliases.add(alias)
+        alias_by_table[t.table_name] = alias
+
+    # Resolve public URLs for every member and verify schema parity before building catalog
+    resolved_member_urls: dict[tuple[str, str], str] = {}
+    schema_objs: dict[str, tuple[dict[str, Any], dict[str, Any] | None]] = {}
+    parity_reports: list[dict[str, Any]] = []
+    local_paths = dict(local_parquet_paths or {})
+
+    for t in resolved_tables:
+        schema_obj, contract_doc = _extract_odcs_schema_object(
+            t.contract, table_name=t.contract_object or t.table_name,
+        )
+        schema_objs[t.table_name] = (schema_obj, contract_doc)
+        for m in t.members:
+            url = m.url or (f"{eff_public_base}/{m.remote_key.lstrip('/')}" if eff_public_base else None)
+            if url is None:
+                url = f"{destination.owned_prefix.rstrip('/')}/{m.remote_key.lstrip('/')}"
+            resolved_member_urls[(t.table_name, m.remote_key)] = url
+
+            if verify_schema_parity:
+                if m.remote_key in local_paths:
+                    pq_src = Path(local_paths[m.remote_key])
+                    r_storage = None
+                    r_key = None
+                elif storage is not None:
+                    pq_src = m.remote_key
+                    r_storage = storage
+                    r_key = m.remote_key
+                else:
+                    _need(url.startswith(("http://", "https://")),
+                          f"Schema parity requires storage, local_parquet_paths, or HTTP(S) URL for {m.remote_key!r}")
+                    pq_src = url
+                    r_storage = None
+                    r_key = None
+                parity = verify_parquet_schema_parity(
+                    pq_src,
+                    schema_obj,
+                    table_name=t.table_name,
+                    storage=r_storage,
+                    remote_key=r_key,
+                    expected_size=m.size,
+                    expected_footer_sha256=m.footer_sha256,
+                    allow_insecure_http=allow_insecure_http,
+                )
+                parity_reports.append({"remote_key": m.remote_key, **parity})
+
+    # Compute deterministic generation seed before assembling Iceberg metadata + catalog
+    seed_basis = [
+        {
+            "table_name": t.table_name,
+            "members": [
+                {"remote_key": m.remote_key, "sha256": m.sha256, "size": m.size, "rows": m.rows}
+                for m in t.members
+            ],
+        }
+        for t in resolved_tables
+    ]
+    seed_hex = sha256(_canonical_json_bytes({"catalog_id": eff_catalog_id, "tables": seed_basis})).hexdigest()
+    eff_operation = operation or f"external-{seed_hex[:16]}"
+    ts_ms = int(datetime.fromisoformat(eff_observed_at.replace("Z", "+00:00")).timestamp() * 1000)
+
+    iceberg_specs: list[IcebergTableSnapshotSpec] = []
+    iceberg_by_table: dict[str, IcebergTableSnapshotSpec] = {}
+    for t in resolved_tables:
+        if t.iceberg_snapshot is not None:
+            snap = t.iceberg_snapshot
+            if snap.table_name is None:
+                snap = IcebergTableSnapshotSpec(
+                    metadata_location=snap.metadata_location,
+                    metadata_sha256=snap.metadata_sha256,
+                    snapshot_id=snap.snapshot_id,
+                    schema_id=snap.schema_id,
+                    manifest_list=snap.manifest_list,
+                    table_name=t.table_name,
+                    table_uuid=snap.table_uuid,
+                    metadata_bytes=snap.metadata_bytes,
+                    remote_rel_key=snap.remote_rel_key,
+                )
+            iceberg_specs.append(snap)
+            iceberg_by_table[t.table_name] = snap
+        elif synthesize_iceberg:
+            schema_obj, _ = schema_objs[t.table_name]
+            snap = _default_iceberg_snapshot_for_table(
+                t,
+                schema_obj,
+                catalog_id=eff_catalog_id,
+                destination=destination,
+                seed_release_key=seed_hex,
+                timestamp_ms=ts_ms,
+                audience=audience,
+            )
+            iceberg_specs.append(snap)
+            iceberg_by_table[t.table_name] = snap
+
+    cat_dir = Path(output_dir).resolve()
+    cat_dir.parent.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory(prefix="ddk-ext-bridge-") as tmp_dir:
+        stage = Path(tmp_dir)
+        contracts_dir = stage / "contracts"
+        contracts_dir.mkdir(parents=True, exist_ok=True)
+
+        artifacts_cfg: dict[str, Any] = {}
+        output_ports: list[dict[str, Any]] = []
+        catalog_ports: list[dict[str, Any]] = []
+        dataset_ids_by_alias: dict[str, str] = {}
+
+        for t in resolved_tables:
+            alias = alias_by_table[t.table_name]
+            schema_obj, contract_doc = schema_objs[t.table_name]
+            contract_id = (
+                contract_doc.get("id")
+                if isinstance(contract_doc, Mapping) and isinstance(contract_doc.get("id"), str)
+                else f"urn:ddk:contract:{alias}"
+            )
+            contract_version = (
+                contract_doc.get("version")
+                if isinstance(contract_doc, Mapping) and isinstance(contract_doc.get("version"), str)
+                else eff_version
+            )
+            full_contract = (
+                deepcopy(contract_doc)
+                if contract_doc is not None
+                else {
+                    "apiVersion": "v3.2.0",
+                    "kind": "DataContract",
+                    "id": contract_id,
+                    "version": contract_version,
+                    "status": "active",
+                    "schema": [schema_obj],
+                }
+            )
+            contract_rel = f"contracts/{alias}.odcs.json"
+            (stage / contract_rel).write_text(json_dumps(full_contract) + "\n", encoding="utf-8")
+
+            ds_catalog_id = t.catalog_id or f"urn:ddk:dataset:{alias}"
+            dataset_ids_by_alias[alias] = ds_catalog_id
+            artifacts_cfg[alias] = {
+                "kind": "dataset",
+                "path": contract_rel,
+                "object": schema_obj["name"],
+                "catalogId": ds_catalog_id,
+                "role": "source_record",
+                "origin": "publisher",
+            }
+            output_ports.append({
+                "name": alias,
+                "version": contract_version,
+                "contractId": contract_id,
+            })
+            catalog_ports.append({
+                "product": "product",
+                "direction": "output",
+                "port": alias,
+                "version": contract_version,
+                "dataset": alias,
+            })
+
+        product_id = (
+            eff_product.get("id")
+            if isinstance(eff_product, Mapping) and isinstance(eff_product.get("id"), str)
+            else f"urn:ddk:product:{_normalize_dataset_alias(eff_dataset)}"
+        )
+        product_doc = (
+            deepcopy(dict(eff_product))
+            if eff_product is not None
+            else {
+                "apiVersion": "v1.1.0",
+                "kind": "DataProduct",
+                "id": product_id,
+                "version": eff_version,
+                "name": eff_dataset,
+                "status": "active",
+                "outputPorts": output_ports,
+            }
+        )
+        (stage / "product.odps.json").write_text(json_dumps(product_doc) + "\n", encoding="utf-8")
+        artifacts_cfg["product"] = {"kind": "product", "path": "product.odps.json"}
+
+        project_doc: dict[str, Any] = {
+            "specVersion": "0.1",
+            "kind": "project",
+            "id": eff_project_id,
+            "version": eff_version,
+            "artifacts": artifacts_cfg,
+            "imports": {},
+            "requiredChecks": ["core.documents", "core.references", "core.datasets", "core.policies"],
+            "catalog": {
+                "id": eff_catalog_id,
+                "ports": catalog_ports,
+                **({"relationships": eff_relationships} if eff_relationships else {}),
+            },
+        }
+        project_path = stage / "project.ddk.json"
+        project_path.write_text(json_dumps(project_doc) + "\n", encoding="utf-8")
+
+        meta_path = stage / "metadata.json"
+        meta_rec = {"uri": meta_path.as_uri()}
+        meta_versions: list[dict[str, Any]] = []
+        meta_representations: list[dict[str, Any]] = []
+        version_ids: list[str] = []
+        rep_ids: list[str] = []
+        granted_locations: list[str] = []
+
+        for t in resolved_tables:
+            alias = alias_by_table[t.table_name]
+            total_size = sum(m.size for m in t.members)
+            total_rows = sum(m.rows for m in t.members)
+            single = len(t.members) == 1
+            if single:
+                m0 = t.members[0]
+                loc = resolved_member_urls[(t.table_name, m0.remote_key)]
+                ver_digest = m0.sha256
+                ref_val: dict[str, Any] = {
+                    "location": loc,
+                    "sha256": m0.sha256,
+                    "remoteKey": m0.remote_key,
+                    **({"footerSha256": m0.footer_sha256} if m0.footer_sha256 else {}),
+                }
+            else:
+                # Multi-shard external table: bind manifest digest of shard inventory
+                shard_inv = [[m.remote_key, m.sha256, m.size, m.rows] for m in t.members]
+                ver_digest = sha256(_canonical_json_bytes(shard_inv)).hexdigest()
+                loc = eff_public_base or destination.owned_prefix
+                ref_val = {"location": loc, "sha256": ver_digest}
+
+            granted_locations.append(loc)
+            ver_id = f"urn:ddk:version:external:{alias}:{ver_digest[:16]}"
+            rep_id = f"urn:ddk:rep:external:{alias}:{ver_digest[:16]}"
+            version_ids.append(ver_id)
+            rep_ids.append(rep_id)
+            meta_versions.append({
+                "id": ver_id,
+                "dataset": alias,
+                "reference": {
+                    "scheme": "urn:ddk:version:external-parquet-sha256",
+                    "authority": eff_authority,
+                    "value": ref_val,
+                },
+                "retention": "present",
+                "scope": f"External immutable Parquet generation for {t.table_name}",
+                "record": meta_rec,
+                "sources": [],
+            })
+            rep_entry: dict[str, Any] = {
+                "id": rep_id,
+                "version": ver_id,
+                "kind": "table" if t.table_name in iceberg_by_table else "file",
+                "availability": "available",
+                "location": loc,
+                "mediaType": PARQUET_CONTENT_TYPE,
+                "byteSize": total_size,
+                "rowCount": total_rows,
+                "record": meta_rec,
+            }
+            if single and t.members[0].footer_sha256:
+                rep_entry["footerSha256"] = t.members[0].footer_sha256
+            if not single:
+                rep_entry["members"] = [
+                    {
+                        "path": resolved_member_urls[(t.table_name, m.remote_key)],
+                        "sha256": m.sha256,
+                        "byteSize": m.size,
+                        "rowCount": m.rows,
+                        **({"footerSha256": m.footer_sha256} if m.footer_sha256 else {}),
+                    }
+                    for m in t.members
+                ]
+            if t.table_name in iceberg_by_table:
+                rep_entry["icebergSnapshot"] = iceberg_by_table[t.table_name].to_catalog_dict()
+            meta_representations.append(rep_entry)
+
+        ext_release_id = f"urn:ddk:release:external:{seed_hex[:24]}"
+        metadata_doc = {
+            "versions": meta_versions,
+            "representations": meta_representations,
+            "releases": [{
+                "id": ext_release_id,
+                "reference": {
+                    "scheme": "urn:ddk:external-release",
+                    "authority": eff_authority,
+                    "value": parsed_desc.get("source_release_id") or seed_hex,
+                },
+                "members": sorted(version_ids),
+                "membership": "complete",
+                "record": meta_rec,
+            }],
+            "selections": [{
+                "authority": eff_authority,
+                "purpose": eff_purpose,
+                "release": ext_release_id,
+                "observedAt": eff_observed_at,
+                "record": meta_rec,
+            }],
+        }
+        meta_path.write_text(json_dumps(metadata_doc) + "\n", encoding="utf-8")
+
+        policy_path: Path | None = None
+        if disclosure_policy is not None:
+            if isinstance(disclosure_policy, Mapping):
+                policy_path = stage / "disclosure.policy.json"
+                policy_path.write_text(json_dumps(dict(disclosure_policy)) + "\n", encoding="utf-8")
+            else:
+                policy_path = Path(disclosure_policy).resolve()
+        elif audience == "public":
+            # Synthesize an explicit public disclosure policy granting only disclosed columns & HTTPS locations
+            disclosed_defs: dict[str, list[list[dict[str, str]]]] = {}
+            extra_aliases: set[str] = set()
+            extra_ids: set[str] = set()
+            for t in resolved_tables:
+                alias = alias_by_table[t.table_name]
+                schema_obj, contract_doc = schema_objs[t.table_name]
+                extra_aliases.update((alias, schema_obj["name"]))
+                if isinstance(contract_doc, Mapping) and isinstance(contract_doc.get("id"), str):
+                    extra_ids.add(contract_doc["id"])
+                else:
+                    extra_ids.add(f"urn:ddk:contract:{alias}")
+                withheld = set(t.withheld_columns)
+                disclosed_defs[dataset_ids_by_alias[alias]] = [
+                    [{"field": prop["name"]}]
+                    for prop in (schema_obj.get("properties") or ())
+                    if isinstance(prop, Mapping) and isinstance(prop.get("name"), str)
+                    and prop["name"] not in withheld
+                ]
+            for rel in eff_relationships:
+                if isinstance(rel, Mapping) and isinstance(rel.get("id"), str):
+                    extra_ids.add(rel["id"])
+            policy_doc = {
+                "identifiers": sorted({
+                    eff_catalog_id,
+                    eff_project_id,
+                    product_id,
+                    eff_authority,
+                    ext_release_id,
+                    *dataset_ids_by_alias.values(),
+                    *version_ids,
+                    *rep_ids,
+                    *extra_ids,
+                }),
+                "aliases": sorted(extra_aliases),
+                "locations": sorted(set(granted_locations)),
+                "nativeReferences": sorted({*version_ids, ext_release_id}),
+                "definitionFields": disclosed_defs,
+                "descriptions": True,
+            }
+            policy_path = stage / "disclosure.policy.json"
+            policy_path.write_text(json_dumps(policy_doc) + "\n", encoding="utf-8")
+
+        eff_exports = tuple(dict.fromkeys(exports))
+        has_selection_export = bool({"dcat", "graph", "catalog.dcat", "catalog.graph", "rml", "catalog.rml"} & set(eff_exports))
+        assembled = assemble_catalog(
+            project_path,
+            metadata=meta_path,
+            metadata_adapter="local",
+            exports=eff_exports,
+            output=cat_dir,
+            current_selection=(eff_authority, eff_purpose) if has_selection_export else None,
+            audience=audience,
+            disclosure_policy=policy_path,
+            permitted_roots=(stage, *( (policy_path.parent,) if policy_path is not None else () )),
+        )
+        _need(
+            assembled.report.get("decision") == "passed",
+            f"External-generation catalog assembly failed: {json_dumps(assembled.report)}",
+        )
+
+    if iceberg_specs:
+        orig_lock_bytes = (cat_dir / "catalog.lock.json").read_bytes()
+        bound_lock_bytes = bind_iceberg_snapshots_to_lock(orig_lock_bytes, iceberg_specs)
+        (cat_dir / "catalog.lock.json").write_bytes(bound_lock_bytes)
+
+    frozen_release = export_frozen_catalog_release(cat_dir)
+
+    completed_outputs: dict[str, dict[str, Any]] = {}
+    logical_tables: list[LogicalTableSpec] = []
+    for t in resolved_tables:
+        member_specs: list[LogicalTableMemberSpec] = []
+        for idx, m in enumerate(t.members):
+            out_name = m.output_name or (t.table_name if len(t.members) == 1 else f"{t.table_name}__{idx}")
+            _need(out_name not in completed_outputs, f"Duplicate external output_name {out_name!r}")
+            completed_outputs[out_name] = {
+                "sha256": m.sha256,
+                "size": m.size,
+                "rows": m.rows,
+                **({"blake3": m.blake3} if m.blake3 else {}),
+                **({"md5": m.md5} if m.md5 else {}),
+            }
+            resolved_url = resolved_member_urls[(t.table_name, m.remote_key)]
+            member_specs.append(
+                LogicalTableMemberSpec(
+                    output_name=out_name,
+                    partition_values=m.partition_values,
+                    remote_rel_key=m.remote_key,
+                    content_type=m.content_type,
+                    external_url=resolved_url if resolved_url.startswith(("http://", "https://")) else None,
+                    preserve_remote_key=True,
+                    footer_sha256=m.footer_sha256,
+                )
+            )
+        logical_tables.append(
+            LogicalTableSpec(
+                table_name=t.table_name,
+                partition_keys=t.partition_keys,
+                members=tuple(member_specs),
+                iceberg_snapshot=iceberg_by_table.get(t.table_name),
+            )
+        )
+
+    job_inputs = {
+        "dataset": eff_dataset,
+        "operation": eff_operation,
+        "expected_epoch": epoch,
+        "expected_selection_revision": selection_revision,
+        "job_request_digest": seed_hex,
+        "policy_id": "urn:ddk:policy:external-generation-bridge:1",
+        "candidate": {"manifest": {"digest": seed_hex}},
+        "accepted_qualification": {"status": "passed", "mode": "external-generation-bridge"},
+        "completed_outputs": completed_outputs,
+    }
+    plan = build_remote_publication_plan(
+        job_inputs=job_inputs,
+        catalog_release=frozen_release,
+        logical_tables=logical_tables,
+        destination=destination,
+        operation=eff_operation,
+        expected_pointer=expected_pointer,
+        compact_pointer=compact_pointer,
+    )
+
+    if bundle_dir is not None:
+        bdir = Path(bundle_dir).resolve()
+        bdir.mkdir(parents=True, exist_ok=True)
+        (bdir / "current.json").write_bytes(plan.pointer_bytes)
+        (bdir / "release.manifest.json").write_bytes(plan.manifest_bytes)
+        for snap in iceberg_specs:
+            if snap.metadata_bytes is not None and snap.remote_rel_key:
+                snap_path = bdir / snap.remote_rel_key
+                snap_path.parent.mkdir(parents=True, exist_ok=True)
+                snap_path.write_bytes(snap.metadata_bytes)
+
+    return ExternalGenerationBundle(
+        release_id=plan.release_id,
+        dataset=eff_dataset,
+        operation=eff_operation,
+        destination=destination,
+        catalog_dir=cat_dir,
+        catalog_release=frozen_release,
+        plan=plan,
+        tables=resolved_tables,
+        iceberg_snapshots=tuple(iceberg_specs),
+        schema_parity=tuple(parity_reports),
+        lock_sha256=frozen_release.lock_sha256,
+        catalog_sha256=frozen_release.catalog_sha256,
+    )
+
+
+def _check_live_pointer_cas(
+    storage: Any,
+    pointer_key: str,
+    *,
+    expected_pointer: ExpectedPointer | None = None,
+    expected_prior_release_id: Any = ...,
+) -> tuple[bytes | None, str | None]:
+    """Read live CAS pointer and enforce expected_prior_release_id / ExpectedPointer preconditions."""
+    try:
+        head = storage.head_object(pointer_key)
+        live_bytes = storage.get_bytes(pointer_key)
+        live_etag = head.get("etag")
+    except CatalogError as exc:
+        if exc.code == "CATALOG-OBJECT-MISSING":
+            live_bytes, live_etag = None, None
+        else:
+            raise
+
+    if expected_prior_release_id is not ...:
+        if expected_prior_release_id is None:
+            if live_bytes is not None:
+                raise CatalogError(
+                    "CATALOG-REMOTE-CONFLICT",
+                    f"CAS precondition failed: {pointer_key!r} already exists while expected_prior_release_id is None",
+                )
+        else:
+            if live_bytes is None:
+                raise CatalogError(
+                    "CATALOG-REMOTE-CONFLICT",
+                    f"CAS precondition failed: {pointer_key!r} is absent while expected_prior_release_id={expected_prior_release_id!r}",
+                )
+            live_doc = parse_json(live_bytes)
+            live_rel = live_doc.get("release_id") if isinstance(live_doc, dict) else None
+            if live_rel != expected_prior_release_id:
+                raise CatalogError(
+                    "CATALOG-REMOTE-CONFLICT",
+                    f"CAS precondition failed: live release_id {live_rel!r} differs from expected {expected_prior_release_id!r}",
+                )
+
+    if expected_pointer is not None:
+        if expected_pointer.kind == "absent":
+            if live_bytes is not None:
+                raise CatalogError(
+                    "CATALOG-REMOTE-CONFLICT",
+                    f"CAS precondition failed: {pointer_key!r} already exists",
+                )
+        elif expected_pointer.kind == "present":
+            if live_bytes is None:
+                raise CatalogError(
+                    "CATALOG-REMOTE-CONFLICT",
+                    f"CAS precondition failed: {pointer_key!r} is absent",
+                )
+            if (_norm_etag(live_etag) != _norm_etag(expected_pointer.etag)
+                    or len(live_bytes) != expected_pointer.size
+                    or sha256(live_bytes).hexdigest() != expected_pointer.sha256):
+                raise CatalogError(
+                    "CATALOG-REMOTE-CONFLICT",
+                    f"CAS precondition failed: live {pointer_key!r} disagrees with expected_pointer",
+                )
+
+    return live_bytes, live_etag
+
+
+def _build_anonymous_http_fetcher(public_base_url: str, *, allow_insecure_http: bool = False, timeout: float = 15.0):
+    clean_base = _validate_external_http_url(public_base_url).rstrip("/")
+    parsed = urlsplit(clean_base)
+    if parsed.scheme == "http" and not allow_insecure_http:
+        raise CatalogError("CATALOG-REMOTE-URL", "Plain http:// anonymous readback requires allow_insecure_http=True")
+
+    def _fetch(rel_key: str) -> tuple[bytes, str | None]:
+        _safe_rel_path(rel_key.lstrip("/"), allow_equals=True)
+        url = f"{clean_base}/{rel_key.lstrip('/')}"
+        req = urllib.request.Request(url, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read(), resp.headers.get("ETag")
+        except urllib.error.HTTPError as exc:
+            raise CatalogError("CATALOG-REMOTE-IO", f"Anonymous HTTP GET {url} failed with HTTP {exc.code}") from exc
+        except urllib.error.URLError as exc:
+            raise CatalogError("CATALOG-REMOTE-IO", f"Anonymous HTTP GET {url} failed: {exc.reason}") from exc
+
+    return _fetch
+
+
+def dry_run_remote_publication(
+    plan_or_bundle: RemotePublicationPlan | ExternalGenerationBundle,
+    *,
+    storage: Any,
+    expected_prior_release_id: Any = ...,
+    verify_schema_parity: bool = True,
+    allow_insecure_http: bool = False,
+) -> dict[str, Any]:
+    """Dry-run a remote publication plan or external-generation bundle without writing remote objects."""
+    bundle = plan_or_bundle if isinstance(plan_or_bundle, ExternalGenerationBundle) else None
+    plan = bundle.plan if bundle is not None else plan_or_bundle
+    _need(isinstance(plan, RemotePublicationPlan), "Expected RemotePublicationPlan or ExternalGenerationBundle")
+
+    dest_cfg = plan.publish_command["destination"]
+    pointer_key = dest_cfg["pointer_key"]
+    expected_ptr_cfg = plan.publish_command["expected_pointer"]
+    exp_ptr = (
+        ExpectedPointer.absent()
+        if expected_ptr_cfg["kind"] == "absent"
+        else ExpectedPointer.present(expected_ptr_cfg["etag"], expected_ptr_cfg["sha256"], expected_ptr_cfg["size"])
+    )
+    use_exp_ptr = exp_ptr if expected_prior_release_id is ... else None
+    live_bytes, live_etag = _check_live_pointer_cas(
+        storage,
+        pointer_key,
+        expected_pointer=use_exp_ptr,
+        expected_prior_release_id=expected_prior_release_id,
+    )
+
+    parity_results: list[dict[str, Any]] = []
+    if bundle is not None and verify_schema_parity:
+        schemas_by_table = {
+            t.table_name: _extract_odcs_schema_object(t.contract, table_name=t.contract_object or t.table_name)[0]
+            for t in bundle.tables
+        }
+        for t in bundle.tables:
+            for m in t.members:
+                parity_results.append(
+                    verify_parquet_schema_parity(
+                        m.remote_key,
+                        schemas_by_table[t.table_name],
+                        table_name=t.table_name,
+                        storage=storage,
+                        remote_key=m.remote_key,
+                        expected_size=m.size,
+                        expected_footer_sha256=m.footer_sha256,
+                        allow_insecure_http=allow_insecure_http,
+                    )
+                )
+
+    external_set = set(plan.external_member_keys)
+    parquet_referenced: list[str] = []
+    for table in plan.publish_command["logical_tables"]:
+        for member in table["members"]:
+            rkey = member["remote_key"]
+            _need(rkey in external_set,
+                  f"Non-external Parquet upload {rkey!r} requires DocSpec RemotePublisher")
+            head = storage.head_object(rkey)
+            if isinstance(head.get("size"), int) and not isinstance(head.get("size"), bool) and head["size"] != member["size"]:
+                raise CatalogError(
+                    "CATALOG-REMOTE-INTEGRITY",
+                    f"Existing immutable Parquet object {rkey!r} size {head['size']} disagrees with expected {member['size']}",
+                )
+            parquet_referenced.append(rkey)
+
+    catalog_uploads: list[str] = []
+    catalog_reused: list[str] = []
+    for art in plan.publish_command["catalog_artifacts"]:
+        rkey = art["remote_key"]
+        try:
+            head = storage.head_object(rkey)
+            if head.get("size") == art["size"]:
+                catalog_reused.append(rkey)
+                continue
+        except CatalogError as exc:
+            if exc.code != "CATALOG-OBJECT-MISSING":
+                raise
+        catalog_uploads.append(rkey)
+
+    return {
+        "action": "dry_run",
+        "status": "ok",
+        "release_id": plan.release_id,
+        "pointer_key": pointer_key,
+        "live_pointer_present": live_bytes is not None,
+        "live_etag": live_etag,
+        "expected_prior_release_id": None if expected_prior_release_id is ... else expected_prior_release_id,
+        "catalog_uploads": catalog_uploads,
+        "catalog_reused": catalog_reused,
+        "parquet_uploads": [],
+        "parquet_upload_count": 0,
+        "parquet_referenced": parquet_referenced,
+        "schema_parity": parity_results,
+    }
+
+
+def _decode_staged_artifact_bytes(entry: Mapping[str, Any]) -> bytes:
+    if "bytes_base64" in entry:
+        return base64.b64decode(entry["bytes_base64"])
+    if "path" in entry:
+        return Path(entry["path"]).read_bytes()
+    raise CatalogError("CATALOG-PUBLICATION", f"Staged artifact {entry.get('name')!r} lacks bytes_base64 or path")
+
+
+def publish_and_verify_remote_publication(
+    plan_or_bundle: RemotePublicationPlan | ExternalGenerationBundle,
+    *,
+    storage: Any = None,
+    publisher: RemotePublisher | None = None,
+    secret_env: Mapping[str, str] | None = None,
+    expected_prior_release_id: Any = ...,
+    anonymous_fetch: Any = None,
+    verify_schema_parity: bool = True,
+    verify_member_bytes: bool = True,
+    allow_insecure_http: bool = False,
+) -> dict[str, Any]:
+    """Execute guarded CAS publication, enforce schema parity & anonymous HTTP readback before advancing current.json."""
+    bundle = plan_or_bundle if isinstance(plan_or_bundle, ExternalGenerationBundle) else None
+    plan = bundle.plan if bundle is not None else plan_or_bundle
+    _need(isinstance(plan, RemotePublicationPlan), "Expected RemotePublicationPlan or ExternalGenerationBundle")
+
+    if publisher is not None and not plan.external_member_keys:
+        if anonymous_fetch is None:
+            raise CatalogError("CATALOG-PUBLICATION", "publish_and_verify_remote_publication requires anonymous_fetch")
+        pub_res = publisher.publish(plan, secret_env=secret_env)
+        etag = pub_res["result"]["committed_etag"]
+        dest_cfg = plan.publish_command["destination"]
+        publisher.verify_readback(dest_cfg, expected_etag=etag, expected_release_id=plan.release_id, secret_env=secret_env)
+        readback = verify_http_consumer_readback(
+            anonymous_fetch,
+            dest_cfg,
+            expected_etag=etag,
+            expected_release_id=plan.release_id,
+            expected_lock_sha256=bundle.lock_sha256 if bundle is not None else None,
+            verify_member_bytes=verify_member_bytes,
+        )
+        return {
+            "action": "publish",
+            "status": "committed",
+            "release_id": plan.release_id,
+            "committed_etag": etag,
+            "parquet_upload_count": len(pub_res["result"].get("uploaded_keys", [])),
+            "readback": readback,
+        }
+
+    _need(storage is not None, "External-generation remote publication requires an ObjectStoragePort 'storage'")
+    dest_cfg = plan.publish_command["destination"]
+    pointer_key = dest_cfg["pointer_key"]
+    expected_ptr_cfg = plan.publish_command["expected_pointer"]
+    exp_ptr = (
+        ExpectedPointer.absent()
+        if expected_ptr_cfg["kind"] == "absent"
+        else ExpectedPointer.present(expected_ptr_cfg["etag"], expected_ptr_cfg["sha256"], expected_ptr_cfg["size"])
+    )
+    use_exp_ptr = exp_ptr if expected_prior_release_id is ... else None
+
+    # 1. Enforce CAS precondition against live current.json before touching anything
+    live_bytes, live_etag = _check_live_pointer_cas(
+        storage,
+        pointer_key,
+        expected_pointer=use_exp_ptr,
+        expected_prior_release_id=expected_prior_release_id,
+    )
+
+    # 2. Enforce Parquet schema parity against ODCS contracts
+    parity_results: list[dict[str, Any]] = []
+    if bundle is not None and verify_schema_parity:
+        schemas_by_table = {
+            t.table_name: _extract_odcs_schema_object(t.contract, table_name=t.contract_object or t.table_name)[0]
+            for t in bundle.tables
+        }
+        for t in bundle.tables:
+            for m in t.members:
+                parity_results.append(
+                    verify_parquet_schema_parity(
+                        m.remote_key,
+                        schemas_by_table[t.table_name],
+                        table_name=t.table_name,
+                        storage=storage,
+                        remote_key=m.remote_key,
+                        expected_size=m.size,
+                        expected_footer_sha256=m.footer_sha256,
+                        allow_insecure_http=allow_insecure_http,
+                    )
+                )
+
+    # 3. Verify pre-existing immutable Parquet objects exist remotely — ZERO Parquet uploads!
+    external_set = set(plan.external_member_keys)
+    referenced_parquet_keys: list[str] = []
+    for table in plan.publish_command["logical_tables"]:
+        for member in table["members"]:
+            rkey = member["remote_key"]
+            _need(rkey in external_set,
+                  f"External publication refuses to upload Parquet object {rkey!r}")
+            head = storage.head_object(rkey)
+            if isinstance(head.get("size"), int) and not isinstance(head.get("size"), bool) and head["size"] != member["size"]:
+                raise CatalogError(
+                    "CATALOG-REMOTE-INTEGRITY",
+                    f"Existing immutable Parquet object {rkey!r} size {head['size']} disagrees with expected {member['size']}",
+                )
+            referenced_parquet_keys.append(rkey)
+
+    # 4. Upload immutable DDK catalog, Iceberg metadata, and release.manifest.json objects
+    uploaded_keys: list[str] = []
+    reused_keys: list[str] = []
+    for art in plan.publish_command["catalog_artifacts"]:
+        rkey = art["remote_key"]
+        raw = _decode_staged_artifact_bytes(art)
+        _need(len(raw) == art["size"] and sha256(raw).hexdigest() == art["sha256"],
+              f"Staged catalog artifact {rkey!r} failed local digest check")
+        try:
+            storage.put_bytes(rkey, raw, content_type=art["content_type"], if_none_match=True)
+            uploaded_keys.append(rkey)
+        except CatalogError as exc:
+            if exc.code != "CATALOG-REMOTE-CONFLICT":
+                raise
+            existing = storage.get_bytes(rkey)
+            if len(existing) != art["size"] or sha256(existing).hexdigest() != art["sha256"]:
+                raise CatalogError(
+                    "CATALOG-REMOTE-CONFLICT",
+                    f"Immutable catalog artifact {rkey!r} already exists with different bytes",
+                ) from exc
+            reused_keys.append(rkey)
+
+    # 5. Build/select anonymous readback fetcher
+    eff_fetch = anonymous_fetch
+    if eff_fetch is None:
+        pub_url = (dest_cfg.get("properties") or {}).get("public_base_url")
+        if pub_url:
+            eff_fetch = _build_anonymous_http_fetcher(pub_url, allow_insecure_http=allow_insecure_http)
+        else:
+            def _storage_fetch(key: str) -> tuple[bytes, str | None]:
+                return storage.get_bytes(key), storage.head_object(key).get("etag")
+
+            eff_fetch = _storage_fetch
+
+    expected_lock_sha = bundle.lock_sha256 if bundle is not None else None
+
+    # 6. Pre-commit anonymous HTTP consumer readback BEFORE advancing current.json
+    verify_http_consumer_readback(
+        eff_fetch,
+        dest_cfg,
+        expected_release_id=plan.release_id,
+        expected_lock_sha256=expected_lock_sha,
+        verify_member_bytes=verify_member_bytes,
+        staged_pointer_bytes=plan.pointer_bytes,
+    )
+
+    # 7. Atomically advance current.json via CAS precondition
+    if live_bytes is None:
+        put_res = storage.put_bytes(
+            pointer_key,
+            plan.pointer_bytes,
+            content_type=JSON_CONTENT_TYPE,
+            if_none_match=True,
+        )
+    else:
+        _need(isinstance(live_etag, str) and bool(live_etag),
+              f"Existing {pointer_key!r} lacks ETag required for CAS update")
+        put_res = storage.put_bytes(
+            pointer_key,
+            plan.pointer_bytes,
+            content_type=JSON_CONTENT_TYPE,
+            if_match=live_etag,
+        )
+    committed_etag = put_res.get("etag")
+
+    # 8. Post-commit anonymous HTTP consumer readback against live current.json
+    live_readback = verify_http_consumer_readback(
+        eff_fetch,
+        dest_cfg,
+        expected_etag=committed_etag,
+        expected_release_id=plan.release_id,
+        expected_lock_sha256=expected_lock_sha,
+        verify_member_bytes=verify_member_bytes,
+    )
+
+    return {
+        "action": "publish",
+        "status": "committed",
+        "release_id": plan.release_id,
+        "pointer_key": pointer_key,
+        "committed_etag": committed_etag,
+        "uploaded_keys": uploaded_keys,
+        "reused_keys": reused_keys,
+        "parquet_uploads": [],
+        "parquet_upload_count": 0,
+        "parquet_referenced": referenced_parquet_keys,
+        "schema_parity": parity_results,
+        "readback": live_readback,
+        "lock_sha256": live_readback["lock_sha256"],
+    }

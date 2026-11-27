@@ -85,6 +85,43 @@ def _parser():
     mcp_cmd.add_argument("--jsonl", action="store_true", help="Serve raw newline-delimited JSON-RPC 2.0 on stdin/stdout")
     mcp_cmd.add_argument("--format", choices=("json", "human"), default="json")
     mcp_cmd.add_argument("--severity", choices=("error", "warning", "info"), action="append")
+
+    ext_cmd = commands.add_parser(
+        "publish-external",
+        help="Assemble and optionally CAS-publish a DDK release bundle over external immutable Parquet objects",
+    )
+    ext_cmd.add_argument("descriptor", help="Path to external generation descriptor JSON manifest")
+    ext_cmd.add_argument("-o", "--output", required=True, help="Output directory for compiled catalog artifacts")
+    ext_cmd.add_argument("--bundle-dir", help="Optional output directory for staged remote publication artifacts")
+    ext_cmd.add_argument("--destination", help="Path to RemoteDestination JSON config")
+    ext_cmd.add_argument("--owned-prefix", help="Target remote S3/R2 owned prefix (s3://bucket/prefix)")
+    ext_cmd.add_argument("--public-base-url", help="Public HTTPS/HTTP base URL for anonymous consumer readback")
+    ext_cmd.add_argument("--release-prefix", help="Remote release prefix under owned_prefix (default: releases)")
+    ext_cmd.add_argument("--pointer-key", help="Remote live pointer key (default: current.json)")
+    ext_cmd.add_argument("--key-template", help="Optional key template for normalizing descriptor entries")
+    ext_cmd.add_argument("--storage-root", help="Local directory root for LocalFilesystemStorageAdapter")
+    ext_cmd.add_argument("--r2-endpoint-url", help="Override HTTP/S3 endpoint base URL for CloudflareR2StorageAdapter")
+    ext_cmd.add_argument("--r2-bucket", help="Bucket name override for CloudflareR2StorageAdapter")
+    ext_cmd.add_argument("--r2-bearer-token-env", help="Env var name holding R2/S3 bearer token")
+    ext_cmd.add_argument(
+        "--expected-prior-release-id",
+        help="CAS precondition: expected live release_id, or 'absent' if pointer must not exist",
+    )
+    ext_cmd.add_argument("--dataset", help="Override dataset identifier")
+    ext_cmd.add_argument("--catalog-id", help="Override catalog URN")
+    ext_cmd.add_argument("--project-id", help="Override project URN")
+    ext_cmd.add_argument("--version", help="Override catalog/release version")
+    ext_cmd.add_argument("--authority", help="Override catalog authority")
+    ext_cmd.add_argument("--purpose", default="shadow-read", help="Catalog selection purpose (default: shadow-read)")
+    ext_cmd.add_argument("--audience", choices=("public", "local"), default="public")
+    ext_mode = ext_cmd.add_mutually_exclusive_group()
+    ext_mode.add_argument("--dry-run", action="store_true", help="Verify CAS and parity against storage without uploads")
+    ext_mode.add_argument("--publish", action="store_true", help="Upload DDK metadata, verify readback, and advance pointer")
+    ext_cmd.add_argument("--skip-schema-parity", action="store_true", help="Skip Parquet footer schema parity check")
+    ext_cmd.add_argument("--skip-member-bytes", action="store_true", help="Skip full-body member byte downloads during readback")
+    ext_cmd.add_argument("--allow-insecure-http", action="store_true")
+    ext_cmd.add_argument("--format", choices=("json", "human"), default="json")
+    ext_cmd.add_argument("--severity", choices=("error", "warning", "info"), action="append")
     return parser
 
 
@@ -292,6 +329,160 @@ def _run_mcp_cli(args) -> int:
     return 0
 
 
+def _run_publish_external_cli(args):
+    import os
+    from urllib.parse import urlsplit
+
+    from .catalog_access import CatalogError
+    from .platform import CloudflareR2StorageAdapter, LocalFilesystemStorageAdapter
+    from .publication import (
+        RemoteDestination,
+        build_external_generation_bundle,
+        dry_run_remote_publication,
+        publish_and_verify_remote_publication,
+    )
+
+    builder = ReportBuilder("urn:ddk:command:publish-external", required_groups=("catalog.publication",))
+    try:
+        desc_path = Path(args.descriptor).resolve()
+        desc_doc = read_json(desc_path).value
+        if not isinstance(desc_doc, dict):
+            raise UsageError("External generation descriptor must be a JSON object")
+
+        dest_cfg = {}
+        if args.destination:
+            loaded_dest = read_json(Path(args.destination).resolve()).value
+            if not isinstance(loaded_dest, dict):
+                raise UsageError("--destination file must contain a JSON object")
+            dest_cfg = dict(loaded_dest)
+        elif isinstance(desc_doc.get("destination"), dict):
+            dest_cfg = dict(desc_doc["destination"])
+
+        owned_prefix = args.owned_prefix or dest_cfg.get("owned_prefix") or desc_doc.get("owned_prefix")
+        if not owned_prefix:
+            raise UsageError("publish-external requires --owned-prefix or --destination with owned_prefix")
+
+        props = dict(dest_cfg.get("properties") or {})
+        pub_url = args.public_base_url or props.get("public_base_url") or desc_doc.get("public_base_url") or desc_doc.get("base_url")
+        if pub_url:
+            props["public_base_url"] = str(pub_url).rstrip("/")
+
+        destination = RemoteDestination(
+            owned_prefix=owned_prefix,
+            properties=props,
+            secret_env=dict(dest_cfg.get("secret_env") or {}),
+            release_prefix=args.release_prefix or dest_cfg.get("release_prefix") or "releases",
+            pointer_key=args.pointer_key or dest_cfg.get("pointer_key") or "current.json",
+        )
+
+        storage = None
+        if args.storage_root:
+            storage = LocalFilesystemStorageAdapter(args.storage_root)
+        elif args.r2_endpoint_url or props.get("public_base_url") or args.dry_run or args.publish:
+            parsed_owned = urlsplit(owned_prefix)
+            bucket = args.r2_bucket or parsed_owned.netloc
+            token = os.environ.get(args.r2_bearer_token_env) if args.r2_bearer_token_env else None
+            endpoint = args.r2_endpoint_url or props.get("public_base_url")
+            if endpoint or bucket:
+                storage = CloudflareR2StorageAdapter(
+                    bucket=bucket,
+                    public_base_url=endpoint,
+                    bearer_token=token,
+                )
+
+        if (args.dry_run or args.publish) and storage is None:
+            raise UsageError("--dry-run and --publish require --storage-root, --r2-endpoint-url, or --public-base-url")
+
+        has_prior_arg = args.expected_prior_release_id is not None
+        if has_prior_arg:
+            exp_prior = None if args.expected_prior_release_id == "absent" else args.expected_prior_release_id
+        else:
+            exp_prior = ...
+
+        bundle = build_external_generation_bundle(
+            descriptor=desc_path,
+            destination=destination,
+            output_dir=args.output,
+            bundle_dir=args.bundle_dir,
+            dataset=args.dataset,
+            expected_prior_release_id=exp_prior if exp_prior is not ... else None,
+            catalog_id=args.catalog_id,
+            project_id=args.project_id,
+            version=args.version,
+            authority=args.authority,
+            purpose=args.purpose,
+            audience=args.audience,
+            verify_schema_parity=not args.skip_schema_parity,
+            storage=storage,
+            base_url=props.get("public_base_url"),
+            key_template=args.key_template,
+            allow_insecure_http=args.allow_insecure_http,
+        )
+
+        if args.dry_run:
+            action_res = dry_run_remote_publication(
+                bundle,
+                storage=storage,
+                expected_prior_release_id=exp_prior,
+                verify_schema_parity=not args.skip_schema_parity,
+                allow_insecure_http=args.allow_insecure_http,
+            )
+        elif args.publish:
+            action_res = publish_and_verify_remote_publication(
+                bundle,
+                storage=storage,
+                expected_prior_release_id=exp_prior,
+                verify_schema_parity=not args.skip_schema_parity,
+                verify_member_bytes=not args.skip_member_bytes,
+                allow_insecure_http=args.allow_insecure_http,
+            )
+        else:
+            action_res = {
+                "action": "bundle",
+                "status": "staged",
+                "release_id": bundle.release_id,
+                "parquet_upload_count": 0,
+                "parquet_referenced": list(bundle.plan.external_member_keys),
+                "catalog_dir": str(bundle.catalog_dir),
+                "lock_sha256": bundle.lock_sha256,
+                "catalog_sha256": bundle.catalog_sha256,
+            }
+
+        summary_action = dict(action_res)
+        if isinstance(summary_action.get("readback"), dict):
+            rb = summary_action["readback"]
+            summary_action["readback"] = {
+                "release_id": rb.get("release_id"),
+                "etag": rb.get("etag"),
+                "lock_sha256": rb.get("lock_sha256"),
+                "catalog_artifacts": sorted(rb.get("catalog_artifacts") or ()),
+                "verified_members": rb.get("verified_members", []),
+                "verified_iceberg_snapshots": rb.get("verified_iceberg_snapshots", []),
+            }
+
+        builder.add("DDK-PUBLICATION-001", "catalog.publication", "publish-external", "passed")
+        builder.metadata["publish_external"] = {
+            **summary_action,
+            "release_id": bundle.release_id,
+            "dataset": bundle.dataset,
+            "catalog_dir": str(bundle.catalog_dir),
+            "lock_sha256": bundle.lock_sha256,
+            "catalog_sha256": bundle.catalog_sha256,
+            "schema_parity": [dict(item) for item in bundle.schema_parity],
+            "iceberg_tables": [snap.table_name for snap in bundle.iceberg_snapshots],
+        }
+        return builder.build()
+    except CatalogError as exc:
+        builder.add(
+            "DDK-PUBLICATION-001",
+            "catalog.publication",
+            "publish-external",
+            "failed",
+            diagnostics=[diagnostic(exc.code, str(exc))],
+        )
+        return builder.build()
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     code = None
@@ -302,9 +493,12 @@ def main(argv=None):
         severities = args.severity or ()
         if args.command == "mcp":
             return _run_mcp_cli(args)
-        if args.progress:
+        if getattr(args, "progress", False):
             print(f"DDK {args.command} started", file=sys.stderr)
-        report = _execute(args)
+        if args.command == "publish-external":
+            report = _run_publish_external_cli(args)
+        else:
+            report = _execute(args)
         if args.output and (args.command in ("check", "impact") or (args.command == "managed" and getattr(args, "project", None) == "observe")) and (
             report["decision"] == "passed" or not Path(args.output).exists()
         ):
