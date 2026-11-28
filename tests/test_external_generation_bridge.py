@@ -2296,3 +2296,139 @@ def test_pr0_range_mode_declared_schemas_readback_and_fail_closed_checks(tmp_pat
             )
         assert exc_footer.value.code == "CATALOG-REMOTE-INTEGRITY"
         assert "footer SHA-256" in str(exc_footer.value)
+
+
+def test_pr0_external_bundle_byte_identical_across_distinct_tempdirs_and_idempotent_republish(tmp_path):
+    """Repeated builds from distinct temp roots yield identical catalog/lock/manifest bytes and idempotent reuse."""
+    tbl_pq = _parquet_bytes_and_stats(
+        pa.table({"doc_id": ["d1", "d2"], "congress": pa.array([119, 119], type=pa.int64())})
+    )
+    contract = _odcs_contract(
+        contract_id="urn:ext:contract:determinism-docs",
+        table_name="docs",
+        columns=[
+            {"name": "doc_id", "logicalType": "string", "primaryKey": True, "required": True},
+            {"name": "congress", "logicalType": "integer", "required": True},
+        ],
+    )
+
+    with _MockS3HttpServer() as srv:
+        pq_key = "generations/docs/rel-det/docs.parquet"
+        srv.seed(pq_key, tbl_pq["bytes"], content_type="application/vnd.apache.parquet")
+        adapter = CloudflareR2StorageAdapter(
+            bucket="archive-bucket",
+            public_base_url=srv.base_url,
+            bearer_token="WRITE_SECRET",
+        )
+        dest = RemoteDestination(
+            owned_prefix="s3://archive-bucket/ddk",
+            properties={"public_base_url": srv.base_url},
+            release_prefix="ddk/releases",
+            pointer_key="ddk/current.json",
+        )
+        table_spec = ExternalTableSpec(
+            table_name="docs",
+            contract=contract,
+            members=(
+                ExternalParquetObjectSpec(
+                    table_name="docs",
+                    remote_key=pq_key,
+                    url=f"{srv.base_url}/{pq_key}",
+                    sha256=tbl_pq["sha256"],
+                    footer_sha256=tbl_pq["footer_sha256"],
+                    size=tbl_pq["size"],
+                    rows=tbl_pq["rows"],
+                    allow_insecure_http=True,
+                ),
+            ),
+        )
+
+        # Build twice from completely distinct output & bundle temp roots (with distinct internal TemporaryDirectories).
+        b1 = build_external_generation_bundle(
+            tables=(table_spec,),
+            destination=dest,
+            output_dir=tmp_path / "root_alpha" / "catalog",
+            bundle_dir=tmp_path / "root_alpha" / "bundle",
+            dataset="determinism-test",
+            observed_at="2026-11-28T06:00:00Z",
+            expected_prior_release_id=None,
+            storage=adapter,
+            allow_insecure_http=True,
+        )
+        b2 = build_external_generation_bundle(
+            tables=(table_spec,),
+            destination=dest,
+            output_dir=tmp_path / "root_beta" / "catalog",
+            bundle_dir=tmp_path / "root_beta" / "bundle",
+            dataset="determinism-test",
+            observed_at="2026-11-28T06:00:00Z",
+            expected_prior_release_id=None,
+            storage=adapter,
+            allow_insecure_http=True,
+        )
+
+        assert b1.release_id == b2.release_id
+        assert b1.catalog_sha256 == b2.catalog_sha256
+        assert b1.lock_sha256 == b2.lock_sha256
+        assert b1.plan.manifest_bytes == b2.plan.manifest_bytes
+        assert b1.plan.pointer_bytes == b2.plan.pointer_bytes
+        for name in ("catalog.ddk.json", "catalog.lock.json", "catalog.report.json", "discovery.dcat.json", "discovery.graph.jsonld"):
+            raw1 = (b1.catalog_dir / name).read_bytes()
+            raw2 = (b2.catalog_dir / name).read_bytes()
+            assert raw1 == raw2
+            assert b"ddk-ext-bridge-" not in raw1
+        # Verify the staged metadata.json digest recorded in catalog.lock.json is identical across distinct tempdirs.
+        lock1 = json.loads((b1.catalog_dir / "catalog.lock.json").read_text(encoding="utf-8"))
+        lock2 = json.loads((b2.catalog_dir / "catalog.lock.json").read_text(encoding="utf-8"))
+        assert lock1["files"] == lock2["files"]
+        meta_entries = [entry for entry in lock1["files"] if entry.get("role") == "metadata"]
+        assert len(meta_entries) == 1 and len(meta_entries[0]["sha256"]) == 64
+
+        # Invalid full-mode readback with verify_member_bytes=False fails fast BEFORE any catalog upload!
+        srv.clear_requests()
+        with pytest.raises(ValueError, match="verify_member_bytes=True"):
+            publish_and_verify_remote_publication(
+                b1,
+                storage=adapter,
+                expected_prior_release_id=None,
+                declared_schemas={"docs": pa.schema([pa.field("doc_id", pa.string()), pa.field("congress", pa.int64())])},
+                verify_member_bytes=False,
+                schema_readback_mode="full",
+                allow_insecure_http=True,
+            )
+        assert srv.put_keys() == []
+
+        # Publish once, then re-publish b2 over unchanged inputs -> every immutable catalog artifact is reused cleanly!
+        p1 = publish_and_verify_remote_publication(
+            b1,
+            storage=adapter,
+            expected_prior_release_id=None,
+            verify_member_bytes=False,
+            allow_insecure_http=True,
+        )
+        assert p1["status"] == "committed"
+        assert p1["uploaded_keys"]
+        assert p1["reused_keys"] == []
+
+        b2_retry = build_external_generation_bundle(
+            tables=(table_spec,),
+            destination=dest,
+            output_dir=tmp_path / "root_gamma" / "catalog",
+            dataset="determinism-test",
+            observed_at="2026-11-28T06:00:00Z",
+            expected_prior_release_id=p1["release_id"],
+            storage=adapter,
+            allow_insecure_http=True,
+        )
+        p2 = publish_and_verify_remote_publication(
+            b2_retry,
+            storage=adapter,
+            expected_prior_release_id=p1["release_id"],
+            verify_member_bytes=False,
+            allow_insecure_http=True,
+        )
+        assert p2["status"] == "committed"
+        assert p2["uploaded_keys"] == []
+        assert len(p2["reused_keys"]) == len(p1["uploaded_keys"])
+        assert p2["lock_sha256"] == p1["lock_sha256"]
+

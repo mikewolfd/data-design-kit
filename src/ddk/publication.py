@@ -3016,7 +3016,7 @@ def build_external_generation_bundle(
         project_path.write_text(json_dumps(project_doc) + "\n", encoding="utf-8")
 
         meta_path = stage / "metadata.json"
-        meta_rec = {"uri": meta_path.as_uri()}
+        meta_rec = {"uri": f"urn:ddk:external-metadata:{seed_hex}"}
         meta_versions: list[dict[str, Any]] = []
         meta_representations: list[dict[str, Any]] = []
         version_ids: list[str] = []
@@ -4023,6 +4023,8 @@ def publish_and_verify_remote_publication(
         raise ValueError(
             f"schema_readback_mode must be 'auto', 'full', or 'range', got {schema_readback_mode!r}"
         )
+    if declared_schemas is not None and not verify_member_bytes and schema_readback_mode == "full":
+        raise ValueError("verify_member_bytes=True is required when schema_readback_mode='full'")
     bundle = plan_or_bundle if isinstance(plan_or_bundle, ExternalGenerationBundle) else None
     plan = bundle.plan if bundle is not None else plan_or_bundle
     _need(isinstance(plan, RemotePublicationPlan), "Expected RemotePublicationPlan or ExternalGenerationBundle")
