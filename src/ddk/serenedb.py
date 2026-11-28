@@ -19,7 +19,7 @@ import urllib.error
 from urllib.parse import quote, urlencode, urlsplit
 import urllib.request
 
-from .catalog_access import CatalogError, row_identity_names
+from .catalog_access import DEFAULT_HTTP_USER_AGENT, CatalogError, row_identity_names
 from .documents import json_dumps, parse_json
 
 SERENEDB_ADAPTER = {"id": "ddk.catalog.serenedb", "version": "0.1.0"}
@@ -485,7 +485,10 @@ def default_serenedb_http_transport(
 ) -> tuple[int, dict[str, str], bytes]:
     """Default stdlib HTTP/HTTPS transport refusing redirects so auth headers never leave the origin."""
     opener = urllib.request.build_opener(_NoRedirectHandler)
-    req = urllib.request.Request(url, data=body, headers=headers, method=method)
+    req_headers = dict(headers)
+    if not any(k.lower() == "user-agent" for k in req_headers):
+        req_headers["User-Agent"] = DEFAULT_HTTP_USER_AGENT
+    req = urllib.request.Request(url, data=body, headers=req_headers, method=method)
     try:
         with opener.open(req, timeout=timeout) as resp:
             status = getattr(resp, "status", 200)

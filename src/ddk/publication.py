@@ -36,7 +36,7 @@ from .adapters.docspec_publication import (
     validate_remote_destination_config,
     validate_remote_publication_receipt,
 )
-from .catalog_access import CatalogError
+from .catalog_access import DEFAULT_HTTP_USER_AGENT, CatalogError
 from .catalog_delivery import CatalogArtifacts, FrozenCatalogRelease, export_frozen_catalog_release
 from .catalog_managed_jobs import managed_job_publication_inputs
 from .documents import json_dumps, parse_json, read_json
@@ -117,10 +117,12 @@ def _no_redirect_http_get(
     *,
     allow_insecure_http: bool = False,
     timeout: float = 15.0,
+    user_agent: str | None = None,
 ) -> tuple[bytes, str | None]:
     clean_url = _validate_external_http_url(url, allow_insecure_http=allow_insecure_http, allow_query=True)
     opener = urllib.request.build_opener(_NoRedirectHttpHandler())
-    req = urllib.request.Request(clean_url, method="GET")
+    ua = (user_agent or "").strip() or DEFAULT_HTTP_USER_AGENT
+    req = urllib.request.Request(clean_url, headers={"User-Agent": ua}, method="GET")
     try:
         with opener.open(req, timeout=timeout) as resp:
             return resp.read(), resp.headers.get("ETag")
@@ -1170,10 +1172,28 @@ def verify_http_consumer_readback(
     declared_schemas: Mapping[str, Any] | None = None,
     schema_check_order: bool = True,
     schema_check_nullability: bool = False,
+    schema_readback_mode: str = "auto",
+    user_agent: str | None = None,
+    timeout: float = 15.0,
 ):
     """Independently read and verify the live (or staged) pointer, frozen catalog, lock, and Parquet members."""
-    if declared_schemas is not None and not verify_member_bytes:
-        raise ValueError("verify_member_bytes=True is required when declared_schemas is supplied")
+    if schema_readback_mode not in {"auto", "full", "range"}:
+        raise ValueError(
+            f"schema_readback_mode must be 'auto', 'full', or 'range', got {schema_readback_mode!r}"
+        )
+    if declared_schemas is not None and not verify_member_bytes and schema_readback_mode == "full":
+        raise ValueError("verify_member_bytes=True is required when schema_readback_mode='full'")
+    eff_schema_mode: str | None = None
+    if declared_schemas is not None:
+        if schema_readback_mode == "auto":
+            eff_schema_mode = "full" if verify_member_bytes else "range"
+        else:
+            eff_schema_mode = schema_readback_mode
+    eff_user_agent = (
+        (user_agent or "").strip()
+        or getattr(fetch_object, "user_agent", None)
+        or DEFAULT_HTTP_USER_AGENT
+    )
 
     pointer_key = destination.pointer_key if isinstance(destination, RemoteDestination) else destination["pointer_key"]
     pub_base = (
@@ -1236,6 +1256,7 @@ def verify_http_consumer_readback(
 
     verified_members = []
     member_bytes_by_table: dict[str, list[bytes]] = {}
+    member_schemas_by_table: dict[str, list[Any]] = {}
     has_iceberg_only = False
     if verify_member_bytes:
         for table in manifest_doc.get("logical_tables", ()):
@@ -1243,7 +1264,7 @@ def verify_http_consumer_readback(
             if not members:
                 has_iceberg_only = True
                 continue
-            tbl_bytes = member_bytes_by_table.setdefault(table["table_name"], [])
+            tbl_bytes = member_bytes_by_table.setdefault(table["table_name"], []) if eff_schema_mode == "full" else None
             for member in members:
                 m_url = member.get("url")
                 if isinstance(m_url, str) and m_url:
@@ -1253,7 +1274,12 @@ def verify_http_consumer_readback(
                     elif hasattr(fetch_object, "fetch_url"):
                         raw, _ = fetch_object.fetch_url(m_url)
                     else:
-                        raw, _ = _no_redirect_http_get(m_url, allow_insecure_http=allow_insecure_http)
+                        raw, _ = _no_redirect_http_get(
+                            m_url,
+                            allow_insecure_http=allow_insecure_http,
+                            timeout=timeout,
+                            user_agent=eff_user_agent,
+                        )
                 else:
                     raw, _ = fetch_object(member["remote_key"])
                 total_bytes_read += len(raw)
@@ -1262,7 +1288,8 @@ def verify_http_consumer_readback(
                         or (member.get("blake3") is not None and blake3(raw).hexdigest() != member["blake3"])
                         or (member.get("md5") is not None and md5(raw).hexdigest() != member["md5"])):
                     raise ValueError(f"Remote Parquet member {member['remote_key']} failed digest verification")
-                tbl_bytes.append(bytes(raw))
+                if tbl_bytes is not None:
+                    tbl_bytes.append(bytes(raw))
                 verified_members.append({
                     "table_name": table["table_name"],
                     "output_name": member["output_name"],
@@ -1273,38 +1300,174 @@ def verify_http_consumer_readback(
                     "rows": member["rows"],
                 })
 
+    if eff_schema_mode == "range":
+        import pyarrow.parquet as pq
+
+        from .catalog_access import _HttpRangeParquetFile
+        from .catalog_query import compute_parquet_footer_sha256
+
+        for table in manifest_doc.get("logical_tables", ()):
+            members = table.get("members", ())
+            if not members:
+                has_iceberg_only = True
+                continue
+            tbl_schemas = member_schemas_by_table.setdefault(table["table_name"], [])
+            for member in members:
+                m_url = member.get("url")
+                if isinstance(m_url, str) and m_url:
+                    member_url = _validate_external_http_url(m_url, allow_insecure_http=allow_insecure_http)
+                elif pub_base:
+                    rel_key = member["remote_key"].lstrip("/")
+                    _safe_rel_path(rel_key, allow_equals=True)
+                    member_url = _validate_external_http_url(
+                        f"{pub_base}/{rel_key}",
+                        allow_insecure_http=allow_insecure_http,
+                    )
+                else:
+                    raise ValueError(
+                        "Range-based schema verification requires member url or destination "
+                        f"public_base_url for {member['remote_key']!r}"
+                    )
+                reader = _HttpRangeParquetFile(
+                    member_url,
+                    expected_byte_size=member["size"],
+                    verify_head_size=True,
+                    timeout=timeout,
+                    allow_insecure_http=allow_insecure_http,
+                    user_agent=eff_user_agent,
+                )
+                footer_sha = compute_parquet_footer_sha256(reader, reader.size)
+                if member.get("footer_sha256") is not None and footer_sha != member["footer_sha256"]:
+                    raise CatalogError(
+                        "CATALOG-REMOTE-INTEGRITY",
+                        f"Remote Parquet member {member['remote_key']} footer SHA-256 {footer_sha} "
+                        f"disagrees with expected {member['footer_sha256']}",
+                    )
+                reader.seek(0)
+                try:
+                    arrow_schema = pq.ParquetFile(reader).schema_arrow
+                except CatalogError:
+                    raise
+                except Exception as exc:
+                    raise _schema_error(
+                        f"Could not read remote Parquet schema for {member['remote_key']!r} via Range read: {exc}"
+                    ) from exc
+                total_bytes_read += reader.bytes_fetched
+                tbl_schemas.append(arrow_schema)
+                if not verify_member_bytes:
+                    verified_members.append({
+                        "table_name": table["table_name"],
+                        "output_name": member["output_name"],
+                        "partition_values": dict(member["partition_values"]),
+                        "remote_key": member["remote_key"],
+                        "size": reader.size,
+                        "sha256": member["sha256"],
+                        "footer_sha256": footer_sha,
+                        "rows": member["rows"],
+                        "verification": "range",
+                    })
+
     verified_schemas = None
     if declared_schemas is not None:
         verified_schemas = verify_parquet_schema_parity(
             declared_schemas,
-            member_bytes_by_table,
+            member_schemas_by_table if eff_schema_mode == "range" else member_bytes_by_table,
             check_order=schema_check_order,
             check_nullability=schema_check_nullability,
             allow_subset_tables=has_iceberg_only,
         )
 
     verified_iceberg_snapshots = []
+    verified_iceberg_by_loc: dict[str, Mapping[str, Any]] = {}
     for snap in manifest_doc.get("iceberg_snapshots", ()):
-        if snap.get("remote_key"):
+        meta_loc = snap.get("metadata_location")
+        remote_key = snap.get("remote_key")
+        is_http_meta = isinstance(meta_loc, str) and meta_loc.startswith(("http://", "https://"))
+        raw_meta: bytes | None = None
+        meta_label = meta_loc or remote_key or "<unknown>"
+
+        if is_http_meta:
+            _validate_external_http_url(meta_loc, allow_insecure_http=allow_insecure_http)
+            if remote_key and pub_base:
+                expected_meta_url = f"{pub_base}/{remote_key.lstrip('/')}"
+                if meta_loc != expected_meta_url:
+                    raise ValueError(
+                        f"Remote Iceberg metadata_location {meta_loc!r} disagrees with "
+                        f"remote_key URL {expected_meta_url!r}"
+                    )
+            if pub_base and meta_loc.startswith(pub_base + "/"):
+                meta_rel_key = meta_loc[len(pub_base) + 1 :]
+                raw_meta = next(
+                    (raw for name, raw in catalog_bytes_by_name.items()
+                     if any(e.get("name") == name and e.get("remote_key") == meta_rel_key
+                            for e in manifest_doc.get("catalog_artifacts", ()))),
+                    None,
+                )
+                if raw_meta is None:
+                    fetched_meta, _ = fetch_object(meta_rel_key)
+                    raw_meta = bytes(fetched_meta)
+                    total_bytes_read += len(raw_meta)
+            elif hasattr(fetch_object, "fetch_url"):
+                fetched_meta, _ = fetch_object.fetch_url(meta_loc)
+                raw_meta = bytes(fetched_meta)
+                total_bytes_read += len(raw_meta)
+            else:
+                fetched_meta, _ = _no_redirect_http_get(
+                    meta_loc,
+                    allow_insecure_http=allow_insecure_http,
+                    timeout=timeout,
+                    user_agent=eff_user_agent,
+                )
+                raw_meta = bytes(fetched_meta)
+                total_bytes_read += len(raw_meta)
+        elif remote_key:
             raw_meta = next(
                 (raw for name, raw in catalog_bytes_by_name.items()
-                 if any(e.get("name") == name and e.get("remote_key") == snap["remote_key"]
+                 if any(e.get("name") == name and e.get("remote_key") == remote_key
                         for e in manifest_doc.get("catalog_artifacts", ()))),
                 None,
             )
             if raw_meta is None:
-                raw_meta, _ = fetch_object(snap["remote_key"])
+                fetched_meta, _ = fetch_object(remote_key)
+                raw_meta = bytes(fetched_meta)
                 total_bytes_read += len(raw_meta)
+
+        if raw_meta is not None:
             if sha256(raw_meta).hexdigest() != snap["metadata_sha256"]:
-                raise ValueError(f"Remote Iceberg metadata {snap['remote_key']} failed SHA-256 verification")
+                raise ValueError(f"Remote Iceberg metadata {meta_label} failed SHA-256 verification")
             inspected = inspect_iceberg_table_metadata(raw_meta)
             if (
                 inspected["current_snapshot_id"] != snap["snapshot_id"]
                 or inspected["current_schema_id"] != snap["schema_id"]
                 or inspected["manifest_list"] != snap["manifest_list"]
             ):
-                raise ValueError(f"Remote Iceberg metadata {snap['remote_key']} disagrees with pinned snapshot")
+                raise ValueError(f"Remote Iceberg metadata {meta_label} disagrees with pinned snapshot")
+        if isinstance(meta_loc, str):
+            verified_iceberg_by_loc[meta_loc] = snap
         verified_iceberg_snapshots.append(dict(snap))
+
+    for rep in catalog_doc.get("representations", ()):
+        if not isinstance(rep, Mapping):
+            continue
+        cat_ice = rep.get("icebergSnapshot")
+        if not isinstance(cat_ice, Mapping):
+            continue
+        cat_loc = cat_ice.get("metadataLocation")
+        matched = verified_iceberg_by_loc.get(cat_loc) if isinstance(cat_loc, str) else None
+        if matched is None:
+            raise ValueError(
+                f"Catalog representation icebergSnapshot metadataLocation {cat_loc!r} "
+                "is missing from verified release manifest iceberg_snapshots"
+            )
+        if (
+            cat_ice.get("metadataSha256") != matched.get("metadata_sha256")
+            or cat_ice.get("snapshotId") != matched.get("snapshot_id")
+            or cat_ice.get("schemaId") != matched.get("schema_id")
+            or cat_ice.get("manifestList") != matched.get("manifest_list")
+        ):
+            raise ValueError(
+                f"Catalog representation icebergSnapshot {cat_loc!r} disagrees with release manifest"
+            )
 
     return {
         "release_id": live_release_id,
@@ -1716,11 +1879,13 @@ def _schema_error(message: str) -> CatalogError:
     return CatalogError("CATALOG-PUBLICATION-SCHEMA", message)
 
 
-def _resolve_expected_arrow_schema(expected: Any, pa: Any):
-    """Normalize a PyArrow Schema, ODCS definition dict, or DDK Arrow mapping into ``pa.Schema``."""
+def _resolve_expected_arrow_schema(expected: Any, pa: Any, *, table_name: str | None = None):
+    """Normalize a PyArrow Schema, ODCS contract/object dict, or DDK Arrow mapping into ``pa.Schema``."""
     if isinstance(expected, pa.Schema):
         return expected
     if isinstance(expected, Mapping):
+        if expected.get("kind") == "DataContract" and "schema" in expected:
+            expected, _ = _extract_odcs_schema_object(expected, table_name=table_name)
         if "properties" in expected:
             from .docspec_recipe_gate import UnmappedSchemaError, odcs_schema_to_pyarrow
 
@@ -1883,7 +2048,7 @@ def _verify_batch_parquet_schema_parity(
     summary: dict[str, dict[str, Any]] = {}
     for table_name in sorted(norm_candidates):
         expected_raw = norm_declared[table_name]
-        expected_schema = _resolve_expected_arrow_schema(expected_raw, pa)
+        expected_schema = _resolve_expected_arrow_schema(expected_raw, pa, table_name=table_name)
         items = _expand_schema_candidate_items(table_name, norm_candidates[table_name])
         for label, item in items:
             actual_schema = _resolve_actual_arrow_schema(item, pa, pq)
@@ -1917,6 +2082,7 @@ def verify_parquet_schema_parity(
     expected_footer_sha256: str | None = None,
     allow_insecure_http: bool = False,
     timeout: float = 15.0,
+    user_agent: str | None = None,
     raise_on_error: bool = True,
     normalize_arrow_encodings: bool = False,
     check_column_order: bool | None = None,
@@ -1990,6 +2156,7 @@ def verify_parquet_schema_parity(
             expected_byte_size=None,
             timeout=timeout,
             allow_insecure_http=allow_insecure_http,
+            user_agent=user_agent,
         )
         observed_size = reader.size
         if expected_size is not None and observed_size != expected_size:
@@ -2492,6 +2659,7 @@ def build_external_generation_bundle(
     base_url: str | None = None,
     key_template: str | None = None,
     allow_insecure_http: bool = False,
+    user_agent: str | None = None,
     compact_pointer: bool = True,
     epoch: int = 1,
     selection_revision: int = 1,
@@ -2634,23 +2802,81 @@ def build_external_generation_bundle(
                     expected_size=m.size,
                     expected_footer_sha256=m.footer_sha256,
                     allow_insecure_http=allow_insecure_http,
+                    user_agent=user_agent,
                     normalize_arrow_encodings=t.normalize_arrow_encodings,
                     check_column_order=t.check_column_order,
                 )
                 parity_reports.append({"remote_key": m.remote_key, **parity})
 
-    # Compute deterministic generation seed before assembling Iceberg metadata + catalog
-    seed_basis = [
-        {
+    # Compute deterministic generation seed before assembling Iceberg metadata + catalog.
+    # Commit to every release-shaping input so release_id=seed_hex avoids hash cycles while
+    # matching Iceberg metadataLocation == f"{public_base}/{remote_key}" identically.
+    eff_exports = tuple(dict.fromkeys(exports))
+    policy_digest: str | None = None
+    if disclosure_policy is not None:
+        if isinstance(disclosure_policy, Mapping):
+            policy_digest = sha256(_canonical_json_bytes(dict(disclosure_policy))).hexdigest()
+        else:
+            policy_digest = sha256(Path(disclosure_policy).resolve().read_bytes()).hexdigest()
+
+    seed_basis = []
+    for t in resolved_tables:
+        schema_obj, contract_doc = schema_objs[t.table_name]
+        contract_digest = sha256(
+            _canonical_json_bytes(contract_doc if contract_doc is not None else schema_obj)
+        ).hexdigest()
+        seed_basis.append({
             "table_name": t.table_name,
+            "alias": alias_by_table[t.table_name],
+            "catalog_id": t.catalog_id,
+            "contract_object": t.contract_object,
+            "contract_sha256": contract_digest,
+            "partition_keys": list(t.partition_keys),
+            "withheld_columns": list(t.withheld_columns),
+            "default_integer": t.default_integer,
+            **({"iceberg_snapshot": t.iceberg_snapshot.to_manifest_dict()} if t.iceberg_snapshot is not None else {}),
             "members": [
-                {"remote_key": m.remote_key, "sha256": m.sha256, "size": m.size, "rows": m.rows}
+                {
+                    "remote_key": m.remote_key,
+                    "url": resolved_member_urls[(t.table_name, m.remote_key)],
+                    "sha256": m.sha256,
+                    "size": m.size,
+                    "rows": m.rows,
+                    **({"blake3": m.blake3} if m.blake3 else {}),
+                    **({"md5": m.md5} if m.md5 else {}),
+                    **({"footer_sha256": m.footer_sha256} if m.footer_sha256 else {}),
+                    "partition_values": dict(m.partition_values),
+                    "output_name": m.output_name,
+                    "content_type": m.content_type,
+                }
                 for m in t.members
             ],
-        }
-        for t in resolved_tables
-    ]
-    seed_hex = sha256(_canonical_json_bytes({"catalog_id": eff_catalog_id, "tables": seed_basis})).hexdigest()
+        })
+    seed_payload = {
+        "dataset": eff_dataset,
+        "catalog_id": eff_catalog_id,
+        "project_id": eff_project_id,
+        "version": eff_version,
+        "authority": eff_authority,
+        "purpose": eff_purpose,
+        "observed_at": eff_observed_at,
+        "audience": audience,
+        "exports": list(eff_exports),
+        "relationships": eff_relationships,
+        "product": dict(eff_product) if isinstance(eff_product, Mapping) else eff_product,
+        "source_release_id": parsed_desc.get("source_release_id"),
+        "disclosure_policy_sha256": policy_digest,
+        "synthesize_iceberg": synthesize_iceberg,
+        "owned_prefix": destination.owned_prefix,
+        "release_prefix": destination.release_prefix,
+        "pointer_key": destination.pointer_key,
+        "public_base_url": destination.properties.get("public_base_url"),
+        "epoch": epoch,
+        "selection_revision": selection_revision,
+        **({"operation": operation} if operation is not None else {}),
+        "tables": seed_basis,
+    }
+    seed_hex = sha256(_canonical_json_bytes(seed_payload)).hexdigest()
     eff_operation = operation or f"external-{seed_hex[:16]}"
     ts_ms = int(datetime.fromisoformat(eff_observed_at.replace("Z", "+00:00")).timestamp() * 1000)
 
@@ -2941,7 +3167,6 @@ def build_external_generation_bundle(
             policy_path = stage / "disclosure.policy.json"
             policy_path.write_text(json_dumps(policy_doc) + "\n", encoding="utf-8")
 
-        eff_exports = tuple(dict.fromkeys(exports))
         has_selection_export = bool({"dcat", "graph", "catalog.dcat", "catalog.graph", "rml", "catalog.rml"} & set(eff_exports))
         assembled = assemble_catalog(
             project_path,
@@ -3020,6 +3245,7 @@ def build_external_generation_bundle(
         destination=destination,
         operation=eff_operation,
         expected_pointer=expected_pointer,
+        release_id=seed_hex,
         compact_pointer=compact_pointer,
     )
 
@@ -3163,12 +3389,19 @@ def _resolve_cas_preconditions(
     return exp_ptr, ...
 
 
-def _build_anonymous_http_fetcher(public_base_url: str, *, allow_insecure_http: bool = False, timeout: float = 15.0):
+def _build_anonymous_http_fetcher(
+    public_base_url: str,
+    *,
+    allow_insecure_http: bool = False,
+    timeout: float = 15.0,
+    user_agent: str | None = None,
+):
     clean_base = _validate_external_http_url(
         public_base_url,
         allow_insecure_http=allow_insecure_http,
         allow_query=False,
     ).rstrip("/")
+    eff_user_agent = (user_agent or "").strip() or DEFAULT_HTTP_USER_AGENT
 
     def _fetch(rel_key: str) -> tuple[bytes, str | None]:
         clean_rel = rel_key.lstrip("/")
@@ -3176,12 +3409,23 @@ def _build_anonymous_http_fetcher(public_base_url: str, *, allow_insecure_http: 
         base_with_slash = clean_base + "/"
         url = urljoin(base_with_slash, clean_rel)
         _need(url.startswith(base_with_slash), f"Resolved URL {url!r} escaped base {clean_base!r}")
-        return _no_redirect_http_get(url, allow_insecure_http=allow_insecure_http, timeout=timeout)
+        return _no_redirect_http_get(
+            url,
+            allow_insecure_http=allow_insecure_http,
+            timeout=timeout,
+            user_agent=eff_user_agent,
+        )
 
     def _fetch_url(full_url: str) -> tuple[bytes, str | None]:
-        return _no_redirect_http_get(full_url, allow_insecure_http=allow_insecure_http, timeout=timeout)
+        return _no_redirect_http_get(
+            full_url,
+            allow_insecure_http=allow_insecure_http,
+            timeout=timeout,
+            user_agent=eff_user_agent,
+        )
 
-    _fetch.fetch_url = _fetch_url
+    setattr(_fetch, "fetch_url", _fetch_url)
+    setattr(_fetch, "user_agent", eff_user_agent)
     return _fetch
 
 
@@ -3761,6 +4005,7 @@ def publish_and_verify_remote_publication(
     declared_schemas: Mapping[str, Any] | None = None,
     schema_check_order: bool = True,
     schema_check_nullability: bool = False,
+    schema_readback_mode: str = "auto",
     anonymous_fetch: Any = None,
     verify_schema_parity: bool = True,
     verify_member_bytes: bool = True,
@@ -3771,8 +4016,13 @@ def publish_and_verify_remote_publication(
     allow_authenticated_readback: bool = False,
     normalize_arrow_encodings: bool = False,
     check_column_order: bool = True,
+    user_agent: str | None = None,
 ) -> dict[str, Any]:
     """Execute guarded CAS publication, enforce schema parity & anonymous HTTP readback before advancing current.json."""
+    if schema_readback_mode not in {"auto", "full", "range"}:
+        raise ValueError(
+            f"schema_readback_mode must be 'auto', 'full', or 'range', got {schema_readback_mode!r}"
+        )
     bundle = plan_or_bundle if isinstance(plan_or_bundle, ExternalGenerationBundle) else None
     plan = bundle.plan if bundle is not None else plan_or_bundle
     _need(isinstance(plan, RemotePublicationPlan), "Expected RemotePublicationPlan or ExternalGenerationBundle")
@@ -3860,7 +4110,11 @@ def publish_and_verify_remote_publication(
         if eff_fetch is None:
             pub_url = (dest_cfg.get("properties") or {}).get("public_base_url")
             if pub_url:
-                eff_fetch = _build_anonymous_http_fetcher(pub_url, allow_insecure_http=allow_insecure_http)
+                eff_fetch = _build_anonymous_http_fetcher(
+                    pub_url,
+                    allow_insecure_http=allow_insecure_http,
+                    user_agent=user_agent,
+                )
             else:
                 eff_audience = bundle.catalog_release.catalog.get("audience") if bundle is not None else "public"
                 if eff_audience == "public" and not allow_authenticated_readback:
@@ -3875,6 +4129,7 @@ def publish_and_verify_remote_publication(
                 eff_fetch = _storage_fetch
 
         expected_lock_sha = bundle.lock_sha256 if bundle is not None else None
+        eff_order = schema_check_order and check_column_order
 
         # 6. Pre-commit anonymous HTTP consumer readback BEFORE advancing current.json
         verify_http_consumer_readback(
@@ -3885,6 +4140,11 @@ def publish_and_verify_remote_publication(
             verify_member_bytes=verify_member_bytes,
             staged_pointer_bytes=plan.pointer_bytes,
             allow_insecure_http=allow_insecure_http,
+            declared_schemas=declared_schemas,
+            schema_check_order=eff_order,
+            schema_check_nullability=schema_check_nullability,
+            schema_readback_mode=schema_readback_mode,
+            user_agent=user_agent,
         )
 
         # 7. Atomically advance current.json via CAS precondition
@@ -3915,6 +4175,11 @@ def publish_and_verify_remote_publication(
             expected_lock_sha256=expected_lock_sha,
             verify_member_bytes=verify_member_bytes,
             allow_insecure_http=allow_insecure_http,
+            declared_schemas=declared_schemas,
+            schema_check_order=eff_order,
+            schema_check_nullability=schema_check_nullability,
+            schema_readback_mode=schema_readback_mode,
+            user_agent=user_agent,
         )
 
         return {
@@ -3947,8 +4212,8 @@ def publish_and_verify_remote_publication(
             "CATALOG-PUBLICATION",
             "publish_and_verify_remote_publication requires fetch_public_object or anonymous_fetch",
         )
-    if declared_schemas is not None and not verify_member_bytes:
-        raise ValueError("verify_member_bytes=True is required when declared_schemas is supplied")
+    if declared_schemas is not None and not verify_member_bytes and schema_readback_mode == "full":
+        raise ValueError("verify_member_bytes=True is required when schema_readback_mode='full'")
     if receipt_out_dir is not None and Path(receipt_out_dir).exists():
         raise CatalogError(
             "CATALOG-PUBLICATION",
@@ -4065,6 +4330,8 @@ def publish_and_verify_remote_publication(
         declared_schemas=declared_schemas,
         schema_check_order=eff_order,
         schema_check_nullability=schema_check_nullability,
+        schema_readback_mode=schema_readback_mode,
+        user_agent=user_agent,
     )
 
     receipt = {

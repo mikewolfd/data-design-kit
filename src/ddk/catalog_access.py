@@ -18,10 +18,13 @@ import secrets
 import stat
 from urllib.parse import unquote, urlsplit
 
+from . import __version__
 from .documents import (
     DEFAULT_LIMITS, DocumentError, ResourceLimit, json_dumps, parse_json,
     read_json, resolve_path, schema_validator, validate_document,
 )
+
+DEFAULT_HTTP_USER_AGENT = f"data-design-kit/{__version__}"
 
 
 class CatalogError(DocumentError):
@@ -490,14 +493,17 @@ class _HttpRangeParquetFile(io.RawIOBase):
 
     def __init__(self, url: str, *, expected_byte_size: int | None = None, timeout: float = 15.0,
                  max_requests: int = 64, max_bytes_fetched: int = 16 << 20,
-                 tail_preload_bytes: int = 65536, allow_insecure_http: bool = False):
+                 tail_preload_bytes: int = 65536, allow_insecure_http: bool = False,
+                 user_agent: str | None = None, verify_head_size: bool = False):
         self.url = url
         self.parts = _validate_remote_parquet_url(url, allow_insecure_http=allow_insecure_http)
         self.expected_byte_size = expected_byte_size
+        self.verify_head_size = verify_head_size
         self.timeout = timeout
         self.max_requests = max_requests
         self.max_bytes_fetched = max_bytes_fetched
         self.tail_preload_bytes = tail_preload_bytes
+        self.user_agent = (user_agent or "").strip() or DEFAULT_HTTP_USER_AGENT
         self.pos = 0
         self.size = 0
         self.range_requests = 0
@@ -530,6 +536,7 @@ class _HttpRangeParquetFile(io.RawIOBase):
             conn.request("GET", self._target_path(), headers={
                 "Range": f"bytes={start}-{end}",
                 "Accept-Encoding": "identity",
+                "User-Agent": self.user_agent,
             })
             resp = conn.getresponse()
             if resp.status in (301, 302, 303, 307, 308):
@@ -585,7 +592,10 @@ class _HttpRangeParquetFile(io.RawIOBase):
         self.range_requests += 1
         conn = self._connect()
         try:
-            conn.request("HEAD", self._target_path(), headers={"Accept-Encoding": "identity"})
+            conn.request("HEAD", self._target_path(), headers={
+                "Accept-Encoding": "identity",
+                "User-Agent": self.user_agent,
+            })
             resp = conn.getresponse()
             resp.read()
         except (TimeoutError, OSError, http.client.HTTPException) as exc:
@@ -593,6 +603,8 @@ class _HttpRangeParquetFile(io.RawIOBase):
                                status="interrupted") from exc
         finally:
             conn.close()
+        if resp.status in (301, 302, 303, 307, 308):
+            raise CatalogError("CATALOG-REMOTE-REDIRECT", "Remote Parquet redirects are refused", status="incomplete")
         if resp.status not in (200, 206):
             raise CatalogError("CATALOG-REMOTE-INCOMPLETE", f"Remote Parquet HEAD failed with HTTP {resp.status}",
                                status="incomplete")
@@ -606,6 +618,14 @@ class _HttpRangeParquetFile(io.RawIOBase):
         if self.expected_byte_size is not None:
             if type(self.expected_byte_size) is not int or self.expected_byte_size < 12:
                 raise CatalogError("CATALOG-REMOTE-INTEGRITY", "Invalid pinned byteSize for remote Parquet")
+            if self.verify_head_size:
+                head_total = self._head_size()
+                if head_total != self.expected_byte_size:
+                    raise CatalogError(
+                        "CATALOG-REMOTE-INTEGRITY",
+                        f"Remote Parquet HEAD Content-Length ({head_total}) differs from pinned byteSize ({self.expected_byte_size})",
+                        status="incomplete",
+                    )
             total = self.expected_byte_size
         else:
             total = self._head_size()

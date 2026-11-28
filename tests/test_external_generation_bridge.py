@@ -20,7 +20,12 @@ import pyarrow.parquet as pq
 import pytest
 
 from ddk.arrow_observation import MANAGED_SCHEMA_V3
-from ddk.catalog_access import CatalogError, _resolve_representation_sources
+from ddk.catalog_access import (
+    DEFAULT_HTTP_USER_AGENT,
+    CatalogError,
+    _HttpRangeParquetFile,
+    _resolve_representation_sources,
+)
 from ddk.catalog_delivery import load_catalog_artifacts
 from ddk.catalog_mcp import CatalogMcpServer
 from ddk.locks import verify_remote_release_lock_pin
@@ -34,6 +39,7 @@ from ddk.publication import (
     RemoteDestination,
     RemotePublisher,
     _build_anonymous_http_fetcher,
+    _no_redirect_http_get,
     _validate_external_http_url,
     build_external_generation_bundle,
     build_remote_publication_plan,
@@ -44,6 +50,7 @@ from ddk.publication import (
     verify_http_consumer_readback,
     verify_parquet_schema_parity,
 )
+from ddk.serenedb import default_serenedb_http_transport
 
 
 def _parquet_bytes_and_stats(table: pa.Table, *, row_group_size: int | None = None) -> dict[str, Any]:
@@ -89,13 +96,15 @@ def _odcs_contract(
 class _MockS3HttpServer:
     """In-process S3/R2-compatible HTTP server with Range, conditional PUT CAS, and request auditing."""
 
-    def __init__(self, *, write_bearer_token: str | None = None) -> None:
+    def __init__(self, *, write_bearer_token: str | None = None, require_user_agent: bool = False) -> None:
         self._lock = threading.RLock()
         self.objects: dict[str, tuple[bytes, str]] = {}
         self.requests: list[dict[str, Any]] = []
         self.write_bearer_token = write_bearer_token
+        self.require_user_agent = require_user_agent
         self.corrupt_anonymous_get_keys: set[str] = set()
         self.fail_anonymous_get_keys: dict[str, int] = {}
+        self.override_head_content_length: dict[str, int] = {}
         self.before_put_hook = None
         server_ref = self
 
@@ -115,11 +124,18 @@ class _MockS3HttpServer:
                         "method": method,
                         "key": key,
                         "range": headers_lower.get("range"),
+                        "user_agent": headers_lower.get("user-agent"),
                         "has_auth": "authorization" in headers_lower,
                         "if_match": headers_lower.get("if-match"),
                         "if_none_match": headers_lower.get("if-none-match"),
                         **(extra or {}),
                     })
+
+            def _waf_allows_user_agent(self) -> bool:
+                if not server_ref.require_user_agent:
+                    return True
+                ua = (self.headers.get("User-Agent") or "").strip()
+                return bool(ua) and not ua.startswith("Python-urllib")
 
             def _send(self, code: int, body: bytes = b"", *, headers: dict[str, str] | None = None) -> None:
                 self.send_response(code)
@@ -135,6 +151,9 @@ class _MockS3HttpServer:
             def do_HEAD(self) -> None:
                 key = self._key()
                 self._record("HEAD", key)
+                if not self._waf_allows_user_agent():
+                    self._send(403, b"error code: 1010")
+                    return
                 with server_ref._lock:
                     item = server_ref.objects.get(key)
                 if item is None:
@@ -142,12 +161,16 @@ class _MockS3HttpServer:
                     return
                 raw, ctype = item
                 etag = f'"{hashlib.sha256(raw).hexdigest()}"'
-                self._send(200, headers={"ETag": etag, "Content-Type": ctype, "Content-Length": str(len(raw))})
+                cl = server_ref.override_head_content_length.get(key, len(raw))
+                self._send(200, headers={"ETag": etag, "Content-Type": ctype, "Content-Length": str(cl)})
 
             def do_GET(self) -> None:
                 key = self._key()
                 has_auth = "authorization" in {k.lower() for k in self.headers.keys()}
                 self._record("GET", key)
+                if not self._waf_allows_user_agent():
+                    self._send(403, b"error code: 1010")
+                    return
                 if not has_auth:
                     if key in server_ref.fail_anonymous_get_keys:
                         self._send(server_ref.fail_anonymous_get_keys[key], b"injected readback failure")
@@ -198,6 +221,9 @@ class _MockS3HttpServer:
                     if auth != f"Bearer {server_ref.write_bearer_token}":
                         self._send(403, b"forbidden")
                         return
+                if not self._waf_allows_user_agent():
+                    self._send(403, b"error code: 1010")
+                    return
 
                 if server_ref.before_put_hook is not None:
                     server_ref.before_put_hook(server_ref, key, body)
@@ -1788,3 +1814,485 @@ def test_parity_v3_temporal_detection_and_opt_in_arrow_normalization(tmp_path: P
         })
         assert norm["tables"][0].normalize_arrow_encodings is True
         assert norm["tables"][0].check_column_order is False
+
+
+def test_pr0_iceberg_metadata_location_resolves_http_200_and_detects_drift(tmp_path: Path) -> None:
+    from blake3 import blake3
+
+    tbl = pa.table({"bill_id": ["HR-1", "HR-2"], "congress": [119, 119]})
+    pq_info = _parquet_bytes_and_stats(tbl)
+    contract = _odcs_contract(
+        contract_id="urn:pr0:contract:bills",
+        table_name="bills",
+        columns=[
+            {"name": "bill_id", "logicalType": "string", "physicalType": "string", "required": True},
+            {"name": "congress", "logicalType": "integer", "physicalType": "int64", "required": True},
+        ],
+    )
+    fixed_ts = "2026-11-28T06:00:00Z"
+
+    with _MockS3HttpServer() as srv:
+        pq_key = "generations/bills/aaaa1111/bills.parquet"
+        srv.seed(pq_key, pq_info["bytes"])
+        adapter = CloudflareR2StorageAdapter(bucket="pr0-bkt", public_base_url=srv.base_url)
+        dest = RemoteDestination(
+            owned_prefix="s3://pr0-bkt/ddk",
+            properties={"public_base_url": srv.base_url},
+            release_prefix="ddk/releases",
+            pointer_key="ddk/current.json",
+        )
+        member = ExternalParquetObjectSpec(
+            table_name="bills",
+            remote_key=pq_key,
+            sha256=pq_info["sha256"],
+            footer_sha256=pq_info["footer_sha256"],
+            size=pq_info["size"],
+            rows=pq_info["rows"],
+        )
+
+        bundle = build_external_generation_bundle(
+            tables=[ExternalTableSpec(table_name="bills", contract=contract, members=(member,))],
+            destination=dest,
+            output_dir=tmp_path / "cat1",
+            dataset="pr0-bills",
+            version="1.0.0",
+            observed_at=fixed_ts,
+            expected_prior_release_id=None,
+            storage=adapter,
+            allow_insecure_http=True,
+        )
+
+        # Expanded seed_basis: changing catalog/version/contract/product/exports MUST produce a distinct release_id
+        bundle_v2 = build_external_generation_bundle(
+            tables=[ExternalTableSpec(table_name="bills", contract=contract, members=(member,))],
+            destination=dest,
+            output_dir=tmp_path / "cat2",
+            dataset="pr0-bills",
+            version="2.0.0",
+            observed_at=fixed_ts,
+            expected_prior_release_id=None,
+            storage=adapter,
+            allow_insecure_http=True,
+        )
+        assert bundle_v2.release_id != bundle.release_id
+
+        contract_desc = json.loads(json.dumps(contract))
+        contract_desc["schema"][0]["properties"][0]["description"] = "Updated description"
+        bundle_desc = build_external_generation_bundle(
+            tables=[ExternalTableSpec(table_name="bills", contract=contract_desc, members=(member,))],
+            destination=dest,
+            output_dir=tmp_path / "cat3",
+            dataset="pr0-bills",
+            version="1.0.0",
+            observed_at=fixed_ts,
+            expected_prior_release_id=None,
+            storage=adapter,
+            allow_insecure_http=True,
+        )
+        assert bundle_desc.release_id != bundle.release_id
+
+        # Publish and assert every Iceberg metadataLocation equals f"{public_base}/{remote_key}" and resolves HTTP 200
+        pub = publish_and_verify_remote_publication(bundle, storage=adapter, allow_insecure_http=True)
+        assert pub["status"] == "committed"
+        manifest = pub["readback"]["manifest"]
+        assert len(manifest["iceberg_snapshots"]) == 1
+        snap = manifest["iceberg_snapshots"][0]
+        expected_meta_url = f"{srv.base_url}/{snap['remote_key']}"
+        assert snap["metadata_location"] == expected_meta_url
+        assert f"/{bundle.release_id}/" in snap["metadata_location"]
+
+        # Verify catalog.ddk.json and catalog.lock.json embed the exact same HTTP-200 URL
+        cat_ice = pub["readback"]["catalog"]["representations"][0]["icebergSnapshot"]
+        lock_ice = pub["readback"]["lock"]["icebergSnapshots"][0]
+        assert cat_ice["metadataLocation"] == expected_meta_url
+        assert lock_ice["metadataLocation"] == expected_meta_url
+
+        # Independently GET metadata_location over loopback HTTP -> HTTP 200 with exact SHA-256
+        fetched_meta, _ = _no_redirect_http_get(snap["metadata_location"], allow_insecure_http=True)
+        assert hashlib.sha256(fetched_meta).hexdigest() == snap["metadata_sha256"]
+
+        # Negative test 1: drifted metadata_location vs remote_key under public_base_url MUST fail closed
+        drifted_url = f"{srv.base_url}/ddk/releases/{'0' * 64}/iceberg/bills/metadata/deadbeef.metadata.json"
+
+        def _seed_drifted_release(drift_url: str, *, mutate_catalog_only: bool = False) -> tuple[bytes, str]:
+            man_copy = json.loads(json.dumps(manifest))
+            lock_copy = json.loads(json.dumps(pub["readback"]["lock"]))
+            cat_copy = json.loads(json.dumps(pub["readback"]["catalog"]))
+            cat_copy["representations"][0]["icebergSnapshot"]["metadataLocation"] = drift_url
+            if not mutate_catalog_only:
+                man_copy["iceberg_snapshots"][0]["metadata_location"] = drift_url
+                man_copy["logical_tables"][0]["iceberg_snapshot"]["metadata_location"] = drift_url
+                lock_copy["icebergSnapshots"][0]["metadataLocation"] = drift_url
+
+            new_cat_bytes = (json.dumps(cat_copy, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+            # Update catalog.ddk.json pin in lock output-set and manifest catalog_artifacts
+            for row in lock_copy.get("extensions", {}).get("urn:ddk:catalog:output-set", ()):
+                if row.get("path") == "catalog.ddk.json":
+                    row["sha256"] = hashlib.sha256(new_cat_bytes).hexdigest()
+            new_lock_bytes = (json.dumps(lock_copy, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+
+            for art in man_copy["catalog_artifacts"]:
+                if art["name"] == "catalog.ddk.json":
+                    srv.seed(art["remote_key"], new_cat_bytes, content_type="application/json")
+                    art["size"] = len(new_cat_bytes)
+                    art["sha256"] = hashlib.sha256(new_cat_bytes).hexdigest()
+                    art["blake3"] = blake3(new_cat_bytes).hexdigest()
+                elif art["name"] == "catalog.lock.json":
+                    srv.seed(art["remote_key"], new_lock_bytes, content_type="application/json")
+                    art["size"] = len(new_lock_bytes)
+                    art["sha256"] = hashlib.sha256(new_lock_bytes).hexdigest()
+                    art["blake3"] = blake3(new_lock_bytes).hexdigest()
+
+            new_man_bytes = json.dumps(man_copy, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            ptr_copy = json.loads(srv.objects["ddk/current.json"][0].decode("utf-8"))
+            srv.seed(ptr_copy["release_manifest"]["remote_key"], new_man_bytes, content_type="application/json")
+            ptr_copy["release_manifest"]["size"] = len(new_man_bytes)
+            ptr_copy["release_manifest"]["sha256"] = hashlib.sha256(new_man_bytes).hexdigest()
+            ptr_copy["release_manifest"]["blake3"] = blake3(new_man_bytes).hexdigest()
+            if not mutate_catalog_only:
+                ptr_copy["iceberg_snapshots"][0]["metadata_location"] = drift_url
+            new_ptr_bytes = json.dumps(ptr_copy, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            etag = srv.seed("ddk/current.json", new_ptr_bytes, content_type="application/json")
+            return new_ptr_bytes, etag
+
+        # 1a: Drifted catalog.ddk.json metadataLocation alone fails cross-check
+        _seed_drifted_release(drifted_url, mutate_catalog_only=True)
+        fetcher = _build_anonymous_http_fetcher(srv.base_url, allow_insecure_http=True)
+        with pytest.raises(ValueError, match="icebergSnapshot metadataLocation"):
+            verify_http_consumer_readback(
+                fetcher,
+                dest,
+                verify_member_bytes=False,
+                allow_insecure_http=True,
+            )
+
+        # 1b: Drifted manifest + lock + catalog metadata_location fails remote_key URL match under public_base_url
+        _seed_drifted_release(drifted_url, mutate_catalog_only=False)
+        with pytest.raises(ValueError, match="disagrees with remote_key URL"):
+            verify_http_consumer_readback(
+                fetcher,
+                dest,
+                verify_member_bytes=False,
+                allow_insecure_http=True,
+            )
+
+        # 1c: Even without public_base_url on destination, drifted HTTP metadata_location is fetched and 404s
+        dest_no_pub = RemoteDestination(
+            owned_prefix="s3://pr0-bkt/ddk",
+            release_prefix="ddk/releases",
+            pointer_key="ddk/current.json",
+        )
+        with pytest.raises(CatalogError) as exc_404:
+            verify_http_consumer_readback(
+                fetcher,
+                dest_no_pub,
+                verify_member_bytes=False,
+                allow_insecure_http=True,
+            )
+        assert exc_404.value.code == "CATALOG-REMOTE-IO"
+        assert "404" in str(exc_404.value)
+
+
+def test_pr0_user_agent_header_sent_across_all_http_helpers(tmp_path: Path) -> None:
+    tbl = pa.table({"id": ["A1", "A2"], "score": [10, 20]})
+    pq_info = _parquet_bytes_and_stats(tbl)
+    contract = _odcs_contract(
+        contract_id="urn:pr0:ua:items",
+        table_name="items",
+        columns=[
+            {"name": "id", "logicalType": "string", "physicalType": "string", "required": True},
+            {"name": "score", "logicalType": "integer", "physicalType": "int64", "required": True},
+        ],
+    )
+
+    # Server simulates Cloudflare WAF Error 1010: HTTP 403 on missing or Python-urllib User-Agent
+    with _MockS3HttpServer(require_user_agent=True) as srv:
+        pq_key = "generations/items/ua01/items.parquet"
+        srv.seed(pq_key, pq_info["bytes"])
+        pq_url = f"{srv.base_url}/{pq_key}"
+        srv.clear_requests()
+
+        # 1. _no_redirect_http_get default & custom UA
+        body, _ = _no_redirect_http_get(pq_url, allow_insecure_http=True)
+        assert body == pq_info["bytes"]
+        assert srv.requests[-1]["user_agent"] == DEFAULT_HTTP_USER_AGENT
+
+        body2, _ = _no_redirect_http_get(pq_url, allow_insecure_http=True, user_agent="custom-get/1.2")
+        assert body2 == pq_info["bytes"]
+        assert srv.requests[-1]["user_agent"] == "custom-get/1.2"
+
+        # 2. _HttpRangeParquetFile sends default & custom UA on BOTH HEAD and Range GET
+        srv.clear_requests()
+        rf = _HttpRangeParquetFile(pq_url, expected_byte_size=None, allow_insecure_http=True)
+        assert rf.size == pq_info["size"]
+        methods = [r["method"] for r in srv.requests]
+        assert "HEAD" in methods and "GET" in methods
+        assert all(r["user_agent"] == DEFAULT_HTTP_USER_AGENT for r in srv.requests)
+
+        srv.clear_requests()
+        rf_custom = _HttpRangeParquetFile(
+            pq_url,
+            expected_byte_size=pq_info["size"],
+            verify_head_size=True,
+            allow_insecure_http=True,
+            user_agent="custom-range/3.4",
+        )
+        assert rf_custom.size == pq_info["size"]
+        assert [r["method"] for r in srv.requests] == ["HEAD", "GET"]
+        assert all(r["user_agent"] == "custom-range/3.4" for r in srv.requests)
+
+        # 3. default_serenedb_http_transport sends default UA and preserves caller-supplied UA without mutating dict
+        srv.clear_requests()
+        orig_headers: dict[str, str] = {}
+        status, _, raw = default_serenedb_http_transport("GET", pq_url, orig_headers, None, 10.0)
+        assert status == 200 and raw == pq_info["bytes"]
+        assert orig_headers == {}
+        assert srv.requests[-1]["user_agent"] == DEFAULT_HTTP_USER_AGENT
+
+        custom_headers = {"User-Agent": "custom-serene/9.9"}
+        status2, _, _ = default_serenedb_http_transport("HEAD", pq_url, custom_headers, None, 10.0)
+        assert status2 == 200
+        assert srv.requests[-1]["user_agent"] == "custom-serene/9.9"
+
+        # 4. End-to-end external bridge publish + anonymous readback passes WAF with explicit User-Agent everywhere
+        srv.clear_requests()
+        srv.write_bearer_token = "WAF_WRITE_TOK"
+        adapter = CloudflareR2StorageAdapter(
+            bucket="ua-bkt",
+            public_base_url=srv.base_url,
+            bearer_token="WAF_WRITE_TOK",
+        )
+        dest = RemoteDestination(
+            owned_prefix="s3://ua-bkt/ddk",
+            properties={"public_base_url": srv.base_url},
+            release_prefix="ddk/releases",
+            pointer_key="ddk/current.json",
+        )
+        bundle = build_external_generation_bundle(
+            tables=[
+                ExternalTableSpec(
+                    table_name="items",
+                    contract=contract,
+                    members=(
+                        ExternalParquetObjectSpec(
+                            table_name="items",
+                            remote_key=pq_key,
+                            sha256=pq_info["sha256"],
+                            footer_sha256=pq_info["footer_sha256"],
+                            size=pq_info["size"],
+                            rows=pq_info["rows"],
+                        ),
+                    ),
+                )
+            ],
+            destination=dest,
+            output_dir=tmp_path / "ua_cat",
+            dataset="ua-items",
+            expected_prior_release_id=None,
+            storage=adapter,
+            allow_insecure_http=True,
+        )
+        pub = publish_and_verify_remote_publication(
+            bundle,
+            storage=adapter,
+            allow_insecure_http=True,
+            user_agent="spicy-regs-test-ua/1.0",
+        )
+        assert pub["status"] == "committed"
+        assert srv.requests
+        assert all(
+            isinstance(r["user_agent"], str)
+            and r["user_agent"]
+            and not r["user_agent"].startswith("Python-urllib")
+            for r in srv.requests
+        )
+        auth_reqs = [r for r in srv.requests if r["has_auth"]]
+        assert auth_reqs and all(r["user_agent"] == DEFAULT_HTTP_USER_AGENT for r in auth_reqs)
+        anon_gets = [r for r in srv.requests if r["method"] == "GET" and not r["has_auth"]]
+        assert anon_gets and all(r["user_agent"] == "spicy-regs-test-ua/1.0" for r in anon_gets)
+
+
+def test_pr0_range_mode_declared_schemas_readback_and_fail_closed_checks(tmp_path: Path) -> None:
+    # Build a multi-row-group Parquet payload > 200 KiB so tail Range read is strictly smaller than full file
+    big_tbl = pa.table(
+        {
+            "doc_id": pa.array([f"DOC-{i:06d}" for i in range(4000)], type=pa.string()),
+            "body": pa.array(
+                [hashlib.sha256(f"row-{i}".encode("utf-8")).hexdigest() * 2 for i in range(4000)],
+                type=pa.string(),
+            ),
+            "congress": pa.array([119] * 4000, type=pa.int64()),
+        }
+    )
+    big_pq = _parquet_bytes_and_stats(big_tbl, row_group_size=250)
+    assert big_pq["size"] > 200_000, f"Expected >200 KiB Parquet fixture, got {big_pq['size']}"
+
+    expected_pa_schema = pa.schema(
+        [
+            pa.field("doc_id", pa.string()),
+            pa.field("body", pa.string()),
+            pa.field("congress", pa.int64()),
+        ]
+    )
+    contract = _odcs_contract(
+        contract_id="urn:pr0:range:docs",
+        table_name="docs",
+        columns=[
+            {"name": "doc_id", "logicalType": "string", "physicalType": "string", "required": True},
+            {"name": "body", "logicalType": "string", "physicalType": "string", "required": True},
+            {"name": "congress", "logicalType": "integer", "physicalType": "int64", "required": True},
+        ],
+    )
+
+    with _MockS3HttpServer(require_user_agent=True) as srv:
+        pq_key = "generations/docs/range01/docs.parquet"
+        srv.seed(pq_key, big_pq["bytes"])
+        adapter = CloudflareR2StorageAdapter(bucket="range-bkt", public_base_url=srv.base_url)
+        dest = RemoteDestination(
+            owned_prefix="s3://range-bkt/ddk",
+            properties={"public_base_url": srv.base_url},
+            release_prefix="ddk/releases",
+            pointer_key="ddk/current.json",
+        )
+        bundle = build_external_generation_bundle(
+            tables=[
+                ExternalTableSpec(
+                    table_name="docs",
+                    contract=contract,
+                    members=(
+                        ExternalParquetObjectSpec(
+                            table_name="docs",
+                            remote_key=pq_key,
+                            sha256=big_pq["sha256"],
+                            footer_sha256=big_pq["footer_sha256"],
+                            size=big_pq["size"],
+                            rows=big_pq["rows"],
+                        ),
+                    ),
+                )
+            ],
+            destination=dest,
+            output_dir=tmp_path / "range_cat",
+            dataset="range-docs",
+            expected_prior_release_id=None,
+            storage=adapter,
+            allow_insecure_http=True,
+        )
+
+        # 1. publish_and_verify_remote_publication with verify_member_bytes=False + declared_schemas
+        srv.clear_requests()
+        pub = publish_and_verify_remote_publication(
+            bundle,
+            storage=adapter,
+            verify_member_bytes=False,
+            declared_schemas={"docs": expected_pa_schema},
+            allow_insecure_http=True,
+        )
+        assert pub["status"] == "committed"
+        assert pub["readback"]["verified_schemas"]["docs"]["columns"] == ["doc_id", "body", "congress"]
+        assert pub["readback"]["verified_schemas"]["docs"]["files_checked"] == 1
+        assert pub["readback"]["verified_members"][0]["verification"] == "range"
+        assert pub["readback"]["verified_members"][0]["footer_sha256"] == big_pq["footer_sha256"]
+        # Zero full-body GETs on the Parquet file anywhere during publish + pre/post readback!
+        pq_gets = [r for r in srv.requests if r["method"] == "GET" and r["key"] == pq_key]
+        assert pq_gets and all(r["range"] is not None for r in pq_gets)
+
+        # 2. Standalone verify_http_consumer_readback in Range mode (accepting ODCS DataContract too)
+        srv.clear_requests()
+        fetcher = _build_anonymous_http_fetcher(srv.base_url, allow_insecure_http=True, user_agent="range-verifier/1.0")
+        rb = verify_http_consumer_readback(
+            fetcher,
+            dest,
+            expected_release_id=bundle.release_id,
+            expected_lock_sha256=bundle.lock_sha256,
+            verify_member_bytes=False,
+            declared_schemas={"docs": contract},
+            schema_readback_mode="range",
+            allow_insecure_http=True,
+        )
+        assert rb["verified_schemas"]["docs"]["columns"] == ["doc_id", "body", "congress"]
+        assert rb["verified_members"][0]["verification"] == "range"
+        assert rb["public_bytes_read"] < big_pq["size"]
+        pq_reqs = [r for r in srv.requests if r["key"] == pq_key]
+        assert any(r["method"] == "HEAD" for r in pq_reqs)
+        assert any(r["method"] == "GET" and r["range"] is not None for r in pq_reqs)
+        assert not any(r["method"] == "GET" and r["range"] is None for r in pq_reqs)
+        assert all(r["user_agent"] == "range-verifier/1.0" for r in pq_reqs)
+
+        # 3. Existing full-body mode (verify_member_bytes=True) stays completely intact
+        srv.clear_requests()
+        rb_full = verify_http_consumer_readback(
+            fetcher,
+            dest,
+            expected_release_id=bundle.release_id,
+            expected_lock_sha256=bundle.lock_sha256,
+            verify_member_bytes=True,
+            declared_schemas={"docs": expected_pa_schema},
+            allow_insecure_http=True,
+        )
+        assert rb_full["verified_schemas"]["docs"]["files_checked"] == 1
+        assert any(r["method"] == "GET" and r["range"] is None and r["key"] == pq_key for r in srv.requests)
+
+        # 4. Explicit schema_readback_mode="full" with verify_member_bytes=False still raises ValueError
+        with pytest.raises(ValueError, match="verify_member_bytes=True"):
+            verify_http_consumer_readback(
+                fetcher,
+                dest,
+                verify_member_bytes=False,
+                declared_schemas={"docs": expected_pa_schema},
+                schema_readback_mode="full",
+                allow_insecure_http=True,
+            )
+
+        # 5. Negative Range check: schema mismatch fails closed with CATALOG-PUBLICATION-SCHEMA
+        wrong_schema = pa.schema(
+            [
+                pa.field("doc_id", pa.int64()),
+                pa.field("body", pa.string()),
+                pa.field("congress", pa.int64()),
+            ]
+        )
+        with pytest.raises(CatalogError) as exc_schema:
+            verify_http_consumer_readback(
+                fetcher,
+                dest,
+                verify_member_bytes=False,
+                declared_schemas={"docs": wrong_schema},
+                allow_insecure_http=True,
+            )
+        assert exc_schema.value.code == "CATALOG-PUBLICATION-SCHEMA"
+
+        # 6. Negative Range check: HEAD Content-Length mismatch fails closed with CATALOG-REMOTE-INTEGRITY
+        srv.clear_requests()
+        srv.override_head_content_length[pq_key] = big_pq["size"] + 4096
+        try:
+            with pytest.raises(CatalogError) as exc_len:
+                verify_http_consumer_readback(
+                    fetcher,
+                    dest,
+                    verify_member_bytes=False,
+                    declared_schemas={"docs": expected_pa_schema},
+                    allow_insecure_http=True,
+                )
+            assert exc_len.value.code == "CATALOG-REMOTE-INTEGRITY"
+            assert "Content-Length" in str(exc_len.value)
+            # Failed immediately on HEAD without issuing any Parquet GET!
+            assert not any(r["method"] == "GET" and r["key"] == pq_key for r in srv.requests)
+        finally:
+            srv.override_head_content_length.clear()
+
+        # 7. Negative Range check: tampered footer (same size) fails closed on footer_sha256 mismatch
+        tampered_bytes = bytearray(big_pq["bytes"])
+        # Flip one byte inside the footer metadata (before trailing 8-byte footer_len + PAR1)
+        tampered_bytes[-12] ^= 0x01
+        srv.seed(pq_key, bytes(tampered_bytes))
+        with pytest.raises(CatalogError) as exc_footer:
+            verify_http_consumer_readback(
+                fetcher,
+                dest,
+                verify_member_bytes=False,
+                declared_schemas={"docs": expected_pa_schema},
+                allow_insecure_http=True,
+            )
+        assert exc_footer.value.code == "CATALOG-REMOTE-INTEGRITY"
+        assert "footer SHA-256" in str(exc_footer.value)
