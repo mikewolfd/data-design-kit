@@ -15,12 +15,13 @@ from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timezone
-from hashlib import md5, sha256
+from hashlib import file_digest, md5, sha256
 import io
 import ipaddress
 import json
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import tempfile
 from tempfile import TemporaryDirectory
 from types import MappingProxyType
@@ -134,6 +135,100 @@ def _no_redirect_http_get(
         raise CatalogError("CATALOG-REMOTE-IO", f"Anonymous HTTP GET {clean_url} failed with HTTP {exc.code}") from exc
     except urllib.error.URLError as exc:
         raise CatalogError("CATALOG-REMOTE-IO", f"Anonymous HTTP GET {clean_url} failed: {exc.reason}") from exc
+
+
+def _no_redirect_http_head(
+    url: str,
+    *,
+    allow_insecure_http: bool = False,
+    timeout: float = 15.0,
+    user_agent: str | None = None,
+) -> dict[str, Any]:
+    clean_url = _validate_external_http_url(url, allow_insecure_http=allow_insecure_http, allow_query=True)
+    opener = urllib.request.build_opener(_NoRedirectHttpHandler())
+    ua = (user_agent or "").strip() or DEFAULT_HTTP_USER_AGENT
+    req = urllib.request.Request(clean_url, headers={"User-Agent": ua}, method="HEAD")
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            status = getattr(resp, "status", None)
+            if status is None:
+                status = resp.getcode()
+            if status != 200:
+                raise CatalogError(
+                    "CATALOG-REMOTE-IO",
+                    f"Anonymous HTTP HEAD {clean_url} returned unexpected HTTP {status}",
+                )
+            cl = resp.headers.get("Content-Length")
+            size: int | None = None
+            if cl is not None:
+                cl_str = cl.strip()
+                if not cl_str.isdigit():
+                    raise CatalogError(
+                        "CATALOG-REMOTE-INTEGRITY",
+                        f"Anonymous HTTP HEAD {clean_url} returned invalid Content-Length {cl!r}",
+                    )
+                size = int(cl_str)
+            return {
+                "status": int(status),
+                "size": size,
+                "etag": resp.headers.get("ETag"),
+                "content_type": resp.headers.get("Content-Type"),
+            }
+    except CatalogError:
+        raise
+    except urllib.error.HTTPError as exc:
+        if exc.code in (301, 302, 303, 307, 308):
+            raise CatalogError("CATALOG-REMOTE-REDIRECT", f"HTTP redirect refused for {clean_url}") from exc
+        raise CatalogError("CATALOG-REMOTE-IO", f"Anonymous HTTP HEAD {clean_url} failed with HTTP {exc.code}") from exc
+    except urllib.error.URLError as exc:
+        raise CatalogError("CATALOG-REMOTE-IO", f"Anonymous HTTP HEAD {clean_url} failed: {exc.reason}") from exc
+
+
+def _file_sha256(path: Path) -> str:
+    with path.open("rb") as fh:
+        return file_digest(fh, "sha256").hexdigest()
+
+
+def _verify_local_file_digests(
+    path: Path,
+    *,
+    expected_size: int,
+    expected_sha256: str,
+    expected_blake3: str | None = None,
+    expected_md5: str | None = None,
+    label: str = "Local file",
+) -> None:
+    if path.stat().st_size != expected_size:
+        raise CatalogError(
+            "CATALOG-PUBLICATION",
+            f"{label} failed digest/size verification against plan",
+        )
+    if expected_blake3 is None and expected_md5 is None:
+        if _file_sha256(path) != expected_sha256:
+            raise CatalogError(
+                "CATALOG-PUBLICATION",
+                f"{label} failed digest/size verification against plan",
+            )
+        return
+    h_sha = sha256()
+    h_b3 = blake3() if expected_blake3 is not None else None
+    h_md5 = md5() if expected_md5 is not None else None
+    with path.open("rb") as fh:
+        while chunk := fh.read(1 << 20):
+            h_sha.update(chunk)
+            if h_b3 is not None:
+                h_b3.update(chunk)
+            if h_md5 is not None:
+                h_md5.update(chunk)
+    if (
+        h_sha.hexdigest() != expected_sha256
+        or (h_b3 is not None and h_b3.hexdigest() != expected_blake3)
+        or (h_md5 is not None and h_md5.hexdigest() != expected_md5)
+    ):
+        raise CatalogError(
+            "CATALOG-PUBLICATION",
+            f"{label} failed digest/size verification against plan",
+        )
 
 
 def _safe_rel_path(path_str, *, allow_equals=True):
@@ -1166,7 +1261,7 @@ def verify_http_consumer_readback(
     expected_etag=None,
     expected_release_id=None,
     expected_lock_sha256=None,
-    verify_member_bytes=True,
+    verify_member_bytes=False,
     staged_pointer_bytes=None,
     allow_insecure_http=False,
     declared_schemas: Mapping[str, Any] | None = None,
@@ -1175,6 +1270,7 @@ def verify_http_consumer_readback(
     schema_readback_mode: str = "auto",
     user_agent: str | None = None,
     timeout: float = 15.0,
+    verify_member_head: bool = True,
 ):
     """Independently read and verify the live (or staged) pointer, frozen catalog, lock, and Parquet members."""
     if schema_readback_mode not in {"auto", "full", "range"}:
@@ -1366,6 +1462,95 @@ def verify_http_consumer_readback(
                         "rows": member["rows"],
                         "verification": "range",
                     })
+
+    if not verify_member_bytes and eff_schema_mode is None and verify_member_head:
+        head_obj_fn = getattr(fetch_object, "head_object", None)
+        if head_obj_fn is None and isinstance(getattr(fetch_object, "__self__", None), DryRunObjectStore):
+            head_obj_fn = fetch_object.__self__.head_object
+        head_url_fn = getattr(fetch_object, "head_url", None)
+
+        for table in manifest_doc.get("logical_tables", ()):
+            members = table.get("members", ())
+            if not members:
+                has_iceberg_only = True
+                continue
+            for member in members:
+                m_url = member.get("url")
+                head: dict[str, Any] | None = None
+                verification = "head"
+                if isinstance(m_url, str) and m_url:
+                    _validate_external_http_url(m_url, allow_insecure_http=allow_insecure_http)
+                    if pub_base and m_url.startswith(pub_base + "/") and head_obj_fn is not None:
+                        head = head_obj_fn(m_url[len(pub_base) + 1 :])
+                    elif head_url_fn is not None:
+                        head = head_url_fn(m_url)
+                    else:
+                        head = _no_redirect_http_head(
+                            m_url,
+                            allow_insecure_http=allow_insecure_http,
+                            timeout=timeout,
+                            user_agent=eff_user_agent,
+                        )
+                elif pub_base:
+                    if head_obj_fn is not None:
+                        head = head_obj_fn(member["remote_key"])
+                    else:
+                        rel_key = member["remote_key"].lstrip("/")
+                        _safe_rel_path(rel_key, allow_equals=True)
+                        member_url = _validate_external_http_url(
+                            f"{pub_base}/{rel_key}",
+                            allow_insecure_http=allow_insecure_http,
+                        )
+                        head = _no_redirect_http_head(
+                            member_url,
+                            allow_insecure_http=allow_insecure_http,
+                            timeout=timeout,
+                            user_agent=eff_user_agent,
+                        )
+                elif head_obj_fn is not None:
+                    head = head_obj_fn(member["remote_key"])
+                else:
+                    verification = "manifest"
+
+                head_size: int | None = None
+                head_etag: str | None = None
+                if head is not None:
+                    raw_size = head.get("size")
+                    if raw_size is None:
+                        raise CatalogError(
+                            "CATALOG-REMOTE-INTEGRITY",
+                            f"Remote Parquet member {member['remote_key']} HEAD response missing Content-Length",
+                        )
+                    if not isinstance(raw_size, int) or isinstance(raw_size, bool) or raw_size != member["size"]:
+                        raise CatalogError(
+                            "CATALOG-REMOTE-INTEGRITY",
+                            f"Remote Parquet member {member['remote_key']} HEAD Content-Length ({raw_size}) "
+                            f"disagrees with expected {member['size']}",
+                        )
+                    head_size = raw_size
+                    raw_etag = head.get("etag")
+                    if isinstance(raw_etag, str) and raw_etag.strip():
+                        head_etag = raw_etag.strip()
+                    expected_member_etag = member.get("etag")
+                    if expected_member_etag is not None:
+                        if head_etag is None or _norm_etag(head_etag) != _norm_etag(expected_member_etag):
+                            raise CatalogError(
+                                "CATALOG-REMOTE-INTEGRITY",
+                                f"Remote Parquet member {member['remote_key']} HEAD ETag {head_etag!r} "
+                                f"disagrees with expected {expected_member_etag!r}",
+                            )
+
+                verified_members.append({
+                    "table_name": table["table_name"],
+                    "output_name": member["output_name"],
+                    "partition_values": dict(member["partition_values"]),
+                    "remote_key": member["remote_key"],
+                    "size": head_size if head_size is not None else member["size"],
+                    "sha256": member["sha256"],
+                    "rows": member["rows"],
+                    "verification": verification,
+                    **({"etag": head_etag} if head_etag is not None else {}),
+                })
 
     verified_schemas = None
     if declared_schemas is not None:
@@ -2817,7 +3002,7 @@ def build_external_generation_bundle(
         if isinstance(disclosure_policy, Mapping):
             policy_digest = sha256(_canonical_json_bytes(dict(disclosure_policy))).hexdigest()
         else:
-            policy_digest = sha256(Path(disclosure_policy).resolve().read_bytes()).hexdigest()
+            policy_digest = _file_sha256(Path(disclosure_policy).resolve())
 
     seed_basis = []
     for t in resolved_tables:
@@ -3424,7 +3609,30 @@ def _build_anonymous_http_fetcher(
             user_agent=eff_user_agent,
         )
 
+    def _head(rel_key: str) -> dict[str, Any]:
+        clean_rel = rel_key.lstrip("/")
+        _safe_rel_path(clean_rel, allow_equals=True)
+        base_with_slash = clean_base + "/"
+        url = urljoin(base_with_slash, clean_rel)
+        _need(url.startswith(base_with_slash), f"Resolved URL {url!r} escaped base {clean_base!r}")
+        return _no_redirect_http_head(
+            url,
+            allow_insecure_http=allow_insecure_http,
+            timeout=timeout,
+            user_agent=eff_user_agent,
+        )
+
+    def _head_url(full_url: str) -> dict[str, Any]:
+        return _no_redirect_http_head(
+            full_url,
+            allow_insecure_http=allow_insecure_http,
+            timeout=timeout,
+            user_agent=eff_user_agent,
+        )
+
     setattr(_fetch, "fetch_url", _fetch_url)
+    setattr(_fetch, "head_object", _head)
+    setattr(_fetch, "head_url", _head_url)
     setattr(_fetch, "user_agent", eff_user_agent)
     return _fetch
 
@@ -3560,6 +3768,62 @@ class DryRunObjectStore:
         self._calls.append({"method": "put", "key": remote_key, "bytes": len(raw), "etag": etag})
         return dict(meta)
 
+    def put_file(
+        self,
+        remote_key: str,
+        source_path: Path | str,
+        *,
+        sha256_hex: str | None = None,
+        content_type: str = "application/octet-stream",
+        cache_control: str | None = None,
+        if_none_match: bool = False,
+        if_match: str | None = None,
+    ) -> dict[str, Any]:
+        """Stream-copy a local file into scratch storage with S3/R2 CAS semantics (O(1) RAM)."""
+        path = self._resolve_key_path(remote_key)
+        existing = self._objects.get(remote_key)
+        if if_none_match and existing is not None:
+            raise CatalogError(
+                "CATALOG-PUBLICATION-PRECONDITION",
+                f"Dry-run CAS precondition failed for {remote_key!r}: expected absent, found ETag {existing['etag']!r}",
+            )
+        if if_match is not None:
+            if existing is None or _norm_etag(if_match) != _norm_etag(existing["etag"]):
+                raise CatalogError(
+                    "CATALOG-PUBLICATION-PRECONDITION",
+                    f"Dry-run CAS precondition failed for {remote_key!r}: expected ETag {if_match!r}, "
+                    f"found {existing['etag'] if existing else None!r}",
+                )
+        src = Path(source_path)
+        size = src.stat().st_size
+        digest = sha256_hex if sha256_hex is not None else _file_sha256(src)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, path)
+        etag = self._next_etag()
+        meta = {
+            "remote_key": remote_key,
+            "path": path,
+            "size": size,
+            "sha256": digest,
+            "etag": etag,
+            "content_type": content_type,
+            "cache_control": cache_control,
+        }
+        self._objects[remote_key] = meta
+        self._calls.append({"method": "put", "key": remote_key, "bytes": size, "etag": etag})
+        return dict(meta)
+
+    def head_object(self, remote_key: str) -> dict[str, Any]:
+        meta = self._objects.get(remote_key)
+        if meta is None:
+            raise FileNotFoundError(remote_key)
+        return {
+            "status": 200,
+            "size": int(meta["size"]),
+            "etag": str(meta["etag"]),
+            "content_type": str(meta["content_type"]),
+        }
+
     def get(self, remote_key: str) -> tuple[bytes, str]:
         meta = self._objects.get(remote_key)
         if meta is None:
@@ -3678,10 +3942,10 @@ def _try_resolve_plan_member_path(
     return None
 
 
-def _resolve_plan_member_bytes(
+def _resolve_plan_member_path_verified(
     member_cmd: Mapping[str, Any],
     member_paths: Mapping[str, Path | str] | None = None,
-) -> bytes:
+) -> Path:
     output_name = str(member_cmd["output_name"])
     path = _try_resolve_plan_member_path(member_cmd, member_paths)
     if path is None or not path.is_file():
@@ -3689,18 +3953,23 @@ def _resolve_plan_member_bytes(
             "CATALOG-PUBLICATION",
             f"Local Parquet member file missing for {output_name!r}; supply member_paths",
         )
-    raw = path.read_bytes()
-    if (
-        len(raw) != member_cmd["size"]
-        or sha256(raw).hexdigest() != member_cmd["sha256"]
-        or (member_cmd.get("blake3") is not None and blake3(raw).hexdigest() != member_cmd["blake3"])
-        or (member_cmd.get("md5") is not None and md5(raw).hexdigest() != member_cmd["md5"])
-    ):
-        raise CatalogError(
-            "CATALOG-PUBLICATION",
-            f"Local Parquet member {output_name!r} ({path}) failed digest/size verification against plan",
-        )
-    return raw
+    _verify_local_file_digests(
+        path,
+        expected_size=member_cmd["size"],
+        expected_sha256=member_cmd["sha256"],
+        expected_blake3=member_cmd.get("blake3"),
+        expected_md5=member_cmd.get("md5"),
+        label=f"Local Parquet member {output_name!r} ({path})",
+    )
+    return path
+
+
+def _resolve_plan_member_bytes(
+    member_cmd: Mapping[str, Any],
+    member_paths: Mapping[str, Path | str] | None = None,
+) -> bytes:
+    path = _resolve_plan_member_path_verified(member_cmd, member_paths)
+    return path.read_bytes()
 
 
 def _load_plan_catalog_artifact_bytes(art_cmd: Mapping[str, Any]) -> bytes:
@@ -3875,8 +4144,8 @@ def dry_run_remote_publication(
         expected_pointer_spec=plan.publish_command["expected_pointer"],
     )
 
-    member_bytes_list: list[tuple[dict[str, Any], bytes]] = []
-    member_bytes_by_table: dict[str, list[bytes]] = {}
+    member_files_list: list[tuple[dict[str, Any], Path]] = []
+    member_paths_by_table: dict[str, list[Path]] = {}
     has_iceberg_only = False
     if verify_member_bytes:
         for table_cmd in plan.publish_command.get("logical_tables", ()):
@@ -3884,17 +4153,17 @@ def dry_run_remote_publication(
             if not members:
                 has_iceberg_only = True
                 continue
-            tbl_list = member_bytes_by_table.setdefault(table_cmd["table_name"], [])
+            tbl_list = member_paths_by_table.setdefault(table_cmd["table_name"], [])
             for member_cmd in members:
-                raw = _resolve_plan_member_bytes(member_cmd, member_paths)
-                member_bytes_list.append((member_cmd, raw))
-                tbl_list.append(raw)
+                m_path = _resolve_plan_member_path_verified(member_cmd, member_paths)
+                member_files_list.append((member_cmd, m_path))
+                tbl_list.append(m_path)
 
     pre_schema_parity = None
     if declared_schemas is not None:
         pre_schema_parity = verify_parquet_schema_parity(
             declared_schemas,
-            member_bytes_by_table,
+            member_paths_by_table,
             check_order=schema_check_order and check_column_order,
             check_nullability=schema_check_nullability,
             allow_subset_tables=has_iceberg_only,
@@ -3923,10 +4192,11 @@ def dry_run_remote_publication(
                 cache_control="public, max-age=31536000, immutable",
             )
 
-        for member_cmd, raw_member in member_bytes_list:
-            store.put(
+        for member_cmd, member_path in member_files_list:
+            store.put_file(
                 member_cmd["remote_key"],
-                raw_member,
+                member_path,
+                sha256_hex=member_cmd["sha256"],
                 content_type=member_cmd.get("content_type", PARQUET_CONTENT_TYPE),
                 cache_control="public, max-age=31536000, immutable",
             )
@@ -3949,6 +4219,7 @@ def dry_run_remote_publication(
             expected_release_id=plan.release_id,
             expected_lock_sha256=_extract_plan_lock_sha256(plan),
             verify_member_bytes=verify_member_bytes,
+            verify_member_head=verify_member_bytes,
             allow_insecure_http=allow_insecure_http,
             declared_schemas=declared_schemas,
             schema_check_order=schema_check_order and check_column_order,
@@ -4008,7 +4279,7 @@ def publish_and_verify_remote_publication(
     schema_readback_mode: str = "auto",
     anonymous_fetch: Any = None,
     verify_schema_parity: bool = True,
-    verify_member_bytes: bool = True,
+    verify_member_bytes: bool = False,
     run_native_readback: bool = True,
     cancel_event: Any = None,
     receipt_out_dir: Path | None = None,
@@ -4128,18 +4399,24 @@ def publish_and_verify_remote_publication(
                 def _storage_fetch(key: str) -> tuple[bytes, str | None]:
                     return storage.get_bytes(key), storage.head_object(key).get("etag")
 
+                setattr(_storage_fetch, "head_object", storage.head_object)
                 eff_fetch = _storage_fetch
 
         expected_lock_sha = bundle.lock_sha256 if bundle is not None else None
         eff_order = schema_check_order and check_column_order
 
         # 6. Pre-commit anonymous HTTP consumer readback BEFORE advancing current.json
+        #    When verify_member_bytes=False (default), verify JSON manifests/lock/Iceberg metadata
+        #    pre-commit (Parquets were already HEAD-checked via storage in step 3 and will be
+        #    anonymous-HEAD-verified once post-commit in step 8; Range schema checks still run if
+        #    declared_schemas was supplied).
         verify_http_consumer_readback(
             eff_fetch,
             dest_cfg,
             expected_release_id=plan.release_id,
             expected_lock_sha256=expected_lock_sha,
             verify_member_bytes=verify_member_bytes,
+            verify_member_head=False,
             staged_pointer_bytes=plan.pointer_bytes,
             allow_insecure_http=allow_insecure_http,
             declared_schemas=declared_schemas,
@@ -4176,6 +4453,7 @@ def publish_and_verify_remote_publication(
             expected_release_id=plan.release_id,
             expected_lock_sha256=expected_lock_sha,
             verify_member_bytes=verify_member_bytes,
+            verify_member_head=True,
             allow_insecure_http=allow_insecure_http,
             declared_schemas=declared_schemas,
             schema_check_order=eff_order,

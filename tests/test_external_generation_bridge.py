@@ -104,6 +104,8 @@ class _MockS3HttpServer:
         self.require_user_agent = require_user_agent
         self.corrupt_anonymous_get_keys: set[str] = set()
         self.fail_anonymous_get_keys: dict[str, int] = {}
+        self.fail_anonymous_head_keys: dict[str, int] = {}
+        self.redirect_head_keys: dict[str, str] = {}
         self.override_head_content_length: dict[str, int] = {}
         self.before_put_hook = None
         server_ref = self
@@ -150,9 +152,16 @@ class _MockS3HttpServer:
 
             def do_HEAD(self) -> None:
                 key = self._key()
+                has_auth = "authorization" in {k.lower() for k in self.headers.keys()}
                 self._record("HEAD", key)
                 if not self._waf_allows_user_agent():
                     self._send(403, b"error code: 1010")
+                    return
+                if not has_auth and key in server_ref.redirect_head_keys:
+                    self._send(302, headers={"Location": server_ref.redirect_head_keys[key]})
+                    return
+                if not has_auth and key in server_ref.fail_anonymous_head_keys:
+                    self._send(server_ref.fail_anonymous_head_keys[key])
                     return
                 with server_ref._lock:
                     item = server_ref.objects.get(key)
@@ -1424,7 +1433,24 @@ def test_p2_1_public_readback_fail_closed_cross_base_url_and_cli_value_error(tmp
             allow_insecure_http=True,
         )
         assert direct_rb["verified_members"][0]["sha256"] == pq_info["sha256"]
-        # Anonymous GET for Parquet member went directly to pq_srv (member['url']), NOT cat_srv!
+        assert direct_rb["verified_members"][0]["verification"] == "head"
+        # Default verify_member_bytes=False sends anonymous HEAD directly to pq_srv (member['url']), 0 full GETs, 0 requests to cat_srv!
+        assert any(r["method"] == "HEAD" and not r["has_auth"] and r["key"] == parquet_key for r in pq_srv.requests)
+        assert not any(r["method"] == "GET" and r["range"] is None and r["key"] == parquet_key for r in pq_srv.requests)
+        assert not any(r["key"] == parquet_key for r in cat_srv.requests)
+
+        # Explicit verify_member_bytes=True still issues full anonymous GET directly to pq_srv (member['url']), NOT cat_srv!
+        cat_srv.clear_requests()
+        pq_srv.clear_requests()
+        direct_rb_full = verify_http_consumer_readback(
+            _build_anonymous_http_fetcher(cat_srv.base_url, allow_insecure_http=True),
+            b_cross.plan.publish_command["destination"],
+            expected_release_id=b_cross.release_id,
+            expected_lock_sha256=b_cross.lock_sha256,
+            verify_member_bytes=True,
+            allow_insecure_http=True,
+        )
+        assert direct_rb_full["verified_members"][0]["sha256"] == pq_info["sha256"]
         assert any(r["method"] == "GET" and r["range"] is None and not r["has_auth"] and r["key"] == parquet_key for r in pq_srv.requests)
         assert not any(r["key"] == parquet_key for r in cat_srv.requests)
 
@@ -1459,6 +1485,7 @@ def test_p2_1_public_readback_fail_closed_cross_base_url_and_cli_value_error(tmp
                 "--pointer-key", "ddk/current.json",
                 "--expected-prior-release-id", "absent",
                 "--publish",
+                "--verify-member-bytes",
                 "--allow-insecure-http",
                 "--format", "json",
             ],
@@ -2431,4 +2458,394 @@ def test_pr0_external_bundle_byte_identical_across_distinct_tempdirs_and_idempot
         assert p2["uploaded_keys"] == []
         assert len(p2["reused_keys"]) == len(p1["uploaded_keys"])
         assert p2["lock_sha256"] == p1["lock_sha256"]
+
+
+def test_ct_s1iv_default_verify_member_bytes_false_single_post_commit_head_and_deep_audit(tmp_path: Path) -> None:
+    """Default verify_member_bytes=False uses HEAD once post-commit (0 full Parquet GETs); True keeps deep audit."""
+    from blake3 import blake3
+
+    tbl_a = pa.table({
+        "doc_id": pa.array([f"A-{i:05d}" for i in range(2500)], type=pa.string()),
+        "body": pa.array([hashlib.sha256(f"a-{i}".encode("utf-8")).hexdigest() for i in range(2500)], type=pa.string()),
+    })
+    tbl_b = pa.table({
+        "doc_id": pa.array([f"B-{i:05d}" for i in range(2500)], type=pa.string()),
+        "body": pa.array([hashlib.sha256(f"b-{i}".encode("utf-8")).hexdigest() for i in range(2500)], type=pa.string()),
+    })
+    pq_a = _parquet_bytes_and_stats(tbl_a, row_group_size=250)
+    pq_b = _parquet_bytes_and_stats(tbl_b, row_group_size=250)
+    total_parquet_bytes = pq_a["size"] + pq_b["size"]
+    assert total_parquet_bytes > 200_000
+
+    contract_a = _odcs_contract(
+        contract_id="urn:s1iv:contract:alpha",
+        table_name="alpha",
+        columns=[
+            {"name": "doc_id", "logicalType": "string", "physicalType": "string", "required": True},
+            {"name": "body", "logicalType": "string", "physicalType": "string", "required": True},
+        ],
+    )
+    contract_b = _odcs_contract(
+        contract_id="urn:s1iv:contract:beta",
+        table_name="beta",
+        columns=[
+            {"name": "doc_id", "logicalType": "string", "physicalType": "string", "required": True},
+            {"name": "body", "logicalType": "string", "physicalType": "string", "required": True},
+        ],
+    )
+
+    with _MockS3HttpServer(require_user_agent=True) as srv:
+        key_a = "generations/alpha/s1iv01/alpha.parquet"
+        key_b = "generations/beta/s1iv01/beta.parquet"
+        etag_a = srv.seed(key_a, pq_a["bytes"], content_type="application/vnd.apache.parquet")
+        etag_b = srv.seed(key_b, pq_b["bytes"], content_type="application/vnd.apache.parquet")
+        srv.write_bearer_token = "S1IV_TOK"
+        adapter = CloudflareR2StorageAdapter(
+            bucket="s1iv-bkt",
+            public_base_url=srv.base_url,
+            bearer_token="S1IV_TOK",
+        )
+        dest = RemoteDestination(
+            owned_prefix="s3://s1iv-bkt/ddk",
+            properties={"public_base_url": srv.base_url},
+            release_prefix="ddk/releases",
+            pointer_key="ddk/current.json",
+        )
+        bundle = build_external_generation_bundle(
+            tables=[
+                ExternalTableSpec(
+                    table_name="alpha",
+                    contract=contract_a,
+                    members=(
+                        ExternalParquetObjectSpec(
+                            table_name="alpha",
+                            remote_key=key_a,
+                            sha256=pq_a["sha256"],
+                            footer_sha256=pq_a["footer_sha256"],
+                            size=pq_a["size"],
+                            rows=pq_a["rows"],
+                        ),
+                    ),
+                ),
+                ExternalTableSpec(
+                    table_name="beta",
+                    contract=contract_b,
+                    members=(
+                        ExternalParquetObjectSpec(
+                            table_name="beta",
+                            remote_key=key_b,
+                            sha256=pq_b["sha256"],
+                            footer_sha256=pq_b["footer_sha256"],
+                            size=pq_b["size"],
+                            rows=pq_b["rows"],
+                        ),
+                    ),
+                ),
+            ],
+            destination=dest,
+            output_dir=tmp_path / "cat_out",
+            dataset="s1iv-ds",
+            expected_prior_release_id=None,
+            storage=adapter,
+            allow_insecure_http=True,
+        )
+
+        # 1. Default publish_and_verify_remote_publication (verify_member_bytes omitted -> False):
+        #    0 full Parquet GETs, 0 pre-commit anonymous Parquet HEADs, EXACTLY 1 post-commit anonymous HEAD per member!
+        srv.clear_requests()
+        pub = publish_and_verify_remote_publication(
+            bundle,
+            storage=adapter,
+            allow_insecure_http=True,
+            user_agent="s1iv-head-check/1.0",
+        )
+        assert pub["status"] == "committed"
+        assert pub["parquet_upload_count"] == 0
+        rb = pub["readback"]
+        assert rb["public_bytes_read"] < total_parquet_bytes
+        assert len(rb["verified_members"]) == 2
+        by_key = {m["remote_key"]: m for m in rb["verified_members"]}
+        assert by_key[key_a]["verification"] == "head"
+        assert by_key[key_a]["size"] == pq_a["size"]
+        assert by_key[key_a]["etag"] == etag_a
+        assert by_key[key_b]["verification"] == "head"
+        assert by_key[key_b]["size"] == pq_b["size"]
+        assert by_key[key_b]["etag"] == etag_b
+
+        put_ptr_idx = next(
+            i for i, r in enumerate(srv.requests) if r["method"] == "PUT" and r["key"] == "ddk/current.json"
+        )
+        parquet_keys = {key_a, key_b}
+        full_pq_gets = [
+            r for r in srv.requests if r["method"] == "GET" and r["range"] is None and r["key"] in parquet_keys
+        ]
+        assert full_pq_gets == [], f"Expected zero full Parquet GETs under default verify_member_bytes=False, got {full_pq_gets}"
+
+        pre_commit_anon_pq_heads = [
+            r for r in srv.requests[:put_ptr_idx]
+            if r["method"] == "HEAD" and not r["has_auth"] and r["key"] in parquet_keys
+        ]
+        post_commit_anon_pq_heads = [
+            r for r in srv.requests[put_ptr_idx + 1 :]
+            if r["method"] == "HEAD" and not r["has_auth"] and r["key"] in parquet_keys
+        ]
+        assert pre_commit_anon_pq_heads == []
+        assert [r["key"] for r in post_commit_anon_pq_heads] == [key_a, key_b]
+        assert all(r["user_agent"] == "s1iv-head-check/1.0" for r in post_commit_anon_pq_heads)
+
+        # 2. Standalone verify_http_consumer_readback default (verify_member_bytes=False) issues HEAD only
+        fetcher = _build_anonymous_http_fetcher(srv.base_url, allow_insecure_http=True, user_agent="s1iv-reader/1.0")
+        srv.clear_requests()
+        rb_default = verify_http_consumer_readback(
+            fetcher,
+            dest,
+            expected_release_id=bundle.release_id,
+            expected_lock_sha256=bundle.lock_sha256,
+            allow_insecure_http=True,
+        )
+        assert rb_default["public_bytes_read"] < total_parquet_bytes
+        assert all(m["verification"] == "head" for m in rb_default["verified_members"])
+        assert [r["key"] for r in srv.requests if r["method"] == "HEAD" and r["key"] in parquet_keys] == [key_a, key_b]
+        assert not any(r["method"] == "GET" and r["key"] in parquet_keys for r in srv.requests)
+
+        # 3. Fail-closed HEAD checks (all with ZERO Parquet GETs):
+        # 3a. Content-Length mismatch -> CATALOG-REMOTE-INTEGRITY
+        srv.clear_requests()
+        srv.override_head_content_length[key_a] = pq_a["size"] + 512
+        try:
+            with pytest.raises(CatalogError) as cl_exc:
+                verify_http_consumer_readback(fetcher, dest, allow_insecure_http=True)
+            assert cl_exc.value.code == "CATALOG-REMOTE-INTEGRITY"
+            assert "Content-Length" in str(cl_exc.value)
+            assert not any(r["method"] == "GET" and r["key"] in parquet_keys for r in srv.requests)
+        finally:
+            srv.override_head_content_length.clear()
+
+        # 3b. HTTP 403 on HEAD -> CATALOG-REMOTE-IO
+        srv.clear_requests()
+        srv.fail_anonymous_head_keys[key_b] = 403
+        try:
+            with pytest.raises(CatalogError) as forbidden_exc:
+                verify_http_consumer_readback(fetcher, dest, allow_insecure_http=True)
+            assert forbidden_exc.value.code == "CATALOG-REMOTE-IO"
+            assert "403" in str(forbidden_exc.value)
+            assert not any(r["method"] == "GET" and r["key"] in parquet_keys for r in srv.requests)
+        finally:
+            srv.fail_anonymous_head_keys.clear()
+
+        # 3c. HTTP 302 redirect on HEAD -> CATALOG-REMOTE-REDIRECT
+        srv.clear_requests()
+        srv.redirect_head_keys[key_a] = f"{srv.base_url}/evil.parquet"
+        try:
+            with pytest.raises(CatalogError) as redir_exc:
+                verify_http_consumer_readback(fetcher, dest, allow_insecure_http=True)
+            assert redir_exc.value.code == "CATALOG-REMOTE-REDIRECT"
+            assert not any(r["method"] == "GET" and r["key"] in parquet_keys for r in srv.requests)
+        finally:
+            srv.redirect_head_keys.clear()
+
+        # 3d. Pinned member["etag"] mismatch on HEAD -> CATALOG-REMOTE-INTEGRITY
+        ptr_orig = srv.objects["ddk/current.json"][0]
+        ptr_doc = json.loads(ptr_orig.decode("utf-8"))
+        man_key = ptr_doc["release_manifest"]["remote_key"]
+        man_orig = srv.objects[man_key][0]
+        man_pinned = json.loads(man_orig.decode("utf-8"))
+        man_pinned["logical_tables"][0]["members"][0]["etag"] = '"wrong-pinned-etag"'
+        man_pinned_bytes = json.dumps(man_pinned, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ptr_pinned = dict(ptr_doc)
+        ptr_pinned["release_manifest"] = {
+            **ptr_doc["release_manifest"],
+            "size": len(man_pinned_bytes),
+            "sha256": hashlib.sha256(man_pinned_bytes).hexdigest(),
+            "blake3": blake3(man_pinned_bytes).hexdigest(),
+        }
+        ptr_pinned_bytes = json.dumps(ptr_pinned, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        srv.seed(man_key, man_pinned_bytes, content_type="application/json")
+        srv.seed("ddk/current.json", ptr_pinned_bytes, content_type="application/json")
+        srv.clear_requests()
+        try:
+            with pytest.raises(CatalogError) as etag_exc:
+                verify_http_consumer_readback(fetcher, dest, allow_insecure_http=True)
+            assert etag_exc.value.code == "CATALOG-REMOTE-INTEGRITY"
+            assert "ETag" in str(etag_exc.value)
+            assert not any(r["method"] == "GET" and r["key"] in parquet_keys for r in srv.requests)
+        finally:
+            srv.seed(man_key, man_orig, content_type="application/json")
+            srv.seed("ddk/current.json", ptr_orig, content_type="application/json")
+
+        # 4. Explicit deep audit (verify_member_bytes=True) still performs full GET + digest verification
+        srv.clear_requests()
+        rb_deep = verify_http_consumer_readback(
+            fetcher,
+            dest,
+            expected_release_id=bundle.release_id,
+            expected_lock_sha256=bundle.lock_sha256,
+            verify_member_bytes=True,
+            allow_insecure_http=True,
+        )
+        assert rb_deep["public_bytes_read"] > total_parquet_bytes
+        assert [
+            r["key"] for r in srv.requests
+            if r["method"] == "GET" and r["range"] is None and r["key"] in parquet_keys
+        ] == [key_a, key_b]
+
+        srv.corrupt_anonymous_get_keys.add(key_a)
+        try:
+            with pytest.raises(ValueError, match="failed digest verification"):
+                verify_http_consumer_readback(
+                    fetcher,
+                    dest,
+                    verify_member_bytes=True,
+                    allow_insecure_http=True,
+                )
+        finally:
+            srv.corrupt_anonymous_get_keys.clear()
+
+        # 5. CLI publish-external --publish defaults to HEAD-only (0 full GETs) and keeps --skip-member-bytes compat
+        c_a_file = tmp_path / "alpha.odcs.json"
+        c_a_file.write_text(json.dumps(contract_a), encoding="utf-8")
+        desc_file = tmp_path / "desc_s1iv.json"
+        desc_file.write_text(
+            json.dumps({
+                "dataset": "s1iv-cli",
+                "tables": [{
+                    "table_name": "alpha",
+                    "contract": str(c_a_file),
+                    "remote_key": key_a,
+                    "sha256": pq_a["sha256"],
+                    "footer_sha256": pq_a["footer_sha256"],
+                    "size": pq_a["size"],
+                    "rows": pq_a["rows"],
+                }],
+            }),
+            encoding="utf-8",
+        )
+        srv.objects.pop("ddk/current.json", None)
+        srv.clear_requests()
+        cli_env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "S1IV_WRITE_TOKEN": "S1IV_TOK"}
+        cli_default = subprocess.run(
+            [
+                sys.executable, "-m", "ddk", "publish-external", str(desc_file),
+                "--output", str(tmp_path / "cli_default_out"),
+                "--owned-prefix", "s3://s1iv-bkt/ddk",
+                "--public-base-url", srv.base_url,
+                "--r2-bearer-token-env", "S1IV_WRITE_TOKEN",
+                "--release-prefix", "ddk/releases",
+                "--pointer-key", "ddk/current.json",
+                "--expected-prior-release-id", "absent",
+                "--publish",
+                "--allow-insecure-http",
+                "--format", "json",
+            ],
+            capture_output=True,
+            text=True,
+            env=cli_env,
+        )
+        assert cli_default.returncode == 0, cli_default.stdout + cli_default.stderr
+        rep_default = json.loads(cli_default.stdout)
+        assert rep_default["decision"] == "passed"
+        assert rep_default["metadata"]["publish_external"]["readback"]["verified_members"][0]["verification"] == "head"
+        assert not any(
+            r["method"] == "GET" and r["range"] is None and r["key"] == key_a for r in srv.requests
+        )
+
+        # --skip-member-bytes remains accepted as backward-compatible flag
+        srv.objects.pop("ddk/current.json", None)
+        cli_compat = subprocess.run(
+            [
+                sys.executable, "-m", "ddk", "publish-external", str(desc_file),
+                "--output", str(tmp_path / "cli_compat_out"),
+                "--owned-prefix", "s3://s1iv-bkt/ddk",
+                "--public-base-url", srv.base_url,
+                "--r2-bearer-token-env", "S1IV_WRITE_TOKEN",
+                "--release-prefix", "ddk/releases",
+                "--pointer-key", "ddk/current.json",
+                "--expected-prior-release-id", "absent",
+                "--publish",
+                "--skip-member-bytes",
+                "--allow-insecure-http",
+                "--format", "json",
+            ],
+            capture_output=True,
+            text=True,
+            env=cli_env,
+        )
+        assert cli_compat.returncode == 0, cli_compat.stdout + cli_compat.stderr
+
+        # Contradictory --verify-member-bytes + --skip-member-bytes is rejected cleanly by argparse
+        cli_conflict = subprocess.run(
+            [
+                sys.executable, "-m", "ddk", "publish-external", str(desc_file),
+                "--output", str(tmp_path / "cli_conflict_out"),
+                "--owned-prefix", "s3://s1iv-bkt/ddk",
+                "--publish",
+                "--verify-member-bytes",
+                "--skip-member-bytes",
+            ],
+            capture_output=True,
+            text=True,
+            env=cli_env,
+        )
+        assert cli_conflict.returncode != 0
+
+
+def test_ct_s1iv_streaming_file_digest_and_local_storage_range_reads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Streaming file_digest and bounded range reads never call Path.read_bytes() on local Parquet/policy files."""
+    from ddk.publication import DryRunObjectStore, _file_sha256, _verify_local_file_digests
+
+    tbl = pa.table({"id": list(range(1000)), "label": [f"row-{i}" for i in range(1000)]})
+    pq_info = _parquet_bytes_and_stats(tbl, row_group_size=200)
+    local_root = tmp_path / "local_store"
+    storage = LocalFilesystemStorageAdapter(local_root)
+    pq_key = "tables/items/part.parquet"
+    storage.put_bytes(pq_key, pq_info["bytes"])
+    pq_file = (local_root / pq_key).resolve()
+
+    policy_file = tmp_path / "policy.json"
+    policy_bytes = b'{"policy":"public"}\n'
+    policy_file.write_bytes(policy_bytes)
+
+    orig_read_bytes = Path.read_bytes
+    forbidden_paths = {pq_file, policy_file.resolve()}
+
+    def _guarded_read_bytes(self: Path) -> bytes:
+        if self.resolve() in forbidden_paths:
+            raise AssertionError(f"Path.read_bytes() must not buffer {self} into RAM; use streaming file_digest/seek")
+        return orig_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", _guarded_read_bytes)
+
+    # 1. LocalFilesystemStorageAdapter.head_object + bounded get_bytes(byte_range=...) stream without read_bytes()
+    head = storage.head_object(pq_key)
+    assert head["size"] == pq_info["size"]
+    assert head["etag"] == f'"{pq_info["sha256"]}"'
+
+    tail_start = pq_info["size"] - 64
+    tail_slice = storage.get_bytes(pq_key, byte_range=(tail_start, pq_info["size"] - 1))
+    assert tail_slice == pq_info["bytes"][tail_start:]
+    assert tail_slice.endswith(b"PAR1")
+
+    # 2. _file_sha256 and _verify_local_file_digests stream without read_bytes()
+    assert _file_sha256(policy_file) == hashlib.sha256(policy_bytes).hexdigest()
+    _verify_local_file_digests(
+        pq_file,
+        expected_size=pq_info["size"],
+        expected_sha256=pq_info["sha256"],
+        label="test parquet",
+    )
+    with pytest.raises(CatalogError, match="failed digest/size verification"):
+        _verify_local_file_digests(
+            pq_file,
+            expected_size=pq_info["size"],
+            expected_sha256="0" * 64,
+            label="test parquet",
+        )
+
+    # 3. DryRunObjectStore.put_file copies and hashes without read_bytes()
+    dry_store = DryRunObjectStore(tmp_path / "dry_store")
+    meta = dry_store.put_file(pq_key, pq_file, content_type="application/vnd.apache.parquet")
+    assert meta["size"] == pq_info["size"]
+    assert meta["sha256"] == pq_info["sha256"]
+    assert dry_store.head_object(pq_key)["size"] == pq_info["size"]
+
 
