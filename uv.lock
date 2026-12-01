@@ -609,6 +609,11 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+conformance = [
+    { name = "duckdb" },
+    { name = "pytest" },
+    { name = "sqlglot" },
+]
 dev = [
     { name = "pytest" },
 ]
@@ -625,6 +630,7 @@ quality-cli = [
 requires-dist = [
     { name = "blake3", specifier = ">=0.4" },
     { name = "datacontract-cli", marker = "extra == 'quality-cli'", specifier = ">=1.2.9" },
+    { name = "duckdb", marker = "extra == 'conformance'", specifier = ">=1.1" },
     { name = "duckdb", marker = "extra == 'quality-cli'", specifier = ">=1.1" },
     { name = "ibis-framework", marker = "extra == 'quality-cli'", specifier = ">=9.0" },
     { name = "jsonschema", specifier = ">=4.23" },
@@ -632,12 +638,14 @@ requires-dist = [
     { name = "open-data-contract-standard", marker = "extra == 'quality-cli'", specifier = ">=3.2.0" },
     { name = "pandas", marker = "extra == 'quality-cli'", specifier = ">=2.2" },
     { name = "pyarrow", specifier = ">=18.0" },
+    { name = "pytest", marker = "extra == 'conformance'", specifier = ">=8.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "rdflib", specifier = ">=7.1" },
     { name = "referencing", specifier = ">=0.35" },
+    { name = "sqlglot", marker = "extra == 'conformance'", specifier = ">=25.0" },
     { name = "sqlglot", marker = "extra == 'quality-cli'", specifier = ">=25.0" },
 ]
-provides-extras = ["quality-cli", "dev"]
+provides-extras = ["quality-cli", "dev", "conformance"]
 
 [[package]]
 name = "datacontract-cli"
@@ -1915,8 +1923,8 @@ name = "uvicorn"
 version = "0.54.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "click" },
-    { name = "h11" },
+    { name = "click", marker = "sys_platform != 'emscripten'" },
+    { name = "h11", marker = "sys_platform != 'emscripten'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/da/34/30e9280707135d2cfc589dfff3cb796bd07a3aeb1a3e415ba09dd89d7bb4/uvicorn-0.54.0.tar.gz", hash = "sha256:a2e33cbfaa0306f8e6b0c13e0cb89d7d7a2da3e62b90c66e18c33d9807b28620", size = 112283 }
 wheels = [
