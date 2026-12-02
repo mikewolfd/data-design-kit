@@ -35,3 +35,7 @@ Greenfield scope, priorities and evidence: [work backlog](/Users/mikewolfd/Work/
 - Follow a current row through a configured recipe action to related records and an original locator, retaining complete keys/release context and ambiguous/unresolved outcomes. Where record-content search is selected in ddk-arnm, prove relevant exact-version hits through its maintained owner.
 
 Integrated [user-value review](/Users/mikewolfd/Work/artifacts/ddk-user-value-review-2026-11-13/REPORT.md) on November 13, 2026. These are planned acceptance requirements; the static review supplies no runtime or performance qualification.
+
+## Closure Reconciliation
+
+Commit `536ef88` closed this greenfield epic after the shared DDK core/viewer architecture and local vertical slices landed. End-to-end live production bridge publication acceptance transferred to `ddk-8ror` (Congressional Tech archive + legislative families, closed), while final live multi-consumer shadow parity verification and domain cutover readiness live in `ddk-7kgq` (open).

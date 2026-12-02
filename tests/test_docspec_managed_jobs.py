@@ -414,22 +414,28 @@ def test_native_publication_recovers_original_delivery_then_preserves_retired_au
     replay = cold.publication_intent(workspace, request, prior=recovered)
     assert replay["status"] == "succeeded" and replay["result"] == result, replay
     assert _publication_state(replay)["savedIntent"] == saved["savedIntent"]
-    # Native retirement owns payload custody. DDK only observes its exact result.
-    plan = _publication_cli(runtime, workspace, tmp_path, "plan-retirement",
-                            "plan-publication-intent-retirement", "--dataset", "whole",
-                            "--operation", "original", "--retirement", "delivery-ended",
-                            "--reason", "end independently authored delivery fixture")
-    record = result["intent"]["reference"]["native_record"]
-    assert plan["table_uuid"] == record["table_uuid"]
-    assert plan["records"] == [{"key": record["key"], "revision": record["revision"]}]
-    plan_file = _artifact(tmp_path / "retirement-plan.json", plan)
-    _publication_cli(runtime, workspace, tmp_path, "retirement", "retire-publication-intent", "--plan", plan_file["path"])
+    # ss-3dnt collapsed explicit publication-intent retirement CLIs into mark-and-sweep GC
+    # (adapter observation of status=="retired" stays covered in tests/test_docspec_publication.py).
+    # Verify lifecycle compaction + retention inspection keep active delivery outputs and audit protected.
     _publication_cli(runtime, workspace, tmp_path, "compaction", "compact-lifecycle", "--dataset", "whole")
-    retired = runtime.publication_intent(workspace, inspect, prior=replay)
-    assert retired["status"] == "succeeded" and _publication_state(retired)["payloadState"] == "retired", retired
-    assert retired["result"]["intent"] == result["intent"] and retired["result"]["payload"] is None
-    audit_replay = cold.publication_intent(workspace, request, prior=retired)
-    assert audit_replay["status"] == "succeeded" and audit_replay["result"] == retired["result"], audit_replay
+    targets = _artifact(
+        tmp_path / "retention-targets.json",
+        [*(item["object"] for item in request["outputs"]), result["intent"]["candidate"]["manifest"]],
+    )
+    retention = _publication_cli(
+        runtime, workspace, tmp_path, "retention", "inspect-retention", "--objects", targets["path"],
+    )
+    assert len(retention["objects"]) == len(request["outputs"]) + 1
+    assert all(
+        entry.get("blocker") is not None and Path(entry["object"]["path"]).is_file()
+        for entry in retention["objects"]
+    ), retention
+    inspected_after_compact = runtime.publication_intent(workspace, inspect, prior=replay)
+    assert inspected_after_compact["status"] == "succeeded"
+    assert _publication_state(inspected_after_compact)["payloadState"] == "retained"
+    assert inspected_after_compact["result"] == result
+    audit_replay = cold.publication_intent(workspace, request, prior=inspected_after_compact)
+    assert audit_replay["status"] == "succeeded" and audit_replay["result"] == result, audit_replay
     assert _publication_state(audit_replay)["savedIntent"] == saved["savedIntent"]
 
 

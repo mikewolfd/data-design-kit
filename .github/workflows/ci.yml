@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 env:
-  DOCSPEC_RS_REV: 6e520c2c9941e802b4eda978d22fe8785c69c91e
+  DOCSPEC_RS_REV: b027a492dda8a099995999cfb5615df9c30982c8
 
 jobs:
   docspec:
