@@ -16,6 +16,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timezone
 from hashlib import file_digest, md5, sha256
+import http.client
 import io
 import ipaddress
 import json
@@ -133,8 +134,9 @@ def _no_redirect_http_get(
         if exc.code in (301, 302, 303, 307, 308):
             raise CatalogError("CATALOG-REMOTE-REDIRECT", f"HTTP redirect refused for {clean_url}") from exc
         raise CatalogError("CATALOG-REMOTE-IO", f"Anonymous HTTP GET {clean_url} failed with HTTP {exc.code}") from exc
-    except urllib.error.URLError as exc:
-        raise CatalogError("CATALOG-REMOTE-IO", f"Anonymous HTTP GET {clean_url} failed: {exc.reason}") from exc
+    except (urllib.error.URLError, http.client.HTTPException) as exc:
+        reason = getattr(exc, "reason", exc)
+        raise CatalogError("CATALOG-REMOTE-IO", f"Anonymous HTTP GET {clean_url} failed: {reason}") from exc
 
 
 def _no_redirect_http_head(
@@ -158,20 +160,35 @@ def _no_redirect_http_head(
                     "CATALOG-REMOTE-IO",
                     f"Anonymous HTTP HEAD {clean_url} returned unexpected HTTP {status}",
                 )
-            cl = resp.headers.get("Content-Length")
-            size: int | None = None
-            if cl is not None:
-                cl_str = cl.strip()
-                if not cl_str.isdigit():
-                    raise CatalogError(
-                        "CATALOG-REMOTE-INTEGRITY",
-                        f"Anonymous HTTP HEAD {clean_url} returned invalid Content-Length {cl!r}",
-                    )
-                size = int(cl_str)
+            cl_values = resp.headers.get_all("Content-Length") or []
+            if len(cl_values) == 0:
+                raise CatalogError(
+                    "CATALOG-REMOTE-INTEGRITY",
+                    f"Anonymous HTTP HEAD {clean_url} missing Content-Length header",
+                )
+            if len(cl_values) > 1:
+                raise CatalogError(
+                    "CATALOG-REMOTE-INTEGRITY",
+                    f"Anonymous HTTP HEAD {clean_url} returned duplicate Content-Length headers: {cl_values!r}",
+                )
+            cl_str = cl_values[0].strip()
+            if not cl_str or not cl_str.isascii() or not cl_str.isdigit():
+                raise CatalogError(
+                    "CATALOG-REMOTE-INTEGRITY",
+                    f"Anonymous HTTP HEAD {clean_url} returned invalid Content-Length {cl_values[0]!r}",
+                )
+            size = int(cl_str)
+            etag_values = resp.headers.get_all("ETag") or []
+            if len(etag_values) > 1:
+                raise CatalogError(
+                    "CATALOG-REMOTE-INTEGRITY",
+                    f"Anonymous HTTP HEAD {clean_url} returned duplicate ETag headers: {etag_values!r}",
+                )
+            etag = etag_values[0] if etag_values else None
             return {
                 "status": int(status),
                 "size": size,
-                "etag": resp.headers.get("ETag"),
+                "etag": etag,
                 "content_type": resp.headers.get("Content-Type"),
             }
     except CatalogError:
@@ -180,8 +197,9 @@ def _no_redirect_http_head(
         if exc.code in (301, 302, 303, 307, 308):
             raise CatalogError("CATALOG-REMOTE-REDIRECT", f"HTTP redirect refused for {clean_url}") from exc
         raise CatalogError("CATALOG-REMOTE-IO", f"Anonymous HTTP HEAD {clean_url} failed with HTTP {exc.code}") from exc
-    except urllib.error.URLError as exc:
-        raise CatalogError("CATALOG-REMOTE-IO", f"Anonymous HTTP HEAD {clean_url} failed: {exc.reason}") from exc
+    except (urllib.error.URLError, http.client.HTTPException) as exc:
+        reason = getattr(exc, "reason", exc)
+        raise CatalogError("CATALOG-REMOTE-IO", f"Anonymous HTTP HEAD {clean_url} failed: {reason}") from exc
 
 
 def _file_sha256(path: Path) -> str:
@@ -1248,10 +1266,32 @@ class RemotePublisher:
         )
 
 
-def _norm_etag(etag):
-    if etag is None:
+def _norm_etag(etag: str | None) -> str | None:
+    """Normalize a strong HTTP ETag by stripping whitespace and at most one outer quote pair.
+
+    Returns ``None`` for missing, empty, weak (``W/...`` / ``w/...``), or malformed quote-wrapped ETags.
+    """
+    if etag is None or not isinstance(etag, str):
         return None
-    return etag.strip().strip('"')
+    s = etag.strip()
+    if not s:
+        return None
+    if len(s) >= 2 and s[0] in ("W", "w") and s[1] == "/":
+        return None
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        s = s[1:-1]
+    elif '"' in (s[:1], s[-1:]):
+        return None
+    if not s or '"' in s:
+        return None
+    return s
+
+
+def _strong_etags_match(observed: str | None, expected: str | None) -> bool:
+    """Return True iff both values are valid strong ETags with equal normalized tokens."""
+    norm_obs = _norm_etag(observed)
+    norm_exp = _norm_etag(expected)
+    return norm_obs is not None and norm_exp is not None and norm_obs == norm_exp
 
 
 def verify_http_consumer_readback(
@@ -1307,7 +1347,7 @@ def verify_http_consumer_readback(
     else:
         ptr_bytes, live_etag = fetch_object(pointer_key)
         total_bytes_read = len(ptr_bytes)
-    if expected_etag is not None and _norm_etag(live_etag) != _norm_etag(expected_etag):
+    if expected_etag is not None and not _strong_etags_match(live_etag, expected_etag):
         raise ValueError(f"Live CAS pointer ETag {live_etag!r} differs from expected {expected_etag!r}")
     ptr_doc = parse_json(ptr_bytes)
     if not isinstance(ptr_doc, dict) or not isinstance(ptr_doc.get("release_id"), str):
@@ -1533,11 +1573,11 @@ def verify_http_consumer_readback(
                         head_etag = raw_etag.strip()
                     expected_member_etag = member.get("etag")
                     if expected_member_etag is not None:
-                        if head_etag is None or _norm_etag(head_etag) != _norm_etag(expected_member_etag):
+                        if not _strong_etags_match(head_etag, expected_member_etag):
                             raise CatalogError(
                                 "CATALOG-REMOTE-INTEGRITY",
                                 f"Remote Parquet member {member['remote_key']} HEAD ETag {head_etag!r} "
-                                f"disagrees with expected {expected_member_etag!r}",
+                                f"disagrees with expected strong ETag {expected_member_etag!r}",
                             )
 
                 verified_members.append({
@@ -3515,7 +3555,7 @@ def _check_live_pointer_cas(
                     "CATALOG-REMOTE-CONFLICT",
                     f"CAS precondition failed: {pointer_key!r} is absent",
                 )
-            if (_norm_etag(live_etag) != _norm_etag(expected_pointer.etag)
+            if (not _strong_etags_match(live_etag, expected_pointer.etag)
                     or len(live_bytes) != expected_pointer.size
                     or sha256(live_bytes).hexdigest() != expected_pointer.sha256):
                 raise CatalogError(
@@ -3745,7 +3785,7 @@ class DryRunObjectStore:
                 f"Dry-run CAS precondition failed for {remote_key!r}: expected absent, found ETag {existing['etag']!r}",
             )
         if if_match is not None:
-            if existing is None or _norm_etag(if_match) != _norm_etag(existing["etag"]):
+            if existing is None or not _strong_etags_match(if_match, existing["etag"]):
                 raise CatalogError(
                     "CATALOG-PUBLICATION-PRECONDITION",
                     f"Dry-run CAS precondition failed for {remote_key!r}: expected ETag {if_match!r}, "
@@ -3788,7 +3828,7 @@ class DryRunObjectStore:
                 f"Dry-run CAS precondition failed for {remote_key!r}: expected absent, found ETag {existing['etag']!r}",
             )
         if if_match is not None:
-            if existing is None or _norm_etag(if_match) != _norm_etag(existing["etag"]):
+            if existing is None or not _strong_etags_match(if_match, existing["etag"]):
                 raise CatalogError(
                     "CATALOG-PUBLICATION-PRECONDITION",
                     f"Dry-run CAS precondition failed for {remote_key!r}: expected ETag {if_match!r}, "
@@ -3863,7 +3903,7 @@ def _verify_expected_prior(
                     "Expected present live CAS pointer, but live pointer is absent",
                 )
             exp_etag = expected_pointer_spec.get("etag")
-            if exp_etag is not None and _norm_etag(live_pointer_etag) != _norm_etag(exp_etag):
+            if exp_etag is not None and not _strong_etags_match(live_pointer_etag, exp_etag):
                 raise CatalogError(
                     "CATALOG-PUBLICATION-PRECONDITION",
                     f"Live CAS pointer ETag {live_pointer_etag!r} differs from plan precondition {exp_etag!r}",
@@ -3907,7 +3947,7 @@ def _verify_expected_prior(
             )
 
     if expected_prior_etag is not None:
-        if live_pointer_bytes is None or _norm_etag(live_pointer_etag) != _norm_etag(expected_prior_etag):
+        if live_pointer_bytes is None or not _strong_etags_match(live_pointer_etag, expected_prior_etag):
             raise CatalogError(
                 "CATALOG-PUBLICATION-PRIOR",
                 f"Live ETag is {live_pointer_etag or 'absent'}, not expected prior {expected_prior_etag!r}",

@@ -107,6 +107,7 @@ class _MockS3HttpServer:
         self.fail_anonymous_head_keys: dict[str, int] = {}
         self.redirect_head_keys: dict[str, str] = {}
         self.override_head_content_length: dict[str, int] = {}
+        self.override_head_etag: dict[str, str] = {}
         self.before_put_hook = None
         server_ref = self
 
@@ -169,7 +170,7 @@ class _MockS3HttpServer:
                     self._send(404)
                     return
                 raw, ctype = item
-                etag = f'"{hashlib.sha256(raw).hexdigest()}"'
+                etag = server_ref.override_head_etag.get(key, f'"{hashlib.sha256(raw).hexdigest()}"')
                 cl = server_ref.override_head_content_length.get(key, len(raw))
                 self._send(200, headers={"ETag": etag, "Content-Type": ctype, "Content-Length": str(cl)})
 
@@ -2847,5 +2848,208 @@ def test_ct_s1iv_streaming_file_digest_and_local_storage_range_reads(tmp_path: P
     assert meta["size"] == pq_info["size"]
     assert meta["sha256"] == pq_info["sha256"]
     assert dry_store.head_object(pq_key)["size"] == pq_info["size"]
+
+
+def test_ct_s1iv_strict_head_headers_and_strong_etag_normalization(tmp_path: Path) -> None:
+    """Reject missing/duplicate/non-ASCII Content-Length, duplicate ETag, HTTPException, and weak/malformed ETags."""
+    import socket
+    from blake3 import blake3
+
+    from ddk.publication import _no_redirect_http_head, _norm_etag, _strong_etags_match
+
+    # 1. _norm_etag and _strong_etags_match unit matrix
+    assert _norm_etag('"abc123"') == "abc123"
+    assert _norm_etag("abc123") == "abc123"
+    assert _norm_etag('  "abc-12"  ') == "abc-12"
+    assert _norm_etag("W-not-weak") == "W-not-weak"
+    # Weak ETags (RFC 9110) and malformed/double-quoted ETags must return None and never match
+    for bad in (None, "", "   ", '""', 'W/"abc"', 'w/"abc"', "W/abc", '""abc""', '"abc', 'abc"', 'a"b'):
+        assert _norm_etag(bad) is None, f"Expected None for {bad!r}"
+    assert _strong_etags_match('"abc123"', "abc123") is True
+    assert _strong_etags_match("abc123", '"abc123"') is True
+    assert _strong_etags_match('W/"abc123"', '"abc123"') is False
+    assert _strong_etags_match('W/"abc123"', 'W/"abc123"') is False
+    assert _strong_etags_match('w/"abc123"', "abc123") is False
+    assert _strong_etags_match('""abc123""', "abc123") is False
+    assert _strong_etags_match(None, 'W/"abc123"') is False
+    assert _strong_etags_match(None, None) is False
+
+    # 2. Wire-level _no_redirect_http_head checks over a raw loopback TCP socket
+    def _serve_once(raw_response: bytes) -> str:
+        srv_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv_sock.bind(("127.0.0.1", 0))
+        srv_sock.listen(1)
+        port = srv_sock.getsockname()[1]
+
+        def _worker() -> None:
+            try:
+                conn, _ = srv_sock.accept()
+                try:
+                    conn.settimeout(2.0)
+                    conn.recv(4096)
+                    if raw_response:
+                        conn.sendall(raw_response)
+                finally:
+                    conn.close()
+            finally:
+                srv_sock.close()
+
+        t = threading.Thread(target=_worker, daemon=True)
+        t.start()
+        return f"http://127.0.0.1:{port}/tables/items.parquet"
+
+    # 2a. Valid single ASCII Content-Length + single strong ETag succeeds
+    ok_url = _serve_once(b'HTTP/1.1 200 OK\r\nContent-Length: 42\r\nETag: "strong-42"\r\nConnection: close\r\n\r\n')
+    ok_head = _no_redirect_http_head(ok_url, allow_insecure_http=True)
+    assert ok_head["status"] == 200
+    assert ok_head["size"] == 42
+    assert ok_head["etag"] == '"strong-42"'
+
+    # 2b. Missing Content-Length -> CATALOG-REMOTE-INTEGRITY
+    missing_cl_url = _serve_once(b'HTTP/1.1 200 OK\r\nETag: "strong-42"\r\nConnection: close\r\n\r\n')
+    with pytest.raises(CatalogError) as missing_cl_exc:
+        _no_redirect_http_head(missing_cl_url, allow_insecure_http=True)
+    assert missing_cl_exc.value.code == "CATALOG-REMOTE-INTEGRITY"
+    assert "missing Content-Length" in str(missing_cl_exc.value)
+
+    # 2c. Duplicate identical Content-Length -> CATALOG-REMOTE-INTEGRITY
+    dup_same_cl_url = _serve_once(
+        b'HTTP/1.1 200 OK\r\nContent-Length: 42\r\nContent-Length: 42\r\nETag: "a"\r\nConnection: close\r\n\r\n'
+    )
+    with pytest.raises(CatalogError) as dup_same_exc:
+        _no_redirect_http_head(dup_same_cl_url, allow_insecure_http=True)
+    assert dup_same_exc.value.code == "CATALOG-REMOTE-INTEGRITY"
+    assert "duplicate Content-Length" in str(dup_same_exc.value)
+
+    # 2d. Duplicate conflicting Content-Length -> CATALOG-REMOTE-INTEGRITY
+    dup_diff_cl_url = _serve_once(
+        b'HTTP/1.1 200 OK\r\nContent-Length: 42\r\nContent-Length: 99\r\nETag: "a"\r\nConnection: close\r\n\r\n'
+    )
+    with pytest.raises(CatalogError) as dup_diff_exc:
+        _no_redirect_http_head(dup_diff_cl_url, allow_insecure_http=True)
+    assert dup_diff_exc.value.code == "CATALOG-REMOTE-INTEGRITY"
+    assert "duplicate Content-Length" in str(dup_diff_exc.value)
+
+    # 2e. Non-ASCII digit Content-Length (ISO-8859-1 "²" = 0xb2) -> CATALOG-REMOTE-INTEGRITY (not ValueError)
+    non_ascii_cl_url = _serve_once(
+        b'HTTP/1.1 200 OK\r\nContent-Length: \xb2\r\nETag: "a"\r\nConnection: close\r\n\r\n'
+    )
+    with pytest.raises(CatalogError) as non_ascii_exc:
+        _no_redirect_http_head(non_ascii_cl_url, allow_insecure_http=True)
+    assert non_ascii_exc.value.code == "CATALOG-REMOTE-INTEGRITY"
+    assert "invalid Content-Length" in str(non_ascii_exc.value)
+
+    # 2f. Duplicate ETag headers -> CATALOG-REMOTE-INTEGRITY
+    dup_etag_url = _serve_once(
+        b'HTTP/1.1 200 OK\r\nContent-Length: 42\r\nETag: "a"\r\nETag: "a"\r\nConnection: close\r\n\r\n'
+    )
+    with pytest.raises(CatalogError) as dup_etag_exc:
+        _no_redirect_http_head(dup_etag_url, allow_insecure_http=True)
+    assert dup_etag_exc.value.code == "CATALOG-REMOTE-INTEGRITY"
+    assert "duplicate ETag" in str(dup_etag_exc.value)
+
+    # 2g. Premature disconnect (http.client.RemoteDisconnected / HTTPException) -> CATALOG-REMOTE-IO
+    disconnect_url = _serve_once(b"")
+    with pytest.raises(CatalogError) as disc_exc:
+        _no_redirect_http_head(disconnect_url, allow_insecure_http=True)
+    assert disc_exc.value.code == "CATALOG-REMOTE-IO"
+
+    # 3. End-to-end verify_http_consumer_readback with pinned member["etag"]:
+    #    quoted vs unquoted strong ETag passes; weak W/"..." and double-quoted ""..."" fail closed (0 Parquet GETs)
+    tbl = pa.table({"id": ["E1", "E2"], "v": [1, 2]})
+    pq_info = _parquet_bytes_and_stats(tbl)
+    contract = _odcs_contract(
+        contract_id="urn:s1iv:contract:etag_test",
+        table_name="items",
+        columns=[
+            {"name": "id", "logicalType": "string", "physicalType": "string", "required": True},
+            {"name": "v", "logicalType": "integer", "physicalType": "int64", "required": True},
+        ],
+    )
+    with _MockS3HttpServer() as srv:
+        pq_key = "generations/items/etag01/items.parquet"
+        srv.seed(pq_key, pq_info["bytes"], content_type="application/vnd.apache.parquet")
+        adapter = CloudflareR2StorageAdapter(bucket="etag-bkt", public_base_url=srv.base_url)
+        dest = RemoteDestination(
+            owned_prefix="s3://etag-bkt/ddk",
+            properties={"public_base_url": srv.base_url},
+            release_prefix="ddk/releases",
+            pointer_key="ddk/current.json",
+        )
+        bundle = build_external_generation_bundle(
+            tables=[
+                ExternalTableSpec(
+                    table_name="items",
+                    contract=contract,
+                    members=(
+                        ExternalParquetObjectSpec(
+                            table_name="items",
+                            remote_key=pq_key,
+                            sha256=pq_info["sha256"],
+                            footer_sha256=pq_info["footer_sha256"],
+                            size=pq_info["size"],
+                            rows=pq_info["rows"],
+                        ),
+                    ),
+                )
+            ],
+            destination=dest,
+            output_dir=tmp_path / "etag_cat",
+            dataset="etag-ds",
+            expected_prior_release_id=None,
+            storage=adapter,
+            allow_insecure_http=True,
+        )
+        publish_and_verify_remote_publication(bundle, storage=adapter, allow_insecure_http=True)
+
+        ptr_doc = json.loads(srv.objects["ddk/current.json"][0].decode("utf-8"))
+        man_key = ptr_doc["release_manifest"]["remote_key"]
+        man_orig = json.loads(srv.objects[man_key][0].decode("utf-8"))
+        fetcher = _build_anonymous_http_fetcher(srv.base_url, allow_insecure_http=True)
+
+        def _pin_member_etag(pinned: str) -> None:
+            man_copy = json.loads(json.dumps(man_orig))
+            man_copy["logical_tables"][0]["members"][0]["etag"] = pinned
+            man_bytes = json.dumps(man_copy, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            ptr_copy = dict(ptr_doc)
+            ptr_copy["release_manifest"] = {
+                **ptr_doc["release_manifest"],
+                "size": len(man_bytes),
+                "sha256": hashlib.sha256(man_bytes).hexdigest(),
+                "blake3": blake3(man_bytes).hexdigest(),
+            }
+            ptr_bytes = json.dumps(ptr_copy, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            srv.seed(man_key, man_bytes, content_type="application/json")
+            srv.seed("ddk/current.json", ptr_bytes, content_type="application/json")
+
+        # 3a. Unquoted pinned strong ETag matches quoted server ETag (and vice versa)
+        _pin_member_etag(pq_info["sha256"])
+        srv.clear_requests()
+        rb_ok = verify_http_consumer_readback(fetcher, dest, allow_insecure_http=True)
+        assert rb_ok["verified_members"][0]["verification"] == "head"
+        assert not any(r["method"] == "GET" and r["key"] == pq_key for r in srv.requests)
+
+        # 3b. Weak server ETag W/"<sha256>" fails closed against strong pinned ETag
+        srv.override_head_etag[pq_key] = f'W/"{pq_info["sha256"]}"'
+        srv.clear_requests()
+        with pytest.raises(CatalogError) as weak_exc:
+            verify_http_consumer_readback(fetcher, dest, allow_insecure_http=True)
+        assert weak_exc.value.code == "CATALOG-REMOTE-INTEGRITY"
+        assert not any(r["method"] == "GET" and r["key"] == pq_key for r in srv.requests)
+
+        # 3c. Weak server ETag ALSO fails closed even if manifest pinned W/"<sha256>"
+        _pin_member_etag(f'W/"{pq_info["sha256"]}"')
+        with pytest.raises(CatalogError) as both_weak_exc:
+            verify_http_consumer_readback(fetcher, dest, allow_insecure_http=True)
+        assert both_weak_exc.value.code == "CATALOG-REMOTE-INTEGRITY"
+
+        # 3d. Double-quoted server ETag ""..."" fails closed (no greedy quote stripping)
+        _pin_member_etag(pq_info["sha256"])
+        srv.override_head_etag[pq_key] = f'""{pq_info["sha256"]}""'
+        with pytest.raises(CatalogError) as dbl_quote_exc:
+            verify_http_consumer_readback(fetcher, dest, allow_insecure_http=True)
+        assert dbl_quote_exc.value.code == "CATALOG-REMOTE-INTEGRITY"
+
 
 
