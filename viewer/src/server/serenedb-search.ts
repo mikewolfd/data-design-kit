@@ -153,6 +153,7 @@ export class SereneDbSearchClient implements SearchEnginePort {
   private buildHeaders(hasJsonBody: boolean): Record<string, string> {
     const headers: Record<string, string> = {
       accept: 'application/json',
+      'user-agent': 'ddk-viewer/0.1',
     };
     if (hasJsonBody) {
       headers['content-type'] = 'application/json; charset=utf-8';
@@ -246,13 +247,23 @@ export class SereneDbSearchClient implements SearchEnginePort {
 
   private buildCatalogMaps(snapshot: CatalogSnapshot | undefined, audience: CatalogAudience) {
     const sourceToAlias = new Map<string, string>();
+    const aliasToSourceId = new Map<string, string>();
     const datasetIdByAlias = new Map<string, string>();
     const pkByAlias = new Map<string, { name: string; logicalType?: string }[]>();
     const allowedByAlias = new Map<string, Set<string> | null>();
+    const extraSnippetFieldsByAlias = new Map<string, Set<string>>();
     const versionByAlias = new Map<string, string>();
 
     if (!snapshot) {
-      return { sourceToAlias, datasetIdByAlias, pkByAlias, allowedByAlias, versionByAlias };
+      return {
+        sourceToAlias,
+        aliasToSourceId,
+        datasetIdByAlias,
+        pkByAlias,
+        allowedByAlias,
+        extraSnippetFieldsByAlias,
+        versionByAlias,
+      };
     }
 
     const catalog = snapshot.catalog as any;
@@ -300,7 +311,58 @@ export class SereneDbSearchClient implements SearchEnginePort {
       }
     }
 
-    return { sourceToAlias, datasetIdByAlias, pkByAlias, allowedByAlias, versionByAlias };
+    const extSourceMap = (catalog.extensions as Record<string, any> | undefined)?.['urn:ddk:search:source-map'];
+    const regSourceMap = snapshot.searchSourceMap;
+    for (const rawMap of [extSourceMap, regSourceMap]) {
+      if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) continue;
+      for (const [rawSourceId, entry] of Object.entries(rawMap)) {
+        const sourceId = rawSourceId.trim();
+        if (!sourceId) continue;
+        const targetRef =
+          typeof entry === 'string'
+            ? entry.trim()
+            : entry && typeof entry === 'object' && typeof (entry as any).dataset === 'string'
+              ? String((entry as any).dataset).trim()
+              : '';
+        if (!targetRef) continue;
+        const matchedDataset = (catalog.datasets ?? []).find(
+          (d: any) => d.alias === targetRef || d.id === targetRef,
+        );
+        if (!matchedDataset) continue;
+        const targetAlias = String(matchedDataset.alias);
+        sourceToAlias.set(sourceId, targetAlias);
+        try {
+          sourceToAlias.set(normalizeSereneDbSourceId(sourceId), targetAlias);
+        } catch {
+          // Ignore non-normalizeable raw IDs while still keeping exact match
+        }
+        if (!aliasToSourceId.has(targetAlias)) {
+          aliasToSourceId.set(targetAlias, sourceId);
+        }
+        if (entry && typeof entry === 'object' && Array.isArray((entry as any).allowSnippetFields)) {
+          let extraSet = extraSnippetFieldsByAlias.get(targetAlias);
+          if (!extraSet) {
+            extraSet = new Set<string>();
+            extraSnippetFieldsByAlias.set(targetAlias, extraSet);
+          }
+          for (const fieldName of (entry as any).allowSnippetFields) {
+            if (typeof fieldName === 'string' && fieldName.trim()) {
+              extraSet.add(fieldName.trim());
+            }
+          }
+        }
+      }
+    }
+
+    return {
+      sourceToAlias,
+      aliasToSourceId,
+      datasetIdByAlias,
+      pkByAlias,
+      allowedByAlias,
+      extraSnippetFieldsByAlias,
+      versionByAlias,
+    };
   }
 
   private buildWirePayload(input: SereneDbSearchRequestInput, datasetSourceId?: string): Record<string, unknown> {
@@ -318,7 +380,6 @@ export class SereneDbSearchClient implements SearchEnginePort {
     }
     const payload: Record<string, unknown> = {
       query: String(input.query ?? ''),
-      identifier: input.identifier ?? null,
       limit,
       page,
       sort: String(input.sort ?? 'relevance'),
@@ -328,6 +389,10 @@ export class SereneDbSearchClient implements SearchEnginePort {
       date_to: input.date_to ?? null,
       filters,
     };
+    const trimmedIdentifier = typeof input.identifier === 'string' ? input.identifier.trim() : '';
+    if (trimmedIdentifier) {
+      payload.identifier = trimmedIdentifier;
+    }
     if (input.date_field) payload.date_field = input.date_field;
     if (input.include_descendants) payload.include_descendants = input.include_descendants;
     if (input.missing_filters) payload.missing_filters = input.missing_filters;
@@ -346,10 +411,15 @@ export class SereneDbSearchClient implements SearchEnginePort {
   ): Promise<Record<string, unknown>> {
     const snapshot = options.snapshot;
     const audience = options.audience ?? snapshot?.audience ?? 'public';
-    const { sourceToAlias, datasetIdByAlias, pkByAlias, allowedByAlias, versionByAlias } = this.buildCatalogMaps(
-      snapshot,
-      audience,
-    );
+    const {
+      sourceToAlias,
+      aliasToSourceId,
+      datasetIdByAlias,
+      pkByAlias,
+      allowedByAlias,
+      extraSnippetFieldsByAlias,
+      versionByAlias,
+    } = this.buildCatalogMaps(snapshot, audience);
 
     let datasetSourceId: string | undefined;
     if (request.dataset) {
@@ -359,7 +429,9 @@ export class SereneDbSearchClient implements SearchEnginePort {
       if (snapshot && !targetAlias) {
         throw new SearchServiceError('unknown_dataset', `Dataset ${request.dataset} is not disclosed in this catalog.`, 404);
       }
-      if (targetAlias) datasetSourceId = normalizeSereneDbSourceId(targetAlias);
+      if (targetAlias) {
+        datasetSourceId = aliasToSourceId.get(targetAlias) ?? normalizeSereneDbSourceId(targetAlias);
+      }
     }
 
     const callerPinnedCv = Boolean(request.configVersion);
@@ -393,6 +465,7 @@ export class SereneDbSearchClient implements SearchEnginePort {
         const alias = sourceToAlias.get(sid);
         if (!alias) continue;
         const allowed = allowedByAlias.get(alias);
+        const extraSnippets = extraSnippetFieldsByAlias.get(alias);
         if (allowed) {
           if (hit.facets && typeof hit.facets === 'object') {
             hit.facets = Object.fromEntries(Object.entries(hit.facets).filter(([k]) => allowed.has(k)));
@@ -400,7 +473,13 @@ export class SereneDbSearchClient implements SearchEnginePort {
           if (hit.dates && typeof hit.dates === 'object') {
             hit.dates = Object.fromEntries(Object.entries(hit.dates).filter(([k]) => allowed.has(k)));
           }
-          if (hit.snippet && typeof hit.snippet === 'object' && typeof hit.snippet.field === 'string' && !allowed.has(hit.snippet.field)) {
+          if (
+            hit.snippet &&
+            typeof hit.snippet === 'object' &&
+            typeof hit.snippet.field === 'string' &&
+            !allowed.has(hit.snippet.field) &&
+            !extraSnippets?.has(hit.snippet.field)
+          ) {
             hit.snippet = { text: '', highlights: [], redacted: true };
           }
         }
@@ -437,7 +516,7 @@ export class SereneDbSearchClient implements SearchEnginePort {
   ): Promise<Record<string, unknown>> {
     const snapshot = options.snapshot;
     const audience = options.audience ?? snapshot?.audience ?? 'public';
-    const { allowedByAlias } = this.buildCatalogMaps(snapshot, audience);
+    const { aliasToSourceId, allowedByAlias } = this.buildCatalogMaps(snapshot, audience);
 
     let targetAlias: string | undefined;
     let datasetSourceId: string | undefined;
@@ -448,7 +527,9 @@ export class SereneDbSearchClient implements SearchEnginePort {
       if (snapshot && !targetAlias) {
         throw new SearchServiceError('unknown_dataset', `Dataset ${request.dataset} is not disclosed in this catalog.`, 404);
       }
-      if (targetAlias) datasetSourceId = normalizeSereneDbSourceId(targetAlias);
+      if (targetAlias) {
+        datasetSourceId = aliasToSourceId.get(targetAlias) ?? normalizeSereneDbSourceId(targetAlias);
+      }
     }
 
     const callerPinnedCv = Boolean(request.configVersion);

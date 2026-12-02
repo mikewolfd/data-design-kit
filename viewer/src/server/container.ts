@@ -147,6 +147,7 @@ export function createPlatformContainer(
       registrations,
       audience,
       searchEngine.isConfigured(),
+      options.fetchImpl,
     );
 
   return {

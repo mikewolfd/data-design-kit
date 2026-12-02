@@ -16,6 +16,7 @@ import { fail, sha256HexWeb, ViewerError } from './shared';
 
 const asciiDecoder = new TextDecoder('ascii');
 const utf8Encoder = new TextEncoder();
+const DDK_VIEWER_USER_AGENT = 'ddk-viewer/0.1';
 
 function encodeBase64Web(bytes: Uint8Array): string {
   const g = globalThis as any;
@@ -661,6 +662,7 @@ class HttpRangeSession implements RangeReaderSession {
     const headers: Record<string, string> = {
       Range: `bytes=${start}-${endIncl}`,
       'Accept-Encoding': 'identity',
+      'User-Agent': DDK_VIEWER_USER_AGENT,
     };
     if (this.ifMatchHeader) {
       headers['If-Match'] = this.ifMatchHeader;
@@ -725,7 +727,9 @@ class HttpRangeSession implements RangeReaderSession {
       this.checkLimits(0);
       this.rangeRequests++;
       let resp: Response;
-      const headHeaders: Record<string, string> = {};
+      const headHeaders: Record<string, string> = {
+        'User-Agent': DDK_VIEWER_USER_AGENT,
+      };
       if (this.ifMatchHeader) headHeaders['If-Match'] = this.ifMatchHeader;
       try {
         resp = await fetch(this.url, {
@@ -994,6 +998,75 @@ function compareMatchedRows(
   return a.rowIdx - b.rowIdx;
 }
 
+interface ByteSpan {
+  start: number;
+  end: number;
+}
+
+const PREFETCH_GAP_BYTES = 65_536;
+const PREFETCH_MAX_SPAN_BYTES = 4 * 1024 * 1024;
+const PREFETCH_MAX_TOTAL_BYTES = 12 * 1024 * 1024;
+
+function mergeByteSpans(spans: ByteSpan[]): ByteSpan[] {
+  if (spans.length === 0) return [];
+  const sorted = [...spans].sort((a, b) => a.start - b.start || a.end - b.end);
+  const merged: ByteSpan[] = [{ ...sorted[0]! }];
+  for (let i = 1; i < sorted.length; i++) {
+    const next = sorted[i]!;
+    const cur = merged[merged.length - 1]!;
+    const newEnd = Math.max(cur.end, next.end);
+    if (next.start - cur.end <= PREFETCH_GAP_BYTES && newEnd - cur.start <= PREFETCH_MAX_SPAN_BYTES) {
+      cur.end = newEnd;
+    } else {
+      merged.push({ ...next });
+    }
+  }
+  return merged;
+}
+
+async function prefetchRowGroupSpans(
+  session: RangeReaderSession,
+  rg: FileMetaData['row_groups'][number],
+  neededCols: readonly string[],
+  maxBytesRemaining: number,
+  fileSize: number,
+): Promise<void> {
+  if (fileSize <= 0 || maxBytesRemaining <= 0) return;
+  const needed = new Set(neededCols);
+  const indexSpans: ByteSpan[] = [];
+  const dataSpans: ByteSpan[] = [];
+
+  for (const col of rg.columns ?? []) {
+    const rootName = col.meta_data?.path_in_schema?.[0];
+    if (!rootName || !needed.has(rootName)) continue;
+    const meta = col.meta_data;
+    if (meta) {
+      const dictOff = Number(meta.dictionary_page_offset ?? 0);
+      const dataOff = Number(meta.data_page_offset ?? 0);
+      const colStart = dictOff > 0 && dataOff > 0 ? Math.min(dictOff, dataOff) : dictOff > 0 ? dictOff : dataOff;
+      const colSize = Number(meta.total_compressed_size ?? 0);
+      const colEnd = Math.min(fileSize, colStart + colSize);
+      if (Number.isFinite(colStart) && Number.isFinite(colEnd) && colStart >= 0 && colEnd > colStart) {
+        dataSpans.push({ start: colStart, end: colEnd });
+      }
+    }
+    const offStart = Number(col.offset_index_offset ?? 0);
+    const offLen = Number(col.offset_index_length ?? 0);
+    const offEnd = Math.min(fileSize, offStart + offLen);
+    if (Number.isFinite(offStart) && Number.isFinite(offEnd) && offStart > 0 && offLen > 0 && offEnd > offStart) {
+      indexSpans.push({ start: offStart, end: offEnd });
+    }
+  }
+
+  let budget = Math.min(PREFETCH_MAX_TOTAL_BYTES, maxBytesRemaining);
+  for (const span of [...mergeByteSpans(indexSpans), ...mergeByteSpans(dataSpans)]) {
+    const len = span.end - span.start;
+    if (len <= 0 || len > PREFETCH_MAX_SPAN_BYTES || len > budget) continue;
+    await session.readRange(span.start, len);
+    budget -= len;
+  }
+}
+
 export async function queryRemoteParquetShards(options: RemoteReadOptions): Promise<RemoteReadOutput> {
   const telemetry: RemoteReadTelemetry = {
     rangeRequests: 0,
@@ -1182,6 +1255,23 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
           continue;
         }
 
+        const startLocalIdx = unfilteredSliceMode ? Math.max(0, offset - skippedBeforeWindow) : 0;
+        const remainingNeeded = unfilteredSliceMode ? Math.max(0, options.limit - matched.length) : rgRows;
+        const effectiveRowStart = unfilteredSliceMode ? rgRowStart + startLocalIdx : rgRowStart;
+        const effectiveRowEnd = unfilteredSliceMode
+          ? Math.min(rgRowEnd, effectiveRowStart + remainingNeeded)
+          : rgRowEnd;
+
+        if (filters.length === 0) {
+          await prefetchRowGroupSpans(
+            session,
+            rg,
+            neededCols,
+            maxBytes - telemetry.bytesFetched - session.bytesFetched,
+            session.fileSize,
+          );
+        }
+
         let rgPagesScanned = 0;
         const rawRows = await parquetReadObjects({
           file: asyncBuf,
@@ -1191,8 +1281,8 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
           parsers: EXACT_PARQUET_PARSERS,
           columns: neededCols,
           ...(pushdownFilter ? { filter: pushdownFilter } : {}),
-          rowStart: rgRowStart,
-          rowEnd: rgRowEnd,
+          rowStart: effectiveRowStart,
+          rowEnd: effectiveRowEnd,
           useOffsetIndex: true,
           usePageIndex: true,
           useBloomFilters: true,
@@ -1209,14 +1299,14 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
         telemetry.rowGroupsScanned++;
         telemetry.pagesScanned += rgPagesScanned;
 
-        const startLocalIdx = unfilteredSliceMode ? Math.max(0, offset - skippedBeforeWindow) : 0;
         if (unfilteredSliceMode) {
           totalMatchedSoFar += startLocalIdx;
           skippedBeforeWindow += startLocalIdx;
         }
 
-        for (let localIdx = startLocalIdx; localIdx < rawRows.length; localIdx++) {
+        for (let localIdx = 0; localIdx < rawRows.length; localIdx++) {
           const rawRow = rawRows[localIdx]!;
+          const physicalRowIdx = effectiveRowStart + localIdx;
           const rowCache = new Map<string, { exact: ExactValue; comp: ComparableValue }>();
           const decodeCol = (colName: string) => {
             let entry = rowCache.get(colName);
@@ -1254,12 +1344,12 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
               for (const pCol of projCols) {
                 projected[pCol] = decodeCol(pCol).exact;
               }
-              matched.push({ shardIdx, rowIdx: rgRowStart + localIdx, projected, sortComps: [] });
+              matched.push({ shardIdx, rowIdx: physicalRowIdx, projected, sortComps: [] });
             }
             if (matched.length >= options.limit) {
               if (unfilteredSliceMode) {
                 const moreExist =
-                  localIdx + 1 < rawRows.length ||
+                  effectiveRowStart + localIdx + 1 < rgRowEnd ||
                   metadata.row_groups.slice(rgIdx + 1).some((r) => Number(r.num_rows) > 0) ||
                   shardIdx + 1 < options.shards.length;
                 earlyExit = moreExist;
@@ -1280,7 +1370,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
             projected[pCol] = decodeCol(pCol).exact;
           }
           const sortComps = sort.map((s) => decodeCol(s.column).comp);
-          matched.push({ shardIdx, rowIdx: rgRowStart + localIdx, projected, sortComps });
+          matched.push({ shardIdx, rowIdx: physicalRowIdx, projected, sortComps });
           if (sortedMode && matched.length >= Math.max(sortTopK * 2, 256)) {
             trimSortedCandidates();
           }

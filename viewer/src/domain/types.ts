@@ -397,6 +397,10 @@ export type CatalogListResult = {
   catalogs: CatalogSummary[];
   unavailable: { id: string; code: string; reason: string }[];
 };
+export type SearchSourceMapTarget = {
+  dataset: string;
+  allowSnippetFields?: string[];
+};
 export type CatalogSnapshot = CatalogSummary & {
   catalog: Catalog;
   report: CatalogReport;
@@ -414,6 +418,7 @@ export type CatalogSnapshot = CatalogSummary & {
     reason?: string;
   };
   definitions: Record<string, CatalogField>;
+  searchSourceMap?: Record<string, SearchSourceMapTarget>;
   sourceGaps?: SourceGapRecord[];
   availabilitySummaries?: Record<string, AvailabilitySummary>;
 };
