@@ -449,6 +449,7 @@ def test_publish_and_verify_remote_publication_gates_and_idempotency(tmp_path):
         publish_fn=fake_publish,
         fetch_public_object=remote.fetch_object,
         declared_schemas={"documents": schema},
+        verify_member_bytes=True,
         receipt_out_dir=pub1_out,
     )
     assert r1["status"] == "published_public_readback"
@@ -465,10 +466,23 @@ def test_publish_and_verify_remote_publication_gates_and_idempotency(tmp_path):
         publish_fn=fake_publish,
         fetch_public_object=remote.fetch_object,
         declared_schemas={"documents": schema},
+        verify_member_bytes=True,
     )
     assert r1_rerun["status"] == "already_published_public_readback"
     assert r1_rerun["wrote"] is False
     assert len(publish_calls) == 1
+
+    # Default verify_member_bytes=False rerun over DryRunObjectStore verifies via HEAD (0 Parquet body GETs)
+    r1_head = publish_and_verify_remote_publication(
+        plan1,
+        destination=dest,
+        publish_fn=fake_publish,
+        fetch_public_object=remote.fetch_object,
+    )
+    assert r1_head["status"] == "already_published_public_readback"
+    assert r1_head["wrote"] is False
+    assert r1_head["verified_members"][0]["verification"] == "head"
+    assert r1_head["public_bytes_read"] < r1["public_bytes_read"]
 
     # Attempting to publish plan2 without prior expectation when live exists must fail before write
     plan2_no_prior, _, _ = _synthetic_catalog_and_plan(
@@ -518,6 +532,7 @@ def test_publish_and_verify_remote_publication_gates_and_idempotency(tmp_path):
             fetch_public_object=remote.fetch_object,
             expected_prior_release_id=plan1.release_id,
             declared_schemas={"documents": schema},
+            verify_member_bytes=True,
             receipt_out_dir=bad_receipt_dir,
         )
     assert not bad_receipt_dir.exists()
@@ -828,6 +843,7 @@ def test_end_to_end_docspec_dry_run_publish_and_schema_readback(tmp_path):
             publisher=publisher,
             fetch_public_object=lambda rel: harness.fetch_http_object("guard-bucket", rel),
             declared_schemas=declared,
+            verify_member_bytes=True,
             secret_env=secret_values,
         )
         assert pub["status"] == "published_public_readback"
@@ -841,6 +857,7 @@ def test_end_to_end_docspec_dry_run_publish_and_schema_readback(tmp_path):
             expected_etag=pub["etag"],
             expected_release_id=plan.release_id,
             declared_schemas=declared,
+            verify_member_bytes=True,
         )
         assert direct["verified_schemas"]["docs"]["files_checked"] == 1
         assert direct["public_bytes_read"] == pub["public_bytes_read"]

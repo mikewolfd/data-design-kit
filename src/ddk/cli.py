@@ -118,7 +118,17 @@ def _parser():
     ext_mode.add_argument("--dry-run", action="store_true", help="Verify CAS and parity against storage without uploads")
     ext_mode.add_argument("--publish", action="store_true", help="Upload DDK metadata, verify readback, and advance pointer")
     ext_cmd.add_argument("--skip-schema-parity", action="store_true", help="Skip Parquet footer schema parity check")
-    ext_cmd.add_argument("--skip-member-bytes", action="store_true", help="Skip full-body member byte downloads during readback")
+    ext_verify = ext_cmd.add_mutually_exclusive_group()
+    ext_verify.add_argument(
+        "--verify-member-bytes",
+        action="store_true",
+        help="Download and digest-verify full Parquet member bytes during readback (deep audit; default uses HEAD)",
+    )
+    ext_verify.add_argument(
+        "--skip-member-bytes",
+        action="store_true",
+        help="Skip full-body member byte downloads during readback (default; kept for compatibility)",
+    )
     ext_cmd.add_argument("--allow-insecure-http", action="store_true")
     ext_cmd.add_argument("--format", choices=("json", "human"), default="json")
     ext_cmd.add_argument("--severity", choices=("error", "warning", "info"), action="append")
@@ -435,7 +445,7 @@ def _run_publish_external_cli(args):
                 storage=storage,
                 expected_prior_release_id=exp_prior,
                 verify_schema_parity=not args.skip_schema_parity,
-                verify_member_bytes=not args.skip_member_bytes,
+                verify_member_bytes=bool(args.verify_member_bytes),
                 allow_insecure_http=args.allow_insecure_http,
             )
         else:

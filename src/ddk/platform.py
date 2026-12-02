@@ -10,7 +10,7 @@ at the composition root.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from hashlib import sha256
+from hashlib import file_digest, sha256
 import os
 from pathlib import Path
 from typing import Any, Callable, Protocol, runtime_checkable
@@ -304,7 +304,8 @@ class LocalFilesystemStorageAdapter:
         return candidate
 
     def _etag(self, path: Path) -> str:
-        return f'"{sha256(path.read_bytes()).hexdigest()}"'
+        with path.open("rb") as fh:
+            return f'"{file_digest(fh, "sha256").hexdigest()}"'
 
     def get_bytes(
         self,
@@ -318,11 +319,14 @@ class LocalFilesystemStorageAdapter:
             raise CatalogError("CATALOG-OBJECT-MISSING", f"Local object {key!r} not found.")
         if if_match and self._etag(path) != if_match:
             raise CatalogError("CATALOG-UPSTREAM-MUTATED", f"Local object {key!r} ETag mismatch.")
-        raw = path.read_bytes()
         if byte_range is not None:
             start, end_inclusive = byte_range
-            return raw[start : end_inclusive + 1]
-        return raw
+            if start < 0 or end_inclusive < start:
+                raise CatalogError("CATALOG-STORAGE-RANGE", f"Invalid byte_range {byte_range!r}")
+            with path.open("rb") as fh:
+                fh.seek(start)
+                return fh.read(end_inclusive - start + 1)
+        return path.read_bytes()
 
     def head_object(self, key: str) -> dict[str, Any]:
         path = self._resolve(key)
