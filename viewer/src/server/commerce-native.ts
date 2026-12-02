@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { readdir, realpath } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -166,7 +167,7 @@ export async function createCommerceAdapter(options?: {
       options?.docspecBinary ?? process.env.DDK_VIEWER_DOCSPEC_BINARY ?? DEFAULT_DOCSPEC_BINARY,
     docspecSha256:
       options?.docspecSha256 ?? process.env.DDK_VIEWER_DOCSPEC_SHA256 ?? DEFAULT_DOCSPEC_SHA256,
-    permittedRoots: [CAPTURE, capture.sourceRoot],
+    permittedRoots: existsSync(capture.sourceRoot) ? [CAPTURE, capture.sourceRoot] : [CAPTURE],
     supportedDatasetIds: commerceScope.datasetIds,
     supportedRecipeIds: commerceScope.recipeIds,
     description: commerceScope.description,
