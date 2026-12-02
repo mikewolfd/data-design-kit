@@ -16,7 +16,7 @@ jobs:
   docspec:
     name: Build & Cache DocSpec Linux Binary
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - name: Restore cached DocSpec binary
         id: docspec-cache
@@ -44,7 +44,7 @@ jobs:
           fi
           mkdir -p "$HOME/.cache/docspec-ci"
           cd _docspec-rs
-          cargo build --locked --release --features remote,substrait --bin docspec
+          CARGO_PROFILE_RELEASE_DEBUG=0 cargo build --locked --release --features remote,substrait --bin docspec
           cp target/release/docspec "$HOME/.cache/docspec-ci/docspec"
           strip "$HOME/.cache/docspec-ci/docspec"
           chmod +x "$HOME/.cache/docspec-ci/docspec"
