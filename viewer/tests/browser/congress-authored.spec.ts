@@ -9,6 +9,7 @@ const captureDirectory = process.env.DDK_VIEWER_CAPTURE_DIR || 'work/browser-cap
 // query response is intercepted and no native producer is invoked.
 async function congress(request: any) {
   const response = await request.get(`/api/catalogs/${catalogId}`);
+  test.skip(response.status() === 404, `${catalogId} is not enabled`);
   expect(response.ok()).toBe(true);
   const snapshot = await response.json();
   expect(snapshot.audience).toBe('local');

@@ -9,31 +9,121 @@ on:
 permissions:
   contents: read
 
+env:
+  DOCSPEC_RS_REV: 6e520c2c9941e802b4eda978d22fe8785c69c91e
+
 jobs:
+  docspec:
+    name: Build & Cache DocSpec Linux Binary
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Restore cached DocSpec binary
+        id: docspec-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/docspec-ci
+          key: docspec-linux-amd64-${{ env.DOCSPEC_RS_REV }}-v1
+
+      - name: Checkout Formspec-Labs/docspec-rs
+        if: steps.docspec-cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          repository: Formspec-Labs/docspec-rs
+          ref: ${{ env.DOCSPEC_RS_REV }}
+          path: _docspec-rs
+          persist-credentials: false
+
+      - name: Build and strip DocSpec Linux binary
+        if: steps.docspec-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.cache/docspec-ci"
+          cd _docspec-rs
+          cargo build --locked --release --features remote --bin docspec
+          cp target/release/docspec "$HOME/.cache/docspec-ci/docspec"
+          strip "$HOME/.cache/docspec-ci/docspec"
+          chmod +x "$HOME/.cache/docspec-ci/docspec"
+          sha256sum "$HOME/.cache/docspec-ci/docspec" | awk '{print $1}' > "$HOME/.cache/docspec-ci/docspec.sha256"
+
+      - name: Save DocSpec binary cache
+        if: steps.docspec-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/docspec-ci
+          key: docspec-linux-amd64-${{ env.DOCSPEC_RS_REV }}-v1
+
+      - name: Smoke-check DocSpec binary
+        run: |
+          set -euo pipefail
+          chmod +x "$HOME/.cache/docspec-ci/docspec"
+          "$HOME/.cache/docspec-ci/docspec" inspect-external --help >/dev/null
+          echo "DocSpec SHA-256: $(cat "$HOME/.cache/docspec-ci/docspec.sha256")"
+
   python:
     name: Python Core, Cloudflare DI & SereneDB Adapter
-    runs-on: ubuntu-latest
+    needs: [docspec]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          filter: blob:none
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/docspec-ci
+          key: docspec-linux-amd64-${{ env.DOCSPEC_RS_REV }}-v1
+          fail-on-cache-miss: true
+      - name: Configure DocSpec environment
+        run: |
+          set -euo pipefail
+          chmod +x "$HOME/.cache/docspec-ci/docspec"
+          sha=$(cat "$HOME/.cache/docspec-ci/docspec.sha256")
+          {
+            echo "DDK_DOCSPEC_BINARY=$HOME/.cache/docspec-ci/docspec"
+            echo "DDK_DOCSPEC_SHA256=$sha"
+            echo "DDK_VIEWER_DOCSPEC_BINARY=$HOME/.cache/docspec-ci/docspec"
+            echo "DDK_VIEWER_DOCSPEC_SHA256=$sha"
+          } >> "$GITHUB_ENV"
+      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
+        with:
+          enable-cache: true
+          python-version: '3.12'
+      - run: uv sync --frozen --extra dev --extra conformance
+      - name: Run Python test suite
+        run: uv run --no-sync pytest tests/ -p no:cacheprovider -q
+
+  viewer:
+    name: Viewer Unit Tests, Cloudflare Worker Build & Node Build
+    needs: [docspec]
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           filter: blob:none
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/docspec-ci
+          key: docspec-linux-amd64-${{ env.DOCSPEC_RS_REV }}-v1
+          fail-on-cache-miss: true
       - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
         with:
           enable-cache: true
           python-version: '3.12'
       - run: uv sync --frozen
-      - name: Run Python test suite
-        run: uv run pytest tests/ -p no:cacheprovider -q
-
-  viewer:
-    name: Viewer Unit Tests, Cloudflare Worker Build & Node Build
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
-        with:
-          filter: blob:none
+      - name: Configure DocSpec & Python test environment
+        run: |
+          set -euo pipefail
+          chmod +x "$HOME/.cache/docspec-ci/docspec"
+          sha=$(cat "$HOME/.cache/docspec-ci/docspec.sha256")
+          {
+            echo "DDK_DOCSPEC_BINARY=$HOME/.cache/docspec-ci/docspec"
+            echo "DDK_DOCSPEC_SHA256=$sha"
+            echo "DDK_VIEWER_DOCSPEC_BINARY=$HOME/.cache/docspec-ci/docspec"
+            echo "DDK_VIEWER_DOCSPEC_SHA256=$sha"
+            echo "DDK_TEST_PYTHON=${{ github.workspace }}/.venv/bin/python"
+          } >> "$GITHUB_ENV"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
@@ -41,7 +131,7 @@ jobs:
           cache-dependency-path: viewer/package-lock.json
       - run: npm --prefix viewer ci
       - name: Run Viewer TypeScript unit tests (Cloudflare R2 + DigitalOcean SereneDB DI)
-        run: npm --prefix viewer test
+        run: npm --prefix viewer test -- --test-concurrency=2
       - name: Build default Cloudflare Worker bundle
         run: npm --prefix viewer run build
       - name: Build Node standalone bundle
@@ -49,12 +139,29 @@ jobs:
 
   browser:
     name: Viewer Playwright Accessibility & UI Suite
-    runs-on: ubuntu-latest
+    needs: [docspec]
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           filter: blob:none
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/docspec-ci
+          key: docspec-linux-amd64-${{ env.DOCSPEC_RS_REV }}-v1
+          fail-on-cache-miss: true
+      - name: Configure DocSpec environment
+        run: |
+          set -euo pipefail
+          chmod +x "$HOME/.cache/docspec-ci/docspec"
+          sha=$(cat "$HOME/.cache/docspec-ci/docspec.sha256")
+          {
+            echo "DDK_DOCSPEC_BINARY=$HOME/.cache/docspec-ci/docspec"
+            echo "DDK_DOCSPEC_SHA256=$sha"
+            echo "DDK_VIEWER_DOCSPEC_BINARY=$HOME/.cache/docspec-ci/docspec"
+            echo "DDK_VIEWER_DOCSPEC_SHA256=$sha"
+          } >> "$GITHUB_ENV"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
@@ -63,8 +170,16 @@ jobs:
       - run: npm --prefix viewer ci
       - run: npx --prefix viewer playwright install --with-deps chromium
       - run: npm --prefix viewer run build:node
-      - name: Run Playwright browser suite
+      - name: Run Playwright browser suite (public audience)
         working-directory: viewer
         env:
           PLAYWRIGHT_AUTO_SERVER: '1'
+          DDK_VIEWER_APPLICATIONS: spicy-regs,congress
         run: npx playwright test
+      - name: Run Playwright browser suite (local native owners)
+        working-directory: viewer
+        env:
+          PLAYWRIGHT_AUTO_SERVER: '1'
+          DDK_VIEWER_AUDIENCE: local
+          DDK_VIEWER_APPLICATIONS: congress-authored,commerce-native
+        run: npx playwright test tests/browser/congress-authored.spec.ts tests/browser/recorded-acceptance.spec.ts tests/browser/owner-commerce.spec.ts
