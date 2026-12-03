@@ -146,6 +146,8 @@ function validateStructure(raw: any, report: any, lock: any) {
       (row: any) =>
         !versionIds.has(row.version) ||
         !['available', 'unavailable', 'unknown'].includes(row.availability) ||
+        (row.sourceMode !== undefined &&
+          !['pinned', 'live_external'].includes(row.sourceMode)) ||
         (row.members !== undefined &&
           (!Array.isArray(row.members) ||
             row.members.some(
@@ -153,7 +155,9 @@ function validateStructure(raw: any, report: any, lock: any) {
                 !isObject(member) ||
                 typeof member.path !== 'string' ||
                 !member.path ||
-                !digest(member.sha256) ||
+                (member.sha256 !== undefined
+                  ? !digest(member.sha256)
+                  : row.sourceMode !== 'live_external') ||
                 (member.partitionValues !== undefined &&
                   (!isObject(member.partitionValues) ||
                     Array.isArray(member.partitionValues) ||

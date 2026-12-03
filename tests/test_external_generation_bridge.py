@@ -25,6 +25,8 @@ from ddk.catalog_access import (
     CatalogError,
     _HttpRangeParquetFile,
     _resolve_representation_sources,
+    serve_catalog_browse,
+    serve_catalog_read,
 )
 from ddk.catalog_delivery import load_catalog_artifacts
 from ddk.catalog_mcp import CatalogMcpServer
@@ -3211,6 +3213,614 @@ def test_partitioned_external_table_preserves_partition_values_and_validates_sch
         )
         assert len(resolved_sources) == 1
         assert resolved_sources[0]["url"] == single_rep["members"][0]["path"]
+
+
+def test_catalog_schema_source_mode_conditional_member_sha256() -> None:
+    src_ref = {"uri": "https://example.org/c.json", "sha256": "a" * 64}
+    base_doc = {
+        "kind": "catalog",
+        "specVersion": "0.1",
+        "version": "0.1.0",
+        "id": "urn:test:cat:sourcemode",
+        "project": {"id": "urn:test:proj:sourcemode", "version": "1.0.0"},
+        "audience": "local",
+        "sourceInventory": [{"uri": "https://example.org/proj.json", "sha256": "a" * 64, "role": "project"}],
+        "adapters": [],
+        "products": [
+            {
+                "id": "urn:test:prod:sourcemode",
+                "alias": "prod1",
+                "version": "1.0.0",
+                "definition": src_ref,
+                "ports": [
+                    {"product": "prod1", "direction": "output", "port": "out1", "version": "1.0.0", "dataset": "ds1"}
+                ],
+            }
+        ],
+        "datasets": [
+            {
+                "id": "urn:test:ds:sourcemode",
+                "alias": "ds1",
+                "role": "source_record",
+                "origin": "publisher",
+                "definition": {
+                    "contractId": "urn:test:c:1",
+                    "version": "1.0.0",
+                    "object": "ds1",
+                    "source": src_ref,
+                },
+            }
+        ],
+        "identities": [],
+        "relationships": [],
+        "recipes": [],
+        "productions": [],
+        "files": [],
+        "concepts": [],
+        "sources": [],
+        "versions": [],
+        "representations": [
+            {
+                "id": "urn:test:rep:sourcemode",
+                "version": "urn:test:ver:sourcemode",
+                "kind": "file",
+                "availability": "available",
+                "location": "https://example.org/live",
+                "mediaType": "application/vnd.apache.parquet",
+                "record": {"uri": "https://example.org/meta.json"},
+                "members": [{"path": "https://example.org/live/part.parquet"}],
+            }
+        ],
+        "releases": [],
+        "selections": [],
+        "runs": [],
+        "checks": [],
+    }
+
+    # 1. Omitted sourceMode + missing member.sha256 FAILS validation
+    issues_omitted = validate_document(base_doc, "catalog")
+    assert issues_omitted and any("sha256" in issue.message for issue in issues_omitted)
+
+    # 2. Explicit sourceMode="pinned" + missing member.sha256 FAILS validation
+    pinned_missing = json.loads(json.dumps(base_doc))
+    pinned_missing["representations"][0]["sourceMode"] = "pinned"
+    issues_pinned = validate_document(pinned_missing, "catalog")
+    assert issues_pinned and any("sha256" in issue.message for issue in issues_pinned)
+
+    # 3. Explicit sourceMode="pinned" + valid member.sha256 PASSES
+    pinned_ok = json.loads(json.dumps(pinned_missing))
+    pinned_ok["representations"][0]["members"][0]["sha256"] = "b" * 64
+    assert validate_document(pinned_ok, "catalog") == []
+
+    # 4. sourceMode="live_external" + missing member.sha256 PASSES
+    live_ok = json.loads(json.dumps(base_doc))
+    live_ok["representations"][0]["sourceMode"] = "live_external"
+    assert validate_document(live_ok, "catalog") == []
+
+    # 5. sourceMode="live_external" + bad member.sha256 FAILS
+    live_bad_sha = json.loads(json.dumps(live_ok))
+    live_bad_sha["representations"][0]["members"][0]["sha256"] = "not-a-sha256"
+    assert validate_document(live_bad_sha, "catalog")
+
+    # 6. sourceMode="live_external" + valid member.sha256 PASSES
+    live_with_sha = json.loads(json.dumps(live_ok))
+    live_with_sha["representations"][0]["members"][0]["sha256"] = "c" * 64
+    assert validate_document(live_with_sha, "catalog") == []
+
+    # 7. Invalid sourceMode enum value FAILS
+    bad_mode = json.loads(json.dumps(live_ok))
+    bad_mode["representations"][0]["sourceMode"] = "mutable_magic"
+    assert validate_document(bad_mode, "catalog")
+
+
+def test_e2e_live_external_in_place_mutation_and_zero_copy(tmp_path: Path) -> None:
+    v1_tbl = pa.table(
+        {
+            "hearing_id": pa.array(["H-1", "H-2"], type=pa.string()),
+            "title": pa.array(["Initial Hearing A", "Initial Hearing B"], type=pa.string()),
+            "congress": pa.array([119, 119], type=pa.int64()),
+        }
+    )
+    v2_tbl = pa.table(
+        {
+            "hearing_id": pa.array(["H-1", "H-2", "H-3", "H-4"], type=pa.string()),
+            "title": pa.array(
+                ["Updated Hearing A", "Initial Hearing B", "New Hearing C", "New Hearing D"],
+                type=pa.string(),
+            ),
+            "congress": pa.array([119, 119, 120, 120], type=pa.int64()),
+        }
+    )
+    v1_pq = _parquet_bytes_and_stats(v1_tbl)
+    v2_pq = _parquet_bytes_and_stats(v2_tbl)
+    assert v1_pq["size"] != v2_pq["size"]
+
+    part_a_v1 = _parquet_bytes_and_stats(
+        pa.table(
+            {
+                "hearing_id": pa.array(["P-1"], type=pa.string()),
+                "title": pa.array(["Shard A v1"], type=pa.string()),
+                "congress": pa.array([119], type=pa.int64()),
+            }
+        )
+    )
+    part_b_v1 = _parquet_bytes_and_stats(
+        pa.table(
+            {
+                "hearing_id": pa.array(["P-2"], type=pa.string()),
+                "title": pa.array(["Shard B v1"], type=pa.string()),
+                "congress": pa.array([119], type=pa.int64()),
+            }
+        )
+    )
+    part_b_v2 = _parquet_bytes_and_stats(
+        pa.table(
+            {
+                "hearing_id": pa.array(["P-2", "P-3"], type=pa.string()),
+                "title": pa.array(["Shard B v2", "Shard B v2 extra"], type=pa.string()),
+                "congress": pa.array([120, 120], type=pa.int64()),
+            }
+        )
+    )
+
+    contract = _odcs_contract(
+        contract_id="urn:live:contract:hearings",
+        table_name="hearings",
+        columns=[
+            {"name": "hearing_id", "logicalType": "string", "physicalType": "string", "required": True},
+            {"name": "title", "logicalType": "string", "physicalType": "string", "required": True},
+            {"name": "congress", "logicalType": "integer", "physicalType": "int64", "required": True},
+        ],
+    )
+    shard_contract = _odcs_contract(
+        contract_id="urn:live:contract:shard_hearings",
+        table_name="shard_hearings",
+        columns=[
+            {"name": "hearing_id", "logicalType": "string", "physicalType": "string", "required": True},
+            {"name": "title", "logicalType": "string", "physicalType": "string", "required": True},
+            {"name": "congress", "logicalType": "integer", "physicalType": "int64", "required": True},
+        ],
+    )
+
+    lock = threading.RLock()
+    objects: dict[str, tuple[bytes, str, str]] = {}
+    put_log: list[str] = []
+
+    class _LiveHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def _key(self) -> str:
+            return unquote(self.path.split("?", 1)[0]).lstrip("/")
+
+        def _send(self, code: int, body: bytes = b"", *, headers: dict[str, str] | None = None) -> None:
+            self.send_response(code)
+            hdrs = dict(headers or {})
+            if not any(k.lower() == "content-length" for k in hdrs):
+                self.send_header("Content-Length", str(len(body)))
+            for k, v in hdrs.items():
+                self.send_header(k, v)
+            self.end_headers()
+            if body and self.command != "HEAD":
+                self.wfile.write(body)
+
+        def do_HEAD(self) -> None:
+            key = self._key()
+            with lock:
+                item = objects.get(key)
+            if item is None:
+                self._send(404)
+                return
+            raw, ctype, etag = item
+            self._send(200, headers={"ETag": etag, "Content-Type": ctype, "Content-Length": str(len(raw))})
+
+        def do_GET(self) -> None:
+            key = self._key()
+            with lock:
+                item = objects.get(key)
+            if item is None:
+                self._send(404, b"not found")
+                return
+            raw, ctype, etag = item
+            rng = self.headers.get("Range")
+            if rng:
+                m = re.fullmatch(r"bytes=(\d+)-(\d*)", rng.strip())
+                if not m:
+                    self._send(416, b"invalid range")
+                    return
+                start = int(m.group(1))
+                end = min(int(m.group(2)) if m.group(2) else len(raw) - 1, len(raw) - 1)
+                if start >= len(raw) or end < start:
+                    self._send(416, b"range not satisfiable")
+                    return
+                self._send(
+                    206,
+                    raw[start : end + 1],
+                    headers={
+                        "ETag": etag,
+                        "Content-Type": ctype,
+                        "Accept-Ranges": "bytes",
+                        "Content-Range": f"bytes {start}-{end}/{len(raw)}",
+                    },
+                )
+                return
+            self._send(200, raw, headers={"ETag": etag, "Content-Type": ctype, "Accept-Ranges": "bytes"})
+
+        def do_PUT(self) -> None:
+            key = self._key()
+            length = int(self.headers.get("Content-Length") or "0")
+            body = self.rfile.read(length) if length > 0 else b""
+            if_none_match = self.headers.get("If-None-Match")
+            if_match = self.headers.get("If-Match")
+            ctype = self.headers.get("Content-Type") or "application/octet-stream"
+            with lock:
+                put_log.append(key)
+                existing = objects.get(key)
+                if if_none_match == "*" and existing is not None:
+                    self._send(412, b"exists")
+                    return
+                if if_match is not None and (existing is None or existing[2] != if_match):
+                    self._send(412, b"mismatch")
+                    return
+                etag = f'"{hashlib.sha256(body).hexdigest()}"'
+                objects[key] = (body, ctype, etag)
+            self._send(200, b"", headers={"ETag": etag})
+
+    class _ThreadedServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        daemon_threads = True
+
+    httpd = _ThreadedServer(("127.0.0.1", 0), _LiveHandler)
+    srv_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    srv_thread.start()
+    base_url = f"http://{httpd.server_address[0]}:{httpd.server_address[1]}"
+
+    try:
+        live_key = "live/hearings.parquet"
+        shard_a_key = "live/shards/year=2025/part.parquet"
+        shard_b_key = "live/shards/year=2026/part.parquet"
+        with lock:
+            objects[live_key] = (v1_pq["bytes"], "application/vnd.apache.parquet", '"etag-v1"')
+            objects[shard_a_key] = (part_a_v1["bytes"], "application/vnd.apache.parquet", '"etag-a-v1"')
+            objects[shard_b_key] = (part_b_v1["bytes"], "application/vnd.apache.parquet", '"etag-b-v1"')
+
+        adapter = CloudflareR2StorageAdapter(bucket="live-bkt", public_base_url=base_url)
+        dest = RemoteDestination(
+            owned_prefix="s3://live-bkt/ddk",
+            properties={"public_base_url": base_url},
+            release_prefix="ddk/releases",
+            pointer_key="ddk/current.json",
+        )
+
+        # Build via descriptor without member sha256/size/rows in live_external mode; verify determinism
+        descriptor = {
+            "dataset": "live-hearings",
+            "source_mode": "live_external",
+            "tables": [
+                {
+                    "table_name": "hearings",
+                    "contract": contract,
+                    "remote_key": live_key,
+                },
+                {
+                    "table_name": "shard_hearings",
+                    "contract": shard_contract,
+                    "partition_keys": ["year"],
+                    "members": [
+                        {
+                            "remote_key": shard_a_key,
+                            "partition_values": {"year": "2025"},
+                            "output_name": "shard_hearings__2025",
+                        },
+                        {
+                            "remote_key": shard_b_key,
+                            "partition_values": {"year": "2026"},
+                            "output_name": "shard_hearings__2026",
+                        },
+                    ],
+                },
+            ],
+        }
+        bundle1 = build_external_generation_bundle(
+            descriptor=descriptor,
+            destination=dest,
+            output_dir=tmp_path / "live_cat_1",
+            observed_at="2026-12-03T00:00:00Z",
+            expected_prior_release_id=None,
+            storage=adapter,
+            allow_insecure_http=True,
+        )
+        bundle2 = build_external_generation_bundle(
+            descriptor=descriptor,
+            destination=dest,
+            output_dir=tmp_path / "live_cat_2",
+            observed_at="2026-12-03T00:00:00Z",
+            expected_prior_release_id=None,
+            storage=adapter,
+            allow_insecure_http=True,
+        )
+        assert bundle1.release_id == bundle2.release_id
+        assert bundle1.catalog_sha256 == bundle2.catalog_sha256
+        assert bundle1.lock_sha256 == bundle2.lock_sha256
+
+        cat_doc = json.loads((bundle1.catalog_dir / "catalog.ddk.json").read_text(encoding="utf-8"))
+        assert validate_document(cat_doc, "catalog") == []
+        reps_by_loc = {r["location"]: r for r in cat_doc["representations"]}
+        single_rep = reps_by_loc[f"{base_url}/{live_key}"]
+        assert single_rep["sourceMode"] == "live_external"
+        assert "byteSize" not in single_rep
+        assert "rowCount" not in single_rep
+
+        multi_rep = reps_by_loc[base_url]
+        assert multi_rep["sourceMode"] == "live_external"
+        assert all("sha256" not in m for m in multi_rep["members"])
+
+        dry = dry_run_remote_publication(bundle1, storage=adapter, allow_insecure_http=True)
+        assert dry["status"] == "ok"
+        assert dry["parquet_upload_count"] == 0
+
+        pub = publish_and_verify_remote_publication(bundle1, storage=adapter, allow_insecure_http=True)
+        assert pub["status"] == "committed"
+        assert pub["parquet_upload_count"] == 0
+        assert not any(k.endswith(".parquet") for k in put_log)
+
+        fetcher = _build_anonymous_http_fetcher(base_url, allow_insecure_http=True)
+        rb_v1 = verify_http_consumer_readback(fetcher, dest, allow_insecure_http=True)
+        assert len(rb_v1["verified_members"]) == 3
+        assert rb_v1["verified_members"][0]["size"] == v1_pq["size"]
+        assert rb_v1["verified_members"][0]["etag"] == '"etag-v1"'
+        assert rb_v1["verified_members"][0]["source_mode"] == "live_external"
+
+        # verify_member_bytes=True MUST fail closed on live_external
+        with pytest.raises(ValueError, match="live_external"):
+            verify_http_consumer_readback(fetcher, dest, verify_member_bytes=True, allow_insecure_http=True)
+
+        # Mount catalog artifacts and read v1 rows via serve_catalog_browse + serve_catalog_read
+        browse = serve_catalog_browse(bundle1.catalog_dir, expected_lock_sha256=bundle1.lock_sha256)
+        assert all(r["sourceMode"] == "live_external" for r in browse["representations"])
+
+        read_v1 = serve_catalog_read(
+            bundle1.catalog_dir,
+            expected_lock_sha256=bundle1.lock_sha256,
+            dataset="hearings",
+            allow_insecure_http=True,
+        )
+        assert read_v1["status"] == "ok"
+        assert read_v1["consumed"]["sourceMode"] == "live_external"
+        assert read_v1["total"] == 2
+        assert read_v1["rows"] == [
+            {"hearing_id": "H-1", "title": "Initial Hearing A", "congress": 119},
+            {"hearing_id": "H-2", "title": "Initial Hearing B", "congress": 119},
+        ]
+
+        shard_read_v1 = serve_catalog_read(
+            bundle1.catalog_dir,
+            expected_lock_sha256=bundle1.lock_sha256,
+            dataset="shard-hearings",
+            allow_insecure_http=True,
+        )
+        assert shard_read_v1["status"] == "ok"
+        assert shard_read_v1["total"] == 2
+
+        # Mutate upstream Parquet files IN PLACE (new byte sizes, new row counts, new ETags) WITHOUT republishing!
+        with lock:
+            objects[live_key] = (v2_pq["bytes"], "application/vnd.apache.parquet", '"etag-v2"')
+            objects[shard_b_key] = (part_b_v2["bytes"], "application/vnd.apache.parquet", '"etag-b-v2"')
+
+        # Without republishing catalog, serve_catalog_read returns v2 rows!
+        read_v2 = serve_catalog_read(
+            bundle1.catalog_dir,
+            expected_lock_sha256=bundle1.lock_sha256,
+            dataset="hearings",
+            allow_insecure_http=True,
+        )
+        assert read_v2["status"] == "ok"
+        assert read_v2["consumed"]["sourceMode"] == "live_external"
+        assert read_v2["total"] == 4
+        assert read_v2["telemetry"]["fileBytes"] == v2_pq["size"]
+        assert read_v2["rows"] == [
+            {"hearing_id": "H-1", "title": "Updated Hearing A", "congress": 119},
+            {"hearing_id": "H-2", "title": "Initial Hearing B", "congress": 119},
+            {"hearing_id": "H-3", "title": "New Hearing C", "congress": 120},
+            {"hearing_id": "H-4", "title": "New Hearing D", "congress": 120},
+        ]
+
+        shard_read_v2 = serve_catalog_read(
+            bundle1.catalog_dir,
+            expected_lock_sha256=bundle1.lock_sha256,
+            dataset="shard-hearings",
+            allow_insecure_http=True,
+        )
+        assert shard_read_v2["status"] == "ok"
+        assert [r["hearing_id"] for r in shard_read_v2["rows"]] == ["P-1", "P-2", "P-3"]
+
+        # Without republishing catalog, verify_http_consumer_readback succeeds (both default & declared_schemas range)
+        rb_v2 = verify_http_consumer_readback(fetcher, dest, allow_insecure_http=True)
+        assert rb_v2["verified_members"][0]["size"] == v2_pq["size"]
+        assert rb_v2["verified_members"][0]["etag"] == '"etag-v2"'
+        assert rb_v2["verified_members"][2]["size"] == part_b_v2["size"]
+        assert rb_v2["verified_members"][2]["etag"] == '"etag-b-v2"'
+
+        rb_v2_schema = verify_http_consumer_readback(
+            fetcher,
+            dest,
+            declared_schemas={"hearings": contract, "shard_hearings": shard_contract},
+            schema_readback_mode="range",
+            allow_insecure_http=True,
+        )
+        assert rb_v2_schema["verified_schemas"]["hearings"]["files_checked"] == 1
+        assert rb_v2_schema["verified_schemas"]["shard_hearings"]["files_checked"] == 2
+        assert rb_v2_schema["verified_members"][0]["size"] == v2_pq["size"]
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_e2e_live_external_cross_origin_catalog_bucket(tmp_path: Path) -> None:
+    docket_v1 = _parquet_bytes_and_stats(
+        pa.table({"docket_id": pa.array(["EPA-1", "FDA-1"], type=pa.string()), "agency_code": pa.array(["EPA", "FDA"], type=pa.string())})
+    )
+    docket_v2 = _parquet_bytes_and_stats(
+        pa.table({"docket_id": pa.array(["EPA-1", "FDA-1", "DOE-1"], type=pa.string()), "agency_code": pa.array(["EPA", "FDA", "DOE"], type=pa.string())})
+    )
+    c_epa_v1 = _parquet_bytes_and_stats(
+        pa.table({"comment_id": pa.array(["C-1"], type=pa.string()), "body": pa.array(["EPA v1"], type=pa.string())})
+    )
+    c_fda_v1 = _parquet_bytes_and_stats(
+        pa.table({"comment_id": pa.array(["C-2"], type=pa.string()), "body": pa.array(["FDA v1"], type=pa.string())})
+    )
+    c_fda_v2 = _parquet_bytes_and_stats(
+        pa.table({"comment_id": pa.array(["C-2", "C-3"], type=pa.string()), "body": pa.array(["FDA v2", "FDA v2 extra"], type=pa.string())})
+    )
+
+    docket_contract = _odcs_contract(
+        contract_id="urn:live:contract:dockets",
+        table_name="dockets",
+        columns=[
+            {"name": "docket_id", "logicalType": "string", "physicalType": "string", "required": True},
+            {"name": "agency_code", "logicalType": "string", "physicalType": "string", "required": True},
+        ],
+    )
+    comment_contract = _odcs_contract(
+        contract_id="urn:live:contract:comments",
+        table_name="comments",
+        columns=[
+            {"name": "comment_id", "logicalType": "string", "physicalType": "string", "required": True},
+            {"name": "body", "logicalType": "string", "physicalType": "string", "required": True},
+        ],
+    )
+
+    with _MockS3HttpServer(require_user_agent=True) as up_srv, _MockS3HttpServer(write_bearer_token="CAT_TOK") as cat_srv:
+        up_srv.seed("dockets.parquet", docket_v1["bytes"], content_type="application/vnd.apache.parquet")
+        up_srv.seed("comments/agency=EPA/part-0.parquet", c_epa_v1["bytes"], content_type="application/vnd.apache.parquet")
+        up_srv.seed("comments/agency=FDA/part-0.parquet", c_fda_v1["bytes"], content_type="application/vnd.apache.parquet")
+
+        cat_adapter = CloudflareR2StorageAdapter(
+            bucket="cat-bkt",
+            public_base_url=cat_srv.base_url,
+            bearer_token="CAT_TOK",
+        )
+        dest = RemoteDestination(
+            owned_prefix="s3://cat-bkt/ddk",
+            properties={"public_base_url": cat_srv.base_url},
+            release_prefix="ddk/releases",
+            pointer_key="ddk/current.json",
+        )
+        tables = [
+            ExternalTableSpec(
+                table_name="dockets",
+                contract=docket_contract,
+                source_mode="live_external",
+                members=(
+                    ExternalParquetObjectSpec(
+                        table_name="dockets",
+                        remote_key="dockets.parquet",
+                        url=f"{up_srv.base_url}/dockets.parquet",
+                        allow_insecure_http=True,
+                    ),
+                ),
+            ),
+            ExternalTableSpec(
+                table_name="comments",
+                contract=comment_contract,
+                source_mode="live_external",
+                partition_keys=("agency",),
+                members=(
+                    ExternalParquetObjectSpec(
+                        table_name="comments",
+                        remote_key="comments/agency=EPA/part-0.parquet",
+                        url=f"{up_srv.base_url}/comments/agency=EPA/part-0.parquet",
+                        partition_values={"agency": "EPA"},
+                        output_name="comments__0",
+                        allow_insecure_http=True,
+                    ),
+                    ExternalParquetObjectSpec(
+                        table_name="comments",
+                        remote_key="comments/agency=FDA/part-0.parquet",
+                        url=f"{up_srv.base_url}/comments/agency=FDA/part-0.parquet",
+                        partition_values={"agency": "FDA"},
+                        output_name="comments__1",
+                        allow_insecure_http=True,
+                    ),
+                ),
+            ),
+        ]
+
+        bundle = build_external_generation_bundle(
+            tables=tables,
+            destination=dest,
+            output_dir=tmp_path / "cat",
+            observed_at="2026-12-03T00:00:00Z",
+            expected_prior_release_id=None,
+            storage=cat_adapter,
+            allow_insecure_http=True,
+            user_agent="ddk-bridge-test/1.0",
+        )
+        assert not any(k.endswith(".parquet") for k in cat_srv.objects)
+        cat_doc = json.loads((bundle.catalog_dir / "catalog.ddk.json").read_text(encoding="utf-8"))
+        assert validate_document(cat_doc, "catalog") == []
+        comments_rep = next(r for r in cat_doc["representations"] if r.get("members"))
+        assert comments_rep["location"] == up_srv.base_url
+        assert comments_rep["sourceMode"] == "live_external"
+
+        dry = dry_run_remote_publication(
+            bundle,
+            storage=cat_adapter,
+            allow_insecure_http=True,
+            user_agent="ddk-bridge-test/1.0",
+        )
+        assert dry["status"] == "ok"
+        assert dry["parquet_upload_count"] == 0
+
+        pub = publish_and_verify_remote_publication(
+            bundle,
+            storage=cat_adapter,
+            allow_insecure_http=True,
+            declared_schemas={"dockets": docket_contract, "comments": comment_contract},
+            schema_readback_mode="range",
+            user_agent="ddk-bridge-test/1.0",
+        )
+        assert pub["status"] == "committed"
+        assert pub["parquet_upload_count"] == 0
+        assert not any(k.endswith(".parquet") for k in cat_srv.objects)
+
+        # Mutate upstream files on up_srv WITHOUT republishing catalog
+        up_srv.seed("dockets.parquet", docket_v2["bytes"], content_type="application/vnd.apache.parquet")
+        up_srv.seed("comments/agency=FDA/part-0.parquet", c_fda_v2["bytes"], content_type="application/vnd.apache.parquet")
+
+        read_dockets = serve_catalog_read(
+            bundle.catalog_dir,
+            expected_lock_sha256=bundle.lock_sha256,
+            dataset="dockets",
+            allow_insecure_http=True,
+        )
+        assert [r["docket_id"] for r in read_dockets["rows"]] == ["EPA-1", "FDA-1", "DOE-1"]
+
+        read_comments = serve_catalog_read(
+            bundle.catalog_dir,
+            expected_lock_sha256=bundle.lock_sha256,
+            dataset="comments",
+            allow_insecure_http=True,
+        )
+        assert [r["comment_id"] for r in read_comments["rows"]] == ["C-1", "C-2", "C-3"]
+
+        fetcher = _build_anonymous_http_fetcher(
+            cat_srv.base_url,
+            allow_insecure_http=True,
+            user_agent="ddk-bridge-test/1.0",
+        )
+        rb = verify_http_consumer_readback(
+            fetcher,
+            dest,
+            declared_schemas={"dockets": docket_contract, "comments": comment_contract},
+            schema_readback_mode="range",
+            allow_insecure_http=True,
+            user_agent="ddk-bridge-test/1.0",
+        )
+        assert len(rb["verified_members"]) == 3
+        assert rb["verified_members"][0]["size"] == docket_v2["size"]
+        assert rb["verified_members"][2]["size"] == c_fda_v2["size"]
 
 
 

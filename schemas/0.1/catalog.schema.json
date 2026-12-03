@@ -1378,6 +1378,13 @@
         "mediaType": {
           "$ref": "common.schema.json#/$defs/name"
         },
+        "sourceMode": {
+          "type": "string",
+          "enum": [
+            "pinned",
+            "live_external"
+          ]
+        },
         "byteSize": {
           "type": "integer",
           "minimum": 0
@@ -1438,8 +1445,7 @@
               }
             },
             "required": [
-              "path",
-              "sha256"
+              "path"
             ],
             "additionalProperties": false
           }
@@ -1472,6 +1478,41 @@
             "required": [
               "location"
             ]
+          }
+        },
+        {
+          "if": {
+            "anyOf": [
+              {
+                "not": {
+                  "required": [
+                    "sourceMode"
+                  ]
+                }
+              },
+              {
+                "required": [
+                  "sourceMode"
+                ],
+                "properties": {
+                  "sourceMode": {
+                    "const": "pinned"
+                  }
+                }
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "members": {
+                "items": {
+                  "required": [
+                    "path",
+                    "sha256"
+                  ]
+                }
+              }
+            }
           }
         }
       ]

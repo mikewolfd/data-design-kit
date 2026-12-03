@@ -148,7 +148,7 @@ export type CatalogVersion = {
 };
 export type CatalogRepresentationMember = {
   path: string;
-  sha256: string;
+  sha256?: string;
   byteSize?: number;
   rowCount?: number;
   rowRange?: [number, number];
@@ -159,6 +159,7 @@ export type CatalogRepresentation = {
   version: string;
   kind: 'file' | 'table' | 'service';
   availability: 'available' | 'unavailable' | 'unknown';
+  sourceMode?: 'pinned' | 'live_external';
   location?: string;
   mediaType?: string;
   byteSize?: number;
@@ -467,6 +468,7 @@ export type ReadResult = {
   rowOrder?: 'source-row' | 'query-result';
   attempt?: RecordRef;
   transport: 'ddk-exact-json-v1';
+  sourceMode?: 'pinned' | 'live_external';
   readEvidence?: {
     kind: 'fixture' | 'owner';
     consumed: ExactBinding;

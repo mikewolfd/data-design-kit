@@ -21,7 +21,7 @@ import pytest
 from ddk.adapters.docspec import DocSpecAdapter
 from ddk.adapters.native import run_bounded
 from ddk.catalog import assemble_catalog
-from ddk.catalog_access import CatalogError
+from ddk.catalog_access import CatalogError, _HttpRangeParquetFile, serve_catalog_read
 from ddk.catalog_delivery import export_frozen_catalog_release, load_catalog_artifacts
 from ddk.catalog_managed_jobs import managed_job_publication_inputs
 from ddk.documents import json_dumps, validate_document
@@ -39,6 +39,7 @@ from ddk.publication import (
     build_external_generation_bundle,
     build_remote_publication_plan,
     dry_run_remote_publication,
+    normalize_external_generation_descriptor,
     parquet_schema_diff,
     publish_and_verify_remote_publication,
     synthesize_iceberg_v2_snapshot,
@@ -1200,7 +1201,6 @@ def test_concurrent_external_bundle_and_readback_deterministic_and_fail_closed(t
         srv.shutdown()
         srv.server_close()
 
-
 def test_max_workers_validation_and_custom_callable_thread_safety(tmp_path):
     from ddk.catalog_access import _HttpRangeParquetFile
 
@@ -1372,4 +1372,328 @@ def test_max_workers_validation_and_custom_callable_thread_safety(tmp_path):
     assert par_peak() > 1
     verify_http_consumer_readback(par_fetch, dest, verify_member_bytes=False, max_workers=8)
     assert par_peak() > 1
+
+
+def test_live_external_guardrails_etag_flip_verify_bytes_and_pinned_size_drift(tmp_path: Path) -> None:
+    """Verify live_external fail-closed guardrails while keeping pinned size drift strict."""
+    schema = pa.schema([pa.field("id", pa.string(), nullable=False), pa.field("val", pa.int64(), nullable=False)])
+    odcs_contract = {
+        "apiVersion": "v3.2.0",
+        "kind": "DataContract",
+        "id": "urn:guard:contract:items",
+        "version": "1.0.0",
+        "status": "active",
+        "schema": [
+            {
+                "name": "items",
+                "physicalType": "table",
+                "properties": [
+                    {"name": "id", "logicalType": "string", "physicalType": "string", "required": True},
+                    {"name": "val", "logicalType": "integer", "physicalType": "int64", "required": True},
+                ],
+            }
+        ],
+    }
+
+    # 1. Spec & descriptor source_mode invariants
+    with pytest.raises(CatalogError, match="source_mode"):
+        ExternalTableSpec(
+            table_name="items",
+            contract=odcs_contract,
+            source_mode="bogus",
+            members=(ExternalParquetObjectSpec(table_name="items", remote_key="items/p.parquet"),),
+        )
+    with pytest.raises(CatalogError, match="sha256"):
+        ExternalTableSpec(
+            table_name="items",
+            contract=odcs_contract,
+            source_mode="pinned",
+            members=(ExternalParquetObjectSpec(table_name="items", remote_key="items/p.parquet", size=100, rows=1),),
+        )
+    with pytest.raises(CatalogError, match="sha256"):
+        ExternalParquetObjectSpec(table_name="items", remote_key="items/p.parquet", sha256="bad-hex")
+    with pytest.raises(CatalogError, match="sha256"):
+        normalize_external_generation_descriptor(
+            {
+                "tables": [
+                    {
+                        "table_name": "items",
+                        "contract": odcs_contract,
+                        "source_mode": "live_external",
+                        "remote_key": "items/p.parquet",
+                        "sha256": "xyz",
+                    }
+                ]
+            }
+        )
+
+    v1_bytes = _write_parquet(
+        tmp_path / "v1.parquet",
+        pa.Table.from_pylist([{"id": "k1", "val": 10}, {"id": "k2", "val": 20}], schema=schema),
+    )
+    v2_bytes = _write_parquet(
+        tmp_path / "v2.parquet",
+        pa.Table.from_pylist(
+            [{"id": "k1", "val": 10}, {"id": "k2", "val": 20}, {"id": "k3", "val": 30}],
+            schema=schema,
+        ),
+    )
+    assert len(v1_bytes) != len(v2_bytes)
+
+    state_lock = threading.RLock()
+    objects: dict[str, tuple[bytes, str, str]] = {}
+    flip_range_etag_for: set[str] = set()
+
+    class _GuardHttpHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format, *args):
+            return
+
+        def _key(self) -> str:
+            return urllib.parse.unquote(self.path.split("?", 1)[0]).lstrip("/")
+
+        def _send(self, code: int, body: bytes = b"", headers: dict[str, str] | None = None) -> None:
+            self.send_response(code)
+            hdrs = dict(headers or {})
+            if not any(k.lower() == "content-length" for k in hdrs):
+                self.send_header("Content-Length", str(len(body)))
+            for k, v in hdrs.items():
+                self.send_header(k, v)
+            self.end_headers()
+            if body and self.command != "HEAD":
+                self.wfile.write(body)
+
+        def do_HEAD(self):
+            key = self._key()
+            with state_lock:
+                item = objects.get(key)
+            if item is None:
+                self._send(404)
+                return
+            raw, ctype, etag = item
+            self._send(200, headers={"ETag": etag, "Content-Type": ctype, "Content-Length": str(len(raw))})
+
+        def do_GET(self):
+            key = self._key()
+            with state_lock:
+                item = objects.get(key)
+                should_flip = key in flip_range_etag_for
+            if item is None:
+                self._send(404, b"not found")
+                return
+            raw, ctype, etag = item
+            if should_flip:
+                etag = '"etag-flipped-mid-read"'
+            rng = self.headers.get("Range")
+            if rng:
+                m = re.fullmatch(r"bytes=(\d+)-(\d*)", rng.strip())
+                if not m:
+                    self._send(416, b"invalid range")
+                    return
+                start = int(m.group(1))
+                end = min(int(m.group(2)) if m.group(2) else len(raw) - 1, len(raw) - 1)
+                if start >= len(raw) or end < start:
+                    self._send(416, b"range not satisfiable")
+                    return
+                self._send(
+                    206,
+                    raw[start : end + 1],
+                    headers={
+                        "ETag": etag,
+                        "Content-Type": ctype,
+                        "Accept-Ranges": "bytes",
+                        "Content-Range": f"bytes {start}-{end}/{len(raw)}",
+                    },
+                )
+                return
+            self._send(200, raw, headers={"ETag": etag, "Content-Type": ctype, "Accept-Ranges": "bytes"})
+
+    class _Server(ThreadingHTTPServer):
+        daemon_threads = True
+        allow_reuse_address = True
+
+    srv = _Server(("127.0.0.1", 0), _GuardHttpHandler)
+    srv_thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    srv_thread.start()
+    base_url = f"http://127.0.0.1:{srv.server_address[1]}"
+
+    def _publish_bundle_to_http(bundle, dest: RemoteDestination) -> None:
+        with state_lock:
+            objects[dest.pointer_key] = (bundle.plan.pointer_bytes, "application/json", '"ptr-etag"')
+            ptr_doc = json.loads(bundle.plan.pointer_bytes.decode("utf-8"))
+            objects[ptr_doc["release_manifest"]["remote_key"]] = (
+                bundle.plan.manifest_bytes,
+                "application/json",
+                '"man-etag"',
+            )
+            for art in bundle.plan.publish_command["catalog_artifacts"]:
+                raw_art = (
+                    base64.b64decode(art["bytes_base64"])
+                    if "bytes_base64" in art
+                    else Path(art["path"]).read_bytes()
+                )
+                objects[art["remote_key"]] = (raw_art, art["content_type"], f'"{_sha256_hex(raw_art)}"')
+
+    try:
+        live_key = "live/items.parquet"
+        pinned_key = "pinned/items.parquet"
+        with state_lock:
+            objects[live_key] = (v1_bytes, "application/vnd.apache.parquet", '"live-v1"')
+            objects[pinned_key] = (v1_bytes, "application/vnd.apache.parquet", '"pinned-v1"')
+
+        live_dest = RemoteDestination(
+            owned_prefix="s3://guard-bkt/live-ddk",
+            properties={"public_base_url": base_url},
+            release_prefix="live-ddk/releases",
+            pointer_key="live-ddk/current.json",
+        )
+        live_bundle = build_external_generation_bundle(
+            tables=[
+                ExternalTableSpec(
+                    table_name="items",
+                    contract=odcs_contract,
+                    source_mode="live_external",
+                    members=(
+                        ExternalParquetObjectSpec(
+                            table_name="items",
+                            remote_key=live_key,
+                            url=f"{base_url}/{live_key}",
+                            allow_insecure_http=True,
+                        ),
+                    ),
+                )
+            ],
+            destination=live_dest,
+            output_dir=tmp_path / "live_guard_cat",
+            dataset="guard-live",
+            expected_prior_release_id=None,
+            allow_insecure_http=True,
+        )
+        _publish_bundle_to_http(live_bundle, live_dest)
+        live_cat_doc = json.loads((live_bundle.catalog_dir / "catalog.ddk.json").read_text(encoding="utf-8"))
+        assert live_cat_doc["representations"][0]["sourceMode"] == "live_external"
+
+        pinned_dest = RemoteDestination(
+            owned_prefix="s3://guard-bkt/pinned-ddk",
+            properties={"public_base_url": base_url},
+            release_prefix="pinned-ddk/releases",
+            pointer_key="pinned-ddk/current.json",
+        )
+        pinned_bundle = build_external_generation_bundle(
+            tables=[
+                ExternalTableSpec(
+                    table_name="items",
+                    contract=odcs_contract,
+                    source_mode="pinned",
+                    members=(
+                        ExternalParquetObjectSpec(
+                            table_name="items",
+                            remote_key=pinned_key,
+                            url=f"{base_url}/{pinned_key}",
+                            sha256=_sha256_hex(v1_bytes),
+                            size=len(v1_bytes),
+                            rows=2,
+                            allow_insecure_http=True,
+                        ),
+                    ),
+                )
+            ],
+            destination=pinned_dest,
+            output_dir=tmp_path / "pinned_guard_cat",
+            dataset="guard-pinned",
+            expected_prior_release_id=None,
+            allow_insecure_http=True,
+        )
+        _publish_bundle_to_http(pinned_bundle, pinned_dest)
+        pinned_cat_doc = json.loads((pinned_bundle.catalog_dir / "catalog.ddk.json").read_text(encoding="utf-8"))
+        assert "sourceMode" not in pinned_cat_doc["representations"][0]
+
+        fetcher = _build_anonymous_http_fetcher(base_url, allow_insecure_http=True)
+
+        # 2. verify_member_bytes=True on live_external FAILS closed
+        with pytest.raises(ValueError, match="live_external"):
+            verify_http_consumer_readback(fetcher, live_dest, verify_member_bytes=True, allow_insecure_http=True)
+        with pytest.raises(ValueError, match="live_external"):
+            publish_and_verify_remote_publication(
+                live_bundle,
+                destination=live_dest,
+                fetch_public_object=fetcher,
+                publish_fn=lambda _p: {},
+                verify_member_bytes=True,
+                allow_insecure_http=True,
+            )
+
+        # 3. Mid-read ETag flip between HEAD and Range FAILS closed everywhere
+        with state_lock:
+            flip_range_etag_for.add(live_key)
+        try:
+            with pytest.raises(CatalogError) as direct_flip:
+                _HttpRangeParquetFile(
+                    f"{base_url}/{live_key}",
+                    expected_byte_size=None,
+                    allow_insecure_http=True,
+                    enforce_etag=True,
+                )
+            assert direct_flip.value.code == "CATALOG-REMOTE-INTEGRITY"
+            assert "ETag" in str(direct_flip.value)
+
+            with pytest.raises(CatalogError) as rb_flip:
+                verify_http_consumer_readback(fetcher, live_dest, allow_insecure_http=True)
+            assert rb_flip.value.code == "CATALOG-REMOTE-INTEGRITY"
+
+            read_flip = serve_catalog_read(
+                live_bundle.catalog_dir,
+                expected_lock_sha256=live_bundle.lock_sha256,
+                dataset="items",
+                allow_insecure_http=True,
+            )
+            assert read_flip["status"] == "incomplete"
+            assert read_flip["outcome"] == "incomplete"
+            assert read_flip["rows"] == []
+            assert "ETag" in read_flip["reason"]
+        finally:
+            with state_lock:
+                flip_range_etag_for.clear()
+
+        # 3b. Multi-Range session: ETag matches on HEAD + tail Range, then flips before subsequent Range read
+        rf_multi = _HttpRangeParquetFile(
+            f"{base_url}/{live_key}",
+            expected_byte_size=None,
+            tail_preload_bytes=32,
+            allow_insecure_http=True,
+            enforce_etag=True,
+        )
+        with state_lock:
+            flip_range_etag_for.add(live_key)
+        try:
+            with pytest.raises(CatalogError) as multi_flip:
+                pq.ParquetFile(rf_multi).read()
+            assert multi_flip.value.code == "CATALOG-REMOTE-INTEGRITY"
+            assert "ETag" in str(multi_flip.value)
+        finally:
+            with state_lock:
+                flip_range_etag_for.clear()
+
+        # 4. "pinned" STILL fails closed on upstream size drift
+        with state_lock:
+            objects[pinned_key] = (v2_bytes, "application/vnd.apache.parquet", '"pinned-v2"')
+
+        with pytest.raises(CatalogError) as pinned_rb_drift:
+            verify_http_consumer_readback(fetcher, pinned_dest, allow_insecure_http=True)
+        assert pinned_rb_drift.value.code == "CATALOG-REMOTE-INTEGRITY"
+        assert "Content-Length" in str(pinned_rb_drift.value)
+
+        pinned_read_drift = serve_catalog_read(
+            pinned_bundle.catalog_dir,
+            expected_lock_sha256=pinned_bundle.lock_sha256,
+            dataset="items",
+            allow_insecure_http=True,
+        )
+        assert pinned_read_drift["status"] == "incomplete"
+        assert pinned_read_drift["outcome"] == "incomplete"
+        assert pinned_read_drift["rows"] == []
+    finally:
+        srv.shutdown()
+        srv.server_close()
 

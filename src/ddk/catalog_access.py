@@ -494,11 +494,13 @@ class _HttpRangeParquetFile(io.RawIOBase):
     def __init__(self, url: str, *, expected_byte_size: int | None = None, timeout: float = 15.0,
                  max_requests: int = 64, max_bytes_fetched: int = 16 << 20,
                  tail_preload_bytes: int = 65536, allow_insecure_http: bool = False,
-                 user_agent: str | None = None, verify_head_size: bool = False):
+                 user_agent: str | None = None, verify_head_size: bool = False,
+                 enforce_etag: bool | None = None):
         self.url = url
         self.parts = _validate_remote_parquet_url(url, allow_insecure_http=allow_insecure_http)
         self.expected_byte_size = expected_byte_size
         self.verify_head_size = verify_head_size
+        self.enforce_etag = (expected_byte_size is None) if enforce_etag is None else enforce_etag
         self.timeout = timeout
         self.max_requests = max_requests
         self.max_bytes_fetched = max_bytes_fetched
@@ -506,6 +508,8 @@ class _HttpRangeParquetFile(io.RawIOBase):
         self.user_agent = (user_agent or "").strip() or DEFAULT_HTTP_USER_AGENT
         self.pos = 0
         self.size = 0
+        self.head_etag: str | None = None
+        self._session_etag: str | None = None
         self.range_requests = 0
         self.bytes_fetched = 0
         self.ranges_log: list[tuple[int, int]] = []
@@ -579,10 +583,35 @@ class _HttpRangeParquetFile(io.RawIOBase):
                                status="incomplete")
 
         self.bytes_fetched += len(body)
+        etag_values = resp.headers.get_all("ETag") or []
+        if len(etag_values) > 1:
+            raise CatalogError(
+                "CATALOG-REMOTE-INTEGRITY",
+                f"Remote Parquet Range returned duplicate ETag headers for {self.url}",
+                status="incomplete",
+            )
+        range_etag = etag_values[0].strip() if etag_values and etag_values[0].strip() else None
+        if self.enforce_etag:
+            if self._session_etag is not None:
+                if range_etag is None or range_etag != self._session_etag:
+                    raise CatalogError(
+                        "CATALOG-REMOTE-INTEGRITY",
+                        f"Remote Parquet ETag changed mid-read for {self.url} "
+                        f"(expected {self._session_etag!r}, got {range_etag!r})",
+                        status="incomplete",
+                    )
+            elif range_etag is not None:
+                self._session_etag = range_etag
         if self.expected_byte_size is not None and total_size != self.expected_byte_size:
             raise CatalogError("CATALOG-REMOTE-INTEGRITY",
                                f"Remote Parquet size ({total_size}) differs from pinned byteSize ({self.expected_byte_size})",
                                status="incomplete")
+        if self.size and total_size != self.size:
+            raise CatalogError(
+                "CATALOG-REMOTE-INTEGRITY",
+                f"Remote Parquet size ({total_size}) changed mid-read (HEAD was {self.size}) for {self.url}",
+                status="incomplete",
+            )
         self._spans.append((start, start + len(body), body))
         return body, total_size
 
@@ -608,10 +637,30 @@ class _HttpRangeParquetFile(io.RawIOBase):
         if resp.status not in (200, 206):
             raise CatalogError("CATALOG-REMOTE-INCOMPLETE", f"Remote Parquet HEAD failed with HTTP {resp.status}",
                                status="incomplete")
-        cl = resp.getheader("Content-Length")
-        if not cl or not cl.isdigit() or int(cl) < 12:
+        cl_values = resp.headers.get_all("Content-Length") or []
+        if len(cl_values) > 1:
+            raise CatalogError(
+                "CATALOG-REMOTE-INTEGRITY",
+                f"Remote Parquet HEAD returned duplicate Content-Length headers for {self.url}",
+                status="incomplete",
+            )
+        cl = cl_values[0].strip() if cl_values else ""
+        if not cl or not cl.isascii() or not cl.isdigit() or int(cl) < 12:
             raise CatalogError("CATALOG-REMOTE-INCOMPLETE", "Remote Parquet missing valid Content-Length",
                                status="incomplete")
+        etag_values = resp.headers.get_all("ETag") or []
+        if len(etag_values) > 1:
+            raise CatalogError(
+                "CATALOG-REMOTE-INTEGRITY",
+                f"Remote Parquet HEAD returned duplicate ETag headers for {self.url}",
+                status="incomplete",
+            )
+        if etag_values:
+            raw_etag = etag_values[0].strip()
+            if raw_etag:
+                self.head_etag = raw_etag
+                if self._session_etag is None:
+                    self._session_etag = raw_etag
         return int(cl)
 
     def _initialize_size_and_tail(self):
@@ -1022,6 +1071,7 @@ def serve_catalog_browse(directory, *, expected_lock_sha256, audience=None):
             "availability": r.get("availability"),
             "mediaType": r.get("mediaType"),
             "memberCount": len(r.get("members", ())) or (1 if loc else 0),
+            **({"sourceMode": r["sourceMode"]} if "sourceMode" in r else {}),
         }
         if not withheld and (catalog.get("audience") != "public" or is_remote):
             entry["location"] = loc
@@ -1073,6 +1123,10 @@ def _resolve_representation_sources(directory, captured, dataset_id, version_id,
     rep = cand_reps[0]
     if rep.get("availability") != "available" or rep.get("mediaType") != "application/vnd.apache.parquet":
         raise CatalogError("CATALOG-UNAVAILABLE", "Selected representation is not an available Parquet dataset")
+    source_mode = rep.get("sourceMode", "pinned")
+    if source_mode not in {"pinned", "live_external"}:
+        raise CatalogError("CATALOG-UNAVAILABLE", f"Unsupported representation sourceMode: {source_mode!r}")
+    is_live_external = source_mode == "live_external"
 
     ref = version.get("reference") or {}
     scheme = ref.get("scheme")
@@ -1120,15 +1174,25 @@ def _resolve_representation_sources(directory, captured, dataset_id, version_id,
                         raise CatalogError("CATALOG-REMOTE-URL", f"Unsafe remote member path: {raw_member_path!r}")
                     member_url = f"{base}/{raw_member_path}"
                     _validate_remote_parquet_url(member_url, allow_insecure_http=allow_insecure_http)
-                sources.append({"kind": "remote", "url": member_url,
-                                "byteSize": m.get("byteSize"), "sha256": m.get("sha256"),
-                                "footerSha256": m.get("footerSha256"), "icebergSnapshot": iceberg_snap})
+                sources.append({
+                    "kind": "remote",
+                    "url": member_url,
+                    "sourceMode": source_mode,
+                    "byteSize": None if is_live_external else m.get("byteSize"),
+                    "sha256": None if is_live_external else m.get("sha256"),
+                    "footerSha256": None if is_live_external else m.get("footerSha256"),
+                    "icebergSnapshot": iceberg_snap,
+                })
         else:
-            sources.append({"kind": "remote", "url": location,
-                            "byteSize": rep.get("byteSize") or ref_val.get("byteSize"),
-                            "sha256": ref_val.get("sha256"),
-                            "footerSha256": rep.get("footerSha256") or ref_val.get("footerSha256"),
-                            "icebergSnapshot": iceberg_snap})
+            sources.append({
+                "kind": "remote",
+                "url": location,
+                "sourceMode": source_mode,
+                "byteSize": None if is_live_external else (rep.get("byteSize") or ref_val.get("byteSize")),
+                "sha256": None if is_live_external else ref_val.get("sha256"),
+                "footerSha256": None if is_live_external else (rep.get("footerSha256") or ref_val.get("footerSha256")),
+                "icebergSnapshot": iceberg_snap,
+            })
     else:
         roots = tuple(Path(r).resolve(strict=True) for r in (permitted_roots or (directory,)))
         parts = urlsplit(location)
@@ -1218,13 +1282,15 @@ def _read_parquet_representation(sources, *, requested_cols, norm_filters, norm_
 
     for shard_idx, src in enumerate(sources):
         if src["kind"] == "remote":
+            is_live = src.get("sourceMode") == "live_external"
             reader = _HttpRangeParquetFile(
                 src["url"],
-                expected_byte_size=src.get("byteSize"),
+                expected_byte_size=None if is_live else src.get("byteSize"),
                 timeout=timeout,
                 max_requests=max(1, max_requests - telemetry["rangeRequests"]),
                 max_bytes_fetched=max(1, max_bytes_fetched - telemetry["bytesFetched"]),
                 allow_insecure_http=allow_insecure_http,
+                enforce_etag=is_live,
             )
             try:
                 pf = pq.ParquetFile(reader)
@@ -1461,6 +1527,13 @@ def serve_catalog_read(directory, *, expected_lock_sha256, dataset_id=None, data
         cursor_payload = verify_continuation_cursor(cursor, scope, secret=cursor_secret)
         effective_offset = cursor_payload["offset"]
 
+    consumed = {
+        "datasetId": dataset_rec["id"],
+        "versionId": version["id"],
+        "representationId": rep["id"],
+        **({"sourceMode": rep["sourceMode"]} if "sourceMode" in rep else {}),
+    }
+
     try:
         read_status, page_rows, proj_cols, total_matched, telemetry = _read_parquet_representation(
             sources,
@@ -1491,7 +1564,7 @@ def serve_catalog_read(directory, *, expected_lock_sha256, dataset_id=None, data
                     "rangeRequests": 0, "bytesFetched": 0, "fileBytes": 0,
                     "rowGroupsTotal": 0, "rowGroupsScanned": 0, "rowGroupsPruned": 0, "shardsRead": 0,
                 },
-                "consumed": {"datasetId": dataset_rec["id"], "versionId": version["id"], "representationId": rep["id"]},
+                "consumed": consumed,
             }
         raise
 
@@ -1507,7 +1580,7 @@ def serve_catalog_read(directory, *, expected_lock_sha256, dataset_id=None, data
             "hasMore": False,
             "nextCursor": None,
             "telemetry": telemetry,
-            "consumed": {"datasetId": dataset_rec["id"], "versionId": version["id"], "representationId": rep["id"]},
+            "consumed": consumed,
         }
 
     has_more = (effective_offset + len(page_rows)) < total_matched
@@ -1537,7 +1610,7 @@ def serve_catalog_read(directory, *, expected_lock_sha256, dataset_id=None, data
         "hasMore": has_more,
         "nextCursor": next_cursor,
         "telemetry": telemetry,
-        "consumed": {"datasetId": dataset_rec["id"], "versionId": version["id"], "representationId": rep["id"]},
+        "consumed": consumed,
     }
 
 

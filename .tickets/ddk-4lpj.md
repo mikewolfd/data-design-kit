@@ -35,3 +35,7 @@ Upstream `civictechdc/spicy-regs` runs ~25 staggered rollup workflows that overw
 **2026-12-03T00:31:04Z**
 
 Standalone sidecar repo scaffolded & verified locally at /Users/mikewolfd/Work/spicy-regs-ddk-bridge and targeted at https://github.com/civictechdc/spicy-regs-ddk-bridge (dry-run verified against live https://data.spicy-regs.dev across dockets, agency_stats, comments_index, and 3 Hive-partitioned comments agencies). Remains open until R2 bucket secrets (R2_ACCOUNT_ID, R2_BUCKET, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_PUBLIC_URL) are configured in GitHub Actions and the first live mode=publish completes.
+
+**2026-12-03T14:45:00Z**
+
+Added first-class `sourceMode: "live_external"` to DDK (JSON schema, `ddk.publication`, `ddk.catalog_access`, and Viewer/Hyparquet runtime) while keeping `"pinned"` strict integrity checks untouched. `spicy-regs-ddk-bridge` now defaults `--dry-run` and `--publish` to zero-copy `live_external` (0 Parquet bytes downloaded/mirrored, publishing only DDK + Iceberg JSON metadata pointing directly at `https://data.spicy-regs.dev/...`), with ETag-incremental immutable R2 snapshots available via opt-in `--mirror-snapshots` (`sourceMode: "pinned"`). Remains open until live `mode=publish` runs with R2 bucket secrets configured.

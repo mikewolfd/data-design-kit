@@ -18,6 +18,7 @@ import {
 import { createPlatformContainer } from '../../src/server/container';
 import {
   clearParquetFooterCache,
+  getParquetFooterCacheSize,
   queryRemoteParquetShards,
 } from '../../src/server/hyparquet-shards';
 import { SereneDbSearchClient } from '../../src/server/serenedb-search';
@@ -411,7 +412,10 @@ function findPyArrowPython(): string {
   assert.fail('PyArrow Python required for Parquet tests');
 }
 
-function buildParquetFromColumns(columns: Record<string, (string | number)[]>): Uint8Array {
+function buildParquetFromColumns(
+  columns: Record<string, (string | number)[]>,
+  opts?: { compression?: 'NONE' | 'SNAPPY' },
+): Uint8Array {
   const pythonBin = findPyArrowPython();
   const tmpDir = mkdtempSync(join(tmpdir(), 'ddk-pq-'));
   try {
@@ -425,9 +429,10 @@ function buildParquetFromColumns(columns: Record<string, (string | number)[]>): 
         `import json, sys, pyarrow as pa, pyarrow.parquet as pq
 with open(sys.argv[1], 'r', encoding='utf-8') as f:
     cols = json.load(f)
-pq.write_table(pa.table(cols), sys.argv[2])`,
+pq.write_table(pa.table(cols), sys.argv[2], compression=sys.argv[3])`,
         jsonPath,
         outPath,
+        opts?.compression ?? 'SNAPPY',
       ],
       { stdio: 'pipe' },
     );
@@ -1043,5 +1048,488 @@ test('CatalogStore validates optional member.partitionValues as string maps whil
         },
       ];
     }, true);
+  }
+});
+
+test('CatalogStore enforces member.sha256 for omitted/pinned sourceMode while allowing omitted sha256 only for live_external', async () => {
+  const wsDir = resolve(VIEWER_ROOT, 'fixtures/watershed');
+
+  const loadWithMutation = async (mutate: (catalog: any) => void, expectReject: boolean) => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'ddk-cat-sm-'));
+    try {
+      cpSync(wsDir, tmpDir, { recursive: true });
+      const catalogDoc = JSON.parse(readFileSync(join(tmpDir, 'catalog.ddk.json'), 'utf8'));
+      const lockDoc = JSON.parse(readFileSync(join(tmpDir, 'catalog.lock.json'), 'utf8'));
+      mutate(catalogDoc);
+      const catBytes = utf8.encode(JSON.stringify(catalogDoc));
+      const catSha = await sha256HexWeb(catBytes);
+      writeFileSync(join(tmpDir, 'catalog.ddk.json'), catBytes);
+      lockDoc.extensions['urn:ddk:catalog:output-set'] = lockDoc.extensions['urn:ddk:catalog:output-set'].map(
+        (entry: any) => (entry.path === 'catalog.ddk.json' ? { ...entry, sha256: catSha } : entry),
+      );
+      const lockBytes = utf8.encode(JSON.stringify(lockDoc));
+      const lockSha = await sha256HexWeb(lockBytes);
+      writeFileSync(join(tmpDir, 'catalog.lock.json'), lockBytes);
+
+      const store = new CatalogStore([
+        { id: 'sm-test', directory: tmpDir, lockSha256: lockSha, mode: 'application' },
+      ]);
+      if (expectReject) {
+        await assert.rejects(
+          () => store.snapshot('sm-test'),
+          (err: any) => err?.code === 'invalid_references' && err?.status === 409,
+        );
+        return undefined;
+      }
+      return await store.snapshot('sm-test');
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  };
+
+  // Omitted sourceMode + omitted member.sha256 -> rejected
+  await loadWithMutation((cat) => {
+    cat.representations[0].members = [{ path: 'data/part-0.parquet' }];
+  }, true);
+
+  // Explicit sourceMode: 'pinned' + omitted member.sha256 -> rejected
+  await loadWithMutation((cat) => {
+    cat.representations[0].sourceMode = 'pinned';
+    cat.representations[0].members = [{ path: 'data/part-0.parquet' }];
+  }, true);
+
+  // Unsupported sourceMode values -> rejected
+  for (const badMode of ['live', 'external', '', null, 123]) {
+    await loadWithMutation((cat) => {
+      cat.representations[0].sourceMode = badMode;
+    }, true);
+  }
+
+  // sourceMode: 'live_external' with malformed non-digest member.sha256 -> still rejected
+  for (const badSha of ['not-a-sha', '', null, 'z'.repeat(64)]) {
+    await loadWithMutation((cat) => {
+      cat.representations[0].sourceMode = 'live_external';
+      cat.representations[0].members = [{ path: 'https://example.org/part-0.parquet', sha256: badSha }];
+    }, true);
+  }
+
+  // sourceMode: 'live_external' with omitted member.sha256 -> accepted
+  const liveSnap = await loadWithMutation((cat) => {
+    cat.representations[0].sourceMode = 'live_external';
+    cat.representations[0].members = [
+      {
+        path: 'https://example.org/agency_code=EPA/part-0.parquet',
+        partitionValues: { agency_code: 'EPA' },
+      },
+    ];
+  }, false);
+  assert.equal(liveSnap!.catalog.representations[0]!.sourceMode, 'live_external');
+  assert.equal(liveSnap!.catalog.representations[0]!.members![0]!.sha256, undefined);
+
+  // sourceMode: 'live_external' with valid optional member.sha256 -> accepted
+  const liveWithSha = await loadWithMutation((cat) => {
+    cat.representations[0].sourceMode = 'live_external';
+    cat.representations[0].members = [
+      { path: 'https://example.org/part-0.parquet', sha256: 'd'.repeat(64) },
+    ];
+  }, false);
+  assert.equal(liveWithSha!.catalog.representations[0]!.members![0]!.sha256, 'd'.repeat(64));
+
+  // sourceMode: 'pinned' with valid member.sha256 -> accepted
+  const pinnedSnap = await loadWithMutation((cat) => {
+    cat.representations[0].sourceMode = 'pinned';
+    cat.representations[0].members = [{ path: 'data/part-0.parquet', sha256: 'e'.repeat(64) }];
+  }, false);
+  assert.equal(pinnedSnap!.catalog.representations[0]!.sourceMode, 'pinned');
+});
+
+test('CloudflareEdgeCatalogService.read() supports live_external fresh HEAD cache invalidation, fails closed 412 on mid-read ETag flip, and preserves pinned 409 byteSize drift checks', async () => {
+  const v1Bytes = buildParquetFromColumns({
+    comment_id: ['v1-1', 'v1-2'],
+    title: ['V1 Alpha', 'V1 Beta'],
+  });
+  const v2Bytes = buildParquetFromColumns({
+    comment_id: ['v2-1', 'v2-2', 'v2-3', 'v2-4'],
+    title: ['V2 Gamma', 'V2 Delta', 'V2 Epsilon', 'V2 Zeta'],
+  });
+  assert.notEqual(v1Bytes.byteLength, v2Bytes.byteLength);
+
+  // Large >40 KiB uncompressed Parquet so row-group Range reads occur after initial 16 KiB tail fetch
+  const largeV1Bytes = buildParquetFromColumns(
+    {
+      c0: Array.from({ length: 500 }, (_, i) => i),
+      c1: Array.from({ length: 500 }, (_, i) => `row-${String(i).padStart(4, '0')}-${'x'.repeat(100)}`),
+    },
+    { compression: 'NONE' },
+  );
+  assert.ok(largeV1Bytes.byteLength > 40_000);
+
+  let activeBytes = v1Bytes;
+  let activeEtag = '"live-etag-v1"';
+  let flipNextRangeEtag: string | null = null;
+  let flipLargeRangeAfterTail: string | null = null;
+  let largeTailServed = false;
+  let headRequests = 0;
+  let rangeRequests = 0;
+
+  const rangeServer = http.createServer((req, res) => {
+    const isLarge = req.url?.startsWith('/large.parquet');
+    const payload = isLarge ? largeV1Bytes : activeBytes;
+    const etag = isLarge ? '"large-etag-1"' : activeEtag;
+
+    if (req.method === 'HEAD') {
+      headRequests++;
+      if (isLarge) largeTailServed = false;
+      res.writeHead(200, {
+        'Content-Length': String(payload.byteLength),
+        'Accept-Ranges': 'bytes',
+        ETag: etag,
+      });
+      res.end();
+      return;
+    }
+
+    rangeRequests++;
+    const match = /^bytes=(\d+)-(\d+)$/.exec(String(req.headers.range ?? ''));
+    if (!match) {
+      res.writeHead(416);
+      res.end();
+      return;
+    }
+    const start = Number(match[1]);
+    const end = Math.min(Number(match[2]), payload.byteLength - 1);
+    const slice = payload.subarray(start, end + 1);
+
+    let responseEtag = etag;
+    if (!isLarge && flipNextRangeEtag) {
+      responseEtag = flipNextRangeEtag;
+      flipNextRangeEtag = null;
+    } else if (isLarge && flipLargeRangeAfterTail) {
+      if (!largeTailServed && end === payload.byteLength - 1) {
+        largeTailServed = true;
+      } else {
+        responseEtag = flipLargeRangeAfterTail;
+      }
+    }
+
+    res.writeHead(206, {
+      'Content-Range': `bytes ${start}-${end}/${payload.byteLength}`,
+      'Content-Length': String(slice.byteLength),
+      ETag: responseEtag,
+    });
+    res.end(slice);
+  });
+
+  await new Promise<void>((resolveListen) => rangeServer.listen(0, '127.0.0.1', resolveListen));
+  try {
+    const addr = rangeServer.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    const mountCatalog = async (opts: {
+      catalogId: string;
+      sourceMode?: 'pinned' | 'live_external';
+      location?: string;
+      byteSize?: number;
+      members?: Array<Record<string, unknown>>;
+      disclosedColumns?: string[];
+    }) => {
+      const wsDir = resolve(VIEWER_ROOT, 'fixtures/watershed');
+      const catalogDoc = JSON.parse(readFileSync(resolve(wsDir, 'catalog.ddk.json'), 'utf8'));
+      const reportDoc = JSON.parse(readFileSync(resolve(wsDir, 'catalog.report.json'), 'utf8'));
+      const lockDoc = JSON.parse(readFileSync(resolve(wsDir, 'catalog.lock.json'), 'utf8'));
+
+      catalogDoc.id = `${catalogDoc.id}:${opts.catalogId}`;
+      const cols = opts.disclosedColumns ?? ['comment_id', 'title'];
+      delete catalogDoc.datasets[0].withheldColumns;
+      catalogDoc.extensions['urn:ddk:catalog:assembly'].datasetDefinitions.observations.properties = cols.map(
+        (name) => ({ name, logicalType: 'string', physicalType: 'string' }),
+      );
+      catalogDoc.extensions['urn:ddk:catalog:assembly'].disclosedDefinitionPaths ??= {};
+      catalogDoc.extensions['urn:ddk:catalog:assembly'].disclosedDefinitionPaths.observations =
+        cols.map((col) => [{ field: col }]);
+
+      const rep = catalogDoc.representations[0];
+      rep.mediaType = 'application/vnd.apache.parquet';
+      if (opts.sourceMode !== undefined) {
+        rep.sourceMode = opts.sourceMode;
+      } else {
+        delete rep.sourceMode;
+      }
+      if (opts.members) {
+        delete rep.location;
+        delete rep.byteSize;
+        rep.members = opts.members;
+      } else {
+        rep.location = opts.location;
+        if (opts.byteSize !== undefined) {
+          rep.byteSize = opts.byteSize;
+        } else {
+          delete rep.byteSize;
+        }
+        delete rep.members;
+      }
+
+      const catalogBytes = utf8.encode(JSON.stringify(catalogDoc));
+      const reportBytes = utf8.encode(JSON.stringify(reportDoc));
+      const catalogSha = await sha256HexWeb(catalogBytes);
+      const reportSha = await sha256HexWeb(reportBytes);
+
+      lockDoc.extensions['urn:ddk:catalog:output-set'] = lockDoc.extensions['urn:ddk:catalog:output-set'].map(
+        (entry: any) =>
+          entry.path === 'catalog.ddk.json'
+            ? { ...entry, sha256: catalogSha }
+            : entry.path === 'catalog.report.json'
+              ? { ...entry, sha256: reportSha }
+              : entry,
+      );
+      const lockBytes = utf8.encode(JSON.stringify(lockDoc));
+      const lockSha = await sha256HexWeb(lockBytes);
+
+      const relDir = `ddk/releases/${opts.catalogId}`;
+      const lockKey = `${relDir}/catalog.lock.json`;
+      const catKey = `${relDir}/catalog.ddk.json`;
+      const repKey = `${relDir}/catalog.report.json`;
+      const manifestDoc = {
+        release_id: opts.catalogId,
+        catalog_artifacts: [
+          { name: 'catalog.lock.json', remote_key: lockKey, sha256: lockSha, size: lockBytes.byteLength },
+          { name: 'catalog.ddk.json', remote_key: catKey, sha256: catalogSha, size: catalogBytes.byteLength },
+          { name: 'catalog.report.json', remote_key: repKey, sha256: reportSha, size: reportBytes.byteLength },
+        ],
+      };
+      const manifestBytes = utf8.encode(JSON.stringify(manifestDoc));
+      const manifestSha = await sha256HexWeb(manifestBytes);
+      const manifestKey = `${relDir}/release.manifest.json`;
+      const pointerBytes = utf8.encode(
+        JSON.stringify({
+          schema_version: 'ddk-remote-pointer-v1',
+          release_manifest: { remote_key: manifestKey, sha256: manifestSha, size: manifestBytes.byteLength },
+        }),
+      );
+
+      const metaFiles = new Map<string, Uint8Array>([
+        ['ddk/current.json', pointerBytes],
+        [manifestKey, manifestBytes],
+        [lockKey, lockBytes],
+        [catKey, catalogBytes],
+        [repKey, reportBytes],
+      ]);
+
+      const container = createPlatformContainer({
+        provider: 'cloudflare',
+        fetchImpl: async (input) => {
+          const key = new URL(String(input)).pathname.replace(/^\/+/, '');
+          const b = metaFiles.get(key);
+          return b ? new Response(b as unknown as BodyInit, { status: 200 }) : new Response('missing', { status: 404 });
+        },
+        registrations: [
+          {
+            id: opts.catalogId,
+            prefix: '',
+            publicBaseUrl: 'https://r2-meta.example.org',
+            pointerKey: 'ddk/current.json',
+            allowInsecureRemoteHttp: true,
+          },
+        ],
+      });
+      const snapshot = await container.catalogService.snapshot(opts.catalogId);
+      return {
+        container,
+        binding: {
+          catalogId: opts.catalogId,
+          catalogSha256: snapshot.identity.catalogSha256,
+          datasetId: snapshot.catalog.datasets[0]!.id,
+          versionId: snapshot.catalog.versions[0]!.id,
+          representationId: snapshot.catalog.representations[0]!.id,
+        },
+      };
+    };
+
+    // 1. live_external single-file location (even with stale catalog byteSize): v1 -> warm v1 -> in-place v2 overwrite
+    clearParquetFooterCache();
+    headRequests = 0;
+    rangeRequests = 0;
+    const liveSingle = await mountCatalog({
+      catalogId: 'live-ext-single',
+      sourceMode: 'live_external',
+      location: `${baseUrl}/live.parquet`,
+      byteSize: v1Bytes.byteLength,
+    });
+
+    const readV1 = (await liveSingle.container.catalogService.read({
+      ...liveSingle.binding,
+      limit: 10,
+    })) as any;
+    assert.equal(readV1.status, 'ok');
+    assert.equal(readV1.sourceMode, 'live_external');
+    assert.deepEqual(readV1.rows, [
+      { comment_id: 'v1-1', title: 'V1 Alpha' },
+      { comment_id: 'v1-2', title: 'V1 Beta' },
+    ]);
+    assert.equal(headRequests, 1);
+    assert.ok(getParquetFooterCacheSize() >= 1);
+
+    // Second read while server is unchanged still runs fresh HEAD and returns v1
+    const readV1Warm = (await liveSingle.container.catalogService.read({
+      ...liveSingle.binding,
+      limit: 10,
+    })) as any;
+    assert.equal(readV1Warm.status, 'ok');
+    assert.equal(readV1Warm.sourceMode, 'live_external');
+    assert.deepEqual(readV1Warm.rows, readV1.rows);
+    assert.equal(headRequests, 2);
+
+    // Overwrite file on server IN PLACE with v2.parquet WITHOUT updating pointer or catalog
+    activeBytes = v2Bytes;
+    activeEtag = '"live-etag-v2"';
+    const readV2 = (await liveSingle.container.catalogService.read({
+      ...liveSingle.binding,
+      limit: 10,
+    })) as any;
+    assert.equal(readV2.status, 'ok');
+    assert.equal(readV2.sourceMode, 'live_external');
+    assert.equal(headRequests, 3);
+    assert.deepEqual(readV2.rows, [
+      { comment_id: 'v2-1', title: 'V2 Gamma' },
+      { comment_id: 'v2-2', title: 'V2 Delta' },
+      { comment_id: 'v2-3', title: 'V2 Epsilon' },
+      { comment_id: 'v2-4', title: 'V2 Zeta' },
+    ]);
+
+    // 2. live_external with rep.members (omitted sha256) preserves partitionValues
+    const liveMembers = await mountCatalog({
+      catalogId: 'live-ext-members',
+      sourceMode: 'live_external',
+      members: [
+        {
+          path: `${baseUrl}/live-member.parquet`,
+          partitionValues: { agency_code: 'EPA' },
+        },
+      ],
+      disclosedColumns: ['comment_id', 'title', 'agency_code'],
+    });
+    const readMember = (await liveMembers.container.catalogService.read({
+      ...liveMembers.binding,
+      filters: [{ column: 'agency_code', op: 'eq', value: 'EPA' }],
+      limit: 10,
+    })) as any;
+    assert.equal(readMember.status, 'ok');
+    assert.equal(readMember.sourceMode, 'live_external');
+    assert.equal(readMember.rows.length, 4);
+    assert.equal(readMember.rows[0].comment_id, 'v2-1');
+    assert.equal(readMember.rows[0].agency_code, 'EPA');
+
+    // 3. Mid-read ETag flip between HEAD and Range on live_external fails closed with 412 upstream_mutated
+    activeEtag = '"live-etag-v3-flip"';
+    flipNextRangeEtag = '"live-etag-mutated"';
+    await assert.rejects(
+      () =>
+        liveSingle.container.catalogService.read({
+          ...liveSingle.binding,
+          limit: 10,
+        }),
+      (err: any) => err?.code === 'upstream_mutated' && err?.status === 412,
+    );
+
+    // Also verify post-tail row-group Range ETag flip on a warm-cached large (>16 KiB) live_external file fails 412
+    const liveLarge = await mountCatalog({
+      catalogId: 'live-ext-large',
+      sourceMode: 'live_external',
+      location: `${baseUrl}/large.parquet`,
+      disclosedColumns: ['c0', 'c1'],
+    });
+    const largeFirst = (await liveLarge.container.catalogService.read({
+      ...liveLarge.binding,
+      limit: 2,
+    })) as any;
+    assert.equal(largeFirst.status, 'ok');
+    assert.equal(largeFirst.rows.length, 2);
+
+    flipLargeRangeAfterTail = '"large-etag-flipped-mid-read"';
+    await assert.rejects(
+      () =>
+        liveLarge.container.catalogService.read({
+          ...liveLarge.binding,
+          limit: 2,
+        }),
+      (err: any) => err?.code === 'upstream_mutated' && err?.status === 412,
+    );
+    flipLargeRangeAfterTail = null;
+
+    // 4. Pinned representations (sourceMode omitted and explicit 'pinned') still fail closed (409) on upstream byteSize drift
+    activeBytes = v1Bytes;
+    activeEtag = '"pinned-etag-v1"';
+    for (const mode of [undefined, 'pinned'] as const) {
+      clearParquetFooterCache();
+      activeBytes = v1Bytes;
+      activeEtag = '"pinned-etag-v1"';
+      const pinned = await mountCatalog({
+        catalogId: mode ? `pinned-${mode}` : 'pinned-omitted',
+        sourceMode: mode,
+        location: `${baseUrl}/pinned-${mode ?? 'omitted'}.parquet`,
+        byteSize: v1Bytes.byteLength,
+      });
+
+      const okPinned = (await pinned.container.catalogService.read({
+        ...pinned.binding,
+        limit: 10,
+      })) as any;
+      assert.equal(okPinned.status, 'ok');
+      assert.equal(okPinned.sourceMode, 'pinned');
+      assert.equal(okPinned.rows.length, 2);
+
+      // Drift upstream byteSize on server -> warm cache fails closed (409 on pure byteSize drift, 412 if ETag also mutated) and cold cache fails closed 409
+      activeBytes = v2Bytes;
+      await assert.rejects(
+        () =>
+          pinned.container.catalogService.read({
+            ...pinned.binding,
+            limit: 10,
+          }),
+        (err: any) => err?.code === 'integrity_mismatch' && err?.status === 409,
+      );
+
+      activeEtag = '"pinned-etag-v2"';
+      await assert.rejects(
+        () =>
+          pinned.container.catalogService.read({
+            ...pinned.binding,
+            limit: 10,
+          }),
+        (err: any) => err?.code === 'upstream_mutated' && err?.status === 412,
+      );
+
+      clearParquetFooterCache();
+      await assert.rejects(
+        () =>
+          pinned.container.catalogService.read({
+            ...pinned.binding,
+            limit: 10,
+          }),
+        (err: any) => err?.code === 'integrity_mismatch' && err?.status === 409,
+      );
+    }
+
+    // Shrunk upstream byteSize on pinned representation also fails closed 409 integrity_mismatch
+    clearParquetFooterCache();
+    activeBytes = v1Bytes;
+    activeEtag = '"pinned-shrunk"';
+    const pinnedLarger = await mountCatalog({
+      catalogId: 'pinned-shrunk-check',
+      sourceMode: 'pinned',
+      location: `${baseUrl}/pinned-shrunk.parquet`,
+      byteSize: v2Bytes.byteLength,
+    });
+    await assert.rejects(
+      () =>
+        pinnedLarger.container.catalogService.read({
+          ...pinnedLarger.binding,
+          limit: 10,
+        }),
+      (err: any) => err?.code === 'integrity_mismatch' && err?.status === 409,
+    );
+  } finally {
+    clearParquetFooterCache();
+    await new Promise<void>((resolveClose) => rangeServer.close(() => resolveClose()));
   }
 });

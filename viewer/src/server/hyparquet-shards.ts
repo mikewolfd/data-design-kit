@@ -63,6 +63,7 @@ export interface RemoteParquetShardInput {
   footerSha256?: string;
   etag?: string;
   partitionValues?: Record<string, string>;
+  liveExternal?: boolean;
 }
 
 export interface RemoteReadTelemetry {
@@ -701,6 +702,9 @@ class HttpRangeSession implements RangeReaderSession {
     if (resp.status === 206) {
       const cr = resp.headers.get('content-range') ?? '';
       const m = /^bytes\s+(\d+)-(\d+)\/(\d+)$/.exec(cr.trim());
+      if (m && this.expectedByteSize !== undefined && Number(m[3]) !== this.expectedByteSize) {
+        throw new ViewerError('integrity_mismatch', 'Remote Parquet byte size disagrees with catalog pin.', 409);
+      }
       if (!m || Number(m[1]) !== start || Number(m[2]) !== start + body.length - 1 || body.length !== reqLen) {
         throw new ViewerError('remote_incomplete', 'Remote server returned an invalid or truncated byte range.', 409);
       }
@@ -1126,13 +1130,18 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
   try {
     for (let shardIdx = 0; shardIdx < options.shards.length; shardIdx++) {
       const shard = options.shards[shardIdx]!;
+      const isLiveExternal = shard.liveExternal === true;
+      const expectedByteSize = isLiveExternal ? undefined : shard.byteSize;
+      const expectedEtag = isLiveExternal ? undefined : shard.etag;
+      const expectedFooterSha256 = isLiveExternal ? undefined : shard.footerSha256;
+
       const session: RangeReaderSession =
         shard.objectKey && options.objectStore
           ? new ObjectStoreRangeSession(
               options.objectStore,
               shard.objectKey,
-              shard.byteSize,
-              shard.etag,
+              expectedByteSize,
+              expectedEtag,
               Math.max(1, maxReq - telemetry.rangeRequests),
               Math.max(1, maxBytes - telemetry.bytesFetched),
               options.deadline,
@@ -1140,8 +1149,8 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
             )
           : new HttpRangeSession(
               shard.url,
-              shard.byteSize,
-              shard.etag,
+              expectedByteSize,
+              expectedEtag,
               Math.max(1, maxReq - telemetry.rangeRequests),
               Math.max(1, maxBytes - telemetry.bytesFetched),
               options.deadline,
@@ -1150,28 +1159,40 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
             );
 
       const cacheLookupKey = shard.objectKey ? `r2:${shard.objectKey}` : shard.url;
-      const candidateEtag = shard.etag
-        ? normalizeEtag(shard.etag)
-        : latestEtagByUrl.get(cacheLookupKey)?.etag ?? '';
-      const candidateByteSize = shard.byteSize ?? latestEtagByUrl.get(cacheLookupKey)?.byteSize;
-      let cachedFooter =
-        candidateByteSize !== undefined
-          ? getCachedParquetFooter(cacheLookupKey, candidateEtag, candidateByteSize)
+      let tailBuf: Uint8Array | undefined;
+      let cachedFooter: CachedParquetFooter | undefined;
+      if (isLiveExternal) {
+        // Run live HEAD (+ tail range) first so upstream edits invalidate stale cached footers.
+        ({ tailBuf } = await session.initTail());
+        cachedFooter = session.etag
+          ? getCachedParquetFooter(cacheLookupKey, session.etag, session.fileSize)
           : undefined;
+      } else {
+        const candidateEtag = shard.etag
+          ? normalizeEtag(shard.etag)
+          : latestEtagByUrl.get(cacheLookupKey)?.etag ?? '';
+        const candidateByteSize = shard.byteSize ?? latestEtagByUrl.get(cacheLookupKey)?.byteSize;
+        cachedFooter =
+          candidateByteSize !== undefined
+            ? getCachedParquetFooter(cacheLookupKey, candidateEtag, candidateByteSize)
+            : undefined;
+      }
 
       if (cachedFooter) {
         verifyFooterPin(
-          shard.footerSha256,
+          expectedFooterSha256,
           cachedFooter.footerSha256,
           cachedFooter.footerTrailerSha256,
         );
         session.fileSize = cachedFooter.fileSize;
-        if (!shard.etag) session.etag = cachedFooter.etag;
+        if (!expectedEtag) session.etag = cachedFooter.etag;
         telemetry.fileBytes += cachedFooter.fileSize;
         telemetry.shardsRead++;
         telemetry.rowGroupsTotal += cachedFooter.metadata.row_groups.length;
       } else {
-        const { tailBuf } = await session.initTail();
+        if (!tailBuf) {
+          ({ tailBuf } = await session.initTail());
+        }
         telemetry.fileBytes += session.fileSize;
         if (asciiDecoder.decode(tailBuf.subarray(tailBuf.length - 4)) !== 'PAR1') {
           throw new ViewerError('remote_incomplete', 'Remote file is missing Parquet PAR1 trailer.', 409);
@@ -1184,7 +1205,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
         const footerAndTrailer = await session.readRange(footerStart, footerLen + 8);
         const footerOnlySha = await sha256HexWeb(footerAndTrailer.subarray(0, footerLen));
         const footerTrailerSha = await sha256HexWeb(footerAndTrailer);
-        verifyFooterPin(shard.footerSha256, footerOnlySha, footerTrailerSha);
+        verifyFooterPin(expectedFooterSha256, footerOnlySha, footerTrailerSha);
 
         const asyncBuf = session.asAsyncBuffer();
         const metadata = await parquetMetadataAsync(asyncBuf, {
@@ -1206,7 +1227,9 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
           fileSize: session.fileSize,
           etag: session.etag,
         };
-        setCachedParquetFooter(cacheLookupKey, session.etag, session.fileSize, cachedFooter);
+        if (!isLiveExternal || session.etag) {
+          setCachedParquetFooter(cacheLookupKey, session.etag, session.fileSize, cachedFooter);
+        }
       }
 
       const { metadata, rawMetadata, schemaTree } = cachedFooter;

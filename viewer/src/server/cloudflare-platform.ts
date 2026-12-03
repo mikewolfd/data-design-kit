@@ -67,6 +67,7 @@ export interface CloudflareCatalogRegistrationConfig {
   navigationDescription?: string;
   audience?: CatalogAudience;
   searchSourceMap?: Record<string, string | SearchSourceMapTarget>;
+  allowInsecureRemoteHttp?: boolean;
 }
 
 function normalizeSearchSourceMap(
@@ -145,6 +146,7 @@ function validateRegistrationConfig(reg: CloudflareCatalogRegistrationConfig): C
     pointerKey,
     publicBaseUrl,
     searchSourceMap: normalizeSearchSourceMap(reg.searchSourceMap),
+    ...(reg.allowInsecureRemoteHttp === true ? { allowInsecureRemoteHttp: true } : {}),
   };
 }
 
@@ -685,6 +687,21 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     const checked = checkedReadBinding(snapshot, binding);
     if (checked.refusal) return checked.refusal;
 
+    const rep = snapshot.catalog.representations.find((r) => r.id === binding.representationId)!;
+    if (
+      rep.sourceMode !== undefined &&
+      rep.sourceMode !== 'pinned' &&
+      rep.sourceMode !== 'live_external'
+    ) {
+      throw new EdgeViewerError(
+        'invalid_catalog',
+        `Representation '${rep.id}' has unsupported sourceMode '${String(rep.sourceMode)}'.`,
+        409,
+      );
+    }
+    const isLiveExternal = rep.sourceMode === 'live_external';
+    const sourceMode: 'pinned' | 'live_external' = isLiveExternal ? 'live_external' : 'pinned';
+
     const limit = pageLimit(req.limit);
     const offset =
       req.offset === undefined
@@ -712,26 +729,42 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       reqSort,
     );
     if (emptyRefusal) {
-      return emptyReadResult(
-        binding,
-        'refused',
-        'No columns of this dataset are disclosed in this catalog view.',
-      );
+      return {
+        ...emptyReadResult(
+          binding,
+          'refused',
+          'No columns of this dataset are disclosed in this catalog view.',
+        ),
+        sourceMode,
+      };
     }
 
-    const rep = snapshot.catalog.representations.find((r) => r.id === binding.representationId)!;
     const toShard = (
       loc: string,
       byteSize?: number,
       sha256?: string,
       partitionValues?: Record<string, string>,
     ): RemoteParquetShardInput => {
+      const effectiveByteSize = isLiveExternal ? undefined : byteSize;
+      const effectiveSha256 = isLiveExternal ? undefined : sha256;
       const base: RemoteParquetShardInput =
         loc.startsWith('https://') || loc.startsWith('http://')
-          ? { url: loc, byteSize, footerSha256: undefined, sha256 }
+          ? {
+              url: loc,
+              byteSize: effectiveByteSize,
+              footerSha256: undefined,
+              ...(isLiveExternal ? { etag: undefined, liveExternal: true } : {}),
+              sha256: effectiveSha256,
+            }
           : (() => {
               const objectKey = this.resolveObjectKey(bundle.resolvedPrefix, loc);
-              return { url: `r2://${objectKey}`, objectKey, byteSize, sha256 };
+              return {
+                url: `r2://${objectKey}`,
+                objectKey,
+                byteSize: effectiveByteSize,
+                ...(isLiveExternal ? { footerSha256: undefined, etag: undefined, liveExternal: true } : {}),
+                sha256: effectiveSha256,
+              };
             })();
       return partitionValues ? { ...base, partitionValues } : base;
     };
@@ -739,6 +772,13 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     const shards: RemoteParquetShardInput[] = [];
     if (Array.isArray(rep.members) && rep.members.length > 0) {
       for (const m of rep.members) {
+        if (!isLiveExternal && (typeof m.sha256 !== 'string' || !SHA256_HEX_RE.test(m.sha256))) {
+          throw new EdgeViewerError(
+            'invalid_catalog',
+            `Pinned representation member '${m.path}' is missing a valid SHA-256 digest.`,
+            409,
+          );
+        }
         shards.push(toShard(m.path, m.byteSize, m.sha256, m.partitionValues));
       }
     } else if (rep.location) {
@@ -773,12 +813,14 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
             offset,
             pointLookup: isPointLookup,
             deadline: Date.now() + edgeReadDeadlineMs(),
+            allowInsecureHttp: reg.allowInsecureRemoteHttp === true,
           });
 
     if (out.outcome === 'incomplete' || out.outcome === 'interrupted') {
       return {
         ...emptyReadResult(binding, 'unknown', out.reason ?? 'The bounded read did not complete.'),
         outcome: out.outcome,
+        sourceMode,
       };
     }
     const finalRows =
@@ -803,6 +845,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         hasMore: false,
         continuation: 'complete' as const,
         transport: TRANSPORT,
+        sourceMode,
         ...(checked.release ? { release: checked.release } : {}),
       });
     }
@@ -821,6 +864,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       hasMore: out.hasMore,
       continuation,
       transport: TRANSPORT,
+      sourceMode,
       readEvidence: {
         kind: 'owner' as const,
         consumed: binding,
@@ -869,6 +913,7 @@ export function parseCloudflareRegistrations(env?: CloudflareWorkerEnv): Cloudfl
       navigationDescription: item?.navigationDescription ? String(item.navigationDescription) : undefined,
       audience: item?.audience === 'local' ? 'local' : 'public',
       searchSourceMap: item?.searchSourceMap,
+      ...(item?.allowInsecureRemoteHttp === true ? { allowInsecureRemoteHttp: true } : {}),
     }),
   );
 }

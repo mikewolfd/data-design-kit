@@ -55,6 +55,44 @@ _SAFE_KEY_PART = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _HEX32 = re.compile(r"^[0-9a-f]{32}$")
 _ALIAS_SAFE = re.compile(r"^[a-z][a-z0-9-]*$")
+_SOURCE_MODES = frozenset({"pinned", "live_external"})
+
+
+def _validate_source_mode(source_mode: Any, *, context: str) -> str:
+    _need(
+        isinstance(source_mode, str) and source_mode in _SOURCE_MODES,
+        f"{context} source_mode must be 'pinned' or 'live_external', got {source_mode!r}",
+    )
+    return source_mode
+
+
+def _member_uses_external_http_origin(
+    url: str | None,
+    *,
+    is_live: bool,
+    pub_base: str | None,
+) -> bool:
+    if not is_live or not isinstance(url, str) or not url.startswith(("http://", "https://")):
+        return False
+    clean_base = (pub_base or "").rstrip("/")
+    return not (clean_base and url.startswith(clean_base + "/"))
+
+
+def _common_http_origin(urls: Sequence[str]) -> str | None:
+    if not urls:
+        return None
+    origins: set[tuple[str, str]] = set()
+    for raw_url in urls:
+        if not isinstance(raw_url, str) or not raw_url.startswith(("http://", "https://")):
+            return None
+        parsed = urlsplit(raw_url)
+        if not parsed.scheme or not parsed.netloc:
+            return None
+        origins.add((parsed.scheme.lower(), parsed.netloc))
+    if len(origins) != 1:
+        return None
+    scheme, netloc = next(iter(origins))
+    return f"{scheme}://{netloc}"
 
 
 def _need(condition, message):
@@ -640,10 +678,12 @@ class LogicalTableSpec:
     partition_keys: tuple[str, ...] = ()
     members: tuple[LogicalTableMemberSpec, ...] = ()
     iceberg_snapshot: IcebergTableSnapshotSpec | None = None
+    source_mode: str = "pinned"
 
     def __post_init__(self):
         _need(_SAFE_KEY_PART.fullmatch(self.table_name or ""),
               f"Invalid logical table name: {self.table_name!r}")
+        _validate_source_mode(self.source_mode, context=f"Logical table {self.table_name!r}")
         keys = tuple(self.partition_keys)
         _need(len(keys) == len(set(keys)) and all(_SAFE_KEY_PART.fullmatch(k or "") for k in keys),
               f"Invalid or duplicate partition keys for table {self.table_name!r}")
@@ -889,23 +929,29 @@ def build_remote_publication_plan(
     snap_id_basis = [s.to_manifest_dict() for s in collected_snapshots]
 
     if release_id is None:
-        id_basis = [
-            {
+        id_basis = []
+        for table, members in rel_member_specs:
+            is_live = table.source_mode == "live_external"
+            member_basis = []
+            for member, out, rel_key in members:
+                if not is_live:
+                    _need(
+                        isinstance(out.get("sha256"), str) and bool(_HEX64.fullmatch(out["sha256"])),
+                        f"Pinned member {member.output_name!r} requires 64-hex lowercase sha256",
+                    )
+                member_basis.append({
+                    "output_name": member.output_name,
+                    "partition_values": dict(member.partition_values),
+                    "rel_key": rel_key,
+                    **({"sha256": out["sha256"]} if out.get("sha256") is not None else {}),
+                })
+            id_basis.append({
                 "table_name": table.table_name,
                 "partition_keys": list(table.partition_keys),
-                "members": [
-                    {
-                        "output_name": member.output_name,
-                        "partition_values": dict(member.partition_values),
-                        "rel_key": rel_key,
-                        "sha256": out["sha256"],
-                    }
-                    for member, out, rel_key in members
-                ],
+                **({"source_mode": table.source_mode} if is_live else {}),
+                "members": member_basis,
                 **({"iceberg_snapshot": table.iceberg_snapshot.to_manifest_dict()} if table.iceberg_snapshot else {}),
-            }
-            for table, members in rel_member_specs
-        ]
+            })
         release_id = _compute_release_id(job_inputs, frozen_catalog, id_basis, private_set, snap_id_basis)
     else:
         _need(isinstance(release_id, str) and bool(_HEX64.fullmatch(release_id)),
@@ -943,14 +989,29 @@ def build_remote_publication_plan(
             ))
 
     for table, members in rel_member_specs:
+        is_live = table.source_mode == "live_external"
         cmd_members = []
         man_members = []
         for member, out, rel_key in members:
             is_external = (
-                member.preserve_remote_key
+                is_live
+                or member.preserve_remote_key
                 or member.external_url is not None
                 or ("completion" not in out)
             )
+            if not is_live:
+                _need(
+                    isinstance(out.get("sha256"), str) and bool(_HEX64.fullmatch(out["sha256"])),
+                    f"Pinned member {member.output_name!r} requires 64-hex lowercase sha256",
+                )
+                _need(
+                    isinstance(out.get("size"), int) and not isinstance(out.get("size"), bool) and out["size"] > 0,
+                    f"Pinned member {member.output_name!r} requires positive integer size",
+                )
+                _need(
+                    isinstance(out.get("rows"), int) and not isinstance(out.get("rows"), bool) and out["rows"] >= 0,
+                    f"Pinned member {member.output_name!r} requires non-negative integer rows",
+                )
             remote_key = rel_key if member.preserve_remote_key else f"{prefix}/{rel_key}"
             _need(remote_key not in used_remote_keys, f"Duplicate remote key {remote_key!r}")
             used_remote_keys.add(remote_key)
@@ -979,12 +1040,12 @@ def build_remote_publication_plan(
                     "remote_key": remote_key,
                     **({"url": member.external_url} if member.external_url else {}),
                     "external": True,
-                    "sha256": out["sha256"],
+                    **({"sha256": out["sha256"]} if out.get("sha256") is not None else {}),
                     **({"blake3": blake3_digest} if blake3_digest else {}),
                     **({"md5": out["md5"]} if out.get("md5") else {}),
                     **({"footer_sha256": member.footer_sha256} if member.footer_sha256 else {}),
-                    "rows": out["rows"],
-                    "size": out["size"],
+                    **({"rows": out["rows"]} if out.get("rows") is not None else {}),
+                    **({"size": out["size"]} if out.get("size") is not None else {}),
                     "content_type": member.content_type,
                 })
             man_members.append({
@@ -993,12 +1054,12 @@ def build_remote_publication_plan(
                 "remote_key": remote_key,
                 **({"url": member.external_url} if member.external_url else {}),
                 **({"external": True} if is_external else {}),
-                "sha256": out["sha256"],
+                **({"sha256": out["sha256"]} if out.get("sha256") is not None else {}),
                 **({"blake3": blake3_digest} if blake3_digest else {}),
                 **({"md5": out["md5"]} if out.get("md5") else {}),
                 **({"footer_sha256": member.footer_sha256} if member.footer_sha256 else {}),
-                "rows": out["rows"],
-                "size": out["size"],
+                **({"rows": out["rows"]} if out.get("rows") is not None else {}),
+                **({"size": out["size"]} if out.get("size") is not None else {}),
             })
         tbl_snap_dict = None
         if table.iceberg_snapshot is not None:
@@ -1008,12 +1069,14 @@ def build_remote_publication_plan(
             logical_tables_cmd.append({
                 "table_name": table.table_name,
                 "partition_keys": list(table.partition_keys),
+                **({"source_mode": table.source_mode} if is_live else {}),
                 "members": cmd_members,
                 **({"iceberg_snapshot": tbl_snap_dict} if tbl_snap_dict else {}),
             })
         manifest_tables.append({
             "table_name": table.table_name,
             "partition_keys": list(table.partition_keys),
+            **({"source_mode": table.source_mode} if is_live else {}),
             "members": man_members,
             **({"iceberg_snapshot": tbl_snap_dict} if tbl_snap_dict else {}),
         })
@@ -1330,6 +1393,124 @@ def _run_ordered_member_tasks(
             raise
 
 
+def _probe_http_range_parquet_member(
+    member_url: str,
+    member: Mapping[str, Any],
+    *,
+    table_name: str,
+    is_live: bool,
+    timeout: float,
+    allow_insecure_http: bool,
+    user_agent: str,
+    pq_module: Any,
+    compute_footer_fn: Any,
+    include_verified_entry: bool,
+) -> tuple[Any, int, dict[str, Any] | None]:
+    from .catalog_access import _HttpRangeParquetFile
+
+    reader = _HttpRangeParquetFile(
+        member_url,
+        expected_byte_size=None if is_live else member["size"],
+        verify_head_size=False if is_live else True,
+        timeout=timeout,
+        allow_insecure_http=allow_insecure_http,
+        user_agent=user_agent,
+        enforce_etag=is_live,
+    )
+    footer_sha = compute_footer_fn(reader, reader.size)
+    if not is_live and member.get("footer_sha256") is not None and footer_sha != member["footer_sha256"]:
+        raise CatalogError(
+            "CATALOG-REMOTE-INTEGRITY",
+            f"Remote Parquet member {member['remote_key']} footer SHA-256 {footer_sha} "
+            f"disagrees with expected {member['footer_sha256']}",
+        )
+    reader.seek(0)
+    try:
+        arrow_schema = pq_module.ParquetFile(reader).schema_arrow
+    except CatalogError:
+        raise
+    except Exception as exc:
+        raise _schema_error(
+            f"Could not read remote Parquet schema for {member['remote_key']!r} via Range read: {exc}"
+        ) from exc
+    verified_entry = None
+    if include_verified_entry:
+        verified_entry = {
+            "table_name": table_name,
+            "output_name": member["output_name"],
+            "partition_values": dict(member["partition_values"]),
+            "remote_key": member["remote_key"],
+            "size": reader.size,
+            **({"sha256": member["sha256"]} if member.get("sha256") is not None else {}),
+            "footer_sha256": footer_sha,
+            **({"rows": member["rows"]} if member.get("rows") is not None else {}),
+            "verification": "range",
+            **({"source_mode": "live_external"} if is_live else {}),
+            **({"etag": reader.head_etag} if is_live and getattr(reader, "head_etag", None) is not None else {}),
+        }
+    return arrow_schema, reader.bytes_fetched, verified_entry
+
+
+def _detect_live_external_tables(
+    manifest_doc: Mapping[str, Any],
+    catalog_doc: Mapping[str, Any],
+    *,
+    pub_base: str,
+) -> tuple[set[str], set[str], set[str]]:
+    ver_dataset_by_id = {
+        v["id"]: v.get("dataset")
+        for v in catalog_doc.get("versions", ())
+        if isinstance(v, Mapping) and isinstance(v.get("id"), str)
+    }
+    live_datasets: set[str] = set()
+    live_urls: set[str] = set()
+    for rep in catalog_doc.get("representations", ()):
+        if not isinstance(rep, Mapping):
+            continue
+        rep_mode = rep.get("sourceMode", "pinned")
+        if rep_mode not in _SOURCE_MODES:
+            raise ValueError(f"Unsupported representation sourceMode {rep_mode!r}")
+        if rep_mode != "live_external":
+            continue
+        ds_alias = ver_dataset_by_id.get(rep.get("version", ""))
+        if isinstance(ds_alias, str) and ds_alias:
+            live_datasets.add(ds_alias)
+        if isinstance(rep.get("location"), str) and rep["location"]:
+            live_urls.add(rep["location"])
+        for rm in rep.get("members") or ():
+            if isinstance(rm, Mapping) and isinstance(rm.get("path"), str) and rm["path"]:
+                live_urls.add(rm["path"])
+
+    live_tables: set[str] = set()
+    for tbl in manifest_doc.get("logical_tables", ()):
+        if not isinstance(tbl, Mapping):
+            continue
+        tname = tbl.get("table_name")
+        tmode = tbl.get("source_mode", "pinned")
+        if tmode not in _SOURCE_MODES:
+            raise ValueError(f"Unsupported logical table source_mode {tmode!r} for {tname!r}")
+        is_live = tmode == "live_external"
+        if not is_live and isinstance(tname, str) and tname:
+            try:
+                if _normalize_dataset_alias(tname) in live_datasets:
+                    is_live = True
+            except CatalogError:
+                pass
+        if not is_live:
+            for mem in tbl.get("members", ()):
+                m_url = mem.get("url")
+                if isinstance(m_url, str) and m_url in live_urls:
+                    is_live = True
+                    break
+                rk = mem.get("remote_key")
+                if isinstance(rk, str) and pub_base and f"{pub_base}/{rk.lstrip('/')}" in live_urls:
+                    is_live = True
+                    break
+        if is_live and isinstance(tname, str):
+            live_tables.add(tname)
+    return live_tables, live_datasets, live_urls
+
+
 def verify_http_consumer_readback(
     fetch_object,
     destination,
@@ -1428,6 +1609,17 @@ def verify_http_consumer_readback(
     if report_doc.get("decision") != "passed":
         raise ValueError("Published catalog.report.json does not carry decision='passed'")
 
+    live_tables, live_datasets, live_urls = _detect_live_external_tables(
+        manifest_doc,
+        catalog_doc,
+        pub_base=pub_base,
+    )
+    if verify_member_bytes and (live_tables or live_datasets or live_urls):
+        raise ValueError(
+            "verify_member_bytes=True is not supported for live_external representations; "
+            "use verify_member_bytes=False or schema_readback_mode='range'"
+        )
+
     verified_members = []
     member_bytes_by_table: dict[str, list[bytes]] = {}
     member_schemas_by_table: dict[str, list[Any]] = {}
@@ -1506,15 +1698,15 @@ def verify_http_consumer_readback(
     if eff_schema_mode == "range":
         import pyarrow.parquet as pq
 
-        from .catalog_access import _HttpRangeParquetFile
         from .catalog_query import compute_parquet_footer_sha256
 
-        range_tasks: list[tuple[str, Mapping[str, Any], str]] = []
+        range_tasks: list[tuple[str, Mapping[str, Any], str, bool]] = []
         for table in manifest_doc.get("logical_tables", ()):
             members = table.get("members", ())
             if not members:
                 has_iceberg_only = True
                 continue
+            is_live = table["table_name"] in live_tables
             member_schemas_by_table.setdefault(table["table_name"], [])
             for member in members:
                 m_url = member.get("url")
@@ -1532,48 +1724,23 @@ def verify_http_consumer_readback(
                         "Range-based schema verification requires member url or destination "
                         f"public_base_url for {member['remote_key']!r}"
                     )
-                range_tasks.append((table["table_name"], member, member_url))
+                range_tasks.append((table["table_name"], member, member_url, is_live))
 
-        def _verify_range_task(task: tuple[str, Mapping[str, Any], str]) -> tuple[str, Any, int, dict[str, Any] | None]:
-            table_name, member, member_url = task
-            reader = _HttpRangeParquetFile(
+        def _verify_range_task(task: tuple[str, Mapping[str, Any], str, bool]) -> tuple[str, Any, int, dict[str, Any] | None]:
+            table_name, member, member_url, is_live = task
+            arrow_schema, bytes_fetched, verified_entry = _probe_http_range_parquet_member(
                 member_url,
-                expected_byte_size=member["size"],
-                verify_head_size=True,
+                member,
+                table_name=table_name,
+                is_live=is_live,
                 timeout=timeout,
                 allow_insecure_http=allow_insecure_http,
                 user_agent=eff_user_agent,
+                pq_module=pq,
+                compute_footer_fn=compute_parquet_footer_sha256,
+                include_verified_entry=not verify_member_bytes,
             )
-            footer_sha = compute_parquet_footer_sha256(reader, reader.size)
-            if member.get("footer_sha256") is not None and footer_sha != member["footer_sha256"]:
-                raise CatalogError(
-                    "CATALOG-REMOTE-INTEGRITY",
-                    f"Remote Parquet member {member['remote_key']} footer SHA-256 {footer_sha} "
-                    f"disagrees with expected {member['footer_sha256']}",
-                )
-            reader.seek(0)
-            try:
-                arrow_schema = pq.ParquetFile(reader).schema_arrow
-            except CatalogError:
-                raise
-            except Exception as exc:
-                raise _schema_error(
-                    f"Could not read remote Parquet schema for {member['remote_key']!r} via Range read: {exc}"
-                ) from exc
-            verified_entry = None
-            if not verify_member_bytes:
-                verified_entry = {
-                    "table_name": table_name,
-                    "output_name": member["output_name"],
-                    "partition_values": dict(member["partition_values"]),
-                    "remote_key": member["remote_key"],
-                    "size": reader.size,
-                    "sha256": member["sha256"],
-                    "footer_sha256": footer_sha,
-                    "rows": member["rows"],
-                    "verification": "range",
-                }
-            return table_name, arrow_schema, reader.bytes_fetched, verified_entry
+            return table_name, arrow_schema, bytes_fetched, verified_entry
 
         for table_name, arrow_schema, bytes_fetched, verified_entry in _run_ordered_member_tasks(
             range_tasks, _verify_range_task, max_workers=max_workers
@@ -1589,15 +1756,39 @@ def verify_http_consumer_readback(
             head_obj_fn = fetch_object.__self__.head_object
         head_url_fn = getattr(fetch_object, "head_url", None)
 
-        head_tasks: list[tuple[str, Mapping[str, Any], str, str | None, bool]] = []
+        head_tasks: list[tuple[str, Mapping[str, Any], str, str | None, bool, bool]] = []
         for table in manifest_doc.get("logical_tables", ()):
             members = table.get("members", ())
             if not members:
                 has_iceberg_only = True
                 continue
+            is_live = table["table_name"] in live_tables
             for member in members:
                 m_url = member.get("url")
-                if isinstance(m_url, str) and m_url:
+                if is_live:
+                    if isinstance(m_url, str) and m_url:
+                        mode = "live_http_range"
+                        target = _validate_external_http_url(m_url, allow_insecure_http=allow_insecure_http)
+                        calls_custom = False
+                    elif pub_base:
+                        rel_key = member["remote_key"].lstrip("/")
+                        _safe_rel_path(rel_key, allow_equals=True)
+                        mode = "live_http_range"
+                        target = _validate_external_http_url(
+                            f"{pub_base}/{rel_key}",
+                            allow_insecure_http=allow_insecure_http,
+                        )
+                        calls_custom = False
+                    elif head_obj_fn is not None:
+                        mode = "live_storage_range"
+                        target = member["remote_key"]
+                        calls_custom = not (_callable_is_thread_safe(head_obj_fn) or _callable_is_thread_safe(fetch_object))
+                    else:
+                        raise CatalogError(
+                            "CATALOG-REMOTE-INCOMPLETE",
+                            f"Live external member {member['remote_key']!r} requires HTTP URL or storage backend for verification",
+                        )
+                elif isinstance(m_url, str) and m_url:
                     _validate_external_http_url(m_url, allow_insecure_http=allow_insecure_http)
                     if pub_base and m_url.startswith(pub_base + "/") and head_obj_fn is not None:
                         mode = "head_obj"
@@ -1634,10 +1825,72 @@ def verify_http_consumer_readback(
                     mode = "manifest"
                     target = None
                     calls_custom = False
-                head_tasks.append((table["table_name"], member, mode, target, calls_custom))
+                head_tasks.append((table["table_name"], member, mode, target, calls_custom, is_live))
 
-        def _verify_head_task(task: tuple[str, Mapping[str, Any], str, str | None, bool]) -> dict[str, Any]:
-            table_name, member, mode, target, _ = task
+        def _verify_head_task(task: tuple[str, Mapping[str, Any], str, str | None, bool, bool]) -> tuple[int, dict[str, Any]]:
+            table_name, member, mode, target, _, is_live = task
+            if mode == "live_http_range":
+                import pyarrow.parquet as pq
+                from .catalog_query import compute_parquet_footer_sha256
+
+                _, bytes_fetched, verified_entry = _probe_http_range_parquet_member(
+                    target,  # type: ignore[arg-type]
+                    member,
+                    table_name=table_name,
+                    is_live=True,
+                    timeout=timeout,
+                    allow_insecure_http=allow_insecure_http,
+                    user_agent=eff_user_agent,
+                    pq_module=pq,
+                    compute_footer_fn=compute_parquet_footer_sha256,
+                    include_verified_entry=True,
+                )
+                return bytes_fetched, verified_entry  # type: ignore[return-value]
+
+            if mode == "live_storage_range":
+                import pyarrow as pa
+                import pyarrow.parquet as pq
+                from .catalog_query import compute_parquet_footer_sha256
+
+                head = head_obj_fn(target)
+                raw_size = head.get("size")
+                if not isinstance(raw_size, int) or isinstance(raw_size, bool) or raw_size < 12:
+                    raise CatalogError(
+                        "CATALOG-REMOTE-INTEGRITY",
+                        f"Live external Parquet member {member['remote_key']} HEAD missing valid Content-Length",
+                    )
+                storage_obj = getattr(head_obj_fn, "__self__", None)
+                if storage_obj is not None and hasattr(storage_obj, "get_bytes"):
+                    reader = _ObjectStorageRangeFile(storage_obj, target, expected_size=None)  # type: ignore[arg-type]
+                    footer_sha = compute_parquet_footer_sha256(reader, reader.size)
+                    reader.seek(0)
+                    pq.ParquetFile(reader).schema_arrow
+                    obs_size = reader.size
+                    bytes_fetched = sum(len(sp[2]) for sp in reader._spans)
+                else:
+                    raw_bytes, _ = fetch_object(target)
+                    buf = pa.BufferReader(raw_bytes)
+                    footer_sha = compute_parquet_footer_sha256(buf, len(raw_bytes))
+                    buf.seek(0)
+                    pq.ParquetFile(buf).schema_arrow
+                    obs_size = len(raw_bytes)
+                    bytes_fetched = len(raw_bytes)
+                raw_etag = head.get("etag")
+                head_etag = raw_etag.strip() if isinstance(raw_etag, str) and raw_etag.strip() else None
+                return bytes_fetched, {
+                    "table_name": table_name,
+                    "output_name": member["output_name"],
+                    "partition_values": dict(member["partition_values"]),
+                    "remote_key": member["remote_key"],
+                    "size": obs_size,
+                    **({"sha256": member["sha256"]} if member.get("sha256") is not None else {}),
+                    "footer_sha256": footer_sha,
+                    **({"rows": member["rows"]} if member.get("rows") is not None else {}),
+                    "verification": "range",
+                    "source_mode": "live_external",
+                    **({"etag": head_etag} if head_etag is not None else {}),
+                }
+
             head: dict[str, Any] | None = None
             verification = "head"
             if mode == "head_obj":
@@ -1682,7 +1935,7 @@ def verify_http_consumer_readback(
                             f"disagrees with expected strong ETag {expected_member_etag!r}",
                         )
 
-            return {
+            return 0, {
                 "table_name": table_name,
                 "output_name": member["output_name"],
                 "partition_values": dict(member["partition_values"]),
@@ -1695,9 +1948,11 @@ def verify_http_consumer_readback(
             }
 
         head_workers = max_workers if not any(t[4] for t in head_tasks) else 1
-        verified_members.extend(
-            _run_ordered_member_tasks(head_tasks, _verify_head_task, max_workers=head_workers)
-        )
+        for bytes_fetched, verified_entry in _run_ordered_member_tasks(
+            head_tasks, _verify_head_task, max_workers=head_workers
+        ):
+            total_bytes_read += bytes_fetched
+            verified_members.append(verified_entry)
 
     verified_schemas = None
     if declared_schemas is not None:
@@ -2494,6 +2749,7 @@ def verify_parquet_schema_parity(
             timeout=timeout,
             allow_insecure_http=allow_insecure_http,
             user_agent=user_agent,
+            enforce_etag=(expected_footer_sha256 is None),
         )
         observed_size = reader.size
         if expected_size is not None and observed_size != expected_size:
@@ -2591,13 +2847,13 @@ def _normalize_dataset_alias(name: str) -> str:
 
 @dataclass(frozen=True)
 class ExternalParquetObjectSpec:
-    """Descriptor for one pre-existing immutable Parquet object referenced without copying."""
+    """Descriptor for one pre-existing immutable or live external Parquet object referenced without copying."""
 
     table_name: str
     remote_key: str
-    sha256: str
-    size: int
-    rows: int
+    sha256: str | None = None
+    size: int | None = None
+    rows: int | None = None
     url: str | None = None
     blake3: str | None = None
     md5: str | None = None
@@ -2612,12 +2868,15 @@ class ExternalParquetObjectSpec:
         _need(_SAFE_KEY_PART.fullmatch(self.table_name or ""),
               f"Invalid external table_name: {self.table_name!r}")
         _safe_rel_path(self.remote_key, allow_equals=True)
-        _need(isinstance(self.sha256, str) and bool(_HEX64.fullmatch(self.sha256)),
-              f"External Parquet object {self.remote_key!r} requires 64-hex lowercase sha256")
-        _need(isinstance(self.size, int) and not isinstance(self.size, bool) and self.size > 0,
-              f"External Parquet object {self.remote_key!r} requires positive integer size")
-        _need(isinstance(self.rows, int) and not isinstance(self.rows, bool) and self.rows >= 0,
-              f"External Parquet object {self.remote_key!r} requires non-negative integer rows")
+        if self.sha256 is not None:
+            _need(isinstance(self.sha256, str) and bool(_HEX64.fullmatch(self.sha256)),
+                  f"External Parquet object {self.remote_key!r} requires 64-hex lowercase sha256")
+        if self.size is not None:
+            _need(isinstance(self.size, int) and not isinstance(self.size, bool) and self.size > 0,
+                  f"External Parquet object {self.remote_key!r} requires positive integer size")
+        if self.rows is not None:
+            _need(isinstance(self.rows, int) and not isinstance(self.rows, bool) and self.rows >= 0,
+                  f"External Parquet object {self.remote_key!r} requires non-negative integer rows")
         if self.url is not None:
             object.__setattr__(
                 self,
@@ -2644,7 +2903,7 @@ class ExternalParquetObjectSpec:
 
 @dataclass(frozen=True)
 class ExternalTableSpec:
-    """Logical table pairing an ODCS v3.2.0 contract with pre-existing immutable Parquet objects."""
+    """Logical table pairing an ODCS v3.2.0 contract with pre-existing immutable or live external Parquet objects."""
 
     table_name: str
     contract: Mapping[str, Any] | Path | str
@@ -2660,10 +2919,12 @@ class ExternalTableSpec:
     schema_profile: str | None = None
     normalize_arrow_encodings: bool = False
     check_column_order: bool = True
+    source_mode: str = "pinned"
 
     def __post_init__(self):
         _need(_SAFE_KEY_PART.fullmatch(self.table_name or ""),
               f"Invalid external table_name: {self.table_name!r}")
+        _validate_source_mode(self.source_mode, context=f"External table {self.table_name!r}")
         members = tuple(self.members)
         _need(bool(members), f"External table {self.table_name!r} requires at least one Parquet member")
         for m in members:
@@ -2671,6 +2932,13 @@ class ExternalTableSpec:
                   f"External table {self.table_name!r} members must be ExternalParquetObjectSpec")
             _need(m.table_name == self.table_name,
                   f"External member table_name {m.table_name!r} disagrees with {self.table_name!r}")
+            if self.source_mode == "pinned":
+                _need(isinstance(m.sha256, str) and bool(_HEX64.fullmatch(m.sha256)),
+                      f"Pinned external Parquet object {m.remote_key!r} on table {self.table_name!r} requires 64-hex lowercase sha256")
+                _need(isinstance(m.size, int) and not isinstance(m.size, bool) and m.size > 0,
+                      f"Pinned external Parquet object {m.remote_key!r} on table {self.table_name!r} requires positive integer size")
+                _need(isinstance(m.rows, int) and not isinstance(m.rows, bool) and m.rows >= 0,
+                      f"Pinned external Parquet object {m.remote_key!r} on table {self.table_name!r} requires non-negative integer rows")
         keys = tuple(self.partition_keys)
         _need(len(keys) == len(set(keys)) and all(_SAFE_KEY_PART.fullmatch(k or "") for k in keys),
               f"Invalid or duplicate partition_keys on {self.table_name!r}")
@@ -2804,6 +3072,16 @@ def normalize_external_generation_descriptor(
         _need(contract_in is not None, f"External table {table_name!r} requires an ODCS v3.2.0 contract")
         contract = _resolve_contract_input(contract_in, contracts_base_dir=base_dir)
         partition_keys = tuple(entry.get("partition_keys") or ())
+        raw_source_mode = (
+            entry.get("source_mode")
+            if "source_mode" in entry
+            else entry.get("sourceMode")
+            if "sourceMode" in entry
+            else raw.get("source_mode")
+            if "source_mode" in raw
+            else raw.get("sourceMode", "pinned")
+        )
+        _validate_source_mode(raw_source_mode, context=f"External table {table_name!r}")
 
         raw_members = entry.get("members") or entry.get("shards")
         if raw_members is None:
@@ -2838,12 +3116,18 @@ def normalize_external_generation_descriptor(
                 clean_base = _validate_external_http_url(eff_base_url, allow_insecure_http=allow_insecure_http).rstrip("/")
                 m_url = urljoin(clean_base + "/", m_key.lstrip("/"))
             m_sha = m.get("sha256")
-            _need(
-                isinstance(m_sha, str) and bool(_HEX64.fullmatch(m_sha)),
-                f"External member #{idx} on table {table_name!r} requires 64-hex lowercase sha256",
-            )
-            m_size = m.get("size") if "size" in m else (m.get("byte_size") if "byte_size" in m else m.get("bytes"))
-            m_rows = m.get("rows") if "rows" in m else m.get("row_count")
+            if raw_source_mode == "pinned":
+                _need(
+                    isinstance(m_sha, str) and bool(_HEX64.fullmatch(m_sha)),
+                    f"External member #{idx} on table {table_name!r} requires 64-hex lowercase sha256",
+                )
+            elif m_sha is not None:
+                _need(
+                    isinstance(m_sha, str) and bool(_HEX64.fullmatch(m_sha)),
+                    f"External member #{idx} on table {table_name!r} sha256 must be 64-hex lowercase when provided",
+                )
+            m_size = m.get("size") if "size" in m else (m.get("byte_size") if "byte_size" in m else (m.get("bytes") if "bytes" in m else m.get("byteSize")))
+            m_rows = m.get("rows") if "rows" in m else (m.get("row_count") if "row_count" in m else m.get("rowCount"))
             out_name = m.get("output_name") or (table_name if len(raw_members) == 1 else f"{table_name}__{idx}")
             member_specs.append(
                 ExternalParquetObjectSpec(
@@ -2896,6 +3180,7 @@ def normalize_external_generation_descriptor(
                 check_column_order=bool(
                     entry.get("check_column_order", raw.get("check_column_order", True))
                 ),
+                source_mode=raw_source_mode,
             )
         )
 
@@ -2939,14 +3224,30 @@ def _default_iceberg_snapshot_for_table(
         manifest_list = f"{table_loc}/metadata/snap-{seed_release_key[:16]}.avro"
 
     table_uuid = str(uuid5(NAMESPACE_URL, f"{catalog_id}:{table.table_name}"))
-    snapshot_seed = {
-        "table": table.table_name,
-        "members": [{"remote_key": m.remote_key, "sha256": m.sha256, "size": m.size, "rows": m.rows} for m in table.members],
-    }
+    if table.source_mode == "live_external":
+        snapshot_seed = {
+            "table": table.table_name,
+            "source_mode": table.source_mode,
+            "members": [
+                {
+                    "remote_key": m.remote_key,
+                    **({"sha256": m.sha256} if m.sha256 is not None else {}),
+                    **({"size": m.size} if m.size is not None else {}),
+                    **({"rows": m.rows} if m.rows is not None else {}),
+                }
+                for m in table.members
+            ],
+        }
+        total_rows = sum(m.rows for m in table.members if m.rows is not None)
+    else:
+        snapshot_seed = {
+            "table": table.table_name,
+            "members": [{"remote_key": m.remote_key, "sha256": m.sha256, "size": m.size, "rows": m.rows} for m in table.members],
+        }
+        total_rows = sum(m.rows for m in table.members)
     snapshot_id = int.from_bytes(sha256(_canonical_json_bytes(snapshot_seed)).digest()[:8], "big") & ((1 << 63) - 1)
     if snapshot_id == 0:
         snapshot_id = 1
-    total_rows = sum(m.rows for m in table.members)
     return synthesize_iceberg_v2_snapshot(
         table_name=table.table_name,
         properties=schema_obj.get("properties") or (),
@@ -2961,7 +3262,7 @@ def _default_iceberg_snapshot_for_table(
             "operation": "append",
             "total-records": str(total_rows),
             "total-data-files": str(len(table.members)),
-            "ddk.external-custody": "immutable-zero-copy",
+            "ddk.external-custody": "live-external" if table.source_mode == "live_external" else "immutable-zero-copy",
         },
         remote_rel_key=rel_meta_key,
         include_bytes=True,
@@ -3077,6 +3378,7 @@ def build_external_generation_bundle(
                 schema_profile=t.schema_profile if t.schema_profile is not None else schema_profile,
                 normalize_arrow_encodings=t.normalize_arrow_encodings or normalize_arrow_encodings,
                 check_column_order=t.check_column_order and check_column_order,
+                source_mode=t.source_mode,
             )
             for t in resolved_tables
         )
@@ -3127,6 +3429,14 @@ def build_external_generation_bundle(
                     pq_src = Path(local_paths[m.remote_key])
                     r_storage = None
                     r_key = None
+                elif _member_uses_external_http_origin(
+                    url,
+                    is_live=(t.source_mode == "live_external"),
+                    pub_base=eff_public_base,
+                ):
+                    pq_src = url
+                    r_storage = None
+                    r_key = None
                 elif storage is not None:
                     pq_src = m.remote_key
                     r_storage = storage
@@ -3153,6 +3463,7 @@ def build_external_generation_bundle(
             task: tuple[ExternalTableSpec, ExternalParquetObjectSpec, dict[str, Any], Any, Any, str | None],
         ) -> dict[str, Any]:
             t, m, schema_obj, pq_src, r_storage, r_key = task
+            is_live = t.source_mode == "live_external"
             parity = verify_parquet_schema_parity(
                 pq_src,
                 schema_obj,
@@ -3160,8 +3471,8 @@ def build_external_generation_bundle(
                 profile=t.schema_profile,
                 storage=r_storage,
                 remote_key=r_key,
-                expected_size=m.size,
-                expected_footer_sha256=m.footer_sha256,
+                expected_size=None if is_live else m.size,
+                expected_footer_sha256=None if is_live else m.footer_sha256,
                 allow_insecure_http=allow_insecure_http,
                 user_agent=user_agent,
                 normalize_arrow_encodings=t.normalize_arrow_encodings,
@@ -3201,14 +3512,15 @@ def build_external_generation_bundle(
             "partition_keys": list(t.partition_keys),
             "withheld_columns": list(t.withheld_columns),
             "default_integer": t.default_integer,
+            **({"source_mode": t.source_mode} if t.source_mode != "pinned" else {}),
             **({"iceberg_snapshot": t.iceberg_snapshot.to_manifest_dict()} if t.iceberg_snapshot is not None else {}),
             "members": [
                 {
                     "remote_key": m.remote_key,
                     "url": resolved_member_urls[(t.table_name, m.remote_key)],
-                    "sha256": m.sha256,
-                    "size": m.size,
-                    "rows": m.rows,
+                    **({"sha256": m.sha256} if m.sha256 is not None else {}),
+                    **({"size": m.size} if m.size is not None else {}),
+                    **({"rows": m.rows} if m.rows is not None else {}),
                     **({"blake3": m.blake3} if m.blake3 else {}),
                     **({"md5": m.md5} if m.md5 else {}),
                     **({"footer_sha256": m.footer_sha256} if m.footer_sha256 else {}),
@@ -3392,25 +3704,52 @@ def build_external_generation_bundle(
 
         for t in resolved_tables:
             alias = alias_by_table[t.table_name]
-            total_size = sum(m.size for m in t.members)
-            total_rows = sum(m.rows for m in t.members)
+            is_live = t.source_mode == "live_external"
+            total_size = sum(m.size for m in t.members) if all(m.size is not None for m in t.members) else None
+            total_rows = sum(m.rows for m in t.members) if all(m.rows is not None for m in t.members) else None
             single = len(t.members) == 1
             if single:
                 m0 = t.members[0]
                 loc = resolved_member_urls[(t.table_name, m0.remote_key)]
-                ver_digest = m0.sha256
-                ref_val: dict[str, Any] = {
-                    "location": loc,
-                    "sha256": m0.sha256,
-                    "remoteKey": m0.remote_key,
-                    **({"footerSha256": m0.footer_sha256} if m0.footer_sha256 else {}),
-                }
+                if is_live:
+                    ver_digest = sha256(
+                        _canonical_json_bytes({
+                            "source_mode": t.source_mode,
+                            "remote_key": m0.remote_key,
+                            "location": loc,
+                            **({"sha256": m0.sha256} if m0.sha256 is not None else {}),
+                            **({"size": m0.size} if m0.size is not None else {}),
+                            **({"rows": m0.rows} if m0.rows is not None else {}),
+                        })
+                    ).hexdigest()
+                    ref_val: dict[str, Any] = {
+                        "location": loc,
+                        "remoteKey": m0.remote_key,
+                        "sourceMode": t.source_mode,
+                        **({"sha256": m0.sha256} if m0.sha256 is not None else {}),
+                    }
+                else:
+                    ver_digest = m0.sha256
+                    ref_val = {
+                        "location": loc,
+                        "sha256": m0.sha256,
+                        "remoteKey": m0.remote_key,
+                        **({"footerSha256": m0.footer_sha256} if m0.footer_sha256 else {}),
+                    }
             else:
                 # Multi-shard external table: bind manifest digest of shard inventory
                 shard_inv = [[m.remote_key, m.sha256, m.size, m.rows] for m in t.members]
-                ver_digest = sha256(_canonical_json_bytes(shard_inv)).hexdigest()
-                loc = eff_public_base or destination.owned_prefix
-                ref_val = {"location": loc, "sha256": ver_digest}
+                if is_live:
+                    ver_digest = sha256(
+                        _canonical_json_bytes({"source_mode": t.source_mode, "members": shard_inv})
+                    ).hexdigest()
+                    member_urls = [resolved_member_urls[(t.table_name, m.remote_key)] for m in t.members]
+                    loc = _common_http_origin(member_urls) or eff_public_base or destination.owned_prefix
+                    ref_val = {"location": loc, "sourceMode": t.source_mode, "digest": ver_digest}
+                else:
+                    ver_digest = sha256(_canonical_json_bytes(shard_inv)).hexdigest()
+                    loc = eff_public_base or destination.owned_prefix
+                    ref_val = {"location": loc, "sha256": ver_digest}
 
             granted_locations.append(loc)
             ver_id = f"urn:ddk:version:external:{alias}:{ver_digest[:16]}"
@@ -3421,12 +3760,16 @@ def build_external_generation_bundle(
                 "id": ver_id,
                 "dataset": alias,
                 "reference": {
-                    "scheme": "urn:ddk:version:external-parquet-sha256",
+                    "scheme": "urn:ddk:version:external-parquet-live" if is_live else "urn:ddk:version:external-parquet-sha256",
                     "authority": eff_authority,
                     "value": ref_val,
                 },
                 "retention": "present",
-                "scope": f"External immutable Parquet generation for {t.table_name}",
+                "scope": (
+                    f"External live Parquet generation for {t.table_name}"
+                    if is_live
+                    else f"External immutable Parquet generation for {t.table_name}"
+                ),
                 "record": meta_rec,
                 "sources": [],
             })
@@ -3437,20 +3780,21 @@ def build_external_generation_bundle(
                 "availability": "available",
                 "location": loc,
                 "mediaType": PARQUET_CONTENT_TYPE,
-                "byteSize": total_size,
-                "rowCount": total_rows,
+                **({"sourceMode": t.source_mode} if is_live else {}),
+                **({"byteSize": total_size} if total_size is not None else {}),
+                **({"rowCount": total_rows} if total_rows is not None else {}),
                 "record": meta_rec,
             }
-            if single and t.members[0].footer_sha256:
+            if not is_live and single and t.members[0].footer_sha256:
                 rep_entry["footerSha256"] = t.members[0].footer_sha256
             if not single or any(m.partition_values for m in t.members):
                 rep_entry["members"] = [
                     {
                         "path": resolved_member_urls[(t.table_name, m.remote_key)],
-                        "sha256": m.sha256,
-                        "byteSize": m.size,
-                        "rowCount": m.rows,
-                        **({"footerSha256": m.footer_sha256} if m.footer_sha256 else {}),
+                        **({"sha256": m.sha256} if m.sha256 is not None else {}),
+                        **({"byteSize": m.size} if m.size is not None else {}),
+                        **({"rowCount": m.rows} if m.rows is not None else {}),
+                        **({"footerSha256": m.footer_sha256} if (not is_live and m.footer_sha256) else {}),
                         **({"partitionValues": dict(m.partition_values)} if m.partition_values else {}),
                     }
                     for m in t.members
@@ -3562,14 +3906,15 @@ def build_external_generation_bundle(
     completed_outputs: dict[str, dict[str, Any]] = {}
     logical_tables: list[LogicalTableSpec] = []
     for t in resolved_tables:
+        is_live = t.source_mode == "live_external"
         member_specs: list[LogicalTableMemberSpec] = []
         for idx, m in enumerate(t.members):
             out_name = m.output_name or (t.table_name if len(t.members) == 1 else f"{t.table_name}__{idx}")
             _need(out_name not in completed_outputs, f"Duplicate external output_name {out_name!r}")
             completed_outputs[out_name] = {
-                "sha256": m.sha256,
-                "size": m.size,
-                "rows": m.rows,
+                **({"sha256": m.sha256} if m.sha256 is not None else {}),
+                **({"size": m.size} if m.size is not None else {}),
+                **({"rows": m.rows} if m.rows is not None else {}),
                 **({"blake3": m.blake3} if m.blake3 else {}),
                 **({"md5": m.md5} if m.md5 else {}),
             }
@@ -3582,7 +3927,7 @@ def build_external_generation_bundle(
                     content_type=m.content_type,
                     external_url=resolved_url if resolved_url.startswith(("http://", "https://")) else None,
                     preserve_remote_key=True,
-                    footer_sha256=m.footer_sha256,
+                    footer_sha256=None if is_live else m.footer_sha256,
                     allow_insecure_http=allow_insecure_http,
                 )
             )
@@ -3592,6 +3937,7 @@ def build_external_generation_bundle(
                 partition_keys=t.partition_keys,
                 members=tuple(member_specs),
                 iceberg_snapshot=iceberg_by_table.get(t.table_name),
+                source_mode=t.source_mode,
             )
         )
 
@@ -3829,38 +4175,52 @@ def _verify_bundle_tables_schema_parity(
     *,
     storage: Any,
     allow_insecure_http: bool = False,
+    user_agent: str | None = None,
     normalize_arrow_encodings: bool = False,
     check_column_order: bool = True,
     max_workers: int = 8,
 ) -> list[dict[str, Any]]:
     """Verify Parquet schema parity for all tables/members in an ``ExternalGenerationBundle``."""
     _validate_max_workers(max_workers)
+    pub_base = (bundle.destination.properties.get("public_base_url") or "").rstrip("/")
     schemas_by_table = {
         t.table_name: _extract_odcs_schema_object(t.contract, table_name=t.contract_object or t.table_name)[0]
         for t in bundle.tables
     }
-    tasks = [
-        (t, m, schemas_by_table[t.table_name])
+    tasks: list[tuple[ExternalTableSpec, ExternalParquetObjectSpec, dict[str, Any], bool]] = [
+        (
+            t,
+            m,
+            schemas_by_table[t.table_name],
+            _member_uses_external_http_origin(
+                m.url,
+                is_live=(t.source_mode == "live_external"),
+                pub_base=pub_base,
+            ),
+        )
         for t in bundle.tables
         for m in t.members
     ]
-    eff_workers = max_workers if _callable_is_thread_safe(storage) else 1
+    all_direct_http = all(use_http for _, _, _, use_http in tasks)
+    eff_workers = max_workers if (all_direct_http or _callable_is_thread_safe(storage)) else 1
     if eff_workers > 1 and len(tasks) >= 2:
         import pyarrow as _pa  # noqa: F401
         import pyarrow.parquet as _pq  # noqa: F401
 
-    def _check_member(task: tuple[ExternalTableSpec, ExternalParquetObjectSpec, dict[str, Any]]) -> dict[str, Any]:
-        t, m, schema_obj = task
+    def _check_member(task: tuple[ExternalTableSpec, ExternalParquetObjectSpec, dict[str, Any], bool]) -> dict[str, Any]:
+        t, m, schema_obj, use_http = task
+        is_live = t.source_mode == "live_external"
         return verify_parquet_schema_parity(
-            m.remote_key,
+            m.url if use_http else m.remote_key,
             schema_obj,
             table_name=t.table_name,
             profile=t.schema_profile,
-            storage=storage,
-            remote_key=m.remote_key,
-            expected_size=m.size,
-            expected_footer_sha256=m.footer_sha256,
+            storage=None if use_http else storage,
+            remote_key=None if use_http else m.remote_key,
+            expected_size=None if is_live else m.size,
+            expected_footer_sha256=None if is_live else m.footer_sha256,
             allow_insecure_http=allow_insecure_http,
+            user_agent=user_agent,
             normalize_arrow_encodings=t.normalize_arrow_encodings or normalize_arrow_encodings,
             check_column_order=t.check_column_order and check_column_order,
         )
@@ -3868,31 +4228,59 @@ def _verify_bundle_tables_schema_parity(
     return _run_ordered_member_tasks(tasks, _check_member, max_workers=eff_workers)
 
 
+def _plan_has_live_external(plan: RemotePublicationPlan) -> bool:
+    return any(
+        t.get("source_mode") == "live_external"
+        for t in (plan.publish_command.get("logical_tables") or ())
+    )
+
+
 def _verify_external_storage_members_head(
     plan: RemotePublicationPlan,
     storage: Any,
     *,
     non_external_msg_prefix: str,
+    allow_insecure_http: bool = False,
+    user_agent: str | None = None,
     max_workers: int = 8,
 ) -> list[str]:
-    """Verify pre-existing external Parquet objects exist in storage with matching byte sizes."""
+    """Verify pre-existing external Parquet objects exist in storage or live external HTTP URLs."""
     external_set = set(plan.external_member_keys)
-    tasks: list[tuple[str, int]] = []
+    pub_base = ((plan.publish_command.get("destination") or {}).get("properties") or {}).get("public_base_url") or ""
+    tasks: list[tuple[str, int | None, bool, str | None]] = []
     for table in plan.publish_command["logical_tables"]:
+        is_live = table.get("source_mode") == "live_external"
         for member in table["members"]:
             rkey = member["remote_key"]
             _need(rkey in external_set, f"{non_external_msg_prefix} {rkey!r}")
-            tasks.append((rkey, member["size"]))
+            m_url = member.get("url")
+            use_http = _member_uses_external_http_origin(m_url, is_live=is_live, pub_base=pub_base)
+            tasks.append((rkey, None if is_live else member["size"], is_live, m_url if use_http else None))
 
-    eff_workers = max_workers if _callable_is_thread_safe(storage) else 1
+    all_direct_http = all(ext_url is not None for _, _, _, ext_url in tasks)
+    eff_workers = max_workers if (all_direct_http or _callable_is_thread_safe(storage)) else 1
 
-    def _head_member(task: tuple[str, int]) -> str:
-        rkey, expected_size = task
-        head = storage.head_object(rkey)
-        if isinstance(head.get("size"), int) and not isinstance(head.get("size"), bool) and head["size"] != expected_size:
+    def _head_member(task: tuple[str, int | None, bool, str | None]) -> str:
+        rkey, expected_size, is_live, ext_url = task
+        if ext_url is not None:
+            head = _no_redirect_http_head(
+                ext_url,
+                allow_insecure_http=allow_insecure_http,
+                user_agent=user_agent,
+            )
+        else:
+            head = storage.head_object(rkey)
+        obs_size = head.get("size")
+        if is_live:
+            if not isinstance(obs_size, int) or isinstance(obs_size, bool) or obs_size < 12:
+                raise CatalogError(
+                    "CATALOG-REMOTE-INTEGRITY",
+                    f"Live external Parquet object {rkey!r} HEAD missing valid byte size (>= 12): {obs_size!r}",
+                )
+        elif isinstance(obs_size, int) and not isinstance(obs_size, bool) and obs_size != expected_size:
             raise CatalogError(
                 "CATALOG-REMOTE-INTEGRITY",
-                f"Existing immutable Parquet object {rkey!r} size {head['size']} disagrees with expected {expected_size}",
+                f"Existing immutable Parquet object {rkey!r} size {obs_size} disagrees with expected {expected_size}",
             )
         return rkey
 
@@ -4272,6 +4660,7 @@ def dry_run_remote_publication(
     verify_member_bytes: bool = True,
     receipt_out_dir: Path | None = None,
     allow_insecure_http: bool = False,
+    user_agent: str | None = None,
     normalize_arrow_encodings: bool = False,
     check_column_order: bool = True,
     max_workers: int = 8,
@@ -4299,6 +4688,7 @@ def dry_run_remote_publication(
                 bundle,
                 storage=storage,
                 allow_insecure_http=allow_insecure_http,
+                user_agent=user_agent,
                 normalize_arrow_encodings=normalize_arrow_encodings,
                 check_column_order=check_column_order,
                 max_workers=max_workers,
@@ -4308,6 +4698,8 @@ def dry_run_remote_publication(
             plan,
             storage,
             non_external_msg_prefix="Non-external Parquet upload requires DocSpec RemotePublisher for",
+            allow_insecure_http=allow_insecure_http,
+            user_agent=user_agent,
             max_workers=max_workers,
         )
 
@@ -4345,6 +4737,8 @@ def dry_run_remote_publication(
     if eff_destination is None:
         raise CatalogError("CATALOG-PUBLICATION", "destination must be a RemoteDestination (or supply storage=)")
     _need(isinstance(eff_destination, RemoteDestination), "destination must be a RemoteDestination")
+    if verify_member_bytes and _plan_has_live_external(plan):
+        raise ValueError("verify_member_bytes=True is not supported for live_external representations")
     if declared_schemas is not None and not verify_member_bytes:
         raise ValueError("verify_member_bytes=True is required when declared_schemas is supplied")
     if receipt_out_dir is not None and Path(receipt_out_dir).exists():
@@ -4525,6 +4919,8 @@ def publish_and_verify_remote_publication(
     bundle = plan_or_bundle if isinstance(plan_or_bundle, ExternalGenerationBundle) else None
     plan = bundle.plan if bundle is not None else plan_or_bundle
     _need(isinstance(plan, RemotePublicationPlan), "Expected RemotePublicationPlan or ExternalGenerationBundle")
+    if verify_member_bytes and _plan_has_live_external(plan):
+        raise ValueError("verify_member_bytes=True is not supported for live_external representations")
 
     has_external_members = bool(plan.external_member_keys) or any(
         m.get("external")
@@ -4562,6 +4958,7 @@ def publish_and_verify_remote_publication(
                 bundle,
                 storage=storage,
                 allow_insecure_http=allow_insecure_http,
+                user_agent=user_agent,
                 normalize_arrow_encodings=normalize_arrow_encodings,
                 check_column_order=check_column_order,
                 max_workers=max_workers,
@@ -4572,6 +4969,8 @@ def publish_and_verify_remote_publication(
             plan,
             storage,
             non_external_msg_prefix="External publication refuses to upload Parquet object",
+            allow_insecure_http=allow_insecure_http,
+            user_agent=user_agent,
             max_workers=max_workers,
         )
 
