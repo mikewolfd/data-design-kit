@@ -28,6 +28,7 @@ from ddk.catalog_access import (
 )
 from ddk.catalog_delivery import load_catalog_artifacts
 from ddk.catalog_mcp import CatalogMcpServer
+from ddk.documents import validate_document
 from ddk.locks import verify_remote_release_lock_pin
 from ddk.platform import CloudflareR2StorageAdapter, LocalFilesystemStorageAdapter
 from ddk.publication import (
@@ -2591,7 +2592,8 @@ def test_ct_s1iv_default_verify_member_bytes_false_single_post_commit_head_and_d
             if r["method"] == "HEAD" and not r["has_auth"] and r["key"] in parquet_keys
         ]
         assert pre_commit_anon_pq_heads == []
-        assert [r["key"] for r in post_commit_anon_pq_heads] == [key_a, key_b]
+        assert sorted(r["key"] for r in post_commit_anon_pq_heads) == sorted([key_a, key_b])
+        assert [m["remote_key"] for m in rb["verified_members"]] == [key_a, key_b]
         assert all(r["user_agent"] == "s1iv-head-check/1.0" for r in post_commit_anon_pq_heads)
 
         # 2. Standalone verify_http_consumer_readback default (verify_member_bytes=False) issues HEAD only
@@ -2606,7 +2608,8 @@ def test_ct_s1iv_default_verify_member_bytes_false_single_post_commit_head_and_d
         )
         assert rb_default["public_bytes_read"] < total_parquet_bytes
         assert all(m["verification"] == "head" for m in rb_default["verified_members"])
-        assert [r["key"] for r in srv.requests if r["method"] == "HEAD" and r["key"] in parquet_keys] == [key_a, key_b]
+        assert sorted(r["key"] for r in srv.requests if r["method"] == "HEAD" and r["key"] in parquet_keys) == sorted([key_a, key_b])
+        assert [m["remote_key"] for m in rb_default["verified_members"]] == [key_a, key_b]
         assert not any(r["method"] == "GET" and r["key"] in parquet_keys for r in srv.requests)
 
         # 3. Fail-closed HEAD checks (all with ZERO Parquet GETs):
@@ -2685,10 +2688,11 @@ def test_ct_s1iv_default_verify_member_bytes_false_single_post_commit_head_and_d
             allow_insecure_http=True,
         )
         assert rb_deep["public_bytes_read"] > total_parquet_bytes
-        assert [
+        assert sorted(
             r["key"] for r in srv.requests
             if r["method"] == "GET" and r["range"] is None and r["key"] in parquet_keys
-        ] == [key_a, key_b]
+        ) == sorted([key_a, key_b])
+        assert [m["remote_key"] for m in rb_deep["verified_members"]] == [key_a, key_b]
 
         srv.corrupt_anonymous_get_keys.add(key_a)
         try:
@@ -3050,6 +3054,164 @@ def test_ct_s1iv_strict_head_headers_and_strong_etag_normalization(tmp_path: Pat
         with pytest.raises(CatalogError) as dbl_quote_exc:
             verify_http_consumer_readback(fetcher, dest, allow_insecure_http=True)
         assert dbl_quote_exc.value.code == "CATALOG-REMOTE-INTEGRITY"
+
+
+def test_partitioned_external_table_preserves_partition_values_and_validates_schema(tmp_path: Path) -> None:
+    agencies = ("EPA", "DOD", "USDA")
+    pq_by_agency = {
+        ag: _parquet_bytes_and_stats(
+            pa.table({"doc_id": [f"{ag}-1", f"{ag}-2"], "agency_code": [ag, ag], "amount": [100, 200]})
+        )
+        for ag in agencies
+    }
+    contract = _odcs_contract(
+        contract_id="urn:ddk5k8b:contract:agency_awards",
+        table_name="agency_awards",
+        columns=[
+            {"name": "doc_id", "logicalType": "string", "physicalType": "string", "required": True},
+            {"name": "agency_code", "logicalType": "string", "physicalType": "string", "required": True},
+            {"name": "amount", "logicalType": "integer", "physicalType": "int64", "required": True},
+        ],
+    )
+
+    with _MockS3HttpServer() as srv:
+        member_specs = []
+        for ag in agencies:
+            pq_info = pq_by_agency[ag]
+            rkey = f"generations/awards/r1/agency_code={ag}/part.parquet"
+            srv.seed(rkey, pq_info["bytes"], content_type="application/vnd.apache.parquet")
+            member_specs.append(
+                ExternalParquetObjectSpec(
+                    table_name="agency_awards",
+                    remote_key=rkey,
+                    sha256=pq_info["sha256"],
+                    footer_sha256=pq_info["footer_sha256"],
+                    size=pq_info["size"],
+                    rows=pq_info["rows"],
+                    partition_values={"agency_code": ag},
+                    output_name=f"agency_awards__{ag}",
+                )
+            )
+        srv.clear_requests()
+
+        adapter = CloudflareR2StorageAdapter(bucket="part-bkt", public_base_url=srv.base_url)
+        dest = RemoteDestination(
+            owned_prefix="s3://part-bkt/ddk",
+            properties={"public_base_url": srv.base_url},
+            release_prefix="ddk/releases",
+            pointer_key="ddk/current.json",
+        )
+        bundle = build_external_generation_bundle(
+            tables=[
+                ExternalTableSpec(
+                    table_name="agency_awards",
+                    contract=contract,
+                    partition_keys=("agency_code",),
+                    members=tuple(member_specs),
+                )
+            ],
+            destination=dest,
+            output_dir=tmp_path / "part_multi_cat",
+            dataset="agency-awards-multi",
+            expected_prior_release_id=None,
+            storage=adapter,
+            allow_insecure_http=True,
+        )
+
+        cat_doc = json.loads((bundle.catalog_dir / "catalog.ddk.json").read_text(encoding="utf-8"))
+        assert validate_document(cat_doc, "catalog") == []
+        rep_members = cat_doc["representations"][0]["members"]
+        assert len(rep_members) == 3
+        assert [m["partitionValues"] for m in rep_members] == [{"agency_code": ag} for ag in agencies]
+        assert [m["path"] for m in rep_members] == [
+            f"{srv.base_url}/generations/awards/r1/agency_code={ag}/part.parquet" for ag in agencies
+        ]
+
+        # Schema rejects non-string partitionValues values via catalog.schema.json
+        bad_cat = json.loads(json.dumps(cat_doc))
+        bad_cat["representations"][0]["members"][0]["partitionValues"] = {"agency_code": 42}
+        assert validate_document(bad_cat, "catalog")
+
+        dry = dry_run_remote_publication(bundle, storage=adapter, allow_insecure_http=True)
+        assert dry["status"] == "ok"
+        assert dry["parquet_upload_count"] == 0
+        assert len(dry["parquet_referenced"]) == 3
+
+        pub = publish_and_verify_remote_publication(bundle, storage=adapter, allow_insecure_http=True)
+        assert pub["status"] == "committed"
+
+        fetcher = _build_anonymous_http_fetcher(srv.base_url, allow_insecure_http=True)
+        rb_head = verify_http_consumer_readback(fetcher, dest, allow_insecure_http=True)
+        assert [m["partition_values"] for m in rb_head["verified_members"]] == [
+            {"agency_code": ag} for ag in agencies
+        ]
+        assert [m["partitionValues"] for m in rb_head["catalog"]["representations"][0]["members"]] == [
+            {"agency_code": ag} for ag in agencies
+        ]
+
+        rb_range = verify_http_consumer_readback(
+            fetcher,
+            dest,
+            declared_schemas={"agency_awards": contract},
+            schema_readback_mode="range",
+            allow_insecure_http=True,
+        )
+        assert [m["partition_values"] for m in rb_range["verified_members"]] == [
+            {"agency_code": ag} for ag in agencies
+        ]
+
+        # Single-member partitioned subset also preserves members[] + partitionValues
+        dest_single = RemoteDestination(
+            owned_prefix="s3://part-bkt/ddk-single",
+            properties={"public_base_url": srv.base_url},
+            release_prefix="ddk-single/releases",
+            pointer_key="ddk-single/current.json",
+        )
+        single_bundle = build_external_generation_bundle(
+            tables=[
+                ExternalTableSpec(
+                    table_name="agency_awards",
+                    contract=contract,
+                    partition_keys=("agency_code",),
+                    members=(member_specs[0],),
+                )
+            ],
+            destination=dest_single,
+            output_dir=tmp_path / "part_single_cat",
+            dataset="agency-awards-single",
+            expected_prior_release_id=None,
+            storage=adapter,
+            allow_insecure_http=True,
+        )
+        single_cat_doc = json.loads((single_bundle.catalog_dir / "catalog.ddk.json").read_text(encoding="utf-8"))
+        assert validate_document(single_cat_doc, "catalog") == []
+        single_rep = single_cat_doc["representations"][0]
+        assert len(single_rep["members"]) == 1
+        assert single_rep["members"][0]["partitionValues"] == {"agency_code": "EPA"}
+
+        single_dry = dry_run_remote_publication(single_bundle, storage=adapter, allow_insecure_http=True)
+        assert single_dry["status"] == "ok"
+        single_pub = publish_and_verify_remote_publication(single_bundle, storage=adapter, allow_insecure_http=True)
+        assert single_pub["status"] == "committed"
+        single_rb = verify_http_consumer_readback(
+            fetcher,
+            dest_single,
+            declared_schemas={"agency_awards": contract},
+            schema_readback_mode="range",
+            allow_insecure_http=True,
+        )
+        assert [m["partition_values"] for m in single_rb["verified_members"]] == [{"agency_code": "EPA"}]
+        _, _, _, _, resolved_sources = _resolve_representation_sources(
+            single_bundle.catalog_dir,
+            load_catalog_artifacts(single_bundle.catalog_dir),
+            "agency-awards",
+            None,
+            None,
+            allow_insecure_http=True,
+        )
+        assert len(resolved_sources) == 1
+        assert resolved_sources[0]["url"] == single_rep["members"][0]["path"]
+
 
 
 

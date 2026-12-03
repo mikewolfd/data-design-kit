@@ -6,7 +6,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -26,11 +28,15 @@ from ddk.documents import json_dumps, validate_document
 from ddk.publication import (
     DryRunObjectStore,
     ExpectedPointer,
+    ExternalParquetObjectSpec,
+    ExternalTableSpec,
     LogicalTableMemberSpec,
     LogicalTableSpec,
     RemoteDestination,
     RemotePublisher,
+    _build_anonymous_http_fetcher,
     bind_iceberg_snapshots_to_lock,
+    build_external_generation_bundle,
     build_remote_publication_plan,
     dry_run_remote_publication,
     parquet_schema_diff,
@@ -863,3 +869,507 @@ def test_end_to_end_docspec_dry_run_publish_and_schema_readback(tmp_path):
         assert direct["public_bytes_read"] == pub["public_bytes_read"]
     finally:
         harness.close()
+
+
+def test_concurrent_external_bundle_and_readback_deterministic_and_fail_closed(tmp_path):
+    shard_count = 104
+    per_shard_delay = 0.015
+    schema = pa.schema([
+        pa.field("shard_id", pa.int64(), nullable=False),
+        pa.field("agency_code", pa.string(), nullable=False),
+    ])
+    odcs_contract = {
+        "apiVersion": "v3.2.0",
+        "kind": "DataContract",
+        "id": "urn:fwn4:contract:shards",
+        "version": "1.0.0",
+        "status": "active",
+        "schema": [
+            {
+                "name": "shards",
+                "physicalType": "table",
+                "properties": [
+                    {"name": "shard_id", "logicalType": "integer", "physicalType": "int64", "required": True},
+                    {"name": "agency_code", "logicalType": "string", "physicalType": "string", "required": True},
+                ],
+            }
+        ],
+    }
+
+    objects_lock = threading.RLock()
+    objects: dict[str, tuple[bytes, str]] = {}
+    corrupt_body_keys: set[str] = set()
+    corrupt_footer_keys: set[str] = set()
+    fail_head_keys: dict[str, int] = {}
+    fail_get_keys: dict[str, int] = {}
+    extra_delay_keys: dict[str, float] = {}
+
+    class _ConcurrentRangeHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format, *args):
+            return
+
+        def _key(self) -> str:
+            return urllib.parse.unquote(self.path.split("?", 1)[0]).lstrip("/")
+
+        def _delay_if_shard(self, key: str) -> None:
+            if key.endswith(".parquet"):
+                time.sleep(per_shard_delay + extra_delay_keys.get(key, 0.0))
+
+        def _send(self, code: int, body: bytes = b"", headers: dict[str, str] | None = None) -> None:
+            self.send_response(code)
+            hdrs = dict(headers or {})
+            if not any(k.lower() == "content-length" for k in hdrs):
+                self.send_header("Content-Length", str(len(body)))
+            for k, v in hdrs.items():
+                self.send_header(k, v)
+            self.end_headers()
+            if body and self.command != "HEAD":
+                self.wfile.write(body)
+
+        def do_HEAD(self):
+            key = self._key()
+            self._delay_if_shard(key)
+            if key in fail_head_keys:
+                self._send(fail_head_keys[key])
+                return
+            with objects_lock:
+                item = objects.get(key)
+            if item is None:
+                self._send(404)
+                return
+            raw, ctype = item
+            etag = f'"{_sha256_hex(raw)}"'
+            self._send(200, headers={"ETag": etag, "Content-Type": ctype, "Content-Length": str(len(raw))})
+
+        def do_GET(self):
+            key = self._key()
+            self._delay_if_shard(key)
+            if key in fail_get_keys:
+                self._send(fail_get_keys[key], b"injected error")
+                return
+            with objects_lock:
+                item = objects.get(key)
+            if item is None:
+                self._send(404, b"not found")
+                return
+            raw, ctype = item
+            if key in corrupt_body_keys:
+                raw = b"CORRUPTED" + raw[9:]
+            elif key in corrupt_footer_keys:
+                # Flip bytes in the Parquet footer metadata while keeping total length intact
+                raw = raw[:-12] + b"XXXX" + raw[-8:]
+            etag = f'"{_sha256_hex(raw)}"'
+            rng = self.headers.get("Range")
+            if rng:
+                m = re.fullmatch(r"bytes=(\d+)-(\d*)", rng.strip())
+                if not m:
+                    self._send(416, b"invalid range")
+                    return
+                start = int(m.group(1))
+                end = min(int(m.group(2)) if m.group(2) else len(raw) - 1, len(raw) - 1)
+                if start >= len(raw) or end < start:
+                    self._send(416, b"range not satisfiable")
+                    return
+                slice_bytes = raw[start : end + 1]
+                self._send(
+                    206,
+                    slice_bytes,
+                    headers={
+                        "ETag": etag,
+                        "Content-Type": ctype,
+                        "Accept-Ranges": "bytes",
+                        "Content-Range": f"bytes {start}-{end}/{len(raw)}",
+                    },
+                )
+                return
+            self._send(200, raw, headers={"ETag": etag, "Content-Type": ctype, "Accept-Ranges": "bytes"})
+
+    class _Server(ThreadingHTTPServer):
+        daemon_threads = True
+        allow_reuse_address = True
+
+    srv = _Server(("127.0.0.1", 0), _ConcurrentRangeHandler)
+    srv_thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    srv_thread.start()
+    base_url = f"http://127.0.0.1:{srv.server_address[1]}"
+
+    try:
+        member_specs = []
+        expected_remote_keys = []
+        total_member_bytes = 0
+        for idx in range(shard_count):
+            ag = f"AG{idx:03d}"
+            rkey = f"shards/agency_code={ag}/shard_{idx:03d}.parquet"
+            p_path = tmp_path / "src_shards" / f"shard_{idx:03d}.parquet"
+            raw = _write_parquet(
+                p_path,
+                pa.Table.from_pylist([{"shard_id": idx, "agency_code": ag}], schema=schema),
+            )
+            footer_len = int.from_bytes(raw[-8:-4], "little")
+            footer_sha = _sha256_hex(raw[len(raw) - 8 - footer_len : -8])
+            with objects_lock:
+                objects[rkey] = (raw, "application/vnd.apache.parquet")
+            expected_remote_keys.append(rkey)
+            total_member_bytes += len(raw)
+            member_specs.append(
+                ExternalParquetObjectSpec(
+                    table_name="shards",
+                    remote_key=rkey,
+                    url=f"{base_url}/{rkey}",
+                    sha256=_sha256_hex(raw),
+                    footer_sha256=footer_sha,
+                    size=len(raw),
+                    rows=1,
+                    partition_values={"agency_code": ag},
+                    output_name=f"shards__{idx:03d}",
+                    allow_insecure_http=True,
+                )
+            )
+
+        dest = RemoteDestination(
+            owned_prefix="s3://fwn4-bkt/ddk",
+            properties={"public_base_url": base_url},
+            release_prefix="ddk/releases",
+            pointer_key="ddk/current.json",
+        )
+        table_spec = ExternalTableSpec(
+            table_name="shards",
+            contract=odcs_contract,
+            partition_keys=("agency_code",),
+            members=tuple(member_specs),
+        )
+
+        t0 = time.perf_counter()
+        bundle_seq = build_external_generation_bundle(
+            tables=[table_spec],
+            destination=dest,
+            output_dir=tmp_path / "cat_seq",
+            dataset="fwn4-shards",
+            observed_at="2026-12-01T00:00:00Z",
+            expected_prior_release_id=None,
+            allow_insecure_http=True,
+            max_workers=1,
+        )
+        t_bundle_seq = time.perf_counter() - t0
+
+        t0 = time.perf_counter()
+        bundle_par = build_external_generation_bundle(
+            tables=[table_spec],
+            destination=dest,
+            output_dir=tmp_path / "cat_par",
+            dataset="fwn4-shards",
+            observed_at="2026-12-01T00:00:00Z",
+            expected_prior_release_id=None,
+            allow_insecure_http=True,
+            max_workers=8,
+        )
+        t_bundle_par = time.perf_counter() - t0
+
+        assert bundle_par.release_id == bundle_seq.release_id
+        assert bundle_par.schema_parity == bundle_seq.schema_parity
+        assert [p["remote_key"] for p in bundle_par.schema_parity] == expected_remote_keys
+        assert t_bundle_par < t_bundle_seq * 0.5, f"Expected bundle speedup: par={t_bundle_par:.3f}s vs seq={t_bundle_seq:.3f}s"
+
+        # Seed pointer, release manifest, and catalog artifacts on HTTP server for readback tests
+        with objects_lock:
+            objects[dest.pointer_key] = (bundle_par.plan.pointer_bytes, "application/json")
+            ptr_doc = json.loads(bundle_par.plan.pointer_bytes.decode("utf-8"))
+            objects[ptr_doc["release_manifest"]["remote_key"]] = (bundle_par.plan.manifest_bytes, "application/json")
+            for art in bundle_par.plan.publish_command["catalog_artifacts"]:
+                art_bytes = (
+                    base64.b64decode(art["bytes_base64"])
+                    if "bytes_base64" in art
+                    else Path(art["path"]).read_bytes()
+                )
+                objects[art["remote_key"]] = (art_bytes, art["content_type"])
+
+        fetcher = _build_anonymous_http_fetcher(base_url, allow_insecure_http=True)
+
+        # Range mode readback: deterministic order & schema parity + significant speedup
+        t0 = time.perf_counter()
+        rb_range_seq = verify_http_consumer_readback(
+            fetcher,
+            dest,
+            declared_schemas={"shards": odcs_contract},
+            schema_readback_mode="range",
+            allow_insecure_http=True,
+            max_workers=1,
+        )
+        t_rb_seq = time.perf_counter() - t0
+
+        t0 = time.perf_counter()
+        rb_range_par = verify_http_consumer_readback(
+            fetcher,
+            dest,
+            declared_schemas={"shards": odcs_contract},
+            schema_readback_mode="range",
+            allow_insecure_http=True,
+            max_workers=8,
+        )
+        t_rb_par = time.perf_counter() - t0
+
+        assert rb_range_par["verified_members"] == rb_range_seq["verified_members"]
+        assert [m["remote_key"] for m in rb_range_par["verified_members"]] == expected_remote_keys
+        assert rb_range_par["verified_schemas"] == rb_range_seq["verified_schemas"]
+        assert rb_range_par["public_bytes_read"] == rb_range_seq["public_bytes_read"]
+        assert rb_range_par["verified_schemas"]["shards"]["files_checked"] == shard_count
+        assert t_rb_par < t_rb_seq * 0.5, f"Expected readback speedup: par={t_rb_par:.3f}s vs seq={t_rb_seq:.3f}s"
+
+        # HEAD mode and full-bytes mode readback preserve identical order & counts
+        rb_head_seq = verify_http_consumer_readback(
+            fetcher, dest, verify_member_bytes=False, allow_insecure_http=True, max_workers=1
+        )
+        rb_head_par = verify_http_consumer_readback(
+            fetcher, dest, verify_member_bytes=False, allow_insecure_http=True, max_workers=8
+        )
+        assert rb_head_par["verified_members"] == rb_head_seq["verified_members"]
+        assert [m["remote_key"] for m in rb_head_par["verified_members"]] == expected_remote_keys
+
+        rb_full_par = verify_http_consumer_readback(
+            fetcher,
+            dest,
+            verify_member_bytes=True,
+            declared_schemas={"shards": odcs_contract},
+            schema_readback_mode="full",
+            allow_insecure_http=True,
+            max_workers=8,
+        )
+        assert [m["remote_key"] for m in rb_full_par["verified_members"]] == expected_remote_keys
+        assert rb_full_par["verified_schemas"] == rb_range_seq["verified_schemas"]
+        assert rb_full_par["public_bytes_read"] > total_member_bytes
+
+        # Fail closed deterministically on earliest failing shard even when a later shard fails sooner in wall time
+        early_key = expected_remote_keys[5]
+        late_key = expected_remote_keys[42]
+        extra_delay_keys[early_key] = 0.06
+
+        # 1) Range mode: corrupt footer on #5 (delayed) and HTTP 404 on #42 (fast) -> #5 wins deterministically
+        corrupt_footer_keys.add(early_key)
+        fail_get_keys[late_key] = 404
+        with pytest.raises(CatalogError) as range_err:
+            verify_http_consumer_readback(
+                fetcher,
+                dest,
+                declared_schemas={"shards": odcs_contract},
+                schema_readback_mode="range",
+                allow_insecure_http=True,
+                max_workers=8,
+            )
+        assert early_key in str(range_err.value)
+        assert range_err.value.code == "CATALOG-REMOTE-INTEGRITY"
+
+        # 2) build_external_generation_bundle: #5 has corrupted footer (delayed), #42 returns 404 (fast) -> #5 wins
+        with pytest.raises(CatalogError) as bundle_err:
+            build_external_generation_bundle(
+                tables=[table_spec],
+                destination=dest,
+                output_dir=tmp_path / "cat_fail",
+                dataset="fwn4-shards",
+                expected_prior_release_id=None,
+                allow_insecure_http=True,
+                max_workers=8,
+            )
+        assert bundle_err.value.code == "CATALOG-SCHEMA-PARITY"
+        assert "footer SHA-256" in str(bundle_err.value)
+        corrupt_footer_keys.clear()
+        fail_get_keys.clear()
+
+        # 3) Full-byte mode: corrupt body on #5 (delayed) and #42 (fast) -> #5 wins
+        corrupt_body_keys.update({early_key, late_key})
+        with pytest.raises(ValueError, match=re.escape(early_key)):
+            verify_http_consumer_readback(
+                fetcher,
+                dest,
+                verify_member_bytes=True,
+                allow_insecure_http=True,
+                max_workers=8,
+            )
+        corrupt_body_keys.clear()
+
+        # 4) HEAD mode: HTTP 500 on #5 (delayed) and #42 (fast) -> #5 wins
+        fail_head_keys[early_key] = 500
+        fail_head_keys[late_key] = 500
+        with pytest.raises(CatalogError) as head_err:
+            verify_http_consumer_readback(
+                fetcher, dest, verify_member_bytes=False, allow_insecure_http=True, max_workers=8
+            )
+        assert early_key in str(head_err.value)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_max_workers_validation_and_custom_callable_thread_safety(tmp_path):
+    from ddk.catalog_access import _HttpRangeParquetFile
+
+    # Existing 16 MiB Parquet footer budget remains untouched
+    assert (_HttpRangeParquetFile.__init__.__kwdefaults__ or {})["max_bytes_fetched"] == (16 << 20)
+
+    schema = pa.schema([pa.field("id", pa.string(), nullable=False)])
+    odcs_contract = {
+        "apiVersion": "v3.2.0",
+        "kind": "DataContract",
+        "id": "urn:fwn4:contract:tiny",
+        "version": "1.0.0",
+        "status": "active",
+        "schema": [
+            {
+                "name": "tiny",
+                "physicalType": "table",
+                "properties": [{"name": "id", "logicalType": "string", "physicalType": "string", "required": True}],
+            }
+        ],
+    }
+    shards = {}
+    member_specs = []
+    for idx in range(6):
+        rkey = f"tiny/part_{idx}.parquet"
+        p = tmp_path / f"part_{idx}.parquet"
+        raw = _write_parquet(p, pa.Table.from_pylist([{"id": f"x{idx}"}], schema=schema))
+        shards[rkey] = raw
+        member_specs.append(
+            ExternalParquetObjectSpec(
+                table_name="tiny",
+                remote_key=rkey,
+                sha256=_sha256_hex(raw),
+                size=len(raw),
+                rows=1,
+                partition_values={"shard": f"{idx}"},
+                output_name=f"tiny__{idx}",
+            )
+        )
+    dest = RemoteDestination(owned_prefix="s3://tiny-bkt/ddk")
+    table_spec = ExternalTableSpec(
+        table_name="tiny",
+        contract=odcs_contract,
+        partition_keys=("shard",),
+        members=tuple(member_specs),
+    )
+
+    # Build a valid bundle once using local_parquet_paths
+    local_map = {f"tiny/part_{idx}.parquet": tmp_path / f"part_{idx}.parquet" for idx in range(6)}
+    bundle = build_external_generation_bundle(
+        tables=[table_spec],
+        destination=dest,
+        output_dir=tmp_path / "cat_ok",
+        dataset="tiny-ds",
+        local_parquet_paths=local_map,
+        expected_prior_release_id=None,
+        max_workers=4,
+    )
+
+    # Validation rejects non-int, bool, 0, and negative values on all public entrypoints
+    for bad in (0, -1, True, False, "8", 1.5):
+        with pytest.raises(ValueError, match="max_workers"):
+            verify_http_consumer_readback(lambda _k: (b"", None), dest, max_workers=bad)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="max_workers"):
+            build_external_generation_bundle(
+                tables=[table_spec],
+                destination=dest,
+                output_dir=tmp_path / "cat_bad",
+                local_parquet_paths=local_map,
+                max_workers=bad,  # type: ignore[arg-type]
+            )
+        with pytest.raises(ValueError, match="max_workers"):
+            dry_run_remote_publication(bundle, destination=dest, max_workers=bad)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="max_workers"):
+            publish_and_verify_remote_publication(
+                bundle, destination=dest, fetch_public_object=lambda _k: (b"", None), publish_fn=lambda _p: {}, max_workers=bad  # type: ignore[arg-type]
+            )
+
+    # Custom storage / fetch_object WITHOUT thread_safe=True defaults safely to 1 worker
+    def _make_tracking_storage(*, thread_safe: bool):
+        state_lock = threading.Lock()
+        active = 0
+        max_active = 0
+        meta_objs: dict[str, tuple[bytes, str]] = {k: (v, f'"{_sha256_hex(v)}"') for k, v in shards.items()}
+        ptr_doc = json.loads(bundle.plan.pointer_bytes.decode("utf-8"))
+        meta_objs[dest.pointer_key] = (bundle.plan.pointer_bytes, f'"{_sha256_hex(bundle.plan.pointer_bytes)}"')
+        meta_objs[ptr_doc["release_manifest"]["remote_key"]] = (
+            bundle.plan.manifest_bytes,
+            f'"{_sha256_hex(bundle.plan.manifest_bytes)}"',
+        )
+        for art in bundle.plan.publish_command["catalog_artifacts"]:
+            art_bytes = base64.b64decode(art["bytes_base64"]) if "bytes_base64" in art else Path(art["path"]).read_bytes()
+            meta_objs[art["remote_key"]] = (art_bytes, f'"{_sha256_hex(art_bytes)}"')
+
+        class _TrackingStorage:
+            def _enter(self):
+                nonlocal active, max_active
+                with state_lock:
+                    active += 1
+                    if active > max_active:
+                        max_active = active
+
+            def _exit(self):
+                nonlocal active
+                with state_lock:
+                    active -= 1
+
+            def head_object(self, key: str):
+                self._enter()
+                try:
+                    if key.endswith(".parquet"):
+                        time.sleep(0.02)
+                    raw, etag = meta_objs[key]
+                    return {"key": key, "size": len(raw), "etag": etag}
+                finally:
+                    self._exit()
+
+            def get_bytes(self, key: str, *, byte_range=None):
+                self._enter()
+                try:
+                    if key.endswith(".parquet"):
+                        time.sleep(0.02)
+                    raw, _ = meta_objs[key]
+                    if byte_range is not None:
+                        s, e = byte_range
+                        return raw[s : e + 1]
+                    return raw
+                finally:
+                    self._exit()
+
+        inst = _TrackingStorage()
+        if thread_safe:
+            inst.thread_safe = True  # type: ignore[attr-defined]
+
+        def _fetch(key: str):
+            return inst.get_bytes(key), inst.head_object(key)["etag"]
+
+        _fetch.head_object = inst.head_object  # type: ignore[attr-defined]
+        if thread_safe:
+            _fetch.thread_safe = True  # type: ignore[attr-defined]
+        return inst, _fetch, lambda: max_active
+
+    seq_storage, seq_fetch, seq_peak = _make_tracking_storage(thread_safe=False)
+    build_external_generation_bundle(
+        tables=[table_spec],
+        destination=dest,
+        output_dir=tmp_path / "cat_track_seq",
+        dataset="tiny-ds",
+        storage=seq_storage,
+        max_workers=8,
+    )
+    assert seq_peak() == 1
+    verify_http_consumer_readback(seq_fetch, dest, verify_member_bytes=True, max_workers=8)
+    assert seq_peak() == 1
+    verify_http_consumer_readback(seq_fetch, dest, verify_member_bytes=False, max_workers=8)
+    assert seq_peak() == 1
+
+    par_storage, par_fetch, par_peak = _make_tracking_storage(thread_safe=True)
+    build_external_generation_bundle(
+        tables=[table_spec],
+        destination=dest,
+        output_dir=tmp_path / "cat_track_par",
+        dataset="tiny-ds",
+        storage=par_storage,
+        max_workers=8,
+    )
+    assert par_peak() > 1
+    verify_http_consumer_readback(par_fetch, dest, verify_member_bytes=True, max_workers=8)
+    assert par_peak() > 1
+    verify_http_consumer_readback(par_fetch, dest, verify_member_bytes=False, max_workers=8)
+    assert par_peak() > 1
+

@@ -62,6 +62,7 @@ export interface RemoteParquetShardInput {
   sha256?: string;
   footerSha256?: string;
   etag?: string;
+  partitionValues?: Record<string, string>;
 }
 
 export interface RemoteReadTelemetry {
@@ -377,12 +378,13 @@ function toExactAndComparable(
   return { exact: String(raw), comp: String(raw) };
 }
 
-function parseFilterComparable(node: SchemaTree, rawVal: unknown): ComparableValue {
+function parseFilterComparable(node: SchemaTree | undefined, rawVal: unknown): ComparableValue {
   if (rawVal === null || rawVal === undefined) return null;
   let val = rawVal;
   if (typeof val === 'object' && val !== null && '$number' in val) {
     val = (val as { $number: string }).$number;
   }
+  if (!node) return String(val);
   const el = node.element;
   if (isDecimalElement(el)) {
     const scale = decimalScaleOf(el);
@@ -457,7 +459,7 @@ function compareValues(
 }
 
 function scalarMatchesFilter(
-  node: SchemaTree,
+  node: SchemaTree | undefined,
   comp: ComparableValue,
   filter: RemoteFilterSpec,
 ): boolean {
@@ -1212,7 +1214,14 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
       const colByName = new Map<string, SchemaTree>(
         topChildren.map((child) => [child.element.name, child]),
       );
-      const allCols = topChildren.map((child) => child.element.name);
+      const partitionEntries = shard.partitionValues
+        ? Object.entries(shard.partitionValues).filter(([, v]) => typeof v === 'string')
+        : [];
+      const partitionMap = new Map<string, string>(partitionEntries);
+      const physicalCols = topChildren.map((child) => child.element.name);
+      const partitionOnlyCols = [...partitionMap.keys()].filter((col) => !colByName.has(col));
+      const allCols = [...physicalCols, ...partitionOnlyCols];
+      const hasColumn = (col: string) => colByName.has(col) || partitionMap.has(col);
       const projCols = options.columns
         ? [...new Set(options.columns)]
         : options.disclosedColumns
@@ -1220,19 +1229,20 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
           : allCols;
 
       for (const c of projCols) {
-        if (!colByName.has(c)) fail('unknown_column', `Unknown Parquet column ${c}.`, 400);
+        if (!hasColumn(c)) fail('unknown_column', `Unknown Parquet column ${c}.`, 400);
       }
       for (const f of filters) {
-        if (!colByName.has(f.column)) fail('unknown_column', `Unknown filter column ${f.column}.`, 400);
+        if (!hasColumn(f.column)) fail('unknown_column', `Unknown filter column ${f.column}.`, 400);
       }
       for (const s of sort) {
-        if (!colByName.has(s.column)) fail('unknown_column', `Unknown sort column ${s.column}.`, 400);
+        if (!hasColumn(s.column)) fail('unknown_column', `Unknown sort column ${s.column}.`, 400);
       }
       if (!outputColumns) outputColumns = projCols;
 
       const neededCols = [
         ...new Set([...projCols, ...filters.map((f) => f.column), ...sort.map((s) => s.column)]),
       ];
+      const physicalNeededCols = neededCols.filter((c) => colByName.has(c));
       const pushdownFilter = buildHyparquetFilter(filters, colByName);
       const asyncBuf = session.asAsyncBuffer();
 
@@ -1262,42 +1272,53 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
           ? Math.min(rgRowEnd, effectiveRowStart + remainingNeeded)
           : rgRowEnd;
 
-        if (filters.length === 0) {
+        if (filters.length === 0 && physicalNeededCols.length > 0) {
           await prefetchRowGroupSpans(
             session,
             rg,
-            neededCols,
+            physicalNeededCols,
             maxBytes - telemetry.bytesFetched - session.bytesFetched,
             session.fileSize,
           );
         }
 
-        let rgPagesScanned = 0;
-        const rawRows = await parquetReadObjects({
-          file: asyncBuf,
-          metadata: rawMetadata,
-          compressors,
-          utf8: false,
-          parsers: EXACT_PARQUET_PARSERS,
-          columns: neededCols,
-          ...(pushdownFilter ? { filter: pushdownFilter } : {}),
-          rowStart: effectiveRowStart,
-          rowEnd: effectiveRowEnd,
-          useOffsetIndex: true,
-          usePageIndex: true,
-          useBloomFilters: true,
-          onPage: () => {
-            rgPagesScanned++;
-          },
-        });
+        let rawRows: Record<string, unknown>[];
+        if (physicalNeededCols.length === 0) {
+          const rowCount = Math.max(0, effectiveRowEnd - effectiveRowStart);
+          if (rowCount === 0) {
+            rgRowStart = rgRowEnd;
+            continue;
+          }
+          rawRows = Array.from({ length: rowCount }, () => ({}));
+          telemetry.rowGroupsScanned++;
+        } else {
+          let rgPagesScanned = 0;
+          rawRows = await parquetReadObjects({
+            file: asyncBuf,
+            metadata: rawMetadata,
+            compressors,
+            utf8: false,
+            parsers: EXACT_PARQUET_PARSERS,
+            columns: physicalNeededCols,
+            ...(pushdownFilter ? { filter: pushdownFilter } : {}),
+            rowStart: effectiveRowStart,
+            rowEnd: effectiveRowEnd,
+            useOffsetIndex: true,
+            usePageIndex: true,
+            useBloomFilters: true,
+            onPage: () => {
+              rgPagesScanned++;
+            },
+          });
 
-        if (rgPagesScanned === 0) {
-          telemetry.rowGroupsPruned++;
-          rgRowStart = rgRowEnd;
-          continue;
+          if (rgPagesScanned === 0) {
+            telemetry.rowGroupsPruned++;
+            rgRowStart = rgRowEnd;
+            continue;
+          }
+          telemetry.rowGroupsScanned++;
+          telemetry.pagesScanned += rgPagesScanned;
         }
-        telemetry.rowGroupsScanned++;
-        telemetry.pagesScanned += rgPagesScanned;
 
         if (unfilteredSliceMode) {
           totalMatchedSoFar += startLocalIdx;
@@ -1311,7 +1332,9 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
           const decodeCol = (colName: string) => {
             let entry = rowCache.get(colName);
             if (!entry) {
-              entry = toExactAndComparable(rawRow[colName], colByName.get(colName)!);
+              const node = colByName.get(colName);
+              const rawVal = node ? rawRow[colName] : partitionMap.get(colName);
+              entry = toExactAndComparable(rawVal, node);
               rowCache.set(colName, entry);
             }
             return entry;
@@ -1321,7 +1344,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
             let rowOk = true;
             for (const f of filters) {
               const { comp } = decodeCol(f.column);
-              if (!scalarMatchesFilter(colByName.get(f.column)!, comp, f)) {
+              if (!scalarMatchesFilter(colByName.get(f.column), comp, f)) {
                 rowOk = false;
                 break;
               }

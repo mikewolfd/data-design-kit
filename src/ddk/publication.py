@@ -12,6 +12,7 @@ One product-agnostic publication layer for any DDK catalog and DocSpec managed j
 
 import base64
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timezone
@@ -1294,6 +1295,41 @@ def _strong_etags_match(observed: str | None, expected: str | None) -> bool:
     return norm_obs is not None and norm_exp is not None and norm_obs == norm_exp
 
 
+def _validate_max_workers(max_workers: int) -> int:
+    if not isinstance(max_workers, int) or isinstance(max_workers, bool) or max_workers < 1:
+        raise ValueError(f"max_workers must be a positive integer >= 1, got {max_workers!r}")
+    return max_workers
+
+
+def _callable_is_thread_safe(obj: Any) -> bool:
+    return bool(
+        getattr(obj, "thread_safe", False)
+        or getattr(getattr(obj, "__self__", None), "thread_safe", False)
+    )
+
+
+def _run_ordered_member_tasks(
+    tasks: Sequence[Any],
+    worker_fn: Callable[[Any], Any],
+    *,
+    max_workers: int,
+) -> list[Any]:
+    """Run per-member tasks preserving original order and failing deterministically on the earliest failure."""
+    if not tasks:
+        return []
+    eff_workers = min(max_workers, len(tasks))
+    if eff_workers <= 1:
+        return [worker_fn(task) for task in tasks]
+    with ThreadPoolExecutor(max_workers=eff_workers) as executor:
+        futures = [executor.submit(worker_fn, task) for task in tasks]
+        try:
+            return [fut.result() for fut in futures]
+        except BaseException:
+            for fut in futures:
+                fut.cancel()
+            raise
+
+
 def verify_http_consumer_readback(
     fetch_object,
     destination,
@@ -1311,8 +1347,10 @@ def verify_http_consumer_readback(
     user_agent: str | None = None,
     timeout: float = 15.0,
     verify_member_head: bool = True,
+    max_workers: int = 8,
 ):
     """Independently read and verify the live (or staged) pointer, frozen catalog, lock, and Parquet members."""
+    _validate_max_workers(max_workers)
     if schema_readback_mode not in {"auto", "full", "range"}:
         raise ValueError(
             f"schema_readback_mode must be 'auto', 'full', or 'range', got {schema_readback_mode!r}"
@@ -1395,46 +1433,75 @@ def verify_http_consumer_readback(
     member_schemas_by_table: dict[str, list[Any]] = {}
     has_iceberg_only = False
     if verify_member_bytes:
+        byte_tasks: list[tuple[str, Mapping[str, Any], str, str, bool]] = []
+        fetch_url_fn = getattr(fetch_object, "fetch_url", None)
         for table in manifest_doc.get("logical_tables", ()):
             members = table.get("members", ())
             if not members:
                 has_iceberg_only = True
                 continue
-            tbl_bytes = member_bytes_by_table.setdefault(table["table_name"], []) if eff_schema_mode == "full" else None
+            if eff_schema_mode == "full":
+                member_bytes_by_table.setdefault(table["table_name"], [])
             for member in members:
                 m_url = member.get("url")
                 if isinstance(m_url, str) and m_url:
                     _validate_external_http_url(m_url, allow_insecure_http=allow_insecure_http)
                     if pub_base and m_url.startswith(pub_base + "/"):
-                        raw, _ = fetch_object(m_url[len(pub_base) + 1 :])
-                    elif hasattr(fetch_object, "fetch_url"):
-                        raw, _ = fetch_object.fetch_url(m_url)
+                        mode = "fetch_key"
+                        target = m_url[len(pub_base) + 1 :]
+                        calls_custom = not _callable_is_thread_safe(fetch_object)
+                    elif fetch_url_fn is not None:
+                        mode = "fetch_url"
+                        target = m_url
+                        calls_custom = not (_callable_is_thread_safe(fetch_url_fn) or _callable_is_thread_safe(fetch_object))
                     else:
-                        raw, _ = _no_redirect_http_get(
-                            m_url,
-                            allow_insecure_http=allow_insecure_http,
-                            timeout=timeout,
-                            user_agent=eff_user_agent,
-                        )
+                        mode = "http_get"
+                        target = m_url
+                        calls_custom = False
                 else:
-                    raw, _ = fetch_object(member["remote_key"])
-                total_bytes_read += len(raw)
-                if (len(raw) != member["size"]
-                        or sha256(raw).hexdigest() != member["sha256"]
-                        or (member.get("blake3") is not None and blake3(raw).hexdigest() != member["blake3"])
-                        or (member.get("md5") is not None and md5(raw).hexdigest() != member["md5"])):
-                    raise ValueError(f"Remote Parquet member {member['remote_key']} failed digest verification")
-                if tbl_bytes is not None:
-                    tbl_bytes.append(bytes(raw))
-                verified_members.append({
-                    "table_name": table["table_name"],
-                    "output_name": member["output_name"],
-                    "partition_values": dict(member["partition_values"]),
-                    "remote_key": member["remote_key"],
-                    "size": len(raw),
-                    "sha256": member["sha256"],
-                    "rows": member["rows"],
-                })
+                    mode = "fetch_key"
+                    target = member["remote_key"]
+                    calls_custom = not _callable_is_thread_safe(fetch_object)
+                byte_tasks.append((table["table_name"], member, mode, target, calls_custom))
+
+        def _verify_bytes_task(task: tuple[str, Mapping[str, Any], str, str, bool]) -> tuple[str, bytes | None, int, dict[str, Any]]:
+            table_name, member, mode, target, _ = task
+            if mode == "fetch_key":
+                raw, _ = fetch_object(target)
+            elif mode == "fetch_url":
+                raw, _ = fetch_url_fn(target)
+            else:
+                raw, _ = _no_redirect_http_get(
+                    target,
+                    allow_insecure_http=allow_insecure_http,
+                    timeout=timeout,
+                    user_agent=eff_user_agent,
+                )
+            if (len(raw) != member["size"]
+                    or sha256(raw).hexdigest() != member["sha256"]
+                    or (member.get("blake3") is not None and blake3(raw).hexdigest() != member["blake3"])
+                    or (member.get("md5") is not None and md5(raw).hexdigest() != member["md5"])):
+                raise ValueError(f"Remote Parquet member {member['remote_key']} failed digest verification")
+            payload = bytes(raw) if eff_schema_mode == "full" else None
+            verified_entry = {
+                "table_name": table_name,
+                "output_name": member["output_name"],
+                "partition_values": dict(member["partition_values"]),
+                "remote_key": member["remote_key"],
+                "size": len(raw),
+                "sha256": member["sha256"],
+                "rows": member["rows"],
+            }
+            return table_name, payload, len(raw), verified_entry
+
+        bytes_workers = max_workers if not any(t[4] for t in byte_tasks) else 1
+        for table_name, payload, byte_len, verified_entry in _run_ordered_member_tasks(
+            byte_tasks, _verify_bytes_task, max_workers=bytes_workers
+        ):
+            total_bytes_read += byte_len
+            if payload is not None:
+                member_bytes_by_table[table_name].append(payload)
+            verified_members.append(verified_entry)
 
     if eff_schema_mode == "range":
         import pyarrow.parquet as pq
@@ -1442,12 +1509,13 @@ def verify_http_consumer_readback(
         from .catalog_access import _HttpRangeParquetFile
         from .catalog_query import compute_parquet_footer_sha256
 
+        range_tasks: list[tuple[str, Mapping[str, Any], str]] = []
         for table in manifest_doc.get("logical_tables", ()):
             members = table.get("members", ())
             if not members:
                 has_iceberg_only = True
                 continue
-            tbl_schemas = member_schemas_by_table.setdefault(table["table_name"], [])
+            member_schemas_by_table.setdefault(table["table_name"], [])
             for member in members:
                 m_url = member.get("url")
                 if isinstance(m_url, str) and m_url:
@@ -1464,44 +1532,56 @@ def verify_http_consumer_readback(
                         "Range-based schema verification requires member url or destination "
                         f"public_base_url for {member['remote_key']!r}"
                     )
-                reader = _HttpRangeParquetFile(
-                    member_url,
-                    expected_byte_size=member["size"],
-                    verify_head_size=True,
-                    timeout=timeout,
-                    allow_insecure_http=allow_insecure_http,
-                    user_agent=eff_user_agent,
+                range_tasks.append((table["table_name"], member, member_url))
+
+        def _verify_range_task(task: tuple[str, Mapping[str, Any], str]) -> tuple[str, Any, int, dict[str, Any] | None]:
+            table_name, member, member_url = task
+            reader = _HttpRangeParquetFile(
+                member_url,
+                expected_byte_size=member["size"],
+                verify_head_size=True,
+                timeout=timeout,
+                allow_insecure_http=allow_insecure_http,
+                user_agent=eff_user_agent,
+            )
+            footer_sha = compute_parquet_footer_sha256(reader, reader.size)
+            if member.get("footer_sha256") is not None and footer_sha != member["footer_sha256"]:
+                raise CatalogError(
+                    "CATALOG-REMOTE-INTEGRITY",
+                    f"Remote Parquet member {member['remote_key']} footer SHA-256 {footer_sha} "
+                    f"disagrees with expected {member['footer_sha256']}",
                 )
-                footer_sha = compute_parquet_footer_sha256(reader, reader.size)
-                if member.get("footer_sha256") is not None and footer_sha != member["footer_sha256"]:
-                    raise CatalogError(
-                        "CATALOG-REMOTE-INTEGRITY",
-                        f"Remote Parquet member {member['remote_key']} footer SHA-256 {footer_sha} "
-                        f"disagrees with expected {member['footer_sha256']}",
-                    )
-                reader.seek(0)
-                try:
-                    arrow_schema = pq.ParquetFile(reader).schema_arrow
-                except CatalogError:
-                    raise
-                except Exception as exc:
-                    raise _schema_error(
-                        f"Could not read remote Parquet schema for {member['remote_key']!r} via Range read: {exc}"
-                    ) from exc
-                total_bytes_read += reader.bytes_fetched
-                tbl_schemas.append(arrow_schema)
-                if not verify_member_bytes:
-                    verified_members.append({
-                        "table_name": table["table_name"],
-                        "output_name": member["output_name"],
-                        "partition_values": dict(member["partition_values"]),
-                        "remote_key": member["remote_key"],
-                        "size": reader.size,
-                        "sha256": member["sha256"],
-                        "footer_sha256": footer_sha,
-                        "rows": member["rows"],
-                        "verification": "range",
-                    })
+            reader.seek(0)
+            try:
+                arrow_schema = pq.ParquetFile(reader).schema_arrow
+            except CatalogError:
+                raise
+            except Exception as exc:
+                raise _schema_error(
+                    f"Could not read remote Parquet schema for {member['remote_key']!r} via Range read: {exc}"
+                ) from exc
+            verified_entry = None
+            if not verify_member_bytes:
+                verified_entry = {
+                    "table_name": table_name,
+                    "output_name": member["output_name"],
+                    "partition_values": dict(member["partition_values"]),
+                    "remote_key": member["remote_key"],
+                    "size": reader.size,
+                    "sha256": member["sha256"],
+                    "footer_sha256": footer_sha,
+                    "rows": member["rows"],
+                    "verification": "range",
+                }
+            return table_name, arrow_schema, reader.bytes_fetched, verified_entry
+
+        for table_name, arrow_schema, bytes_fetched, verified_entry in _run_ordered_member_tasks(
+            range_tasks, _verify_range_task, max_workers=max_workers
+        ):
+            total_bytes_read += bytes_fetched
+            member_schemas_by_table[table_name].append(arrow_schema)
+            if verified_entry is not None:
+                verified_members.append(verified_entry)
 
     if not verify_member_bytes and eff_schema_mode is None and verify_member_head:
         head_obj_fn = getattr(fetch_object, "head_object", None)
@@ -1509,6 +1589,7 @@ def verify_http_consumer_readback(
             head_obj_fn = fetch_object.__self__.head_object
         head_url_fn = getattr(fetch_object, "head_url", None)
 
+        head_tasks: list[tuple[str, Mapping[str, Any], str, str | None, bool]] = []
         for table in manifest_doc.get("logical_tables", ()):
             members = table.get("members", ())
             if not members:
@@ -1516,24 +1597,25 @@ def verify_http_consumer_readback(
                 continue
             for member in members:
                 m_url = member.get("url")
-                head: dict[str, Any] | None = None
-                verification = "head"
                 if isinstance(m_url, str) and m_url:
                     _validate_external_http_url(m_url, allow_insecure_http=allow_insecure_http)
                     if pub_base and m_url.startswith(pub_base + "/") and head_obj_fn is not None:
-                        head = head_obj_fn(m_url[len(pub_base) + 1 :])
+                        mode = "head_obj"
+                        target = m_url[len(pub_base) + 1 :]
+                        calls_custom = not (_callable_is_thread_safe(head_obj_fn) or _callable_is_thread_safe(fetch_object))
                     elif head_url_fn is not None:
-                        head = head_url_fn(m_url)
+                        mode = "head_url"
+                        target = m_url
+                        calls_custom = not (_callable_is_thread_safe(head_url_fn) or _callable_is_thread_safe(fetch_object))
                     else:
-                        head = _no_redirect_http_head(
-                            m_url,
-                            allow_insecure_http=allow_insecure_http,
-                            timeout=timeout,
-                            user_agent=eff_user_agent,
-                        )
+                        mode = "http_head"
+                        target = m_url
+                        calls_custom = False
                 elif pub_base:
                     if head_obj_fn is not None:
-                        head = head_obj_fn(member["remote_key"])
+                        mode = "head_obj"
+                        target = member["remote_key"]
+                        calls_custom = not (_callable_is_thread_safe(head_obj_fn) or _callable_is_thread_safe(fetch_object))
                     else:
                         rel_key = member["remote_key"].lstrip("/")
                         _safe_rel_path(rel_key, allow_equals=True)
@@ -1541,56 +1623,81 @@ def verify_http_consumer_readback(
                             f"{pub_base}/{rel_key}",
                             allow_insecure_http=allow_insecure_http,
                         )
-                        head = _no_redirect_http_head(
-                            member_url,
-                            allow_insecure_http=allow_insecure_http,
-                            timeout=timeout,
-                            user_agent=eff_user_agent,
-                        )
+                        mode = "http_head"
+                        target = member_url
+                        calls_custom = False
                 elif head_obj_fn is not None:
-                    head = head_obj_fn(member["remote_key"])
+                    mode = "head_obj"
+                    target = member["remote_key"]
+                    calls_custom = not (_callable_is_thread_safe(head_obj_fn) or _callable_is_thread_safe(fetch_object))
                 else:
-                    verification = "manifest"
+                    mode = "manifest"
+                    target = None
+                    calls_custom = False
+                head_tasks.append((table["table_name"], member, mode, target, calls_custom))
 
-                head_size: int | None = None
-                head_etag: str | None = None
-                if head is not None:
-                    raw_size = head.get("size")
-                    if raw_size is None:
+        def _verify_head_task(task: tuple[str, Mapping[str, Any], str, str | None, bool]) -> dict[str, Any]:
+            table_name, member, mode, target, _ = task
+            head: dict[str, Any] | None = None
+            verification = "head"
+            if mode == "head_obj":
+                head = head_obj_fn(target)
+            elif mode == "head_url":
+                head = head_url_fn(target)
+            elif mode == "http_head":
+                head = _no_redirect_http_head(
+                    target,  # type: ignore[arg-type]
+                    allow_insecure_http=allow_insecure_http,
+                    timeout=timeout,
+                    user_agent=eff_user_agent,
+                )
+            else:
+                verification = "manifest"
+
+            head_size: int | None = None
+            head_etag: str | None = None
+            if head is not None:
+                raw_size = head.get("size")
+                if raw_size is None:
+                    raise CatalogError(
+                        "CATALOG-REMOTE-INTEGRITY",
+                        f"Remote Parquet member {member['remote_key']} HEAD response missing Content-Length",
+                    )
+                if not isinstance(raw_size, int) or isinstance(raw_size, bool) or raw_size != member["size"]:
+                    raise CatalogError(
+                        "CATALOG-REMOTE-INTEGRITY",
+                        f"Remote Parquet member {member['remote_key']} HEAD Content-Length ({raw_size}) "
+                        f"disagrees with expected {member['size']}",
+                    )
+                head_size = raw_size
+                raw_etag = head.get("etag")
+                if isinstance(raw_etag, str) and raw_etag.strip():
+                    head_etag = raw_etag.strip()
+                expected_member_etag = member.get("etag")
+                if expected_member_etag is not None:
+                    if not _strong_etags_match(head_etag, expected_member_etag):
                         raise CatalogError(
                             "CATALOG-REMOTE-INTEGRITY",
-                            f"Remote Parquet member {member['remote_key']} HEAD response missing Content-Length",
+                            f"Remote Parquet member {member['remote_key']} HEAD ETag {head_etag!r} "
+                            f"disagrees with expected strong ETag {expected_member_etag!r}",
                         )
-                    if not isinstance(raw_size, int) or isinstance(raw_size, bool) or raw_size != member["size"]:
-                        raise CatalogError(
-                            "CATALOG-REMOTE-INTEGRITY",
-                            f"Remote Parquet member {member['remote_key']} HEAD Content-Length ({raw_size}) "
-                            f"disagrees with expected {member['size']}",
-                        )
-                    head_size = raw_size
-                    raw_etag = head.get("etag")
-                    if isinstance(raw_etag, str) and raw_etag.strip():
-                        head_etag = raw_etag.strip()
-                    expected_member_etag = member.get("etag")
-                    if expected_member_etag is not None:
-                        if not _strong_etags_match(head_etag, expected_member_etag):
-                            raise CatalogError(
-                                "CATALOG-REMOTE-INTEGRITY",
-                                f"Remote Parquet member {member['remote_key']} HEAD ETag {head_etag!r} "
-                                f"disagrees with expected strong ETag {expected_member_etag!r}",
-                            )
 
-                verified_members.append({
-                    "table_name": table["table_name"],
-                    "output_name": member["output_name"],
-                    "partition_values": dict(member["partition_values"]),
-                    "remote_key": member["remote_key"],
-                    "size": head_size if head_size is not None else member["size"],
-                    "sha256": member["sha256"],
-                    "rows": member["rows"],
-                    "verification": verification,
-                    **({"etag": head_etag} if head_etag is not None else {}),
-                })
+            return {
+                "table_name": table_name,
+                "output_name": member["output_name"],
+                "partition_values": dict(member["partition_values"]),
+                "remote_key": member["remote_key"],
+                "size": head_size if head_size is not None else member["size"],
+                "sha256": member["sha256"],
+                "rows": member["rows"],
+                "verification": verification,
+                **({"etag": head_etag} if head_etag is not None else {}),
+            }
+
+        head_workers = max_workers if not any(t[4] for t in head_tasks) else 1
+        verified_members.extend(
+            _run_ordered_member_tasks(head_tasks, _verify_head_task, max_workers=head_workers)
+        )
 
     verified_schemas = None
     if declared_schemas is not None:
@@ -2373,6 +2480,11 @@ def verify_parquet_schema_parity(
                 f"Parquet byte size {observed_size} disagrees with expected {expected_size} for {target_name!r}",
             )
         observed_footer_sha = compute_parquet_footer_sha256(reader, reader.size)
+        if expected_footer_sha256 is not None and observed_footer_sha != expected_footer_sha256:
+            raise CatalogError(
+                "CATALOG-SCHEMA-PARITY",
+                f"Parquet footer SHA-256 {observed_footer_sha} disagrees with expected {expected_footer_sha256} for {target_name!r}",
+            )
         reader.seek(0)
         arrow_schema = pq.ParquetFile(reader).schema_arrow
     elif isinstance(parquet_source, str) and parquet_source.startswith(("http://", "https://")):
@@ -2390,6 +2502,11 @@ def verify_parquet_schema_parity(
                 f"Parquet byte size {observed_size} disagrees with expected {expected_size} for {target_name!r}",
             )
         observed_footer_sha = compute_parquet_footer_sha256(reader, reader.size)
+        if expected_footer_sha256 is not None and observed_footer_sha != expected_footer_sha256:
+            raise CatalogError(
+                "CATALOG-SCHEMA-PARITY",
+                f"Parquet footer SHA-256 {observed_footer_sha} disagrees with expected {expected_footer_sha256} for {target_name!r}",
+            )
         reader.seek(0)
         arrow_schema = pq.ParquetFile(reader).schema_arrow
     elif isinstance(parquet_source, (Path, str)):
@@ -2888,6 +3005,7 @@ def build_external_generation_bundle(
     compact_pointer: bool = True,
     epoch: int = 1,
     selection_revision: int = 1,
+    max_workers: int = 8,
 ) -> ExternalGenerationBundle:
     """Assemble a verified DDK catalog + Iceberg v2 + remote publication bundle over existing immutable Parquet objects.
 
@@ -2897,6 +3015,7 @@ def build_external_generation_bundle(
     """
     from .catalog import assemble_catalog
 
+    _validate_max_workers(max_workers)
     _need(isinstance(destination, RemoteDestination), "destination must be a RemoteDestination")
     _need(audience in {"public", "local"}, f"audience must be 'public' or 'local', got {audience!r}")
     has_explicit_exp_ptr = (expected_pointer is not None) or (expected_prior_release_id is not ...)
@@ -2986,6 +3105,7 @@ def build_external_generation_bundle(
     # Resolve public URLs for every member and verify schema parity before building catalog
     resolved_member_urls: dict[tuple[str, str], str] = {}
     schema_objs: dict[str, tuple[dict[str, Any], dict[str, Any] | None]] = {}
+    parity_tasks: list[tuple[ExternalTableSpec, ExternalParquetObjectSpec, dict[str, Any], Any, Any, str | None]] = []
     parity_reports: list[dict[str, Any]] = []
     local_paths = dict(local_parquet_paths or {})
 
@@ -3017,21 +3137,43 @@ def build_external_generation_bundle(
                     pq_src = url
                     r_storage = None
                     r_key = None
-                parity = verify_parquet_schema_parity(
-                    pq_src,
-                    schema_obj,
-                    table_name=t.table_name,
-                    profile=t.schema_profile,
-                    storage=r_storage,
-                    remote_key=r_key,
-                    expected_size=m.size,
-                    expected_footer_sha256=m.footer_sha256,
-                    allow_insecure_http=allow_insecure_http,
-                    user_agent=user_agent,
-                    normalize_arrow_encodings=t.normalize_arrow_encodings,
-                    check_column_order=t.check_column_order,
-                )
-                parity_reports.append({"remote_key": m.remote_key, **parity})
+                parity_tasks.append((t, m, schema_obj, pq_src, r_storage, r_key))
+
+    if parity_tasks:
+        all_parity_thread_safe = all(
+            r_storage is None or _callable_is_thread_safe(r_storage)
+            for _t, _m, _schema_obj, _pq_src, r_storage, _r_key in parity_tasks
+        )
+        parity_workers = max_workers if all_parity_thread_safe else 1
+        if parity_workers > 1 and len(parity_tasks) >= 2:
+            import pyarrow as _pa  # noqa: F401
+            import pyarrow.parquet as _pq  # noqa: F401
+
+        def _verify_bundle_member_parity(
+            task: tuple[ExternalTableSpec, ExternalParquetObjectSpec, dict[str, Any], Any, Any, str | None],
+        ) -> dict[str, Any]:
+            t, m, schema_obj, pq_src, r_storage, r_key = task
+            parity = verify_parquet_schema_parity(
+                pq_src,
+                schema_obj,
+                table_name=t.table_name,
+                profile=t.schema_profile,
+                storage=r_storage,
+                remote_key=r_key,
+                expected_size=m.size,
+                expected_footer_sha256=m.footer_sha256,
+                allow_insecure_http=allow_insecure_http,
+                user_agent=user_agent,
+                normalize_arrow_encodings=t.normalize_arrow_encodings,
+                check_column_order=t.check_column_order,
+            )
+            return {"remote_key": m.remote_key, **parity}
+
+        parity_reports = _run_ordered_member_tasks(
+            parity_tasks,
+            _verify_bundle_member_parity,
+            max_workers=parity_workers,
+        )
 
     # Compute deterministic generation seed before assembling Iceberg metadata + catalog.
     # Commit to every release-shaping input so release_id=seed_hex avoids hash cycles while
@@ -3301,7 +3443,7 @@ def build_external_generation_bundle(
             }
             if single and t.members[0].footer_sha256:
                 rep_entry["footerSha256"] = t.members[0].footer_sha256
-            if not single:
+            if not single or any(m.partition_values for m in t.members):
                 rep_entry["members"] = [
                     {
                         "path": resolved_member_urls[(t.table_name, m.remote_key)],
@@ -3309,6 +3451,7 @@ def build_external_generation_bundle(
                         "byteSize": m.size,
                         "rowCount": m.rows,
                         **({"footerSha256": m.footer_sha256} if m.footer_sha256 else {}),
+                        **({"partitionValues": dict(m.partition_values)} if m.partition_values else {}),
                     }
                     for m in t.members
                 ]
@@ -3674,6 +3817,10 @@ def _build_anonymous_http_fetcher(
     setattr(_fetch, "head_object", _head)
     setattr(_fetch, "head_url", _head_url)
     setattr(_fetch, "user_agent", eff_user_agent)
+    setattr(_fetch, "thread_safe", True)
+    setattr(_fetch_url, "thread_safe", True)
+    setattr(_head, "thread_safe", True)
+    setattr(_head_url, "thread_safe", True)
     return _fetch
 
 
@@ -3684,31 +3831,72 @@ def _verify_bundle_tables_schema_parity(
     allow_insecure_http: bool = False,
     normalize_arrow_encodings: bool = False,
     check_column_order: bool = True,
+    max_workers: int = 8,
 ) -> list[dict[str, Any]]:
     """Verify Parquet schema parity for all tables/members in an ``ExternalGenerationBundle``."""
+    _validate_max_workers(max_workers)
     schemas_by_table = {
         t.table_name: _extract_odcs_schema_object(t.contract, table_name=t.contract_object or t.table_name)[0]
         for t in bundle.tables
     }
-    parity_results: list[dict[str, Any]] = []
-    for t in bundle.tables:
-        for m in t.members:
-            parity_results.append(
-                verify_parquet_schema_parity(
-                    m.remote_key,
-                    schemas_by_table[t.table_name],
-                    table_name=t.table_name,
-                    profile=t.schema_profile,
-                    storage=storage,
-                    remote_key=m.remote_key,
-                    expected_size=m.size,
-                    expected_footer_sha256=m.footer_sha256,
-                    allow_insecure_http=allow_insecure_http,
-                    normalize_arrow_encodings=t.normalize_arrow_encodings or normalize_arrow_encodings,
-                    check_column_order=t.check_column_order and check_column_order,
-                )
+    tasks = [
+        (t, m, schemas_by_table[t.table_name])
+        for t in bundle.tables
+        for m in t.members
+    ]
+    eff_workers = max_workers if _callable_is_thread_safe(storage) else 1
+    if eff_workers > 1 and len(tasks) >= 2:
+        import pyarrow as _pa  # noqa: F401
+        import pyarrow.parquet as _pq  # noqa: F401
+
+    def _check_member(task: tuple[ExternalTableSpec, ExternalParquetObjectSpec, dict[str, Any]]) -> dict[str, Any]:
+        t, m, schema_obj = task
+        return verify_parquet_schema_parity(
+            m.remote_key,
+            schema_obj,
+            table_name=t.table_name,
+            profile=t.schema_profile,
+            storage=storage,
+            remote_key=m.remote_key,
+            expected_size=m.size,
+            expected_footer_sha256=m.footer_sha256,
+            allow_insecure_http=allow_insecure_http,
+            normalize_arrow_encodings=t.normalize_arrow_encodings or normalize_arrow_encodings,
+            check_column_order=t.check_column_order and check_column_order,
+        )
+
+    return _run_ordered_member_tasks(tasks, _check_member, max_workers=eff_workers)
+
+
+def _verify_external_storage_members_head(
+    plan: RemotePublicationPlan,
+    storage: Any,
+    *,
+    non_external_msg_prefix: str,
+    max_workers: int = 8,
+) -> list[str]:
+    """Verify pre-existing external Parquet objects exist in storage with matching byte sizes."""
+    external_set = set(plan.external_member_keys)
+    tasks: list[tuple[str, int]] = []
+    for table in plan.publish_command["logical_tables"]:
+        for member in table["members"]:
+            rkey = member["remote_key"]
+            _need(rkey in external_set, f"{non_external_msg_prefix} {rkey!r}")
+            tasks.append((rkey, member["size"]))
+
+    eff_workers = max_workers if _callable_is_thread_safe(storage) else 1
+
+    def _head_member(task: tuple[str, int]) -> str:
+        rkey, expected_size = task
+        head = storage.head_object(rkey)
+        if isinstance(head.get("size"), int) and not isinstance(head.get("size"), bool) and head["size"] != expected_size:
+            raise CatalogError(
+                "CATALOG-REMOTE-INTEGRITY",
+                f"Existing immutable Parquet object {rkey!r} size {head['size']} disagrees with expected {expected_size}",
             )
-    return parity_results
+        return rkey
+
+    return _run_ordered_member_tasks(tasks, _head_member, max_workers=eff_workers)
 
 
 class DryRunObjectStore:
@@ -4086,8 +4274,10 @@ def dry_run_remote_publication(
     allow_insecure_http: bool = False,
     normalize_arrow_encodings: bool = False,
     check_column_order: bool = True,
+    max_workers: int = 8,
 ) -> dict[str, Any]:
     """Rehearse guarded publication against either an ``ObjectStoragePort`` or an isolated scratch disk store."""
+    _validate_max_workers(max_workers)
     bundle = plan_or_bundle if isinstance(plan_or_bundle, ExternalGenerationBundle) else None
     plan = bundle.plan if bundle is not None else plan_or_bundle
     _need(isinstance(plan, RemotePublicationPlan), "Expected RemotePublicationPlan or ExternalGenerationBundle")
@@ -4111,22 +4301,15 @@ def dry_run_remote_publication(
                 allow_insecure_http=allow_insecure_http,
                 normalize_arrow_encodings=normalize_arrow_encodings,
                 check_column_order=check_column_order,
+                max_workers=max_workers,
             )
 
-        external_set = set(plan.external_member_keys)
-        parquet_referenced: list[str] = []
-        for table in plan.publish_command["logical_tables"]:
-            for member in table["members"]:
-                rkey = member["remote_key"]
-                _need(rkey in external_set,
-                      f"Non-external Parquet upload {rkey!r} requires DocSpec RemotePublisher")
-                head = storage.head_object(rkey)
-                if isinstance(head.get("size"), int) and not isinstance(head.get("size"), bool) and head["size"] != member["size"]:
-                    raise CatalogError(
-                        "CATALOG-REMOTE-INTEGRITY",
-                        f"Existing immutable Parquet object {rkey!r} size {head['size']} disagrees with expected {member['size']}",
-                    )
-                parquet_referenced.append(rkey)
+        parquet_referenced = _verify_external_storage_members_head(
+            plan,
+            storage,
+            non_external_msg_prefix="Non-external Parquet upload requires DocSpec RemotePublisher for",
+            max_workers=max_workers,
+        )
 
         catalog_uploads: list[str] = []
         catalog_reused: list[str] = []
@@ -4264,6 +4447,7 @@ def dry_run_remote_publication(
             declared_schemas=declared_schemas,
             schema_check_order=schema_check_order and check_column_order,
             schema_check_nullability=schema_check_nullability,
+            max_workers=max_workers,
         )
 
         writes = store.calls[seed_count:]
@@ -4328,8 +4512,10 @@ def publish_and_verify_remote_publication(
     normalize_arrow_encodings: bool = False,
     check_column_order: bool = True,
     user_agent: str | None = None,
+    max_workers: int = 8,
 ) -> dict[str, Any]:
     """Execute guarded CAS publication, enforce schema parity & anonymous HTTP readback before advancing current.json."""
+    _validate_max_workers(max_workers)
     if schema_readback_mode not in {"auto", "full", "range"}:
         raise ValueError(
             f"schema_readback_mode must be 'auto', 'full', or 'range', got {schema_readback_mode!r}"
@@ -4378,23 +4564,16 @@ def publish_and_verify_remote_publication(
                 allow_insecure_http=allow_insecure_http,
                 normalize_arrow_encodings=normalize_arrow_encodings,
                 check_column_order=check_column_order,
+                max_workers=max_workers,
             )
 
         # 3. Verify pre-existing immutable Parquet objects exist remotely — ZERO Parquet uploads!
-        external_set = set(plan.external_member_keys)
-        referenced_parquet_keys: list[str] = []
-        for table in plan.publish_command["logical_tables"]:
-            for member in table["members"]:
-                rkey = member["remote_key"]
-                _need(rkey in external_set,
-                      f"External publication refuses to upload Parquet object {rkey!r}")
-                head = storage.head_object(rkey)
-                if isinstance(head.get("size"), int) and not isinstance(head.get("size"), bool) and head["size"] != member["size"]:
-                    raise CatalogError(
-                        "CATALOG-REMOTE-INTEGRITY",
-                        f"Existing immutable Parquet object {rkey!r} size {head['size']} disagrees with expected {member['size']}",
-                    )
-                referenced_parquet_keys.append(rkey)
+        referenced_parquet_keys = _verify_external_storage_members_head(
+            plan,
+            storage,
+            non_external_msg_prefix="External publication refuses to upload Parquet object",
+            max_workers=max_workers,
+        )
 
         # 4. Upload immutable DDK catalog, Iceberg metadata, and release.manifest.json objects
         uploaded_keys: list[str] = []
@@ -4440,6 +4619,8 @@ def publish_and_verify_remote_publication(
                     return storage.get_bytes(key), storage.head_object(key).get("etag")
 
                 setattr(_storage_fetch, "head_object", storage.head_object)
+                if _callable_is_thread_safe(storage):
+                    setattr(_storage_fetch, "thread_safe", True)
                 eff_fetch = _storage_fetch
 
         expected_lock_sha = bundle.lock_sha256 if bundle is not None else None
@@ -4464,6 +4645,7 @@ def publish_and_verify_remote_publication(
             schema_check_nullability=schema_check_nullability,
             schema_readback_mode=schema_readback_mode,
             user_agent=user_agent,
+            max_workers=max_workers,
         )
 
         # 7. Atomically advance current.json via CAS precondition
@@ -4500,6 +4682,7 @@ def publish_and_verify_remote_publication(
             schema_check_nullability=schema_check_nullability,
             schema_readback_mode=schema_readback_mode,
             user_agent=user_agent,
+            max_workers=max_workers,
         )
 
         return {
@@ -4652,6 +4835,7 @@ def publish_and_verify_remote_publication(
         schema_check_nullability=schema_check_nullability,
         schema_readback_mode=schema_readback_mode,
         user_agent=user_agent,
+        max_workers=max_workers,
     )
 
     receipt = {

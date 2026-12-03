@@ -153,7 +153,11 @@ function validateStructure(raw: any, report: any, lock: any) {
                 !isObject(member) ||
                 typeof member.path !== 'string' ||
                 !member.path ||
-                !digest(member.sha256),
+                !digest(member.sha256) ||
+                (member.partitionValues !== undefined &&
+                  (!isObject(member.partitionValues) ||
+                    Array.isArray(member.partitionValues) ||
+                    Object.values(member.partitionValues).some((v) => typeof v !== 'string'))),
             ))),
     ) ||
     raw.releases.some(

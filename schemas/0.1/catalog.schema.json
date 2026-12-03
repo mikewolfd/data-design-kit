@@ -1429,6 +1429,12 @@
                 ],
                 "minItems": 2,
                 "maxItems": 2
+              },
+              "partitionValues": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
               }
             },
             "required": [

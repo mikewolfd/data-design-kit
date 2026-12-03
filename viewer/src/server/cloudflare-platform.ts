@@ -9,7 +9,12 @@ import type {
   ExactBinding,
   SearchSourceMapTarget,
 } from '../domain/types';
-import { queryRemoteParquetShards, type RemoteParquetShardInput } from './hyparquet-shards';
+import {
+  queryRemoteParquetShards,
+  type RemoteParquetShardInput,
+  type RemoteReadOutput,
+  type RemoteReadTelemetry,
+} from './hyparquet-shards';
 import type {
   CatalogServicePort,
   CloudflareR2BucketLike,
@@ -248,6 +253,81 @@ interface CachedCloudflareBundle {
   resolvedPrefix: string;
   pointerManifestSha256?: string;
 }
+
+export interface PartitionPruneFilter {
+  column: string;
+  op: string;
+  value?: unknown;
+}
+
+/**
+ * Prunes Parquet shards using catalog-declared `partitionValues`.
+ * Fails safe (retains the shard) whenever a predicate targets a non-partition column,
+ * uses an unsupported operator, or supplies a non-string comparison value.
+ */
+export function pruneShardsByPartitionValues<
+  T extends { partitionValues?: Record<string, string> },
+>(shards: readonly T[], filters: readonly PartitionPruneFilter[]): T[] {
+  if (filters.length === 0) return [...shards];
+  return shards.filter((shard) => {
+    const pv = shard.partitionValues;
+    if (!pv) return true;
+    for (const flt of filters) {
+      if (!Object.hasOwn(pv, flt.column)) continue;
+      const partVal = pv[flt.column];
+      if (typeof partVal !== 'string') continue;
+      switch (flt.op) {
+        case 'eq':
+          if (typeof flt.value === 'string' && partVal !== flt.value) return false;
+          break;
+        case 'ne':
+        case 'neq':
+          if (typeof flt.value === 'string' && partVal === flt.value) return false;
+          break;
+        case 'in':
+          if (
+            Array.isArray(flt.value) &&
+            flt.value.every((item) => typeof item === 'string') &&
+            !flt.value.includes(partVal)
+          ) {
+            return false;
+          }
+          break;
+        case 'gt':
+          if (typeof flt.value === 'string' && !(partVal > flt.value)) return false;
+          break;
+        case 'gte':
+          if (typeof flt.value === 'string' && !(partVal >= flt.value)) return false;
+          break;
+        case 'lt':
+          if (typeof flt.value === 'string' && !(partVal < flt.value)) return false;
+          break;
+        case 'lte':
+          if (typeof flt.value === 'string' && !(partVal <= flt.value)) return false;
+          break;
+        case 'is_null':
+          return false;
+        case 'is_not_null':
+          break;
+        default:
+          break;
+      }
+    }
+    return true;
+  });
+}
+
+const ZERO_REMOTE_READ_TELEMETRY: RemoteReadTelemetry = {
+  rangeRequests: 0,
+  bytesFetched: 0,
+  fileBytes: 0,
+  rowGroupsTotal: 0,
+  rowGroupsScanned: 0,
+  rowGroupsPruned: 0,
+  pagesScanned: 0,
+  pagesPruned: 0,
+  shardsRead: 0,
+};
 
 export class CloudflareEdgeCatalogService implements CatalogServicePort {
   private readonly registrations = new Map<string, CloudflareCatalogRegistrationConfig>();
@@ -640,18 +720,26 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     }
 
     const rep = snapshot.catalog.representations.find((r) => r.id === binding.representationId)!;
-    const toShard = (loc: string, byteSize?: number, sha256?: string): RemoteParquetShardInput => {
-      if (loc.startsWith('https://') || loc.startsWith('http://')) {
-        return { url: loc, byteSize, footerSha256: undefined, sha256 };
-      }
-      const objectKey = this.resolveObjectKey(bundle.resolvedPrefix, loc);
-      return { url: `r2://${objectKey}`, objectKey, byteSize, sha256 };
+    const toShard = (
+      loc: string,
+      byteSize?: number,
+      sha256?: string,
+      partitionValues?: Record<string, string>,
+    ): RemoteParquetShardInput => {
+      const base: RemoteParquetShardInput =
+        loc.startsWith('https://') || loc.startsWith('http://')
+          ? { url: loc, byteSize, footerSha256: undefined, sha256 }
+          : (() => {
+              const objectKey = this.resolveObjectKey(bundle.resolvedPrefix, loc);
+              return { url: `r2://${objectKey}`, objectKey, byteSize, sha256 };
+            })();
+      return partitionValues ? { ...base, partitionValues } : base;
     };
 
     const shards: RemoteParquetShardInput[] = [];
     if (Array.isArray(rep.members) && rep.members.length > 0) {
       for (const m of rep.members) {
-        shards.push(toShard(m.path, m.byteSize, m.sha256));
+        shards.push(toShard(m.path, m.byteSize, m.sha256, m.partitionValues));
       }
     } else if (rep.location) {
       shards.push(toShard(rep.location, rep.byteSize));
@@ -663,18 +751,29 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       );
     }
 
-    const out = await queryRemoteParquetShards({
-      shards,
-      objectStore: store,
-      columns: reqColumns,
-      disclosedColumns: disclosedCols,
-      filters: reqFilters,
-      sort: reqSort,
-      limit,
-      offset,
-      pointLookup: isPointLookup,
-      deadline: Date.now() + edgeReadDeadlineMs(),
-    });
+    const prunedShards = pruneShardsByPartitionValues(shards, reqFilters);
+    const out: RemoteReadOutput =
+      prunedShards.length === 0
+        ? {
+            outcome: 'exhausted_empty',
+            rows: [],
+            columns: reqColumns ?? disclosedCols ?? [],
+            totalMatched: 0,
+            hasMore: false,
+            telemetry: { ...ZERO_REMOTE_READ_TELEMETRY },
+          }
+        : await queryRemoteParquetShards({
+            shards: prunedShards,
+            objectStore: store,
+            columns: reqColumns,
+            disclosedColumns: disclosedCols,
+            filters: reqFilters,
+            sort: reqSort,
+            limit,
+            offset,
+            pointLookup: isPointLookup,
+            deadline: Date.now() + edgeReadDeadlineMs(),
+          });
 
     if (out.outcome === 'incomplete' || out.outcome === 'interrupted') {
       return {

@@ -1,20 +1,25 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { CatalogSnapshot } from '../../src/domain/types';
+import { CatalogStore } from '../../src/server/catalog-store';
 import {
   CloudflareR2ObjectStore,
   EdgeViewerError,
   parseCloudflareRegistrations,
+  pruneShardsByPartitionValues,
   sha256HexWeb,
 } from '../../src/server/cloudflare-platform';
 import { createPlatformContainer } from '../../src/server/container';
-import { queryRemoteParquetShards } from '../../src/server/hyparquet-shards';
+import {
+  clearParquetFooterCache,
+  queryRemoteParquetShards,
+} from '../../src/server/hyparquet-shards';
 import { SereneDbSearchClient } from '../../src/server/serenedb-search';
 
 const VIEWER_ROOT = fileURLToPath(new URL('../..', import.meta.url));
@@ -390,32 +395,38 @@ test('SereneDbSearchClient searchSourceMap maps virtual sources and allowSnippet
   assert.equal(res.results[1].snippet.text, '');
 });
 
-function buildWideParquetFixture(numCols = 12, numRows = 20): Uint8Array {
+function findPyArrowPython(): string {
   const candidates = [
     process.env.DDK_TEST_PYTHON,
     process.env.VIRTUAL_ENV ? join(process.env.VIRTUAL_ENV, 'bin', 'python') : undefined,
     resolve(VIEWER_ROOT, '../.venv/bin/python'),
     'python3',
   ].filter((v): v is string => Boolean(v));
-  let pythonBin: string | undefined;
   for (const cand of candidates) {
     try {
       execFileSync(cand, ['-c', 'import pyarrow, pyarrow.parquet'], { stdio: 'ignore' });
-      pythonBin = cand;
-      break;
+      return cand;
     } catch {}
   }
-  assert.ok(pythonBin, 'PyArrow Python required for wide Parquet coalescing test');
-  const tmpDir = mkdtempSync(join(tmpdir(), 'ddk-wide-pq-'));
+  assert.fail('PyArrow Python required for Parquet tests');
+}
+
+function buildParquetFromColumns(columns: Record<string, (string | number)[]>): Uint8Array {
+  const pythonBin = findPyArrowPython();
+  const tmpDir = mkdtempSync(join(tmpdir(), 'ddk-pq-'));
   try {
-    const outPath = join(tmpDir, 'wide.parquet');
+    const outPath = join(tmpDir, 'part.parquet');
+    const jsonPath = join(tmpDir, 'cols.json');
+    writeFileSync(jsonPath, JSON.stringify(columns));
     execFileSync(
       pythonBin,
       [
         '-c',
-        `import sys, pyarrow as pa, pyarrow.parquet as pq
-cols = {f"c{i}": [f"v-{i}-{r}" if i > 0 else r for r in range(${numRows})] for i in range(${numCols})}
-pq.write_table(pa.table(cols), sys.argv[1])`,
+        `import json, sys, pyarrow as pa, pyarrow.parquet as pq
+with open(sys.argv[1], 'r', encoding='utf-8') as f:
+    cols = json.load(f)
+pq.write_table(pa.table(cols), sys.argv[2])`,
+        jsonPath,
         outPath,
       ],
       { stdio: 'pipe' },
@@ -424,6 +435,14 @@ pq.write_table(pa.table(cols), sys.argv[1])`,
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }
+}
+
+function buildWideParquetFixture(numCols = 12, numRows = 20): Uint8Array {
+  const cols: Record<string, (string | number)[]> = {};
+  for (let i = 0; i < numCols; i++) {
+    cols[`c${i}`] = Array.from({ length: numRows }, (_, r) => (i > 0 ? `v-${i}-${r}` : r));
+  }
+  return buildParquetFromColumns(cols);
 }
 
 test('queryRemoteParquetShards coalesces unfiltered multi-column reads and narrows row windows', async () => {
@@ -479,5 +498,550 @@ test('queryRemoteParquetShards coalesces unfiltered multi-column reads and narro
     );
   } finally {
     await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+  }
+});
+
+async function mountPartitionedParquetCatalog(opts: {
+  catalogId: string;
+  members: Array<{
+    path: string;
+    bytes: Uint8Array;
+    partitionValues?: Record<string, string>;
+  }>;
+  withheldColumns?: string[];
+  disclosedColumns?: string[];
+}) {
+  const wsDir = resolve(VIEWER_ROOT, 'fixtures/watershed');
+  const catalogDoc = JSON.parse(readFileSync(resolve(wsDir, 'catalog.ddk.json'), 'utf8'));
+  const reportDoc = JSON.parse(readFileSync(resolve(wsDir, 'catalog.report.json'), 'utf8'));
+  const lockDoc = JSON.parse(readFileSync(resolve(wsDir, 'catalog.lock.json'), 'utf8'));
+
+  catalogDoc.id = `${catalogDoc.id}:${opts.catalogId}`;
+  catalogDoc.datasets[0].withheldColumns = opts.withheldColumns;
+  if (!opts.withheldColumns) delete catalogDoc.datasets[0].withheldColumns;
+  catalogDoc.extensions['urn:ddk:catalog:assembly'].datasetDefinitions.observations.properties = [
+    { name: 'comment_id', logicalType: 'string', physicalType: 'string' },
+    { name: 'title', logicalType: 'string', physicalType: 'string' },
+    { name: 'agency_code', logicalType: 'string', physicalType: 'string' },
+  ];
+  if (opts.disclosedColumns) {
+    catalogDoc.extensions['urn:ddk:catalog:assembly'].disclosedDefinitionPaths ??= {};
+    catalogDoc.extensions['urn:ddk:catalog:assembly'].disclosedDefinitionPaths.observations =
+      opts.disclosedColumns.map((col) => [{ field: col }]);
+  } else {
+    delete catalogDoc.extensions['urn:ddk:catalog:assembly'].disclosedDefinitionPaths?.observations;
+  }
+
+  const files = new Map<string, Uint8Array>();
+  const repMembers: Array<Record<string, unknown>> = [];
+  for (const m of opts.members) {
+    const sha = await sha256HexWeb(m.bytes);
+    const key = `ddk/releases/${opts.catalogId}/${m.path}`;
+    files.set(key, m.bytes);
+    repMembers.push({
+      path: m.path,
+      sha256: sha,
+      byteSize: m.bytes.byteLength,
+      ...(m.partitionValues !== undefined ? { partitionValues: m.partitionValues } : {}),
+    });
+  }
+
+  catalogDoc.representations[0].mediaType = 'application/vnd.apache.parquet';
+  delete catalogDoc.representations[0].location;
+  catalogDoc.representations[0].members = repMembers;
+
+  const catalogBytes = utf8.encode(JSON.stringify(catalogDoc));
+  const reportBytes = utf8.encode(JSON.stringify(reportDoc));
+  const catalogSha = await sha256HexWeb(catalogBytes);
+  const reportSha = await sha256HexWeb(reportBytes);
+
+  lockDoc.extensions['urn:ddk:catalog:output-set'] = lockDoc.extensions['urn:ddk:catalog:output-set'].map(
+    (entry: any) =>
+      entry.path === 'catalog.ddk.json'
+        ? { ...entry, sha256: catalogSha }
+        : entry.path === 'catalog.report.json'
+          ? { ...entry, sha256: reportSha }
+          : entry,
+  );
+  const lockBytes = utf8.encode(JSON.stringify(lockDoc));
+  const lockSha = await sha256HexWeb(lockBytes);
+
+  const relDir = `ddk/releases/${opts.catalogId}`;
+  const lockKey = `${relDir}/catalog.lock.json`;
+  const catKey = `${relDir}/catalog.ddk.json`;
+  const repKey = `${relDir}/catalog.report.json`;
+  const manifestDoc = {
+    release_id: opts.catalogId,
+    catalog_artifacts: [
+      { name: 'catalog.lock.json', remote_key: lockKey, sha256: lockSha, size: lockBytes.byteLength },
+      { name: 'catalog.ddk.json', remote_key: catKey, sha256: catalogSha, size: catalogBytes.byteLength },
+      { name: 'catalog.report.json', remote_key: repKey, sha256: reportSha, size: reportBytes.byteLength },
+    ],
+  };
+  const manifestBytes = utf8.encode(JSON.stringify(manifestDoc));
+  const manifestSha = await sha256HexWeb(manifestBytes);
+  const manifestKey = `${relDir}/release.manifest.json`;
+  const pointerBytes = utf8.encode(
+    JSON.stringify({
+      schema_version: 'ddk-remote-pointer-v1',
+      release_manifest: { remote_key: manifestKey, sha256: manifestSha, size: manifestBytes.byteLength },
+    }),
+  );
+
+  files.set('ddk/current.json', pointerBytes);
+  files.set(manifestKey, manifestBytes);
+  files.set(lockKey, lockBytes);
+  files.set(catKey, catalogBytes);
+  files.set(repKey, reportBytes);
+
+  const httpLog: Array<{ method: string; key: string; range: string | null }> = [];
+  const container = createPlatformContainer({
+    provider: 'cloudflare',
+    fetchImpl: async (input, init) => {
+      const url = new URL(String(input));
+      const key = url.pathname.replace(/^\/+/, '');
+      const headers = new Headers(init?.headers);
+      const method = String(init?.method ?? 'GET').toUpperCase();
+      const rangeHeader = headers.get('range');
+      httpLog.push({ method, key, range: rangeHeader });
+      const bytes = files.get(key);
+      if (!bytes) return new Response('missing', { status: 404 });
+      const etag = `"sha-${bytes.byteLength}-${key.length}"`;
+      const ifMatch = headers.get('if-match');
+      if (ifMatch && ifMatch !== etag) {
+        return new Response('etag mismatch', { status: 412 });
+      }
+      if (method === 'HEAD') {
+        return new Response(null, {
+          status: 200,
+          headers: { 'content-length': String(bytes.byteLength), etag },
+        });
+      }
+      if (rangeHeader) {
+        const m = /^bytes=(\d+)-(\d+)$/.exec(rangeHeader);
+        if (!m) return new Response('bad range', { status: 416 });
+        const start = Number(m[1]);
+        const end = Math.min(Number(m[2]), bytes.byteLength - 1);
+        const slice = bytes.subarray(start, end + 1);
+        return new Response(slice as unknown as BodyInit, {
+          status: 206,
+          headers: {
+            'content-range': `bytes ${start}-${end}/${bytes.byteLength}`,
+            'content-length': String(slice.byteLength),
+            etag,
+          },
+        });
+      }
+      return new Response(bytes as unknown as BodyInit, {
+        status: 200,
+        headers: { 'content-length': String(bytes.byteLength), etag },
+      });
+    },
+    registrations: parseCloudflareRegistrations({
+      DDK_CATALOG_REGISTRATIONS: JSON.stringify([
+        {
+          id: opts.catalogId,
+          prefix: '',
+          publicBaseUrl: 'https://r2-hive.example.org',
+          pointerKey: 'ddk/current.json',
+        },
+      ]),
+    }),
+  });
+
+  const snapshot = await container.catalogService.snapshot(opts.catalogId);
+  const binding = {
+    catalogId: opts.catalogId,
+    catalogSha256: snapshot.identity.catalogSha256,
+    datasetId: snapshot.catalog.datasets[0]!.id,
+    versionId: snapshot.catalog.versions[0]!.id,
+    representationId: snapshot.catalog.representations[0]!.id,
+  };
+  return { container, snapshot, binding, httpLog };
+}
+
+test('CloudflareEdgeCatalogService prunes 100 Hive-partitioned Parquet shards and synthesizes missing partition columns', async () => {
+  const epaBytes = buildParquetFromColumns({
+    comment_id: ['epa-1', 'epa-2'],
+    title: ['Clean Water Comment', 'Clean Air Rule'],
+  });
+  const fdaBytes = buildParquetFromColumns({
+    comment_id: ['fda-1', 'fda-2'],
+    title: ['Label Guidance', 'Device Review'],
+  });
+  const fillerBytes = buildParquetFromColumns({
+    comment_id: ['other-1'],
+    title: ['Other Agency Comment'],
+  });
+
+  const members = Array.from({ length: 100 }, (_, idx) => {
+    if (idx === 85) {
+      return {
+        path: 'comments/agency/agency_code=EPA/part-0.parquet',
+        bytes: epaBytes,
+        partitionValues: { agency_code: 'EPA' },
+      };
+    }
+    if (idx === 12) {
+      return {
+        path: 'comments/agency/agency_code=FDA/part-0.parquet',
+        bytes: fdaBytes,
+        partitionValues: { agency_code: 'FDA' },
+      };
+    }
+    const code = `AG_${String(idx).padStart(3, '0')}`;
+    return {
+      path: `comments/agency/agency_code=${code}/part-0.parquet`,
+      bytes: fillerBytes,
+      partitionValues: { agency_code: code },
+    };
+  });
+
+  const { container, binding, httpLog } = await mountPartitionedParquetCatalog({
+    catalogId: 'hive-100',
+    members,
+    disclosedColumns: ['comment_id', 'title', 'agency_code'],
+  });
+
+  // (a) Single-partition eq: 'EPA' reads only shard #85 in <= 3 Range requests, 0 HTTP requests to other 99 shards
+  clearParquetFooterCache();
+  httpLog.length = 0;
+  const epaRes = (await container.catalogService.read({
+    ...binding,
+    filters: [{ column: 'agency_code', op: 'eq', value: 'EPA' }],
+    limit: 10,
+  })) as any;
+
+  assert.equal(epaRes.status, 'ok');
+  assert.deepEqual(epaRes.columns, ['comment_id', 'title', 'agency_code']);
+  assert.deepEqual(epaRes.rows, [
+    { comment_id: 'epa-1', title: 'Clean Water Comment', agency_code: 'EPA' },
+    { comment_id: 'epa-2', title: 'Clean Air Rule', agency_code: 'EPA' },
+  ]);
+  assert.ok(
+    epaRes.readEvidence.details.rangeRequests >= 1 && epaRes.readEvidence.details.rangeRequests <= 3,
+    `Expected <= 3 Range requests for single pruned shard, got ${epaRes.readEvidence.details.rangeRequests}`,
+  );
+  assert.equal(epaRes.readEvidence.details.shardsRead, 1);
+  assert.ok(httpLog.length >= 1 && httpLog.length <= 3, `Expected <= 3 HTTP calls, got ${httpLog.length}`);
+  assert.ok(
+    httpLog.every((req) => req.key.endsWith('comments/agency/agency_code=EPA/part-0.parquet')),
+    `Unexpected HTTP requests to non-EPA shards: ${JSON.stringify(httpLog)}`,
+  );
+
+  // (b) Multi-partition in: ['EPA', 'FDA'] fetches only those 2 shards and synthesizes agency_code before sort/projection
+  clearParquetFooterCache();
+  httpLog.length = 0;
+  const inRes = (await container.catalogService.read({
+    ...binding,
+    filters: [{ column: 'agency_code', op: 'in', value: ['EPA', 'FDA'] }],
+    sort: [
+      { column: 'agency_code', direction: 'desc' },
+      { column: 'comment_id', direction: 'asc' },
+    ],
+    limit: 10,
+  })) as any;
+
+  assert.equal(inRes.status, 'ok');
+  assert.equal(inRes.readEvidence.details.shardsRead, 2);
+  assert.deepEqual(
+    inRes.rows.map((r: any) => `${r.agency_code}:${r.comment_id}`),
+    ['FDA:fda-1', 'FDA:fda-2', 'EPA:epa-1', 'EPA:epa-2'],
+  );
+  assert.ok(
+    httpLog.every(
+      (req) =>
+        req.key.endsWith('comments/agency/agency_code=EPA/part-0.parquet') ||
+        req.key.endsWith('comments/agency/agency_code=FDA/part-0.parquet'),
+    ),
+    `Unexpected HTTP requests outside EPA/FDA shards: ${JSON.stringify(httpLog)}`,
+  );
+
+  // (c) Disjoint eq: 'NOPE' returns 0 rows cleanly with status 'ok' and 0 HTTP requests
+  httpLog.length = 0;
+  const emptyRes = (await container.catalogService.read({
+    ...binding,
+    filters: [{ column: 'agency_code', op: 'eq', value: 'NOPE' }],
+    limit: 10,
+  })) as any;
+
+  assert.equal(emptyRes.status, 'ok');
+  assert.deepEqual(emptyRes.rows, []);
+  assert.equal(emptyRes.returned, 0);
+  assert.equal(emptyRes.total, 0);
+  assert.equal(emptyRes.hasMore, false);
+  assert.equal(emptyRes.continuation, 'complete');
+  assert.equal(emptyRes.readEvidence.details.rangeRequests, 0);
+  assert.equal(emptyRes.readEvidence.details.bytesFetched, 0);
+  assert.equal(httpLog.length, 0);
+
+  // (d) Non-prunable filters fail safe without dropping valid rows
+  const allShards = members.map((m) => ({ url: `r2://${m.path}`, partitionValues: m.partitionValues }));
+  assert.equal(
+    pruneShardsByPartitionValues(allShards, [{ column: 'agency_code', op: 'contains', value: 'EP' }]).length,
+    100,
+  );
+  assert.equal(
+    pruneShardsByPartitionValues(allShards, [{ column: 'comment_id', op: 'eq', value: 'epa-2' }]).length,
+    100,
+  );
+  assert.equal(
+    pruneShardsByPartitionValues(allShards, [{ column: 'agency_code', op: 'eq', value: 123 }]).length,
+    100,
+  );
+  assert.equal(
+    pruneShardsByPartitionValues(allShards, [{ column: 'agency_code', op: 'in', value: ['EPA', 123] }]).length,
+    100,
+  );
+  assert.equal(
+    pruneShardsByPartitionValues(allShards, [{ column: 'agency_code', op: 'is_null' }]).length,
+    0,
+  );
+  assert.equal(
+    pruneShardsByPartitionValues(allShards, [{ column: 'agency_code', op: 'is_not_null' }]).length,
+    100,
+  );
+  assert.equal(
+    pruneShardsByPartitionValues(allShards, [{ column: 'agency_code', op: 'neq', value: 'EPA' }]).length,
+    99,
+  );
+  const threeShards = [
+    { id: 'doe', partitionValues: { agency_code: 'DOE' } },
+    { id: 'epa', partitionValues: { agency_code: 'EPA' } },
+    { id: 'fda', partitionValues: { agency_code: 'FDA' } },
+  ];
+  assert.deepEqual(
+    pruneShardsByPartitionValues(threeShards, [{ column: 'agency_code', op: 'gt', value: 'EPA' }]).map((s) => s.id),
+    ['fda'],
+  );
+  assert.deepEqual(
+    pruneShardsByPartitionValues(threeShards, [{ column: 'agency_code', op: 'gte', value: 'EPA' }]).map((s) => s.id),
+    ['epa', 'fda'],
+  );
+  assert.deepEqual(
+    pruneShardsByPartitionValues(threeShards, [{ column: 'agency_code', op: 'lt', value: 'EPA' }]).map((s) => s.id),
+    ['doe'],
+  );
+  assert.deepEqual(
+    pruneShardsByPartitionValues(threeShards, [{ column: 'agency_code', op: 'lte', value: 'EPA' }]).map((s) => s.id),
+    ['doe', 'epa'],
+  );
+
+  // Non-partition filter read over 3-shard catalog fails safe and finds matching row with synthesized agency_code
+  const smallMounted = await mountPartitionedParquetCatalog({
+    catalogId: 'hive-3-failsafe',
+    members: [
+      { path: 'comments/agency/agency_code=FDA/part-0.parquet', bytes: fdaBytes, partitionValues: { agency_code: 'FDA' } },
+      { path: 'comments/agency/agency_code=EPA/part-0.parquet', bytes: epaBytes, partitionValues: { agency_code: 'EPA' } },
+      { path: 'comments/agency/agency_code=DOE/part-0.parquet', bytes: fillerBytes, partitionValues: { agency_code: 'DOE' } },
+    ],
+    disclosedColumns: ['comment_id', 'title', 'agency_code'],
+  });
+  const failSafeRes = (await smallMounted.container.catalogService.read({
+    ...smallMounted.binding,
+    filters: [{ column: 'comment_id', op: 'eq', value: 'epa-2' }],
+    limit: 5,
+  })) as any;
+  assert.equal(failSafeRes.status, 'ok');
+  assert.deepEqual(failSafeRes.rows, [
+    { comment_id: 'epa-2', title: 'Clean Air Rule', agency_code: 'EPA' },
+  ]);
+
+  // (e) Withheld partition column refuses 403 disclosure_refused before any R2/Range reads
+  for (const withheldOpts of [
+    { catalogId: 'hive-withheld-list', withheldColumns: ['agency_code'], disclosedColumns: ['comment_id', 'title'] },
+    { catalogId: 'hive-withheld-only', withheldColumns: ['agency_code'] },
+    { catalogId: 'hive-omitted-disclosed', disclosedColumns: ['comment_id', 'title'] },
+  ]) {
+    const withheld = await mountPartitionedParquetCatalog({
+      ...withheldOpts,
+      members: [
+        { path: 'comments/agency/agency_code=EPA/part-0.parquet', bytes: epaBytes, partitionValues: { agency_code: 'EPA' } },
+      ],
+    });
+    withheld.httpLog.length = 0;
+
+    for (const badReq of [
+      { ...withheld.binding, columns: ['comment_id', 'agency_code'] },
+      { ...withheld.binding, filters: [{ column: 'agency_code', op: 'eq', value: 'EPA' }] },
+      { ...withheld.binding, pointLookup: { agency_code: 'EPA' } },
+      { ...withheld.binding, sort: [{ column: 'agency_code', direction: 'asc' }] },
+    ]) {
+      await assert.rejects(
+        () => withheld.container.catalogService.read(badReq),
+        (err: any) => err?.code === 'disclosure_refused' && err?.status === 403,
+      );
+      assert.equal(withheld.httpLog.length, 0, 'Withheld partition query must not perform R2/HTTP reads');
+    }
+
+    // Unfiltered read without columns omits withheld/undisclosed partition column from rows and columns
+    const allowedRes = (await withheld.container.catalogService.read({
+      ...withheld.binding,
+      limit: 5,
+    })) as any;
+    assert.equal(allowedRes.status, 'ok');
+    assert.deepEqual(allowedRes.columns, ['comment_id', 'title']);
+    assert.deepEqual(allowedRes.rows, [
+      { comment_id: 'epa-1', title: 'Clean Water Comment' },
+      { comment_id: 'epa-2', title: 'Clean Air Rule' },
+    ]);
+  }
+});
+
+test('queryRemoteParquetShards supports partition-only projection and physical column precedence without leaking undisclosed partition columns', async () => {
+  const omittedColBytes = buildParquetFromColumns({
+    comment_id: ['epa-1', 'epa-2'],
+    title: ['Rule A', 'Rule B'],
+  });
+  const physicalColBytes = buildParquetFromColumns({
+    comment_id: ['phys-1'],
+    title: ['Rule C'],
+    agency_code: ['PHYSICAL_DOE'],
+  });
+
+  const server = http.createServer((req, res) => {
+    const bytes = req.url?.includes('physical') ? physicalColBytes : omittedColBytes;
+    if (req.method === 'HEAD') {
+      res.writeHead(200, {
+        'Content-Length': String(bytes.byteLength),
+        'Accept-Ranges': 'bytes',
+        ETag: `"etag-${bytes.byteLength}"`,
+      });
+      res.end();
+      return;
+    }
+    const match = /^bytes=(\d+)-(\d+)$/.exec(String(req.headers.range ?? ''));
+    if (!match) {
+      res.writeHead(416);
+      res.end();
+      return;
+    }
+    const start = Number(match[1]);
+    const end = Math.min(Number(match[2]), bytes.byteLength - 1);
+    const slice = bytes.subarray(start, end + 1);
+    res.writeHead(206, {
+      'Content-Range': `bytes ${start}-${end}/${bytes.byteLength}`,
+      'Content-Length': String(slice.byteLength),
+      ETag: `"etag-${bytes.byteLength}"`,
+    });
+    res.end(slice);
+  });
+
+  await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+  try {
+    const addr = server.address() as { port: number };
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    // Partition-only projection (agency_code is NOT in the physical Parquet file)
+    const partOnly = await queryRemoteParquetShards({
+      shards: [{ url: `${base}/omitted.parquet`, partitionValues: { agency_code: 'EPA' } }],
+      columns: ['agency_code'],
+      filters: [{ column: 'agency_code', op: 'eq', value: 'EPA' }],
+      limit: 5,
+      offset: 0,
+      deadline: Date.now() + 10_000,
+      allowInsecureHttp: true,
+    });
+    assert.deepEqual(partOnly.columns, ['agency_code']);
+    assert.deepEqual(partOnly.rows, [{ agency_code: 'EPA' }, { agency_code: 'EPA' }]);
+
+    // Physical Parquet column value takes precedence over partitionValues
+    const physicalWins = await queryRemoteParquetShards({
+      shards: [{ url: `${base}/physical.parquet`, partitionValues: { agency_code: 'EPA' } }],
+      columns: ['comment_id', 'agency_code'],
+      limit: 5,
+      offset: 0,
+      deadline: Date.now() + 10_000,
+      allowInsecureHttp: true,
+    });
+    assert.deepEqual(physicalWins.rows, [{ comment_id: 'phys-1', agency_code: 'PHYSICAL_DOE' }]);
+
+    // Disclosed columns check blocks undisclosed partition column
+    await assert.rejects(
+      () =>
+        queryRemoteParquetShards({
+          shards: [{ url: `${base}/omitted.parquet`, partitionValues: { agency_code: 'EPA' } }],
+          disclosedColumns: ['comment_id'],
+          columns: ['agency_code'],
+          limit: 5,
+          offset: 0,
+          deadline: Date.now() + 10_000,
+          allowInsecureHttp: true,
+        }),
+      (err: any) => err?.code === 'disclosure_withheld' && err?.status === 403,
+    );
+  } finally {
+    await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+  }
+});
+
+test('CatalogStore validates optional member.partitionValues as string maps while preserving backwards compatibility', async () => {
+  const wsDir = resolve(VIEWER_ROOT, 'fixtures/watershed');
+
+  const writeTempCatalog = async (
+    mutate: (catalog: any) => void,
+    expectedError = false,
+  ) => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'ddk-cat-pv-'));
+    try {
+      cpSync(wsDir, tmpDir, { recursive: true });
+      const catalogDoc = JSON.parse(readFileSync(join(tmpDir, 'catalog.ddk.json'), 'utf8'));
+      const lockDoc = JSON.parse(readFileSync(join(tmpDir, 'catalog.lock.json'), 'utf8'));
+      mutate(catalogDoc);
+      const catBytes = utf8.encode(JSON.stringify(catalogDoc));
+      const catSha = await sha256HexWeb(catBytes);
+      writeFileSync(join(tmpDir, 'catalog.ddk.json'), catBytes);
+      lockDoc.extensions['urn:ddk:catalog:output-set'] = lockDoc.extensions['urn:ddk:catalog:output-set'].map(
+        (entry: any) => (entry.path === 'catalog.ddk.json' ? { ...entry, sha256: catSha } : entry),
+      );
+      const lockBytes = utf8.encode(JSON.stringify(lockDoc));
+      const lockSha = await sha256HexWeb(lockBytes);
+      writeFileSync(join(tmpDir, 'catalog.lock.json'), lockBytes);
+
+      const store = new CatalogStore([
+        { id: 'pv-test', directory: tmpDir, lockSha256: lockSha, mode: 'application' },
+      ]);
+      if (expectedError) {
+        await assert.rejects(
+          () => store.snapshot('pv-test'),
+          (err: any) => err?.code === 'invalid_references' && err?.status === 409,
+        );
+        return undefined;
+      }
+      return await store.snapshot('pv-test');
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  };
+
+  const validSnap = await writeTempCatalog((cat) => {
+    cat.representations[0].members = [
+      {
+        path: 'data/agency_code=EPA/part-0.parquet',
+        sha256: 'a'.repeat(64),
+        partitionValues: { agency_code: 'EPA' },
+      },
+      {
+        path: 'data/part-1.parquet',
+        sha256: 'b'.repeat(64),
+      },
+    ];
+  });
+  assert.deepEqual(
+    { ...validSnap!.catalog.representations[0]!.members![0]!.partitionValues },
+    { agency_code: 'EPA' },
+  );
+  assert.equal(validSnap!.catalog.representations[0]!.members![1]!.partitionValues, undefined);
+
+  for (const badPv of [null, ['EPA'], 'EPA', { agency_code: 123 }, { agency_code: null }]) {
+    await writeTempCatalog((cat) => {
+      cat.representations[0].members = [
+        {
+          path: 'data/bad.parquet',
+          sha256: 'c'.repeat(64),
+          partitionValues: badPv,
+        },
+      ];
+    }, true);
   }
 });

@@ -152,6 +152,7 @@ export type CatalogRepresentationMember = {
   byteSize?: number;
   rowCount?: number;
   rowRange?: [number, number];
+  partitionValues?: Record<string, string>;
 };
 export type CatalogRepresentation = {
   id: string;
