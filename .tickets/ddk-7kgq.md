@@ -2,7 +2,7 @@
 id: ddk-7kgq
 status: open
 deps: [ddk-m8rm]
-links: [ddk-8ror, ddk-x3uy]
+links: [ddk-8ror, ddk-x3uy, ddk-4lpj]
 created: 2026-11-25T20:29:43Z
 type: task
 priority: 1
