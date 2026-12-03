@@ -1089,6 +1089,74 @@ def serve_catalog_browse(directory, *, expected_lock_sha256, audience=None):
     }
 
 
+def _extract_member_partition_values(member):
+    """Return validated string-valued Hive partition metadata from a representation member."""
+    if not isinstance(member, dict):
+        return {}
+    raw = member.get("partitionValues")
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        k: v
+        for k, v in raw.items()
+        if isinstance(k, str) and bool(k) and isinstance(v, str)
+    }
+
+
+def _prune_sources_by_partition_values(sources, norm_filters):
+    """Prune Parquet shards using catalog-declared string `partitionValues` before I/O."""
+    if not norm_filters:
+        return list(sources)
+    kept = []
+    for src in sources:
+        pv = src.get("partitionValues")
+        if not isinstance(pv, dict) or not pv:
+            kept.append(src)
+            continue
+        matched = True
+        for flt in norm_filters:
+            col = flt["column"]
+            if col not in pv:
+                continue
+            part_val = pv[col]
+            if not isinstance(part_val, str):
+                continue
+            op = flt["op"]
+            val = flt["value"]
+            if op == "eq":
+                if val is None or (isinstance(val, str) and part_val != val):
+                    matched = False
+                    break
+            elif op == "ne":
+                if isinstance(val, str) and part_val == val:
+                    matched = False
+                    break
+            elif op == "in":
+                if (
+                    isinstance(val, (list, tuple))
+                    and all(isinstance(item, str) for item in val)
+                    and part_val not in val
+                ):
+                    matched = False
+                    break
+            elif isinstance(val, str):
+                if op == "gt" and not (part_val > val):
+                    matched = False
+                    break
+                if op == "gte" and not (part_val >= val):
+                    matched = False
+                    break
+                if op == "lt" and not (part_val < val):
+                    matched = False
+                    break
+                if op == "lte" and not (part_val <= val):
+                    matched = False
+                    break
+        if matched:
+            kept.append(src)
+    return kept
+
+
 def _resolve_representation_sources(directory, captured, dataset_id, version_id, representation_id,
                                     *, permitted_roots=(), allow_insecure_http=False):
     from .catalog_metadata import FILE_SCHEME
@@ -1174,6 +1242,7 @@ def _resolve_representation_sources(directory, captured, dataset_id, version_id,
                         raise CatalogError("CATALOG-REMOTE-URL", f"Unsafe remote member path: {raw_member_path!r}")
                     member_url = f"{base}/{raw_member_path}"
                     _validate_remote_parquet_url(member_url, allow_insecure_http=allow_insecure_http)
+                pv = _extract_member_partition_values(m)
                 sources.append({
                     "kind": "remote",
                     "url": member_url,
@@ -1182,6 +1251,7 @@ def _resolve_representation_sources(directory, captured, dataset_id, version_id,
                     "sha256": None if is_live_external else m.get("sha256"),
                     "footerSha256": None if is_live_external else m.get("footerSha256"),
                     "icebergSnapshot": iceberg_snap,
+                    **({"partitionValues": pv} if pv else {}),
                 })
         else:
             sources.append({
@@ -1208,12 +1278,18 @@ def _resolve_representation_sources(directory, captured, dataset_id, version_id,
                 m["path"]: m.get("footerSha256")
                 for m in members if isinstance(m, dict) and isinstance(m.get("path"), str)
             }
+            member_pv_by_rel = {
+                m["path"]: _extract_member_partition_values(m)
+                for m in members if isinstance(m, dict) and isinstance(m.get("path"), str)
+            }
             resolved_members = resolve_directory_members(resolved, members, max_members=max(128, len(members)))
             for m_path, m_size, m_sha in resolved_members:
                 rel_key = m_path.relative_to(resolved).as_posix()
+                pv = member_pv_by_rel.get(rel_key)
                 sources.append({
                     "kind": "local", "path": m_path, "byteSize": m_size, "sha256": m_sha,
                     "footerSha256": member_footer_by_rel.get(rel_key), "icebergSnapshot": iceberg_snap,
+                    **({"partitionValues": pv} if pv else {}),
                 })
         elif scheme == FILE_SCHEME or resolved.is_file():
             sources.append({
@@ -1243,6 +1319,28 @@ def _sort_arrow_table(tbl, norm_sort, pa):
         ("__ddk_row__", "ascending"),
     ]
     return tbl.sort_by(sort_keys, null_placement="at_end")
+
+
+def _read_row_group_with_partitions(pf, rg_idx, cols_to_read, *, physical_set, part_map, pa):
+    """Read one Parquet row group and append constant columns for omitted Hive partition keys."""
+    phys_cols = [c for c in cols_to_read if c in physical_set]
+    synth_cols = [c for c in cols_to_read if c not in physical_set]
+    if phys_cols:
+        tbl = pf.read_row_group(rg_idx, columns=phys_cols)
+        for col_name in synth_cols:
+            tbl = tbl.append_column(
+                col_name,
+                pa.repeat(pa.scalar(part_map[col_name], pa.string()), tbl.num_rows),
+            )
+    elif synth_cols:
+        rg_rows_cnt = pf.metadata.row_group(rg_idx).num_rows
+        tbl = pa.table(
+            {col_name: pa.repeat(pa.scalar(part_map[col_name], pa.string()), rg_rows_cnt) for col_name in synth_cols}
+        )
+    else:
+        rg_rows_cnt = pf.metadata.row_group(rg_idx).num_rows
+        tbl = pa.table({"__ddk_empty__": pa.nulls(rg_rows_cnt)}).select([])
+    return tbl.select(cols_to_read)
 
 
 def _read_parquet_representation(sources, *, requested_cols, norm_filters, norm_sort,
@@ -1280,6 +1378,8 @@ def _read_parquet_representation(sources, *, requested_cols, norm_filters, norm_
     single_shard_total_rows: int | None = None
     buffered_rows = 0
 
+    sources = _prune_sources_by_partition_values(sources, norm_filters)
+
     for shard_idx, src in enumerate(sources):
         if src["kind"] == "remote":
             is_live = src.get("sourceMode") == "live_external"
@@ -1314,10 +1414,23 @@ def _read_parquet_representation(sources, *, requested_cols, norm_filters, norm_
             telemetry["fileBytes"] += local_path.stat().st_size
             reader = None
 
-        if first_arrow_schema is None:
-            first_arrow_schema = arrow_schema
         telemetry["shardsRead"] += 1
-        all_names = [arrow_schema.field(i).name for i in range(len(arrow_schema))]
+        physical_names = [arrow_schema.field(i).name for i in range(len(arrow_schema))]
+        physical_set = set(physical_names)
+        part_map = _extract_member_partition_values(src)
+        partition_only_cols = [k for k in part_map if k not in physical_set]
+        effective_schema = (
+            pa.schema(
+                [*arrow_schema, *(pa.field(c, pa.string(), nullable=True) for c in partition_only_cols)],
+                metadata=arrow_schema.metadata,
+            )
+            if partition_only_cols
+            else arrow_schema
+        )
+        if first_arrow_schema is None:
+            first_arrow_schema = effective_schema
+
+        all_names = [*physical_names, *partition_only_cols]
         all_names_set = set(all_names)
         proj_cols = list(requested_cols) if requested_cols is not None else all_names
         missing_proj = [c for c in proj_cols if c not in all_names_set]
@@ -1329,12 +1442,23 @@ def _read_parquet_representation(sources, *, requested_cols, norm_filters, norm_
         if schema_cols is None:
             schema_cols = proj_cols
 
-        filter_expr = _build_arrow_filter_expression(arrow_schema, norm_filters, pa, pc)
+        filter_expr = _build_arrow_filter_expression(effective_schema, norm_filters, pa, pc)
+        physical_filters = [f for f in norm_filters if f["column"] in physical_set]
         needed_cols = list(dict.fromkeys([
             *proj_cols,
             *(f["column"] for f in norm_filters),
             *(s["column"] for s in norm_sort),
         ]))
+
+        def _read_rg_with_partitions(rg_idx: int, cols_to_read: list[str]) -> pa.Table:
+            return _read_row_group_with_partitions(
+                pf,
+                rg_idx,
+                cols_to_read,
+                physical_set=physical_set,
+                part_map=part_map,
+                pa=pa,
+            )
 
         num_rgs = pf.metadata.num_row_groups
         telemetry["rowGroupsTotal"] += num_rgs
@@ -1344,7 +1468,7 @@ def _read_parquet_representation(sources, *, requested_cols, norm_filters, norm_
         matching_rgs: list[int] = []
         for rg_idx in range(num_rgs):
             rg_meta = pf.metadata.row_group(rg_idx)
-            if not _row_group_might_match(rg_meta, arrow_schema, norm_filters):
+            if not _row_group_might_match(rg_meta, arrow_schema, physical_filters):
                 telemetry["rowGroupsPruned"] += 1
             else:
                 matching_rgs.append(rg_idx)
@@ -1362,7 +1486,7 @@ def _read_parquet_representation(sources, *, requested_cols, norm_filters, norm_
                     early_exited = True
                     break
                 telemetry["rowGroupsScanned"] += 1
-                tbl = pf.read_row_group(rg_idx, columns=proj_cols)
+                tbl = _read_rg_with_partitions(rg_idx, proj_cols)
                 local_start = max(0, effective_offset - global_row)
                 local_end = min(tbl.num_rows, needed_end - global_row)
                 if local_end > local_start:
@@ -1381,7 +1505,7 @@ def _read_parquet_representation(sources, *, requested_cols, norm_filters, norm_
             if point_lookup and not norm_sort:
                 for rg_idx in matching_rgs:
                     telemetry["rowGroupsScanned"] += 1
-                    tbl = pf.read_row_group(rg_idx, columns=needed_cols)
+                    tbl = _read_rg_with_partitions(rg_idx, needed_cols)
                     if filter_expr is not None and tbl.num_rows > 0:
                         tbl = tbl.filter(filter_expr)
                     if tbl.num_rows > 0:
@@ -1394,7 +1518,7 @@ def _read_parquet_representation(sources, *, requested_cols, norm_filters, norm_
                 needed_end = effective_offset + limit + 1
                 for rg_idx in matching_rgs:
                     telemetry["rowGroupsScanned"] += 1
-                    tbl = pf.read_row_group(rg_idx, columns=needed_cols)
+                    tbl = _read_rg_with_partitions(rg_idx, needed_cols)
                     if filter_expr is not None and tbl.num_rows > 0:
                         tbl = tbl.filter(filter_expr)
                     rg_matches = tbl.num_rows
@@ -1416,7 +1540,7 @@ def _read_parquet_representation(sources, *, requested_cols, norm_filters, norm_
                 for rg_idx in matching_rgs:
                     telemetry["rowGroupsScanned"] += 1
                     rg_rows = pf.metadata.row_group(rg_idx).num_rows
-                    tbl = pf.read_row_group(rg_idx, columns=needed_cols)
+                    tbl = _read_rg_with_partitions(rg_idx, needed_cols)
                     if tbl.num_rows > 0:
                         if norm_sort:
                             tbl = tbl.append_column("__ddk_shard__", pa.repeat(pa.scalar(shard_idx, pa.int32()), tbl.num_rows))

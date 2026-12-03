@@ -4081,5 +4081,172 @@ def test_no_redirect_http_head_retries_transient_5xx_only() -> None:
     assert "HTTP 404" in str(err_404)
 
 
+def test_python_serve_catalog_read_hive_partition_pruning_and_synthesis(tmp_path: Path) -> None:
+    epa_pq = _parquet_bytes_and_stats(
+        pa.table({"comment_id": pa.array(["E-1", "E-2"], type=pa.string()), "title": pa.array(["Air", "Water"], type=pa.string())})
+    )
+    fda_pq = _parquet_bytes_and_stats(
+        pa.table({"comment_id": pa.array(["F-1"], type=pa.string()), "title": pa.array(["Food"], type=pa.string())})
+    )
+    contract = _odcs_contract(
+        contract_id="urn:hive:contract:py_read_comments",
+        table_name="comments",
+        columns=[
+            {"name": "comment_id", "logicalType": "string", "physicalType": "string", "required": True},
+            {"name": "title", "logicalType": "string", "physicalType": "string", "required": True},
+            {"name": "agency_code", "logicalType": "string", "physicalType": "string", "required": True},
+        ],
+    )
+
+    with _MockS3HttpServer() as up_srv, _MockS3HttpServer(write_bearer_token="CAT_TOK") as cat_srv:
+        up_srv.seed("comments/agency_code=EPA/part-0.parquet", epa_pq["bytes"], content_type="application/vnd.apache.parquet")
+        up_srv.seed("comments/agency_code=FDA/part-0.parquet", fda_pq["bytes"], content_type="application/vnd.apache.parquet")
+        cat_adapter = CloudflareR2StorageAdapter(
+            bucket="cat-bkt",
+            public_base_url=cat_srv.base_url,
+            bearer_token="CAT_TOK",
+        )
+        dest = RemoteDestination(
+            owned_prefix="s3://cat-bkt/ddk",
+            properties={"public_base_url": cat_srv.base_url},
+            release_prefix="ddk/releases",
+            pointer_key="ddk/current.json",
+        )
+        members = (
+            ExternalParquetObjectSpec(
+                table_name="comments",
+                remote_key="comments/agency_code=EPA/part-0.parquet",
+                url=f"{up_srv.base_url}/comments/agency_code=EPA/part-0.parquet",
+                partition_values={"agency_code": "EPA"},
+                output_name="comments__0",
+                allow_insecure_http=True,
+            ),
+            ExternalParquetObjectSpec(
+                table_name="comments",
+                remote_key="comments/agency_code=FDA/part-0.parquet",
+                url=f"{up_srv.base_url}/comments/agency_code=FDA/part-0.parquet",
+                partition_values={"agency_code": "FDA"},
+                output_name="comments__1",
+                allow_insecure_http=True,
+            ),
+        )
+        bundle = build_external_generation_bundle(
+            tables=[
+                ExternalTableSpec(
+                    table_name="comments",
+                    contract=contract,
+                    source_mode="live_external",
+                    partition_keys=("agency_code",),
+                    members=members,
+                )
+            ],
+            destination=dest,
+            output_dir=tmp_path / "cat",
+            audience="public",
+            observed_at="2026-12-03T00:00:00Z",
+            expected_prior_release_id=None,
+            storage=cat_adapter,
+            allow_insecure_http=True,
+        )
+
+        # 1. Unfiltered read synthesizes `agency_code` onto every row.
+        unfiltered = serve_catalog_read(
+            bundle.catalog_dir,
+            expected_lock_sha256=bundle.lock_sha256,
+            dataset="comments",
+            allow_insecure_http=True,
+        )
+        assert unfiltered["status"] == "ok"
+        assert unfiltered["rows"] == [
+            {"comment_id": "E-1", "title": "Air", "agency_code": "EPA"},
+            {"comment_id": "E-2", "title": "Water", "agency_code": "EPA"},
+            {"comment_id": "F-1", "title": "Food", "agency_code": "FDA"},
+        ]
+
+        # 2. Eq filter prunes shards to only EPA with 0 HTTP requests to FDA.
+        up_srv.requests.clear()
+        epa_only = serve_catalog_read(
+            bundle.catalog_dir,
+            expected_lock_sha256=bundle.lock_sha256,
+            dataset="comments",
+            filters=[{"column": "agency_code", "op": "eq", "value": "EPA"}],
+            allow_insecure_http=True,
+        )
+        assert epa_only["status"] == "ok"
+        assert epa_only["telemetry"]["shardsRead"] == 1
+        assert [r["comment_id"] for r in epa_only["rows"]] == ["E-1", "E-2"]
+        assert all(r["agency_code"] == "EPA" for r in epa_only["rows"])
+        assert up_srv.requests
+        assert all("EPA" in req["key"] for req in up_srv.requests)
+        assert not any("FDA" in req["key"] for req in up_srv.requests)
+
+        # 3. Partition-only column projection returns synthesized partition values.
+        part_proj = serve_catalog_read(
+            bundle.catalog_dir,
+            expected_lock_sha256=bundle.lock_sha256,
+            dataset="comments",
+            columns=["agency_code"],
+            filters=[{"column": "agency_code", "op": "eq", "value": "EPA"}],
+            allow_insecure_http=True,
+        )
+        assert part_proj["rows"] == [{"agency_code": "EPA"}, {"agency_code": "EPA"}]
+
+        # 4. Sort on partition column desc puts FDA first.
+        sorted_desc = serve_catalog_read(
+            bundle.catalog_dir,
+            expected_lock_sha256=bundle.lock_sha256,
+            dataset="comments",
+            sort=[{"column": "agency_code", "direction": "desc"}],
+            allow_insecure_http=True,
+        )
+        assert [r["agency_code"] for r in sorted_desc["rows"]] == ["FDA", "EPA", "EPA"]
+
+        # 5. Non-matching partition value prunes all shards with 0 HTTP requests.
+        up_srv.requests.clear()
+        empty_res = serve_catalog_read(
+            bundle.catalog_dir,
+            expected_lock_sha256=bundle.lock_sha256,
+            dataset="comments",
+            filters=[{"column": "agency_code", "op": "eq", "value": "MISSING"}],
+            allow_insecure_http=True,
+        )
+        assert empty_res["outcome"] == "exhausted_empty"
+        assert empty_res["telemetry"]["shardsRead"] == 0
+        assert empty_res["telemetry"]["rangeRequests"] == 0
+        assert up_srv.requests == []
+
+        # 6. Explicit withheld_columns=(agency_code,) refuses disclosure with 0 HTTP requests.
+        withheld_bundle = build_external_generation_bundle(
+            tables=[
+                ExternalTableSpec(
+                    table_name="comments",
+                    contract=contract,
+                    source_mode="live_external",
+                    partition_keys=("agency_code",),
+                    withheld_columns=("agency_code",),
+                    members=members,
+                )
+            ],
+            destination=dest,
+            output_dir=tmp_path / "cat_withheld",
+            audience="public",
+            observed_at="2026-12-03T00:00:00Z",
+            expected_prior_release_id=None,
+            storage=cat_adapter,
+            allow_insecure_http=True,
+        )
+        up_srv.requests.clear()
+        with pytest.raises(CatalogError) as withheld_exc:
+            serve_catalog_read(
+                withheld_bundle.catalog_dir,
+                expected_lock_sha256=withheld_bundle.lock_sha256,
+                dataset="comments",
+                filters=[{"column": "agency_code", "op": "eq", "value": "EPA"}],
+                allow_insecure_http=True,
+            )
+        assert withheld_exc.value.code == "CATALOG-DISCLOSURE-WITHHELD"
+        assert up_srv.requests == []
+
+
 
 
