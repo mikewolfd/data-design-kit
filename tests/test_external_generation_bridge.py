@@ -3823,5 +3823,263 @@ def test_e2e_live_external_cross_origin_catalog_bucket(tmp_path: Path) -> None:
         assert rb["verified_members"][2]["size"] == c_fda_v2["size"]
 
 
+def test_hive_partition_key_schema_parity_and_iceberg_spec(tmp_path: Path) -> None:
+    # Physical Parquet intentionally omits Hive partition column `agency_code`.
+    raw_tbl = pa.table({
+        "comment_id": pa.array(["C-1"], type=pa.string()),
+        "title": pa.array(["Clean Air Rule"], type=pa.string()),
+    })
+    raw_info = _parquet_bytes_and_stats(raw_tbl)
+    pq_path = tmp_path / "comments_part.parquet"
+    pq_path.write_bytes(raw_info["bytes"])
+
+    # Non-trailing position (`agency_code` declared in the middle of ODCS properties) + trailing v2 contract.
+    mid_contract = _odcs_contract(
+        contract_id="urn:hive:contract:comments_mid",
+        table_name="comments",
+        columns=[
+            {"name": "comment_id", "logicalType": "string", "physicalType": "string", "required": True},
+            {"name": "agency_code", "logicalType": "string", "physicalType": "string", "required": True},
+            {"name": "title", "logicalType": "string", "physicalType": "string", "required": True},
+        ],
+    )
+    assert verify_parquet_schema_parity(
+        pq_path, mid_contract, table_name="comments", partition_keys=("agency_code",)
+    )["status"] == "passed"
+
+    # MANAGED_SCHEMA_V3 profile (`Utf8` + `decimal128`) with omitted Hive partition key also passes.
+    v3_tbl = pa.table({
+        "comment_id": pa.array(["C-1"], type=pa.string()),
+        "score": pa.array([Decimal("1.25")], type=pa.decimal128(10, 2)),
+    })
+    v3_path = tmp_path / "comments_v3.parquet"
+    v3_path.write_bytes(_parquet_bytes_and_stats(v3_tbl)["bytes"])
+    v3_contract = _odcs_contract(
+        contract_id="urn:hive:contract:comments_v3",
+        table_name="comments",
+        columns=[
+            {"name": "comment_id", "logicalType": "string", "physicalType": "Utf8", "required": True},
+            {"name": "score", "logicalType": "number", "physicalType": "decimal128(10,2)", "required": True},
+            {"name": "agency_code", "logicalType": "string", "physicalType": "Utf8", "required": True},
+        ],
+    )
+    v3_res = verify_parquet_schema_parity(
+        v3_path, v3_contract, table_name="comments", profile=MANAGED_SCHEMA_V3, partition_keys=("agency_code",)
+    )
+    assert v3_res["status"] == "passed"
+    assert v3_res["profile"] == MANAGED_SCHEMA_V3
+
+    # Fail closed: omitting a non-partition column still fails even when partition_keys is supplied.
+    missing_non_part = _odcs_contract(
+        contract_id="urn:hive:contract:missing_col",
+        table_name="comments",
+        columns=[
+            {"name": "comment_id", "logicalType": "string", "physicalType": "string", "required": True},
+            {"name": "title", "logicalType": "string", "physicalType": "string", "required": True},
+            {"name": "body", "logicalType": "string", "physicalType": "string", "required": False},
+            {"name": "agency_code", "logicalType": "string", "physicalType": "string", "required": True},
+        ],
+    )
+    with pytest.raises(CatalogError, match="missing") as missing_exc:
+        verify_parquet_schema_parity(
+            pq_path, missing_non_part, table_name="comments", partition_keys=("agency_code",)
+        )
+    assert missing_exc.value.code == "CATALOG-SCHEMA-PARITY"
+
+    # Fail closed: physical columns out of declared order still fail strict order checks (v3 + batch).
+    swapped_v3_tbl = pa.table({
+        "score": pa.array([Decimal("1.25")], type=pa.decimal128(10, 2)),
+        "comment_id": pa.array(["C-1"], type=pa.string()),
+    })
+    swapped_v3_path = tmp_path / "comments_v3_swapped.parquet"
+    swapped_v3_path.write_bytes(_parquet_bytes_and_stats(swapped_v3_tbl)["bytes"])
+    with pytest.raises(CatalogError) as order_exc:
+        verify_parquet_schema_parity(
+            swapped_v3_path,
+            v3_contract,
+            table_name="comments",
+            profile=MANAGED_SCHEMA_V3,
+            check_column_order=True,
+            partition_keys=("agency_code",),
+        )
+    assert order_exc.value.code == "CATALOG-SCHEMA-PARITY"
+    assert verify_parquet_schema_parity(
+        swapped_v3_path,
+        v3_contract,
+        table_name="comments",
+        profile=MANAGED_SCHEMA_V3,
+        check_column_order=False,
+        partition_keys=("agency_code",),
+    )["status"] == "passed"
+
+    # Fail closed: declaring Hive partition column as integer instead of string fails parity.
+    int_part_contract = _odcs_contract(
+        contract_id="urn:hive:contract:int_part",
+        table_name="comments",
+        columns=[
+            {"name": "comment_id", "logicalType": "string", "physicalType": "string", "required": True},
+            {"name": "agency_code", "logicalType": "integer", "physicalType": "int64", "required": True},
+            {"name": "title", "logicalType": "string", "physicalType": "string", "required": True},
+        ],
+    )
+    with pytest.raises(CatalogError) as int_exc:
+        verify_parquet_schema_parity(
+            pq_path, int_part_contract, table_name="comments", partition_keys=("agency_code",)
+        )
+    assert int_exc.value.code == "CATALOG-SCHEMA-PARITY"
+
+    # Batch parity: passes with partition_keys_by_table, fails without it or when physical order differs.
+    batch_res = verify_parquet_schema_parity(
+        {"comments": mid_contract},
+        {"comments": raw_info["bytes"]},
+        partition_keys_by_table={"comments": ("agency_code",)},
+    )
+    assert batch_res["comments"]["columns"] == ["comment_id", "agency_code", "title"]
+    swapped_batch_info = _parquet_bytes_and_stats(
+        pa.table({
+            "title": pa.array(["Clean Air Rule"], type=pa.string()),
+            "comment_id": pa.array(["C-1"], type=pa.string()),
+        })
+    )
+    with pytest.raises(CatalogError, match="column order differs") as batch_order_exc:
+        verify_parquet_schema_parity(
+            {"comments": mid_contract},
+            {"comments": swapped_batch_info["bytes"]},
+            partition_keys_by_table={"comments": ("agency_code",)},
+        )
+    assert batch_order_exc.value.code == "CATALOG-PUBLICATION-SCHEMA"
+    with pytest.raises(CatalogError) as no_pkeys_exc:
+        verify_parquet_schema_parity({"comments": mid_contract}, {"comments": raw_info["bytes"]})
+    assert no_pkeys_exc.value.code == "CATALOG-PUBLICATION-SCHEMA"
+
+    # End-to-end live_external bundle + public disclosure + Iceberg partition spec.
+    trailing_contract = _odcs_contract(
+        contract_id="urn:hive:contract:comments_trailing",
+        table_name="comments",
+        columns=[
+            {"name": "comment_id", "logicalType": "string", "physicalType": "string", "required": True},
+            {"name": "title", "logicalType": "string", "physicalType": "string", "required": True},
+            {"name": "agency_code", "logicalType": "string", "physicalType": "string", "required": True},
+        ],
+    )
+    with _MockS3HttpServer(require_user_agent=True) as up_srv, _MockS3HttpServer(write_bearer_token="CAT_TOK") as cat_srv:
+        up_srv.seed("comments/agency=EPA/part-0.parquet", raw_info["bytes"], content_type="application/vnd.apache.parquet")
+        cat_adapter = CloudflareR2StorageAdapter(
+            bucket="cat-bkt",
+            public_base_url=cat_srv.base_url,
+            bearer_token="CAT_TOK",
+        )
+        dest = RemoteDestination(
+            owned_prefix="s3://cat-bkt/ddk",
+            properties={"public_base_url": cat_srv.base_url},
+            release_prefix="ddk/releases",
+            pointer_key="ddk/current.json",
+        )
+        bundle = build_external_generation_bundle(
+            tables=[
+                ExternalTableSpec(
+                    table_name="comments",
+                    contract=trailing_contract,
+                    source_mode="live_external",
+                    partition_keys=("agency_code",),
+                    members=(
+                        ExternalParquetObjectSpec(
+                            table_name="comments",
+                            remote_key="comments/agency=EPA/part-0.parquet",
+                            url=f"{up_srv.base_url}/comments/agency=EPA/part-0.parquet",
+                            partition_values={"agency_code": "EPA"},
+                            output_name="comments__0",
+                            allow_insecure_http=True,
+                        ),
+                    ),
+                )
+            ],
+            destination=dest,
+            output_dir=tmp_path / "cat",
+            audience="public",
+            observed_at="2026-12-03T00:00:00Z",
+            expected_prior_release_id=None,
+            storage=cat_adapter,
+            allow_insecure_http=True,
+            user_agent="ddk-bridge-test/1.0",
+        )
+        cat_doc = json.loads((bundle.catalog_dir / "catalog.ddk.json").read_text(encoding="utf-8"))
+        assert validate_document(cat_doc, "catalog") == []
+        disclosed_paths = cat_doc["extensions"]["urn:ddk:catalog:assembly"]["disclosedDefinitionPaths"]["comments"]
+        assert [{"field": "agency_code"}] in disclosed_paths
+
+        ice_doc = json.loads(bundle.iceberg_snapshots[0].metadata_bytes.decode("utf-8"))
+        assert ice_doc["partition-specs"] == [
+            {
+                "spec-id": 0,
+                "fields": [
+                    {
+                        "source-id": 3,
+                        "field-id": 1000,
+                        "name": "agency_code",
+                        "transform": "identity",
+                    }
+                ],
+            }
+        ]
+
+
+def test_no_redirect_http_head_retries_transient_5xx_only() -> None:
+    from ddk.publication import _no_redirect_http_head
+
+    class _SeqHeadHandler(http.server.BaseHTTPRequestHandler):
+        def do_HEAD(self) -> None:
+            seq: list[tuple[int, dict[str, str]]] = self.server.responses  # type: ignore[attr-defined]
+            self.server.calls += 1  # type: ignore[attr-defined]
+            idx = min(self.server.calls - 1, len(seq) - 1)  # type: ignore[attr-defined]
+            code, hdrs = seq[idx]
+            self.send_response(code)
+            for k, v in hdrs.items():
+                self.send_header(k, v)
+            self.end_headers()
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+    def _run_seq(responses: list[tuple[int, dict[str, str]]], **head_kwargs: Any) -> tuple[int, Any]:
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SeqHeadHandler)
+        srv.responses = responses  # type: ignore[attr-defined]
+        srv.calls = 0  # type: ignore[attr-defined]
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{srv.server_address[1]}/part-0.parquet"
+            res = _no_redirect_http_head(url, allow_insecure_http=True, **head_kwargs)
+            return srv.calls, res  # type: ignore[attr-defined]
+        except Exception as exc:
+            return srv.calls, exc  # type: ignore[attr-defined]
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    # 500 followed by 200 succeeds on retry
+    calls, ok_res = _run_seq(
+        [(500, {}), (200, {"Content-Length": "42", "ETag": '"ok-42"'})]
+    )
+    assert calls == 2
+    assert isinstance(ok_res, dict) and ok_res["status"] == 200 and ok_res["size"] == 42
+
+    # Persistent 503 fails after max_attempts with CATALOG-REMOTE-IO
+    calls, err_503 = _run_seq([(503, {})], max_attempts=3)
+    assert calls == 3
+    assert isinstance(err_503, CatalogError) and err_503.code == "CATALOG-REMOTE-IO"
+    assert "HTTP 503" in str(err_503)
+
+    # 302 redirect and 404 do not retry
+    calls, err_302 = _run_seq([(302, {"Location": "http://127.0.0.1/other"})], max_attempts=3)
+    assert calls == 1
+    assert isinstance(err_302, CatalogError) and err_302.code == "CATALOG-REMOTE-REDIRECT"
+
+    calls, err_404 = _run_seq([(404, {})], max_attempts=3)
+    assert calls == 1
+    assert isinstance(err_404, CatalogError) and err_404.code == "CATALOG-REMOTE-IO"
+    assert "HTTP 404" in str(err_404)
+
+
 
 

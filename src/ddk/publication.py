@@ -26,6 +26,7 @@ import re
 import shutil
 import tempfile
 from tempfile import TemporaryDirectory
+import time
 from types import MappingProxyType
 from typing import Any
 from urllib.parse import urljoin, urlsplit
@@ -184,61 +185,75 @@ def _no_redirect_http_head(
     allow_insecure_http: bool = False,
     timeout: float = 15.0,
     user_agent: str | None = None,
+    max_attempts: int = 3,
 ) -> dict[str, Any]:
+    _need(
+        isinstance(max_attempts, int) and not isinstance(max_attempts, bool) and max_attempts >= 1,
+        f"max_attempts must be a positive integer, got {max_attempts!r}",
+    )
     clean_url = _validate_external_http_url(url, allow_insecure_http=allow_insecure_http, allow_query=True)
     opener = urllib.request.build_opener(_NoRedirectHttpHandler())
     ua = (user_agent or "").strip() or DEFAULT_HTTP_USER_AGENT
     req = urllib.request.Request(clean_url, headers={"User-Agent": ua}, method="HEAD")
-    try:
-        with opener.open(req, timeout=timeout) as resp:
-            status = getattr(resp, "status", None)
-            if status is None:
-                status = resp.getcode()
-            if status != 200:
-                raise CatalogError(
-                    "CATALOG-REMOTE-IO",
-                    f"Anonymous HTTP HEAD {clean_url} returned unexpected HTTP {status}",
-                )
-            cl_values = resp.headers.get_all("Content-Length") or []
-            if len(cl_values) == 0:
-                raise CatalogError(
-                    "CATALOG-REMOTE-INTEGRITY",
-                    f"Anonymous HTTP HEAD {clean_url} missing Content-Length header",
-                )
-            if len(cl_values) > 1:
-                raise CatalogError(
-                    "CATALOG-REMOTE-INTEGRITY",
-                    f"Anonymous HTTP HEAD {clean_url} returned duplicate Content-Length headers: {cl_values!r}",
-                )
-            cl_str = cl_values[0].strip()
-            if not cl_str or not cl_str.isascii() or not cl_str.isdigit():
-                raise CatalogError(
-                    "CATALOG-REMOTE-INTEGRITY",
-                    f"Anonymous HTTP HEAD {clean_url} returned invalid Content-Length {cl_values[0]!r}",
-                )
-            size = int(cl_str)
-            etag_values = resp.headers.get_all("ETag") or []
-            if len(etag_values) > 1:
-                raise CatalogError(
-                    "CATALOG-REMOTE-INTEGRITY",
-                    f"Anonymous HTTP HEAD {clean_url} returned duplicate ETag headers: {etag_values!r}",
-                )
-            etag = etag_values[0] if etag_values else None
-            return {
-                "status": int(status),
-                "size": size,
-                "etag": etag,
-                "content_type": resp.headers.get("Content-Type"),
-            }
-    except CatalogError:
-        raise
-    except urllib.error.HTTPError as exc:
-        if exc.code in (301, 302, 303, 307, 308):
-            raise CatalogError("CATALOG-REMOTE-REDIRECT", f"HTTP redirect refused for {clean_url}") from exc
-        raise CatalogError("CATALOG-REMOTE-IO", f"Anonymous HTTP HEAD {clean_url} failed with HTTP {exc.code}") from exc
-    except (urllib.error.URLError, http.client.HTTPException) as exc:
-        reason = getattr(exc, "reason", exc)
-        raise CatalogError("CATALOG-REMOTE-IO", f"Anonymous HTTP HEAD {clean_url} failed: {reason}") from exc
+    retryable_5xx = (500, 502, 503, 504)
+    for attempt in range(1, max_attempts + 1):
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                status = getattr(resp, "status", None)
+                if status is None:
+                    status = resp.getcode()
+                if status != 200:
+                    if status in retryable_5xx and attempt < max_attempts:
+                        time.sleep(0.25 * attempt)
+                        continue
+                    raise CatalogError(
+                        "CATALOG-REMOTE-IO",
+                        f"Anonymous HTTP HEAD {clean_url} returned unexpected HTTP {status}",
+                    )
+                cl_values = resp.headers.get_all("Content-Length") or []
+                if len(cl_values) == 0:
+                    raise CatalogError(
+                        "CATALOG-REMOTE-INTEGRITY",
+                        f"Anonymous HTTP HEAD {clean_url} missing Content-Length header",
+                    )
+                if len(cl_values) > 1:
+                    raise CatalogError(
+                        "CATALOG-REMOTE-INTEGRITY",
+                        f"Anonymous HTTP HEAD {clean_url} returned duplicate Content-Length headers: {cl_values!r}",
+                    )
+                cl_str = cl_values[0].strip()
+                if not cl_str or not cl_str.isascii() or not cl_str.isdigit():
+                    raise CatalogError(
+                        "CATALOG-REMOTE-INTEGRITY",
+                        f"Anonymous HTTP HEAD {clean_url} returned invalid Content-Length {cl_values[0]!r}",
+                    )
+                size = int(cl_str)
+                etag_values = resp.headers.get_all("ETag") or []
+                if len(etag_values) > 1:
+                    raise CatalogError(
+                        "CATALOG-REMOTE-INTEGRITY",
+                        f"Anonymous HTTP HEAD {clean_url} returned duplicate ETag headers: {etag_values!r}",
+                    )
+                etag = etag_values[0] if etag_values else None
+                return {
+                    "status": int(status),
+                    "size": size,
+                    "etag": etag,
+                    "content_type": resp.headers.get("Content-Type"),
+                }
+        except CatalogError:
+            raise
+        except urllib.error.HTTPError as exc:
+            if exc.code in (301, 302, 303, 307, 308):
+                raise CatalogError("CATALOG-REMOTE-REDIRECT", f"HTTP redirect refused for {clean_url}") from exc
+            if exc.code in retryable_5xx and attempt < max_attempts:
+                time.sleep(0.25 * attempt)
+                continue
+            raise CatalogError("CATALOG-REMOTE-IO", f"Anonymous HTTP HEAD {clean_url} failed with HTTP {exc.code}") from exc
+        except (urllib.error.URLError, http.client.HTTPException) as exc:
+            reason = getattr(exc, "reason", exc)
+            raise CatalogError("CATALOG-REMOTE-IO", f"Anonymous HTTP HEAD {clean_url} failed: {reason}") from exc
+    raise CatalogError("CATALOG-REMOTE-IO", f"Anonymous HTTP HEAD {clean_url} failed")
 
 
 def _file_sha256(path: Path) -> str:
@@ -895,6 +910,11 @@ def build_remote_publication_plan(
             check_order=schema_check_order,
             check_nullability=schema_check_nullability,
             allow_subset_tables=has_iceberg_only,
+            partition_keys_by_table={
+                table.table_name: table.partition_keys
+                for table, _ in rel_member_specs
+                if table.partition_keys
+            } or None,
         )
 
     collected_snapshots: list[IcebergTableSnapshotSpec] = []
@@ -1962,6 +1982,9 @@ def verify_http_consumer_readback(
             check_order=schema_check_order,
             check_nullability=schema_check_nullability,
             allow_subset_tables=has_iceberg_only,
+            partition_keys_by_table=_partition_keys_by_table_from_dicts(
+                manifest_doc.get("logical_tables", ())
+            ),
         )
 
     verified_iceberg_snapshots = []
@@ -2466,6 +2489,88 @@ def _schema_error(message: str) -> CatalogError:
     return CatalogError("CATALOG-PUBLICATION-SCHEMA", message)
 
 
+def _validate_partition_keys_arg(
+    partition_keys: Sequence[str], *, context: str = "partition_keys"
+) -> tuple[str, ...]:
+    if not partition_keys:
+        return ()
+    if isinstance(partition_keys, (str, bytes)):
+        raise _schema_error(
+            f"{context} must be a sequence of column names, not {type(partition_keys).__name__}"
+        )
+    keys: list[str] = []
+    seen: set[str] = set()
+    for raw in partition_keys:
+        if not isinstance(raw, str) or not raw.strip():
+            raise _schema_error(f"{context} entries must be non-empty strings, got {raw!r}")
+        if raw in seen:
+            raise _schema_error(f"Duplicate entry {raw!r} in {context}")
+        seen.add(raw)
+        keys.append(raw)
+    return tuple(keys)
+
+
+def _inject_missing_hive_partition_fields(
+    actual_schema: Any,
+    declared_specs: Sequence[tuple[str, bool]],
+    partition_keys: Sequence[str],
+    pa: Any,
+    *,
+    context: str = "partition_keys",
+) -> Any:
+    """Synthesize omitted string Hive partition columns at declared positions in an Arrow schema."""
+    validated = _validate_partition_keys_arg(partition_keys, context=context)
+    if not validated:
+        return actual_schema
+    pkey_set = set(validated)
+    existing = set(actual_schema.names)
+    fields = list(actual_schema)
+    for idx, (name, nullable) in enumerate(declared_specs):
+        if name in pkey_set and name not in existing:
+            fields.insert(idx, pa.field(name, pa.string(), nullable=nullable))
+            existing.add(name)
+    return pa.schema(fields, metadata=actual_schema.metadata)
+
+
+def _inject_missing_hive_partition_fields_for_declaration(
+    arrow_schema: Any,
+    declaration: Mapping[str, Any],
+    partition_keys: Sequence[str],
+    pa: Any,
+) -> Any:
+    decl_specs = [
+        (prop["name"], not bool(prop.get("required", False)))
+        for prop in (declaration.get("properties") or ())
+        if isinstance(prop, Mapping) and isinstance(prop.get("name"), str)
+    ]
+    return _inject_missing_hive_partition_fields(arrow_schema, decl_specs, partition_keys, pa)
+
+
+def _inject_missing_hive_partition_fields_for_schema(
+    actual_schema: Any,
+    expected_schema: Any,
+    partition_keys: Sequence[str],
+    pa: Any,
+    *,
+    context: str = "partition_keys",
+) -> Any:
+    exp_specs = [(field.name, field.nullable) for field in expected_schema]
+    return _inject_missing_hive_partition_fields(
+        actual_schema, exp_specs, partition_keys, pa, context=context
+    )
+
+
+def _partition_keys_by_table_from_dicts(
+    tables: Sequence[Mapping[str, Any]],
+) -> dict[str, tuple[str, ...]] | None:
+    pkeys = {
+        str(tbl["table_name"]): tuple(tbl.get("partition_keys") or ())
+        for tbl in tables
+        if isinstance(tbl, Mapping) and isinstance(tbl.get("table_name"), str) and tbl.get("partition_keys")
+    }
+    return pkeys or None
+
+
 def _resolve_expected_arrow_schema(expected: Any, pa: Any, *, table_name: str | None = None):
     """Normalize a PyArrow Schema, ODCS contract/object dict, or DDK Arrow mapping into ``pa.Schema``."""
     if isinstance(expected, pa.Schema):
@@ -2613,6 +2718,7 @@ def _verify_batch_parquet_schema_parity(
     check_order: bool = True,
     check_nullability: bool = False,
     allow_subset_tables: bool = False,
+    partition_keys_by_table: Mapping[str, Sequence[str]] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Verify every candidate table/shard strictly matches its declared Arrow or ODCS schema."""
     import pyarrow as pa
@@ -2620,6 +2726,13 @@ def _verify_batch_parquet_schema_parity(
 
     norm_declared = _normalize_schema_table_map(declared_schemas, "declared")
     norm_candidates = _normalize_schema_table_map(candidates, "candidate")
+    norm_pkeys: dict[str, tuple[str, ...]] = {}
+    if partition_keys_by_table is not None:
+        raw_pkeys = _normalize_schema_table_map(partition_keys_by_table, "partition_keys")
+        norm_pkeys = {
+            tbl: _validate_partition_keys_arg(keys, context=f"partition_keys_by_table[{tbl!r}]")
+            for tbl, keys in raw_pkeys.items()
+        }
 
     if unexpected := sorted(set(norm_candidates) - set(norm_declared)):
         raise _schema_error(
@@ -2637,8 +2750,17 @@ def _verify_batch_parquet_schema_parity(
         expected_raw = norm_declared[table_name]
         expected_schema = _resolve_expected_arrow_schema(expected_raw, pa, table_name=table_name)
         items = _expand_schema_candidate_items(table_name, norm_candidates[table_name])
+        pkeys = norm_pkeys.get(table_name, ())
         for label, item in items:
             actual_schema = _resolve_actual_arrow_schema(item, pa, pq)
+            if pkeys:
+                actual_schema = _inject_missing_hive_partition_fields_for_schema(
+                    actual_schema,
+                    expected_schema,
+                    pkeys,
+                    pa,
+                    context=f"partition_keys_by_table[{table_name!r}]",
+                )
             if issues := parquet_schema_diff(
                 expected_schema,
                 actual_schema,
@@ -2676,6 +2798,8 @@ def verify_parquet_schema_parity(
     check_order: bool = True,
     check_nullability: bool = False,
     allow_subset_tables: bool = False,
+    partition_keys: Sequence[str] = (),
+    partition_keys_by_table: Mapping[str, Sequence[str]] | None = None,
 ) -> dict[str, Any]:
     """Verify Parquet schema parity against ODCS v3.2.0 or declared batch Arrow schemas.
 
@@ -2696,12 +2820,15 @@ def verify_parquet_schema_parity(
         and expected_sha256 is None
         and expected_footer_sha256 is None
     ):
+        if partition_keys:
+            raise _schema_error("Use partition_keys_by_table instead of partition_keys for batch schema parity")
         return _verify_batch_parquet_schema_parity(
             parquet_source,
             odcs_contract_or_schema,
             check_order=eff_check_order,
             check_nullability=check_nullability,
             allow_subset_tables=allow_subset_tables,
+            partition_keys_by_table=partition_keys_by_table,
         )
 
     import pyarrow as pa
@@ -2802,6 +2929,17 @@ def verify_parquet_schema_parity(
         raise CatalogError(
             "CATALOG-SCHEMA-PARITY",
             f"Parquet footer SHA-256 {observed_footer_sha} disagrees with expected {expected_footer_sha256} for {target_name!r}",
+        )
+
+    if partition_keys_by_table is not None:
+        raise _schema_error("partition_keys_by_table is only supported for batch schema parity")
+
+    if partition_keys:
+        arrow_schema = _inject_missing_hive_partition_fields_for_declaration(
+            arrow_schema,
+            declaration,
+            partition_keys,
+            pa,
         )
 
     if normalize_arrow_encodings or not eff_check_order:
@@ -3477,6 +3615,7 @@ def build_external_generation_bundle(
                 user_agent=user_agent,
                 normalize_arrow_encodings=t.normalize_arrow_encodings,
                 check_column_order=t.check_column_order,
+                partition_keys=t.partition_keys,
             )
             return {"remote_key": m.remote_key, **parity}
 
@@ -4223,6 +4362,7 @@ def _verify_bundle_tables_schema_parity(
             user_agent=user_agent,
             normalize_arrow_encodings=t.normalize_arrow_encodings or normalize_arrow_encodings,
             check_column_order=t.check_column_order and check_column_order,
+            partition_keys=t.partition_keys,
         )
 
     return _run_ordered_member_tasks(tasks, _check_member, max_workers=eff_workers)
@@ -4784,6 +4924,9 @@ def dry_run_remote_publication(
             check_order=schema_check_order and check_column_order,
             check_nullability=schema_check_nullability,
             allow_subset_tables=has_iceberg_only,
+            partition_keys_by_table=_partition_keys_by_table_from_dicts(
+                plan.publish_command.get("logical_tables", ())
+            ),
         )
 
     temp_parent = Path(receipt_out_dir).resolve().parent if receipt_out_dir is not None else None
@@ -5156,6 +5299,9 @@ def publish_and_verify_remote_publication(
                 check_order=eff_order,
                 check_nullability=schema_check_nullability,
                 allow_subset_tables=has_iceberg_only,
+                partition_keys_by_table=_partition_keys_by_table_from_dicts(
+                    plan.publish_command.get("logical_tables", ())
+                ),
             )
 
     live_bytes, live_etag = _read_live_pointer_for_publish(

@@ -13,6 +13,9 @@ const nodeRuntimeTargetPath = fileURLToPath(
 const cloudflareRuntimeTargetPath = fileURLToPath(
   new URL('./src/server/runtime-target.cloudflare.ts', import.meta.url),
 );
+const hysnappyWorkerdPath = fileURLToPath(
+  new URL('./src/server/hysnappy-workerd.ts', import.meta.url),
+);
 
 export default defineConfig({
   integrations: [react()],
@@ -29,6 +32,7 @@ export default defineConfig({
     : {
         resolve: {
           alias: [
+            { find: 'hysnappy', replacement: hysnappyWorkerdPath },
             { find: nodeRuntimeTargetPath, replacement: cloudflareRuntimeTargetPath },
             { find: './runtime-target', replacement: cloudflareRuntimeTargetPath },
             { find: '../server/runtime-target', replacement: cloudflareRuntimeTargetPath },

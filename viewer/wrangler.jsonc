@@ -2,7 +2,7 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "ddk-viewer",
   "compatibility_date": "2026-03-01",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "fetch_redirect_error"],
   "vars": {
     "DDK_PLATFORM": "cloudflare",
     "DDK_VIEWER_AUDIENCE": "public"

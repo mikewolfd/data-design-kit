@@ -15,13 +15,15 @@ import {
   pruneShardsByPartitionValues,
   sha256HexWeb,
 } from '../../src/server/cloudflare-platform';
-import { createPlatformContainer } from '../../src/server/container';
+import { createPlatformContainer, resolveRequestContainer } from '../../src/server/container';
 import {
   clearParquetFooterCache,
   getParquetFooterCacheSize,
   queryRemoteParquetShards,
 } from '../../src/server/hyparquet-shards';
+import { snappyUncompressor as snappyWorkerdUncompressor } from '../../src/server/hysnappy-workerd';
 import { SereneDbSearchClient } from '../../src/server/serenedb-search';
+import { configuredViewerTheme } from '../../src/server/theme';
 
 const VIEWER_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const utf8 = new TextEncoder();
@@ -1531,5 +1533,43 @@ test('CloudflareEdgeCatalogService.read() supports live_external fresh HEAD cach
   } finally {
     clearParquetFooterCache();
     await new Promise<void>((resolveClose) => rangeServer.close(() => resolveClose()));
+  }
+});
+
+test('workerd Snappy shim and throwing Astro v7 locals.runtime.env getter work safely', async () => {
+  const decompress = snappyWorkerdUncompressor();
+  const compressed = new Uint8Array([0x0a, 0x24, 0x68, 0x79, 0x70, 0x65, 0x72, 0x70, 0x61, 0x72, 0x61, 0x6d]);
+  const out = decompress(compressed, 10);
+  assert.equal(new TextDecoder().decode(out), 'hyperparam');
+
+  const throwingLocals = {
+    runtime: {
+      get env() {
+        throw new Error('Astro.locals.runtime.env has been removed in Astro v6.');
+      },
+    },
+  };
+
+  const prevPlatform = process.env.DDK_PLATFORM;
+  const prevRegs = process.env.DDK_CATALOG_REGISTRATIONS;
+  const prevTheme = process.env.DDK_VIEWER_THEME_JSON;
+  process.env.DDK_PLATFORM = 'cloudflare';
+  process.env.DDK_CATALOG_REGISTRATIONS = '[]';
+  delete process.env.DDK_VIEWER_THEME_JSON;
+  try {
+    const container = await resolveRequestContainer(throwingLocals);
+    assert.equal(container.provider, 'cloudflare');
+    const catalogs = await container.catalogService.list();
+    assert.deepEqual(catalogs, { catalogs: [], unavailable: [] });
+
+    const theme = await configuredViewerTheme(throwingLocals);
+    assert.equal(theme.brand.name, 'Data catalog');
+  } finally {
+    if (prevPlatform === undefined) delete process.env.DDK_PLATFORM;
+    else process.env.DDK_PLATFORM = prevPlatform;
+    if (prevRegs === undefined) delete process.env.DDK_CATALOG_REGISTRATIONS;
+    else process.env.DDK_CATALOG_REGISTRATIONS = prevRegs;
+    if (prevTheme === undefined) delete process.env.DDK_VIEWER_THEME_JSON;
+    else process.env.DDK_VIEWER_THEME_JSON = prevTheme;
   }
 });

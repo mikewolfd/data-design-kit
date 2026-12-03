@@ -1,4 +1,5 @@
 import { parseViewerTheme, type ViewerTheme } from '../lib/theme';
+import { readLegacyLocalsEnv } from './container';
 import { getCloudflareWorkerEnv, loadNodeThemeFile } from './runtime-target';
 
 const maximumBytes = 16_384;
@@ -27,7 +28,7 @@ let configured: Promise<ViewerTheme> | undefined;
 
 /** Read operator configuration safely on both Cloudflare Workers (`DDK_VIEWER_THEME_JSON`) and Node (`DDK_VIEWER_THEME_CONFIG`). */
 export async function configuredViewerTheme(locals?: unknown): Promise<ViewerTheme> {
-  const localsJson = (locals as any)?.runtime?.env?.DDK_VIEWER_THEME_JSON;
+  const localsJson = readLegacyLocalsEnv(locals)?.DDK_VIEWER_THEME_JSON;
   const workerEnv = await getCloudflareWorkerEnv();
   const inlineJson =
     (typeof localsJson === 'string' && localsJson) ||

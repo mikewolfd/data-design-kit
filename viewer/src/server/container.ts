@@ -183,10 +183,18 @@ export function setTestPlatformContainer(container: ViewerPlatformContainer | un
   testContainerOverride = container;
 }
 
+export function readLegacyLocalsEnv(locals?: unknown): CloudflareWorkerEnv | undefined {
+  try {
+    return (locals as any)?.runtime?.env as CloudflareWorkerEnv | undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function resolveRequestContainer(locals?: unknown): Promise<ViewerPlatformContainer> {
   if (testContainerOverride) return testContainerOverride;
 
-  const localsEnv = (locals as any)?.runtime?.env as CloudflareWorkerEnv | undefined;
+  const localsEnv = readLegacyLocalsEnv(locals);
   const workerEnv = localsEnv ?? (await getCloudflareWorkerEnv());
   const procEnv = envFromProcess();
   const mergedEnv: CloudflareWorkerEnv = workerEnv ? { ...procEnv, ...workerEnv } : procEnv;
