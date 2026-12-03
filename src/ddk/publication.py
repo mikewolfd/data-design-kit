@@ -40,7 +40,9 @@ from .adapters.docspec_publication import (
     validate_remote_destination_config,
     validate_remote_publication_receipt,
 )
-from .catalog_access import DEFAULT_HTTP_USER_AGENT, CatalogError
+from .catalog_access import (
+    DEFAULT_HTTP_USER_AGENT, CatalogError, field_at, field_type, row_identity_names,
+)
 from .catalog_delivery import CatalogArtifacts, FrozenCatalogRelease, export_frozen_catalog_release
 from .catalog_managed_jobs import managed_job_publication_inputs
 from .documents import json_dumps, parse_json, read_json
@@ -2986,6 +2988,486 @@ def _normalize_dataset_alias(name: str) -> str:
     return cleaned
 
 
+_URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+_VALID_REL_CARDINALITIES = frozenset({"one_to_one", "one_to_many", "many_to_one", "many_to_many", "unknown"})
+_VALID_REL_RESOLUTIONS = frozenset({"required", "unresolved_allowed"})
+_VALID_REL_NULL_POLICIES = frozenset({"skip", "reject", "match", "unknown"})
+_VALID_UNRESOLVED_REASONS = frozenset({
+    "scope_boundary", "design_optional", "polymorphic_key", "publisher_defect", "unmeasured",
+})
+
+
+def _parse_odcs_field_path(raw: str) -> list[dict[str, Any]] | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    steps: list[dict[str, Any]] = []
+    for part in raw.strip().split("."):
+        if not part:
+            return None
+        if part.endswith("[]"):
+            fname = part[:-2]
+            if not fname:
+                return None
+            steps.append({"field": fname})
+            steps.append({"each": True})
+        else:
+            steps.append({"field": part})
+    return steps or None
+
+
+def _collect_disclosed_definition_paths(
+    schema_obj: Mapping[str, Any],
+    withheld: set[str],
+) -> list[list[dict[str, Any]]]:
+    """Collect all disclosed top-level, nested struct, and array item field paths."""
+    paths: list[list[dict[str, Any]]] = []
+    seen: set[str] = set()
+
+    def _emit(path: list[dict[str, Any]]) -> None:
+        key = json_dumps(path)
+        if key not in seen:
+            seen.add(key)
+            paths.append(path)
+
+    def _walk_node(node: Mapping[str, Any], prefix: list[dict[str, Any]]) -> None:
+        _emit(prefix)
+        if node.get("logicalType") == "array" and isinstance(node.get("items"), Mapping):
+            _walk_node(node["items"], [*prefix, {"each": True}])
+        raw_props = node.get("properties")
+        if isinstance(raw_props, Sequence):
+            counts: dict[str, int] = {}
+            for child in raw_props:
+                if isinstance(child, Mapping) and isinstance(child.get("name"), str) and child["name"]:
+                    cname = child["name"]
+                    counts[cname] = counts.get(cname, 0) + 1
+            for child in raw_props:
+                if isinstance(child, Mapping) and isinstance(child.get("name"), str):
+                    cname = child["name"]
+                    if counts.get(cname) == 1:
+                        _walk_node(child, [*prefix, {"field": cname}])
+
+    raw_top = schema_obj.get("properties")
+    if isinstance(raw_top, Sequence):
+        top_counts: dict[str, int] = {}
+        for prop in raw_top:
+            if isinstance(prop, Mapping) and isinstance(prop.get("name"), str) and prop["name"]:
+                pname = prop["name"]
+                top_counts[pname] = top_counts.get(pname, 0) + 1
+        for prop in raw_top:
+            if not isinstance(prop, Mapping) or not isinstance(prop.get("name"), str):
+                continue
+            pname = prop["name"]
+            if pname in withheld or top_counts.get(pname) != 1:
+                continue
+            _walk_node(prop, [{"field": pname}])
+    return paths
+
+
+def _schema_pk_paths(schema_obj: Mapping[str, Any]) -> list[list[dict[str, Any]]] | None:
+    try:
+        names = row_identity_names(dict(schema_obj))
+    except CatalogError:
+        return None
+    if not names:
+        return None
+    return [[{"field": name}] for name in names]
+
+
+def _downgrade_cardinality_for_pk(
+    cardinality: str,
+    src_paths: list[list[dict[str, Any]]],
+    tgt_paths: list[list[dict[str, Any]]],
+    src_schema: Mapping[str, Any],
+    tgt_schema: Mapping[str, Any],
+) -> str:
+    card = cardinality if cardinality in _VALID_REL_CARDINALITIES else "many_to_one"
+    src_pk = _schema_pk_paths(src_schema)
+    tgt_pk = _schema_pk_paths(tgt_schema)
+    if src_pk is not None and src_paths != src_pk:
+        if card == "one_to_one":
+            card = "many_to_one"
+        elif card == "one_to_many":
+            card = "many_to_many"
+    if tgt_pk is not None and tgt_paths != tgt_pk:
+        if card == "one_to_one":
+            card = "one_to_many"
+        elif card == "many_to_one":
+            card = "many_to_many"
+    return card
+
+
+def _extract_odcs_foreign_key_relationships(
+    resolved_tables: Sequence["ExternalTableSpec"],
+    schema_objs: Mapping[str, tuple[dict[str, Any], dict[str, Any] | None]],
+    alias_by_table: Mapping[str, str],
+    explicit_relationships: Sequence[Mapping[str, Any]],
+    catalog_id: str,
+) -> list[dict[str, Any]]:
+    """Promote valid ODCS ``foreignKey`` schema relationships to DDK catalog relationships."""
+    table_lookup: dict[str, tuple["ExternalTableSpec", str, dict[str, Any]]] = {}
+    alias_set = set(alias_by_table.values())
+    for t in resolved_tables:
+        alias = alias_by_table[t.table_name]
+        schema_obj, _ = schema_objs[t.table_name]
+        entry = (t, alias, schema_obj)
+        table_lookup.setdefault(t.table_name, entry)
+        if isinstance(schema_obj.get("name"), str) and schema_obj["name"]:
+            table_lookup.setdefault(schema_obj["name"], entry)
+        table_lookup.setdefault(alias, entry)
+
+    def _norm_ds(raw: Any) -> str | None:
+        if not isinstance(raw, str) or not raw:
+            return None
+        if raw in alias_set:
+            return raw
+        if raw in alias_by_table:
+            return alias_by_table[raw]
+        return raw
+
+    seen_ids: set[str] = set()
+    seen_sigs: set[tuple[str, str, str, str]] = set()
+    for rel in explicit_relationships:
+        if not isinstance(rel, Mapping):
+            continue
+        rid = rel.get("id")
+        if isinstance(rid, str) and rid:
+            seen_ids.add(rid)
+        src = rel.get("source")
+        tgt = rel.get("target")
+        if (
+            isinstance(src, Mapping)
+            and isinstance(tgt, Mapping)
+            and "dataset" in tgt
+            and "catalog" not in tgt
+            and "external" not in tgt
+        ):
+            sds = _norm_ds(src.get("dataset"))
+            tds = _norm_ds(tgt.get("dataset"))
+            if sds and tds and isinstance(src.get("paths"), list) and isinstance(tgt.get("paths"), list):
+                seen_sigs.add((sds, json_dumps(src["paths"]), tds, json_dumps(tgt["paths"])))
+
+    def _parse_endpoint_refs(
+        raw_ref: Any,
+        *,
+        default_table: str,
+    ) -> tuple["ExternalTableSpec", str, dict[str, Any], list[list[dict[str, Any]]]] | None:
+        if isinstance(raw_ref, str):
+            items = [raw_ref]
+        elif isinstance(raw_ref, Sequence) and not isinstance(raw_ref, (str, bytes)):
+            items = list(raw_ref)
+        else:
+            return None
+        if not items or not all(isinstance(x, str) and x.strip() for x in items):
+            return None
+        chosen_entry: tuple["ExternalTableSpec", str, dict[str, Any]] | None = None
+        parsed_paths: list[list[dict[str, Any]]] = []
+        for item in items:
+            ref = item.strip()
+            if "." in ref:
+                head, tail = ref.split(".", 1)
+                if head in table_lookup:
+                    entry = table_lookup[head]
+                    path = _parse_odcs_field_path(tail)
+                else:
+                    entry = table_lookup.get(default_table)
+                    path = _parse_odcs_field_path(ref)
+            else:
+                entry = table_lookup.get(default_table)
+                path = _parse_odcs_field_path(ref)
+            if entry is None or path is None:
+                return None
+            if chosen_entry is None:
+                chosen_entry = entry
+            elif chosen_entry[1] != entry[1]:
+                return None
+            if path[0].get("field") in set(entry[0].withheld_columns):
+                return None
+            if field_at(entry[2], path) is None:
+                return None
+            parsed_paths.append(path)
+        if chosen_entry is None:
+            return None
+        return chosen_entry[0], chosen_entry[1], chosen_entry[2], parsed_paths
+
+    promoted: list[dict[str, Any]] = []
+    for t in resolved_tables:
+        schema_obj, _ = schema_objs[t.table_name]
+        rels = schema_obj.get("relationships")
+        if not isinstance(rels, Sequence):
+            continue
+        for idx, rel in enumerate(rels):
+            if not isinstance(rel, Mapping):
+                continue
+            rel_type = rel.get("type")
+            if rel_type is not None and rel_type != "foreignKey":
+                continue
+            if "from" not in rel or "to" not in rel:
+                continue
+            parsed_src = _parse_endpoint_refs(rel["from"], default_table=t.table_name)
+            parsed_tgt = _parse_endpoint_refs(rel["to"], default_table=t.table_name)
+            if parsed_src is None or parsed_tgt is None:
+                continue
+            _src_t, src_alias, src_schema, src_paths = parsed_src
+            _tgt_t, tgt_alias, tgt_schema, tgt_paths = parsed_tgt
+            if len(src_paths) != len(tgt_paths):
+                continue
+
+            compatible = True
+            for sp, tp in zip(src_paths, tgt_paths):
+                s_node = field_at(src_schema, sp)
+                t_node = field_at(tgt_schema, tp)
+                if s_node is None or t_node is None:
+                    compatible = False
+                    break
+                st, tt = field_type(s_node), field_type(t_node)
+                if st is not None and tt is not None and st != tt:
+                    compatible = False
+                    break
+                if s_node.get("logicalType") == "string" and t_node.get("logicalType") == "string":
+                    lopts = s_node.get("logicalTypeOptions") or {}
+                    ropts = t_node.get("logicalTypeOptions") or {}
+                    if (
+                        ("pattern" in lopts and "pattern" in ropts and lopts["pattern"] != ropts["pattern"])
+                        or ("format" in lopts and "format" in ropts and lopts["format"] != ropts["format"])
+                    ):
+                        compatible = False
+                        break
+            if not compatible:
+                continue
+
+            sig = (src_alias, json_dumps(src_paths), tgt_alias, json_dumps(tgt_paths))
+            if sig in seen_sigs:
+                continue
+            seen_sigs.add(sig)
+
+            cp_map: dict[str, Any] = {}
+            for cp in rel.get("customProperties") or ():
+                if isinstance(cp, Mapping) and isinstance(cp.get("property"), str):
+                    cp_map[cp["property"]] = cp.get("value")
+
+            raw_card = str(cp_map.get("cardinality") or "many_to_one").strip().replace("-", "_")
+            cardinality = _downgrade_cardinality_for_pk(
+                raw_card, src_paths, tgt_paths, src_schema, tgt_schema,
+            )
+            raw_res = str(cp_map.get("resolution") or "unresolved_allowed").strip()
+            resolution = raw_res if raw_res in _VALID_REL_RESOLUTIONS else "unresolved_allowed"
+            raw_nulls = str(cp_map.get("nulls") or "skip").strip()
+            nulls = raw_nulls if raw_nulls in _VALID_REL_NULL_POLICIES else "skip"
+            raw_meaning = cp_map.get("meaning")
+            if isinstance(raw_meaning, str) and raw_meaning.strip():
+                meaning = raw_meaning.strip()
+            else:
+                src_label = ".".join(p.get("field", "[]") for p in src_paths[0])
+                tgt_label = ".".join(p.get("field", "[]") for p in tgt_paths[0])
+                meaning = f"{src_alias}.{src_label} references {tgt_alias}.{tgt_label}"
+
+            raw_id = rel.get("id")
+            if isinstance(raw_id, str) and _URI_SCHEME_RE.match(raw_id.strip()):
+                candidate_id = raw_id.strip()
+            else:
+                raw_slug = str(raw_id or f"{src_alias}-to-{tgt_alias}-{idx}")
+                slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", raw_slug).strip("-") or f"{src_alias}-{tgt_alias}-{idx}"
+                base_uri = f"{catalog_id}:relationship:{slug}"
+                candidate_id = base_uri
+            if candidate_id in seen_ids:
+                suffix = 1
+                while f"{candidate_id}-{suffix}" in seen_ids:
+                    suffix += 1
+                candidate_id = f"{candidate_id}-{suffix}"
+            seen_ids.add(candidate_id)
+
+            rel_doc: dict[str, Any] = {
+                "id": candidate_id,
+                "source": {"dataset": src_alias, "paths": src_paths},
+                "target": {"dataset": tgt_alias, "paths": tgt_paths},
+                "match": "equal",
+                "cardinality": cardinality,
+                "scope": "same_release",
+                "resolution": resolution,
+                "meaning": meaning,
+                "nulls": nulls,
+            }
+            raw_reason = cp_map.get("unresolvedReason")
+            if isinstance(raw_reason, str) and raw_reason in _VALID_UNRESOLVED_REASONS:
+                rel_doc["unresolvedReason"] = raw_reason
+            promoted.append(rel_doc)
+
+    return promoted
+
+
+def _concept_alias_for_iri(concept_iri: str, used_aliases: set[str]) -> str:
+    tail = re.split(r"[:/#]+", concept_iri.strip())[-1] if concept_iri.strip() else "concept"
+    slug = re.sub(r"[^a-z0-9-]+", "-", tail.lower()).strip("-") or "def"
+    candidate = f"concept-{slug}"
+    if not _ALIAS_SAFE.fullmatch(candidate) or candidate in used_aliases:
+        digest = sha256(concept_iri.encode("utf-8")).hexdigest()[:8]
+        base = candidate if _ALIAS_SAFE.fullmatch(candidate) else "concept"
+        candidate = f"{base}-{digest}"
+        while candidate in used_aliases:
+            digest = sha256(f"{concept_iri}:{digest}".encode("utf-8")).hexdigest()[:8]
+            candidate = f"{base}-{digest}"
+    used_aliases.add(candidate)
+    return candidate
+
+
+def _collect_odcs_concept_definitions(
+    resolved_tables: Sequence["ExternalTableSpec"],
+    schema_objs: Mapping[str, tuple[dict[str, Any], dict[str, Any] | None]],
+    reserved_aliases: set[str],
+) -> list[dict[str, Any]]:
+    """Synthesize standalone DDK ``kind: definition`` artifacts from ODCS ``ddk.concept`` annotations."""
+    by_iri: dict[str, dict[str, Any]] = {}
+
+    def _visit(node: Mapping[str, Any]) -> None:
+        cp_concept: str | None = None
+        cp_kind: str | None = None
+        cp_desc: str | None = None
+        cp_template: str | None = None
+        cp_exact: list[str] = []
+        cp_close: list[str] = []
+        for cp in node.get("customProperties") or ():
+            if not isinstance(cp, Mapping) or cp.get("vendor") != "ddk":
+                continue
+            prop_name = cp.get("property")
+            val = cp.get("value")
+            if prop_name == "concept" and isinstance(val, str) and val.strip():
+                cp_concept = val.strip()
+            elif prop_name == "conceptKind" and val in {"identifier", "attribute"}:
+                cp_kind = val
+            elif prop_name == "conceptDescription" and isinstance(val, str) and val.strip():
+                cp_desc = val.strip()
+            elif prop_name == "iriTemplate" and isinstance(val, str) and "{value}" in val:
+                cp_template = val.strip()
+            elif prop_name in {"exactMatch", "closeMatch"}:
+                vals = [val] if isinstance(val, str) else list(val) if isinstance(val, Sequence) else []
+                clean_vals = [v.strip() for v in vals if isinstance(v, str) and v.strip()]
+                if prop_name == "exactMatch":
+                    cp_exact.extend(clean_vals)
+                else:
+                    cp_close.extend(clean_vals)
+        if cp_concept is not None:
+            bucket = by_iri.setdefault(
+                cp_concept,
+                {"kinds": [], "descriptions": [], "exact": set(), "close": set(), "templates": []},
+            )
+            if cp_kind is not None:
+                bucket["kinds"].append(cp_kind)
+            if cp_desc is not None:
+                bucket["descriptions"].append(cp_desc)
+            bucket["exact"].update(cp_exact)
+            bucket["close"].update(cp_close)
+            if cp_template is not None:
+                bucket["templates"].append(cp_template)
+
+        if node.get("logicalType") == "array" and isinstance(node.get("items"), Mapping):
+            _visit(node["items"])
+        raw_props = node.get("properties")
+        if isinstance(raw_props, Sequence):
+            for child in raw_props:
+                if isinstance(child, Mapping):
+                    _visit(child)
+
+    for t in resolved_tables:
+        schema_obj, _ = schema_objs[t.table_name]
+        withheld = set(t.withheld_columns)
+        for prop in schema_obj.get("properties") or ():
+            if isinstance(prop, Mapping) and prop.get("name") not in withheld:
+                _visit(prop)
+
+    used_aliases = set(reserved_aliases) | {"product"}
+    synthesized: list[dict[str, Any]] = []
+    for concept_iri in sorted(by_iri):
+        info = by_iri[concept_iri]
+        def_alias = _concept_alias_for_iri(concept_iri, used_aliases)
+        kinds = info["kinds"]
+        concept_kind = kinds[0] if kinds else "attribute"
+        custom_props: list[dict[str, Any]] = [
+            {"vendor": "ddk", "property": "concept", "value": concept_iri},
+            {"vendor": "ddk", "property": "conceptKind", "value": concept_kind},
+        ]
+        extra_ids: set[str] = {concept_iri}
+        extra_locs: set[str] = set()
+        if info["exact"]:
+            sorted_exact = sorted(info["exact"])
+            custom_props.append({"vendor": "ddk", "property": "exactMatch", "value": sorted_exact})
+            extra_ids.update(sorted_exact)
+        if info["close"]:
+            sorted_close = sorted(info["close"])
+            custom_props.append({"vendor": "ddk", "property": "closeMatch", "value": sorted_close})
+            extra_ids.update(sorted_close)
+        if concept_kind == "identifier" and info["templates"]:
+            tpl = info["templates"][0]
+            custom_props.append({"vendor": "ddk", "property": "iriTemplate", "value": tpl})
+            extra_ids.add(tpl)
+            extra_locs.add(tpl)
+        def_doc: dict[str, Any] = {
+            **({"description": info["descriptions"][0]} if info["descriptions"] else {}),
+            "customProperties": custom_props,
+        }
+        synthesized.append({
+            "alias": def_alias,
+            "concept": concept_iri,
+            "conceptKind": concept_kind,
+            "document": def_doc,
+            "extra_ids": sorted(extra_ids),
+            "extra_locations": sorted(extra_locs),
+        })
+    return synthesized
+
+
+def _attach_concept_definition_links(
+    contract_doc: dict[str, Any],
+    *,
+    object_name: str,
+    withheld: set[str],
+    concept_alias_by_iri: Mapping[str, str],
+) -> None:
+    """Attach relative ``../definitions/<alias>.json`` definition links on matching ODCS schema nodes."""
+    if not concept_alias_by_iri:
+        return
+
+    def _walk(node: dict[str, Any]) -> None:
+        concept_iri = next(
+            (
+                str(cp.get("value")).strip()
+                for cp in (node.get("customProperties") or ())
+                if isinstance(cp, Mapping)
+                and cp.get("vendor") == "ddk"
+                and cp.get("property") == "concept"
+                and isinstance(cp.get("value"), str)
+                and cp.get("value").strip()
+            ),
+            None,
+        )
+        if concept_iri and concept_iri in concept_alias_by_iri:
+            rel_url = f"../definitions/{concept_alias_by_iri[concept_iri]}.json"
+            existing = [
+                deepcopy(link)
+                for link in (node.get("authoritativeDefinitions") or ())
+                if isinstance(link, Mapping)
+            ]
+            if not any(link.get("type") == "definition" and link.get("url") == rel_url for link in existing):
+                node["authoritativeDefinitions"] = [{"type": "definition", "url": rel_url}, *existing]
+        if isinstance(node.get("items"), dict):
+            _walk(node["items"])
+        if isinstance(node.get("properties"), list):
+            for child in node["properties"]:
+                if isinstance(child, dict):
+                    _walk(child)
+
+    schemas = contract_doc.get("schema")
+    if not isinstance(schemas, list):
+        return
+    for entry in schemas:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("name") != object_name and len(schemas) != 1:
+            continue
+        for prop in entry.get("properties") or ():
+            if isinstance(prop, dict) and prop.get("name") not in withheld:
+                _walk(prop)
+
+
 @dataclass(frozen=True)
 class ExternalParquetObjectSpec:
     """Descriptor for one pre-existing immutable or live external Parquet object referenced without copying."""
@@ -3667,6 +4149,22 @@ def build_external_generation_bundle(
             max_workers=parity_workers,
         )
 
+    promoted_relationships = _extract_odcs_foreign_key_relationships(
+        resolved_tables,
+        schema_objs,
+        alias_by_table,
+        eff_relationships,
+        eff_catalog_id,
+    )
+    if promoted_relationships:
+        eff_relationships = [*eff_relationships, *promoted_relationships]
+    synthesized_concepts = _collect_odcs_concept_definitions(
+        resolved_tables,
+        schema_objs,
+        set(alias_by_table.values()),
+    )
+    concept_alias_by_iri = {c["concept"]: c["alias"] for c in synthesized_concepts}
+
     # Compute deterministic generation seed before assembling Iceberg metadata + catalog.
     # Commit to every release-shaping input so release_id=seed_hex avoids hash cycles while
     # matching Iceberg metadataLocation == f"{public_base}/{remote_key}" identically.
@@ -3738,6 +4236,16 @@ def build_external_generation_bundle(
         "epoch": epoch,
         "selection_revision": selection_revision,
         **({"operation": operation} if operation is not None else {}),
+        **(
+            {
+                "synthesized_concepts": [
+                    {"alias": c["alias"], "document": c["document"]}
+                    for c in synthesized_concepts
+                ]
+            }
+            if synthesized_concepts
+            else {}
+        ),
         "tables": seed_basis,
     }
     seed_hex = sha256(_canonical_json_bytes(seed_payload)).hexdigest()
@@ -3790,6 +4298,14 @@ def build_external_generation_bundle(
         catalog_ports: list[dict[str, Any]] = []
         dataset_ids_by_alias: dict[str, str] = {}
 
+        if synthesized_concepts:
+            defs_dir = stage / "definitions"
+            defs_dir.mkdir(parents=True, exist_ok=True)
+            for concept_spec in synthesized_concepts:
+                def_rel = f"definitions/{concept_spec['alias']}.json"
+                (stage / def_rel).write_text(json_dumps(concept_spec["document"]) + "\n", encoding="utf-8")
+                artifacts_cfg[concept_spec["alias"]] = {"kind": "definition", "path": def_rel}
+
         for t in resolved_tables:
             alias = alias_by_table[t.table_name]
             schema_obj, contract_doc = schema_objs[t.table_name]
@@ -3831,6 +4347,13 @@ def build_external_generation_bundle(
                     else:
                         updated_schemas.append(entry)
                 full_contract["schema"] = updated_schemas
+            if concept_alias_by_iri:
+                _attach_concept_definition_links(
+                    full_contract,
+                    object_name=schema_obj["name"],
+                    withheld=set(t.withheld_columns),
+                    concept_alias_by_iri=concept_alias_by_iri,
+                )
             contract_rel = f"contracts/{alias}.odcs.json"
             (stage / contract_rel).write_text(json_dumps(full_contract) + "\n", encoding="utf-8")
 
@@ -4039,9 +4562,10 @@ def build_external_generation_bundle(
                 policy_path = Path(disclosure_policy).resolve()
         elif audience == "public":
             # Synthesize an explicit public disclosure policy granting only disclosed columns & HTTPS locations
-            disclosed_defs: dict[str, list[list[dict[str, str]]]] = {}
+            disclosed_defs: dict[str, list[list[dict[str, Any]]]] = {}
             extra_aliases: set[str] = set()
             extra_ids: set[str] = set()
+            extra_locations: set[str] = set()
             for t in resolved_tables:
                 alias = alias_by_table[t.table_name]
                 schema_obj, contract_doc = schema_objs[t.table_name]
@@ -4050,16 +4574,24 @@ def build_external_generation_bundle(
                     extra_ids.add(contract_doc["id"])
                 else:
                     extra_ids.add(f"urn:ddk:contract:{alias}")
-                withheld = set(t.withheld_columns)
-                disclosed_defs[dataset_ids_by_alias[alias]] = [
-                    [{"field": prop["name"]}]
-                    for prop in (schema_obj.get("properties") or ())
-                    if isinstance(prop, Mapping) and isinstance(prop.get("name"), str)
-                    and prop["name"] not in withheld
-                ]
+                disclosed_defs[dataset_ids_by_alias[alias]] = _collect_disclosed_definition_paths(
+                    schema_obj, set(t.withheld_columns),
+                )
             for rel in eff_relationships:
-                if isinstance(rel, Mapping) and isinstance(rel.get("id"), str):
+                if not isinstance(rel, Mapping):
+                    continue
+                if isinstance(rel.get("id"), str):
                     extra_ids.add(rel["id"])
+                rule = rel.get("rule")
+                if isinstance(rule, Mapping) and isinstance(rule.get("id"), str):
+                    extra_ids.add(rule["id"])
+                tgt = rel.get("target")
+                if isinstance(tgt, Mapping) and isinstance(tgt.get("external"), str):
+                    extra_ids.add(tgt["external"])
+            for concept_spec in synthesized_concepts:
+                extra_aliases.add(concept_spec["alias"])
+                extra_ids.update(concept_spec["extra_ids"])
+                extra_locations.update(concept_spec["extra_locations"])
             policy_doc = {
                 "identifiers": sorted({
                     eff_catalog_id,
@@ -4073,7 +4605,7 @@ def build_external_generation_bundle(
                     *extra_ids,
                 }),
                 "aliases": sorted(extra_aliases),
-                "locations": sorted(set(granted_locations)),
+                "locations": sorted({*granted_locations, *extra_locations}),
                 "nativeReferences": sorted({*version_ids, ext_release_id}),
                 "definitionFields": disclosed_defs,
                 "descriptions": True,

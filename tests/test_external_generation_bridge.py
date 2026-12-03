@@ -4409,6 +4409,344 @@ def test_external_table_spec_role_origin_layer_and_validation(tmp_path: Path) ->
     assert default_cat["datasets"][0]["tags"] == ["subject:congress"]
 
 
+def test_external_bridge_odcs_fk_autopromotion_nested_disclosure_and_concepts(tmp_path: Path) -> None:
+    """ODCS foreignKey promotion, nested array/struct relationship disclosure, and ddk.concept synthesis."""
+    parents_tbl = pa.table({
+        "parent_id": pa.array(["P1", "P2"], type=pa.string()),
+        "code": pa.array(["A", "B"], type=pa.string()),
+        "secret_code": pa.array(["S1", "S2"], type=pa.string()),
+        "event_num": pa.array([101, 102], type=pa.int64()),
+    })
+    children_tbl = pa.table({
+        "child_id": pa.array(["C1", "C2"], type=pa.string()),
+        "parent_code": pa.array(["A", "B"], type=pa.string()),
+        "parent_code_explicit": pa.array(["A", "B"], type=pa.string()),
+        "committees": pa.array(
+            [[{"system_code": "A"}], [{"system_code": "B"}]],
+            type=pa.list_(pa.struct([pa.field("system_code", pa.string())])),
+        ),
+        "event_refs": pa.array([["101"], ["102"]], type=pa.list_(pa.string())),
+        "ext_url": pa.array(["https://example.org/1", "https://example.org/2"], type=pa.string()),
+        "secret_fk": pa.array(["S1", "S2"], type=pa.string()),
+    })
+    pq_p = _parquet_bytes_and_stats(parents_tbl)
+    pq_c = _parquet_bytes_and_stats(children_tbl)
+
+    p_contract: dict[str, Any] = {
+        "apiVersion": "v3.2.0",
+        "kind": "DataContract",
+        "id": "urn:test:contract:parents",
+        "version": "1.0.0",
+        "status": "active",
+        "schema": [
+            {
+                "name": "parents",
+                "physicalName": "parents",
+                "physicalType": "table",
+                "properties": [
+                    {
+                        "name": "parent_id",
+                        "logicalType": "string",
+                        "physicalType": "string",
+                        "primaryKey": True,
+                        "primaryKeyPosition": 1,
+                    },
+                    {
+                        "name": "code",
+                        "logicalType": "string",
+                        "physicalType": "string",
+                        "customProperties": [
+                            {"vendor": "ddk", "property": "concept", "value": "urn:test:concept:code"},
+                            {"vendor": "ddk", "property": "conceptKind", "value": "identifier"},
+                            {"vendor": "ddk", "property": "conceptDescription", "value": "Shared code identifier."},
+                        ],
+                    },
+                    {
+                        "name": "secret_code",
+                        "logicalType": "string",
+                        "physicalType": "string",
+                        "customProperties": [
+                            {"vendor": "ddk", "property": "concept", "value": "urn:test:concept:secret-only"},
+                            {"vendor": "ddk", "property": "conceptKind", "value": "identifier"},
+                        ],
+                    },
+                    {
+                        "name": "event_num",
+                        "logicalType": "integer",
+                        "physicalType": "int64",
+                        "customProperties": [
+                            {"vendor": "ddk", "property": "concept", "value": "urn:test:concept:event-id"},
+                            {"vendor": "ddk", "property": "conceptKind", "value": "identifier"},
+                            {"vendor": "ddk", "property": "conceptDescription", "value": "Cross-type event identifier."},
+                        ],
+                        "authoritativeDefinitions": [
+                            {"type": "definition", "url": "urn:test:concept:event-id"},
+                        ],
+                    },
+                ],
+            }
+        ],
+    }
+
+    c_contract: dict[str, Any] = {
+        "apiVersion": "v3.2.0",
+        "kind": "DataContract",
+        "id": "urn:test:contract:children",
+        "version": "1.0.0",
+        "status": "active",
+        "schema": [
+            {
+                "name": "children",
+                "physicalName": "children",
+                "physicalType": "table",
+                "properties": [
+                    {
+                        "name": "child_id",
+                        "logicalType": "string",
+                        "physicalType": "string",
+                        "primaryKey": True,
+                        "primaryKeyPosition": 1,
+                    },
+                    {
+                        "name": "parent_code",
+                        "logicalType": "string",
+                        "physicalType": "string",
+                    },
+                    {
+                        "name": "parent_code_explicit",
+                        "logicalType": "string",
+                        "physicalType": "string",
+                    },
+                    {
+                        "name": "committees",
+                        "logicalType": "array",
+                        "items": {
+                            "logicalType": "object",
+                            "properties": [
+                                {
+                                    "name": "system_code",
+                                    "logicalType": "string",
+                                    "physicalType": "string",
+                                    "customProperties": [
+                                        {"vendor": "ddk", "property": "concept", "value": "urn:test:concept:code"},
+                                        {"vendor": "ddk", "property": "conceptKind", "value": "identifier"},
+                                    ],
+                                }
+                            ],
+                        },
+                    },
+                    {
+                        "name": "event_refs",
+                        "logicalType": "array",
+                        "items": {
+                            "logicalType": "string",
+                            "physicalType": "string",
+                            "customProperties": [
+                                {"vendor": "ddk", "property": "concept", "value": "urn:test:concept:event-id"},
+                                {"vendor": "ddk", "property": "conceptKind", "value": "identifier"},
+                            ],
+                        },
+                    },
+                    {
+                        "name": "ext_url",
+                        "logicalType": "string",
+                        "physicalType": "string",
+                    },
+                    {
+                        "name": "secret_fk",
+                        "logicalType": "string",
+                        "physicalType": "string",
+                    },
+                ],
+                "relationships": [
+                    {
+                        # Declares one_to_one even though code != PK (parent_id): must downgrade safely!
+                        "id": "children-parent-code",
+                        "type": "foreignKey",
+                        "from": "children.parent_code",
+                        "to": "parents.code",
+                        "customProperties": [
+                            {"property": "cardinality", "value": "one_to_one"},
+                        ],
+                    },
+                    {
+                        # Duplicates explicit parent_code_explicit -> must deduplicate!
+                        "id": "dup-explicit-fk",
+                        "type": "foreignKey",
+                        "from": "children.parent_code_explicit",
+                        "to": "parents.code",
+                    },
+                    {
+                        # References withheld column -> must NOT be promoted!
+                        "id": "withheld-fk",
+                        "type": "foreignKey",
+                        "from": "children.secret_fk",
+                        "to": "parents.secret_code",
+                    },
+                    {
+                        # References unselected table -> must be skipped!
+                        "id": "missing-table-fk",
+                        "type": "foreignKey",
+                        "from": "children.child_id",
+                        "to": "unselected.id",
+                    },
+                ],
+            }
+        ],
+    }
+
+    explicit_relationships = [
+        {
+            "id": "urn:test:rel:explicit-parent-code",
+            "source": {
+                "dataset": "children",
+                "paths": [[{"field": "parent_code_explicit"}]],
+            },
+            "target": {"dataset": "parents", "paths": [[{"field": "code"}]]},
+            "match": "equal",
+            "cardinality": "many_to_many",
+            "scope": "same_release",
+            "resolution": "unresolved_allowed",
+            "meaning": "Explicit relationship that deduplicates matching ODCS FK.",
+            "nulls": "skip",
+        },
+        {
+            "id": "urn:test:rel:nested-committees",
+            "source": {
+                "dataset": "children",
+                "paths": [[{"field": "committees"}, {"each": True}, {"field": "system_code"}]],
+            },
+            "target": {"dataset": "parents", "paths": [[{"field": "code"}]]},
+            "match": "equal",
+            "cardinality": "many_to_many",
+            "scope": "same_release",
+            "resolution": "unresolved_allowed",
+            "meaning": "Explicit nested struct-array relationship.",
+            "nulls": "skip",
+        },
+        {
+            "id": "urn:test:rel:mixed-type-event-rule",
+            "source": {
+                "dataset": "children",
+                "paths": [[{"field": "event_refs"}, {"each": True}]],
+            },
+            "target": {"dataset": "parents", "paths": [[{"field": "event_num"}]]},
+            "match": "project_rule",
+            "rule": {"id": "urn:test:rule:decimal-string-to-int", "version": "1.0.0"},
+            "cardinality": "many_to_many",
+            "scope": "same_release",
+            "resolution": "unresolved_allowed",
+            "meaning": "Project rule cast join across array string and int64.",
+            "nulls": "skip",
+        },
+        {
+            "id": "urn:test:rel:external-web-url",
+            "source": {"dataset": "children", "paths": [[{"field": "ext_url"}]]},
+            "target": {"external": "urn:test:external:web-url", "externalDataset": "Web URL"},
+            "match": "equal",
+            "cardinality": "many_to_one",
+            "scope": "external",
+            "resolution": "external",
+            "meaning": "External URL target.",
+            "nulls": "skip",
+        },
+    ]
+
+    r2_dir = tmp_path / "r2"
+    (r2_dir / "rel").mkdir(parents=True, exist_ok=True)
+    p_path = r2_dir / "rel/parents.parquet"
+    c_path = r2_dir / "rel/children.parquet"
+    p_path.write_bytes(pq_p["bytes"])
+    c_path.write_bytes(pq_c["bytes"])
+    storage = LocalFilesystemStorageAdapter(r2_dir)
+    dest = RemoteDestination(
+        owned_prefix="s3://test-bkt/ddk",
+        release_prefix="ddk/releases",
+        pointer_key="ddk/current.json",
+        properties={"public_base_url": "https://cdn.example.com"},
+    )
+
+    bundle = build_external_generation_bundle(
+        tables=[
+            ExternalTableSpec(
+                table_name="parents",
+                contract=p_contract,
+                withheld_columns=("secret_code",),
+                members=(
+                    ExternalParquetObjectSpec(
+                        table_name="parents",
+                        remote_key="rel/parents.parquet",
+                        sha256=pq_p["sha256"],
+                        size=pq_p["size"],
+                        rows=pq_p["rows"],
+                        footer_sha256=pq_p["footer_sha256"],
+                    ),
+                ),
+            ),
+            ExternalTableSpec(
+                table_name="children",
+                contract=c_contract,
+                withheld_columns=("secret_fk",),
+                members=(
+                    ExternalParquetObjectSpec(
+                        table_name="children",
+                        remote_key="rel/children.parquet",
+                        sha256=pq_c["sha256"],
+                        size=pq_c["size"],
+                        rows=pq_c["rows"],
+                        footer_sha256=pq_c["footer_sha256"],
+                    ),
+                ),
+            ),
+        ],
+        destination=dest,
+        output_dir=tmp_path / "out",
+        audience="public",
+        observed_at="2026-12-03T00:00:00Z",
+        relationships=explicit_relationships,
+        expected_prior_release_id=None,
+        storage=storage,
+        local_parquet_paths={"rel/parents.parquet": p_path, "rel/children.parquet": c_path},
+    )
+
+    cat_doc = json.loads((bundle.catalog_dir / "catalog.ddk.json").read_text(encoding="utf-8"))
+    assert validate_document(cat_doc, "catalog") == []
+
+    # 4 explicit + 1 promoted (children.parent_code -> parents.code), deduplicated & withheld/missing skipped
+    rels_by_id = {r["id"]: r for r in cat_doc["relationships"]}
+    assert len(rels_by_id) == 5
+    assert "urn:test:rel:explicit-parent-code" in rels_by_id
+    assert "urn:test:rel:nested-committees" in rels_by_id
+    assert "urn:test:rel:mixed-type-event-rule" in rels_by_id
+    assert "urn:test:rel:external-web-url" in rels_by_id
+    promoted = rels_by_id["urn:ddk:catalog:external-catalog:relationship:children-parent-code"]
+    # Downgraded from one_to_one because neither side matches full PK (parent_id / child_id)
+    assert promoted["cardinality"] == "many_to_many"
+
+    # Concepts auto-synthesized for non-withheld columns, mixed logicalTypes included, withheld excluded
+    concepts_by_iri = {c["concept"]: c for c in cat_doc["concepts"]}
+    assert set(concepts_by_iri) == {"urn:test:concept:code", "urn:test:concept:event-id"}
+    assert concepts_by_iri["urn:test:concept:code"]["description"] == "Shared code identifier."
+    assert concepts_by_iri["urn:test:concept:code"]["conceptKind"] == "identifier"
+    code_fields = {(f["dataset"], json.dumps(f["path"])) for f in concepts_by_iri["urn:test:concept:code"]["fields"]}
+    assert code_fields == {
+        ("parents", json.dumps([{"field": "code"}])),
+        ("children", json.dumps([{"field": "committees"}, {"each": True}, {"field": "system_code"}])),
+    }
+    event_fields = {(f["dataset"], json.dumps(f["path"])) for f in concepts_by_iri["urn:test:concept:event-id"]["fields"]}
+    assert event_fields == {
+        ("parents", json.dumps([{"field": "event_num"}])),
+        ("children", json.dumps([{"field": "event_refs"}, {"each": True}])),
+    }
+
+    # Nested paths included in disclosedDefinitionPaths while withheld fields remain absent
+    disclosed = cat_doc["extensions"]["urn:ddk:catalog:assembly"]["disclosedDefinitionPaths"]
+    assert [{"field": "committees"}, {"each": True}, {"field": "system_code"}] in disclosed["children"]
+    assert [{"field": "secret_code"}] not in disclosed["parents"]
+    assert [{"field": "secret_fk"}] not in disclosed["children"]
+
+
+
 
 
 
