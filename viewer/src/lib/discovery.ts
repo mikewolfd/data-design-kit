@@ -39,7 +39,9 @@ export function discoveryItems(snapshot: CatalogSnapshot) {
       topic: distinct([
         supplied?.subject,
         ...(supplied?.topics?.map((topic) => topic.label) ?? []),
-        ...(dataset.tags ?? dataset.contract?.tags ?? []),
+        ...(dataset.tags ?? dataset.contract?.tags ?? []).filter(
+          (tag) => !tag.startsWith('layer:'),
+        ),
       ]),
       publisher: distinct([
         ...(supplied?.publishers?.map((publisher) => publisher.name) ?? []),

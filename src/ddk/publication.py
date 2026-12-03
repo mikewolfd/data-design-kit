@@ -57,6 +57,9 @@ _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _HEX32 = re.compile(r"^[0-9a-f]{32}$")
 _ALIAS_SAFE = re.compile(r"^[a-z][a-z0-9-]*$")
 _SOURCE_MODES = frozenset({"pinned", "live_external"})
+_VALID_DATASET_ROLES = frozenset({"original", "source_record", "derived", "application", "evidence"})
+_VALID_DATASET_ORIGINS = frozenset({"publisher", "third_party", "rule", "human", "model"})
+_VALID_DATASET_LAYERS = frozenset({"original", "source", "extracted", "linked", "answers"})
 
 
 def _validate_source_mode(source_mode: Any, *, context: str) -> str:
@@ -3058,11 +3061,42 @@ class ExternalTableSpec:
     normalize_arrow_encodings: bool = False
     check_column_order: bool = True
     source_mode: str = "pinned"
+    role: str = "source_record"
+    origin: str = "publisher"
+    layer: str | None = None
+    model: Mapping[str, Any] | None = None
 
     def __post_init__(self):
         _need(_SAFE_KEY_PART.fullmatch(self.table_name or ""),
               f"Invalid external table_name: {self.table_name!r}")
         _validate_source_mode(self.source_mode, context=f"External table {self.table_name!r}")
+        _need(
+            isinstance(self.role, str) and self.role in _VALID_DATASET_ROLES,
+            f"External table {self.table_name!r} role must be one of {sorted(_VALID_DATASET_ROLES)}, got {self.role!r}",
+        )
+        _need(
+            isinstance(self.origin, str) and self.origin in _VALID_DATASET_ORIGINS,
+            f"External table {self.table_name!r} origin must be one of {sorted(_VALID_DATASET_ORIGINS)}, got {self.origin!r}",
+        )
+        _need(
+            self.layer is None or (isinstance(self.layer, str) and self.layer in _VALID_DATASET_LAYERS),
+            f"External table {self.table_name!r} layer must be None or one of {sorted(_VALID_DATASET_LAYERS)}, got {self.layer!r}",
+        )
+        if self.role == "original":
+            _need(
+                self.origin in {"publisher", "third_party"},
+                f"External table {self.table_name!r} with role='original' requires origin in ('publisher', 'third_party'), got {self.origin!r}",
+            )
+        if self.model is not None:
+            _need(
+                isinstance(self.model, Mapping),
+                f"External table {self.table_name!r} model must be a mapping when provided",
+            )
+            _need(
+                self.origin == "model",
+                f"External table {self.table_name!r} declaring model requires origin='model', got {self.origin!r}",
+            )
+            object.__setattr__(self, "model", MappingProxyType(deepcopy(dict(self.model))))
         members = tuple(self.members)
         _need(bool(members), f"External table {self.table_name!r} requires at least one Parquet member")
         for m in members:
@@ -3319,6 +3353,10 @@ def normalize_external_generation_descriptor(
                     entry.get("check_column_order", raw.get("check_column_order", True))
                 ),
                 source_mode=raw_source_mode,
+                role=entry.get("role", "source_record"),
+                origin=entry.get("origin", "publisher"),
+                layer=entry.get("layer"),
+                model=entry.get("model"),
             )
         )
 
@@ -3517,6 +3555,10 @@ def build_external_generation_bundle(
                 normalize_arrow_encodings=t.normalize_arrow_encodings or normalize_arrow_encodings,
                 check_column_order=t.check_column_order and check_column_order,
                 source_mode=t.source_mode,
+                role=t.role,
+                origin=t.origin,
+                layer=t.layer,
+                model=t.model,
             )
             for t in resolved_tables
         )
@@ -3652,6 +3694,10 @@ def build_external_generation_bundle(
             "withheld_columns": list(t.withheld_columns),
             "default_integer": t.default_integer,
             **({"source_mode": t.source_mode} if t.source_mode != "pinned" else {}),
+            **({"role": t.role} if t.role != "source_record" else {}),
+            **({"origin": t.origin} if t.origin != "publisher" else {}),
+            **({"layer": t.layer} if t.layer is not None else {}),
+            **({"model": deepcopy(dict(t.model))} if t.model is not None else {}),
             **({"iceberg_snapshot": t.iceberg_snapshot.to_manifest_dict()} if t.iceberg_snapshot is not None else {}),
             "members": [
                 {
@@ -3766,9 +3812,25 @@ def build_external_generation_bundle(
                     "id": contract_id,
                     "version": contract_version,
                     "status": "active",
-                    "schema": [schema_obj],
+                    "schema": [deepcopy(schema_obj)],
                 }
             )
+            if t.layer is not None:
+                target_tag = f"layer:{t.layer}"
+                updated_schemas = []
+                for entry in full_contract.get("schema") or ():
+                    if isinstance(entry, Mapping) and entry.get("name") == schema_obj["name"]:
+                        entry_copy = deepcopy(dict(entry))
+                        existing_tags = [
+                            str(tag)
+                            for tag in (entry_copy.get("tags") or ())
+                            if isinstance(tag, str) and not tag.startswith("layer:")
+                        ]
+                        entry_copy["tags"] = [*existing_tags, target_tag]
+                        updated_schemas.append(entry_copy)
+                    else:
+                        updated_schemas.append(entry)
+                full_contract["schema"] = updated_schemas
             contract_rel = f"contracts/{alias}.odcs.json"
             (stage / contract_rel).write_text(json_dumps(full_contract) + "\n", encoding="utf-8")
 
@@ -3779,8 +3841,9 @@ def build_external_generation_bundle(
                 "path": contract_rel,
                 "object": schema_obj["name"],
                 "catalogId": ds_catalog_id,
-                "role": "source_record",
-                "origin": "publisher",
+                "role": t.role,
+                "origin": t.origin,
+                **({"model": deepcopy(dict(t.model))} if t.model is not None else {}),
             }
             output_ports.append({
                 "name": alias,

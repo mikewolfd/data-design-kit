@@ -132,12 +132,21 @@ export function formatSampleValue(val: unknown, maxLen = 28): string {
 /**
  * Determine which architectural stratum (L0–L4) a dataset belongs to.
  * Uses explicit multi-layer namespace prefixes (`original/`, `source/`, `extracted/`, `linked/`, `answers/`)
- * when present, and falls back deterministically to DDK role/derivation topology for flat catalogs.
+ * or explicit `layer:<id>` dataset tags when present, and falls back deterministically to DDK role/derivation topology.
  */
 export function datasetLayer(snapshot: CatalogSnapshot, dataset: CatalogDataset): LayerId {
   const prefix = dataset.alias.includes('/') ? dataset.alias.split('/', 1)[0] : '';
   if (isLayerId(prefix)) {
     return prefix;
+  }
+  const explicitTags = [...(dataset.tags ?? []), ...(dataset.contract?.tags ?? [])];
+  for (const tag of explicitTags) {
+    if (typeof tag === 'string' && tag.startsWith('layer:')) {
+      const candidate = tag.slice('layer:'.length);
+      if (isLayerId(candidate)) {
+        return candidate;
+      }
+    }
   }
   if (dataset.role === 'original') return 'original';
   if (dataset.role === 'source_record') return 'source';

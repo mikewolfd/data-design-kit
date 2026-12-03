@@ -4248,5 +4248,167 @@ def test_python_serve_catalog_read_hive_partition_pruning_and_synthesis(tmp_path
         assert up_srv.requests == []
 
 
+def test_external_table_spec_role_origin_layer_and_validation(tmp_path: Path) -> None:
+    """ExternalTableSpec propagates role, origin, and isolated layer:<id> tags cleanly."""
+    pq_a = _parquet_bytes_and_stats(pa.table({"id": pa.array(["1"], type=pa.string())}))
+    pq_b = _parquet_bytes_and_stats(pa.table({"id": pa.array(["2"], type=pa.string())}))
+    shared_contract = {
+        "apiVersion": "v3.2.0",
+        "kind": "DataContract",
+        "id": "urn:test:shared-family",
+        "version": "1.0.0",
+        "status": "active",
+        "schema": [
+            {
+                "name": "file_outcomes",
+                "physicalName": "file_outcomes",
+                "physicalType": "table",
+                "tags": ["subject:congress"],
+                "properties": [{"name": "id", "logicalType": "string", "physicalType": "string"}],
+            },
+            {
+                "name": "section_classifications",
+                "physicalName": "section_classifications",
+                "physicalType": "table",
+                "tags": ["subject:congress", "layer:stale"],
+                "properties": [{"name": "id", "logicalType": "string", "physicalType": "string"}],
+            },
+        ],
+    }
+
+    m_a = ExternalParquetObjectSpec(
+        table_name="file_outcomes",
+        remote_key="shared/file_outcomes.parquet",
+        sha256=pq_a["sha256"],
+        size=pq_a["size"],
+        rows=pq_a["rows"],
+        footer_sha256=pq_a["footer_sha256"],
+    )
+    m_b = ExternalParquetObjectSpec(
+        table_name="section_classifications",
+        remote_key="shared/section_classifications.parquet",
+        sha256=pq_b["sha256"],
+        size=pq_b["size"],
+        rows=pq_b["rows"],
+        footer_sha256=pq_b["footer_sha256"],
+    )
+
+    # Validation checks for role/origin/layer/model invariants
+    with pytest.raises(CatalogError, match="role must be one of"):
+        ExternalTableSpec(table_name="file_outcomes", contract=shared_contract, members=(m_a,), role="bogus")
+    with pytest.raises(CatalogError, match="origin must be one of"):
+        ExternalTableSpec(table_name="file_outcomes", contract=shared_contract, members=(m_a,), origin="bogus")
+    with pytest.raises(CatalogError, match="layer must be None or one of"):
+        ExternalTableSpec(table_name="file_outcomes", contract=shared_contract, members=(m_a,), layer="gold")
+    with pytest.raises(CatalogError, match="role='original' requires origin"):
+        ExternalTableSpec(
+            table_name="file_outcomes", contract=shared_contract, members=(m_a,), role="original", origin="rule"
+        )
+    with pytest.raises(CatalogError, match="declaring model requires origin='model'"):
+        ExternalTableSpec(
+            table_name="section_classifications",
+            contract=shared_contract,
+            members=(m_b,),
+            origin="rule",
+            model={"id": "clf", "version": "1.0", "configurationSha256": "a" * 64, "review": "reviewed"},
+        )
+
+    # Descriptor normalization forwards role/origin/layer/model
+    norm = normalize_external_generation_descriptor(
+        {
+            "dataset": "layer-test",
+            "base_url": "https://cdn.example.com",
+            "tables": [
+                {
+                    "table_name": "file_outcomes",
+                    "contract": shared_contract,
+                    "remote_key": "shared/file_outcomes.parquet",
+                    "sha256": pq_a["sha256"],
+                    "size": pq_a["size"],
+                    "rows": pq_a["rows"],
+                    "role": "evidence",
+                    "origin": "rule",
+                    "layer": "original",
+                },
+                {
+                    "table_name": "section_classifications",
+                    "contract": shared_contract,
+                    "remote_key": "shared/section_classifications.parquet",
+                    "sha256": pq_b["sha256"],
+                    "size": pq_b["size"],
+                    "rows": pq_b["rows"],
+                    "role": "derived",
+                    "origin": "model",
+                    "layer": "extracted",
+                },
+            ],
+        }
+    )
+    assert norm["tables"][0].role == "evidence"
+    assert norm["tables"][0].origin == "rule"
+    assert norm["tables"][0].layer == "original"
+    assert norm["tables"][1].role == "derived"
+    assert norm["tables"][1].origin == "model"
+    assert norm["tables"][1].layer == "extracted"
+
+    dest_dir = tmp_path / "r2"
+    storage = LocalFilesystemStorageAdapter(dest_dir)
+    dest_dir.joinpath("shared").mkdir(parents=True, exist_ok=True)
+    p_a = dest_dir / "shared/file_outcomes.parquet"
+    p_b = dest_dir / "shared/section_classifications.parquet"
+    p_a.write_bytes(pq_a["bytes"])
+    p_b.write_bytes(pq_b["bytes"])
+    dest = RemoteDestination(
+        owned_prefix="s3://test-bucket/ddk-catalogs/test",
+        release_prefix="ddk-catalogs/test/releases",
+        pointer_key="ddk-catalogs/test/current.json",
+        properties={"public_base_url": "https://cdn.example.com"},
+    )
+
+    bundle = build_external_generation_bundle(
+        tables=norm["tables"],
+        destination=dest,
+        output_dir=tmp_path / "out",
+        audience="public",
+        observed_at="2026-12-03T00:00:00Z",
+        expected_prior_release_id=None,
+        storage=storage,
+        local_parquet_paths={
+            "shared/file_outcomes.parquet": p_a,
+            "shared/section_classifications.parquet": p_b,
+        },
+        normalize_arrow_encodings=True,  # exercises re-wrapping ExternalTableSpec inside build_external_generation_bundle
+    )
+    catalog_doc = json.loads((bundle.catalog_dir / "catalog.ddk.json").read_text(encoding="utf-8"))
+    by_alias = {ds["alias"]: ds for ds in catalog_doc["datasets"]}
+    assert by_alias["file-outcomes"]["role"] == "evidence"
+    assert by_alias["file-outcomes"]["origin"] == "rule"
+    assert by_alias["file-outcomes"]["tags"] == ["subject:congress", "layer:original"]
+    assert by_alias["section-classifications"]["role"] == "derived"
+    assert by_alias["section-classifications"]["origin"] == "model"
+    assert by_alias["section-classifications"]["tags"] == ["subject:congress", "layer:extracted"]
+
+    # Default ExternalTableSpec leaves role='source_record', origin='publisher', no layer tag added
+    default_tbl = ExternalTableSpec(table_name="file_outcomes", contract=shared_contract, members=(m_a,))
+    assert default_tbl.role == "source_record"
+    assert default_tbl.origin == "publisher"
+    assert default_tbl.layer is None
+    default_bundle = build_external_generation_bundle(
+        tables=[default_tbl],
+        destination=dest,
+        output_dir=tmp_path / "out_default",
+        audience="public",
+        observed_at="2026-12-03T00:00:00Z",
+        expected_prior_release_id=None,
+        storage=storage,
+        local_parquet_paths={"shared/file_outcomes.parquet": p_a},
+    )
+    default_cat = json.loads((default_bundle.catalog_dir / "catalog.ddk.json").read_text(encoding="utf-8"))
+    assert default_cat["datasets"][0]["role"] == "source_record"
+    assert default_cat["datasets"][0]["origin"] == "publisher"
+    assert default_cat["datasets"][0]["tags"] == ["subject:congress"]
+
+
+
 
 

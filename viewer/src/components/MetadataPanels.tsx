@@ -20,6 +20,7 @@ import {
   words,
 } from '../lib/display';
 import { datasetIntroduction, enumLabel, isRecordResource, recordAccess } from '../lib/content';
+import { LAYER_META, datasetLayer } from '../lib/layers';
 import { getSnapshotIndex } from '../lib/snapshot-index';
 import { request } from '../lib/client';
 import { publisherMetadata } from '../features/publisher-metadata';
@@ -205,7 +206,10 @@ export function Overview({
     p.ports.some((port) => port.dataset === dataset.alias || port.dataset === dataset.id),
   );
   const assembly = objectOf(snapshot.catalog.extensions?.['urn:ddk:catalog:assembly']);
-  const coreTags = dataset.tags ?? dataset.contract?.tags ?? [];
+  const coreTags = (dataset.tags ?? dataset.contract?.tags ?? []).filter(
+    (tag) => !tag.startsWith('layer:'),
+  );
+  const layerMeta = LAYER_META[datasetLayer(snapshot, dataset)];
   const coreContext = dataset.context ?? dataset.contract?.context;
   const canonicalUrls = dataset.contract?.canonicalUrls ?? [];
   return (
@@ -232,6 +236,7 @@ export function Overview({
         <Facts
           items={[
             ['View records here', access.label],
+            ['Layer', layerMeta.shortLabel],
             ...(dataset.origin
               ? ([['Dataset origin', enumLabel(dataset.origin)]] as [string, ReactNode][])
               : []),

@@ -4,7 +4,9 @@ import { resolve } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { DataMapExplorer } from '../../src/components/DataMapExplorer';
+import { Overview } from '../../src/components/MetadataPanels';
 import { datasetIntroduction } from '../../src/lib/content';
+import { discoveryItems } from '../../src/lib/discovery';
 import { CatalogStore } from '../../src/server/catalog-store';
 import { fixturePins } from '../../src/server/fixture-pins';
 import {
@@ -111,6 +113,100 @@ test('datasetLayer classifies explicit multi-layer prefixes and flat role/recipe
     'flat-mid': 'linked',
     'flat-answer': 'answers',
   });
+});
+
+test('datasetLayer honors explicit layer:* tags on flat aliases without overriding alias prefixes', async () => {
+  const snap = await baseSnapshot();
+  const def = snap.catalog.datasets[0].definition;
+  snap.catalog.datasets = [
+    {
+      alias: 'bill-outcomes',
+      id: 'urn:test:bill-outcomes',
+      role: 'evidence',
+      origin: 'rule',
+      tags: ['subject:congress', 'layer:original'],
+      definition: def,
+    },
+    {
+      alias: 'court-dockets',
+      id: 'urn:test:court-dockets',
+      role: 'source_record',
+      origin: 'third_party',
+      tags: ['layer:source'],
+      definition: def,
+    },
+    {
+      alias: 'state-program-approvals',
+      id: 'urn:test:state-program-approvals',
+      role: 'derived',
+      origin: 'rule',
+      tags: ['layer:extracted'],
+      definition: def,
+    },
+    {
+      alias: 'fr-docket-links',
+      id: 'urn:test:fr-docket-links',
+      role: 'derived',
+      origin: 'rule',
+      contract: { tags: ['layer:linked'] },
+      definition: def,
+    },
+    {
+      alias: 'agency-stats',
+      id: 'urn:test:agency-stats',
+      role: 'application',
+      origin: 'rule',
+      tags: ['layer:answers'],
+      definition: def,
+    },
+    {
+      alias: 'source/prefix-wins',
+      id: 'urn:test:prefix-wins',
+      role: 'derived',
+      origin: 'rule',
+      tags: ['layer:answers'],
+      definition: def,
+    },
+    {
+      alias: 'invalid-layer-fallback',
+      id: 'urn:test:invalid-layer-fallback',
+      role: 'source_record',
+      origin: 'publisher',
+      tags: ['layer:bogus'],
+      definition: def,
+    },
+  ];
+  snap.catalog.recipes = [];
+  snap.catalog.productions = [];
+
+  const layers = Object.fromEntries(
+    snap.catalog.datasets.map((ds) => [ds.alias, datasetLayer(snap, ds)]),
+  );
+  assert.deepEqual(layers, {
+    'bill-outcomes': 'original',
+    'court-dockets': 'source',
+    'state-program-approvals': 'extracted',
+    'fr-docket-links': 'linked',
+    'agency-stats': 'answers',
+    'source/prefix-wins': 'source',
+    'invalid-layer-fallback': 'source',
+  });
+
+  const html = renderToStaticMarkup(
+    createElement(Overview, {
+      snapshot: snap,
+      dataset: snap.catalog.datasets[0],
+    }),
+  );
+  assert.match(html, /Layer/);
+  assert.match(html, /L0 Original/);
+  assert.match(html, /subject:congress/);
+  assert.doesNotMatch(html, /layer:original/);
+
+  const disc = discoveryItems(snap);
+  const billOutcomeTopics = disc.find((item) => item.dataset.alias === 'bill-outcomes')?.facets.topic ?? [];
+  assert.ok(billOutcomeTopics.includes('subject:congress'));
+  assert.ok(!billOutcomeTopics.some((t) => t.startsWith('layer:')));
 });
 
 test('buildDataMapGraph, arrangeHierarchicalGroup, and schemaSampleRows preserve intra-tier parent-child trees', async () => {
