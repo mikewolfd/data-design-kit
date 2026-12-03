@@ -1,6 +1,6 @@
 ---
 id: ddk-4lpj
-status: open
+status: closed
 deps: [ddk-m8rm]
 links: [ddk-7kgq, ddk-5k8b, ddk-fwn4]
 created: 2026-12-02T21:35:22Z
@@ -39,3 +39,10 @@ Standalone sidecar repo scaffolded & verified locally at /Users/mikewolfd/Work/s
 **2026-12-03T14:45:00Z**
 
 Added first-class `sourceMode: "live_external"` to DDK (JSON schema, `ddk.publication`, `ddk.catalog_access`, and Viewer/Hyparquet runtime) while keeping `"pinned"` strict integrity checks untouched. `spicy-regs-ddk-bridge` now defaults `--dry-run` and `--publish` to zero-copy `live_external` (0 Parquet bytes downloaded/mirrored, publishing only DDK + Iceberg JSON metadata pointing directly at `https://data.spicy-regs.dev/...`), with ETag-incremental immutable R2 snapshots available via opt-in `--mirror-snapshots` (`sourceMode: "pinned"`). Remains open until live `mode=publish` runs with R2 bucket secrets configured.
+
+**2026-12-03T16:15:00Z**
+
+Live zero-copy deployment complete and verified end-to-end:
+- Dedicated R2 bucket `civictechdc-spicy-regs-ddk` mounted at `https://civictechdc-data.spicygov.ai` (`totalObjects: 75`, `parquetObjects: 0`, `totalBytes: 1523347`) via scoped CI token `civictechdc-spicy-regs-ddk-bridge-ci`.
+- Published release `50fd5099d74f4c399f631d09a74462509ae21937d2112d2f89c5432ad34df06c` (`publish` run `47146965551`, `status: "committed"`, `source_mode: "live_external"`, `mirror_snapshots: false`, `parquet_bytes_mirrored: 0`, `verified_members_count: 210`, `total_rows: 34297200`, `total_bytes: 5149004328`, `warnings: []`) and `verify-live` run `47148058195` (`status: "verified"`, `tables_count: 31`, `verified_iceberg_snapshots_count: 31`, `verified_members_count: 210`, `lock_sha256: "50bac50d9d91f00f1cd1fb9097453c99f46bc2827428b8756e3a15a35b8fe12b"`).
+- `ddk-viewer` Worker deployed on `https://ddk.spicygov.ai` serving `congressional-tech`, `spicy-regs`, and `civictechdc-spicy-regs` with zero disruption to legacy production domains (`data.spicygov.ai`, `congressional-data.spicygov.ai`, `mcp.spicygov.ai`, `spicygov.ai`, `docs.spicygov.ai`). Verified `comments` Iceberg `partition-specs` (`identity(agency_code)`), `POST /api/read` + MCP `catalog_read` on `civictechdc-spicy-regs/comments` with `agency_code=EPA` (`HTTP 200`, `sourceMode: "live_external"`, `shardsRead: 1`, `rowGroupsScanned: 1`, `bytesFetched: 4093109` of `359015920`), MCP `catalog_browse`, and spot-checks across `congressional-tech/committees` and `spicy-regs/members`.
