@@ -1,0 +1,864 @@
+"""Pure admission and result disclosure for native SereneDB search."""
+
+from collections.abc import Mapping
+from copy import deepcopy
+import re
+from typing import Any
+
+from .catalog_access import CatalogError, project_record_by_field_paths, row_identity_names
+from .catalog_query import column_use, defined_column_kind, disclosed_dataset_field_paths
+
+_SOURCE_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
+_SEARCH_SOURCE_MAP = "urn:ddk:search:source-map"
+
+
+def normalize_search_sort(raw_sort: Any) -> str:
+    if raw_sort is None:
+        return "relevance"
+    if isinstance(raw_sort, str):
+        if raw_sort in ("recency", "newest"):
+            return "recency"
+        if raw_sort == "relevance":
+            return raw_sort
+    raise CatalogError("CATALOG-SEARCH-ARGUMENTS", "Search sort must be relevance or recency.")
+
+
+def _catalog_key_identities(catalog, alias):
+    keys = []
+    for identity in catalog.get("identities", ()):
+        if identity.get("dataset") != alias or identity.get("kind") != "key":
+            continue
+        fields = identity.get("fields") or ()
+        if fields and all(
+            field.get("virtual") is False and len(field.get("path") or ()) == 1
+            and isinstance(field["path"][0].get("field"), str) for field in fields
+        ):
+            keys.append([field["path"][0]["field"] for field in fields])
+        else:
+            keys.append(None)
+    return keys
+
+
+def ordered_search_key(catalog, alias, schema):
+    identities = _catalog_key_identities(catalog, alias)
+    if len(identities) == 1 and identities[0]:
+        return identities[0]
+    try:
+        return row_identity_names(schema) or []
+    except (CatalogError, TypeError):
+        return []
+
+
+def resolve_key_disclosure(evidence, target, allowed, key_column):
+    fallback, identities, props, withheld = evidence or ([], [], None, set())
+    ordered = target.get("keyFields", fallback)
+    valid = (
+        bool(ordered) and all(isinstance(name, str) and name and (props is None or name in props) for name in ordered)
+        and len(set(ordered)) == len(ordered)
+    )
+    fields = [(name, (props or {}).get(name)) for name in ordered] if valid else []
+    physical_key = props is not None and "member_key" in props
+    physical_mismatch = physical_key and ordered != ["member_key"]
+    identity_matches = not identities or ordered in identities
+    encoding_matches = target.get("keyEncoding") in (None, "colon") or len(ordered) == 1
+    disclosed = allowed is None or (
+        key_column == "member_key" and bool(target.get("keyFields")) and valid
+        and identity_matches and encoding_matches and not physical_mismatch and "member_key" not in withheld
+        and (not physical_key or "member_key" in allowed) and all(name in allowed for name in ordered)
+    )
+    withheld_names = [*ordered, *fallback, *(field for fields in identities if fields for field in fields)]
+    withheld_fields = [] if disclosed else list(dict.fromkeys(name for name in withheld_names if isinstance(name, str)))
+    return disclosed, [] if physical_mismatch or not encoding_matches else fields, withheld_fields
+
+
+def _returned_record_key(data, source_id):
+    prefix = source_id + ":"
+    identifier = data.get("id")
+    key = data.get("member_key")
+    if not isinstance(key, str):
+        key = identifier.removeprefix(prefix) if isinstance(identifier, str) and identifier.startswith(prefix) else ""
+    if data.get("source_id") != source_id or not key or ("id" in data and identifier != prefix + key):
+        raise CatalogError("CATALOG-SEARCH-ERROR", "SereneDB returned an invalid record identity.")
+    return key
+
+
+def normalize_serenedb_source_id(dataset_alias: str) -> str:
+    """Map a DDK dataset alias (e.g. ``source/regulations-comments``) to a valid SereneDB ``source_id``."""
+    cleaned = re.sub(r"[^a-z0-9_-]+", "-", dataset_alias.lower().replace("/", "--")).strip("-_")
+    if not cleaned or not cleaned[0].isalpha():
+        cleaned = "ds-" + cleaned
+    cleaned = cleaned[:64].rstrip("-_")
+    if not _SOURCE_ID_RE.fullmatch(cleaned):
+        raise CatalogError("CATALOG-SERENEDB-SOURCE-ID", f"Cannot derive valid SereneDB source_id from {dataset_alias!r}")
+    return cleaned
+
+
+def unique_serenedb_source_ids(aliases):
+    sources = {}
+    for alias in aliases:
+        sid = normalize_serenedb_source_id(alias)
+        if sid in sources and sources[sid] != alias:
+            raise CatalogError("CATALOG-SEARCH-CONFIG", f"Conflicting search source mapping {sid!r}.")
+        sources[sid] = alias
+    return sources
+
+
+def decode_member_key(member_key: str, pk_fields: list[tuple[str, str | None]], encoding: str | None = None) -> dict[str, Any]:
+    """Decode a SereneDB ``member_key`` back into a typed DDK primary-key mapping."""
+    if not pk_fields:
+        return {"member_key": member_key}
+    if encoding == "hex":
+        if len(pk_fields) != 1 or not re.fullmatch(r"(?:[0-9a-f]{2})+", member_key):
+            return {"member_key": member_key}
+        if pk_fields[0][1] != "binary":
+            try:
+                member_key = bytes.fromhex(member_key).decode("utf-8")
+            except UnicodeDecodeError:
+                return {"member_key": member_key}
+    parts = member_key.split(":") if len(pk_fields) > 1 and encoding != "raw" else [member_key]
+    if len(parts) != len(pk_fields):
+        return {"member_key": member_key}
+    result: dict[str, Any] = {}
+    for (name, logical_type), raw in zip(pk_fields, parts):
+        if logical_type == "integer" and re.fullmatch(r"-?[0-9]+", raw):
+            digits = raw.removeprefix("-").lstrip("0")
+            if len(digits) > 16:
+                result[name] = raw
+                continue
+            number = int(digits or "0") * (-1 if raw.startswith("-") else 1)
+            if abs(number) <= 2**53 - 1:
+                result[name] = number
+                continue
+        result[name] = raw
+    return result
+
+
+def validate_catalog_metadata(status: int, data: Any) -> dict[str, Any]:
+    def invalid():
+        return CatalogError("CATALOG-SEARCH-UNAVAILABLE", f"SereneDB /v1/catalogs returned unusable metadata (HTTP {status}).")
+
+    def nonblank(value):
+        return isinstance(value, str) and bool(value.strip())
+
+    if (status != 200 or not isinstance(data, dict) or not isinstance(data.get("configVersion"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", data["configVersion"])):
+        raise invalid()
+
+    def fields(key):
+        items = data.get(key)
+        if not isinstance(items, list):
+            raise invalid()
+        names = set()
+        for entry in items:
+            if (
+                not isinstance(entry, dict) or not isinstance(entry.get("name"), str)
+                or not _SOURCE_ID_RE.fullmatch(entry["name"]) or entry["name"] in names
+                or not nonblank(entry.get("column"))
+                or ("expansionColumn" in entry and not nonblank(entry["expansionColumn"]))
+                or ("requiresPrefix" in entry and not isinstance(entry["requiresPrefix"], bool))
+                or ("label" in entry and not isinstance(entry["label"], str))
+            ):
+                raise invalid()
+            names.add(entry["name"])
+        return items
+
+    filter_fields = fields("filterFields")
+    date_fields = fields("dateFields")
+    prepared = data.get("preparedFields")
+    if (not isinstance(prepared, dict) or not isinstance(prepared.get("text"), list)
+            or not all(nonblank(item) for item in prepared["text"])
+            or any(key not in prepared or (prepared[key] is not None and not isinstance(prepared[key], str))
+                   for key in ("key", "title", "url", "identifiers", "date_default"))):
+        raise invalid()
+    if prepared["key"] != "member_key" or (prepared["date_default"] is not None
+                and not any(field["name"] == prepared["date_default"] for field in date_fields)):
+        raise invalid()
+    facet_labels = data.get("facetLabels")
+    if facet_labels is None:
+        facet_labels = {}
+    if not isinstance(facet_labels, dict) or any(
+        not isinstance(labels, dict) or any(not isinstance(label, str) for label in labels.values())
+        for labels in facet_labels.values()
+    ):
+        raise invalid()
+    return {
+        "configVersion": data["configVersion"],
+        "filterFields": filter_fields,
+        "dateFields": date_fields,
+        "facetLabels": facet_labels,
+        "preparedFields": prepared,
+    }
+
+
+def _date_column_allowed(column: str | None, allowed: set[str] | None) -> bool:
+    return column is not None and (allowed is None or column in allowed)
+
+
+def _string_list(value):
+    return isinstance(value, list) and all(isinstance(item, str) and item.strip() for item in value)
+
+
+def resolve_effective_search_sources(catalog, audience):
+    """Use explicit source mappings for public search and derive source IDs for local catalogs."""
+    datasets = [d for d in (catalog.get("datasets") or ()) if isinstance(d, dict) and isinstance(d.get("alias"), str)]
+    targets = {}
+    raw_map = (catalog.get("extensions") or {}).get(_SEARCH_SOURCE_MAP)
+    explicit = isinstance(raw_map, Mapping)
+    if explicit:
+        for sid, raw in raw_map.items():
+            if not isinstance(sid, str) or not _SOURCE_ID_RE.fullmatch(sid):
+                continue
+            entry = {"dataset": raw} if isinstance(raw, str) else raw
+            if not isinstance(entry, Mapping) or not isinstance(entry.get("dataset"), str):
+                continue
+            ref = entry["dataset"].strip()
+            dataset = next((d for d in datasets if ref in (d["alias"], d.get("id"))), None)
+            if not ref or dataset is None:
+                continue
+            if "keyEncoding" in entry and entry["keyEncoding"] not in ("colon", "hex", "raw"):
+                continue
+            if any(key in entry and not _string_list(entry[key]) for key in ("keyFields", "directTextFields")):
+                continue
+            if "snippetSourceFields" in entry:
+                fields = entry["snippetSourceFields"]
+                if not isinstance(fields, Mapping) or not all(_string_list(cols) for cols in fields.values()):
+                    continue
+            allow_snippets = entry.get("allowSnippetFields")
+            targets[sid] = {
+                **entry, "dataset": dataset["alias"],
+                "allowSnippetFields": {
+                    name.strip() for name in allow_snippets if isinstance(name, str) and name.strip()
+                } if isinstance(allow_snippets, list) else set(),
+            }
+    elif audience == "local":
+        targets = {sid: {"dataset": alias} for sid, alias in
+                   unique_serenedb_source_ids(dataset["alias"] for dataset in datasets).items()}
+    return targets, explicit
+
+
+def _build_catalog_maps(
+    catalog: dict[str, Any] | None,
+    audience: str,
+) -> dict[str, Any]:
+    if not isinstance(catalog, dict):
+        return {
+            "source_to_alias": {},
+            "alias_to_source_id": {},
+            "key_evidence": {},
+            "allowed_by_alias": {},
+            "allowed_paths_by_alias": {},
+            "mapped_source_ids": [],
+            "source_targets": {},
+        }
+
+    ext = catalog.get("extensions") or {}
+    asm = ext.get("urn:ddk:catalog:assembly") or {}
+    defs = asm.get("datasetDefinitions") or {}
+    disclosed_paths = asm.get("disclosedDefinitionPaths")
+    has_disclosed_paths = isinstance(disclosed_paths, Mapping)
+    eff_audience = audience or catalog.get("audience", "public")
+
+    source_to_alias: dict[str, str] = {}
+    alias_to_source_id: dict[str, str] = {}
+    key_evidence: dict[str, Any] = {}
+    allowed_by_alias: dict[str, set[str] | None] = {}
+    allowed_paths_by_alias: dict[str, list[list[dict[str, Any]]] | None] = {}
+    mapped_source_ids: dict[str, None] = {}
+    source_targets: dict[str, dict[str, Any]] = {}
+
+    for ds in catalog.get("datasets") or ():
+        if not isinstance(ds, dict) or not isinstance(ds.get("alias"), str):
+            continue
+        alias = ds["alias"]
+        schema = defs.get(alias) or {}
+        if not isinstance(schema, dict):
+            schema = {}
+        withheld: set[str] = set()
+        for src in (ds.get("withheldColumns"), schema.get("withheldColumns")):
+            if isinstance(src, (list, tuple)):
+                for col in src:
+                    if isinstance(col, str) and col:
+                        withheld.add(col)
+
+        props = [p for p in (schema.get("properties") or ()) if isinstance(p, dict) and isinstance(p.get("name"), str)]
+        prop_names = [p["name"] for p in props]
+        prop_set = set(prop_names) if prop_names else None
+        prop_types = {
+            p["name"]: "binary" if re.match(r"(?i)^(?:fixed\[|(?:fixed_size_)?binary\b)", p.get("physicalType") or "")
+            else p.get("logicalType") for p in props
+        }
+
+        if ds.get("disclosure") == "withheld":
+            allowed_paths = []
+        elif eff_audience != "local" or has_disclosed_paths:
+            allowed_paths = disclosed_dataset_field_paths({**catalog, "audience": "public"}, ds)
+        elif not withheld:
+            allowed_paths = None
+        else:
+            allowed_paths = [[{"field": name}] for name in prop_names if name not in withheld]
+
+        allowed_set = None if allowed_paths is None else {
+            prop["name"] for prop in props
+            if column_use(allowed_paths, prop["name"], defined_column_kind(prop)) == "whole"
+        }
+        allowed_by_alias[alias] = allowed_set
+        allowed_paths_by_alias[alias] = allowed_paths
+
+        key_evidence[alias] = (ordered_search_key(catalog, alias, schema), _catalog_key_identities(catalog, alias),
+                               prop_types if prop_set else None, withheld)
+
+    source_targets, _ = resolve_effective_search_sources(catalog, eff_audience)
+    for sid, target in source_targets.items():
+        alias = target["dataset"]
+        source_to_alias[sid] = alias
+        mapped_source_ids[sid] = None
+        alias_to_source_id.setdefault(alias, sid)
+
+    return {
+        "source_to_alias": source_to_alias,
+        "alias_to_source_id": alias_to_source_id,
+        "key_evidence": key_evidence,
+        "allowed_by_alias": allowed_by_alias,
+        "allowed_paths_by_alias": allowed_paths_by_alias,
+        "mapped_source_ids": list(mapped_source_ids),
+        "source_targets": source_targets,
+    }
+
+def _get_allowed(maps, alias, meta=None):
+    paths = maps["allowed_paths_by_alias"].get(alias, [])
+    if paths is None:
+        return None
+    allowed = set(maps["allowed_by_alias"].get(alias, ()))
+    if not paths or not meta:
+        return allowed
+
+    # SpicyEngine registers scalar display fields and dates, and VARCHAR[] filters.
+    prepared = meta.get("preparedFields") or {}
+    native_kinds = {column: "scalar" for column in (
+        *prepared.get("text", ()), prepared.get("title"), prepared.get("url"),
+    ) if column}
+    native_kinds.update((entry["column"], "scalar") for entry in meta.get("dateFields", ()))
+    for entry in meta.get("filterFields", ()):
+        native_kinds[entry["column"]] = "scalar-list"
+        if "expansionColumn" in entry:
+            native_kinds[entry["expansionColumn"]] = "scalar-list"
+    for column, kind in native_kinds.items():
+        if column_use(paths, column, kind) == "whole":
+            allowed.add(column)
+        else:
+            allowed.discard(column)
+    return allowed
+
+
+def _is_single_field_allowed(
+    field_name: str,
+    allowed: set[str] | None,
+    kind: str,
+    meta: Mapping[str, Any],
+) -> bool:
+    if allowed is None:
+        return True
+    meta_list = meta.get("dateFields" if kind == "date" else "filterFields", ())
+    matched = next(
+        (f for f in meta_list if isinstance(f, dict) and f.get("name") == field_name),
+        None,
+    )
+    if matched and isinstance(matched.get("column"), str) and matched["column"]:
+        return matched["column"] in allowed
+    return False
+
+def _resolve_date_column(field_name: str | None, meta: Mapping[str, Any]) -> str | None:
+    return next(
+        (entry["column"] for entry in meta.get("dateFields", ())
+         if entry["name"] == field_name),
+        None,
+    )
+
+def validate_predicates_against_allowed(
+    request: Mapping[str, Any],
+    allowed: set[str] | None,
+    meta: Mapping[str, Any],
+) -> None:
+    date_field = request.get("date_field")
+    if date_field is not None and (meta or allowed is not None) and not _date_column_allowed(
+        _resolve_date_column(date_field, meta), allowed,
+    ):
+        raise CatalogError("CATALOG-SEARCH-ARGUMENTS", f"Date field {date_field!r} is not disclosed in this catalog view.")
+    if date_field is None and (request["sort"] == "recency" or request.get("date_from") or request.get("date_to")):
+        default_date = (meta.get("preparedFields") or {}).get("date_default")
+        if not _date_column_allowed(_resolve_date_column(default_date, meta), allowed):
+            raise CatalogError("CATALOG-SEARCH-ARGUMENTS", "Default date field for this request is not disclosed.")
+    if allowed is None:
+        return
+    raw_filters = request.get("filters")
+    if isinstance(raw_filters, Mapping):
+        for key in raw_filters.keys():
+            if key == "source_id":
+                continue
+            if not isinstance(key, str) or not _is_single_field_allowed(key, allowed, "filter", meta):
+                raise CatalogError(
+                    "CATALOG-SEARCH-ARGUMENTS",
+                    f"Filter field {key!r} is not disclosed in this catalog view.",
+                )
+    missing = request.get("missing_filters")
+    if isinstance(missing, (list, tuple)):
+        for field_name in missing:
+            if not isinstance(field_name, str) or not _is_single_field_allowed(field_name, allowed, "filter", meta):
+                raise CatalogError(
+                    "CATALOG-SEARCH-ARGUMENTS",
+                    f"Missing filter field {field_name!r} is not disclosed in this catalog view.",
+                )
+    descendants = request.get("include_descendants")
+    if isinstance(descendants, (list, tuple)):
+        for field in descendants:
+            entry = next((f for f in meta.get("filterFields", ()) if field == f["name"]), {})
+            expansion = entry.get("expansionColumn")
+            if not isinstance(field, str) or not _is_single_field_allowed(field, allowed, "filter", meta) or (
+                expansion not in allowed
+            ):
+                raise CatalogError("CATALOG-SEARCH-ARGUMENTS", f"Descendant expansion field {field!r} is not disclosed.")
+    identifier = request.get("identifier")
+    prepared = meta.get("preparedFields")
+    if isinstance(identifier, str) and identifier.strip():
+        if (prepared or {}).get("identifiers") not in allowed:
+            raise CatalogError("CATALOG-SEARCH-ARGUMENTS", "Identifier search field is not disclosed.")
+
+def _resolve_source_filter(
+    filters: Any,
+    dataset_source_id: str | None = None,
+) -> tuple[dict[str, Any], str | None]:
+    if filters is not None and not isinstance(filters, Mapping):
+        raise CatalogError("CATALOG-SEARCH-ARGUMENTS", "Search filters must be an object when supplied.")
+    clean_filters: dict[str, Any] = {}
+    filter_sid: str | None = None
+    for key, val in (filters or {}).items():
+        if key == "source_id":
+            if not isinstance(val, list) or len(val) != 1 or not isinstance(val[0], str) or not _SOURCE_ID_RE.fullmatch(val[0]):
+                raise CatalogError(
+                    "CATALOG-SEARCH-ARGUMENTS",
+                    "filters.source_id must be a single non-empty string when supplied.",
+                )
+            filter_sid = val[0]
+            continue
+        clean_filters[key] = deepcopy(val)
+    if dataset_source_id and filter_sid and dataset_source_id != filter_sid:
+        raise CatalogError(
+            "CATALOG-SEARCH-ARGUMENTS",
+            f"Conflicting source_id filter {filter_sid!r} for dataset source {dataset_source_id!r}.",
+        )
+    return clean_filters, dataset_source_id or filter_sid
+
+def _resolve_scope_and_allowed(
+    catalog: dict[str, Any] | None,
+    audience: str,
+    request: Mapping[str, Any],
+    mode: str,
+) -> tuple[dict[str, Any], str | None, str | None, set[str] | None]:
+    maps = _build_catalog_maps(catalog, audience)
+    target_alias: str | None = None
+    dataset_source_id: str | None = None
+    effective_allowed: set[str] | None = None
+
+    raw_filters = request.get("filters")
+    if "filters" in request and not isinstance(raw_filters, Mapping):
+        raise CatalogError("CATALOG-SEARCH-ARGUMENTS", "Search filters must be an object when supplied.")
+    filter_sid: str | None = None
+    if isinstance(raw_filters, Mapping) and "source_id" in raw_filters:
+        src_val = raw_filters["source_id"]
+        if not isinstance(src_val, list) or len(src_val) != 1 or not isinstance(src_val[0], str) or not _SOURCE_ID_RE.fullmatch(src_val[0]):
+            raise CatalogError(
+                "CATALOG-SEARCH-ARGUMENTS",
+                "filters.source_id must be a single non-empty string when supplied.",
+            )
+        filter_sid = src_val[0]
+
+    requested_ds = request.get("dataset")
+    if isinstance(requested_ds, str) and requested_ds:
+        if catalog is not None:
+            matched = next(
+                (
+                    d
+                    for d in (catalog.get("datasets") or ())
+                    if isinstance(d, dict) and (d.get("alias") == requested_ds or d.get("id") == requested_ds)
+                ),
+                None,
+            )
+            if matched is None:
+                raise CatalogError("CATALOG-DATASET-UNKNOWN", f"Unknown or undisclosed dataset {requested_ds!r}.")
+            target_alias = str(matched["alias"])
+            if target_alias not in maps["alias_to_source_id"]:
+                raise CatalogError(
+                    "CATALOG-DATASET-UNKNOWN",
+                    f"Dataset {target_alias!r} is not mapped in the SereneDB search index.",
+                )
+            dataset_source_id = maps["alias_to_source_id"][target_alias]
+            effective_allowed = _get_allowed(maps, target_alias)
+        else:
+            target_alias = requested_ds
+            dataset_source_id = normalize_serenedb_source_id(requested_ds)
+    elif catalog is not None:
+        if filter_sid:
+            alias_from_filter = maps["source_to_alias"].get(filter_sid)
+            if alias_from_filter is None:
+                raise CatalogError("CATALOG-DATASET-UNKNOWN", f"Source {filter_sid!r} is not disclosed in this catalog.")
+            target_alias = alias_from_filter
+            dataset_source_id = filter_sid
+            effective_allowed = _get_allowed(maps, alias_from_filter)
+        else:
+            mapped_sources = maps["mapped_source_ids"]
+            if not mapped_sources:
+                raise CatalogError(
+                    "CATALOG-DATASET-UNKNOWN",
+                    "Catalog does not map any disclosed dataset to SereneDB.",
+                )
+            if len(mapped_sources) == 1:
+                dataset_source_id = mapped_sources[0]
+                target_alias = maps["source_to_alias"].get(dataset_source_id)
+                effective_allowed = _get_allowed(maps, target_alias)
+            else:
+                action = "Facets require" if mode == "facets" else "Search requires"
+                raise CatalogError(
+                    "CATALOG-SEARCH-ARGUMENTS",
+                    f"{action} a dataset selection when the catalog indexes multiple SereneDB sources.",
+                )
+
+    if dataset_source_id and filter_sid and dataset_source_id != filter_sid:
+        raise CatalogError(
+            "CATALOG-SEARCH-ARGUMENTS",
+            f"Conflicting source_id filter {filter_sid!r} for dataset source {dataset_source_id!r}.",
+        )
+
+    return maps, target_alias, dataset_source_id, effective_allowed
+
+def _release_disclosures(catalog: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(catalog, dict):
+        return {}
+    ext = catalog.get("extensions") or {}
+    disclosures: dict[str, Any] = {}
+    if "urn:ddk:source-gaps" in ext:
+        disclosures["sourceGaps"] = deepcopy(ext["urn:ddk:source-gaps"])
+    if "urn:ddk:availability" in ext:
+        disclosures["availability"] = deepcopy(ext["urn:ddk:availability"])
+    return disclosures
+
+def _normalize_search_request(
+    request: dict[str, Any], *, dataset_filter_sid: str | None = None, config_version: str | None = None,
+) -> dict[str, Any]:
+    raw_limit = request.get("limit", 25)
+    if isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or not (1 <= raw_limit <= 50):
+        raise CatalogError("CATALOG-SEARCH-ARGUMENTS", "Search limit must be an integer between 1 and 50.")
+    raw_page = request.get("page", 1)
+    if isinstance(raw_page, bool) or not isinstance(raw_page, int) or raw_page < 1:
+        raise CatalogError("CATALOG-SEARCH-ARGUMENTS", "Search page must be an integer >= 1.")
+    if raw_page * raw_limit > 1000:
+        raise CatalogError("CATALOG-SEARCH-ARGUMENTS", "Search window page * limit cannot exceed 1000.")
+
+    clean_filters, effective_sid = _resolve_source_filter(request.get("filters"), dataset_filter_sid)
+    payload: dict[str, Any] = {
+        "query": str(request.get("query") or ""),
+        "limit": raw_limit,
+        "page": raw_page,
+        "sort": request["sort"],
+        "must": [str(item) for item in (request.get("must") or ())],
+        "matching": str(request.get("matching") or "all"),
+        "date_from": request.get("date_from"),
+        "date_to": request.get("date_to"),
+        "filters": clean_filters,
+    }
+    if effective_sid:
+        payload["source_id"] = effective_sid
+    raw_identifier = request.get("identifier")
+    if isinstance(raw_identifier, str) and raw_identifier.strip():
+        payload["identifier"] = raw_identifier.strip()
+    for optional_key in ("date_field", "include_descendants", "missing_filters", "hybrid"):
+        if optional_key in request and request[optional_key] is not None:
+            payload[optional_key] = deepcopy(request[optional_key])
+    if request.get("configVersion"):
+        payload["configVersion"] = request["configVersion"]
+    elif config_version:
+        payload["configVersion"] = config_version
+    return payload
+
+def _build_facet_inner_request(
+    request: dict[str, Any],
+    dataset_filter_sid: str | None = None,
+) -> dict[str, Any]:
+    clean_filters, effective_sid = _resolve_source_filter(request.get("filters"), dataset_filter_sid)
+    req: dict[str, Any] = {
+        "query": str(request.get("query") or ""),
+        "must": [str(item) for item in (request.get("must") or ())],
+        "matching": str(request.get("matching") or "all"),
+        "date_from": request.get("date_from"),
+        "date_to": request.get("date_to"),
+        "filters": clean_filters,
+    }
+    if effective_sid:
+        req["source_id"] = effective_sid
+    raw_identifier = request.get("identifier")
+    if isinstance(raw_identifier, str) and raw_identifier.strip():
+        req["identifier"] = raw_identifier.strip()
+    for optional_key in ("date_field", "include_descendants", "missing_filters"):
+        if optional_key in request and request[optional_key] is not None:
+            req[optional_key] = deepcopy(request[optional_key])
+    return req
+
+def _build_single_facet_wire(
+    field: str,
+    inner_request: dict[str, Any],
+    request: dict[str, Any],
+    config_version: str | None = None,
+) -> dict[str, Any]:
+    raw_limit = request.get("limit", 25)
+    if isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or raw_limit < 1:
+        raise CatalogError("CATALOG-SEARCH-ARGUMENTS", "Facet limit must be an integer >= 1.")
+    wire: dict[str, Any] = {
+        "field": field,
+        "request": inner_request,
+        "limit": min(raw_limit, 50),
+    }
+    prefix = request.get("prefix")
+    if isinstance(prefix, str) and prefix:
+        wire["prefix"] = prefix
+    after = request.get("after")
+    if isinstance(after, str) and after:
+        wire["after"] = after
+    if request.get("include_values") is not None:
+        wire["include_values"] = bool(request["include_values"])
+    if config_version:
+        wire["configVersion"] = config_version
+    return wire
+
+def _copy_display_fields(
+    raw: Mapping[str, Any], out: dict[str, Any], allowed: set[str], target: Mapping[str, Any], meta: Mapping[str, Any],
+) -> None:
+    prepared = meta.get("preparedFields") or {}
+    title = prepared.get("title")
+    if title and indexed_field_disclosed(title, allowed, target, meta) and "title" in raw:
+        out["title"] = deepcopy(raw["title"])
+    url_column = prepared.get("url")
+    if url_column in allowed:
+        for key in ("url", "source_url"):
+            if key in raw:
+                out[key] = deepcopy(raw[key])
+    default_date = prepared.get("date_default")
+    date_column = _resolve_date_column(default_date, meta)
+    if date_column in allowed and "publication_date" in raw:
+        out["publication_date"] = deepcopy(raw["publication_date"])
+
+def sanitize_search_hit(
+    raw_hit: Mapping[str, Any],
+    allowed: set[str] | None,
+    target: Mapping[str, Any],
+    pk_disclosed: bool,
+    locator: dict[str, Any] | None,
+    meta: Mapping[str, Any],
+) -> dict[str, Any]:
+    if allowed is None:
+        out = deepcopy(dict(raw_hit))
+        if locator is not None:
+            out["locator"] = locator
+        return out
+    prepared = meta.get("preparedFields") or {}
+    url_disclosed = prepared.get("url") in allowed
+    source_snippet = raw_hit.get("snippet")
+    snip = None
+    if isinstance(source_snippet, dict):
+        field = source_snippet.get("field")
+        sources = [*prepared.get("text", ())]
+        if prepared.get("title"):
+            sources.append(prepared["title"])
+        # Only the first prepared source can also label a COALESCE fallback.
+        contributors = sources if sources and field == sources[0] else [field]
+        constituents = target.get("snippetSourceFields") or {}
+        redacted_snippet = field not in sources or not all(
+            indexed_field_disclosed(source, allowed, target, meta)
+            # The publisher can explicitly disclose a prepared body without a row field.
+            or ((source == "body" or source in allowed) and source not in constituents
+                and source in target.get("allowSnippetFields", ()))
+            for source in contributors
+        )
+        if redacted_snippet:
+            snip = {"text": "", "highlights": [], "redacted": True}
+        else:
+            keys = ("text", "field", "spans", "highlights")
+            snip = {key: deepcopy(source_snippet[key]) for key in keys if key in source_snippet}
+
+    facets = raw_hit.get("facets")
+    clean_facets = (
+        {k: deepcopy(v) for k, v in facets.items() if _is_single_field_allowed(k, allowed, "filter", meta)}
+        if isinstance(facets, dict)
+        else None
+    )
+    dates = raw_hit.get("dates")
+    clean_dates = (
+        {k: deepcopy(v) for k, v in dates.items() if _is_single_field_allowed(k, allowed, "date", meta)}
+        if isinstance(dates, dict)
+        else None
+    )
+
+    safe_hit: dict[str, Any] = {}
+    keys = ["source_id"]
+    title = prepared.get("title")
+    if title and indexed_field_disclosed(title, allowed, target, meta) and url_disclosed:
+        keys.append("display_truncated")
+    if pk_disclosed:
+        keys.extend(("id", "member_key"))
+        if isinstance(raw_hit.get("record"), str):
+            keys.append("record")
+    _copy_display_fields(raw_hit, safe_hit, allowed, target, meta)
+    for key in keys:
+        if key in raw_hit:
+            safe_hit[key] = deepcopy(raw_hit[key])
+    if clean_facets is not None:
+        safe_hit["facets"] = clean_facets
+    if clean_dates is not None:
+        safe_hit["dates"] = clean_dates
+    if snip is not None:
+        safe_hit["snippet"] = snip
+    if locator is not None:
+        safe_hit["locator"] = locator
+    return safe_hit
+
+def indexed_field_disclosed(field, allowed, target, meta):
+    # Prepared values with declared constituents require grants for each source column.
+    constituents = target.get("snippetSourceFields") or {}
+    if field in constituents:
+        return bool(constituents[field]) and all(column in allowed for column in constituents[field])
+    prepared = meta.get("preparedFields") or {}
+    return field in allowed and (
+        field == prepared.get("title")
+        or (field in target.get("directTextFields", ()) and field in prepared.get("text", ()))
+    )
+
+
+def sanitize_search_record(
+    raw_data, sid, member_key, allowed, allowed_paths, target, pk_disclosed, withheld_key_fields, locator, meta,
+):
+    if allowed_paths is None:
+        out = deepcopy(raw_data)
+        if locator is not None:
+            out["locator"] = locator
+        out["status"] = "succeeded"
+        return out
+
+    safe_out: dict[str, Any] = {"status": "succeeded"}
+    keys = ["source_id"]
+    if pk_disclosed:
+        safe_out["id"] = raw_data.get("id", f"{sid}:{member_key}")
+        safe_out["member_key"] = member_key
+    for key in keys:
+        if key in raw_data:
+            safe_out[key] = deepcopy(raw_data[key])
+    _copy_display_fields(raw_data, safe_out, allowed or set(), target, meta)
+    record_paths = []
+    prepared = meta.get("preparedFields") or {}
+    for path in allowed_paths:
+        field = path[0]["field"]
+        if not pk_disclosed and (field == "member_key" or field in withheld_key_fields):
+            continue
+        indexed = (field == prepared.get("title") or field in prepared.get("text", ())
+                   or field in (target.get("snippetSourceFields") or {}))
+        if not indexed or indexed_field_disclosed(field, allowed or set(), target, meta):
+            record_paths.append(path)
+    for key in ("record", "values"):
+        if isinstance(raw_data.get(key), dict):
+            projected = project_record_by_field_paths(raw_data[key], record_paths)
+            if pk_disclosed:
+                safe_out[key] = projected
+            else:
+                safe_out.setdefault("values", {}).update(projected)
+    if locator is not None:
+        safe_out["locator"] = locator
+    return safe_out
+
+
+def sanitize_search_results(raw_results, source_id, target_alias, maps, scoped, meta):
+    redacted_hits: list[dict[str, Any]] = []
+    allowed = _get_allowed(maps, target_alias, meta) if scoped else None
+    for raw_hit in raw_results or ():
+        if not isinstance(raw_hit, dict):
+            continue
+        sid = raw_hit.get("source_id")
+        if source_id and sid != source_id:
+            continue
+        mk = str(raw_hit.get("member_key") or "")
+        if scoped:
+            alias = maps["source_to_alias"].get(sid) if isinstance(sid, str) else None
+            if alias is None or alias != target_alias:
+                # Undisclosed or foreign dataset in shared SereneDB instance
+                continue
+            target = maps["source_targets"].get(sid, {})
+            pk_disclosed, key_fields, _ = resolve_key_disclosure(
+                maps["key_evidence"].get(alias), target, allowed, (meta.get("preparedFields") or {}).get("key"),
+            )
+            locator = {
+                "dataset": alias,
+                **({"primaryKey": decode_member_key(mk, key_fields, target.get("keyEncoding"))} if pk_disclosed else {}),
+                "versionId": None,
+            }
+            redacted_hits.append(sanitize_search_hit(
+                raw_hit, allowed, target, pk_disclosed, locator, meta,
+            ))
+        else:
+            redacted_hits.append(sanitize_search_hit(raw_hit, None, {}, True, None, meta))
+
+    return redacted_hits
+
+
+MAX_FACET_FIELDS = 16
+
+
+def admitted_facet_fields(request, explicit_field, allowed, meta):
+    def facet_allowed(field: str) -> bool:
+        kind = "date" if any(
+            field == entry["name"] for entry in meta.get("dateFields", ())
+        ) else "filter"
+        return _is_single_field_allowed(field, allowed, kind, meta)
+
+    if explicit_field:
+        if not facet_allowed(explicit_field):
+            raise CatalogError("CATALOG-SEARCH-ARGUMENTS", f"Facet field {explicit_field!r} is not disclosed in this catalog view.")
+        return [explicit_field]
+    raw_prefix = request.get("prefix")
+    prefix_ok = isinstance(raw_prefix, str) and len(raw_prefix.strip()) >= 2
+    return list(dict.fromkeys(
+        entry["name"] for entry in meta.get("filterFields", ())
+        if (not entry.get("requiresPrefix") or prefix_ok) and facet_allowed(entry["name"])
+    ))[:MAX_FACET_FIELDS]
+
+
+def resolve_record_scope(record_id, catalog, audience):
+    if not _SOURCE_ID_RE.fullmatch(record_id.partition(":")[0]) or ":" not in record_id:
+        raise CatalogError("CATALOG-SEARCH-RECORD-ID", "SereneDB record ID must have shape 'source_id:member_key'.")
+    sid = record_id.partition(":")[0]
+    maps = _build_catalog_maps(catalog, audience)
+    alias = maps["source_to_alias"].get(sid)
+    if catalog is not None and alias is None:
+        raise CatalogError("CATALOG-DATASET-UNKNOWN", "Record belongs to an undisclosed dataset.")
+    allowed = _get_allowed(maps, alias) if catalog is not None else None
+    allowed_paths = maps["allowed_paths_by_alias"].get(alias, []) if catalog is not None else None
+    return allowed, allowed_paths, alias, maps, sid
+
+
+def record_key_disclosure(scope, meta):
+    allowed, _, alias, maps, sid = scope
+    target = maps["source_targets"].get(sid, {})
+    return resolve_key_disclosure(maps["key_evidence"].get(alias), target, allowed, (meta.get("preparedFields") or {}).get("key"))
+
+
+def project_search_record(data, scope, key, meta):
+    allowed, allowed_paths, alias, maps, sid = scope
+    target = maps["source_targets"].get(sid, {})
+    pk_disclosed, key_fields, withheld_key_fields = key
+    mk = _returned_record_key(data, sid)
+    locator = (
+        {
+            "dataset": alias,
+            **({"primaryKey": decode_member_key(mk, key_fields, target.get("keyEncoding"))} if pk_disclosed else {}),
+            "versionId": None,
+        }
+        if alias is not None
+        else None
+    )
+
+    return sanitize_search_record(data, sid, mk, allowed, allowed_paths, target, pk_disclosed, withheld_key_fields, locator, meta)

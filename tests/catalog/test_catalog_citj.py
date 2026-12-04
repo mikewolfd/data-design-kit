@@ -610,7 +610,7 @@ def test_catalog_mcp_server_rpc_lifecycle(partitioned_catalog, adapter):
 
     tools = mcp.handle_rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
     assert [t["name"] for t in tools["result"]["tools"]] == [
-        "catalog_browse", "catalog_read", "catalog_query", "catalog_row_action",
+        "catalog_browse", "catalog_read", "catalog_query", "catalog_row_action", "catalog_ontology",
     ]
 
     browse = mcp.handle_rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "catalog_browse", "arguments": {}}})

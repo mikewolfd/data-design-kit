@@ -1,3 +1,4 @@
+import { columnUse, definedColumnKind, disclosedDatasetColumns, enforceReadDisclosure, fixtureColumnKind, omitExactColumns, projectExactRow, projectExactRowByFieldPaths, withheldDatasetColumns } from './read-disclosure';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
   compareExactNumbers,
@@ -52,24 +53,18 @@ import {
   checkedFilters,
   checkedReadBinding as checkedBinding,
   checkedSort,
-  disclosedDatasetColumns,
   emptyReadResult as empty,
-  enforceColumnDisclosure,
-  omitExactColumns,
   pageLimit,
   parsePointLookupInput,
-  projectExactRow,
   resultBudget,
   rowColumns,
   type StructuredFilterOp,
   type StructuredFilterSpec,
   type StructuredSortSpec,
   TRANSPORT,
-  withheldDatasetColumns,
 } from './shared';
 
 export type { StructuredFilterOp, StructuredFilterSpec, StructuredSortSpec };
-export { disclosedDatasetColumns };
 
 /** Native owners implement only these reads. No scheduler, selection or runtime SDK lives here. */
 export type ReadOutcome =
@@ -96,6 +91,7 @@ export type ExtendedSqlRequest = SqlRequest & {
 export interface OwnerReader {
   supportedDatasetIds?: readonly string[];
   supportsStructuredRead?: boolean;
+  checksPhysicalPredicateColumns?: boolean;
   description?: string;
   read(input: {
     snapshot: CatalogSnapshot;
@@ -270,6 +266,19 @@ function sameBinding(actual: ExactBinding, expected: ExactBinding): boolean {
     actual.releaseId === expected.releaseId
   );
 }
+const PUBLIC_READ_DETAIL_KEYS = new Set([
+  'kind', 'scope', 'consumed', 'offset', 'totalRows', 'rowPositions', 'shardCount', 'shards',
+  'releaseId', 'file', 'originalManifest', 'localCatalogHandoff', 'ownerModule',
+  'outcome', 'telemetry', 'engine',
+]);
+
+function readEvidenceDetails(details: ExactObject | undefined, restricted: boolean) {
+  if (details === undefined) return {};
+  return { details: restricted
+    ? Object.fromEntries(exactObjectEntries(details).filter(([key]) => PUBLIC_READ_DETAIL_KEYS.has(key)))
+    : details };
+}
+
 function validatePage(
   page: {
     rows: ExactObject[];
@@ -507,6 +516,7 @@ export class CatalogAccess {
       ...snapshot,
       capabilities: {
         read: Boolean(owner?.reader),
+        structuredRead: Boolean(owner?.reader?.supportsStructuredRead),
         query: Boolean(owner?.query),
         ...(owner?.sql ? { sql: true } : {}),
         ...(owner?.evidence ? { evidence: true } : {}),
@@ -531,8 +541,8 @@ export class CatalogAccess {
     };
   }
   /** The same explicit adapter registry controls both UI capabilities and API access. */
-  async snapshot(id: string): Promise<CatalogSnapshot> {
-    return this.capabilities(await this.store.snapshot(id));
+  async snapshot(id: string, signal?: AbortSignal): Promise<CatalogSnapshot> {
+    return this.capabilities(await this.store.snapshot(id, signal));
   }
   /** Retrieve bounded source gaps for this catalog without scanning corpus rows. */
   async sourceGaps(
@@ -925,7 +935,7 @@ export class CatalogAccess {
       fail('invalid_filter', 'pointLookup requires key filter predicates.');
     }
 
-    const { disclosedCols, withheldSet, emptyRefusal } = enforceColumnDisclosure(
+    const { disclosedCols, withheldSet, emptyRefusal, allowedPaths, datasetDefinition } = enforceReadDisclosure(
       snapshot,
       binding.datasetId,
       reqColumns,
@@ -999,8 +1009,26 @@ export class CatalogAccess {
     };
     if ((request.filter || hasStructured) && reader === this.fixture) {
       const rows = await this.fixture.all(loaded, binding, deadline);
+      const predicateColumns = new Set([...reqFilters, ...(reqSort ?? [])].map(({ column }) => column));
+      const legacyStep = request.filter?.path[0];
+      if (request.filter?.path.length === 1 && legacyStep && 'field' in legacyStep) predicateColumns.add(legacyStep.field);
+      for (const column of predicateColumns) {
+        const declared = definedColumnKind(datasetDefinition?.properties?.find((field) => field.name === column));
+        const kinds = new Set(rows.flatMap((row) => {
+          const value = exactObjectField(row, column);
+          return value == null ? [] : [fixtureColumnKind(value, declared)];
+        }));
+        const kind = kinds.size > 1 ? 'composite' : kinds.values().next().value ?? declared;
+        if (allowedPaths && columnUse(allowedPaths, column, kind) !== 'whole') {
+          fail('disclosure_refused', 'Filter and sort columns require a fully disclosed value.', 403);
+        }
+        if (kind !== 'scalar') fail('invalid_filter', 'Filter and sort columns must be scalar.', 400);
+      }
       let matches = rows
-        .map((row, index) => ({ row, index }))
+        .map((row, index) => ({
+          row: allowedPaths === undefined ? row : projectExactRowByFieldPaths(row, allowedPaths, datasetDefinition),
+          index,
+        }))
         .filter((item) => {
           if (
             request.filter &&
@@ -1040,7 +1068,7 @@ export class CatalogAccess {
       } else {
         const selected = matches.slice(offset, offset + limit);
         page = {
-          rows: selected.map((item) => projectExactRow(item.row, effectiveColumns)),
+          rows: selected.map((item) => item.row),
           rowPositions: reqSort?.length
             ? selected.map((_, idx) => offset + idx)
             : selected.map((item) => item.index),
@@ -1063,6 +1091,10 @@ export class CatalogAccess {
           'refused',
           'This owner adapter has not declared support for structured filters, projection, or sorting.',
         );
+      if (allowedPaths !== undefined && (reqFilters.length || reqSort?.length) &&
+          reader.checksPhysicalPredicateColumns !== true) {
+        fail('disclosure_refused', 'Public filters and sorts require a reader that checks physical columns.', 403);
+      }
       if (reader === this.fixture)
         page = await this.fixture.read({ snapshot, binding, offset, limit, deadline });
       else {
@@ -1103,11 +1135,6 @@ export class CatalogAccess {
         }
       }
     }
-    if (effectiveColumns && page.rows.length > 0) {
-      page = { ...page, rows: page.rows.map((r) => projectExactRow(r, effectiveColumns)) };
-    } else if (withheldSet.size > 0 && page.rows.length > 0) {
-      page = { ...page, rows: page.rows.map((r) => omitExactColumns(r, withheldSet)) };
-    }
     if (page.outcome === 'incomplete' || page.outcome === 'interrupted') {
       return {
         ...empty(binding, 'unknown', page.reason ?? 'The bounded read did not complete.'),
@@ -1118,7 +1145,7 @@ export class CatalogAccess {
               readEvidence: {
                 kind: reader === this.fixture ? 'fixture' : 'owner',
                 consumed: page.consumed,
-                details: page.details,
+                ...readEvidenceDetails(page.details, allowedPaths !== undefined),
               },
             }
           : {}),
@@ -1142,7 +1169,7 @@ export class CatalogAccess {
           kind: reader === this.fixture ? 'fixture' : 'owner',
           consumed: page.consumed,
           ...(page.record ? { record: page.record } : {}),
-          ...(page.details !== undefined ? { details: page.details } : {}),
+          ...readEvidenceDetails(page.details, allowedPaths !== undefined),
         },
         ...(checked.release ? { release: checked.release } : {}),
       });
@@ -1154,6 +1181,14 @@ export class CatalogAccess {
         'The owner receipt does not identify the exact requested input.',
         409,
       );
+    if (allowedPaths !== undefined && !(reader === this.fixture && (request.filter || hasStructured))) {
+      page = { ...page, rows: page.rows.map((row) => projectExactRowByFieldPaths(row, allowedPaths, datasetDefinition)) };
+    }
+    if (effectiveColumns && page.rows.length > 0) {
+      page = { ...page, rows: page.rows.map((r) => projectExactRow(r, effectiveColumns)) };
+    } else if (withheldSet.size > 0 && page.rows.length > 0) {
+      page = { ...page, rows: page.rows.map((r) => omitExactColumns(r, withheldSet)) };
+    }
     const continuation =
       page.total !== undefined
         ? offset + page.rows.length < page.total
@@ -1197,7 +1232,7 @@ export class CatalogAccess {
         kind: reader === this.fixture ? 'fixture' : 'owner',
         consumed: page.consumed,
         ...(page.record ? { record: page.record } : {}),
-        ...(details !== undefined ? { details } : {}),
+        ...readEvidenceDetails(details, allowedPaths !== undefined),
       },
       ...(checked.release ? { release: checked.release } : {}),
     });
@@ -1240,24 +1275,23 @@ export class CatalogAccess {
     for (const [alias, binding] of Object.entries(request.bindings)) {
       const checked = checkedBinding(snapshot, binding);
       if (checked.refusal) return { ...checked.refusal, bindings: request.bindings };
-      const disclosedCols = disclosedDatasetColumns(snapshot, binding.datasetId);
+      const disclosedCols = disclosedDatasetColumns(snapshot, binding.datasetId, true);
       const withheldSet = withheldDatasetColumns(snapshot, binding.datasetId);
       const reqCols = request.columnsByBinding
         ? checkedColumns(request.columnsByBinding[alias])
         : undefined;
       if (disclosedCols !== undefined) {
-        if (disclosedCols.length === 0) {
+        if (disclosedCols.size === 0) {
           fail(
             'disclosure_refused',
             `Dataset ${alias} has no disclosed columns available for SQL querying.`,
             403,
           );
         }
-        const allowedSet = new Set(disclosedCols);
-        if (reqCols && reqCols.some((c) => !allowedSet.has(c))) {
+        if (reqCols && reqCols.some((c) => !disclosedCols.has(c))) {
           fail('disclosure_refused', 'Requested SQL column is withheld from this catalog view.', 403);
         }
-        columnsByBinding[alias] = reqCols ?? disclosedCols;
+        columnsByBinding[alias] = reqCols ?? [...disclosedCols];
       } else if (withheldSet.size > 0 && reqCols) {
         if (reqCols.some((c) => withheldSet.has(c))) {
           fail('disclosure_refused', 'Requested SQL column is withheld from this catalog view.', 403);

@@ -25,6 +25,10 @@ import {
 import { Badge, Facts, Notice, Raw, RecordLink, Section, BlankValuesHelp } from './Primitives';
 import { enumLabel, formatLabel, isRecordResource } from '../lib/content';
 import { getSnapshotIndex } from '../lib/snapshot-index';
+import {
+  otherStackOccurrencesForConcept,
+  type CrossStackOntology,
+} from '../lib/ontology';
 import { ResultTable } from './DataPanel';
 import { EvidenceRecord } from './EvidenceRecord';
 import { exactEqual } from '../domain/exact';
@@ -103,17 +107,29 @@ function RelationshipAssessment({
 function resolvePeer(
   snapshot: CatalogSnapshot,
   catalogs: readonly CatalogSummary[] | undefined,
+  ontology: CrossStackOntology | undefined,
   peerAlias: string,
 ) {
   const peerImport = snapshot.catalog.imports?.[peerAlias];
-  const peerCatalog = catalogs?.find(
-    (entry) =>
-      entry.id !== snapshot.id &&
-      ((peerImport?.id && (entry.catalogId === peerImport.id || entry.id === peerImport.id)) ||
-        entry.id === peerAlias),
+  const verified = peerImport && ontology?.imports.find((entry) =>
+    entry.fromCatalogId === snapshot.id &&
+    entry.peerAlias === peerAlias &&
+    entry.audience === peerImport.audience &&
+    entry.lockSha256 === peerImport.lockSha256 &&
+    entry.resolved && entry.catalogSha256,
   );
+  const target = catalogs?.find((entry) => entry.id === verified?.toCatalogId);
+  const peerCatalog = verified?.catalogSha256 && ontology?.catalogs.some((entry) =>
+    entry.id === verified.toCatalogId && entry.catalogId === peerImport?.id && entry.audience === peerImport?.audience,
+  ) ? {
+    id: verified.toCatalogId,
+    title: target?.title ?? peerAlias,
+    catalogSha256: verified.catalogSha256,
+  } : undefined;
   return { peerImport, peerCatalog };
 }
+
+type PeerNavigation = (catalogId: string, datasetId: string, tab?: 'Overview' | 'Connections', digest?: string) => void;
 
 function Recipe({
   recipe,
@@ -121,6 +137,7 @@ function Recipe({
   version,
   dataset,
   catalogs,
+  crossOntology,
   onNavigateCatalog,
   active = true,
 }: {
@@ -130,7 +147,8 @@ function Recipe({
   version?: CatalogVersion;
   dataset: CatalogDataset;
   catalogs?: readonly CatalogSummary[];
-  onNavigateCatalog?: (catalogId: string, datasetId: string) => void;
+  crossOntology?: CrossStackOntology;
+  onNavigateCatalog?: PeerNavigation;
 }) {
   const [parameters, setParameters] = useState<Record<string, string>>({});
   const [releaseId, setRelease] = useState('');
@@ -345,7 +363,7 @@ function Recipe({
             'Datasets used',
             Object.entries(recipe.inputs).map(([name, spec]) => {
               if (typeof spec !== 'string') {
-                const { peerImport, peerCatalog } = resolvePeer(snapshot, catalogs, spec.catalog);
+                const { peerImport, peerCatalog } = resolvePeer(snapshot, catalogs, crossOntology, spec.catalog);
                 return (
                   <span className="subline" key={name}>
                     <code>{name}</code> →{' '}
@@ -355,11 +373,11 @@ function Recipe({
                     </Badge>{' '}
                     {peerCatalog ? (
                       <a
-                        href={`/?catalog=${encodeURIComponent(peerCatalog.id)}&dataset=${encodeURIComponent(spec.dataset)}&tab=Overview`}
+                        href={`/?catalog=${encodeURIComponent(peerCatalog.id)}&dataset=${encodeURIComponent(spec.dataset)}&tab=Overview&snapshot=${encodeURIComponent(peerCatalog.catalogSha256)}`}
                         onClick={(e) => {
                           if (onNavigateCatalog) {
                             e.preventDefault();
-                            onNavigateCatalog(peerCatalog.id, spec.dataset);
+                            onNavigateCatalog(peerCatalog.id, spec.dataset, 'Overview', peerCatalog.catalogSha256);
                           }
                         }}
                       >
@@ -743,7 +761,7 @@ export function Connections({
   version?: CatalogVersion;
   onNavigate: (id: string, versionId?: string, releaseId?: string) => void;
   catalogs?: readonly CatalogSummary[];
-  onNavigateCatalog?: (catalogId: string, datasetId: string) => void;
+  onNavigateCatalog?: PeerNavigation;
   releaseId?: string;
   focusedRecipeId?: string;
   active?: boolean;
@@ -762,6 +780,20 @@ export function Connections({
   const recipes = snapIdx.recipesForDataset(dataset);
   const assembly = objectOf(snapshot.catalog.extensions?.['urn:ddk:catalog:assembly']);
   const assessmentScope = objectOf(assembly.relationshipAssessmentScope);
+  const [crossOntology, setCrossOntology] = useState<CrossStackOntology>();
+  useEffect(() => {
+    setCrossOntology(undefined);
+    if (!active || (!concepts.length && !Object.keys(snapshot.catalog.imports ?? {}).length)) return;
+    const abort = new AbortController();
+    request<CrossStackOntology>('/api/ontology', abort.signal)
+      .then((res) => {
+        if (!abort.signal.aborted) setCrossOntology(res);
+      })
+      .catch(() => {
+        // Best-effort cross-stack enrichment; local concept card still renders cleanly.
+      });
+    return () => abort.abort();
+  }, [snapshot.id, snapshot.identity.catalogSha256, concepts.length, active]);
   return (
     <>
       <Section
@@ -785,7 +817,7 @@ export function Connections({
           relationships.map((r) => {
             const outgoing = r.source.dataset === dataset.alias || r.source.dataset === dataset.id;
             const peerAlias = outgoing && !r.target.external ? r.target.catalog : undefined;
-            const peerInfo = peerAlias ? resolvePeer(snapshot, catalogs, peerAlias) : undefined;
+            const peerInfo = peerAlias ? resolvePeer(snapshot, catalogs, crossOntology, peerAlias) : undefined;
             const otherAlias = outgoing ? r.target.dataset : r.source.dataset;
             const target = peerAlias ? undefined : snapIdx.datasetByRef(otherAlias);
             const release = releaseId ? snapIdx.releasesById.get(releaseId) : undefined;
@@ -814,11 +846,11 @@ export function Connections({
                       {peerInfo?.peerCatalog && r.target.dataset ? (
                         <a
                           className="peer-catalog-jump"
-                          href={`/?catalog=${encodeURIComponent(peerInfo.peerCatalog.id)}&dataset=${encodeURIComponent(r.target.dataset)}&tab=Overview`}
+                          href={`/?catalog=${encodeURIComponent(peerInfo.peerCatalog.id)}&dataset=${encodeURIComponent(r.target.dataset)}&tab=Overview&snapshot=${encodeURIComponent(peerInfo.peerCatalog.catalogSha256)}`}
                           onClick={(e) => {
                             if (onNavigateCatalog) {
                               e.preventDefault();
-                              onNavigateCatalog(peerInfo.peerCatalog!.id, r.target.dataset!);
+                              onNavigateCatalog(peerInfo.peerCatalog!.id, r.target.dataset!, 'Overview', peerInfo.peerCatalog!.catalogSha256);
                             }
                           }}
                         >
@@ -1007,6 +1039,9 @@ export function Connections({
           </p>
           {concepts.map((concept) => {
             const matches = [...(concept.exactMatch ?? []), ...(concept.closeMatch ?? [])];
+            const peerOccurrences = crossOntology
+              ? otherStackOccurrencesForConcept(crossOntology, concept.concept, snapshot.id)
+              : [];
             return (
               <article className="relationship concept-card" key={concept.concept}>
                 <div className="relationship-route">
@@ -1061,6 +1096,7 @@ export function Connections({
                       const { peerImport, peerCatalog } = resolvePeer(
                         snapshot,
                         catalogs,
+                        crossOntology,
                         field.catalog,
                       );
                       return (
@@ -1072,11 +1108,11 @@ export function Connections({
                           {peerCatalog ? (
                             <a
                               className="peer-catalog-jump"
-                              href={`/?catalog=${encodeURIComponent(peerCatalog.id)}&dataset=${encodeURIComponent(field.dataset)}&tab=Overview`}
+                              href={`/?catalog=${encodeURIComponent(peerCatalog.id)}&dataset=${encodeURIComponent(field.dataset)}&tab=Overview&snapshot=${encodeURIComponent(peerCatalog.catalogSha256)}`}
                               onClick={(e) => {
                                 if (onNavigateCatalog) {
                                   e.preventDefault();
-                                  onNavigateCatalog(peerCatalog.id, field.dataset);
+                                  onNavigateCatalog(peerCatalog.id, field.dataset, 'Overview', peerCatalog.catalogSha256);
                                 }
                               }}
                             >
@@ -1110,6 +1146,44 @@ export function Connections({
                     );
                   })}
                 </ul>
+                {peerOccurrences.length > 0 && (
+                  <div className="peer-concept-links" style={{ marginTop: '0.5rem' }}>
+                    <p className="muted" style={{ marginBottom: '0.25rem' }}>
+                      <strong>Also appears in other stacks</strong>
+                    </p>
+                    <ul>
+                      {peerOccurrences.map((occ, occIdx) => (
+                        <li key={`other:${occ.catalogId}:${occ.dataset}:${occ.fieldPath}:${occIdx}`}>
+                          <Badge status={occ.resolved ? 'available' : 'unknown'}>
+                            {occ.catalogTitle}
+                          </Badge>{' '}
+                          {occ.resolved && occ.catalogSha256 ? (
+                            <a
+                              className="peer-catalog-jump"
+                              href={`/?catalog=${encodeURIComponent(occ.catalogId)}&dataset=${encodeURIComponent(occ.datasetId ?? occ.dataset)}&tab=Connections${occ.catalogSha256 ? `&snapshot=${encodeURIComponent(occ.catalogSha256)}` : ''}`}
+                              onClick={(e) => {
+                                if (onNavigateCatalog) {
+                                  e.preventDefault();
+                                  onNavigateCatalog(
+                                    occ.catalogId,
+                                    occ.datasetId ?? occ.dataset,
+                                    'Connections',
+                                    occ.catalogSha256,
+                                  );
+                                }
+                              }}
+                            >
+                              {occ.datasetTitle ?? occ.dataset} ↗
+                            </a>
+                          ) : (
+                            <code>{occ.dataset}</code>
+                          )}{' '}
+                          · <code>{occ.fieldPath}</code>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </article>
             );
           })}
@@ -1147,6 +1221,7 @@ export function Connections({
               version={version}
               dataset={dataset}
               catalogs={catalogs}
+              crossOntology={crossOntology}
               onNavigateCatalog={onNavigateCatalog}
             />
           ))

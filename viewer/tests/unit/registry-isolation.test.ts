@@ -318,7 +318,7 @@ test('public mode: owner config attaches no owner adapters and independent catal
           {
             id: 'catalog-pub-missing-bin',
             directory: resolve('fixtures/grants'),
-            lockSha256: '38012075f96f84c8f5db64e629e4654b395670c948c464c3f38c2e5505929f76',
+            lockSha256: fixturePins.find((pin) => pin.id === 'grants')!.lockSha256,
             docspecBinary: absentBinary,
             permittedRoots: [resolve('fixtures/grants')],
           },
@@ -484,7 +484,7 @@ test('local mode: omitted docspecBinary with absent default/env binary records u
   try {
     const configPath = join(tmp, 'owners.json');
     const grantsDir = resolve(process.cwd(), 'fixtures/grants');
-    const grantsLockSha = '38012075f96f84c8f5db64e629e4654b395670c948c464c3f38c2e5505929f76';
+    const grantsLockSha = fixturePins.find((pin) => pin.id === 'grants')!.lockSha256;
     await writeFile(
       configPath,
       JSON.stringify({
@@ -526,7 +526,7 @@ test('end-to-end registry: local_with_missing_owner leaves registry loaded and i
           {
             id: 'unavailable-owner',
             directory: grantsDir,
-            lockSha256: '38012075f96f84c8f5db64e629e4654b395670c948c464c3f38c2e5505929f76',
+            lockSha256: fixturePins.find((pin) => pin.id === 'grants')!.lockSha256,
             docspecBinary: join(tmp, 'deliberately-absent-docspec'),
             permittedRoots: [grantsDir],
           },

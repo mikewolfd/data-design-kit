@@ -2,10 +2,10 @@
 export const fixturePins = [
   {
     "id": "watershed",
-    "lockSha256": "2ebbc353b92b2c3cb3788feec133cabb570da5def76cb9662cb133a3bda6fa8c"
+    "lockSha256": "c460d1ae017de8f560cbd6d950d6c4a48863ee19442eaeb12f24eb80bba77d4a"
   },
   {
     "id": "grants",
-    "lockSha256": "38012075f96f84c8f5db64e629e4654b395670c948c464c3f38c2e5505929f76"
+    "lockSha256": "81d71b0b2aea7cb98a9735e20490029aef8bc7930fef195031699f560d820c8b"
   }
 ] as const;

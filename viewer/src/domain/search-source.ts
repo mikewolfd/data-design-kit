@@ -1,0 +1,108 @@
+import type { Catalog, CatalogAudience, CatalogSnapshot, SearchSourceMapTarget } from './types';
+
+/** Native spicyengine source IDs and prepared-field wire names use this grammar. */
+export const SOURCE_ID_RE = /^[a-z][a-z0-9_-]{0,63}(?![\s\S])/;
+
+export const SEARCH_SOURCE_MAP = 'urn:ddk:search:source-map';
+
+function stringList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string' && item.trim());
+}
+
+export function parseSearchSourceTarget(value: unknown): SearchSourceMapTarget | undefined {
+  const entry = typeof value === 'string' ? { dataset: value } : value as SearchSourceMapTarget | null;
+  if (typeof entry?.dataset !== 'string' || !entry.dataset.trim()) return undefined;
+  const { keyFields, keyEncoding, snippetSourceFields, allowSnippetFields, directTextFields } = entry;
+  if (keyEncoding !== undefined && !['colon', 'hex', 'raw'].includes(keyEncoding)) return undefined;
+  if (directTextFields !== undefined && !stringList(directTextFields)) return undefined;
+  if (keyFields !== undefined && !stringList(keyFields)) return undefined;
+  if (snippetSourceFields !== undefined && (!snippetSourceFields || typeof snippetSourceFields !== 'object' ||
+      Array.isArray(snippetSourceFields) || !Object.values(snippetSourceFields).every(stringList))) return undefined;
+  return {
+    dataset: entry.dataset.trim(),
+    ...(keyEncoding !== undefined ? { keyEncoding } : {}),
+    ...(directTextFields !== undefined ? { directTextFields } : {}),
+    ...(keyFields !== undefined ? { keyFields } : {}),
+    ...(snippetSourceFields !== undefined ? { snippetSourceFields } : {}),
+    ...(Array.isArray(allowSnippetFields) ? {
+      allowSnippetFields: allowSnippetFields.flatMap((field) => typeof field === 'string' && field.trim() ? [field.trim()] : []),
+    } : {}),
+  };
+}
+
+export function resolveSearchSources(catalog: Catalog, registrationMap?: unknown) {
+  const targets = new Map<string, SearchSourceMapTarget>();
+  let explicit = false;
+  for (const map of [catalog.extensions?.[SEARCH_SOURCE_MAP], registrationMap]) {
+    if (!map || typeof map !== 'object' || Array.isArray(map)) continue;
+    explicit = true;
+    for (const [sourceId, raw] of Object.entries(map)) {
+      if (!SOURCE_ID_RE.test(sourceId)) continue;
+      const target = parseSearchSourceTarget(raw);
+      const dataset = target && catalog.datasets.find((d) => d.alias === target.dataset || d.id === target.dataset);
+      if (!dataset || !target) continue;
+      const previous = targets.get(sourceId);
+      if (previous && (previous.dataset !== dataset.alias ||
+          (previous.keyFields && target.keyFields && JSON.stringify(previous.keyFields) !== JSON.stringify(target.keyFields)) ||
+          (previous.keyEncoding && target.keyEncoding && previous.keyEncoding !== target.keyEncoding))) {
+        return { targets: new Map<string, SearchSourceMapTarget>(), explicit, conflict: sourceId };
+      }
+      const merged = new Map(Object.entries(previous?.snippetSourceFields ?? {}));
+      for (const [field, columns] of Object.entries(target.snippetSourceFields ?? {})) {
+        // Requirements from either declaration must hold when both describe a snippet.
+        merged.set(field, [...new Set([...(merged.get(field) ?? []), ...columns])]);
+      }
+      targets.set(sourceId, {
+        dataset: dataset.alias,
+        keyFields: target.keyFields ?? previous?.keyFields,
+        keyEncoding: target.keyEncoding ?? previous?.keyEncoding,
+        directTextFields: [...new Set([...(previous?.directTextFields ?? []), ...(target.directTextFields ?? [])])],
+        allowSnippetFields: [...new Set([...(previous?.allowSnippetFields ?? []), ...(target.allowSnippetFields ?? [])])],
+        snippetSourceFields: Object.fromEntries(merged),
+      });
+    }
+  }
+  return { targets, explicit, conflict: undefined };
+}
+
+export class SearchServiceError extends Error {
+  constructor(
+    public readonly code: string,
+    message: string,
+    public readonly status: number = 400,
+  ) {
+    super(message);
+  }
+}
+
+export function normalizeSereneDbSourceId(datasetAlias: string): string {
+  let cleaned = datasetAlias
+    .toLowerCase()
+    .replace(/\//g, '--')
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^[-_]+|[-_]+$/g, '');
+  if (!cleaned || !/^[a-z]/.test(cleaned)) {
+    cleaned = `ds-${cleaned}`;
+  }
+  cleaned = cleaned.slice(0, 64).replace(/[-_]+$/g, '');
+  if (!SOURCE_ID_RE.test(cleaned)) {
+    throw new SearchServiceError('invalid_source_id', `Cannot derive SereneDB source_id for ${datasetAlias}`, 400);
+  }
+  return cleaned;
+}
+
+export function resolveEffectiveSearchSources(
+  snapshot: Pick<CatalogSnapshot, 'catalog' | 'searchSourceMap'>,
+  audience: CatalogAudience,
+) {
+  const resolved = resolveSearchSources(snapshot.catalog, snapshot.searchSourceMap);
+  if (resolved.explicit || audience !== 'local') return resolved;
+  for (const { alias } of snapshot.catalog.datasets) {
+    const sourceId = normalizeSereneDbSourceId(alias);
+    if (resolved.targets.has(sourceId) && resolved.targets.get(sourceId)?.dataset !== alias) {
+      throw new SearchServiceError('invalid_search_config', `Conflicting search source mapping '${sourceId}'.`, 500);
+    }
+    resolved.targets.set(sourceId, { dataset: alias });
+  }
+  return resolved;
+}

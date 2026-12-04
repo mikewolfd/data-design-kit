@@ -29,7 +29,12 @@ The shared DDK Viewer (`viewer/wrangler.jsonc`, Worker name `ddk-viewer`) mounts
     "searchSourceMap": {
       "archive-documents": {
         "dataset": "detail",
-        "allowSnippetFields": ["body"]
+        "keyFields": ["link_key"],
+        "keyEncoding": "hex",
+        "allowSnippetFields": ["body"],
+        "snippetSourceFields": {
+          "title": ["archive_title", "meeting_ref_title", "usable_link_text", "filename", "link_text", "package_id", "link_key"]
+        }
       }
     }
   },
@@ -63,6 +68,12 @@ Script: `scripts/shadow_parity_gate.py`
 
 Script: `viewer/scripts/shadow-parity-check.ts`
 
+The search check expects a lowercase hexadecimal `link_key` and a locator with
+`versionId: null`. Restricted Viewer and MCP hits omit the native `passage`
+object. A `body` label can also come from a fallback to the title. The check
+expects native excerpt text when all title source fields are granted and
+expects a redacted excerpt when any title source field is withheld.
+
 - **Result:** `status: "ok"`, `ct_datasets: 35`, `sr_datasets: 40`, `tables_verified: 13`, `0` errors
 - **MCP & Hyparquet Range telemetry:**
   - `congressional-tech/meetings` (`18,778` rows): `6` Range requests, `10,804,054` bytes fetched
@@ -89,7 +100,7 @@ Spec: `viewer/tests/browser/shadow-parity.spec.ts`
   NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost \
   DDK_SHADOW_PARITY=1 PLAYWRIGHT_AUTO_SERVER=1 DDK_PLATFORM=cloudflare \
   DDK_SERENEDB_URL=https://spicyengine.45.55.61.191.sslip.io \
-  DDK_CATALOG_REGISTRATIONS='[{"id":"congressional-tech","prefix":"","publicBaseUrl":"https://congressional-data.spicygov.ai","pointerKey":"ddk-catalogs/congressional-tech/current.json","navigationLabel":"Congressional Tech","searchSourceMap":{"archive-documents":{"dataset":"detail","allowSnippetFields":["body"]}}},{"id":"spicy-regs","prefix":"","publicBaseUrl":"https://data.spicygov.ai","pointerKey":"ddk-catalogs/spicy-regs/current.json","navigationLabel":"SpicyRegs"}]' \
+  DDK_CATALOG_REGISTRATIONS='[{"id":"congressional-tech","prefix":"","publicBaseUrl":"https://congressional-data.spicygov.ai","pointerKey":"ddk-catalogs/congressional-tech/current.json","navigationLabel":"Congressional Tech","searchSourceMap":{"archive-documents":{"dataset":"detail","keyFields":["link_key"],"keyEncoding":"hex","allowSnippetFields":["body"],"snippetSourceFields":{"title":["archive_title","meeting_ref_title","usable_link_text","filename","link_text","package_id","link_key"]}}}},{"id":"spicy-regs","prefix":"","publicBaseUrl":"https://data.spicygov.ai","pointerKey":"ddk-catalogs/spicy-regs/current.json","navigationLabel":"SpicyRegs"}]' \
   ./viewer/node_modules/.bin/playwright test --config=viewer/playwright.config.ts tests/browser/shadow-parity.spec.ts
   ```
 - **Result:** `1 passed (45.2s)` (test case `29.6s`): verified `/api/catalogs` discovery (`congressional-tech`, `spicy-regs`), `/api/search` via SereneDB (`3` hits, unredacted snippets, `detail` locators), CT (`35` datasets, `meetings` table `/api/read`, `Download this page (JSON) ↓` row-count match, `0` Axe WCAG 2.2 AA violations), catalog switcher to `spicy-regs` (`40` datasets, `federal-register` table `/api/read`, `0` Axe WCAG 2.2 AA violations), and `0` uncaught `pageerror` events.
@@ -112,7 +123,7 @@ NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost \
 NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost \
   DDK_SHADOW_PARITY=1 PLAYWRIGHT_AUTO_SERVER=1 DDK_PLATFORM=cloudflare \
   DDK_SERENEDB_URL=https://spicyengine.45.55.61.191.sslip.io \
-  DDK_CATALOG_REGISTRATIONS='[{"id":"congressional-tech","prefix":"","publicBaseUrl":"https://congressional-data.spicygov.ai","pointerKey":"ddk-catalogs/congressional-tech/current.json","navigationLabel":"Congressional Tech","searchSourceMap":{"archive-documents":{"dataset":"detail","allowSnippetFields":["body"]}}},{"id":"spicy-regs","prefix":"","publicBaseUrl":"https://data.spicygov.ai","pointerKey":"ddk-catalogs/spicy-regs/current.json","navigationLabel":"SpicyRegs"}]' \
+  DDK_CATALOG_REGISTRATIONS='[{"id":"congressional-tech","prefix":"","publicBaseUrl":"https://congressional-data.spicygov.ai","pointerKey":"ddk-catalogs/congressional-tech/current.json","navigationLabel":"Congressional Tech","searchSourceMap":{"archive-documents":{"dataset":"detail","keyFields":["link_key"],"keyEncoding":"hex","allowSnippetFields":["body"],"snippetSourceFields":{"title":["archive_title","meeting_ref_title","usable_link_text","filename","link_text","package_id","link_key"]}}}},{"id":"spicy-regs","prefix":"","publicBaseUrl":"https://data.spicygov.ai","pointerKey":"ddk-catalogs/spicy-regs/current.json","navigationLabel":"SpicyRegs"}]' \
   ./viewer/node_modules/.bin/playwright test --config=viewer/playwright.config.ts tests/browser/shadow-parity.spec.ts
 ```
 

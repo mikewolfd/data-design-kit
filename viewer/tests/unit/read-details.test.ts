@@ -51,10 +51,11 @@ async function setup() {
 const refusal = (expected: string) => (error: unknown) =>
   error instanceof ViewerError && error.code === expected;
 
-test('owner inline details preserve exact facts, existing record, and consumed identity', async () => {
+test('public owner read details retain allowed facts and omit schema and arbitrary keys', async () => {
   const { read } = await setup();
   const details: ExactObject = {
     file: { uri: 'urn:test:data-file', sha256: 'a'.repeat(64) },
+    telemetry: { exactAmount: { $number: '0.200000000000000001' } },
     rowIdentities: [{ value: { $number: '9007199254740993' } }],
     schema: { fields: ['identifier', 'amount'] },
     module: { name: 'example-reader', revision: 'retained-owner-revision' },
@@ -67,7 +68,7 @@ test('owner inline details preserve exact facts, existing record, and consumed i
   assert.equal(result.readEvidence?.kind, 'owner');
   assert.deepEqual(result.readEvidence?.consumed, result.binding);
   assert.deepEqual(result.readEvidence?.record, { uri: 'urn:test:owner-record' });
-  assert.deepEqual(result.readEvidence?.details, details);
+  assert.deepEqual(result.readEvidence?.details, { file: details.file, telemetry: details.telemetry });
   assert.match(exactStringify(result.readEvidence?.details), /0\.200000000000000001/);
   assert.equal((await read()).readEvidence?.details, undefined);
   assert.deepEqual((await read({})).readEvidence?.details, {});
@@ -144,5 +145,5 @@ test('inline detail structures share row node/depth limits and overall response 
     refusal('adapter_budget'),
   );
   await assert.rejects(read({ text: 'x'.repeat(1_000_001) }), refusal('adapter_budget'));
-  await assert.rejects(read({ text: 'x'.repeat(LIMITS.resultBytes) }), refusal('result_budget'));
+  await assert.rejects(read({ telemetry: 'x'.repeat(LIMITS.resultBytes) }), refusal('result_budget'));
 });

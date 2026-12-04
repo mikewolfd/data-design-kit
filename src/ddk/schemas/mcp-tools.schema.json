@@ -95,6 +95,20 @@
         },
         "additionalProperties": false
       }
+    },
+    {
+      "name": "catalog_ontology",
+      "description": "Inspect canonical DDK semantic concepts, SKOS exactMatch/closeMatch mappings, IRI templates, peer imports, and dataset occurrences across catalogs.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "concept": { "type": "string", "description": "Filter by concept URI, definition, or SKOS match substring." },
+          "catalogId": { "type": "string", "description": "Filter to concepts appearing in this catalogId." },
+          "kind": { "type": "string", "enum": ["identifier", "attribute"], "description": "Filter by conceptKind." },
+          "sharedOnly": { "type": "boolean", "description": "Only return concepts appearing in more than one catalog." }
+        },
+        "additionalProperties": false
+      }
     }
   ],
   "search": [
@@ -104,7 +118,7 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "catalogId": { "type": "string" },
+          "catalogId": { "type": "string", "pattern": "\\S", "description": "Optional canonical catalog ID. Omit it to use the catalog directory bound to this Python MCP server." },
           "query": { "type": "string", "description": "Search query terms or quoted phrases." },
           "dataset": { "type": "string", "description": "Optional dataset alias filter (e.g. 'source/regulations-comments')." },
           "identifier": { "type": ["string", "null"], "description": "Optional exact identifier filter." },
@@ -116,7 +130,7 @@
           "date_field": { "type": "string" },
           "sort": { "type": "string" },
           "page": { "type": "integer", "minimum": 1 },
-          "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 50 },
           "configVersion": { "type": ["string", "null"] }
         },
         "additionalProperties": false
@@ -128,7 +142,7 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "catalogId": { "type": "string" },
+          "catalogId": { "type": "string", "pattern": "\\S", "description": "Optional canonical catalog ID. Omit it to use the catalog directory bound to this Python MCP server." },
           "query": { "type": "string" },
           "dataset": { "type": "string" },
           "identifier": { "type": ["string", "null"] },
@@ -137,6 +151,12 @@
           "filters": { "type": "object" },
           "date_from": { "type": ["string", "null"] },
           "date_to": { "type": ["string", "null"] },
+          "date_field": { "type": "string" },
+          "field": { "type": "string" },
+          "prefix": { "type": "string" },
+          "after": { "type": ["string", "null"] },
+          "include_values": { "type": "boolean" },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 50 },
           "configVersion": { "type": ["string", "null"] }
         },
         "additionalProperties": false

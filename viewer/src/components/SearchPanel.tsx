@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from 'react';
+import { resolveEffectiveSearchSources } from '../domain/search-source';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { CatalogDataset, CatalogSnapshot } from '../domain/types';
 import { RequestError, request } from '../lib/client';
 import { titleOf } from '../lib/display';
@@ -12,6 +13,7 @@ interface HighlightSpan {
 interface SearchSnippet {
   field?: string;
   text?: string;
+  spans?: ([number, number] | HighlightSpan)[];
   highlights?: ([number, number] | HighlightSpan)[];
   redacted?: boolean;
 }
@@ -22,7 +24,7 @@ interface SearchResultItem {
   member_key?: string;
   title?: string;
   url?: string;
-  score?: number;
+  score?: number | string;
   snippet?: SearchSnippet;
   facets?: Record<string, string | string[]>;
   dates?: Record<string, string>;
@@ -30,7 +32,7 @@ interface SearchResultItem {
     catalogId: string;
     dataset: string;
     datasetId?: string;
-    primaryKey: Record<string, string | number>;
+    primaryKey?: Record<string, string | number>;
     versionId?: string | null;
   };
 }
@@ -44,7 +46,11 @@ interface SearchResponse {
 
 interface FacetsResponse {
   status: string;
-  facets?: Record<string, Array<{ value: string; count: number }> | Record<string, number>>;
+  facetLabels?: Record<string, Record<string, string>>;
+  facets?: Record<
+    string,
+    Array<{ value: string; label?: string; count: number }> | Record<string, number>
+  >;
 }
 
 function renderSafeSnippet(snippet?: SearchSnippet): ReactNode {
@@ -54,7 +60,10 @@ function renderSafeSnippet(snippet?: SearchSnippet): ReactNode {
   }
   const text = snippet.text ?? '';
   if (!text) return null;
-  const rawSpans = Array.isArray(snippet.highlights) ? snippet.highlights : [];
+  const rawSpans = [
+    ...(Array.isArray(snippet.spans) ? snippet.spans : []),
+    ...(Array.isArray(snippet.highlights) ? snippet.highlights : []),
+  ];
   const spans = rawSpans
     .map((s) =>
       Array.isArray(s)
@@ -69,17 +78,15 @@ function renderSafeSnippet(snippet?: SearchSnippet): ReactNode {
         s.end > s.start &&
         s.end <= text.length,
     )
-    .sort((a, b) => a.start - b.start);
+    .sort((a, b) => a.start - b.start || b.end - a.end);
 
   if (!spans.length) return text;
   const nodes: ReactNode[] = [];
   let cursor = 0;
   spans.forEach((span, idx) => {
-    if (span.start < cursor) return;
-    if (span.start > cursor) {
-      nodes.push(text.slice(cursor, span.start));
-    }
-    nodes.push(<mark key={idx}>{text.slice(span.start, span.end)}</mark>);
+    if (span.end <= cursor) return;
+    if (span.start > cursor) nodes.push(text.slice(cursor, span.start));
+    nodes.push(<mark key={idx}>{text.slice(Math.max(cursor, span.start), span.end)}</mark>);
     cursor = span.end;
   });
   if (cursor < text.length) {
@@ -88,16 +95,99 @@ function renderSafeSnippet(snippet?: SearchSnippet): ReactNode {
   return nodes;
 }
 
+export function SearchHitCard({
+  hit,
+  datasetId,
+  onSelectDataset,
+}: {
+  hit: SearchResultItem;
+  datasetId: string;
+  onSelectDataset?: (datasetId: string) => void;
+}) {
+  const score = typeof hit.score === 'string' && hit.score.trim() ? Number(hit.score) : hit.score;
+  return (
+    <article
+      style={{
+        border: '1px solid var(--line, #d7dce4)',
+        borderRadius: '8px',
+        padding: '0.85rem 1rem',
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          gap: '0.75rem',
+          alignItems: 'baseline',
+        }}
+      >
+        <strong>{hit.title || hit.member_key || hit.id || 'Matched record'}</strong>
+        {typeof score === 'number' && Number.isFinite(score) && (
+          <span className="muted" style={{ fontSize: '0.8rem' }}>
+            BM25 {score.toFixed(2)}
+          </span>
+        )}
+      </div>
+      {hit.snippet && (
+        <p style={{ margin: '0.45rem 0' }}>{renderSafeSnippet(hit.snippet)}</p>
+      )}
+      <div
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          gap: '0.5rem',
+          alignItems: 'center',
+          fontSize: '0.82rem',
+        }}
+      >
+        {hit.locator && (
+          <>
+            <code>{hit.locator.dataset}</code>
+            {hit.locator.primaryKey && <code>{JSON.stringify(hit.locator.primaryKey)}</code>}
+            {onSelectDataset &&
+              (hit.locator.datasetId || hit.locator.dataset) !== datasetId && (
+                <button
+                  type="button"
+                  className="button secondary"
+                  onClick={() =>
+                    onSelectDataset(hit.locator!.datasetId ?? hit.locator!.dataset)
+                  }
+                >
+                  Open dataset
+                </button>
+              )}
+          </>
+        )}
+      </div>
+    </article>
+  );
+}
+
 function normalizeFacetBuckets(
-  raw: Array<{ value: string; count: number }> | Record<string, number> | undefined,
-): Array<{ value: string; count: number }> {
+  raw:
+    | Array<{ value: string; label?: string; count: number }>
+    | Record<string, number>
+    | undefined,
+): Array<{ value: string; label?: string; count: number }> {
   if (!raw) return [];
   if (Array.isArray(raw)) {
     return raw
       .filter((entry) => entry && typeof entry.value === 'string')
-      .map((entry) => ({ value: entry.value, count: Number(entry.count ?? 0) }));
+      .map((entry) => ({
+        value: entry.value,
+        ...(typeof entry.label === 'string' && entry.label ? { label: entry.label } : {}),
+        count: Number(entry.count ?? 0),
+      }));
   }
   return Object.entries(raw).map(([value, count]) => ({ value, count: Number(count ?? 0) }));
+}
+
+function mappedSources(snapshot: CatalogSnapshot) {
+  const { targets } = resolveEffectiveSearchSources(snapshot, snapshot.audience);
+  return [...targets].flatMap(([sourceId, target]) => {
+    const dataset = snapshot.catalog.datasets.find((item) => item.alias === target.dataset);
+    return dataset ? [[sourceId, dataset] as const] : [];
+  });
 }
 
 export function SearchPanel({
@@ -109,20 +199,62 @@ export function SearchPanel({
   dataset: CatalogDataset;
   onSelectDataset?: (datasetId: string) => void;
 }) {
+  const searchAbortRef = useRef<AbortController | null>(null);
   const [query, setQuery] = useState('');
   const [mustInput, setMustInput] = useState('');
   const [identifier, setIdentifier] = useState('');
-  const [scope, setScope] = useState<'dataset' | 'catalog'>('dataset');
+  const sources = mappedSources(snapshot);
+  const defaultScope = sources.find(([, item]) => item.id === dataset.id)?.[0] ?? sources[0]?.[0] ?? '';
+  const [scope, setScope] = useState(defaultScope);
+  const sourceId = sources.some(([id]) => id === scope) ? scope : defaultScope;
   const [matching, setMatching] = useState<'all' | 'any'>('all');
   const [sort, setSort] = useState('relevance');
+  const [recency, setRecency] = useState<{ catalogId: string; digest: string; sources: string[] }>();
+  const digest = snapshot.identity.catalogSha256;
+  const canSortByRecency = recency?.catalogId === snapshot.id && recency.digest === digest && recency.sources.includes(sourceId);
+  const effectiveSort = canSortByRecency ? sort : 'relevance';
   const [page, setPage] = useState(1);
   const [selectedFilters, setSelectedFilters] = useState<Record<string, string[]>>({});
   const [result, setResult] = useState<SearchResponse | null>(null);
-  const [facets, setFacets] = useState<Record<string, Array<{ value: string; count: number }>>>({});
+  const [facets, setFacets] = useState<
+    Record<string, Array<{ value: string; label?: string; count: number }>>
+  >({});
+  const [facetLabels, setFacetLabels] = useState<Record<string, Record<string, string>>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ code: string; message: string } | null>(null);
 
+  useEffect(() => {
+    searchAbortRef.current?.abort();
+    searchAbortRef.current = null;
+    setScope(defaultScope);
+    setSelectedFilters({});
+    setResult(null);
+    setFacets({});
+    setFacetLabels({});
+    setPage(1);
+    setError(null);
+    setBusy(false);
+    return () => {
+      searchAbortRef.current?.abort();
+    };
+  }, [snapshot.id, snapshot.identity.catalogSha256, dataset.id, defaultScope]);
+
+  useEffect(() => {
+    const abort = new AbortController();
+    setRecency(undefined);
+    const params = new URLSearchParams({ catalogId: snapshot.id, catalogs: '1' });
+    void request<{ recencySources?: string[] }>(`/api/search?${params}`, abort.signal)
+      .then((meta) => {
+        if (!abort.signal.aborted) setRecency({ catalogId: snapshot.id, digest, sources: meta.recencySources ?? [] });
+      })
+      .catch(() => {});
+    return () => abort.abort();
+  }, [snapshot.id, digest]);
+
   async function executeSearch(nextPage = 1, nextFilters = selectedFilters) {
+    searchAbortRef.current?.abort();
+    const abort = new AbortController();
+    searchAbortRef.current = abort;
     setBusy(true);
     setError(null);
     const must = mustInput
@@ -131,41 +263,47 @@ export function SearchPanel({
       .filter(Boolean);
     const payload = {
       catalogId: snapshot.id,
-      ...(scope === 'dataset' ? { dataset: dataset.alias } : {}),
+      ...(!sourceId && snapshot.audience === 'local' ? { dataset: dataset.alias } : {}),
       query,
       identifier: identifier.trim() || null,
       must,
       matching,
-      sort,
+      sort: effectiveSort,
       page: nextPage,
       limit: 25,
-      filters: nextFilters,
+      filters: sourceId ? { ...nextFilters, source_id: [sourceId] } : nextFilters,
     };
     try {
       const [searchRes, facetRes] = await Promise.all([
-        request<SearchResponse>('/api/search', undefined, payload),
-        request<FacetsResponse>('/api/facets', undefined, payload).catch(() => null),
+        request<SearchResponse>('/api/search', abort.signal, payload),
+        request<FacetsResponse>('/api/facets', abort.signal, payload).catch(() => null),
       ]);
+      if (abort.signal.aborted) return;
       setResult(searchRes);
       setPage(nextPage);
       if (facetRes?.facets && typeof facetRes.facets === 'object') {
-        const mapped: Record<string, Array<{ value: string; count: number }>> = {};
+        const mapped: Record<string, Array<{ value: string; label?: string; count: number }>> = {};
         for (const [key, val] of Object.entries(facetRes.facets)) {
           const buckets = normalizeFacetBuckets(val);
           if (buckets.length > 0) mapped[key] = buckets;
         }
         setFacets(mapped);
+        setFacetLabels(facetRes.facetLabels ?? {});
       } else {
         setFacets({});
+        setFacetLabels({});
       }
     } catch (err: any) {
+      if (abort.signal.aborted) return;
       if (err instanceof RequestError) {
         setError({ code: err.code, message: err.message });
       } else {
         setError({ code: 'search_error', message: String(err?.message ?? err) });
       }
     } finally {
-      setBusy(false);
+      if (!abort.signal.aborted) {
+        setBusy(false);
+      }
     }
   }
 
@@ -241,16 +379,29 @@ export function SearchPanel({
               placeholder="e.g. 119-hr-1 or docket ID"
             />
           </label>
-          <label>
-            Scope
-            <select
-              value={scope}
-              onChange={(e) => setScope(e.target.value as 'dataset' | 'catalog')}
-            >
-              <option value="dataset">Current dataset ({titleOf(dataset)})</option>
-              <option value="catalog">All indexed datasets in {snapshot.title}</option>
-            </select>
-          </label>
+          {sources.length > 0 && (
+            <label>
+              Scope
+              <select value={sourceId} onChange={(e) => {
+                searchAbortRef.current?.abort();
+                setScope(e.target.value);
+                setSort('relevance');
+                setSelectedFilters({});
+                setResult(null);
+                setFacets({});
+                setFacetLabels({});
+                setPage(1);
+                setError(null);
+                setBusy(false);
+              }}>
+                {sources.map(([id, item]) => (
+                  <option key={id} value={id}>
+                    {titleOf(item)}{sources.filter(([, candidate]) => candidate.id === item.id).length > 1 ? ` (${id})` : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <label>
             Term matching
             <select
@@ -263,10 +414,9 @@ export function SearchPanel({
           </label>
           <label>
             Sort order
-            <select value={sort} onChange={(e) => setSort(e.target.value)}>
+            <select value={effectiveSort} onChange={(e) => setSort(e.target.value)}>
               <option value="relevance">BM25 relevance</option>
-              <option value="newest">Newest first</option>
-              <option value="oldest">Oldest first</option>
+              {canSortByRecency && <option value="recency">Newest first</option>}
             </select>
           </label>
         </div>
@@ -320,7 +470,7 @@ export function SearchPanel({
                       className={active ? 'button' : 'button secondary'}
                       onClick={() => toggleFacet(field, bucket.value)}
                     >
-                      {bucket.value} ({bucket.count})
+                      {bucket.label || facetLabels[field]?.[bucket.value] || bucket.value} ({bucket.count})
                     </button>
                   );
                 })}
@@ -338,61 +488,12 @@ export function SearchPanel({
           </p>
           <div style={{ display: 'grid', gap: '0.75rem' }}>
             {(result.results ?? []).map((hit, idx) => (
-              <article
+              <SearchHitCard
                 key={hit.id ?? `${hit.source_id}:${hit.member_key}:${idx}`}
-                style={{
-                  border: '1px solid var(--line, #d7dce4)',
-                  borderRadius: '8px',
-                  padding: '0.85rem 1rem',
-                }}
-              >
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    gap: '0.75rem',
-                    alignItems: 'baseline',
-                  }}
-                >
-                  <strong>{hit.title || hit.member_key || hit.id || 'Matched record'}</strong>
-                  {typeof hit.score === 'number' && (
-                    <span className="muted" style={{ fontSize: '0.8rem' }}>
-                      BM25 {hit.score.toFixed(2)}
-                    </span>
-                  )}
-                </div>
-                {hit.snippet && (
-                  <p style={{ margin: '0.45rem 0' }}>{renderSafeSnippet(hit.snippet)}</p>
-                )}
-                <div
-                  style={{
-                    display: 'flex',
-                    flexWrap: 'wrap',
-                    gap: '0.5rem',
-                    alignItems: 'center',
-                    fontSize: '0.82rem',
-                  }}
-                >
-                  {hit.locator && (
-                    <>
-                      <code>{hit.locator.dataset}</code>
-                      <code>{JSON.stringify(hit.locator.primaryKey)}</code>
-                      {onSelectDataset &&
-                        (hit.locator.datasetId || hit.locator.dataset) !== dataset.id && (
-                          <button
-                            type="button"
-                            className="button secondary"
-                            onClick={() =>
-                              onSelectDataset(hit.locator!.datasetId ?? hit.locator!.dataset)
-                            }
-                          >
-                            Open dataset
-                          </button>
-                        )}
-                    </>
-                  )}
-                </div>
-              </article>
+                hit={hit}
+                datasetId={dataset.id}
+                onSelectDataset={onSelectDataset}
+              />
             ))}
           </div>
           <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.85rem' }}>

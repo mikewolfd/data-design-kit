@@ -12,7 +12,6 @@ import {
   CloudflareR2ObjectStore,
   EdgeViewerError,
   parseCloudflareRegistrations,
-  pruneShardsByPartitionValues,
   sha256HexWeb,
 } from '../../src/server/cloudflare-platform';
 import { createPlatformContainer, resolveRequestContainer } from '../../src/server/container';
@@ -296,26 +295,37 @@ test('SereneDbSearchClient searchSourceMap maps virtual sources and allowSnippet
     fetchImpl: async (input, init) => {
       const url = String(input);
       assert.equal(new Headers(init?.headers).get('user-agent'), 'ddk-viewer/0.1');
+      if (url.endsWith('/v1/catalogs')) {
+        return Response.json({
+          configVersion: 'a'.repeat(64), preparedFields: {
+            key: 'member_key', title: 'title', url: 'source_url', text: ['body'],
+            identifiers: 'identifiers', date_default: 'document_date', page_offsets: { body: 'page_offsets' },
+          },
+          filterFields: [{ name: 'committee_keys', column: 'committee_keys' }],
+          dateFields: [{ name: 'document_date', column: 'document_date' }],
+        });
+      }
       if (url.endsWith('/v1/search')) {
         capturedWire = JSON.parse(String(init?.body ?? '{}'));
         return new Response(
           JSON.stringify({
-            configVersion: 'cv-map-1',
+            configVersion: 'a'.repeat(64),
             hasMore: false,
             results: [
               {
-                id: 'archive-documents:doc-1',
+                id: 'archive-documents:0001020304050607',
                 source_id: 'archive-documents',
-                member_key: 'doc-1',
+                member_key: '0001020304050607',
                 title: 'Hearing transcript',
+                passage: { id: 'native-passage', field: 'body', start: 0, end: 14 },
                 snippet: { field: 'body', text: 'Appropriations testimony text', spans: [{ start: 0, end: 14 }] },
                 facets: { committee_keys: ['hsap00'], internal_email: 'hidden@example.org' },
                 dates: { document_date: '2026-01-10', internal_review_at: '2026-01-11' },
               },
               {
-                id: 'archive-documents:doc-2',
+                id: 'archive-documents:08090a0b0c0d0e0f',
                 source_id: 'archive-documents',
-                member_key: 'doc-2',
+                member_key: '08090a0b0c0d0e0f',
                 title: 'Secret notes hit',
                 snippet: { field: 'secret_notes', text: 'Undisclosed reviewer note', spans: [] },
               },
@@ -323,6 +333,10 @@ test('SereneDbSearchClient searchSourceMap maps virtual sources and allowSnippet
           }),
           { status: 200, headers: { 'content-type': 'application/json' } },
         );
+      }
+      if (url.endsWith('/v1/facets')) {
+        assert.equal(JSON.parse(String(init?.body)).field, 'committee_keys');
+        return Response.json({ configVersion: 'a'.repeat(64), values: [{ value: 'hsap00' }] });
       }
       return new Response('not found', { status: 404 });
     },
@@ -332,11 +346,19 @@ test('SereneDbSearchClient searchSourceMap maps virtual sources and allowSnippet
     id: 'congressional-tech',
     audience: 'public',
     searchSourceMap: {
-      'archive-documents': { dataset: 'detail', allowSnippetFields: ['body'] },
+      'archive-documents': {
+        dataset: 'detail', keyFields: ['link_key'], keyEncoding: 'hex', allowSnippetFields: ['body'],
+        snippetSourceFields: { title: [
+          'archive_title', 'meeting_ref_title', 'usable_link_text', 'filename', 'link_text', 'package_id', 'link_key',
+        ] },
+      },
     },
     catalog: {
       id: 'urn:ct:catalog',
       datasets: [{ id: 'urn:ct:detail', alias: 'detail' }],
+      identities: [{
+        dataset: 'detail', kind: 'key', fields: [{ path: [{ field: 'link_key' }], virtual: false }],
+      }],
       versions: [{ id: 'urn:ddk:version:detail:v1', dataset: 'detail' }],
       releases: [{ id: 'urn:ddk:release:r1', members: ['urn:ddk:version:detail:v1'] }],
       extensions: {
@@ -350,8 +372,8 @@ test('SereneDbSearchClient searchSourceMap maps virtual sources and allowSnippet
     definitions: {
       detail: {
         properties: [
-          { name: 'link_key', logicalType: 'string' },
-          { name: 'committee_keys', logicalType: 'string' },
+          { name: 'link_key', logicalType: 'string', physicalType: 'fixed[8]' },
+          { name: 'committee_keys', logicalType: 'array', items: { name: 'item', logicalType: 'string' } },
           { name: 'document_date', logicalType: 'string' },
         ],
       },
@@ -370,29 +392,49 @@ test('SereneDbSearchClient searchSourceMap maps virtual sources and allowSnippet
   );
   assert.equal(Object.hasOwn(capturedWire ?? {}, 'identifier'), false);
 
-  await client.search(
-    { query: 'appropriations', identifier: 'CHRG-119hhrg1' },
-    { snapshot, audience: 'public' },
-  );
-  assert.equal(capturedWire?.identifier, 'CHRG-119hhrg1');
+  await assert.rejects(client.search(
+    { query: 'appropriations', identifier: 'CHRG-119hhrg1' }, { snapshot, audience: 'public' },
+  ), { code: 'invalid_search_request', status: 400 });
 
   const res = (await client.search(
     { query: 'appropriations', dataset: 'detail' },
     { snapshot, audience: 'public' },
   )) as any;
 
-  assert.deepEqual(capturedWire?.filters?.source_id, ['archive-documents']);
+  assert.equal(capturedWire?.source_id, 'archive-documents');
   assert.equal(res.results.length, 2);
-  assert.equal(res.results[0].snippet.text, 'Appropriations testimony text');
-  assert.equal(res.results[0].snippet.redacted, undefined);
-  assert.deepEqual(res.results[0].facets, { committee_keys: ['hsap00'] });
+  assert.deepEqual(res.results[0].snippet, { redacted: true, text: '', highlights: [] });
+  const withTitle = structuredClone(snapshot);
+  const titleMapping = withTitle.searchSourceMap?.['archive-documents'];
+  assert.ok(titleMapping && typeof titleMapping !== 'string' && titleMapping.snippetSourceFields?.title);
+  const withTitleGrants = (withTitle.catalog.extensions!['urn:ddk:catalog:assembly'] as any).disclosedDefinitionPaths.detail;
+  for (const name of titleMapping.snippetSourceFields.title) {
+    if (name === 'link_key') continue;
+    withTitle.definitions.detail!.properties!.push({ name, logicalType: 'string' });
+    withTitleGrants.push([{ field: name }]);
+  }
+  const { results: [bodyHit] } = await client.search({ dataset: 'detail' }, { snapshot: withTitle }) as any;
+  assert.equal(bodyHit.snippet.text, 'Appropriations testimony text');
+  assert.equal(bodyHit.snippet.redacted, undefined);
+  assert.equal(Object.hasOwn(res.results[0], 'passage'), false);
+  assert.equal(Object.hasOwn(res.results[0], 'title'), false);
+  assert.deepEqual(res.results[0].facets, {});
+  await assert.rejects(client.facets({ dataset: 'detail', field: 'committee_keys' }, { snapshot }),
+    { code: 'invalid_search_request', status: 400 });
+  const withItems = structuredClone(snapshot);
+  (withItems.catalog.extensions!['urn:ddk:catalog:assembly'] as any).disclosedDefinitionPaths.detail
+    .push([{ field: 'committee_keys' }, { each: true }]);
+  const { results: [fullyGranted] } = await client.search({ dataset: 'detail' }, { snapshot: withItems }) as any;
+  assert.deepEqual(fullyGranted.facets, { committee_keys: ['hsap00'] });
+  assert.deepEqual((await client.facets({ dataset: 'detail', field: 'committee_keys' }, { snapshot: withItems })).facets,
+    { committee_keys: [{ value: 'hsap00' }] });
   assert.deepEqual(res.results[0].dates, { document_date: '2026-01-10' });
   assert.deepEqual(res.results[0].locator, {
     catalogId: 'congressional-tech',
     dataset: 'detail',
     datasetId: 'urn:ct:detail',
-    primaryKey: { member_key: 'doc-1' },
-    versionId: 'urn:ddk:version:detail:v1',
+    primaryKey: { link_key: '0001020304050607' },
+    versionId: null,
   });
   assert.equal(res.results[1].snippet.redacted, true);
   assert.equal(res.results[1].snippet.text, '');
@@ -531,13 +573,9 @@ async function mountPartitionedParquetCatalog(opts: {
     { name: 'title', logicalType: 'string', physicalType: 'string' },
     { name: 'agency_code', logicalType: 'string', physicalType: 'string' },
   ];
-  if (opts.disclosedColumns) {
-    catalogDoc.extensions['urn:ddk:catalog:assembly'].disclosedDefinitionPaths ??= {};
-    catalogDoc.extensions['urn:ddk:catalog:assembly'].disclosedDefinitionPaths.observations =
-      opts.disclosedColumns.map((col) => [{ field: col }]);
-  } else {
-    delete catalogDoc.extensions['urn:ddk:catalog:assembly'].disclosedDefinitionPaths?.observations;
-  }
+  const columns = opts.disclosedColumns ?? ['comment_id', 'title', 'agency_code'];
+  catalogDoc.extensions['urn:ddk:catalog:assembly'].disclosedDefinitionPaths.observations =
+    columns.map((field) => [{ field }]);
 
   const files = new Map<string, Uint8Array>();
   const repMembers: Array<Record<string, unknown>> = [];
@@ -667,7 +705,7 @@ async function mountPartitionedParquetCatalog(opts: {
   return { container, snapshot, binding, httpLog };
 }
 
-test('CloudflareEdgeCatalogService prunes 100 Hive-partitioned Parquet shards and synthesizes missing partition columns', async () => {
+test('CloudflareEdgeCatalogService checks Hive partition footers before pruning row groups', async () => {
   const epaBytes = buildParquetFromColumns({
     comment_id: ['epa-1', 'epa-2'],
     title: ['Clean Water Comment', 'Clean Air Rule'],
@@ -681,15 +719,15 @@ test('CloudflareEdgeCatalogService prunes 100 Hive-partitioned Parquet shards an
     title: ['Other Agency Comment'],
   });
 
-  const members = Array.from({ length: 100 }, (_, idx) => {
-    if (idx === 85) {
+  const members = Array.from({ length: 8 }, (_, idx) => {
+    if (idx === 6) {
       return {
         path: 'comments/agency/agency_code=EPA/part-0.parquet',
         bytes: epaBytes,
         partitionValues: { agency_code: 'EPA' },
       };
     }
-    if (idx === 12) {
+    if (idx === 2) {
       return {
         path: 'comments/agency/agency_code=FDA/part-0.parquet',
         bytes: fdaBytes,
@@ -705,12 +743,12 @@ test('CloudflareEdgeCatalogService prunes 100 Hive-partitioned Parquet shards an
   });
 
   const { container, binding, httpLog } = await mountPartitionedParquetCatalog({
-    catalogId: 'hive-100',
+    catalogId: 'hive-8',
     members,
     disclosedColumns: ['comment_id', 'title', 'agency_code'],
   });
 
-  // (a) Single-partition eq: 'EPA' reads only shard #85 in <= 3 Range requests, 0 HTTP requests to other 99 shards
+  // Check every footer. Scan data only for the matching partition.
   clearParquetFooterCache();
   httpLog.length = 0;
   const epaRes = (await container.catalogService.read({
@@ -725,18 +763,11 @@ test('CloudflareEdgeCatalogService prunes 100 Hive-partitioned Parquet shards an
     { comment_id: 'epa-1', title: 'Clean Water Comment', agency_code: 'EPA' },
     { comment_id: 'epa-2', title: 'Clean Air Rule', agency_code: 'EPA' },
   ]);
-  assert.ok(
-    epaRes.readEvidence.details.rangeRequests >= 1 && epaRes.readEvidence.details.rangeRequests <= 3,
-    `Expected <= 3 Range requests for single pruned shard, got ${epaRes.readEvidence.details.rangeRequests}`,
-  );
-  assert.equal(epaRes.readEvidence.details.shardsRead, 1);
-  assert.ok(httpLog.length >= 1 && httpLog.length <= 3, `Expected <= 3 HTTP calls, got ${httpLog.length}`);
-  assert.ok(
-    httpLog.every((req) => req.key.endsWith('comments/agency/agency_code=EPA/part-0.parquet')),
-    `Unexpected HTTP requests to non-EPA shards: ${JSON.stringify(httpLog)}`,
-  );
+  assert.equal(epaRes.readEvidence.details.shardsRead, members.length);
+  assert.equal(epaRes.readEvidence.details.rowGroupsScanned, 1);
+  assert.equal(epaRes.readEvidence.details.rowGroupsPruned, members.length - 1);
 
-  // (b) Multi-partition in: ['EPA', 'FDA'] fetches only those 2 shards and synthesizes agency_code before sort/projection
+  // Two matching partitions synthesize agency_code before sorting.
   clearParquetFooterCache();
   httpLog.length = 0;
   const inRes = (await container.catalogService.read({
@@ -750,21 +781,12 @@ test('CloudflareEdgeCatalogService prunes 100 Hive-partitioned Parquet shards an
   })) as any;
 
   assert.equal(inRes.status, 'ok');
-  assert.equal(inRes.readEvidence.details.shardsRead, 2);
+  assert.equal(inRes.readEvidence.details.rowGroupsScanned, 2);
   assert.deepEqual(
     inRes.rows.map((r: any) => `${r.agency_code}:${r.comment_id}`),
     ['FDA:fda-1', 'FDA:fda-2', 'EPA:epa-1', 'EPA:epa-2'],
   );
-  assert.ok(
-    httpLog.every(
-      (req) =>
-        req.key.endsWith('comments/agency/agency_code=EPA/part-0.parquet') ||
-        req.key.endsWith('comments/agency/agency_code=FDA/part-0.parquet'),
-    ),
-    `Unexpected HTTP requests outside EPA/FDA shards: ${JSON.stringify(httpLog)}`,
-  );
-
-  // (c) Disjoint eq: 'NOPE' returns 0 rows cleanly with status 'ok' and 0 HTTP requests
+  // A disjoint filter on a warm catalog uses cached footers and skips all data.
   httpLog.length = 0;
   const emptyRes = (await container.catalogService.read({
     ...binding,
@@ -781,58 +803,6 @@ test('CloudflareEdgeCatalogService prunes 100 Hive-partitioned Parquet shards an
   assert.equal(emptyRes.readEvidence.details.rangeRequests, 0);
   assert.equal(emptyRes.readEvidence.details.bytesFetched, 0);
   assert.equal(httpLog.length, 0);
-
-  // (d) Non-prunable filters fail safe without dropping valid rows
-  const allShards = members.map((m) => ({ url: `r2://${m.path}`, partitionValues: m.partitionValues }));
-  assert.equal(
-    pruneShardsByPartitionValues(allShards, [{ column: 'agency_code', op: 'contains', value: 'EP' }]).length,
-    100,
-  );
-  assert.equal(
-    pruneShardsByPartitionValues(allShards, [{ column: 'comment_id', op: 'eq', value: 'epa-2' }]).length,
-    100,
-  );
-  assert.equal(
-    pruneShardsByPartitionValues(allShards, [{ column: 'agency_code', op: 'eq', value: 123 }]).length,
-    100,
-  );
-  assert.equal(
-    pruneShardsByPartitionValues(allShards, [{ column: 'agency_code', op: 'in', value: ['EPA', 123] }]).length,
-    100,
-  );
-  assert.equal(
-    pruneShardsByPartitionValues(allShards, [{ column: 'agency_code', op: 'is_null' }]).length,
-    0,
-  );
-  assert.equal(
-    pruneShardsByPartitionValues(allShards, [{ column: 'agency_code', op: 'is_not_null' }]).length,
-    100,
-  );
-  assert.equal(
-    pruneShardsByPartitionValues(allShards, [{ column: 'agency_code', op: 'neq', value: 'EPA' }]).length,
-    99,
-  );
-  const threeShards = [
-    { id: 'doe', partitionValues: { agency_code: 'DOE' } },
-    { id: 'epa', partitionValues: { agency_code: 'EPA' } },
-    { id: 'fda', partitionValues: { agency_code: 'FDA' } },
-  ];
-  assert.deepEqual(
-    pruneShardsByPartitionValues(threeShards, [{ column: 'agency_code', op: 'gt', value: 'EPA' }]).map((s) => s.id),
-    ['fda'],
-  );
-  assert.deepEqual(
-    pruneShardsByPartitionValues(threeShards, [{ column: 'agency_code', op: 'gte', value: 'EPA' }]).map((s) => s.id),
-    ['epa', 'fda'],
-  );
-  assert.deepEqual(
-    pruneShardsByPartitionValues(threeShards, [{ column: 'agency_code', op: 'lt', value: 'EPA' }]).map((s) => s.id),
-    ['doe'],
-  );
-  assert.deepEqual(
-    pruneShardsByPartitionValues(threeShards, [{ column: 'agency_code', op: 'lte', value: 'EPA' }]).map((s) => s.id),
-    ['doe', 'epa'],
-  );
 
   // Non-partition filter read over 3-shard catalog fails safe and finds matching row with synthesized agency_code
   const smallMounted = await mountPartitionedParquetCatalog({
@@ -956,6 +926,7 @@ test('queryRemoteParquetShards supports partition-only projection and physical c
     const physicalWins = await queryRemoteParquetShards({
       shards: [{ url: `${base}/physical.parquet`, partitionValues: { agency_code: 'EPA' } }],
       columns: ['comment_id', 'agency_code'],
+      filters: [{ column: 'agency_code', op: 'eq', value: 'PHYSICAL_DOE' }],
       limit: 5,
       offset: 0,
       deadline: Date.now() + 10_000,

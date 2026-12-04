@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timezone
+from decimal import Decimal
 from hashlib import file_digest, md5, sha256
 import http.client
 import io
@@ -61,6 +62,8 @@ _ALIAS_SAFE = re.compile(r"^[a-z][a-z0-9-]*$")
 _SOURCE_MODES = frozenset({"pinned", "live_external"})
 _VALID_DATASET_ROLES = frozenset({"original", "source_record", "derived", "application", "evidence"})
 _VALID_DATASET_ORIGINS = frozenset({"publisher", "third_party", "rule", "human", "model"})
+_READ_PRESET_BYTES = 32 * 1024
+_READ_PRESET_VALUE_BYTES = 4 * 1024
 _VALID_DATASET_LAYERS = frozenset({"original", "source", "extracted", "linked", "answers"})
 
 
@@ -108,6 +111,20 @@ def _need(condition, message):
 
 def _canonical_json_bytes(value):
     return json_dumps(value, sort_keys=True).encode("utf-8")
+
+
+def _preset_wire_bytes(value):
+    """Measure compact wire JSON with literal object keys and exact-number tags."""
+    def wire(item):
+        if isinstance(item, (Decimal, float)) or (type(item) is int and abs(item) > 2**53 - 1):
+            return {"$number": json_dumps(item)}
+        if isinstance(item, Mapping):
+            return {key: wire(child) for key, child in item.items()}
+        if isinstance(item, (list, tuple)):
+            return [wire(child) for child in item]
+        return item
+
+    return len(json.dumps(wire(value), ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
 
 def _validate_external_http_url(
@@ -3547,6 +3564,7 @@ class ExternalTableSpec:
     origin: str = "publisher"
     layer: str | None = None
     model: Mapping[str, Any] | None = None
+    row_meaning: str | None = None
 
     def __post_init__(self):
         _need(_SAFE_KEY_PART.fullmatch(self.table_name or ""),
@@ -3579,6 +3597,12 @@ class ExternalTableSpec:
                 f"External table {self.table_name!r} declaring model requires origin='model', got {self.origin!r}",
             )
             object.__setattr__(self, "model", MappingProxyType(deepcopy(dict(self.model))))
+        if self.row_meaning is not None:
+            _need(
+                isinstance(self.row_meaning, str) and bool(self.row_meaning.strip()),
+                f"External table {self.table_name!r} row_meaning must be a non-empty string when provided",
+            )
+            object.__setattr__(self, "row_meaning", self.row_meaning.strip())
         members = tuple(self.members)
         _need(bool(members), f"External table {self.table_name!r} requires at least one Parquet member")
         for m in members:
@@ -3839,6 +3863,7 @@ def normalize_external_generation_descriptor(
                 origin=entry.get("origin", "publisher"),
                 layer=entry.get("layer"),
                 model=entry.get("model"),
+                row_meaning=entry["row_meaning"] if "row_meaning" in entry else entry.get("rowMeaning"),
             )
         )
 
@@ -3856,6 +3881,9 @@ def normalize_external_generation_descriptor(
         "relationships": tuple(raw.get("relationships") or ()),
         "product": raw.get("product"),
         "base_url": eff_base_url,
+        "imports": raw.get("imports"),
+        "derivations": tuple(raw.get("derivations") or ()),
+        "read_presets": tuple(raw.get("read_presets") or raw.get("readPresets") or ()),
     }
 
 
@@ -3948,6 +3976,10 @@ def build_external_generation_bundle(
     audience: str = "public",
     disclosure_policy: Path | str | Mapping[str, Any] | None = None,
     relationships: Sequence[Mapping[str, Any]] = (),
+    imports: Mapping[str, Mapping[str, Any]] | None = None,
+    peer_catalogs: Mapping[str, Any] | None = None,
+    derivations: Sequence[Mapping[str, Any]] | None = None,
+    read_presets: Sequence[Mapping[str, Any]] | None = None,
     product: Mapping[str, Any] | None = None,
     exports: Sequence[str] = ("dcat", "graph"),
     verify_schema_parity: bool = True,
@@ -4041,6 +4073,7 @@ def build_external_generation_bundle(
                 origin=t.origin,
                 layer=t.layer,
                 model=t.model,
+                row_meaning=t.row_meaning,
             )
             for t in resolved_tables
         )
@@ -4053,6 +4086,9 @@ def build_external_generation_bundle(
     eff_purpose = parsed_desc.get("purpose") or purpose
     eff_observed_at = observed_at or parsed_desc.get("observed_at") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     eff_relationships = list(relationships or parsed_desc.get("relationships") or ())
+    eff_imports = dict(imports if imports is not None else (parsed_desc.get("imports") or {}))
+    eff_derivations = list(derivations if derivations is not None else (parsed_desc.get("derivations") or ()))
+    eff_read_presets = list(read_presets if read_presets is not None else (parsed_desc.get("read_presets") or ()))
     eff_product = product or parsed_desc.get("product")
     eff_public_base = (base_url or parsed_desc.get("base_url") or destination.properties.get("public_base_url") or "").rstrip("/") or None
 
@@ -4165,16 +4201,165 @@ def build_external_generation_bundle(
     )
     concept_alias_by_iri = {c["concept"]: c["alias"] for c in synthesized_concepts}
 
+    policy_digest: str | None = None
+    policy_bytes: bytes | None = None
+    resolved_policy: Mapping[str, Any] | None = None
+    if isinstance(disclosure_policy, Mapping):
+        resolved_policy = deepcopy(dict(disclosure_policy))
+        policy_digest = sha256(_canonical_json_bytes(dict(resolved_policy))).hexdigest()
+        policy_bytes = (json_dumps(dict(resolved_policy)) + "\n").encode("utf-8")
+    elif disclosure_policy is not None:
+        try:
+            policy_document = read_json(disclosure_policy)
+        except (OSError, ValueError) as exc:
+            raise CatalogError("CATALOG-DISCLOSURE", f"Cannot read disclosure policy: {exc}") from exc
+        if not isinstance(policy_document.value, Mapping):
+            raise CatalogError("CATALOG-DISCLOSURE", "Disclosure policy must be a JSON object.")
+        resolved_policy = policy_document.value
+        policy_digest = policy_document.sha256
+        policy_bytes = policy_document.data
+
+    if eff_read_presets or eff_derivations:
+        bundle_table_by_ref: dict[str, tuple[str, set[str], set[str]]] = {}
+        for t in resolved_tables:
+            t_alias = alias_by_table[t.table_name]
+            t_schema_obj, _ = schema_objs[t.table_name]
+            t_withheld = set(t.withheld_columns)
+            disclosed_top_cols = {
+                str(p["name"])
+                for p in (t_schema_obj.get("properties") or ())
+                if isinstance(p, Mapping) and isinstance(p.get("name"), str) and p["name"] not in t_withheld
+            }
+            if audience == "public" and resolved_policy is not None:
+                ds_id_ref = t.catalog_id or f"urn:ddk:dataset:{t_alias}"
+                definition_fields = resolved_policy.get("definitionFields")
+                policy_fields = definition_fields.get(ds_id_ref) if isinstance(definition_fields, Mapping) else None
+                policy_top = {
+                    path[0]["field"]
+                    for path in (policy_fields if isinstance(policy_fields, (list, tuple)) else ())
+                    if isinstance(path, (list, tuple)) and len(path) == 1
+                    and isinstance(path[0], Mapping) and isinstance(path[0].get("field"), str)
+                }
+                disclosed_top_cols &= policy_top
+            composite_cols = {
+                p["name"] for p in (t_schema_obj.get("properties") or ())
+                if isinstance(p, Mapping) and isinstance(p.get("name"), str)
+                and (p.get("logicalType") in {"object", "array"} or "properties" in p or "items" in p
+                     or re.match(r"(?i)^(struct|object|map|list|array)\b|.*\[\]$", p.get("physicalType") or ""))
+            }
+            t_entry = (t_alias, disclosed_top_cols, composite_cols)
+            for ref_key in (
+                t_alias,
+                t.table_name,
+                _normalize_dataset_alias(t.table_name),
+                t.catalog_id or f"urn:ddk:dataset:{t_alias}",
+            ):
+                bundle_table_by_ref[ref_key] = t_entry
+
+        valid_preset_ops = {"eq", "ne", "lt", "lte", "gt", "gte", "in"}
+        for index, preset in enumerate(eff_read_presets):
+            if not isinstance(preset, Mapping):
+                raise CatalogError("CATALOG-PRESET-INVALID", "Each read preset entry must be an object.")
+            p_id = preset.get("id")
+            p_ds = preset.get("dataset")
+            p_title = preset.get("title")
+            if not (isinstance(p_id, str) and p_id.strip() and isinstance(p_ds, str) and p_ds.strip() and isinstance(p_title, str) and p_title.strip()):
+                raise CatalogError("CATALOG-PRESET-INVALID", "Read preset requires non-empty string id, dataset, and title.")
+            p_id_s = p_id.strip()
+            p_ds_s = p_ds.strip()
+            target_info = bundle_table_by_ref.get(p_ds_s)
+            if target_info is None:
+                err_code = "CATALOG-DISCLOSURE" if audience == "public" else "CATALOG-PRESET-INVALID"
+                raise CatalogError(err_code, f"Read preset {p_id_s!r} references unknown or undisclosed dataset {p_ds_s!r}.")
+            target_alias, disclosed_top_cols, composite_cols = target_info
+
+            def _check_preset_col(col: Any, section: str) -> str:
+                if not isinstance(col, str) or not 1 <= len(col.strip().encode("utf-16-le")) // 2 <= 128:
+                    raise CatalogError("CATALOG-PRESET-INVALID", f"Read preset {p_id_s!r} {section} requires column names of 1 to 128 characters.")
+                col_s = col.strip()
+                if audience == "public" and col_s not in disclosed_top_cols:
+                    raise CatalogError(
+                        "CATALOG-DISCLOSURE",
+                        f"Public read preset {p_id_s!r} references withheld or undisclosed column {col_s!r} on {target_alias!r} ({section}).",
+                    )
+                if section in {"filters", "sort"} and col_s in composite_cols:
+                    raise CatalogError("CATALOG-PRESET-INVALID", f"Read preset {p_id_s!r} requires scalar {section} columns.")
+                return col_s
+
+            normalized_preset = {**preset, "dataset": target_alias}
+            if "columns" in preset:
+                cols = preset["columns"]
+                if not isinstance(cols, (list, tuple)) or not 1 <= len(cols) <= 256:
+                    raise CatalogError("CATALOG-PRESET-INVALID", f"Read preset {p_id_s!r} must specify 1 to 256 columns.")
+                normalized_columns = [_check_preset_col(col, "columns") for col in cols]
+                if len(set(normalized_columns)) != len(normalized_columns):
+                    raise CatalogError("CATALOG-PRESET-INVALID", f"Read preset {p_id_s!r} has duplicate columns.")
+                normalized_preset["columns"] = normalized_columns
+
+            if "filters" in preset:
+                p_filters = preset["filters"]
+                if not isinstance(p_filters, (list, tuple)) or len(p_filters) > 32:
+                    raise CatalogError("CATALOG-PRESET-INVALID", f"Read preset {p_id_s!r} allows at most 32 filters.")
+                filters_out = []
+                for flt in p_filters:
+                    if not isinstance(flt, Mapping):
+                        raise CatalogError("CATALOG-PRESET-INVALID", f"Read preset {p_id_s!r} filter entry must be an object.")
+                    column = _check_preset_col(flt.get("column"), "filters")
+                    op = flt.get("op")
+                    if not isinstance(op, str) or op not in valid_preset_ops or "value" not in flt:
+                        raise CatalogError("CATALOG-PRESET-INVALID", f"Read preset {p_id_s!r} filter has invalid op or missing value.")
+                    if op == "in" and (not isinstance(flt["value"], (list, tuple)) or not 1 <= len(flt["value"]) <= 256):
+                        raise CatalogError("CATALOG-PRESET-INVALID", f"Read preset {p_id_s!r} 'in' filter needs 1 to 256 values.")
+                    if _preset_wire_bytes(flt["value"]) > _READ_PRESET_VALUE_BYTES:
+                        raise CatalogError("CATALOG-PRESET-INVALID", f"Read preset {p_id_s!r} exceeds the filter value byte budget.")
+                    filters_out.append({"column": column, "op": op, "value": flt["value"]})
+                normalized_preset["filters"] = filters_out
+
+            if "sort" in preset:
+                p_sort = preset["sort"]
+                if not isinstance(p_sort, (list, tuple)) or not 1 <= len(p_sort) <= 8:
+                    raise CatalogError("CATALOG-PRESET-INVALID", f"Read preset {p_id_s!r} must specify 1 to 8 sort keys.")
+                sort_out = []
+                for srt in p_sort:
+                    if not isinstance(srt, Mapping):
+                        raise CatalogError("CATALOG-PRESET-INVALID", f"Read preset {p_id_s!r} sort entry must be an object.")
+                    column = _check_preset_col(srt.get("column"), "sort")
+                    if srt.get("direction") not in ("asc", "desc"):
+                        raise CatalogError("CATALOG-PRESET-INVALID", f"Read preset {p_id_s!r} sort direction must be 'asc' or 'desc'.")
+                    sort_out.append({"column": column, "direction": srt["direction"]})
+                normalized_preset["sort"] = sort_out
+
+            if "limit" in preset:
+                lim = preset["limit"]
+                if isinstance(lim, bool) or not isinstance(lim, int) or not (1 <= lim <= 100):
+                    raise CatalogError("CATALOG-PRESET-INVALID", f"Read preset {p_id_s!r} limit must be an integer between 1 and 100.")
+
+            read_options = {
+                key: normalized_preset[key]
+                for key in ("columns", "filters", "sort", "limit") if key in normalized_preset
+            }
+            if _preset_wire_bytes(read_options) > _READ_PRESET_BYTES:
+                raise CatalogError("CATALOG-PRESET-INVALID", f"Read preset {p_id_s!r} exceeds the request options byte budget.")
+            eff_read_presets[index] = normalized_preset
+
+        for index, drv in enumerate(eff_derivations):
+            if not isinstance(drv, Mapping):
+                raise CatalogError("CATALOG-LINEAGE-INVALID", "Each derivation entry must be an object.")
+            up_ref = drv.get("upstream")
+            down_ref = drv.get("downstream")
+            if not (isinstance(up_ref, str) and up_ref.strip() and isinstance(down_ref, str) and down_ref.strip()):
+                raise CatalogError("CATALOG-LINEAGE-INVALID", "Each derivation requires non-empty string upstream and downstream.")
+            upstream = bundle_table_by_ref.get(up_ref.strip())
+            downstream = bundle_table_by_ref.get(down_ref.strip())
+            if upstream is None or downstream is None:
+                code = "CATALOG-DISCLOSURE" if audience == "public" else "CATALOG-LINEAGE-INVALID"
+                raise CatalogError(code, f"Derivation references an unknown or undisclosed dataset ({up_ref!r} -> {down_ref!r}).")
+            eff_derivations[index] = {**drv, "upstream": upstream[0], "downstream": downstream[0]}
+
     # Compute deterministic generation seed before assembling Iceberg metadata + catalog.
     # Commit to every release-shaping input so release_id=seed_hex avoids hash cycles while
     # matching Iceberg metadataLocation == f"{public_base}/{remote_key}" identically.
     eff_exports = tuple(dict.fromkeys(exports))
-    policy_digest: str | None = None
-    if disclosure_policy is not None:
-        if isinstance(disclosure_policy, Mapping):
-            policy_digest = sha256(_canonical_json_bytes(dict(disclosure_policy))).hexdigest()
-        else:
-            policy_digest = _file_sha256(Path(disclosure_policy).resolve())
 
     seed_basis = []
     for t in resolved_tables:
@@ -4196,6 +4381,7 @@ def build_external_generation_bundle(
             **({"origin": t.origin} if t.origin != "publisher" else {}),
             **({"layer": t.layer} if t.layer is not None else {}),
             **({"model": deepcopy(dict(t.model))} if t.model is not None else {}),
+            **({"row_meaning": t.row_meaning} if t.row_meaning is not None else {}),
             **({"iceberg_snapshot": t.iceberg_snapshot.to_manifest_dict()} if t.iceberg_snapshot is not None else {}),
             "members": [
                 {
@@ -4236,6 +4422,9 @@ def build_external_generation_bundle(
         "epoch": epoch,
         "selection_revision": selection_revision,
         **({"operation": operation} if operation is not None else {}),
+        **({"imports": deepcopy(eff_imports)} if eff_imports else {}),
+        **({"derivations": deepcopy(eff_derivations)} if eff_derivations else {}),
+        **({"read_presets": deepcopy(eff_read_presets)} if eff_read_presets else {}),
         **(
             {
                 "synthesized_concepts": [
@@ -4331,18 +4520,21 @@ def build_external_generation_bundle(
                     "schema": [deepcopy(schema_obj)],
                 }
             )
-            if t.layer is not None:
-                target_tag = f"layer:{t.layer}"
+            if t.layer is not None or t.row_meaning is not None:
+                target_tag = f"layer:{t.layer}" if t.layer is not None else None
                 updated_schemas = []
                 for entry in full_contract.get("schema") or ():
                     if isinstance(entry, Mapping) and entry.get("name") == schema_obj["name"]:
                         entry_copy = deepcopy(dict(entry))
-                        existing_tags = [
-                            str(tag)
-                            for tag in (entry_copy.get("tags") or ())
-                            if isinstance(tag, str) and not tag.startswith("layer:")
-                        ]
-                        entry_copy["tags"] = [*existing_tags, target_tag]
+                        if target_tag is not None:
+                            existing_tags = [
+                                str(tag)
+                                for tag in (entry_copy.get("tags") or ())
+                                if isinstance(tag, str) and not tag.startswith("layer:")
+                            ]
+                            entry_copy["tags"] = [*existing_tags, target_tag]
+                        if t.row_meaning is not None:
+                            entry_copy["dataGranularityDescription"] = t.row_meaning
                         updated_schemas.append(entry_copy)
                     else:
                         updated_schemas.append(entry)
@@ -4402,16 +4594,24 @@ def build_external_generation_bundle(
         (stage / "product.odps.json").write_text(json_dumps(product_doc) + "\n", encoding="utf-8")
         artifacts_cfg["product"] = {"kind": "product", "path": "product.odps.json"}
 
+        project_extensions: dict[str, Any] = {}
+        if eff_derivations:
+            project_extensions["urn:ddk:lineage:derivations"] = deepcopy(eff_derivations)
+        if eff_read_presets:
+            project_extensions["urn:ddk:read-presets"] = deepcopy(eff_read_presets)
+
         project_doc: dict[str, Any] = {
             "specVersion": "0.1",
             "kind": "project",
             "id": eff_project_id,
             "version": eff_version,
+            **({"extensions": project_extensions} if project_extensions else {}),
             "artifacts": artifacts_cfg,
             "imports": {},
             "requiredChecks": ["core.documents", "core.references", "core.datasets", "core.policies"],
             "catalog": {
                 "id": eff_catalog_id,
+                **({"imports": deepcopy(eff_imports)} if eff_imports else {}),
                 "ports": catalog_ports,
                 **({"relationships": eff_relationships} if eff_relationships else {}),
             },
@@ -4554,12 +4754,9 @@ def build_external_generation_bundle(
         meta_path.write_text(json_dumps(metadata_doc) + "\n", encoding="utf-8")
 
         policy_path: Path | None = None
-        if disclosure_policy is not None:
-            if isinstance(disclosure_policy, Mapping):
-                policy_path = stage / "disclosure.policy.json"
-                policy_path.write_text(json_dumps(dict(disclosure_policy)) + "\n", encoding="utf-8")
-            else:
-                policy_path = Path(disclosure_policy).resolve()
+        if policy_bytes is not None:
+            policy_path = stage / "disclosure.policy.json"
+            policy_path.write_bytes(policy_bytes)
         elif audience == "public":
             # Synthesize an explicit public disclosure policy granting only disclosed columns & HTTPS locations
             disclosed_defs: dict[str, list[list[dict[str, Any]]]] = {}
@@ -4588,6 +4785,9 @@ def build_external_generation_bundle(
                 tgt = rel.get("target")
                 if isinstance(tgt, Mapping) and isinstance(tgt.get("external"), str):
                     extra_ids.add(tgt["external"])
+            for _imp_alias, imp in eff_imports.items():
+                if isinstance(imp, Mapping) and isinstance(imp.get("id"), str):
+                    extra_ids.add(imp["id"])
             for concept_spec in synthesized_concepts:
                 extra_aliases.add(concept_spec["alias"])
                 extra_ids.update(concept_spec["extra_ids"])
@@ -4609,9 +4809,35 @@ def build_external_generation_bundle(
                 "nativeReferences": sorted({*version_ids, ext_release_id}),
                 "definitionFields": disclosed_defs,
                 "descriptions": True,
+                **(
+                    {
+                        "projectExtensions": [
+                            {
+                                "project": {"id": eff_project_id, "version": eff_version},
+                                "extensions": sorted(project_extensions),
+                            }
+                        ]
+                    }
+                    if project_extensions
+                    else {}
+                ),
             }
             policy_path = stage / "disclosure.policy.json"
             policy_path.write_text(json_dumps(policy_doc) + "\n", encoding="utf-8")
+
+        peer_roots: list[Path] = []
+        if peer_catalogs:
+            for val in peer_catalogs.values():
+                if isinstance(val, (str, Path)):
+                    peer_roots.append(Path(val).resolve())
+                elif isinstance(val, Mapping):
+                    for sub in val.values():
+                        if isinstance(sub, (str, Path)):
+                            peer_roots.append(Path(sub).resolve())
+                elif isinstance(val, (tuple, list)):
+                    for sub in val:
+                        if isinstance(sub, (str, Path)):
+                            peer_roots.append(Path(sub).resolve())
 
         has_selection_export = bool({"dcat", "graph", "catalog.dcat", "catalog.graph", "rml", "catalog.rml"} & set(eff_exports))
         assembled = assemble_catalog(
@@ -4623,7 +4849,8 @@ def build_external_generation_bundle(
             current_selection=(eff_authority, eff_purpose) if has_selection_export else None,
             audience=audience,
             disclosure_policy=policy_path,
-            permitted_roots=(stage, *( (policy_path.parent,) if policy_path is not None else () )),
+            permitted_roots=(stage, *((policy_path.parent,) if policy_path is not None else ()), *peer_roots),
+            peer_catalogs=peer_catalogs,
         )
         _need(
             assembled.report.get("decision") == "passed",

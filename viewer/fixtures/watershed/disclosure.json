@@ -1,5 +1,108 @@
 {
   "fixture": true,
   "audience": "public",
+  "definitionFields": {
+    "urn:ddk-viewer:fixture:watershed:dataset:observations": [
+      [
+        {
+          "field": "id"
+        }
+      ],
+      [
+        {
+          "field": "station_code"
+        }
+      ],
+      [
+        {
+          "field": "concentration"
+        }
+      ],
+      [
+        {
+          "field": "readings"
+        }
+      ],
+      [
+        {
+          "field": "readings"
+        },
+        {
+          "each": true
+        }
+      ],
+      [
+        {
+          "field": "readings"
+        },
+        {
+          "each": true
+        },
+        {
+          "field": "depth"
+        }
+      ],
+      [
+        {
+          "field": "readings"
+        },
+        {
+          "each": true
+        },
+        {
+          "field": "flags"
+        }
+      ],
+      [
+        {
+          "field": "readings"
+        },
+        {
+          "each": true
+        },
+        {
+          "field": "flags"
+        },
+        {
+          "each": true
+        }
+      ],
+      [
+        {
+          "field": "note"
+        }
+      ],
+      [
+        {
+          "field": "$number"
+        }
+      ],
+      [
+        {
+          "field": "metadata"
+        }
+      ],
+      [
+        {
+          "field": "metadata"
+        },
+        {
+          "field": "$number"
+        }
+      ]
+    ],
+    "urn:ddk-viewer:fixture:watershed:dataset:stations": [
+      [
+        {
+          "field": "code"
+        }
+      ],
+      [
+        {
+          "field": "name"
+        }
+      ]
+    ]
+  },
   "description": "All names and values are synthetic. The explicitly withheld version reference has no data route."
 }

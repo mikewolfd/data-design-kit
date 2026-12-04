@@ -51,11 +51,11 @@ export function parquetMemberInventorySha256(inventory: readonly [string, string
   return sha256(JSON.stringify(ordered));
 }
 
-/** Read and hash only the Parquet footer bytes of a local file without scanning row-group payloads. */
-export async function readLocalParquetFooterSha256(
+/** Read the bounded Parquet footer and trailer without scanning row groups. */
+export async function readLocalParquetFooter(
   filePath: string,
   knownByteSize?: number,
-): Promise<{ footerSha256: string; footerTrailerSha256: string; byteSize: number }> {
+): Promise<{ bytes: Buffer; byteSize: number }> {
   const fh = await open(filePath, 'r');
   try {
     const size = knownByteSize ?? (await fh.stat()).size;
@@ -81,14 +81,19 @@ export async function readLocalParquetFooterSha256(
       }
       offset += bytesRead;
     }
-    return {
-      footerSha256: sha256(buf.subarray(0, footerLen)),
-      footerTrailerSha256: sha256(buf),
-      byteSize: size,
-    };
+    return { bytes: buf, byteSize: size };
   } finally {
     await fh.close().catch(() => {});
   }
+}
+
+export async function readLocalParquetFooterSha256(filePath: string, knownByteSize?: number) {
+  const { bytes, byteSize } = await readLocalParquetFooter(filePath, knownByteSize);
+  return {
+    footerSha256: sha256(bytes.subarray(0, -8)),
+    footerTrailerSha256: sha256(bytes),
+    byteSize,
+  };
 }
 
 /** Verify that a local Parquet file matches its pinned footer SHA-256 digest. */

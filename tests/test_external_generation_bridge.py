@@ -4163,7 +4163,7 @@ def test_python_serve_catalog_read_hive_partition_pruning_and_synthesis(tmp_path
             {"comment_id": "F-1", "title": "Food", "agency_code": "FDA"},
         ]
 
-        # 2. Eq filter prunes shards to only EPA with 0 HTTP requests to FDA.
+        # 2. Read both footers, then scan only EPA's row group.
         up_srv.requests.clear()
         epa_only = serve_catalog_read(
             bundle.catalog_dir,
@@ -4173,12 +4173,11 @@ def test_python_serve_catalog_read_hive_partition_pruning_and_synthesis(tmp_path
             allow_insecure_http=True,
         )
         assert epa_only["status"] == "ok"
-        assert epa_only["telemetry"]["shardsRead"] == 1
+        assert epa_only["telemetry"]["shardsRead"] == 2
+        assert epa_only["telemetry"]["rowGroupsScanned"] == 1
         assert [r["comment_id"] for r in epa_only["rows"]] == ["E-1", "E-2"]
         assert all(r["agency_code"] == "EPA" for r in epa_only["rows"])
-        assert up_srv.requests
-        assert all("EPA" in req["key"] for req in up_srv.requests)
-        assert not any("FDA" in req["key"] for req in up_srv.requests)
+        assert all(any(code in req["key"] for req in up_srv.requests) for code in ("EPA", "FDA"))
 
         # 3. Partition-only column projection returns synthesized partition values.
         part_proj = serve_catalog_read(
@@ -4201,7 +4200,7 @@ def test_python_serve_catalog_read_hive_partition_pruning_and_synthesis(tmp_path
         )
         assert [r["agency_code"] for r in sorted_desc["rows"]] == ["FDA", "EPA", "EPA"]
 
-        # 5. Non-matching partition value prunes all shards with 0 HTTP requests.
+        # 5. Non-matching partition value skips all row groups after both footers.
         up_srv.requests.clear()
         empty_res = serve_catalog_read(
             bundle.catalog_dir,
@@ -4211,9 +4210,8 @@ def test_python_serve_catalog_read_hive_partition_pruning_and_synthesis(tmp_path
             allow_insecure_http=True,
         )
         assert empty_res["outcome"] == "exhausted_empty"
-        assert empty_res["telemetry"]["shardsRead"] == 0
-        assert empty_res["telemetry"]["rangeRequests"] == 0
-        assert up_srv.requests == []
+        assert empty_res["telemetry"]["shardsRead"] == 2
+        assert empty_res["telemetry"]["rowGroupsScanned"] == 0
 
         # 6. Explicit withheld_columns=(agency_code,) refuses disclosure with 0 HTTP requests.
         withheld_bundle = build_external_generation_bundle(
@@ -4744,6 +4742,332 @@ def test_external_bridge_odcs_fk_autopromotion_nested_disclosure_and_concepts(tm
     assert [{"field": "committees"}, {"each": True}, {"field": "system_code"}] in disclosed["children"]
     assert [{"field": "secret_code"}] not in disclosed["parents"]
     assert [{"field": "secret_fk"}] not in disclosed["children"]
+
+
+def test_external_bridge_row_meaning_derivations_read_presets_and_peer_imports(tmp_path: Path) -> None:
+    """Verify ExternalTableSpec.row_meaning, derivations, read_presets, and peer imports under audience='public'."""
+    peer_tbl = pa.table({"doc_id": pa.array(["D1", "D2"], type=pa.string()), "title": pa.array(["Alpha", "Beta"], type=pa.string())})
+    raw_tbl = pa.table({"row_id": pa.array([1, 2], type=pa.int64()), "doc_id": pa.array(["D1", "D2"], type=pa.string())})
+    derived_tbl = pa.table({"doc_id": pa.array(["D1", "D2"], type=pa.string()), "summary": pa.array(["S1", "S2"], type=pa.string())})
+    pq_peer = _parquet_bytes_and_stats(peer_tbl)
+    pq_raw = _parquet_bytes_and_stats(raw_tbl)
+    pq_derived = _parquet_bytes_and_stats(derived_tbl)
+
+    r2_dir = tmp_path / "r2"
+    (r2_dir / "peer").mkdir(parents=True, exist_ok=True)
+    (r2_dir / "main").mkdir(parents=True, exist_ok=True)
+    peer_pq = r2_dir / "peer/docs.parquet"
+    raw_pq = r2_dir / "main/raw.parquet"
+    derived_pq = r2_dir / "main/derived.parquet"
+    peer_pq.write_bytes(pq_peer["bytes"])
+    raw_pq.write_bytes(pq_raw["bytes"])
+    derived_pq.write_bytes(pq_derived["bytes"])
+    storage = LocalFilesystemStorageAdapter(r2_dir)
+
+    peer_dest = RemoteDestination(
+        owned_prefix="s3://test-bkt/peer",
+        release_prefix="peer/releases",
+        pointer_key="peer/current.json",
+        properties={"public_base_url": "https://cdn.example.com"},
+    )
+    peer_contract = {
+        "apiVersion": "v3.2.0",
+        "kind": "DataContract",
+        "id": "urn:test:contract:peer-docs",
+        "version": "1.0.0",
+        "status": "active",
+        "schema": [{
+            "name": "peer_docs",
+            "physicalName": "peer_docs",
+            "physicalType": "table",
+            "properties": [
+                {"name": "doc_id", "logicalType": "string", "physicalType": "string", "primaryKey": True, "primaryKeyPosition": 1},
+                {"name": "title", "logicalType": "string", "physicalType": "string"},
+            ],
+        }],
+    }
+    peer_bundle = build_external_generation_bundle(
+        tables=[
+            ExternalTableSpec(
+                table_name="peer_docs",
+                contract=peer_contract,
+                members=(ExternalParquetObjectSpec(table_name="peer_docs", remote_key="peer/docs.parquet", sha256=pq_peer["sha256"], size=pq_peer["size"], rows=pq_peer["rows"], footer_sha256=pq_peer["footer_sha256"]),),
+                row_meaning="One peer document record.",
+            ),
+        ],
+        dataset="peer-stack",
+        catalog_id="urn:ddk:catalog:peer-stack",
+        project_id="urn:ddk:project:peer-stack",
+        destination=peer_dest,
+        output_dir=tmp_path / "peer_cat",
+        audience="public",
+        observed_at="2026-12-03T00:00:00Z",
+        expected_prior_release_id=None,
+        storage=storage,
+        local_parquet_paths={"peer/docs.parquet": peer_pq},
+    )
+    peer_lock_sha = hashlib.sha256((peer_bundle.catalog_dir / "catalog.lock.json").read_bytes()).hexdigest()
+
+    main_dest = RemoteDestination(
+        owned_prefix="s3://test-bkt/main",
+        release_prefix="main/releases",
+        pointer_key="main/current.json",
+        properties={"public_base_url": "https://cdn.example.com"},
+    )
+    raw_contract = {
+        "apiVersion": "v3.2.0",
+        "kind": "DataContract",
+        "id": "urn:test:contract:raw-events",
+        "version": "1.0.0",
+        "status": "active",
+        "schema": [{
+            "name": "raw_events",
+            "physicalName": "raw_events",
+            "physicalType": "table",
+            "properties": [
+                {"name": "row_id", "logicalType": "integer", "physicalType": "int64", "primaryKey": True, "primaryKeyPosition": 1},
+                {"name": "doc_id", "logicalType": "string", "physicalType": "string"},
+            ],
+        }],
+    }
+    derived_contract = {
+        "apiVersion": "v3.2.0",
+        "kind": "DataContract",
+        "id": "urn:test:contract:derived-docs",
+        "version": "1.0.0",
+        "status": "active",
+        "schema": [{
+            "name": "derived_docs",
+            "physicalName": "derived_docs",
+            "physicalType": "table",
+            "properties": [
+                {"name": "doc_id", "logicalType": "string", "physicalType": "string", "primaryKey": True, "primaryKeyPosition": 1},
+                {"name": "summary", "logicalType": "string", "physicalType": "string"},
+            ],
+        }],
+    }
+    derivations = [
+        {"upstream": "raw-events", "downstream": "derived-docs", "label": "doc_summary", "meaning": "Rollup per document ID."},
+    ]
+    read_presets = [
+        {
+            "id": "derived-latest",
+            "dataset": "derived-docs",
+            "title": "Latest document summaries",
+            "description": "Preview summaries ordered by doc_id.",
+            "columns": ["doc_id", "summary"],
+            "sort": [{"column": "doc_id", "direction": "asc"}],
+            "limit": 10,
+        },
+    ]
+    imports = {
+        "peer": {
+            "id": "urn:ddk:catalog:peer-stack",
+            "audience": "public",
+            "lockSha256": peer_lock_sha,
+        },
+    }
+    main_bundle = build_external_generation_bundle(
+        tables=[
+            ExternalTableSpec(
+                table_name="raw_events",
+                contract=raw_contract,
+                members=(ExternalParquetObjectSpec(table_name="raw_events", remote_key="main/raw.parquet", sha256=pq_raw["sha256"], size=pq_raw["size"], rows=pq_raw["rows"], footer_sha256=pq_raw["footer_sha256"]),),
+                row_meaning="One raw ingestion row.",
+                layer="source",
+            ),
+            ExternalTableSpec(
+                table_name="derived_docs",
+                contract=derived_contract,
+                members=(ExternalParquetObjectSpec(table_name="derived_docs", remote_key="main/derived.parquet", sha256=pq_derived["sha256"], size=pq_derived["size"], rows=pq_derived["rows"], footer_sha256=pq_derived["footer_sha256"]),),
+                row_meaning="One derived document summary row.",
+                layer="answers",
+            ),
+        ],
+        dataset="main-stack",
+        catalog_id="urn:ddk:catalog:main-stack",
+        project_id="urn:ddk:project:main-stack",
+        destination=main_dest,
+        output_dir=tmp_path / "main_cat",
+        audience="public",
+        observed_at="2026-12-03T00:00:00Z",
+        imports=imports,
+        peer_catalogs={"peer": peer_bundle.catalog_dir},
+        derivations=[{**derivations[0], "upstream": "raw_events", "downstream": "derived_docs"}],
+        read_presets=[{**read_presets[0], "dataset": "urn:ddk:dataset:derived-docs"}],
+        expected_prior_release_id=None,
+        storage=storage,
+        local_parquet_paths={"main/raw.parquet": raw_pq, "main/derived.parquet": derived_pq},
+    )
+
+    cat_doc = json.loads((main_bundle.catalog_dir / "catalog.ddk.json").read_text(encoding="utf-8"))
+    assert validate_document(cat_doc, "catalog") == []
+    ds_by_alias = {d["alias"]: d for d in cat_doc["datasets"]}
+    assert ds_by_alias["raw-events"]["rowMeaning"] == "One raw ingestion row."
+    assert ds_by_alias["derived-docs"]["rowMeaning"] == "One derived document summary row."
+    assert cat_doc["imports"]["peer"]["id"] == "urn:ddk:catalog:peer-stack"
+    proj_exts = cat_doc["extensions"]["urn:ddk:catalog:assembly"]["projectExtensions"]
+    assert len(proj_exts) == 1
+    assert proj_exts[0]["extensions"]["urn:ddk:lineage:derivations"] == derivations
+    assert proj_exts[0]["extensions"]["urn:ddk:read-presets"] == read_presets
+
+    # Withheld columns in public read_presets (columns / filters / sort) are refused BEFORE assembly
+    from copy import deepcopy
+    withheld_contract = deepcopy(derived_contract)
+    withheld_contract["schema"][0]["properties"].append(
+        {"name": "internal_notes", "logicalType": "string", "physicalType": "string"}
+    )
+    withheld_contract["schema"][0]["properties"].extend([
+        {"name": "metadata", "logicalType": "object", "properties": [{"name": "language", "logicalType": "string"}]},
+        {"name": "topics", "logicalType": "array", "items": {"name": "topic", "logicalType": "string"}},
+    ])
+    withheld_tbl = pa.table({
+        "doc_id": pa.array(["D1"], type=pa.string()),
+        "summary": pa.array(["S1"], type=pa.string()),
+        "internal_notes": pa.array(["secret"], type=pa.string()),
+        "metadata": [{"language": "en"}],
+        "topics": [["law"]],
+    })
+    pq_withheld = _parquet_bytes_and_stats(withheld_tbl)
+    withheld_pq = r2_dir / "main/withheld.parquet"
+    withheld_pq.write_bytes(pq_withheld["bytes"])
+    withheld_spec = ExternalTableSpec(
+        table_name="derived_docs",
+        contract=withheld_contract,
+        members=(ExternalParquetObjectSpec(table_name="derived_docs", remote_key="main/withheld.parquet", sha256=pq_withheld["sha256"], size=pq_withheld["size"], rows=pq_withheld["rows"], footer_sha256=pq_withheld["footer_sha256"]),),
+        withheld_columns=("internal_notes",),
+    )
+    for bad_preset in (
+        [{"id": "leak-col", "dataset": "derived-docs", "title": "Leak", "columns": ["doc_id", "internal_notes"]}],
+        [{"id": "leak-flt", "dataset": "derived-docs", "title": "Leak", "filters": [{"column": "internal_notes", "op": "eq", "value": "secret"}]}],
+        [{"id": "leak-srt", "dataset": "derived-docs", "title": "Leak", "sort": [{"column": "internal_notes", "direction": "asc"}]}],
+    ):
+        with pytest.raises(CatalogError) as exc_info:
+            build_external_generation_bundle(
+                tables=[withheld_spec],
+                dataset="leak-stack",
+                destination=main_dest,
+                output_dir=tmp_path / f"leak_{bad_preset[0]['id']}",
+                audience="public",
+                read_presets=bad_preset,
+                local_parquet_paths={"main/withheld.parquet": withheld_pq},
+            )
+        assert exc_info.value.code == "CATALOG-DISCLOSURE"
+
+    publication_args = {
+        "tables": [withheld_spec],
+        "dataset": "preset-validation",
+        "destination": main_dest,
+        "output_dir": tmp_path / "preset-validation",
+        "audience": "public",
+        "local_parquet_paths": {"main/withheld.parquet": withheld_pq},
+    }
+    preset = {"id": "preset", "dataset": "derived_docs", "title": "Preset"}
+    eq = {"column": "doc_id", "op": "eq", "value": "D1"}
+    order = {"column": "doc_id", "direction": "asc"}
+    for invalid in (
+        {"columns": []}, {"columns": ["doc_id", " doc_id "]},
+        {"columns": ["doc_id"] * 257}, {"columns": ["x" * 129]},
+        {"filters": [eq] * 33}, {"filters": [{**eq, "column": "x" * 129}]},
+        {"filters": [{**eq, "op": "in", "value": []}]},
+        {"filters": [{**eq, "value": "é" * 2048}]},
+        {"filters": [{**eq, "value": "A" * 3900}] * 9},
+        {"filters": [{**eq, "op": "in", "value": ["D1"] * 257}]},
+        {"sort": []}, {"sort": [order] * 9}, {"sort": [{**order, "column": "x" * 129}]},
+    ):
+        with pytest.raises(CatalogError) as exc_info:
+            build_external_generation_bundle(**publication_args, read_presets=[{**preset, **invalid}])
+        assert exc_info.value.code == "CATALOG-PRESET-INVALID"
+
+    for column in ("metadata", "topics"):
+        for options in ({"filters": [{**eq, "column": column}]}, {"sort": [{**order, "column": column}]}):
+            with pytest.raises(CatalogError, match="requires scalar") as exc_info:
+                build_external_generation_bundle(**publication_args, read_presets=[{**preset, **options}])
+            assert exc_info.value.code == "CATALOG-PRESET-INVALID"
+
+    from ddk.publication import _preset_wire_bytes
+
+    def raw_size(value):
+        return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+    literal = {"$object": "x", "$number": ""}
+    literal["$number"] = "é" * ((4096 - raw_size(literal)) // 2)
+    literal["$number"] += "x" * (4096 - raw_size(literal))
+    assert _preset_wire_bytes(literal) == raw_size(literal) == 4096
+    value_filter = {**eq, "value": literal}
+    tail_value = {"$object": "", "$number": "x"}
+    opts = {"filters": [value_filter] * 7 + [{**eq, "value": tail_value}]}
+    tail_value["$object"] = "x" * (32768 - raw_size(opts))
+    assert _preset_wire_bytes(opts) == raw_size(opts) == 32768
+    build_external_generation_bundle(
+        **publication_args, read_presets=[{**preset, **opts}],
+    )
+    tail_value["$object"] += "x"
+    with pytest.raises(CatalogError, match="options byte budget"):
+        build_external_generation_bundle(**publication_args, read_presets=[{**preset, **opts}])
+
+    narrow_policy = {"definitionFields": {"urn:ddk:dataset:derived-docs": [[{"field": "doc_id"}]]}}
+    policy_file = tmp_path / "policy.json"
+    policy_file.write_text(json.dumps(narrow_policy), encoding="utf-8")
+    for policy in (narrow_policy, policy_file, {}):
+        with pytest.raises(CatalogError, match="undisclosed column 'summary'") as exc_info:
+            build_external_generation_bundle(
+                **publication_args,
+                disclosure_policy=policy,
+                read_presets=[{**preset, "filters": [{**eq, "column": "summary", "value": "sensitive"}]}],
+            )
+        assert exc_info.value.code == "CATALOG-DISCLOSURE"
+
+    # Empty snake_case row_meaning in descriptor must raise instead of falling back to None
+    bad_desc = tmp_path / "empty_row_meaning.json"
+    bad_desc.write_text(
+        json.dumps({
+            "tables": [{
+                "table_name": "derived_docs",
+                "contract": derived_contract,
+                "row_meaning": "",
+                "members": [{"remote_key": "main/derived.parquet", "sha256": pq_derived["sha256"], "size": pq_derived["size"], "rows": pq_derived["rows"], "footer_sha256": pq_derived["footer_sha256"]}],
+            }],
+        }),
+        encoding="utf-8",
+    )
+    with pytest.raises(CatalogError) as row_exc:
+        normalize_external_generation_descriptor(bad_desc, base_url="https://cdn.example.com")
+    assert row_exc.value.code == "CATALOG-PUBLICATION"
+
+    # CLI publish-external --peer-catalog binds imported peer catalog end-to-end
+    cli_desc = tmp_path / "cli_desc.json"
+    cli_desc.write_text(
+        json.dumps({
+            "dataset": "cli-main",
+            "catalog_id": "urn:ddk:catalog:cli-main",
+            "project_id": "urn:ddk:project:cli-main",
+            "imports": imports,
+            "tables": [{
+                "table_name": "derived_docs",
+                "contract": derived_contract,
+                "row_meaning": "CLI table row.",
+                "members": [{"remote_key": "main/derived.parquet", "sha256": pq_derived["sha256"], "size": pq_derived["size"], "rows": pq_derived["rows"], "footer_sha256": pq_derived["footer_sha256"]}],
+            }],
+        }),
+        encoding="utf-8",
+    )
+    from ddk.cli import main as ddk_cli_main
+    cli_out = tmp_path / "cli_cat"
+    rc = ddk_cli_main([
+        "publish-external",
+        str(cli_desc),
+        "-o", str(cli_out),
+        "--owned-prefix", "s3://test-bkt/main",
+        "--public-base-url", "https://cdn.example.com",
+        "--storage-root", str(r2_dir),
+        "--peer-catalog", f"peer={peer_bundle.catalog_dir}",
+        "--skip-schema-parity",
+        "--format", "json",
+    ])
+    assert rc == 0
+    cli_cat = json.loads((cli_out / "catalog.ddk.json").read_text(encoding="utf-8"))
+    assert cli_cat["imports"]["peer"]["lockSha256"] == peer_lock_sha
 
 
 

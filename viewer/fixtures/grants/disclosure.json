@@ -1,5 +1,90 @@
 {
   "fixture": true,
   "audience": "public",
+  "definitionFields": {
+    "urn:ddk-viewer:fixture:grants:dataset:awards": [
+      [
+        {
+          "field": "id"
+        }
+      ],
+      [
+        {
+          "field": "program_code"
+        }
+      ],
+      [
+        {
+          "field": "amount"
+        }
+      ],
+      [
+        {
+          "field": "payments"
+        }
+      ],
+      [
+        {
+          "field": "payments"
+        },
+        {
+          "each": true
+        }
+      ],
+      [
+        {
+          "field": "payments"
+        },
+        {
+          "each": true
+        },
+        {
+          "field": "amount"
+        }
+      ],
+      [
+        {
+          "field": "payments"
+        },
+        {
+          "each": true
+        },
+        {
+          "field": "tags"
+        }
+      ],
+      [
+        {
+          "field": "payments"
+        },
+        {
+          "each": true
+        },
+        {
+          "field": "tags"
+        },
+        {
+          "each": true
+        }
+      ],
+      [
+        {
+          "field": "note"
+        }
+      ]
+    ],
+    "urn:ddk-viewer:fixture:grants:dataset:programs": [
+      [
+        {
+          "field": "code"
+        }
+      ],
+      [
+        {
+          "field": "name"
+        }
+      ]
+    ]
+  },
   "description": "All names and values are synthetic. The explicitly withheld version reference has no data route."
 }

@@ -2,7 +2,7 @@
   "specVersion": "0.1",
   "kind": "report",
   "id": "urn:ddk:report:75726e3a64646b3a636174616c6f672d696d70616374",
-  "version": "0.1.0-dev.4",
+  "version": "0.2.0",
   "scope": {
     "projects": [
       "urn:ddk-viewer:fixture:watershed:project"
@@ -30,12 +30,10 @@
   },
   "tools": {
     "ddk": {
-      "version": "0.1.0.dev4",
-      "commit": "fb70ab825243235b4ecf77c5ebb8c636d0d06e2d",
-      "distributionSha256": "7c4c6bb481316c95e13c5518089f90c71664ca7387c09eb1ae0f94219fe267b8"
+      "version": "0.2.0"
     },
     "python": {
-      "version": "3.12.13"
+      "version": "3.13.14"
     },
     "jsonschema": {
       "version": "4.26.0"
@@ -45,7 +43,7 @@
     },
     "ddk-local-definition-resolver": {
       "version": "0.1.0",
-      "distributionSha256": "eea8026ca2e2148a827a635dce8fcffa6d24f2bebbdbab7c3f4549fb44c38d6b"
+      "distributionSha256": "71db17e769081c984e10df52f4f78794faa7f05cd116639f3d15032efdbc052b"
     }
   },
   "checks": [

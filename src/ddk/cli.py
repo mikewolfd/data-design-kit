@@ -114,6 +114,13 @@ def _parser():
     ext_cmd.add_argument("--authority", help="Override catalog authority")
     ext_cmd.add_argument("--purpose", default="shadow-read", help="Catalog selection purpose (default: shadow-read)")
     ext_cmd.add_argument("--audience", choices=("public", "local"), default="public")
+    ext_cmd.add_argument(
+        "--peer-catalog",
+        metavar="ALIAS=DIR",
+        action="append",
+        default=[],
+        help="Bind an imported peer catalog output directory",
+    )
     ext_mode = ext_cmd.add_mutually_exclusive_group()
     ext_mode.add_argument("--dry-run", action="store_true", help="Verify CAS and parity against storage without uploads")
     ext_mode.add_argument("--publish", action="store_true", help="Upload DDK metadata, verify readback, and advance pointer")
@@ -428,6 +435,7 @@ def _run_publish_external_cli(args):
             storage=storage,
             base_url=props.get("public_base_url"),
             key_template=args.key_template,
+            peer_catalogs=_peer_catalogs(args) or None,
             allow_insecure_http=args.allow_insecure_http,
         )
 

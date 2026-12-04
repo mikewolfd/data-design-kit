@@ -1,3 +1,4 @@
+import type { FieldPath } from '../domain/types';
 import {
   parquetMetadataAsync,
   parquetReadObjects,
@@ -12,6 +13,7 @@ import {
 import { compressors } from 'hyparquet-compressors';
 import type { ExactObject, ExactValue } from '../domain/types';
 import type { ObjectByteStorePort } from './ports';
+import { columnUse, markExactScalar, type ColumnKind } from './read-disclosure';
 import { fail, sha256HexWeb, ViewerError } from './shared';
 
 const asciiDecoder = new TextDecoder('ascii');
@@ -83,6 +85,7 @@ export interface RemoteReadOptions {
   objectStore?: ObjectByteStorePort;
   columns?: readonly string[];
   disclosedColumns?: readonly string[];
+  allowedPaths?: readonly FieldPath[];
   filters?: readonly RemoteFilterSpec[];
   sort?: readonly RemoteSortSpec[];
   limit: number;
@@ -255,13 +258,38 @@ function isListTree(node: SchemaTree | undefined): boolean {
   return element.converted_type === 'LIST' || element.logical_type?.type === 'LIST';
 }
 
-function listItemTree(node: SchemaTree | undefined): SchemaTree | undefined {
-  if (!node || node.children.length === 0) return undefined;
+export function parquetListItem(node: SchemaTree | undefined): SchemaTree | undefined {
+  if (!node) return undefined;
+  if (!isListTree(node)) return node.element.repetition_type === 'REPEATED' ? node : undefined;
+  if (node.children.length === 0) return undefined;
   const first = node.children[0]!;
-  if (first.children.length === 1 && first.element.repetition_type === 'REPEATED') {
+  // Parquet's legacy LIST layouts use these repeated group names for struct items.
+  if (first.children.length === 1 && first.element.repetition_type === 'REPEATED' &&
+      first.element.name !== 'array' && first.element.name !== node.element.name + '_tuple') {
     return first.children[0];
   }
   return first;
+}
+
+export function isParquetDocument(node: SchemaTree): boolean {
+  const { converted_type: converted, logical_type: logical } = node.element;
+  return converted === 'JSON' || converted === 'BSON' ||
+    logical?.type === 'JSON' || logical?.type === 'BSON';
+}
+
+function parquetLeafKind(node: SchemaTree): ColumnKind {
+  const { converted_type: converted, logical_type: logical, type } = node.element;
+  if (node.children.length || isMapTree(node) || isParquetDocument(node) ||
+      logical?.type === 'GEOMETRY' || logical?.type === 'GEOGRAPHY') return 'composite';
+  if (!type || converted === 'INTERVAL') return 'unknown';
+  return 'scalar';
+}
+
+export function parquetColumnKind(node: SchemaTree | undefined): ColumnKind {
+  if (!node) return 'unknown';
+  const item = parquetListItem(node);
+  if (item) return parquetLeafKind(item) === 'scalar' ? 'scalar-list' : 'composite';
+  return parquetLeafKind(node);
 }
 
 function isMapTree(node: SchemaTree | undefined): boolean {
@@ -326,18 +354,18 @@ function toExactAndComparable(
   }
   if (raw instanceof ExactDateDays) {
     const days = BigInt(raw.days);
-    return { exact: { type: 'date', days: { $number: days.toString() } }, comp: days };
+    return { exact: markExactScalar({ type: 'date', days: { $number: days.toString() } }), comp: days };
   }
   if (raw instanceof ExactTimestampValue) {
     return {
-      exact: { type: 'timestamp', unit: raw.unit, value: { $number: raw.value.toString() } },
+      exact: markExactScalar({ type: 'timestamp', unit: raw.unit, value: { $number: raw.value.toString() } }),
       comp: raw.value,
     };
   }
   if (raw instanceof Date) {
     const ms = BigInt(raw.getTime());
     return {
-      exact: { type: 'timestamp', unit: 'ms', value: { $number: ms.toString() } },
+      exact: markExactScalar({ type: 'timestamp', unit: 'ms', value: { $number: ms.toString() } }),
       comp: ms,
     };
   }
@@ -354,15 +382,15 @@ function toExactAndComparable(
   if (raw instanceof Uint8Array) {
     const view = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
     return {
-      exact: { type: 'binary', encoding: 'base64', value: encodeBase64Web(view) },
+      exact: markExactScalar({ type: 'binary', encoding: 'base64', value: encodeBase64Web(view) }),
       comp: view,
     };
   }
   if (Array.isArray(raw) || (ArrayBuffer.isView(raw) && !(raw instanceof DataView))) {
     const arr = Array.isArray(raw) ? raw : Array.from(raw as unknown as ArrayLike<unknown>);
-    const itemNode = isListTree(node) ? listItemTree(node) : node?.children[0];
+    const itemNode = isListTree(node) ? parquetListItem(node) : node?.children[0];
     const converted = arr.map((item) => toExactAndComparable(item, itemNode, depth + 1).exact);
-    return { exact: converted, comp: JSON.stringify(converted) };
+    return { exact: converted, comp: null };
   }
   if (typeof raw === 'object') {
     const isMap = isMapTree(node);
@@ -374,7 +402,7 @@ function toExactAndComparable(
     const exactObj: ExactValue = entries.some(([k]) => k === '$number' || k === '$object')
       ? { $object: entries }
       : Object.fromEntries(entries);
-    return { exact: exactObj, comp: JSON.stringify(exactObj) };
+    return { exact: exactObj, comp: null };
   }
   return { exact: String(raw), comp: String(raw) };
 }
@@ -1260,7 +1288,24 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
       for (const s of sort) {
         if (!hasColumn(s.column)) fail('unknown_column', `Unknown sort column ${s.column}.`, 400);
       }
+      for (const { column } of [...filters, ...sort]) {
+        const node = colByName.get(column);
+        const kind = node ? parquetColumnKind(node) : 'scalar'; // Catalog partition values are strings.
+        if (options.allowedPaths && columnUse(options.allowedPaths, column, kind) !== 'whole') {
+          fail('disclosure_refused', 'Filter and sort columns require a fully disclosed value.', 403);
+        }
+        if (kind !== 'scalar') fail('invalid_filter', 'Filter and sort columns must be scalar.', 400);
+      }
       if (!outputColumns) outputColumns = projCols;
+
+      // Partition labels are usable only when the footer confirms there is no physical column.
+      if (filters.some((filter) => !colByName.has(filter.column) &&
+          !scalarMatchesFilter(undefined, partitionMap.get(filter.column)!, filter))) {
+        telemetry.rangeRequests += session.rangeRequests;
+        telemetry.bytesFetched += session.bytesFetched;
+        telemetry.rowGroupsPruned += metadata.row_groups.length;
+        continue;
+      }
 
       const neededCols = [
         ...new Set([...projCols, ...filters.map((f) => f.column), ...sort.map((s) => s.column)]),

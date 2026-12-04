@@ -2,24 +2,36 @@ import type { APIRoute } from 'astro';
 import { resolveRequestContainer } from '../../server/container';
 import { body, json, withApi } from '../../server/http';
 import type { SereneDbSearchRequestInput } from '../../server/ports';
+import { fail } from '../../server/shared';
 
 export const GET: APIRoute = ({ url, request, locals }) =>
   withApi(async () => {
     const container = await resolveRequestContainer(locals);
     const catalogId = url.searchParams.get('catalogId')?.trim() || undefined;
-    const snapshot = catalogId ? await container.catalogService.snapshot(catalogId) : undefined;
+    const snapshot = catalogId ? await container.catalogService.snapshot(catalogId, request.signal) : undefined;
+    if (!catalogId || !snapshot) {
+      fail('invalid_search_request', 'catalogId is required for search.', 400);
+    }
+    if (url.searchParams.get('catalogs') === '1') {
+      if (container.searchEngine.scopedCatalogMeta) {
+        return json(
+          await container.searchEngine.scopedCatalogMeta(snapshot, {
+            audience: snapshot.audience,
+            signal: request.signal,
+          }),
+        );
+      }
+      fail('search_error', 'Scoped search catalog metadata is unavailable.', 501);
+    }
     const recordId = url.searchParams.get('record')?.trim() || undefined;
     if (recordId) {
       return json(
         await container.searchEngine.record(recordId, {
           snapshot,
-          audience: snapshot?.audience,
+          audience: snapshot.audience,
           signal: request.signal,
         }),
       );
-    }
-    if (url.searchParams.get('catalogs') === '1') {
-      return json(await container.searchEngine.catalogs(request.signal));
     }
     const req: SereneDbSearchRequestInput = {
       catalogId,
@@ -28,8 +40,9 @@ export const GET: APIRoute = ({ url, request, locals }) =>
       identifier: url.searchParams.get('identifier')?.trim() || null,
       limit: url.searchParams.get('limit') ? Number(url.searchParams.get('limit')) : 25,
       page: url.searchParams.get('page') ? Number(url.searchParams.get('page')) : 1,
-      sort: url.searchParams.get('sort') || 'relevance',
+      sort: url.searchParams.get('sort'),
       matching: url.searchParams.get('matching') || 'all',
+      date_field: url.searchParams.get('date_field') ?? undefined,
       date_from: url.searchParams.get('date_from') || null,
       date_to: url.searchParams.get('date_to') || null,
     };
@@ -49,12 +62,15 @@ export const POST: APIRoute = ({ request, locals }) =>
     const catalogId = typeof payload.catalogId === 'string' && payload.catalogId.trim()
       ? payload.catalogId.trim()
       : undefined;
-    const snapshot = catalogId ? await container.catalogService.snapshot(catalogId) : undefined;
+    const snapshot = catalogId ? await container.catalogService.snapshot(catalogId, request.signal) : undefined;
+    if (!catalogId || !snapshot) {
+      fail('invalid_search_request', 'catalogId is required for search.', 400);
+    }
     if (typeof payload.recordId === 'string' && payload.recordId.trim()) {
       return json(
         await container.searchEngine.record(payload.recordId.trim(), {
           snapshot,
-          audience: snapshot?.audience,
+          audience: snapshot.audience,
           signal: request.signal,
         }),
       );

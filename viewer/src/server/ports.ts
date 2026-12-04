@@ -5,6 +5,7 @@ export interface CloudflareR2ObjectBodyLike {
   readonly etag: string;
   readonly size: number;
   readonly httpMetadata?: { contentType?: string };
+  readonly body?: ReadableStream<Uint8Array>;
   arrayBuffer(): Promise<ArrayBuffer>;
 }
 
@@ -52,7 +53,7 @@ export interface ObjectByteStorePort {
   head(key: string): Promise<{ etag?: string; size?: number; contentType?: string }>;
   getBytes(
     key: string,
-    options?: { offset?: number; length?: number; ifMatch?: string; signal?: AbortSignal },
+    options?: { offset?: number; length?: number; ifMatch?: string; signal?: AbortSignal; maxBytes?: number },
   ): Promise<Uint8Array>;
 }
 
@@ -63,7 +64,7 @@ export interface SereneDbSearchRequestInput {
   identifier?: string | null;
   limit?: number;
   page?: number;
-  sort?: string;
+  sort?: unknown;
   must?: string[];
   matching?: 'all' | 'any' | string;
   date_from?: string | null;
@@ -74,11 +75,19 @@ export interface SereneDbSearchRequestInput {
   missing_filters?: string[];
   configVersion?: string | null;
   hybrid?: { model: string; exact: boolean };
+  field?: string;
+  prefix?: string;
+  after?: string | null;
+  include_values?: boolean;
 }
 
 export interface SearchEnginePort {
   isConfigured(): boolean;
   catalogs(signal?: AbortSignal): Promise<Record<string, unknown>>;
+  scopedCatalogMeta?(
+    snapshot: CatalogSnapshot,
+    options?: { audience?: CatalogAudience; signal?: AbortSignal },
+  ): Promise<Record<string, unknown>>;
   search(
     request: SereneDbSearchRequestInput,
     options?: { snapshot?: CatalogSnapshot; audience?: CatalogAudience; signal?: AbortSignal },
@@ -94,8 +103,9 @@ export interface SearchEnginePort {
 }
 
 export interface CatalogServicePort {
-  list(): Promise<{ catalogs: any[]; unavailable: any[] }>;
-  snapshot(id: string): Promise<CatalogSnapshot>;
+  verifiedCatalogId?(id: string): string | undefined;
+  list(signal?: AbortSignal): Promise<{ catalogs: any[]; unavailable: any[] }>;
+  snapshot(id: string, signal?: AbortSignal): Promise<CatalogSnapshot>;
   companion(id: string, catalogSha256: string, path: string): Promise<Uint8Array>;
   read(body: unknown): Promise<unknown>;
   query(body: unknown): Promise<unknown>;

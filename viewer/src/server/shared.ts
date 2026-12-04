@@ -1,15 +1,22 @@
+import { READ_REQUEST_BYTES } from '../domain/read-limits';
 import {
   exactObjectEntries,
-  isExactNumber,
+  exactStringify,
   isObject,
 } from '../domain/exact';
 import type {
   CatalogSnapshot,
   ExactBinding,
   ExactObject,
-  ExactValue,
   ReadResult,
 } from '../domain/types';
+import {
+  buildCrossStackOntology,
+  filterCrossStackOntology,
+  projectSnapshotForOntology,
+  type CrossStackOntology,
+  type OntologySnapshotInput,
+} from '../lib/ontology';
 
 export const ASSEMBLY = 'urn:ddk:catalog:assembly';
 export const OUTPUT_SET = 'urn:ddk:catalog:output-set';
@@ -36,7 +43,7 @@ export const LIMITS = Object.freeze({
   rows: 10_000,
   pageRows: 100,
   resultBytes: 512 * 1024,
-  requestBytes: 64 * 1024,
+  requestBytes: READ_REQUEST_BYTES,
   deadlineMs: 5000,
 });
 
@@ -285,148 +292,48 @@ export function parsePointLookupInput(pointLookup: unknown): {
   fail('invalid_filter', 'pointLookup must be a boolean or key-value lookup object.');
 }
 
-export function disclosedDatasetColumns(
-  snapshot: CatalogSnapshot,
-  datasetId: string,
-): string[] | undefined {
-  const ds = snapshot.catalog.datasets.find((d) => d.id === datasetId || d.alias === datasetId);
-  if (!ds) return undefined;
-  const dsAny = ds as Record<string, unknown>;
-  if (dsAny.disclosure === 'withheld') return [];
-  const assembly = (snapshot.catalog.extensions?.[ASSEMBLY] ?? {}) as Record<string, unknown>;
-  const disclosedPathsMap = isObject(assembly.disclosedDefinitionPaths)
-    ? (assembly.disclosedDefinitionPaths as Record<string, unknown>)
-    : undefined;
-  const hasDisclosedPaths = disclosedPathsMap !== undefined;
-  const def = snapshot.definitions?.[ds.alias] as Record<string, unknown> | undefined;
-  const withheld = new Set<string>();
-  for (const src of [dsAny.withheldColumns, def?.withheldColumns]) {
-    if (Array.isArray(src)) {
-      for (const col of src) {
-        if (typeof col === 'string' && col.length > 0) withheld.add(col);
-      }
-    }
-  }
-  const props = Array.isArray(def?.properties) ? def.properties : undefined;
-  const propNames = props
-    ? props
-        .map((p) => (isObject(p) && typeof p.name === 'string' ? p.name : ''))
-        .filter((name) => name.length > 0)
-    : undefined;
-
-  if (snapshot.audience === 'public' && disclosedPathsMap) {
-    const rawPaths = disclosedPathsMap[ds.alias];
-    if (!Array.isArray(rawPaths)) return [];
-    const allowedSet = propNames ? new Set(propNames) : undefined;
-    const cols: string[] = [];
-    for (const item of rawPaths) {
-      if (
-        Array.isArray(item) &&
-        item.length === 1 &&
-        isObject(item[0]) &&
-        typeof item[0].field === 'string'
-      ) {
-        const name = item[0].field;
-        if ((!allowedSet || allowedSet.has(name)) && !withheld.has(name)) {
-          cols.push(name);
-        }
-      }
-    }
-    return cols;
-  }
-
-  if (!hasDisclosedPaths && withheld.size === 0) return undefined;
-
-  if (propNames && propNames.length > 0) {
-    return propNames.filter((name) => !withheld.has(name));
-  }
-  if (hasDisclosedPaths) return [];
-  return undefined;
-}
-
-export function withheldDatasetColumns(snapshot: CatalogSnapshot, datasetId: string): Set<string> {
-  const ds = snapshot.catalog.datasets.find((d) => d.id === datasetId || d.alias === datasetId);
-  if (!ds) return new Set();
-  const dsAny = ds as Record<string, unknown>;
-  const def = snapshot.definitions?.[ds.alias] as Record<string, unknown> | undefined;
-  const withheld = new Set<string>();
-  for (const src of [dsAny.withheldColumns, def?.withheldColumns]) {
-    if (Array.isArray(src)) {
-      for (const col of src) {
-        if (typeof col === 'string' && col.length > 0) withheld.add(col);
-      }
-    }
-  }
-  return withheld;
-}
-
-export function enforceColumnDisclosure(
-  snapshot: CatalogSnapshot,
-  datasetId: string,
-  reqColumns: readonly string[] | undefined,
-  reqFilters: readonly StructuredFilterSpec[],
-  reqSort: readonly StructuredSortSpec[] | undefined,
-  legacyFilter?: { path: Array<{ field?: string; each?: boolean }> },
-): { disclosedCols?: string[]; withheldSet: Set<string>; emptyRefusal?: boolean } {
-  const disclosedCols = disclosedDatasetColumns(snapshot, datasetId);
-  const withheldSet = withheldDatasetColumns(snapshot, datasetId);
-  if (disclosedCols !== undefined) {
-    if (disclosedCols.length === 0) {
-      return { disclosedCols, withheldSet, emptyRefusal: true };
-    }
-    const allowedSet = new Set(disclosedCols);
-    if (reqColumns && reqColumns.some((col) => !allowedSet.has(col)))
-      fail('disclosure_refused', 'Requested column is withheld from this catalog view.', 403);
-    if (reqFilters.some((flt) => !allowedSet.has(flt.column)))
-      fail('disclosure_refused', 'Filter column is withheld from this catalog view.', 403);
-    if (reqSort && reqSort.some((s) => !allowedSet.has(s.column)))
-      fail('disclosure_refused', 'Sort column is withheld from this catalog view.', 403);
-    if (legacyFilter) {
-      for (const step of legacyFilter.path) {
-        if ('field' in step && step.field && !allowedSet.has(step.field))
-          fail('disclosure_refused', 'Filter field is withheld from this catalog view.', 403);
-      }
-    }
-  } else if (withheldSet.size > 0) {
-    if (reqColumns && reqColumns.some((col) => withheldSet.has(col)))
-      fail('disclosure_refused', 'Requested column is withheld from this catalog view.', 403);
-    if (reqFilters.some((flt) => withheldSet.has(flt.column)))
-      fail('disclosure_refused', 'Filter column is withheld from this catalog view.', 403);
-    if (reqSort && reqSort.some((s) => withheldSet.has(s.column)))
-      fail('disclosure_refused', 'Sort column is withheld from this catalog view.', 403);
-    if (legacyFilter) {
-      for (const step of legacyFilter.path) {
-        if ('field' in step && step.field && withheldSet.has(step.field))
-          fail('disclosure_refused', 'Filter field is withheld from this catalog view.', 403);
-      }
-    }
-  }
-  return { disclosedCols, withheldSet };
-}
-
-export function projectExactRow(row: ExactObject, columns?: readonly string[]): ExactObject {
-  if (!columns) return row;
-  const colSet = new Set(columns);
-  const entries = exactObjectEntries(row).filter(([k]) => colSet.has(k));
-  const out: Record<string, ExactValue> = {};
-  for (const [k, v] of entries) out[k] = v;
-  return out as ExactObject;
-}
-
-export function omitExactColumns(row: ExactObject, excluded: ReadonlySet<string>): ExactObject {
-  if (excluded.size === 0) return row;
-  const out: Record<string, ExactValue> = {};
-  for (const [k, v] of exactObjectEntries(row)) {
-    if (!excluded.has(k)) out[k] = v;
-  }
-  return out as ExactObject;
-}
-
 export function rowColumns(rows: ExactObject[]): string[] {
   const columns = [...new Set(rows.flatMap((row) => exactObjectEntries(row).map(([key]) => key)))];
   if (columns.length > 256)
     fail('column_budget', 'The result exceeds the supported column budget.', 413);
   return columns;
+}
+
+export async function readBoundedBody(
+  body: ReadableStream<Uint8Array> | null,
+  maximum: number,
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
+  signal?.throwIfAborted();
+  if (!body) return new Uint8Array();
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal?.addEventListener('abort', cancel, { once: true });
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      signal?.throwIfAborted();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maximum) {
+        cancel();
+        fail('file_budget', 'The response body exceeds its byte budget.', 413);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+    reader.releaseLock();
+  }
+  const output = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    output.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return output;
 }
 
 export function resultBudget<T>(result: T): T {
@@ -437,4 +344,141 @@ export function resultBudget<T>(result: T): T {
       413,
     );
   return result;
+}
+
+export const ONTOLOGY_LOAD_DEADLINE_MS = 15_000;
+const ONTOLOGY_WORK_BYTES = 8 * LIMITS.resultBytes;
+const ONTOLOGY_WORK_STEPS = 1_000_000;
+const ontologyBuildCache = new WeakMap<object, { key: string; ontology: CrossStackOntology }>();
+
+export async function loadCrossStackOntologyData(
+  store: {
+    list(signal?: AbortSignal): Promise<{
+      catalogs: Array<{ id: string }>;
+      unavailable?: Array<{ id: string; reason: string }>;
+    }>;
+    snapshot(id: string, signal?: AbortSignal): Promise<CatalogSnapshot>;
+  },
+  filters: {
+    concept?: string;
+    catalogId?: string;
+    kind?: 'identifier' | 'attribute';
+    sharedOnly?: boolean;
+  } = {},
+  options: { deadlineMs?: number; maxCatalogs?: number; signal?: AbortSignal } = {},
+): Promise<{
+  allFailed: boolean;
+  result: CrossStackOntology;
+  unavailable: Array<{ id: string; reason: string }>;
+}> {
+  const deadline = options.deadlineMs ?? ONTOLOGY_LOAD_DEADLINE_MS;
+  const deadlineAt = Date.now() + deadline;
+  const controller = new AbortController();
+  const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
+  const timeout = () => new ViewerError('ontology_deadline', 'Ontology load exceeded timeout deadline.', 504);
+  const timer = setTimeout(() => controller.abort(timeout()), deadline);
+  function checkDeadline() {
+    if (Date.now() >= deadlineAt && !controller.signal.aborted) controller.abort(timeout());
+    signal.throwIfAborted();
+  }
+  // Reserve part of the request deadline to aggregate any snapshots that arrived.
+  const reserve = Math.min(1_000, Math.floor(deadline / 3));
+  const loadDeadlineAt = deadlineAt - reserve;
+  const loadController = new AbortController();
+  const loadSignal = AbortSignal.any([signal, loadController.signal]);
+  const loadTimer = setTimeout(() => loadController.abort(timeout()), deadline - reserve);
+  let steps = 0;
+  function checkWork() {
+    checkDeadline();
+    if (++steps > ONTOLOGY_WORK_STEPS) fail('result_budget', 'Ontology work exceeds its operation budget.', 413);
+  }
+  async function beforeDeadline<T>(load: () => Promise<T>, phaseSignal = signal): Promise<T> {
+    checkDeadline();
+    phaseSignal.throwIfAborted();
+    let cancel: () => void = () => {};
+    try {
+      return await Promise.race([
+        new Promise<never>((_, reject) => {
+          cancel = () => reject(phaseSignal.reason);
+          phaseSignal.addEventListener('abort', cancel, { once: true });
+        }),
+        load(),
+      ]);
+    } finally {
+      phaseSignal.removeEventListener('abort', cancel);
+    }
+  }
+
+  try {
+    const listed = await beforeDeadline(() => store.list(signal));
+    if (listed.catalogs.length + (listed.unavailable?.length ?? 0) > LIMITS.files)
+      fail('result_budget', 'Ontology discovery exceeds its registration budget.', 413);
+    const unavailable: Array<{ id: string; reason: string }> = [...(listed.unavailable ?? [])];
+    const maxCatalogs = options.maxCatalogs ?? LIMITS.catalogs;
+    const candidates = listed.catalogs.slice(0, maxCatalogs);
+    if (listed.catalogs.length > maxCatalogs) {
+      for (const skipped of listed.catalogs.slice(maxCatalogs)) {
+        unavailable.push({
+          id: skipped.id,
+          reason: `Exceeded ontology catalog limit (${maxCatalogs}).`,
+        });
+      }
+    }
+
+    const snapshots: OntologySnapshotInput[] = [];
+    let inputBytes = 0;
+    const encodedSize = (value: unknown) => new TextEncoder().encode(exactStringify(value, 0, true)).byteLength;
+    const chargeInput = (value: unknown) => {
+      checkWork();
+      inputBytes += encodedSize(value) + 1;
+      if (inputBytes > ONTOLOGY_WORK_BYTES)
+        fail('result_budget', 'Ontology inputs exceed their cumulative byte budget.', 413);
+    };
+    for (const entry of candidates) {
+      try {
+        if (Date.now() >= loadDeadlineAt && !loadController.signal.aborted) loadController.abort(timeout());
+        const snap = await beforeDeadline(() => store.snapshot(entry.id, loadSignal), loadSignal);
+        snapshots.push(projectSnapshotForOntology(snap, chargeInput, checkWork));
+      } catch (err) {
+        checkDeadline();
+        if (isHttpErrorLike(err) && err.code === 'result_budget') throw err;
+        unavailable.push({
+          id: entry.id,
+          reason: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    checkWork();
+    const allFailed = listed.catalogs.length > 0 && snapshots.length === 0;
+    const digestKey = `${listed.catalogs.length}|${snapshots
+      .map(
+        (s) =>
+          `${s.id}:${s.audience}:${s.identity.lockSha256}:${s.identity.catalogSha256}:${s.catalog.concepts?.length ?? 0}`,
+      )
+      .sort()
+      .join('|')}`;
+
+    const cached = ontologyBuildCache.get(store);
+    let ontology: CrossStackOntology;
+    if (cached && cached.key === digestKey) {
+      ontology = cached.ontology;
+    } else {
+      let aggregateBytes = 0;
+      ontology = buildCrossStackOntology(snapshots, (value) => {
+        checkWork();
+        aggregateBytes += encodedSize(value) + 1;
+        if (aggregateBytes > ONTOLOGY_WORK_BYTES)
+          fail('result_budget', 'Ontology aggregation exceeds its work byte budget.', 413);
+      }, checkWork);
+      ontologyBuildCache.set(store, { key: digestKey, ontology });
+    }
+
+    const result = resultBudget(filterCrossStackOntology(ontology, filters, checkWork));
+    checkDeadline();
+    return { allFailed, result, unavailable };
+  } finally {
+    clearTimeout(loadTimer);
+    clearTimeout(timer);
+  }
 }

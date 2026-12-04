@@ -1011,7 +1011,7 @@ test('/api/mcp (@modelcontextprotocol/sdk) resolves dataset aliases and recipe I
   const listResp = (await handleMcpRequest({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, deps)) as any;
   assert.deepEqual(
     listResp.result.tools.map((t: any) => t.name),
-    ['catalog_browse', 'catalog_read', 'catalog_query', 'catalog_row_action'],
+    ['catalog_browse', 'catalog_read', 'catalog_query', 'catalog_row_action', 'catalog_ontology'],
   );
 
   // 3. catalog_read by human-readable dataset alias ("observations") without catalogSha256, versionId, or representationId

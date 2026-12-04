@@ -80,9 +80,11 @@ export const parseExactData = (text: string): ExactValue => parseSafe(text, 'dat
 export const parseMetadata = (text: string): any => parseSafe(text, 'metadata');
 export const parseRequest = (text: string): any => parseSafe(text, 'request');
 
-export function exactStringify(value: unknown, space: number | string = 2): string {
+export function exactStringify(value: unknown, space: number | string = 2, canonicalNumbers = false): string {
   const decode = (item: any): any => {
-    if (isExactNumber(item)) return new LosslessNumber(item.$number);
+    if (isExactNumber(item)) {
+      return new LosslessNumber(canonicalNumbers ? canonicalNumber(item.$number) : item.$number);
+    }
     if (Array.isArray(item)) return item.map(decode);
     if (isObject(item))
       return Object.fromEntries(
@@ -105,6 +107,17 @@ function parts(value: string): [bigint, number] {
   const fraction = mantissa.split('.')[1]?.length ?? 0;
   return [BigInt(mantissa.replace('.', '')), Number(exponent) - fraction];
 }
+function canonicalNumber(value: string): string {
+  const [coefficient, exponent] = parts(value);
+  if (coefficient === 0n) return '0';
+  const sign = coefficient < 0n ? '-' : '';
+  const digits = (coefficient < 0n ? -coefficient : coefficient).toString();
+  if (exponent >= 0) return sign + digits + '0'.repeat(exponent);
+  const padded = digits.padStart(1 - exponent, '0');
+  const fraction = padded.slice(exponent).replace(/0+$/, '');
+  return sign + padded.slice(0, exponent) + (fraction ? '.' + fraction : '');
+}
+
 /** Decimal comparison uses integer arithmetic; values never pass through a float. */
 export function compareExactNumbers(left: string, right: string): -1 | 0 | 1 {
   const [a, ae] = parts(left),

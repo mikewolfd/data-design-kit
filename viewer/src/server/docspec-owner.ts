@@ -1,9 +1,11 @@
+import { parquetMetadata, parquetSchema, type SchemaTree } from 'hyparquet';
 import { existsSync } from 'node:fs';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { delimiter, extname, isAbsolute, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
-  exactObjectField,
+  exactObjectEntries,
+  isEscapedObject,
   isExactNumber,
   isObject,
   parseExactData,
@@ -17,6 +19,7 @@ import type {
   ExactBinding,
   ExactObject,
   ExactValue,
+  FieldPath,
   QueryEngineProvenance,
   QueryResult,
   RecordRef,
@@ -31,12 +34,14 @@ import type {
   StructuredFilterSpec,
   StructuredSortSpec,
 } from './access';
-import { disclosedDatasetColumns } from './access';
+import { columnUse, disclosedDatasetColumns, disclosedDatasetFieldPaths, markExactScalar } from './read-disclosure';
 import { fail, LIMITS, sha256, ViewerError, type CatalogRegistration } from './catalog-store';
 import {
   isHttpUrl,
+  isParquetDocument,
+  parquetColumnKind,
+  parquetListItem,
   queryRemoteParquetShards,
-  type RemoteParquetShardInput,
 } from './hyparquet-shards';
 import {
   decodeArrowIpcQueryResult,
@@ -49,6 +54,7 @@ import {
   isWithinRoots,
   parquetMemberInventorySha256,
   readBoundedBytes,
+  readLocalParquetFooter,
   readLocalParquetFooterSha256,
   resolvePermittedFile,
   resolveVersionInputCached,
@@ -76,6 +82,50 @@ export {
   type PinnedParquetShard,
 };
 export { DocSpecNativeWorker, DocSpecNativeWorkerPool, MAX_WORKER_STDOUT_LINE };
+
+async function localParquetSchema(shard: PinnedParquetShard): Promise<SchemaTree> {
+  const { bytes } = await readLocalParquetFooter(shard.path, shard.byteSize);
+  return parquetSchema(parquetMetadata(bytes));
+}
+
+async function checkLocalWholeColumns(
+  shards: readonly PinnedParquetShard[], paths: FieldPath[] | undefined, columns: readonly string[],
+  scalarOnly = false,
+): Promise<SchemaTree | undefined> {
+  let first: SchemaTree | undefined;
+  for (const shard of shards) {
+    const schema = await localParquetSchema(shard);
+    first ??= schema;
+    for (const column of columns) {
+      const field = schema.children.find(({ element }) => element.name === column);
+      const kind = parquetColumnKind(field);
+      if (paths && columnUse(paths, column, kind) !== 'whole') {
+        fail('disclosure_refused', `Column ${column} requires a fully disclosed scalar or scalar array.`, 403);
+      }
+      if (scalarOnly && kind !== 'scalar') fail('invalid_filter', 'Filter and sort columns must be scalar.', 400);
+    }
+  }
+  return first;
+}
+
+// Keep native scalar markers and omit opaque documents the worker emits as strings or bytes.
+function normalizePublicOwnerValue(value: ExactValue, schema: SchemaTree): ExactValue | undefined {
+  if (isParquetDocument(schema)) return undefined;
+  if (Array.isArray(value)) {
+    const item = parquetListItem(schema);
+    return item ? value.map((child) => normalizePublicOwnerValue(child, item))
+      .filter((child) => child !== undefined) : value;
+  }
+  if (!isObject(value)) return value;
+  if (parquetColumnKind(schema) === 'scalar') return markExactScalar(value);
+
+  const entries = exactObjectEntries(value).flatMap(([key, child]) => {
+    const field = schema.children.find(({ element }) => element.name === key);
+    const normalized = field ? normalizePublicOwnerValue(child, field) : child;
+    return normalized === undefined ? [] : [[key, normalized] as [string, ExactValue]];
+  });
+  return isEscapedObject(value) ? { $object: entries } : Object.fromEntries(entries);
+}
 
 /** Backwards-compatible config shape for operator owner JSON files; executes natively via DocSpecNativeWorkerPool. */
 export interface LocalSqlConfig {
@@ -299,17 +349,10 @@ function buildLocalStructuredReadSql(options: {
     whereClauses.push(`${col} ${sqlOp} ${toSqlLiteral(flt.value)}`);
   }
   const whereSql = whereClauses.length > 0 ? ` WHERE ${whereClauses.join(' AND ')}` : '';
-  const orderParts: string[] = [];
-  const usedCols = new Set<string>();
-  for (const s of options.sort ?? []) {
-    orderParts.push(`${quoteSqlIdent(s.column)} ${s.direction.toUpperCase()}`);
-    usedCols.add(s.column);
-  }
-  if (orderParts.length > 0 && options.columns && options.columns.length <= 32) {
-    for (const c of options.columns) {
-      if (!usedCols.has(c)) orderParts.push(`${quoteSqlIdent(c)} ASC NULLS LAST`);
-    }
-  }
+  const orderParts = (options.sort ?? []).map((key) =>
+    `${quoteSqlIdent(key.column)} ${key.direction.toUpperCase()}`);
+  // Break ties by position in the native scan.
+  if (orderParts.length > 0) orderParts.push('ROW_NUMBER() OVER ()');
   const orderSql = orderParts.length > 0 ? ` ORDER BY ${orderParts.join(', ')}` : '';
   const fetchLimit = options.pointLookup ? 2 : options.limit;
   const sqlFetch = options.pointLookup ? 2 : options.limit + 1;
@@ -600,7 +643,8 @@ export async function createDocSpecCatalogOwner(
   const reader: OwnerReader | undefined = enableReader
     ? {
         ...(config.supportedDatasetIds ? { supportedDatasetIds: config.supportedDatasetIds } : {}),
-        supportsStructuredRead: true,
+        supportsStructuredRead: !config.resolveReadShards,
+        checksPhysicalPredicateColumns: !config.resolveReadShards,
         description:
           config.description ??
           'Read bounded Parquet slices from startup-verified local or public remote catalog representations.',
@@ -627,8 +671,11 @@ export async function createDocSpecCatalogOwner(
           )
             fail('native_scope_refused', 'Dataset is outside configured owner scope.', 409);
 
+          const paths = disclosedDatasetFieldPaths(snapshot, binding.datasetId);
           return withConcurrency(async () => {
             if (config.resolveReadShards) {
+              if (filters?.length || sort?.length || pointLookup)
+                fail('native_scope_refused', 'This shard resolver supports source-order paging only.', 409);
               const resolved = await config.resolveReadShards({
                 snapshot,
                 binding,
@@ -680,10 +727,14 @@ export async function createDocSpecCatalogOwner(
                   ...(shard.rowCount !== undefined ? { rowCount: shard.rowCount } : {}),
                   ...(shard.rowRange ? { rowRange: shard.rowRange } : {}),
                 })),
-                schema: page.schema,
+                ...(snapshot.audience === 'local' ? { schema: page.schema } : {}),
                 ...(resolved.extraDetails ?? {}),
               }) as ExactObject;
-              const rows = page.rows as ExactObject[];
+              let rows = page.rows as ExactObject[];
+              if (paths && rows.length && resolved.shards[0]) {
+                const schema = await localParquetSchema(resolved.shards[0]);
+                rows = rows.map((row) => normalizePublicOwnerValue(row, schema) as ExactObject);
+              }
               if (Buffer.byteLength(JSON.stringify({ rows, details })) > LIMITS.resultBytes)
                 fail(
                   'result_budget',
@@ -716,7 +767,8 @@ export async function createDocSpecCatalogOwner(
               const remoteOut = await queryRemoteParquetShards({
                 shards: resolved.remoteShards,
                 columns,
-                disclosedColumns: disclosedCols,
+                disclosedColumns: disclosedCols && [...disclosedCols],
+                allowedPaths: paths,
                 filters,
                 sort,
                 limit,
@@ -761,7 +813,11 @@ export async function createDocSpecCatalogOwner(
                 (d) => d.id === binding.datasetId || d.alias === binding.datasetId,
               );
               const tableAlias = ds?.alias ?? binding.datasetId;
-              const disclosedCols = disclosedDatasetColumns(snapshot, binding.datasetId);
+              const disclosed = disclosedDatasetColumns(snapshot, binding.datasetId);
+              const disclosedCols = disclosed && [...disclosed];
+              const predicateColumns = [...new Set([...(filters ?? []), ...(sort ?? [])].map(({ column }) => column))];
+              const schema = predicateColumns.length
+                ? await checkLocalWholeColumns(resolved.shards, paths, predicateColumns, true) : undefined;
               const { sql, fetchLimit } = buildLocalStructuredReadSql({
                 tableAlias,
                 columns: columns ?? disclosedCols,
@@ -790,7 +846,11 @@ export async function createDocSpecCatalogOwner(
                 deadline,
                 signal,
               );
-              const { rows: decodedRows } = extractAnswerRows(sqlResp);
+              let { rows: decodedRows } = extractAnswerRows(sqlResp);
+              if (paths && decodedRows.length && resolved.shards[0]) {
+                const sourceSchema = schema ?? await localParquetSchema(resolved.shards[0]);
+                decodedRows = decodedRows.map((row) => normalizePublicOwnerValue(row, sourceSchema) as ExactObject);
+              }
               if (pointLookup && decodedRows.length > 1) {
                 return {
                   rows: [],
@@ -856,10 +916,14 @@ export async function createDocSpecCatalogOwner(
                 ...(shard.rowCount !== undefined ? { rowCount: shard.rowCount } : {}),
                 ...(shard.rowRange ? { rowRange: shard.rowRange } : {}),
               })),
-              schema: page.schema,
+              ...(snapshot.audience === 'local' ? { schema: page.schema } : {}),
             }) as ExactObject;
 
-            const rows = page.rows as ExactObject[];
+            let rows = page.rows as ExactObject[];
+            if (paths && rows.length && resolved.shards[0]) {
+              const schema = await localParquetSchema(resolved.shards[0]);
+              rows = rows.map((row) => normalizePublicOwnerValue(row, schema) as ExactObject);
+            }
             if (Buffer.byteLength(JSON.stringify({ rows, details })) > LIMITS.resultBytes)
               fail(
                 'result_budget',
@@ -1103,10 +1167,13 @@ export async function createDocSpecCatalogOwner(
                 );
               }
               if (!resolved.admitted) allAdmitted = false;
-              const cols = columnsByBinding?.[name] ?? disclosedDatasetColumns(snapshot, binding.datasetId);
+              const paths = disclosedDatasetFieldPaths(snapshot, binding.datasetId);
+              const disclosed = disclosedDatasetColumns(snapshot, binding.datasetId, true);
+              const cols = columnsByBinding?.[name] ?? (disclosed && [...disclosed]);
               if (cols !== undefined && cols.length === 0) {
                 fail('disclosure_refused', `Dataset ${name} has no disclosed columns for SQL.`, 403);
               }
+              if (paths && cols) await checkLocalWholeColumns(resolved.shards, paths, cols);
               resolvedInputs[name] = {
                 versionId: binding.versionId,
                 admittedVersion: resolved.admitted,

@@ -11,7 +11,18 @@ export const POST: APIRoute = ({ request, locals }) =>
       typeof payload.catalogId === 'string' && payload.catalogId.trim()
         ? payload.catalogId.trim()
         : undefined;
-    const snapshot = catalogId ? await container.catalogService.snapshot(catalogId) : undefined;
+    if (!catalogId) {
+      return json(
+        {
+          error: {
+            code: 'invalid_search_request',
+            message: 'Facets request requires a non-empty catalogId.',
+          },
+        },
+        400,
+      );
+    }
+    const snapshot = await container.catalogService.snapshot(catalogId);
     return json(
       await container.searchEngine.facets(payload, {
         snapshot,

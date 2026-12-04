@@ -28,6 +28,15 @@ def field(name, kind, description, **extra):
 def ref(value):
     return {"scheme": "urn:ddk-viewer:synthetic-version", "authority": "urn:ddk-viewer:fixture-author", "value": value}
 
+
+def field_paths(field, path=()):
+    if path:
+        yield list(path)
+    for prop in field.get("properties", ()):
+        yield from field_paths(prop, (*path, {"field": prop["name"]}))
+    if "items" in field:
+        yield from field_paths(field["items"], (*path, {"each": True}))
+
 def build(slug, title, description, primary, secondary, definitions, rows, lookup, foreign, parameter, sql):
     root = ROOT / slug
     prefix = f"urn:ddk-viewer:fixture:{slug}"
@@ -43,7 +52,8 @@ def build(slug, title, description, primary, secondary, definitions, rows, looku
     evidence_hash = write(root, "evidence.json", evidence)
     sql_path = f"recipes/{primary}-minimum.sql"
     sql_hash = write(root, sql_path, sql.encode())
-    policy_hash = write(root, "disclosure.json", {"fixture": True, "audience": "public", "description": "All names and values are synthetic. The explicitly withheld version reference has no data route."})
+    grants = {alias: list(field_paths(definition)) for alias, definition in definitions.items()}
+    policy_hash = write(root, "disclosure.json", {"fixture": True, "audience": "public", "definitionFields": {f"{prefix}:dataset:{alias}": paths for alias, paths in grants.items()}, "description": "All names and values are synthetic. The explicitly withheld version reference has no data route."})
     data_files = []
     versions, representations, sources, releases = [], [], [], []
     for index, text in enumerate(rows, 1):
@@ -103,7 +113,7 @@ def build(slug, title, description, primary, secondary, definitions, rows, looku
         "runs": [{"id": prefix + ":run:illustrative", "reference": ref("illustrative-record-not-a-native-run"), "inputs": [sources[0]["id"]], "inputCoverage": {"status": "partial", "scope": "Illustrative fixture capture only; not an execution dependency census"}, "outputs": [prefix + f":{primary}:v1"], "outcome": "succeeded", "observedAt": STAMP, "record": rec}, {"id": prefix + ":run:unresolved", "reference": ref("illustrative-unknown-run"), "inputs": [], "inputCoverage": {"status": "unknown", "scope": "No native run evidence"}, "outputs": [], "outcome": "unknown", "observedAt": STAMP, "record": rec}],
         "checks": [{"subject": prefix + f":{primary}:v1", "rule": {"id": prefix + ":rule:sample", "version": "1.0.0"}, "evaluator": TOOL, "scope": "Authored synthetic sample evidence only", "status": "passed", "record": rec}, {"subject": prefix + f":{primary}:v2", "rule": {"id": prefix + ":rule:native-candidate", "version": "1.0.0"}, "evaluator": TOOL, "scope": "Native candidate acceptance", "status": "unknown", "reason": "No native accepted candidate record exists."}, {"subject": external_id, "rule": {"id": prefix + ":rule:remote", "version": "1.0.0"}, "evaluator": TOOL, "scope": "External existence", "status": "not_run", "reason": "No external service was contacted."}],
         "files": [{"path": "catalog.report.json", "sha256": report_hash, "role": "report"}, {"path": sql_path, "sha256": sql_hash, "role": "recipe"}], "productions": [],
-        "extensions": {"urn:ddk:catalog:assembly": {"datasetDefinitions": definitions, "projectExtensions": []}, "urn:ddk-viewer:fixture": {"title": title, "description": description, "synthetic": True, "nativeExecution": "not_run", "conformance": "Document shapes checked separately; no DDK producer or native conformance claim"}},
+        "extensions": {"urn:ddk:catalog:assembly": {"datasetDefinitions": definitions, "disclosedDefinitionPaths": grants, "projectExtensions": []}, "urn:ddk-viewer:fixture": {"title": title, "description": description, "synthetic": True, "nativeExecution": "not_run", "conformance": "Document shapes checked separately; no DDK producer or native conformance claim"}},
     }
     discovery = build_discovery(slug, dataset_rows, versions, representations, data_files, root)
     discovery_hash = write(root, 'publisher-discovery.json', discovery)

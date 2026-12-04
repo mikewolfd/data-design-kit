@@ -50,6 +50,9 @@ function Field({
   const declaredIdentities = identities.filter((identity) =>
     identity.fields.some((part) => !part.virtual && pathLabel(part.path) === address),
   );
+  const keyIdentities = declaredIdentities.filter((identity) => identity.kind === 'key');
+  const isDeclaredKey = keyIdentities.length > 0;
+  const keyScopeTitle = `Declared key (${[...new Set(keyIdentities.map((i) => i.scope).filter(Boolean))].join(', ') || 'declared'})`;
   async function copy(value: string, label: 'name' | 'path') {
     try {
       await navigator.clipboard.writeText(value);
@@ -77,6 +80,11 @@ function Field({
           <strong className="field-label">
             {humanName ?? (item ? 'List item' : <code>{displayName}</code>)}
           </strong>
+          {isDeclaredKey && (
+            <span className="badge neutral" title={keyScopeTitle}>
+              Key
+            </span>
+          )}
           {displayName !== undefined && (humanName || item) && (
             <span className="field-native">
               <span className="sr-only">

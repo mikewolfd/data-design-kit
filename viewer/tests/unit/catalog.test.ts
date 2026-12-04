@@ -18,7 +18,7 @@ import {
   parseExactData,
   parseRequest,
 } from '../../src/domain/exact';
-import type { ExactBinding, QueryRequest, QueryResult, ReadRequest } from '../../src/domain/types';
+import type { ExactBinding, FieldPath, QueryRequest, QueryResult, ReadRequest } from '../../src/domain/types';
 import { CatalogAccess, type OwnerReader, type OwnerQuery } from '../../src/server/access';
 import {
   CatalogStore,
@@ -29,6 +29,7 @@ import {
 } from '../../src/server/catalog-store';
 import { fixturePins } from '../../src/server/fixture-pins';
 import { applicationRegistrations } from '../../src/server/registry';
+import { markExactScalar } from '../../src/server/read-disclosure';
 import { body } from '../../src/server/http';
 
 const fixtureRegistration = (id = 'watershed'): CatalogRegistration => ({
@@ -211,7 +212,7 @@ test('withheld and unavailable data refuse while unknown availability remains un
   }
 });
 
-test('exact filters preserve nested repetitions, null, empty, missing and typed numeric comparisons', async () => {
+test('exact filters preserve nested repetitions and null, and refuse composite comparisons', async () => {
   const { access, request } = await context();
   const matches = await access.read({
     ...request,
@@ -226,11 +227,10 @@ test('exact filters preserve nested repetitions, null, empty, missing and typed 
     filter: { path: [{ field: 'note' }], equals: null },
   });
   assert.deepEqual(nil.rowPositions, [2]);
-  const empty = await access.read({
+  await assert.rejects(access.read({
     ...request,
     filter: { path: [{ field: 'readings' }], equals: [] },
-  });
-  assert.deepEqual(empty.rowPositions, [1, 3, 5, 8, 9, 11, 12]);
+  }), code('disclosure_refused'));
 });
 
 test('registered fixture recipe compares exact decimals and contextual links add no execution inputs', async () => {
@@ -563,7 +563,7 @@ test('registered owner capability appears in discovery and positive exact read u
       assert.equal(signal.aborted, false);
       assert.equal(snapshot.capabilities.read, true);
       return {
-        rows: [{ amount: { $number: '0.100000000000000001' } }],
+        rows: [{ concentration: { $number: '0.100000000000000001' } }],
         rowPositions: [0],
         total: 1,
         consumed: binding,
@@ -574,12 +574,13 @@ test('registered owner capability appears in discovery and positive exact read u
   const access = new CatalogAccess(store, new Map([[registration.id, { reader }]]));
   assert.deepEqual((await access.snapshot(registration.id)).capabilities, {
     read: true,
+    structuredRead: false,
     query: false,
   });
   const result = await access.read(request);
   assert.equal(result.status, 'ok');
   assert.equal(result.readEvidence?.kind, 'owner');
-  assert.deepEqual(result.rows[0].amount, { $number: '0.100000000000000001' });
+  assert.deepEqual(result.rows[0].concentration, { $number: '0.100000000000000001' });
 });
 
 test('bounded owner pages support large totals and late physical positions beyond fixture materialization limits', async () => {
@@ -609,9 +610,9 @@ test('owner pages continue without a count scan when hasMore is explicit', async
     read: async ({ offset }) => {
       offsets.push(offset);
       return offset === 0
-        ? { rows: [{ label: 'first' }], rowPositions: [500_000], hasMore: true, consumed: binding }
+        ? { rows: [{ note: 'first' }], rowPositions: [500_000], hasMore: true, consumed: binding }
         : {
-            rows: [{ label: 'second' }],
+            rows: [{ note: 'second' }],
             rowPositions: [500_002],
             hasMore: false,
             consumed: binding,
@@ -630,7 +631,7 @@ test('owner pages continue without a count scan when hasMore is explicit', async
   assert.equal(second.continuation, 'complete');
   assert.equal(second.nextCursor, undefined);
   assert.deepEqual(offsets, [0, 1]);
-  assert.equal(second.rows[0].label, 'second');
+  assert.equal(second.rows[0].note, 'second');
 });
 
 test('missing owner continuation evidence stays unknown and empty nonfinal pages refuse', async () => {
@@ -760,4 +761,112 @@ test('two real application sets admit as discovery only without reading corpus r
       assert.equal(snapshot.catalog.recipes.length, 16);
     }
   }
+});
+
+test('public Node owner reads preserve temporal scalars and withhold undeclared children', async (t) => {
+  const registration = { ...fixtureRegistration(), mode: 'application' as const };
+  const { store, request, binding, snapshot: original } = await context(registration);
+  const loaded = await store.load(registration.id);
+  const snapshot = structuredClone(original);
+  t.mock.method(store, 'load', async () => ({ ...loaded, snapshot }));
+  const alias = 'observations';
+  const date = { type: 'date', days: { $number: '2' } };
+  const ts = { type: 'timestamp', unit: 'us', value: { $number: '9007199254740993' } };
+  const time = { type: 'time', unit: 'ns', value: { $number: '3' } };
+  const binary = { type: 'binary', encoding: 'base64', value: 'AQ==' };
+  snapshot.definitions[alias]!.properties!.push(
+    { name: 'date', logicalType: 'date' },
+    { name: 'fake_date', logicalType: 'date' },
+    { name: 'ts', logicalType: 'timestamp' },
+    { name: 'time', logicalType: 'time' },
+    { name: 'binary', logicalType: 'binary' },
+    { name: 'dates', logicalType: 'array', items: { name: 'item', logicalType: 'date' } },
+    { name: 'timestamps', logicalType: 'array', items: { name: 'item', logicalType: 'timestamp' } },
+    { name: 'meta', logicalType: 'object', properties: [{ name: 'type', logicalType: 'string' }] },
+    { name: 'ungranted_items', logicalType: 'array' },
+    { name: 'ungranted_objects', logicalType: 'array' },
+    { name: 'ungranted_arrays', logicalType: 'array' },
+  );
+  const grants = (snapshot.catalog.extensions!['urn:ddk:catalog:assembly'] as any).disclosedDefinitionPaths;
+  grants[alias] = [
+    ...['date', 'fake_date', 'ts', 'time', 'binary', 'meta', 'ungranted_items', 'ungranted_objects', 'ungranted_arrays']
+      .map((field) => [{ field }]),
+    [{ field: 'dates' }, { each: true }],
+    [{ field: 'timestamps' }, { each: true }],
+    [{ field: 'meta' }, { field: 'type' }],
+  ];
+  let ownerCalls = 0;
+  const access = new CatalogAccess(store, new Map([[registration.id, {
+    reader: {
+      supportsStructuredRead: true,
+      read: async () => {
+        ownerCalls++;
+        return {
+          rows: [{
+            date: markExactScalar(date), ts: markExactScalar(ts), time: markExactScalar(time),
+            binary: markExactScalar(binary), dates: [date], timestamps: [ts],
+            meta: { ...date }, fake_date: { ...date },
+            ungranted_items: [{ $number: '1' }], ungranted_objects: [{ hidden: true }], ungranted_arrays: [[{ $number: '2' }]] }],
+          rowPositions: [0], total: 1, consumed: binding,
+        };
+      },
+    },
+  }]]));
+  for (const options of [
+    { filters: [{ column: 'meta', op: 'eq' as const, value: 'date' }] },
+    { sort: [{ column: 'meta', direction: 'asc' as const }] },
+    { sort: [{ column: 'ungranted_items', direction: 'asc' as const }] },
+    { filters: [{ column: 'date', op: 'eq' as const, value: '1970-01-03' }] },
+  ]) {
+    await assert.rejects(access.read({ ...request, ...options }), code('disclosure_refused'));
+  }
+  assert.equal(ownerCalls, 0);
+  assert.deepEqual((await access.read(request)).rows, [{
+    date, ts, time, binary, dates: [date], timestamps: [ts], meta: { type: 'date' },
+    ungranted_items: [], ungranted_objects: [], ungranted_arrays: [],
+  }]);
+  assert.equal(ownerCalls, 1);
+});
+
+test('public fixture reads project child grants before filtering and returning rows', async (t) => {
+  const { store, request, snapshot: original } = await context();
+  const loaded = await store.load(original.id);
+  const snapshot = structuredClone(original);
+  const assembly = snapshot.catalog.extensions!['urn:ddk:catalog:assembly'] as any;
+  const paths: FieldPath[] = assembly.disclosedDefinitionPaths.observations;
+  snapshot.definitions.observations!.properties = snapshot.definitions.observations!.properties!.map(
+    (field) => field.name === 'readings' ? { name: 'readings' } : field);
+  assembly.disclosedDefinitionPaths.observations = paths.filter((path) =>
+    !path.some((step) => 'field' in step && step.field === 'flags'));
+  t.mock.method(store, 'load', async () => ({ ...loaded, snapshot }));
+  const access = new CatalogAccess(store);
+  const result = await access.read({ ...request, filters: [{ column: 'station_code', op: 'eq', value: 'ALDER' }] });
+  assert.deepEqual(result.rows[0]?.readings, [{ depth: { $number: '0.000000000000000001' } }]);
+  await assert.rejects(access.read({ ...request, sort: [{ column: 'readings', direction: 'asc' }] }),
+    code('disclosure_refused'));
+  await assert.rejects(access.read({
+    ...request, filter: { path: [{ field: 'readings' }, { each: true }, { field: 'flags' }, { each: true }], equals: 'repeat' },
+  }), code('disclosure_refused'));
+});
+
+test('fixture predicates ignore nulls in kind inference and refuse whole-list equality', async (t) => {
+  const { store, request, snapshot: original } = await context();
+  const loaded = await store.load(original.id);
+  const snapshot = structuredClone(original);
+  t.mock.method(store, 'load', async () => ({ ...loaded, snapshot }));
+  const assembly = snapshot.catalog.extensions!['urn:ddk:catalog:assembly'] as any;
+  const properties = snapshot.definitions.observations!.properties!;
+  properties.push({ name: 'scalar' }, { name: 'tags' });
+  assembly.disclosedDefinitionPaths.observations.push(
+    [{ field: 'scalar' }], [{ field: 'tags' }], [{ field: 'tags' }, { each: true }],
+  );
+  t.mock.method(store, 'readPinned', async () => new TextEncoder().encode(JSON.stringify([
+    { scalar: null, tags: ['one'] }, { scalar: 'value', tags: ['two'] },
+  ])));
+  const access = new CatalogAccess(store);
+  const matched = await access.read({ ...request, filters: [{ column: 'scalar', op: 'eq', value: 'value' }] });
+  assert.deepEqual(matched.rows, [{ scalar: 'value', tags: ['two'] }]);
+  await assert.rejects(access.read({
+    ...request, filters: [{ column: 'tags', op: 'eq', value: ['one'] }],
+  }), code('invalid_filter'));
 });

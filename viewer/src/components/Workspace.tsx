@@ -18,6 +18,7 @@ import { QueryLab } from './QueryLab';
 import { SearchPanel } from './SearchPanel';
 import { RetainedTaskPanels } from './RetainedTaskPanels';
 import { DataMapExplorer, LayerPill } from './DataMapExplorer';
+import { OntologyExplorer } from './OntologyExplorer';
 import {
   buildDataMapGraph,
   datasetLayer,
@@ -45,7 +46,7 @@ const tabs = [
   'Guides',
 ] as const;
 type Tab = (typeof tabs)[number];
-type WorkspaceView = 'datasets' | 'datamap';
+type WorkspaceView = 'datasets' | 'datamap' | 'ontology';
 const tabLabels: Record<Tab, string> = {
   Overview: 'Overview',
   Data: 'View data',
@@ -76,13 +77,15 @@ function routeFromUrl(defaultView: WorkspaceView = 'datasets'): Route {
     tab = q.get('tab'),
     layerParam = q.get('layer'),
     viewParam = q.get('view');
-  const isDataMapPath = window.location.pathname.replace(/\/+$/, '') === '/datamap';
+  const cleanPath = window.location.pathname.replace(/\/+$/, '');
   const view: WorkspaceView =
-    viewParam === 'datamap' || viewParam === 'datasets'
+    viewParam === 'datamap' || viewParam === 'ontology' || viewParam === 'datasets'
       ? viewParam
-      : isDataMapPath
+      : cleanPath === '/datamap'
         ? 'datamap'
-        : defaultView;
+        : cleanPath === '/ontology'
+          ? 'ontology'
+          : defaultView;
   return {
     catalog: q.get('catalog') || '',
     dataset: q.get('dataset') || '',
@@ -107,7 +110,10 @@ export default function Workspace({
 }) {
   const [route, setRoute] = useState<Route>(() => routeFromUrl(defaultView));
   const [catalogs, setCatalogs] = useState<CatalogSummary[]>([]);
-  const [snapshot, setSnapshot] = useState<CatalogSnapshot>();
+  const [loadedSnapshot, setSnapshot] = useState<CatalogSnapshot>();
+  const currentSnapshot = loadedSnapshot?.id === route.catalog ? loadedSnapshot : undefined;
+  const exactLinkMismatch = Boolean(currentSnapshot && route.digest && route.digest !== currentSnapshot.identity.catalogSha256);
+  const snapshot = exactLinkMismatch ? undefined : currentSnapshot;
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [retry, setRetry] = useState(0);
@@ -147,15 +153,19 @@ export default function Workspace({
     setRoute((old) => {
       const next = { ...old, ...change };
       const q = new URLSearchParams();
-      const onDataMapPath = window.location.pathname.replace(/\/+$/, '') === '/datamap';
+      const cleanPath = window.location.pathname.replace(/\/+$/, '');
       const viewParam =
         next.view === 'datamap'
-          ? onDataMapPath
+          ? cleanPath === '/datamap'
             ? ''
             : 'datamap'
-          : onDataMapPath
-            ? 'datasets'
-            : '';
+          : next.view === 'ontology'
+            ? cleanPath === '/ontology'
+              ? ''
+              : 'ontology'
+            : cleanPath === '/datamap' || cleanPath === '/ontology'
+              ? 'datasets'
+              : '';
       for (const [k, v] of Object.entries({
         catalog: next.catalog,
         dataset: next.dataset,
@@ -249,7 +259,7 @@ export default function Workspace({
         if (!abort.signal.aborted) setLoading(false);
       });
     return () => abort.abort();
-  }, [route.catalog, retry]);
+  }, [route.catalog, route.digest, retry]);
   const dataset =
     snapshot?.catalog.datasets.find((d) => d.id === route.dataset || d.alias === route.dataset) ??
     (!route.dataset ? snapshot?.catalog.datasets[0] : undefined);
@@ -271,8 +281,6 @@ export default function Workspace({
   const publisherVersion = snapshot && dataset ? selectedVersion(snapshot, dataset)?.id : undefined;
   const versionChoiceLabel = (id: string) =>
     `${versionOptions.find((item) => item.id === id)?.label ?? ''}${publisherVersion === id ? ' · Publisher selected' : ''}`;
-  const exactLinkMismatch =
-    !!snapshot && !!route.digest && route.digest !== snapshot.identity.catalogSha256;
   const boundRelease =
     route.release || (snapshot ? releaseFor(snapshot, effectiveVersion?.id)?.id : undefined);
   const invalidVersion = !!route.version && !version;
@@ -330,7 +338,9 @@ export default function Workspace({
   const metadata = snapshot ? publisherMetadata(snapshot) : undefined;
   const hasStart = !!metadata?.workflows.length;
   const isDataMapView = route.view === 'datamap';
-  const showStart = !isDataMapView && hasStart && !route.dataset && route.tab === 'Overview';
+  const isOntologyView = route.view === 'ontology';
+  const showStart =
+    !isDataMapView && !isOntologyView && hasStart && !route.dataset && route.tab === 'Overview';
   const hasSourceLinks = useMemo(() => discovery.some((item) => item.sourceIds.length > 0), [discovery]);
   const openStart = () =>
     navigate({
@@ -366,14 +376,16 @@ export default function Workspace({
       dataset?.rowMeaning === 'One future fixture row');
   useEffect(() => {
     document.title =
-      isDataMapView && snapshot
-        ? `Data map · ${snapshot.title} · ${theme.brand.name}`
-        : dataset && snapshot && !showStart
-          ? `${titleOf(dataset)} · ${snapshot.title} · ${theme.brand.name}`
-          : snapshot
-            ? `${snapshot.title} · ${theme.brand.name}`
-            : `${theme.brand.name} · ${theme.brand.tagline}`;
-  }, [dataset, isDataMapView, snapshot, showStart, theme.brand.name, theme.brand.tagline]);
+      isOntologyView
+        ? `Ontology · ${theme.brand.name}`
+        : isDataMapView && snapshot
+          ? `Data map · ${snapshot.title} · ${theme.brand.name}`
+          : dataset && snapshot && !showStart
+            ? `${titleOf(dataset)} · ${snapshot.title} · ${theme.brand.name}`
+            : snapshot
+              ? `${snapshot.title} · ${theme.brand.name}`
+              : `${theme.brand.name} · ${theme.brand.tagline}`;
+  }, [dataset, isDataMapView, isOntologyView, snapshot, showStart, theme.brand.name, theme.brand.tagline]);
   function chooseDataset(
     id: string,
     versionId?: string,
@@ -393,19 +405,24 @@ export default function Workspace({
     setExportOpen(false);
     setTimeout(() => titleRef.current?.focus(), 0);
   }
-  function choosePeerDataset(peerCatalogId: string, targetDataset: string) {
+  function choosePeerDataset(
+    peerCatalogId: string,
+    targetDataset: string,
+    targetTab: Tab = 'Overview',
+    digest = '',
+  ) {
     navigate({
       catalog: peerCatalogId,
       dataset: targetDataset,
       version: '',
-      digest: '',
+      digest,
       release: '',
       resource: '',
       recipe: '',
       guide: '',
       search: '',
       layer: '',
-      tab: 'Overview',
+      tab: targetTab,
       view: 'datasets',
     });
     setExportOpen(false);
@@ -493,10 +510,10 @@ export default function Workspace({
   return (
     <>
       <a className="skip-link" href="#workspace">
-        {isDataMapView ? 'Skip to data map' : 'Skip to dataset'}
+        {isOntologyView ? 'Skip to ontology' : isDataMapView ? 'Skip to data map' : 'Skip to dataset'}
       </a>
-      <div className={isDataMapView ? 'app-layout is-datamap-view' : 'app-layout'}>
-        {!isDataMapView && (
+      <div className={isDataMapView || isOntologyView ? 'app-layout is-datamap-view' : 'app-layout'}>
+        {!isDataMapView && !isOntologyView && (
           <aside className="sidebar" aria-label="Dataset discovery">
             <ViewerBrand theme={theme} onHome={hasStart ? openStart : undefined} />
             <div className="sidebar-top">
@@ -768,7 +785,14 @@ export default function Workspace({
         )}
         <main id="workspace" tabIndex={-1} className="workspace">
           <header className="workspace-topbar">
-            {isDataMapView ? (
+            {isOntologyView ? (
+              <div className="topbar-datamap-left">
+                <ViewerBrand theme={theme} onHome={hasStart ? openStart : undefined} compact />
+                <div className="breadcrumb">
+                  <span>Cross-stack semantic ontology</span>
+                </div>
+              </div>
+            ) : isDataMapView ? (
               <div className="topbar-datamap-left">
                 <ViewerBrand theme={theme} onHome={hasStart ? openStart : undefined} compact />
                 <label className="sr-only" htmlFor="catalog-choice-datamap">
@@ -802,7 +826,7 @@ export default function Workspace({
                     </button>
                   )}
                   <button
-                    aria-pressed={!isDataMapView && !showStart}
+                    aria-pressed={!isDataMapView && !isOntologyView && !showStart}
                     onClick={() =>
                       navigate({
                         view: 'datasets',
@@ -828,6 +852,12 @@ export default function Workspace({
                         {dataMapSummary.edges.length} links
                       </span>
                     )}
+                  </button>
+                  <button
+                    aria-pressed={isOntologyView}
+                    onClick={() => navigate({ view: 'ontology' })}
+                  >
+                    <span>Ontology</span>
                   </button>
                 </div>
               )}
@@ -863,7 +893,13 @@ export default function Workspace({
               {catalogError}
             </Notice>
           )}
-          {loading ? (
+          {isOntologyView ? (
+            <OntologyExplorer
+              catalogs={catalogs}
+              initialConcept={route.search}
+              onNavigateCatalog={choosePeerDataset}
+            />
+          ) : loading ? (
             <div className="loading-state" role="status">
               <span className="loading-line" />
               Opening the catalog…

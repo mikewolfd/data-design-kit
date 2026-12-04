@@ -11,6 +11,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from round_four_fixture import wire_metadata
+
 from ddk.catalog import build_catalog
 from ddk.catalog_access import CatalogError
 from ddk.catalog_mcp import CatalogMcpServer
@@ -321,6 +323,7 @@ def test_serenedb_droplet_auth_disclosure_redaction_409_refresh_and_outage_isola
     # Simulate public disclosure withholding `submitter_email` + source-gaps metadata on catalog
     cat_doc = json.loads((out_dir / "catalog.ddk.json").read_text("utf-8"))
     cat_doc["audience"] = "public"
+    cat_doc["extensions"]["urn:ddk:search:source-map"] = {"comments": {"dataset": "comments", "keyFields": ["docket_id", "comment_id"]}}
     cat_doc["extensions"]["urn:ddk:catalog:assembly"]["disclosedDefinitionPaths"] = {
         "comments": [
             [{"field": "docket_id"}],
@@ -339,14 +342,14 @@ def test_serenedb_droplet_auth_disclosure_redaction_409_refresh_and_outage_isola
         parsed = json.loads(body.decode("utf-8")) if body else None
         seen_calls.append((method, url, dict(headers), parsed))
         if url.endswith("/v1/catalogs"):
-            return 200, {}, json.dumps({"configVersion": "cfg-v2", "count": 2}).encode("utf-8")
+            return 200, {}, json.dumps(wire_metadata({"configVersion": "2" * 64, "count": 2})).encode("utf-8")
         if url.endswith("/v1/search"):
             if first_search["stale_once"]:
                 first_search["stale_once"] = False
                 return 409, {}, json.dumps({"error": "stale configVersion"}).encode("utf-8")
             return 200, {}, json.dumps({
                 "request": parsed,
-                "configVersion": "cfg-v2",
+                "configVersion": ("2" * 64),
                 "hasMore": False,
                 "pageLimitReached": False,
                 "results": [
@@ -382,8 +385,11 @@ def test_serenedb_droplet_auth_disclosure_redaction_409_refresh_and_outage_isola
             }).encode("utf-8")
         if url.endswith("/v1/facets"):
             return 200, {}, json.dumps({
-                "configVersion": "cfg-v2",
-                "facets": {"docket_id": {"ACF-2026-0595": 1}, "submitter_email": {"alice@private.example": 1}},
+                "field": parsed.get("field") if isinstance(parsed, dict) else "docket_id",
+                "values": [{"value": "ACF-2026-0595", "count": 1}],
+                "missingCount": 0,
+                "hasMore": False,
+                "configVersion": ("2" * 64),
             }).encode("utf-8")
         return 503, {}, b"droplet rebooting"
 
@@ -398,7 +404,7 @@ def test_serenedb_droplet_auth_disclosure_redaction_409_refresh_and_outage_isola
     res = adapter.search({"query": "Head Start", "dataset": "comments"}, catalog=cat_doc, audience="public")
 
     # Verify auth headers forwarded cleanly & 409 triggered automatic /v1/catalogs refresh
-    assert [c[1].split(".org")[1] for c in seen_calls] == ["/v1/search", "/v1/catalogs", "/v1/search"]
+    assert [c[1].split(".org")[1] for c in seen_calls] == ["/v1/catalogs", "/v1/search", "/v1/catalogs", "/v1/search"]
     sent_headers = seen_calls[-1][2]
     assert sent_headers["Authorization"] == "Bearer SUPER_SECRET_DO_TOKEN"
     assert sent_headers["CF-Access-Client-Id"] == "CF_ID_SECRET"
@@ -476,7 +482,10 @@ def test_serenedb_corpus_sql_and_deployment_manifests(tmp_path):
                             {"name": "comment_id", "logicalType": "string", "primaryKey": True},
                             {"name": "title", "logicalType": "string"},
                             {"name": "body", "logicalType": "string"},
-                            {"name": "docket_ids", "logicalType": "array"},
+                            {"name": "docket_ids", "logicalType": "string", "physicalType": "VARCHAR[]"},
+                            {"name": "internal_json", "logicalType": "string", "physicalType": "JSON"},
+                            {"name": "internal_codes", "logicalType": "string", "physicalType": "INTEGER[]"},
+                            {"name": "topics", "logicalType": "array", "items": {"name": "item", "logicalType": "string"}},
                             {"name": "posted_date", "logicalType": "date"},
                         ],
                     },
@@ -494,6 +503,10 @@ def test_serenedb_corpus_sql_and_deployment_manifests(tmp_path):
                         [{"field": "title"}],
                         [{"field": "body"}],
                         [{"field": "docket_ids"}],
+                        [{"field": "internal_json"}],
+                        [{"field": "internal_codes"}],
+                        [{"field": "topics"}],
+                        [{"field": "topics"}, {"each": True}],
                         [{"field": "posted_date"}],
                     ],
                 },
@@ -505,6 +518,19 @@ def test_serenedb_corpus_sql_and_deployment_manifests(tmp_path):
     corpus = doc["corpus"]
     assert corpus["parquetUri"] == "https://acct.r2.cloudflarestorage.com/lake/prefix/_serenedb/corpus.parquet"
     assert corpus["sources"] == ["source--bills", "source--comments"]
+    comments = doc["datasets"][1]
+    assert all('"topics"' in comments["ddl"][key] for key in ("viewSql", "indexSql"))
+    assert "manifest" not in comments
+    for name in ("docket_ids", "internal_json", "internal_codes"):
+        assert name not in json.dumps(comments)
+        assert f'"{name}"' not in corpus["sql"]
+    assert corpus["sourceMap"]["source--comments"] == {
+        "dataset": "source/comments", "keyFields": ["comment_id"], "keyEncoding": "raw", "snippetSourceFields": {"body": ["comment_id", "body"], "title": ["title"]},
+    }
+    ungranted = {**catalog, "extensions": {"urn:ddk:catalog:assembly": {
+        "datasetDefinitions": catalog["extensions"]["urn:ddk:catalog:assembly"]["datasetDefinitions"],
+    }}}
+    assert serenedb_catalog_document(ungranted)["datasets"] == []
     assert corpus["manifest"]["input"] == {"parquet": corpus["parquetUri"]}
     assert corpus["manifest"]["fields"]["text"] == ["body"]
     assert "UNION ALL" in corpus["sql"]
@@ -549,3 +575,771 @@ def test_zero_developer_paths_in_ddk():
                         continue
                     hits.append(f"{p.relative_to(repo_root)}:{idx}: {line.strip()}")
     assert hits == [], "Found hardcoded developer path(s):\n" + "\n".join(hits)
+
+
+def test_serenedb_python_wire_parity_and_facet_disclosure():
+    """Python SereneDbSearchAdapter enforces Viewer-equivalent wire protocol, facet restart, and withheld column refusal."""
+    from ddk.serenedb import SereneDbConfig, SereneDbSearchAdapter
+
+    cat_doc = {
+        "id": "urn:test:cat:wire",
+        "audience": "public",
+        "datasets": [
+            {"alias": "stations", "id": "urn:test:ds:stations", "title": "Stations"},
+        ],
+        "extensions": {
+            "urn:ddk:search:source-map": {"archive-docs": {"dataset": "stations", "keyFields": ["code"]}},
+            "urn:ddk:catalog:assembly": {
+                "datasetDefinitions": {
+                    "stations": {
+                        "name": "stations",
+                        "properties": [
+                            {"name": "code", "logicalType": "string", "primaryKey": True, "primaryKeyPosition": 1},
+                            {"name": "title", "logicalType": "string"},
+                            {"name": "secret_col", "logicalType": "string"},
+                            {"name": "secret_date", "logicalType": "date"},
+                        ],
+                    }
+                },
+                "disclosedDefinitionPaths": {
+                    "stations": [[{"field": "code"}], [{"field": "title"}]],
+                },
+            },
+        },
+    }
+
+    assembly = cat_doc["extensions"]["urn:ddk:catalog:assembly"]
+    assembly["datasetDefinitions"]["stations"]["properties"].append({"name": "published_on", "logicalType": "date"})
+    assembly["disclosedDefinitionPaths"]["stations"].extend([
+        [{"field": "published_on"}], [{"field": "code"}, {"each": True}], [{"field": "title"}, {"each": True}],
+    ])
+    seen: list[tuple[str, Any]] = []
+    drift_once = {"flag": True}
+
+    def transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        parsed = json.loads(body.decode("utf-8")) if body else None
+        seen.append((url, parsed))
+        if url.endswith("/v1/catalogs"):
+            return 200, {}, json.dumps(wire_metadata({
+                "configVersion": ("1" * 64) if drift_once["flag"] else ("2" * 64),
+                "filterFields": [
+                    {"name": "code", "column": "code", "requiresPrefix": False},
+                    {"name": "alias_hidden", "column": "secret_col", "requiresPrefix": False},
+                    {"name": "title", "column": "title", "requiresPrefix": False},
+                ],
+                "dateFields": [{"name": "hidden_date", "column": "secret_date"}, {"name": "publication_date", "column": "published_on"}],
+                "preparedFields": {"date_default": "publication_date"},
+                "facetLabels": {"code": {"A1": "Alpha", "LEAK": "Unused"}},
+            })).encode("utf-8")
+        if url.endswith("/v1/search"):
+            return 200, {}, json.dumps({
+                "configVersion": ("1" * 64),
+                "hasMore": False,
+                "results": [{
+                    "id": "archive-docs:A1",
+                    "source_id": "archive-docs",
+                    "member_key": "A1",
+                    "title": "Alpha",
+                    "passage_url": "/passage?q=secret",
+                    "page_url": "/page?q=secret",
+                    "snippet": {"field": "secret_col", "text": "hidden", "highlights": []},
+                }],
+            }).encode("utf-8")
+        if url.endswith("/v1/facets"):
+            if parsed["field"] == "title" and drift_once["flag"]:
+                drift_once["flag"] = False
+                return 200, {}, json.dumps({
+                    "field": "title", "values": [], "missingCount": 0, "configVersion": ("2" * 64)
+                }).encode("utf-8")
+            if parsed["field"] == "title":
+                return 200, {}, json.dumps({
+                    "field": "title", "values": [], "missingCount": None, "countsUnavailable": True, "configVersion": parsed.get("configVersion")
+                }).encode("utf-8")
+            return 200, {}, json.dumps({
+                "field": parsed["field"], "values": [{"value": "A1", "count": 4}], "missingCount": 1, "configVersion": parsed.get("configVersion")
+            }).encode("utf-8")
+        raise AssertionError(f"Unexpected URL {url}")
+
+    adapter = SereneDbSearchAdapter(SereneDbConfig(base_url="https://serenedb.test.example.org"), http_transport=transport)
+    adapter.catalogs()
+
+    # Bounds and withheld predicate checks fire before calling SereneDB
+    before = len(seen)
+    with pytest.raises(CatalogError, match="between 1 and 50"):
+        adapter.search({"limit": 80, "dataset": "stations"}, catalog=cat_doc, audience="public")
+    with pytest.raises(CatalogError, match="1000"):
+        adapter.search({"limit": 50, "page": 21, "dataset": "stations"}, catalog=cat_doc, audience="public")
+    with pytest.raises(CatalogError, match="not disclosed"):
+        adapter.search({"filters": {"alias_hidden": ["x"]}, "dataset": "stations"}, catalog=cat_doc, audience="public")
+    with pytest.raises(CatalogError, match="not disclosed"):
+        adapter.search({"date_field": "hidden_date", "dataset": "stations"}, catalog=cat_doc, audience="public")
+    assert len(seen) == before
+
+    # Search translates sort='newest' -> 'recency', scalar source_id, omits null identifier, strips passage_url
+    s_res = adapter.search(
+        {"dataset": "stations", "query": "alpha", "identifier": None, "sort": "newest"},
+        catalog=cat_doc,
+        audience="public",
+    )
+    search_call = next(payload for u, payload in seen if u.endswith("/v1/search"))
+    assert search_call["source_id"] == "archive-docs"
+    assert "source_id" not in search_call["filters"]
+    assert "identifier" not in search_call
+    assert search_call["sort"] == "recency"
+    assert s_res["results"][0]["snippet"]["redacted"] is True
+    assert "passage_url" not in s_res["results"][0]
+    assert "page_url" not in s_res["results"][0]
+
+    # Facets send nested wire shape, restart on mid-run configVersion drift, preserve countsUnavailable
+    f_res = adapter.facets({"query": "alpha", "limit": 80}, catalog=cat_doc, audience="public")
+    facet_wires = [payload for u, payload in seen if u.endswith("/v1/facets")]
+    assert facet_wires[0]["limit"] == 50
+    assert "request" in facet_wires[0] and facet_wires[0]["request"]["source_id"] == "archive-docs"
+    assert len([w for w in facet_wires if w["field"] == "code"]) >= 2
+    assert "alias_hidden" not in f_res["facets"]
+    assert f_res["missingCounts"]["title"] is None
+    assert f_res["countsUnavailableByField"]["title"] is True
+    assert f_res["facetLabels"]["code"] == {"A1": "Alpha"}
+
+
+def _round_three_catalog():
+    return {
+        "audience": "public",
+        "datasets": [{"alias": "docs", "id": "urn:review:docs"}, {"alias": "other", "id": "urn:review:other"}],
+        "selections": [{"authority": "publisher", "purpose": "one", "release": "r1"},
+                       {"authority": "publisher", "purpose": "two", "release": "r2"}],
+        "releases": [{"id": "r1", "members": ["v1"]}, {"id": "r2", "members": ["v2"]}],
+        "versions": [{"id": "v1", "dataset": "docs"}, {"id": "v2", "dataset": "docs"}],
+        "extensions": {
+            "urn:ddk:search:source-map": {
+                "primary": {"dataset": "docs", "allowSnippetFields": ["body"]},
+                "sibling": "docs",
+            },
+            "urn:ddk:catalog:assembly": {
+                "datasetDefinitions": {"docs": {"properties": [
+                    {"name": "part", "logicalType": "string", "primaryKey": True, "primaryKeyPosition": 1},
+                    {"name": "secret_part", "primaryKey": True, "primaryKeyPosition": 2},
+                    *({"name": name, "logicalType": "string"} for name in ("label", "shown_date")),
+                    *({"name": name, "logicalType": "array", "items": {"name": "item", "logicalType": "string"}}
+                      for name in ("place", "hidden_alias")),
+                    *({"name": name} for name in ("data", "items", "weights")),
+                ]}},
+                "disclosedDefinitionPaths": {"docs": [
+                    *([{"field": name}] for name in ("part", "label", "place", "shown_date", "hidden_alias", "weights")),
+                    *([{"field": name}, {"each": True}] for name in ("place", "hidden_alias", "weights")),
+                    [{"field": "data"}, {"field": "public"}],
+                    [{"field": "items"}, {"each": True}, {"field": "public"}],
+                ]},
+            },
+        },
+    }
+
+
+def test_serenedb_public_record_and_hit_disclose_exact_paths_roles_and_complete_key():
+    cat = _round_three_catalog()
+    calls = []
+    values = {
+        "part": "p", "secret_part": "s",
+        "weights": [0.25, {"private": "hidden"}],
+        "data": {"public": "leaf", "private": "hidden"},
+        "items": [{"public": "element", "private": "hidden"}],
+    }
+    raw = {
+        "source_id": "primary", "id": "primary:p:s", "member_key": "p:s", "record": values,
+        "title": "Label", "url": "/private", "source_url": "/private", "publication_date": "private",
+    }
+
+    def transport(method, url, headers, body, timeout):
+        from urllib.parse import parse_qs, urlsplit
+
+        path = urlsplit(url).path
+        calls.append(path)
+        if path == "/v1/catalogs":
+            data = wire_metadata({
+                "configVersion": ("a" * 64),
+                "preparedFields": {"title": "label", "url": "secret_url", "text": ["body"], "date_default": "hidden_alias"},
+                "filterFields": [{"name": "region", "column": "place"}, {"name": "hidden_alias", "column": "secret"}],
+                "dateFields": [{"name": "visible", "column": "shown_date"}, {"name": "hidden_alias", "column": "secret"}],
+            })
+        elif path == "/v1/record":
+            assert parse_qs(urlsplit(url).query)["configVersion"] == ["a" * 64]
+            data = {**raw, "configVersion": ("a" * 64), "values": values}
+        else:
+            assert path == "/v1/search"
+            data = {"configVersion": ("a" * 64), "results": [
+                {**raw, "source_id": source,
+                 "facets": {"region": ["safe"], "hidden_alias": "secret"},
+                 "dates": {"visible": "safe", "hidden_alias": "secret"},
+                 "passage_url": "/passage", "page_url": "/page",
+                 "snippet": {"field": "body", "text": "passage", "url": "/doc", "page_url": "/page",
+                             "page_end_url": "/page-end"}}
+                for source in ("primary", "sibling")
+            ]}
+        return 200, {}, json.dumps(data).encode()
+
+    client = SereneDbSearchAdapter("https://search.example", http_transport=transport)
+    with pytest.raises(CatalogError, match="multiple"):
+        client.search({}, catalog=cat)
+    assert calls == []
+    hits = client.search({"dataset": "docs"}, catalog=cat)["results"]
+    assert calls == ["/v1/catalogs", "/v1/search"]
+    for hit in hits:
+        assert hit["title"] == "Label"
+        assert hit["facets"] == {"region": ["safe"]}
+        assert hit["dates"] == {"visible": "safe"}
+        assert hit["locator"] == {"dataset": "docs", "versionId": None}
+        assert not {"id", "member_key", "record", "url", "source_url", "publication_date"} & hit.keys()
+    assert [hit["source_id"] for hit in hits] == ["primary"]
+    assert hits[0]["snippet"] == {"field": "body", "text": "passage"}
+    assert not {"page_url", "passage_url"} & hits[0].keys()
+
+    record = client.record("primary:p:s", catalog=cat)
+    expected = {
+        "data": {"public": "leaf"}, "items": [{"public": "element"}],
+        "weights": [parse_json(b"0.25")],
+    }
+    assert record["values"] == expected
+    assert "record" not in record
+    assert record["title"] == "Label"
+    assert not {"id", "member_key", "url", "source_url", "publication_date"} & record.keys()
+    assert "primaryKey" not in record["locator"]
+
+    cat["extensions"].pop("urn:ddk:catalog:assembly")
+    zero = client.record("primary:p:s", catalog=cat)
+    assert zero["values"] == {} and "id" not in zero
+    cat["extensions"].pop("urn:ddk:search:source-map")
+    with pytest.raises(CatalogError, match="not mapped"):
+        client.search({"dataset": "docs"}, catalog=cat)
+
+
+@pytest.mark.parametrize("method", ["search", "facets"])
+def test_serenedb_rechecks_predicates_after_409_and_preloads_on_cold_request(method):
+    catalogs = 0
+    posts = 0
+
+    def transport(http_method, url, headers, body, timeout):
+        nonlocal catalogs, posts
+        if http_method == "GET":
+            catalogs += 1
+            return 200, {}, json.dumps(wire_metadata({
+                "configVersion": str(catalogs).zfill(64),
+                "filterFields": [{"name": "region", "column": "place" if catalogs == 1 else "hidden",
+                                  "expansionColumn": "hidden"}],
+                "dateFields": [{"name": "default", "column": "hidden"}],
+                "preparedFields": {"identifiers": "hidden", "date_default": "default"},
+            })).encode()
+        posts += 1
+        return 409, {}, b'{"error":"stale"}'
+
+    cat = _round_three_catalog()
+    client = SereneDbSearchAdapter("https://search.example", http_transport=transport)
+    for predicate in ({"include_descendants": ["region"]}, {"date_from": "2026-01-01"},
+                      {"date_to": "2026-01-01"}, {"identifier": "private-id"}):
+        with pytest.raises(CatalogError, match="not disclosed"):
+            getattr(client, method)({"dataset": "docs", **predicate}, catalog=cat)
+    assert catalogs == 1 and posts == 0
+    with pytest.raises(CatalogError, match="not disclosed"):
+        getattr(client, method)({"dataset": "docs", "field": "region", "filters": {"region": ["R"]}}, catalog=cat)
+    assert catalogs == 2 and posts == 1
+
+
+def test_serenedb_date_facets_precede_filter_aliases_and_recompute_within_budget(monkeypatch):
+    now = 0
+    catalogs = 0
+    calls = []
+    monkeypatch.setattr("ddk.serenedb.time.monotonic", lambda: now)
+
+    def transport(method, url, headers, body, timeout):
+        nonlocal now, catalogs
+        if url.endswith("/v1/catalogs"):
+            calls.append(("catalogs", timeout))
+            now += 1
+            catalogs += 1
+            data = wire_metadata({
+                "configVersion": str(catalogs).zfill(64),
+                "filterFields": [{"name": f"field-{i}", "column": "place"} for i in range(20)],
+                "dateFields": [{"name": "field-0", "column": "shown_date" if catalogs == 1 else "private"}],
+            })
+        else:
+            wire = json.loads(body)
+            calls.append((wire["field"], timeout))
+            now += 0.1
+            data = {"configVersion": "2".zfill(64), "values": [{"value": "R"}]}
+        return 200, {}, json.dumps(data).encode()
+
+    client = SereneDbSearchAdapter(SereneDbConfig(base_url="https://search.example", timeout_seconds=8), http_transport=transport)
+    cat = _round_three_catalog()
+    with pytest.raises(CatalogError, match="not disclosed"):
+        client.facets({"dataset": "docs", "field": "field-0"}, catalog=cat)
+    assert [field for field, _ in calls] == ["catalogs", "field-0", "catalogs"]
+    assert [timeout for _, timeout in calls] == pytest.approx([8, 7, 6.9])
+
+    auto = client.facets({"dataset": "docs"}, catalog=cat)["facets"]
+    assert list(auto) == [f"field-{i}" for i in range(1, 17)]
+    assert auto["field-16"] == [{"value": "R"}]
+
+
+def test_public_writer_omits_partial_native_key_and_citation_links():
+    from round_four_fixture import ASSEMBLY, ID, SOURCE_MAP, WIRE_REVISION, native_hit, public_catalog
+
+    catalog = public_catalog()
+    definition = catalog["extensions"][ASSEMBLY]["datasetDefinitions"]["observations"]
+    assert not catalog["identities"]
+    assert [f["name"] for f in definition["properties"]] == ["id", "note"]
+    assert all("primaryKey" not in field for field in definition["properties"])
+    catalog["extensions"][SOURCE_MAP] = {"archive_": {"dataset": "observations", "keyFields": ["id", "station_code"], "directTextFields": ["note"]},
+                                      "sibling": "observations", " archive": "observations"}
+    native = native_hit()
+
+    def transport(method, url, headers, body, timeout):
+        if url.endswith("/v1/catalogs"):
+            value = wire_metadata({"preparedFields": {"url": "source_url", "text": ["note"]}})
+        elif url.endswith("/v1/search"):
+            assert json.loads(body)["source_id"] == "archive_"
+            value = {"results": [native, {**native, "source_id": "sibling"}]}
+        else:
+            value = {**native, "record": {"id": 12, "station_code": "private-station", "note": "Public note"}}
+        return 200, {}, json.dumps({**value, "configVersion": WIRE_REVISION}).encode()
+
+    client = SereneDbSearchAdapter("https://search.example", http_transport=transport)
+    result = client.search({"dataset": "observations"}, catalog=catalog)["results"]
+    assert len(result) == 1
+    hit = result[0]
+    assert hit["snippet"] == {
+        "field": "note", "text": "Public note", "spans": [{"start": 0, "end": 6}],
+    }
+    forbidden = {"id", "member_key", "record", "source_url", "url", "page_url", "passage_url", "listed_on"}
+    for item in (hit, client.record(ID, catalog=catalog)):
+        assert item["locator"] == {"dataset": "observations", "versionId": None}
+        assert not forbidden & item.keys()
+    with pytest.raises(CatalogError) as error:
+        client.search({"filters": {"source_id": ["archive"]}}, catalog=catalog)
+    assert error.value.code == "CATALOG-DATASET-UNKNOWN"
+    with pytest.raises(CatalogError, match="undisclosed dataset"):
+        client.record("archive:12:private-station", catalog=catalog)
+
+
+def test_serenedb_exact_wire_roles_and_key_precedence():
+    from ddk.serenedb import decode_member_key
+
+    cat = _round_three_catalog()
+    asm = cat["extensions"]["urn:ddk:catalog:assembly"]
+    asm["datasetDefinitions"]["docs"]["customProperties"] = [
+        {"vendor": "ddk", "property": "rowIdentity", "value": ["label", "part"]},
+    ]
+    cat["extensions"]["urn:ddk:search:source-map"]["primary"]["keyFields"] = ["label", "part"]
+    posts = []
+    default_date = "shown_date"
+
+    def transport(method, url, headers, body, timeout):
+        if url.endswith("/v1/catalogs"):
+            payload = wire_metadata({
+                "filterFields": [{"name": "exposed", "column": "hidden_alias"},
+                                 {"name": "hidden_alias", "column": "private", "expansionColumn": "private_expansion"}],
+                "dateFields": [{"name": "released", "column": "shown_date"},
+                               {"name": "shown_date", "column": "private_date"}],
+                "preparedFields": {"date_default": default_date, "url": "label", "text": ["body"]},
+            })
+        else:
+            posts.append(json.loads(body))
+            payload = {"results": [{
+                "source_id": "primary", "member_key": "label:part", "id": "primary:label:part",
+                "source_url": "https://example.com/file.pdf", "passage_url": "/passage?id=primary%3Alabel%3Apart",
+                "snippet": {"field": "body", "text": "visible", "url": "https://example.com/file.pdf#page=2&secret=1", "page": 2},
+                "facets": {"exposed": ["yes"], "hidden_alias": ["private"]},
+                "dates": {"released": "2026-01-01", "shown_date": "private"},
+            }]}
+        return 200, {}, json.dumps({**payload, "configVersion": ("a" * 64)}).encode()
+
+    client = SereneDbSearchAdapter("https://search.example", http_transport=transport)
+    for req in (
+        {"filters": {"hidden_alias": ["private"]}}, {"missing_filters": ["hidden_alias"]},
+        {"include_descendants": ["hidden_alias"]}, {"date_field": "shown_date"},
+        {"sort": "newest"}, {"sort": "recency"}, {"filters": {"place": ["backing-only"]}},
+    ):
+        with pytest.raises(CatalogError, match="not disclosed"):
+            client.search({"dataset": "docs", **req}, catalog=cat)
+    with pytest.raises(CatalogError) as refusal:
+        client.facets({"dataset": "docs", "field": "hidden_alias"}, catalog=cat)
+    assert refusal.value.code == "CATALOG-SEARCH-ARGUMENTS"
+    assert not posts
+    hit = client.search({"dataset": "docs", "sort": "newest", "date_field": "released"}, catalog=cat)["results"][0]
+    assert hit["locator"]["primaryKey"] == {"label": "label", "part": "part"}
+    assert hit["facets"] == {"exposed": ["yes"]}
+    assert hit["dates"] == {"released": "2026-01-01"}
+    assert "passage_url" not in hit
+    assert hit["snippet"] == {"field": "body", "text": "visible"}
+    assert posts[0]["sort"] == "recency"
+    assert decode_member_key("a:b:c", [("label", None), ("part", None)]) == {"member_key": "a:b:c"}
+    assert decode_member_key("a", [("label", None), ("part", None)]) == {"member_key": "a"}
+
+
+@pytest.mark.parametrize("operation", ["search", "facets", "record"])
+def test_serenedb_unusable_metadata_is_never_admitted(operation):
+    valid = wire_metadata()
+    without_key = {key: value for key, value in valid["preparedFields"].items() if key != "key"}
+    bodies = [b'{"configVersion":', b"[]", b"{}"] + [
+        json.dumps(item).encode() for item in (
+            {**valid, "configVersion": "A" * 64},
+            {**valid, "configVersion": "a" * 63},
+            {**valid, "filterFields": [{"name": "label"}]},
+            {**valid, "filterFields": [1]},
+            {k: v for k, v in valid.items() if k != "filterFields"},
+            {**valid, "dateFields": None},
+            {k: v for k, v in valid.items() if k != "preparedFields"},
+            {**valid, "preparedFields": without_key},
+            {**valid, "preparedFields": {**valid["preparedFields"], "key": "station_code"}},
+            {**valid, "preparedFields": {**valid["preparedFields"], "date_default": "unknown_field"}},
+            {**valid, "preparedFields": {**valid["preparedFields"], "url": 1}},
+        )
+    ]
+    responses = iter(bodies)
+    seen = []
+
+    def transport(method, url, headers, body, timeout):
+        seen.append(url)
+        assert url.endswith("/v1/catalogs")
+        return 200, {}, next(responses)
+
+    client = SereneDbSearchAdapter("https://search.example", http_transport=transport)
+    arg = "primary:p" if operation == "record" else {"dataset": "docs"}
+    for _ in bodies:
+        with pytest.raises(CatalogError) as error:
+            getattr(client, operation)(arg, catalog=_round_three_catalog())
+        assert error.value.code == "CATALOG-SEARCH-UNAVAILABLE"
+    assert len(seen) == len(bodies)
+
+
+@pytest.mark.parametrize("operation", ["search", "facets", "record"])
+@pytest.mark.parametrize("status", [200, 409])
+def test_serenedb_terminal_revision_conflict(operation, status):
+    posts = []
+
+    def transport(method, url, headers, body, timeout):
+        if url.endswith("/v1/catalogs"):
+            data = wire_metadata({"configVersion": ("a" * 64), "filterFields": [{"name": "region", "column": "place"}]})
+            return 200, {}, json.dumps(data).encode()
+        posts.append(url)
+        return status, {}, json.dumps({"configVersion": "b" * 64}).encode()
+
+    client = SereneDbSearchAdapter("https://search.example", http_transport=transport)
+    arg = "primary:p" if operation == "record" else {"dataset": "docs", "field": "region"}
+    with pytest.raises(CatalogError) as error:
+        getattr(client, operation)(arg, catalog=_round_three_catalog())
+    assert error.value.code == "CATALOG-SEARCH-CONFLICT"
+    assert len(posts) == (1 if operation == "record" else 2)
+
+
+def test_serenedb_caps_origin_read_before_json_parsing(monkeypatch):
+    from ddk.serenedb import MAX_RESPONSE_BYTES
+
+    class Response:
+        status = 200
+        headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def read(self, maximum):
+            assert maximum == MAX_RESPONSE_BYTES + 1
+            return b"x" * maximum
+
+    monkeypatch.setattr("urllib.request.OpenerDirector.open", lambda *args, **kwargs: Response())
+    with pytest.raises(CatalogError, match="byte budget"):
+        SereneDbSearchAdapter("https://search.example").catalogs()
+
+
+@pytest.mark.parametrize("grant_key,grant_url,sidecar", [
+    (False, True, False), (True, False, False), (True, True, True), (True, True, False),
+])
+def test_public_search_keeps_granted_identity_and_url_without_page_metadata(grant_key, grant_url, sidecar):
+    from round_four_fixture import ASSEMBLY, SOURCE_MAP, native_hit, public_catalog
+
+    catalog = public_catalog(grant_key=grant_key, grant_url=grant_url)
+    catalog["extensions"][SOURCE_MAP] = {"archive_": {
+        "dataset": "observations", "keyFields": ["id", "station_code"], "directTextFields": ["note"],
+    }}
+    definition = catalog["extensions"][ASSEMBLY]["datasetDefinitions"]["observations"]
+    assert not definition.get("customProperties")
+    assert not any("primaryKey" in prop for prop in definition["properties"])
+    assert bool(catalog["identities"]) == grant_key
+    raw = native_hit(pdf_url="https://documents.example/sidecar.pdf") if sidecar else native_hit()
+
+    def transport(_method, url, _headers, _body, _timeout):
+        data = wire_metadata({"preparedFields": {"text": ["note"], "url": "source_url"}})
+        if url.endswith("/v1/search"):
+            data = {"configVersion": data["configVersion"], "results": [raw]}
+        return 200, {}, json.dumps(data).encode()
+
+    hit = SereneDbSearchAdapter("https://search.example", http_transport=transport).search({}, catalog=catalog)["results"][0]
+    assert hit["snippet"]["text"] == "Public note"
+    assert "listed_on" not in hit
+    assert ("id" in hit) == grant_key
+    assert ("source_url" in hit) == grant_url
+    assert hit["locator"].get("primaryKey") == ({"id": 12, "station_code": "private-station"} if grant_key else None)
+    withheld = {"score", "page", "page_end", "page_url", "page_end_url", "passage_url"}
+    assert not withheld & hit.keys()
+    assert not (withheld | {"url"}) & hit["snippet"].keys()
+
+
+def test_search_key_and_corpus_snippet_require_source_evidence():
+    from round_four_fixture import ASSEMBLY, SOURCE_MAP, native_hit, public_catalog
+
+    catalog = public_catalog(grant_url=True, grant_key=True)
+    assembly = catalog["extensions"][ASSEMBLY]
+    props = assembly["datasetDefinitions"]["observations"]["properties"]
+    props.extend({"name": name, "logicalType": "string"} for name in ("member_key", "body", "private_note"))
+    paths = assembly["disclosedDefinitionPaths"]["observations"]
+    paths.append([{"field": "body"}])
+    raw = native_hit()
+    raw["snippet"]["field"] = "body"
+    native_key = "member_key"
+
+    def transport(_method, url, _headers, _body, _timeout):
+        data = wire_metadata({"preparedFields": {"key": native_key, "url": "source_url", "date_default": None}})
+        if url.endswith("/v1/search"):
+            data = {"configVersion": data["configVersion"], "results": [raw]}
+        return 200, {}, json.dumps(data).encode()
+
+    client = SereneDbSearchAdapter("https://search.example", http_transport=transport)
+    target = {"dataset": "observations"}
+    catalog["extensions"][SOURCE_MAP] = {"archive_": target}
+    hit = lambda: client.search({}, catalog=catalog)["results"][0]
+    assert "member_key" not in hit()
+    assert hit()["snippet"]["redacted"]
+    paths.append([{"field": "member_key"}])
+    assert "primaryKey" not in hit()["locator"]
+    target["snippetSourceFields"] = {"body": ["body", "private_note"]}
+    assert hit()["snippet"]["redacted"]
+    paths.append([{"field": "private_note"}])
+    assert hit()["snippet"]["text"] == "Public note"
+    target["keyFields"] = ["id", "station_code"]
+    assert "member_key" not in hit()
+    native_key = "station_code"
+    with pytest.raises(CatalogError, match="unusable metadata"):
+        client.catalogs()
+
+
+def test_record_projects_values_and_uses_returned_canonical_identity():
+    from round_four_fixture import SOURCE_MAP, public_catalog
+
+    catalog = public_catalog(grant_key=True)
+    catalog["extensions"][SOURCE_MAP] = {"archive_": {
+        "dataset": "observations", "keyFields": ["id", "station_code"], "directTextFields": ["note"],
+    }}
+    record = {"source_id": "archive_", "id": "archive_:17:canonical", "member_key": "17:canonical",
+              "record": {"id": 17, "note": "public"}}
+
+    def transport(_method, url, _headers, _body, _timeout):
+        data = wire_metadata() if url.endswith("/v1/catalogs") else {**record, "configVersion": "a" * 64}
+        return 200, {}, json.dumps(data).encode()
+
+    client = SereneDbSearchAdapter("https://search.example", http_transport=transport)
+    assert client.record("archive_:old", catalog=catalog)["locator"]["primaryKey"] == {
+        "id": 17, "station_code": "canonical",
+    }
+    record["source_id"] = "sibling"
+    with pytest.raises(CatalogError, match="invalid record identity"):
+        client.record("archive_:old", catalog=catalog)
+
+
+@pytest.mark.parametrize("sort", [["newest"], 7, {}, False, "unknown", ""])
+def test_search_refuses_non_enum_sort_before_transport(sort):
+    def transport(*_):
+        raise AssertionError("Invalid sorts must not reach the transport.")
+
+    client = SereneDbSearchAdapter("https://search.example", http_transport=transport)
+    with pytest.raises(CatalogError) as error:
+        client.search({"sort": sort}, catalog=_round_three_catalog())
+    assert error.value.code == "CATALOG-SEARCH-ARGUMENTS"
+
+
+def test_search_requires_a_declared_default_date_for_predicates_and_display():
+    def transport(_method, url, _headers, _body, _timeout):
+        if url.endswith("/v1/catalogs"):
+            data = wire_metadata({"dateFields": [{"name": "publication_date", "column": "shown_date"}]})
+        else:
+            data = {"configVersion": "a" * 64, "results": [{"source_id": "primary", "publication_date": "2000-01-01"}]}
+        return 200, {}, json.dumps(data).encode()
+
+    client = SereneDbSearchAdapter("https://search.example", http_transport=transport)
+    catalog = _round_three_catalog()
+    for args in ({"date_from": "2000-01-01"}, {"date_to": "2000-01-01"}, {"sort": "newest"}):
+        with pytest.raises(CatalogError, match="Default date field"):
+            client.search({"dataset": "docs", **args}, catalog=catalog)
+    hit = client.search({"dataset": "docs", "sort": None}, catalog=catalog)["results"][0]
+    assert "publication_date" not in hit
+
+
+def test_compiler_refuses_a_physical_member_key_that_differs_from_declared_identity():
+    from ddk.serenedb import compile_serenedb_index_sql
+
+    schema = {"properties": [
+        {"name": "link_key", "logicalType": "string", "primaryKey": True},
+        {"name": "member_key", "logicalType": "string"},
+        {"name": "body", "logicalType": "string"},
+    ]}
+    with pytest.raises(CatalogError) as error:
+        compile_serenedb_index_sql("detail", schema, input_source={"table": "main.public.detail"})
+    assert error.value.code == "CATALOG-SERENEDB-KEY"
+
+
+def test_search_policy_uses_positive_key_and_indexed_field_provenance():
+    from ddk.serenedb_policy import (
+        _build_catalog_maps,
+        resolve_effective_search_sources,
+        resolve_key_disclosure,
+        sanitize_search_hit,
+        sanitize_search_record,
+        validate_catalog_metadata,
+        validate_predicates_against_allowed,
+    )
+    from round_four_fixture import ASSEMBLY, public_catalog
+
+    catalog = public_catalog(grant_key=True, physical_key=True)
+    assert any(item["kind"] == "key" for item in catalog["identities"])
+    assert all(field["name"] != "member_key" for field in catalog["extensions"][ASSEMBLY]
+               ["datasetDefinitions"]["observations"]["properties"])
+    evidence = _build_catalog_maps(catalog, "public")["key_evidence"]["observations"]
+    target = {"dataset": "observations"}
+    assert not resolve_key_disclosure(evidence, target, {"id", "station_code"}, "member_key")[0]
+    for fields in (["id"], ["station_code", "id"], ["unknown"]):
+        assert not resolve_key_disclosure(evidence, {**target, "keyFields": fields}, {"id", "station_code"}, "member_key")[0]
+    assert resolve_key_disclosure(
+        evidence, {**target, "keyFields": ["id", "station_code"]}, {"id", "station_code"}, "member_key",
+    )[0]
+    assert resolve_key_disclosure(evidence, target, None, None)[1] == [("id", "integer"), ("station_code", "string")]
+    assert resolve_effective_search_sources(catalog, "public") == ({}, False)
+    assert list(resolve_effective_search_sources(catalog, "local")[0]) == ["observations"]
+
+    meta = validate_catalog_metadata(200, wire_metadata({
+        "preparedFields": {"title": "title", "url": "source_url", "text": ["body", "later"]},
+        "dateFields": [{"name": "document_date", "column": "document_date"}],
+    }))
+    columns = {"id", "title", "body", "source_url", "document_date", "count"}
+    target.update(allowSnippetFields=["body"], snippetSourceFields={"body": ["body", "private_note"], "title": ["private_heading"]},
+                  directTextFields=["later"])
+    record = {"source_id": "docs", "id": "docs:secret", "member_key": "secret",
+              "title": "Private heading",
+              "record": {"id": "business", "title": "Private heading", "body": "Combined secret", "count": 9007199254740993},
+              "values": {"title": "Private heading", "body": "Also combined"}}
+    paths = [[{"field": field}] for field in columns]
+    for disclosed in (True, False):
+        snippet = {"title": "Private heading", "display_truncated": True, "snippet": {"field": "body", "text": "Combined secret"}}
+        hit = sanitize_search_hit(snippet, columns, target, disclosed, None, meta)
+        assert hit["snippet"]["redacted"] and "title" not in hit and "display_truncated" not in hit
+        first_only = {**target, "snippetSourceFields": {"body": ["body"], "title": ["private_heading"]}}
+        assert sanitize_search_hit(snippet, columns, first_only, disclosed, None, meta)["snippet"]["redacted"]
+        projected = sanitize_search_record(record, "docs", "secret", columns, paths, target, disclosed, [], None, meta)
+        assert projected["record" if disclosed else "values"] == {"id": "business", "count": 9007199254740993}
+        assert "body" not in projected["values"]
+        assert "title" not in projected and "title" not in projected["values"]
+        assert ("id" in projected) == disclosed
+    body = {"snippet": {"field": "body", "text": "Body"}}
+    publisher_body = {"allowSnippetFields": ["body"], "snippetSourceFields": {"title": ["private_heading"]}}
+    assert sanitize_search_hit(body, columns, publisher_body, True, None, meta)["snippet"]["redacted"]
+    assert sanitize_search_hit(
+        body, columns | {"private_heading", "later"}, {**publisher_body, "directTextFields": ["later"]}, True, None, meta,
+    )["snippet"] == body["snippet"]
+
+    source = "https://example.com/file.pdf?q=open"
+    title = {"title": "Title", "url": source, "display_truncated": False, "source_url": source, "snippet": {"field": "title", "text": "Title", "url": source + "#page=2&secret=1", "page": 2}}
+    assert sanitize_search_hit(title, columns | {"private_note", "private_heading", "later"}, target, True, None, meta)["snippet"] == {
+        "field": "title", "text": "Title",
+    }
+    assert sanitize_search_hit(title, columns | {"private_heading"}, target, True, None, meta)["display_truncated"] is False
+    assert "display_truncated" not in sanitize_search_hit(
+        title, (columns | {"private_heading"}) - {"source_url"}, target, True, None, meta,
+    )
+    request = {"sort": "relevance", "date_field": "document_date", "date_from": "2026-01-01"}
+    validate_predicates_against_allowed(request, columns, meta)
+    validate_predicates_against_allowed({**request, "sort": "recency"}, columns, meta)
+    with pytest.raises(CatalogError, match="Default date field"):
+        validate_predicates_against_allowed({"sort": "recency"}, columns, meta)
+
+
+def test_search_facets_and_dates_require_whole_backing_columns():
+    catalog = _round_three_catalog()
+    assembly = catalog["extensions"]["urn:ddk:catalog:assembly"]
+    props = assembly["datasetDefinitions"]["docs"]["properties"]
+    props.extend([
+        {"name": "tags", "logicalType": "string"},
+        {"name": "expansion", "logicalType": "string"},
+        {"name": "dates", "logicalType": "array", "items": {"name": "item", "logicalType": "date"}},
+    ])
+    grants = assembly["disclosedDefinitionPaths"]["docs"]
+    grants.extend([[{"field": "tags"}], [{"field": "dates"}], [{"field": "expansion"}]])
+
+    def transport(_method, url, _headers, body, _timeout):
+        data = wire_metadata({
+            "filterFields": [{"name": "tags", "column": "tags", "expansionColumn": "expansion"}],
+            "dateFields": [{"name": "dates", "column": "dates"}],
+        })
+        if url.endswith("/v1/search"):
+            data = {"configVersion": data["configVersion"], "results": [
+                {"source_id": "primary", "facets": {"tags": ["one"]}, "dates": {"dates": "2026-01-01"}},
+            ]}
+        if url.endswith("/v1/facets"):
+            assert json.loads(body)["field"] == "tags"
+            data = {"configVersion": data["configVersion"], "values": [{"value": "one"}]}
+        return 200, {}, json.dumps(data).encode()
+
+    client = SereneDbSearchAdapter("https://search.example", http_transport=transport)
+    hit = client.search({"dataset": "docs"}, catalog=catalog)["results"][0]
+    assert hit["facets"] == {}
+    assert hit["dates"] == {"dates": "2026-01-01"}
+    with pytest.raises(CatalogError, match="not disclosed"):
+        client.facets({"dataset": "docs", "field": "tags"}, catalog=catalog)
+    with pytest.raises(CatalogError, match="not disclosed"):
+        client.search({"dataset": "docs", "filters": {"tags": ["one"]}}, catalog=catalog)
+    for method in (client.search, client.facets):
+        for filters in ("bad", [], None):
+            with pytest.raises(CatalogError, match="filters must be an object"):
+                method({"dataset": "docs", "filters": filters}, catalog=catalog)
+    grants.append([{"field": "tags"}, {"each": True}])
+    with pytest.raises(CatalogError, match="not disclosed"):
+        client.search({"dataset": "docs", "include_descendants": ["tags"]}, catalog=catalog)
+    hit = client.search({"dataset": "docs"}, catalog=catalog)["results"][0]
+    assert hit["facets"] == {"tags": ["one"]}
+    assert hit["dates"] == {"dates": "2026-01-01"}
+    assert client.facets({"dataset": "docs", "field": "tags"}, catalog=catalog)["facets"] == {"tags": [{"value": "one"}]}
+
+
+def test_public_sql_checks_physical_types_before_forwarding_columns(tmp_path, monkeypatch):
+    from round_four_fixture import ASSEMBLY, public_catalog, write_catalog
+    from ddk.catalog_query import execute_catalog_sql
+
+    monkeypatch.setattr("ddk.catalog_query._can_use_owner_worker", lambda *_: True)
+    monkeypatch.setattr("ddk.catalog_query._get_owner_worker", lambda *_: pytest.fail("Withheld input reached DocSpec"))
+
+    parquet = tmp_path / "observations.parquet"
+    pq.write_table(pa.table({"id": [1], "note": [["hidden element"]]}), parquet)
+    catalog = public_catalog(parquet=parquet)
+    definition = catalog["extensions"][ASSEMBLY]["datasetDefinitions"]["observations"]
+    assert next(field for field in definition["properties"] if field["name"] == "note")["logicalType"] == "string"
+    directory = tmp_path / "public"
+    write_catalog(directory, catalog, permitted_roots=(tmp_path,))
+    with pytest.raises(CatalogError) as refusal:
+        execute_catalog_sql(
+            directory, expected_lock_sha256=sha256((directory / "catalog.lock.json").read_bytes()).hexdigest(),
+            bindings={"observations": catalog["versions"][0]["id"]},
+            sql="SELECT note FROM observations", columns_by_binding={"observations": ["note"]},
+            adapter=object(), scratch=tmp_path, permitted_roots=(tmp_path,), audience="public",
+        )
+    assert refusal.value.code == "CATALOG-DISCLOSURE-WITHHELD"
+
+
+def test_compiler_and_local_resolver_refuse_native_source_id_collision():
+    from ddk.serenedb import serenedb_catalog_document
+    from ddk.serenedb_policy import resolve_effective_search_sources
+
+    catalog = {"audience": "local", "datasets": [
+        {"alias": "a/b", "id": "urn:test:dataset:slash"},
+        {"alias": "a--b", "id": "urn:test:dataset:double-dash"},
+    ]}
+    for resolve in (serenedb_catalog_document, lambda value: resolve_effective_search_sources(value, "local")):
+        with pytest.raises(CatalogError, match="Conflicting search source mapping 'a--b'"):
+            resolve(catalog)

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { exactObjectField } from '../src/domain/exact';
 import { handleMcpRequest } from '../src/pages/api/mcp';
 import { createPlatformContainer } from '../src/server/container';
+import { buildCatalogMaps, getAllowed } from '../src/server/serenedb-policy';
 
 const CT_ORIGIN = 'https://congressional-data.spicygov.ai';
 const CT_POINTER = 'ddk-catalogs/congressional-tech/current.json';
@@ -66,7 +67,15 @@ async function main() {
           pointerKey: CT_POINTER,
           navigationLabel: 'Congressional Tech',
           searchSourceMap: {
-            'archive-documents': { dataset: 'detail', allowSnippetFields: ['body'] },
+            'archive-documents': {
+              dataset: 'detail',
+              keyFields: ['link_key'],
+              keyEncoding: 'hex',
+              allowSnippetFields: ['body'],
+              snippetSourceFields: { title: [
+                'archive_title', 'meeting_ref_title', 'usable_link_text', 'filename', 'link_text', 'package_id', 'link_key',
+              ] },
+            },
           },
         },
         {
@@ -215,11 +224,23 @@ async function main() {
     page: 1,
   });
 
+  assert.equal(directCatalogs.preparedFields.key, 'member_key');
+  assert.equal(directCatalogs.preparedFields.date_default, 'document_date');
+  assert.ok(directCatalogs.dateFields.some(({ name }: { name: string }) => name === 'document_date'));
   assert.equal(viewerSearch.status, 'succeeded');
   assert.equal(mcpSearch.status, 'succeeded');
   assert.equal(viewerSearch.results.length, directSearch.results.length);
   assert.equal(mcpSearch.results.length, directSearch.results.length);
   assert.ok(directSearch.results.length === 5, `Expected 5 SereneDB hits, got ${directSearch.results.length}`);
+
+  const { preparedFields } = directCatalogs;
+  assert.deepEqual(preparedFields.text, ['body']);
+  assert.equal(preparedFields.title, 'title');
+  const maps = buildCatalogMaps(ctSnap, ctSnap.audience);
+  const grants = getAllowed(maps, 'detail', directCatalogs);
+  const titleSources = maps.sourceTargets.get('archive-documents')?.snippetSourceFields?.title;
+  assert.ok(titleSources?.length);
+  const titleGranted = titleSources.every((column) => grants?.has(column));
 
   const searchComparisons = directSearch.results.map((dh: any, i: number) => {
     const vh = viewerSearch.results[i];
@@ -228,20 +249,29 @@ async function main() {
     assert.equal(mh.id, dh.id, `MCP hit[${i}] id mismatch`);
     assert.equal(vh.member_key, dh.member_key);
     assert.equal(vh.source_url, dh.source_url);
-    assert.equal(vh.score, dh.score);
-    assert.deepEqual(vh.passage, dh.passage);
-    assert.equal(vh.snippet?.redacted, undefined, `Expected unredacted body snippet on hit[${i}]`);
-    assert.equal(vh.snippet?.text, dh.snippet?.text);
-    assert.deepEqual(mh.snippet?.text, dh.snippet?.text);
+    for (const hit of [vh, mh]) {
+      for (const field of ['score', 'page', 'page_end', 'page_url', 'page_end_url', 'passage_url', 'passage']) {
+        assert.equal(Object.hasOwn(hit, field), false, field);
+        if (hit.snippet) assert.equal(Object.hasOwn(hit.snippet, field), false, `snippet.${field}`);
+      }
+      if (titleGranted && ['body', 'title'].includes(dh.snippet?.field)) {
+        assert.equal(hit.snippet?.redacted, undefined);
+        assert.equal(hit.snippet?.text, dh.snippet.text);
+      } else if (dh.snippet) {
+        assert.deepEqual(hit.snippet, { redacted: true, text: '', highlights: [] });
+      }
+    }
     assert.deepEqual(vh.locator?.catalogId, 'congressional-tech');
     assert.deepEqual(vh.locator?.dataset, 'detail');
-    assert.deepEqual(vh.locator?.primaryKey, { member_key: dh.member_key });
-    assert.ok(String(vh.locator?.versionId ?? '').startsWith('urn:ddk:version:external:detail:'));
+    assert.match(dh.member_key, /^(?:[0-9a-f]{2})+$/);
+    for (const hit of [vh, mh]) {
+      assert.deepEqual(hit.locator?.primaryKey, { link_key: dh.member_key });
+      assert.equal(hit.locator?.versionId, null);
+    }
     return {
       id: dh.id,
       member_key: dh.member_key,
       source_url: dh.source_url,
-      passage: dh.passage,
       locator_version: vh.locator.versionId,
     };
   });

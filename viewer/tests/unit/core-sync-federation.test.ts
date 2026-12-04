@@ -610,11 +610,8 @@ test('T3.1 & T2.2 core-first metadata, cross-catalog jump links, unresolvedReaso
       }),
     );
     assert.match(connectionsHtml, /Peer catalog: congress · public/);
-    assert.match(
-      connectionsHtml,
-      /href="\/\?catalog=congress-fed&amp;dataset=bills&amp;tab=Overview"/,
-    );
-    assert.match(connectionsHtml, /Open in Congress Explorer · bills ↗/);
+    assert.doesNotMatch(connectionsHtml, /href="\/\?catalog=congress-fed/);
+    assert.match(connectionsHtml, /congress:bills/);
     assert.match(connectionsHtml, /Scope boundary/i);
     assert.match(connectionsHtml, /84\.20%/);
     assert.match(connectionsHtml, /842 matched of 1,000 source rows/);
@@ -628,7 +625,7 @@ test('T3.1 & T2.2 core-first metadata, cross-catalog jump links, unresolvedReaso
     assert.match(connectionsHtml, /urn:ddk:concept:us-congress-bill-id/);
     assert.match(connectionsHtml, /https:\/\/www\.congress\.gov\/bill\/\{value\}/);
     assert.match(connectionsHtml, /https:\/\/schema\.org\/legislationIdentifier/);
-    assert.match(connectionsHtml, /Congress Explorer · bills ↗/);
+
 
     // Also verify graceful fallback when peer catalog is not registered in this portal instance
     const isolatedHtml = renderToStaticMarkup(

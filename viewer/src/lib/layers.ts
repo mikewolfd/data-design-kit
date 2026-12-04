@@ -1,3 +1,5 @@
+import { exactObjectEntries, isExactNumber, isObject } from '../domain/exact';
+import { READ_PRESET_BYTES, READ_PRESET_VALUE_BYTES } from '../domain/read-limits';
 import type {
   CatalogConcept,
   CatalogDataset,
@@ -73,7 +75,7 @@ export function isLayerId(value: string | null | undefined): value is LayerId {
   return Boolean(value && (LAYER_ORDER as readonly string[]).includes(value));
 }
 
-function normalizeDatasetRef(ref: string): string {
+export function normalizeDatasetRef(ref: string): string {
   return ref.startsWith('/') ? ref.slice(1) : ref;
 }
 
@@ -134,13 +136,16 @@ export function formatSampleValue(val: unknown, maxLen = 28): string {
  * Uses explicit multi-layer namespace prefixes (`original/`, `source/`, `extracted/`, `linked/`, `answers/`)
  * or explicit `layer:<id>` dataset tags when present, and falls back deterministically to DDK role/derivation topology.
  */
-export function datasetLayer(snapshot: CatalogSnapshot, dataset: CatalogDataset): LayerId {
+export function datasetLayer(
+  snapshot: CatalogSnapshot, dataset: CatalogDataset, downstream?: boolean, check?: () => void,
+): LayerId {
   const prefix = dataset.alias.includes('/') ? dataset.alias.split('/', 1)[0] : '';
   if (isLayerId(prefix)) {
     return prefix;
   }
   const explicitTags = [...(dataset.tags ?? []), ...(dataset.contract?.tags ?? [])];
   for (const tag of explicitTags) {
+    check?.();
     if (typeof tag === 'string' && tag.startsWith('layer:')) {
       const candidate = tag.slice('layer:'.length);
       if (isLayerId(candidate)) {
@@ -154,7 +159,7 @@ export function datasetLayer(snapshot: CatalogSnapshot, dataset: CatalogDataset)
   if (dataset.role === 'evidence') {
     return dataset.origin === 'publisher' ? 'original' : 'linked';
   }
-  const fedDownstream =
+  const fedDownstream = downstream ?? (
     snapshot.catalog.recipes.some(
       (r) =>
         r.resultDataset &&
@@ -172,7 +177,7 @@ export function datasetLayer(snapshot: CatalogSnapshot, dataset: CatalogDataset)
         (p) =>
           p.inputs.includes(dataset.alias) &&
           p.outputs.some((out) => out !== dataset.alias && out !== dataset.id),
-      );
+      ));
   if (!fedDownstream) return 'answers';
   if (/(section|reading|extract|chunk|heading|segment|body)/i.test(dataset.alias)) {
     return 'extracted';
@@ -268,9 +273,9 @@ export type DataMapEdgeKind = 'relationship' | 'recipe';
 export type DataMapEdge = {
   id: string;
   kind: DataMapEdgeKind;
-  /** True when backed by explicit DDK causal lineage (recipe, job production, or ODCS transformSourceObjects). */
+  /** True when backed by explicit DDK causal lineage (recipe, job production, declared derivation, or ODCS transformSourceObjects). */
   isCausalDerivation: boolean;
-  derivationBasis?: 'recipe' | 'production' | 'transform';
+  derivationBasis?: 'recipe' | 'production' | 'transform' | 'declared';
   fromId: string;
   toId: string;
   /** Ordered upstream (producer / parent hub) -> downstream (produced / dependent child). */
@@ -329,12 +334,230 @@ function resolveDatasetNode(
 type DerivationInfo = {
   upstreamId: string;
   downstreamId: string;
-  basis: 'recipe' | 'production' | 'transform';
+  basis: 'recipe' | 'production' | 'transform' | 'declared';
   label: string;
   dialect?: string;
   meaning: string;
   recipe?: CatalogRecipe;
 };
+
+export type ReadPresetFilter = {
+  column: string;
+  op: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte' | 'in';
+  value: unknown;
+};
+
+export type ReadPresetSort = {
+  column: string;
+  direction: 'asc' | 'desc';
+};
+
+export type ReadPreset = {
+  id: string;
+  dataset: string;
+  title: string;
+  description?: string;
+  columns?: string[];
+  filters?: ReadPresetFilter[];
+  sort?: ReadPresetSort[];
+  limit?: number;
+};
+
+type ScopedExtensionValue = {
+  namespace: string;
+  value: unknown;
+};
+
+const VALID_READ_PRESET_OPS = new Set(['eq', 'ne', 'lt', 'lte', 'gt', 'gte', 'in']);
+
+function collectProjectExtensionValues(
+  snapshot: CatalogSnapshot,
+  extensionUri: string,
+): ScopedExtensionValue[] {
+  const out: ScopedExtensionValue[] = [];
+  const exts = snapshot.catalog.extensions as Record<string, unknown> | undefined;
+  const assembly = exts?.['urn:ddk:catalog:assembly'] as Record<string, unknown> | undefined;
+  const projectExtensions = Array.isArray(assembly?.projectExtensions)
+    ? (assembly.projectExtensions as Array<Record<string, unknown>>)
+    : [];
+  const rootProject = snapshot.catalog.project;
+  for (const row of projectExtensions) {
+    if (!row || typeof row !== 'object') continue;
+    const proj = row.project as Record<string, unknown> | undefined;
+    if (!proj || typeof proj !== 'object') continue;
+    if (typeof proj.id !== 'string' || typeof proj.version !== 'string') continue;
+    if (typeof row.namespace !== 'string') continue;
+    if (
+      row.namespace === '' &&
+      (proj.id !== rootProject.id || proj.version !== rootProject.version)
+    ) {
+      continue;
+    }
+    const extObj =
+      row.extensions && typeof row.extensions === 'object'
+        ? (row.extensions as Record<string, unknown>)
+        : undefined;
+    if (extObj && Object.hasOwn(extObj, extensionUri)) {
+      out.push({ namespace: row.namespace, value: extObj[extensionUri] });
+    }
+  }
+  if (exts && Object.hasOwn(exts, extensionUri)) {
+    out.push({ namespace: '', value: exts[extensionUri] });
+  }
+  return out;
+}
+
+function resolveScopedDataset(
+  snapshot: CatalogSnapshot,
+  namespace: string,
+  rawRef: string,
+): CatalogDataset | undefined {
+  const ref = rawRef.trim();
+  if (!ref) return undefined;
+  if (!namespace) {
+    return snapshot.catalog.datasets.find((d) => d.id === ref || d.alias === ref);
+  }
+  const prefix = `${namespace}/`;
+  const scopedAlias = ref.startsWith(prefix) ? ref : `${prefix}${ref}`;
+  return snapshot.catalog.datasets.find(
+    (d) => d.alias.startsWith(prefix) && (d.id === ref || d.alias === scopedAlias || d.alias === ref),
+  );
+}
+
+function resolveScopedDatasetNode(
+  namespace: string,
+  ref: string,
+  byId: Map<string, DataMapNode>,
+  byAlias: Map<string, DataMapNode>,
+): DataMapNode | undefined {
+  const trimmed = ref.trim();
+  if (!trimmed) return undefined;
+  if (!namespace) {
+    return resolveDatasetNode(trimmed, byId, byAlias);
+  }
+  const prefix = `${namespace}/`;
+  const scopedAlias = trimmed.startsWith(prefix) ? trimmed : `${prefix}${trimmed}`;
+  const byScoped =
+    byAlias.get(scopedAlias) ?? byAlias.get(normalizeDatasetRef(scopedAlias));
+  if (byScoped && byScoped.alias.startsWith(prefix)) return byScoped;
+  const byExactId = byId.get(trimmed);
+  if (byExactId && byExactId.alias.startsWith(prefix)) return byExactId;
+  return undefined;
+}
+
+function presetWireValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(presetWireValue);
+  if (!isObject(value) || isExactNumber(value)) return value;
+  return Object.fromEntries(exactObjectEntries(value).map(([key, item]) => [key, presetWireValue(item)]));
+}
+
+function parseAtomicReadPreset(
+  raw: unknown,
+  resolvedDataset: CatalogDataset,
+): ReadPreset | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const item = raw as Record<string, unknown>;
+  const id = typeof item.id === 'string' ? item.id.trim() : '';
+  const title = typeof item.title === 'string' ? item.title.trim() : '';
+  if (!id || !title) return null;
+
+  let columns: string[] | undefined;
+  if (item.columns !== undefined) {
+    if (!Array.isArray(item.columns) || item.columns.length === 0 || item.columns.length > 256) return null;
+    columns = [];
+    for (const col of item.columns) {
+      if (typeof col !== 'string' || !col.trim() || col.trim().length > 128) return null;
+      columns.push(col.trim());
+    }
+    if (new Set(columns).size !== columns.length) return null;
+  }
+
+  const byteLength = (value: unknown) => new TextEncoder().encode(JSON.stringify(presetWireValue(value))).byteLength;
+  let filters: ReadPresetFilter[] | undefined;
+  if (item.filters !== undefined) {
+    if (!Array.isArray(item.filters) || item.filters.length > 32) return null;
+    filters = [];
+    for (const rawFilter of item.filters) {
+      if (!rawFilter || typeof rawFilter !== 'object' || Array.isArray(rawFilter)) return null;
+      const flt = rawFilter as Record<string, unknown>;
+      const col = typeof flt.column === 'string' ? flt.column.trim() : '';
+      const op = typeof flt.op === 'string' ? flt.op : '';
+      if (!col || col.length > 128 || !VALID_READ_PRESET_OPS.has(op) || !Object.hasOwn(flt, 'value')) return null;
+      if (op === 'in' && (!Array.isArray(flt.value) || flt.value.length < 1 || flt.value.length > 256)) return null;
+      if (byteLength(flt.value) > READ_PRESET_VALUE_BYTES) return null;
+      filters.push({
+        column: col,
+        op: op as ReadPresetFilter['op'],
+        value: flt.value,
+      });
+    }
+  }
+
+  let sort: ReadPresetSort[] | undefined;
+  if (item.sort !== undefined) {
+    if (!Array.isArray(item.sort) || item.sort.length < 1 || item.sort.length > 8) return null;
+    sort = [];
+    for (const rawSort of item.sort) {
+      if (!rawSort || typeof rawSort !== 'object' || Array.isArray(rawSort)) return null;
+      const srt = rawSort as Record<string, unknown>;
+      const col = typeof srt.column === 'string' ? srt.column.trim() : '';
+      const direction = srt.direction;
+      if (!col || col.length > 128 || (direction !== 'asc' && direction !== 'desc')) return null;
+      sort.push({ column: col, direction });
+    }
+  }
+
+  let limit: number | undefined;
+  if (item.limit !== undefined) {
+    if (typeof item.limit !== 'number' || !Number.isInteger(item.limit) || item.limit < 1 || item.limit > 100) {
+      return null;
+    }
+    limit = item.limit;
+  }
+
+  const readOptions = { columns, filters, sort, limit };
+  if (byteLength(readOptions) > READ_PRESET_BYTES) return null;
+
+  return {
+    id,
+    dataset: resolvedDataset.alias,
+    title,
+    ...(typeof item.description === 'string' && item.description.trim()
+      ? { description: item.description.trim() }
+      : {}),
+    ...(columns ? { columns } : {}),
+    ...(filters ? { filters } : {}),
+    ...(sort ? { sort } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+  };
+}
+
+export function extractReadPresets(
+  snapshot: CatalogSnapshot,
+  dataset?: Pick<CatalogDataset, 'id' | 'alias'>,
+): ReadPreset[] {
+  const seen = new Set<string>();
+  const presets: ReadPreset[] = [];
+  for (const { namespace, value } of collectProjectExtensionValues(snapshot, 'urn:ddk:read-presets')) {
+    const rows = Array.isArray(value) ? value : [value];
+    for (const raw of rows) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+      const item = raw as Record<string, unknown>;
+      const dsRef = typeof item.dataset === 'string' ? item.dataset.trim() : '';
+      if (!dsRef) continue;
+      const resolvedDs = resolveScopedDataset(snapshot, namespace, dsRef);
+      if (!resolvedDs) continue;
+      if (dataset && resolvedDs.alias !== dataset.alias && resolvedDs.id !== dataset.id) continue;
+      const parsed = parseAtomicReadPreset(raw, resolvedDs);
+      if (!parsed) continue;
+      const dedupKey = `${namespace}:${resolvedDs.id}:${parsed.id}`;
+      if (seen.has(dedupKey)) continue;
+      seen.add(dedupKey);
+      presets.push(parsed);
+    }
+  }
+  return presets;
+}
 
 export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
   const nodeById = new Map<string, DataMapNode>();
@@ -497,6 +720,7 @@ export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
   //    (a) catalog.recipes (inputs -> resultDataset)
   //    (b) catalog.productions (inputs -> outputs)
   //    (c) ODCS v3.2.0 `transformSourceObjects` on dataset columns
+  //    (d) project extensions `urn:ddk:lineage:derivations`
   const causalDerivations = new Map<string, DerivationInfo>();
 
   for (const recipe of snapshot.catalog.recipes) {
@@ -569,6 +793,44 @@ export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
             meaning: desc,
           });
         }
+      }
+    }
+  }
+
+  for (const { namespace, value: rawExtVal } of collectProjectExtensionValues(
+    snapshot,
+    'urn:ddk:lineage:derivations',
+  )) {
+    const entries = Array.isArray(rawExtVal) ? rawExtVal : [rawExtVal];
+    for (const rawEntry of entries) {
+      if (!rawEntry || typeof rawEntry !== 'object') continue;
+      const entry = rawEntry as Record<string, unknown>;
+      const upRef = typeof entry.upstream === 'string' ? entry.upstream.trim() : '';
+      const downRef = typeof entry.downstream === 'string' ? entry.downstream.trim() : '';
+      if (!upRef || !downRef) continue;
+      const inNode = resolveScopedDatasetNode(namespace, upRef, nodeById, nodeByAlias);
+      const outNode = resolveScopedDatasetNode(namespace, downRef, nodeById, nodeByAlias);
+      if (!inNode || !outNode || inNode.id === outNode.id) continue;
+      const key = `${inNode.id}->${outNode.id}`;
+      if (!causalDerivations.has(key)) {
+        const label =
+          typeof entry.label === 'string' && entry.label.trim()
+            ? entry.label.trim()
+            : inNode.shortAlias;
+        const meaning =
+          typeof entry.meaning === 'string' && entry.meaning.trim()
+            ? entry.meaning.trim()
+            : `${outNode.title} is derived from ${inNode.title}.`;
+        causalDerivations.set(key, {
+          upstreamId: inNode.id,
+          downstreamId: outNode.id,
+          basis: 'declared',
+          label,
+          ...(typeof entry.dialect === 'string' && entry.dialect.trim()
+            ? { dialect: entry.dialect.trim() }
+            : {}),
+          meaning,
+        });
       }
     }
   }
@@ -703,7 +965,12 @@ export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
       targetFields: outNode.shortAlias,
       upstreamFields: deriv.label,
       downstreamFields: outNode.shortAlias,
-      cardinality: deriv.basis === 'transform' ? 'odcs_transform' : `${deriv.basis}_derivation`,
+      cardinality:
+        deriv.basis === 'transform'
+          ? 'odcs_transform'
+          : deriv.basis === 'declared'
+            ? 'declared_derivation'
+            : `${deriv.basis}_derivation`,
       match: deriv.dialect || deriv.basis,
       meaning: deriv.meaning,
       recipeId: deriv.recipe?.id,

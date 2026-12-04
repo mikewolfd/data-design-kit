@@ -36,7 +36,10 @@ export function sameReadRequest(left: ReadRequest, right: ReadRequest) {
     sameBinding(left, right) &&
     left.cursor === right.cursor &&
     left.limit === right.limit &&
-    JSON.stringify(left.filter) === JSON.stringify(right.filter)
+    JSON.stringify(left.filter) === JSON.stringify(right.filter) &&
+    JSON.stringify(left.filters) === JSON.stringify(right.filters) &&
+    JSON.stringify(left.columns) === JSON.stringify(right.columns) &&
+    JSON.stringify(left.sort) === JSON.stringify(right.sort)
   );
 }
 

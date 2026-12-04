@@ -240,7 +240,11 @@ def test_official_mcp_sdk_server_aliases_recipes_and_row_actions(layered_mcp_cat
         async with mcp.Client(sdk_server) as client:
             tools_res = await client.list_tools()
             names = [t.name for t in tools_res.tools]
-            assert names == ["catalog_browse", "catalog_read", "catalog_query", "catalog_row_action"]
+            assert names == ["catalog_browse", "catalog_read", "catalog_query", "catalog_row_action", "catalog_ontology"]
+
+            ont_res = await client.call_tool("catalog_ontology", {})
+            assert ont_res.structured_content["status"] == "ok"
+            assert ont_res.structured_content["summary"]["catalogCount"] == 1
 
             # 1. Human-friendly dataset alias `dataset="source/bills"` auto-resolves active release r2 (v2)!
             read_res = await client.call_tool("catalog_read", {
@@ -363,3 +367,248 @@ def test_mcp_tools_schema_file_and_ddk_mcp_cli_parser(tmp_path):
     assert args.catalog_dir == str(tmp_path)
     assert args.audience == "public"
     assert args.jsonl is True
+
+
+def test_python_mcp_ontology_paths_validation_and_catalog_id_mismatch(layered_mcp_catalog):
+    """Python MCP catalog_ontology returns structured paths, validates args, and rejects mismatched catalogId."""
+    from ddk.catalog_access import CatalogError
+
+    srv = CatalogMcpServer(
+        layered_mcp_catalog["directory"],
+        expected_lock_sha256=layered_mcp_catalog["expected_lock_sha256"],
+        permitted_roots=layered_mcp_catalog["permitted_roots"],
+        adapter=layered_mcp_catalog["adapter"],
+        scratch=layered_mcp_catalog["scratch"],
+    )
+    # Inject a concept with a dotted field name to verify unambiguous pathLabel formatting vs nested steps
+    cat_path = Path(layered_mcp_catalog["directory"]) / "catalog.ddk.json"
+    cat_doc = json.loads(cat_path.read_text(encoding="utf-8"))
+    orig_bytes = cat_path.read_bytes()
+    cat_doc["concepts"] = [
+        {
+            "concept": "urn:test:concept:dotted",
+            "definition": "dotted-def",
+            "conceptKind": "attribute",
+            "fields": [
+                {"dataset": "source/bills", "path": [{"field": "a.b"}]},
+                {"dataset": "source/bills", "path": [{"field": "a"}, {"field": "b"}]},
+            ],
+        }
+    ]
+    cat_path.write_text(json.dumps(cat_doc), encoding="utf-8")
+    lock_path = Path(layered_mcp_catalog["directory"]) / "catalog.lock.json"
+    orig_lock = lock_path.read_bytes()
+    lock_doc = json.loads(orig_lock.decode("utf-8"))
+    import hashlib
+    new_cat_sha = hashlib.sha256(cat_path.read_bytes()).hexdigest()
+    for row in lock_doc["extensions"]["urn:ddk:catalog:output-set"]:
+        if row["path"] == "catalog.ddk.json":
+            row["sha256"] = new_cat_sha
+    lock_path.write_text(json.dumps(lock_doc), encoding="utf-8")
+    new_lock_sha = hashlib.sha256(lock_path.read_bytes()).hexdigest()
+    srv.expected_lock_sha256 = new_lock_sha
+
+    try:
+        ont = srv.call_tool("catalog_ontology", {"kind": "attribute", "sharedOnly": False})
+        occs = ont["concepts"][0]["occurrences"]
+        assert occs[0]["fieldPath"] == '["a.b"]'
+        assert occs[0]["path"] == [{"field": "a.b"}]
+        assert occs[1]["fieldPath"] == '["a"]["b"]'
+        assert occs[1]["path"] == [{"field": "a"}, {"field": "b"}]
+
+        with pytest.raises(CatalogError, match="identifier"):
+            srv.call_tool("catalog_ontology", {"kind": "bogus"})
+        with pytest.raises(CatalogError, match="boolean"):
+            srv.call_tool("catalog_ontology", {"sharedOnly": "yes"})
+
+        class DummyEngine:
+            def search(self, req, **_kw):
+                return {"status": "succeeded"}
+
+            def facets(self, req, **_kw):
+                return {"status": "succeeded"}
+
+        srv.search_engine = DummyEngine()
+        assert srv.call_tool("catalog_search", {"catalogId": cat_doc["id"], "query": "tax"})["status"] == "succeeded"
+        with pytest.raises(CatalogError) as exc_info:
+            srv.call_tool("catalog_search", {"catalogId": "urn:wrong:catalog", "query": "tax"})
+        assert exc_info.value.code == "CATALOG-NOT-FOUND"
+    finally:
+        cat_path.write_bytes(orig_bytes)
+        lock_path.write_bytes(orig_lock)
+
+
+def test_public_mcp_ontology_rechecks_path_grants_and_preserves_unresolved_peers(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from ddk.catalog_access import CatalogError
+
+    srv = CatalogMcpServer(tmp_path, audience="public", expected_lock_sha256="b" * 64)
+    cat = {
+        "id": "urn:test:catalog",
+        "audience": "public",
+        "datasets": [{"id": "urn:test:docs", "alias": "docs"}],
+        "imports": {"peer": {"id": "urn:test:peer", "audience": "public", "lockSha256": "a" * 64}},
+        "extensions": {"urn:ddk:catalog:assembly": {
+            "disclosedDefinitionPaths": {"docs": [[{"field": "open"}]]},
+        }},
+        "concepts": [
+            {"concept": "urn:test:hidden", "fields": [
+                {"dataset": "docs", "path": [{"field": "closed"}]},
+            ]},
+            {"concept": "urn:test:mixed", "fields": [
+                {"dataset": "urn:test:docs", "path": [{"field": "open"}]},
+                {"dataset": "docs", "path": [{"field": "closed"}]},
+                {"catalog": "peer", "dataset": "docs", "path": [{"field": "peer-declared"}]},
+            ]},
+        ],
+    }
+    monkeypatch.setattr("ddk.catalog_mcp.load_catalog_artifacts", lambda *_args, **_kwargs: SimpleNamespace(catalog=cat))
+    for field in ("concept", "catalogId", "kind", "sharedOnly"):
+        with pytest.raises(CatalogError) as exc_info:
+            srv.call_tool("catalog_ontology", {field: None})
+        assert exc_info.value.code == "CATALOG-MCP-ARGUMENTS"
+
+    result = srv.call_tool("catalog_ontology", {})
+    assert [item["concept"] for item in result["concepts"]] == ["urn:test:mixed"]
+    occurrences = result["concepts"][0]["occurrences"]
+    assert [(entry["fieldPath"], entry["resolved"]) for entry in occurrences] == [
+        ('["open"]', True), ('["peer-declared"]', False),
+    ]
+    assert occurrences[1]["lockSha256"] == "a" * 64
+    assert result["catalogs"][0]["conceptCount"] == 1
+    assert result["summary"]["occurrenceCount"] == 2
+
+
+def test_mcp_ontology_budgets_both_serialized_result_forms(tmp_path):
+    from round_four_fixture import ontology_catalog, write_catalog
+
+    catalog = ontology_catalog(grant=True)
+    catalog["concepts"][0]["description"] = "x" * (300 * 1024)
+    catalog["concepts"].append({**catalog["concepts"][0], "concept": "urn:test:concept:other-heavy"})
+    server = write_catalog(tmp_path, catalog)
+    result = server.handle_rpc({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "catalog_ontology", "arguments": {}},
+    })
+    assert result["error"]["data"]["ddkCode"] == "CATALOG-MCP-RESULT-BUDGET"
+    filtered = server.handle_rpc({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": "catalog_ontology", "arguments": {"concept": "no-matching-concept"}},
+    })
+    assert filtered["result"]["structuredContent"]["concepts"] == []
+
+
+
+@pytest.mark.parametrize("definitions_only", [False, True])
+def test_catalog_read_refuses_zero_grant_public_writer_output_before_parquet(tmp_path, monkeypatch, definitions_only):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from ddk.catalog_access import CatalogError
+    from round_four_fixture import ASSEMBLY, public_catalog, write_catalog
+
+    parquet = tmp_path / "observations.parquet"
+    pq.write_table(pa.table({"id": [1], "note": ["readable"]}), parquet)
+    assert pq.read_table(parquet).num_rows == 1
+    catalog = public_catalog(grant=False, parquet=parquet)
+    assert "datasetDefinitions" not in catalog["extensions"][ASSEMBLY]
+    assert "disclosedDefinitionPaths" not in catalog["extensions"][ASSEMBLY]
+    if definitions_only:
+        catalog["extensions"][ASSEMBLY]["datasetDefinitions"] = (
+            public_catalog()["extensions"][ASSEMBLY]["datasetDefinitions"]
+        )
+    server = write_catalog(tmp_path / "bundle", catalog, permitted_roots=(tmp_path,))
+
+    def unexpected_read(*args, **kwargs):
+        pytest.fail("Zero-grant reads must stop before the Parquet reader.")
+
+    monkeypatch.setattr("ddk.catalog_access._read_parquet_representation", unexpected_read)
+    with pytest.raises(CatalogError) as error:
+        server.call_tool("catalog_read", {"dataset": "observations"})
+    assert error.value.code == "CATALOG-DISCLOSURE-WITHHELD"
+
+
+def test_catalog_read_projects_only_disclosed_parquet_struct_children(tmp_path):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from ddk.catalog_access import CatalogError
+    from round_four_fixture import public_catalog, write_catalog
+
+    parquet = tmp_path / "observations.parquet"
+    pq.write_table(pa.Table.from_pylist([{"meta": {"public_note": "open", "secret_ssn": "secret"}}]), parquet)
+    server = write_catalog(tmp_path / "bundle", public_catalog(grant_meta=True, parquet=parquet), permitted_roots=(tmp_path,))
+    result = server.call_tool("catalog_read", {"dataset": "observations"})
+    assert result["rows"] == result["exactRows"] == [{"meta": {"public_note": "open"}}]
+    with pytest.raises(CatalogError) as error:
+        server.call_tool("catalog_read", {"dataset": "observations", "sort": [{"column": "meta"}]})
+    assert error.value.code == "CATALOG-DISCLOSURE-WITHHELD"
+
+
+def test_catalog_read_discloses_exact_temporal_values_and_requires_each_for_array_elements(tmp_path):
+    from datetime import date, datetime
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from ddk.catalog_access import CatalogError
+    from round_four_fixture import ASSEMBLY, public_catalog, write_catalog
+
+    day = date(1970, 1, 3)
+    instant = datetime(1970, 1, 1, 0, 0, 1, 234)
+    row = {
+        "date": day, "ts": instant, "dates": [day], "timestamps": [instant],
+        "scalars": ["secret"], "objects": [{"private": "secret"}], "arrays": [["secret"]],
+        "annotation": '{"private":"secret"}',
+    }
+    parquet = tmp_path / "observations.parquet"
+    table = pa.Table.from_pylist([row])
+    table = table.set_column(table.schema.get_field_index("annotation"), "annotation",
+                             pa.array([row["annotation"]], type=pa.json_()))
+    pq.write_table(table, parquet)
+    catalog = public_catalog(grant_meta=True, parquet=parquet)
+    assembly = catalog["extensions"][ASSEMBLY]
+    assembly["datasetDefinitions"]["observations"]["properties"] = [{"name": field} for field in row]
+    assembly["disclosedDefinitionPaths"]["observations"] = (
+        [[{"field": field}] for field in row]
+        + [[{"field": field}, {"each": True}] for field in ("dates", "timestamps")]
+    )
+    server = write_catalog(tmp_path / "bundle", catalog, permitted_roots=(tmp_path,))
+    result = server.call_tool("catalog_read", {"dataset": "observations"})
+    exact_day = {"type": "date", "days": {"$number": "2"}}
+    exact_ts = {"type": "timestamp", "unit": "us", "value": {"$number": "1000234"}}
+    assert result["exactRows"] == [{
+        "date": exact_day, "ts": exact_ts, "dates": [exact_day], "timestamps": [exact_ts],
+        "scalars": [], "objects": [], "arrays": [],
+    }]
+    for predicate in (
+        {"filters": [{"column": "scalars", "op": "eq", "value": "secret"}]},
+        {"sort": [{"column": "scalars"}]},
+        {"filters": [{"column": "annotation", "op": "eq", "value": row["annotation"]}]},
+    ):
+        with pytest.raises(CatalogError) as error:
+            server.call_tool("catalog_read", {"dataset": "observations", **predicate})
+        assert error.value.code == "CATALOG-DISCLOSURE-WITHHELD"
+    with pytest.raises(CatalogError) as error:
+        server.call_tool("catalog_read", {
+            "dataset": "observations", "filters": [{"column": "dates", "op": "eq", "value": ["1970-01-03"]}],
+        })
+    assert error.value.code == "CATALOG-INVALID-FILTER"
+
+
+@pytest.mark.parametrize(("delta", "expected"), [(-1, "ok"), (1, "CATALOG-MCP-RESULT-BUDGET")])
+def test_ontology_utf8_work_budget_boundary(tmp_path, delta, expected):
+    from round_four_fixture import ontology_budget_fixture, ontology_budget_outcome
+
+    catalog, padding = ontology_budget_fixture(delta)
+    catalog["concepts"][0]["description"] = "é" * (padding // 2) + "x" * (padding % 2)
+    assert ontology_budget_outcome(catalog, tmp_path) == expected
+
+
+@pytest.mark.parametrize(("delta", "expected"), [(-1, "ok"), (1, "CATALOG-MCP-RESULT-BUDGET")])
+def test_ontology_numeric_input_budget_boundary(tmp_path, delta, expected):
+    from round_four_fixture import ontology_budget_outcome, ontology_numeric_input_fixture
+
+    catalog, padding = ontology_numeric_input_fixture(delta)
+    catalog["concepts"][0]["description"] = "é" * (padding // 2) + "x" * (padding % 2)
+    assert ontology_budget_outcome(catalog, tmp_path, stage="inputs") == expected

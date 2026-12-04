@@ -529,19 +529,26 @@ test('public catalog serves remote HTTP Range Parquet lookups, column disclosure
     `
 import sys, pyarrow as pa, pyarrow.parquet as pq
 from decimal import Decimal
-w = pq.ParquetWriter(sys.argv[1], pa.schema([("pk", pa.int64()), ("grp", pa.string()), ("secret", pa.string()), ("payload", pa.string())]), compression="NONE")
+w = pq.ParquetWriter(sys.argv[1], pa.schema([("pk", pa.int64()), ("grp", pa.string()), ("secret", pa.string()), ("payload", pa.struct([("label", pa.string()), ("secret", pa.string())])), ("tags", pa.list_(pa.string())), ("json_value", pa.json_())]), compression="NONE")
 for rg in range(4):
     w.write_table(pa.table({
         "pk": list(range(rg * 4000, rg * 4000 + 4000)),
         "grp": ["a" if i % 2 == 0 else "b" for i in range(4000)],
         "secret": [f"topsecret-{rg}-{i}" for i in range(4000)],
-        "payload": [f"val-{rg}-{i:04d}-" + ("x" * 80) for i in range(4000)],
+        "payload": [{"label": f"val-{rg}-{i:04d}", "secret": "x" * 80} for i in range(4000)],
+        "tags": [["secret"]] * 4000,
+        "json_value": pa.array(['{"private":"secret"}'] * 4000, type=pa.json_()),
     }))
 w.close()
+from datetime import date
 pq.write_table(pa.table({
     "id": [1, 2, 3, 4],
     "amount": pa.array([Decimal("10.25"), Decimal("20.50"), Decimal("10.25"), Decimal("5.00")], type=pa.decimal128(10, 2)),
     "secret": ["s1", "s2", "s3", "s4"],
+    "notes": [["z"], ["secret"], ["a"], ["secret"]],
+    "day": [date(1970, 1, 3)] * 4,
+    "token": [bytes([1])] * 4,
+    "annotation": pa.array(['{"private":"secret"}'] * 4, type=pa.json_()),
 }), sys.argv[2])
 `,
     [remotePq, localOrdersPq],
@@ -641,16 +648,28 @@ pq.write_table(pa.table({
       recipes: [],
       extensions: {
         'urn:ddk:catalog:assembly': {
+          disclosedDefinitionPaths: {
+            remote_events: [
+              ...['pk', 'grp', 'tags', 'json_value'].map((field) => [{ field }]),
+              [{ field: 'payload' }, { field: 'label' }],
+            ],
+            orders: ['id', 'amount', 'notes', 'day', 'token', 'annotation'].map((field) => [{ field }]),
+          },
           datasetDefinitions: {
             remote_events: {
               name: 'remote_events',
               withheldColumns: ['secret'],
-              properties: [{ name: 'pk' }, { name: 'grp' }, { name: 'secret' }, { name: 'payload' }],
+              properties: [{ name: 'pk' }, { name: 'grp' }, { name: 'secret' }, { name: 'payload' }, { name: 'tags' }, { name: 'json_value', logicalType: 'string' }],
             },
             orders: {
               name: 'orders',
               withheldColumns: ['secret'],
-              properties: [{ name: 'id' }, { name: 'amount' }, { name: 'secret' }],
+              properties: [
+                { name: 'id', logicalType: 'integer' }, { name: 'amount', logicalType: 'number' },
+                { name: 'secret' }, { name: 'notes', logicalType: 'array', items: { name: 'item', logicalType: 'string' } },
+                { name: 'day', logicalType: 'date' }, { name: 'token', logicalType: 'binary' },
+                { name: 'annotation', logicalType: 'object' },
+              ],
             },
           },
         },
@@ -712,6 +731,21 @@ pq.write_table(pa.table({
     assert.equal((pointRes as any).outcome, 'complete');
     assert.equal(pointRes.rows.length, 1);
     assert.deepEqual(exactObjectField(pointRes.rows[0], 'pk'), { $number: '9500' });
+    assert.deepEqual(exactObjectField(pointRes.rows[0], 'payload'), { label: 'val-2-1500' });
+    await assert.rejects(access.read({
+      catalogId: 'citj-public', catalogSha256, datasetId: 'urn:test:dataset:remote-events',
+      versionId: 'urn:test:ver:remote', representationId: 'urn:test:rep:remote',
+      sort: [{ column: 'tags', direction: 'asc' }],
+    } as ExtendedReadRequest), { code: 'disclosure_refused', status: 403 });
+    for (const predicate of [
+      { sort: [{ column: 'json_value', direction: 'asc' }] },
+      { filters: [{ column: 'json_value', op: 'eq', value: '{}' }] },
+    ]) {
+      await assert.rejects(access.read({
+        catalogId: 'citj-public', catalogSha256, datasetId: 'urn:test:dataset:remote-events',
+        versionId: 'urn:test:ver:remote', representationId: 'urn:test:rep:remote', ...predicate,
+      } as ExtendedReadRequest), { code: 'disclosure_refused', status: 403 });
+    }
     // Remote read telemetry verifies partial range fetch + RG pruning
     const detailsText = JSON.stringify(pointRes.readEvidence?.details ?? {});
     assert.ok(!detailsText.includes('file://'), 'Public audience must strip private file:// URIs');
@@ -803,7 +837,51 @@ pq.write_table(pa.table({
       (err: any) => err?.code === 'disclosure_refused' && err?.status === 403,
     );
 
-    // 5. Tie-break sort + bound continuation cursor + cursor mismatch refusal
+    const orderBinding = {
+      datasetId: 'urn:test:dataset:orders', versionId: 'urn:test:ver:orders',
+      representationId: 'urn:test:rep:orders',
+    };
+    await assert.rejects(access.sql({
+      catalogId: 'citj-public', catalogSha256, bindings: { orders: orderBinding },
+      columnsByBinding: { orders: ['notes'] }, sql: 'SELECT notes[1] AS leaked FROM orders', limit: 5,
+    }), { code: 'disclosure_refused', status: 403 });
+
+    const pagingOwner = await createDocSpecCatalogOwner({
+      directory: catDir, lockSha256, docspecBinary: binary, docspecSha256: sha256Hex,
+      permittedRoots: [root],
+      resolveReadShards: async () => ({
+        shards: [{ path: localOrdersPq, byteSize: localBytes.length, sha256: localSha }],
+        extraDetails: { schema: { private: 'native schema' }, releaseId: 'test-release' },
+      }),
+    });
+    const paging = new CatalogAccess(store, new Map([['citj-public', pagingOwner]]));
+    const pagingRequest = { catalogId: 'citj-public', catalogSha256, ...orderBinding, limit: 2 };
+    assert.equal(pagingOwner.reader?.supportsStructuredRead, false);
+    const sorted = await paging.read({
+      ...pagingRequest, sort: [{ column: 'amount', direction: 'desc' }],
+    } as ExtendedReadRequest);
+    assert.equal(sorted.status, 'refused');
+    assert.deepEqual(sorted.rows, []);
+    const sourcePage = await paging.read(pagingRequest);
+    assert.equal(sourcePage.rowOrder, 'source-row');
+    assert.ok(sourcePage.readEvidence?.details);
+    assert.equal(Object.hasOwn(sourcePage.readEvidence.details, 'schema'), false);
+    assert.equal(sourcePage.readEvidence.details.releaseId, 'test-release');
+    assert.ok(sourcePage.rows.every((row) => exactObjectField(row, 'annotation') === undefined));
+    const structuredPage = await access.read({ ...pagingRequest, columns: ['id', 'annotation'] });
+    assert.deepEqual(structuredPage.rows, [{ id: { $number: '1' } }, { id: { $number: '2' } }]);
+    assert.deepEqual(sourcePage.rows.map((row) => exactObjectField(row, 'id')), [{ $number: '1' }, { $number: '2' }]);
+    assert.equal(exactObjectField(sourcePage.rows[0], 'day'), '1970-01-03');
+    assert.deepEqual(exactObjectField(sourcePage.rows[0], 'token'), { type: 'binary', encoding: 'base64', value: 'AQ==' });
+    pagingOwner.close?.();
+
+    const tied = await access.read({
+      ...pagingRequest, columns: ['notes', 'id'], sort: [{ column: 'amount', direction: 'desc' }], limit: 4,
+    } as ExtendedReadRequest);
+    assert.deepEqual(tied.rows.map((row) => exactObjectField(row, 'id')), ['2', '1', '3', '4'].map(($number) => ({ $number })));
+    assert.deepEqual(tied.rows.map((row) => exactObjectField(row, 'notes')), [[], [], [], []]);
+
+    // 5. Bound continuation cursor + cursor mismatch refusal
     const page1 = await access.read({
       catalogId: 'citj-public',
       catalogSha256,
@@ -876,7 +954,7 @@ pq.write_table(pa.table({
     const ordersMeta = (mcpBrowse as any).result.structuredContent.datasets.find(
       (d: any) => d.id === 'urn:test:dataset:orders',
     );
-    assert.deepEqual(ordersMeta.disclosedColumns, ['id', 'amount']);
+    assert.deepEqual(ordersMeta.disclosedColumns, ['id', 'amount', 'notes', 'day', 'token', 'annotation']);
 
     const mcpSql = await handleMcpRequest(
       {

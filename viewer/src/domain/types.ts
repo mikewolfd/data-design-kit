@@ -402,6 +402,10 @@ export type CatalogListResult = {
 export type SearchSourceMapTarget = {
   dataset: string;
   allowSnippetFields?: string[];
+  keyFields?: string[];
+  keyEncoding?: "colon" | "hex" | "raw";
+  directTextFields?: string[];
+  snippetSourceFields?: Record<string, string[]>;
 };
 export type CatalogSnapshot = CatalogSummary & {
   catalog: Catalog;
@@ -410,6 +414,8 @@ export type CatalogSnapshot = CatalogSummary & {
   identity: { catalogSha256: string; reportSha256: string; lockSha256: string };
   capabilities: {
     read: boolean;
+    /** Structured presets require an explicit true capability. */
+    structuredRead?: boolean;
     query: boolean;
     sql?: boolean;
     evidence?: boolean;
@@ -420,7 +426,7 @@ export type CatalogSnapshot = CatalogSummary & {
     reason?: string;
   };
   definitions: Record<string, CatalogField>;
-  searchSourceMap?: Record<string, SearchSourceMapTarget>;
+  searchSourceMap?: Record<string, string | SearchSourceMapTarget>;
   sourceGaps?: SourceGapRecord[];
   availabilitySummaries?: Record<string, AvailabilitySummary>;
 };
@@ -435,6 +441,9 @@ export type ReadRequest = ExactBinding & {
   catalogSha256: string;
   cursor?: string;
   limit?: number;
+  columns?: string[];
+  filters?: { column: string; op: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte' | 'in'; value: unknown }[];
+  sort?: { column: string; direction: 'asc' | 'desc' }[];
   filter?: { path: FieldPath; equals: ExactValue };
 };
 export type QueryRequest = {

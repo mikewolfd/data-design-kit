@@ -17,7 +17,7 @@
     },
     {
       "path": "disclosure.json",
-      "sha256": "5c77ae1e739ece024873b04290c6efa49ebe2005037ad1010447a29d068c0af7",
+      "sha256": "08855eb33dde8764afe3bc2b514ff091fdfcc36207251785567a145866c2b927",
       "role": "disclosure-policy"
     },
     {
@@ -66,7 +66,7 @@
     "urn:ddk:catalog:output-set": [
       {
         "path": "catalog.ddk.json",
-        "sha256": "4e5ef050c03c327fdff974e377c7a5c17ca7e9a6c0f5dc5082832dddf743ab53",
+        "sha256": "cb253c63b934a3876e0a1e9a2d5940e582a693dc63ab2763f43e324211d9c85e",
         "role": "catalog"
       },
       {

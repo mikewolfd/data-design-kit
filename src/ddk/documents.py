@@ -175,25 +175,40 @@ def parse_json(data: bytes, *, max_nesting=DEFAULT_LIMITS["maxNesting"], preserv
         raise ResourceLimit("JSON integer exceeded parser capacity.") from exc
 
 
-def _json_dumps_decimal(value, *, sort_keys=True):
+def _json_dumps_decimal(value, *, sort_keys=True, compact=False):
     if isinstance(value, Decimal):
         if not value.is_finite():
             raise ValueError("Non-finite JSON number")
-        return str(value)
+        if not compact:
+            return str(value)
+        if not value:
+            return "0"
+        number = format(value, "f")
+        return number.rstrip("0").rstrip(".") if "." in number else number
+    item_sep, key_sep = (",", ":") if compact else (", ", ": ")
     if isinstance(value, dict):
         keys = sorted(value) if sort_keys else value
-        return "{" + ", ".join(json.dumps(key) + ": " + _json_dumps_decimal(value[key], sort_keys=sort_keys) for key in keys) + "}"
+        return "{" + item_sep.join(
+            json.dumps(key, ensure_ascii=not compact) + key_sep
+            + _json_dumps_decimal(value[key], sort_keys=sort_keys, compact=compact)
+            for key in keys
+        ) + "}"
     if isinstance(value, (list, tuple)):
-        return "[" + ", ".join(_json_dumps_decimal(item, sort_keys=sort_keys) for item in value) + "]"
-    return json.dumps(value, ensure_ascii=True, allow_nan=False)
+        return "[" + item_sep.join(
+            _json_dumps_decimal(item, sort_keys=sort_keys, compact=compact) for item in value
+        ) + "]"
+    return json.dumps(value, ensure_ascii=not compact, allow_nan=False)
 
 
-def json_dumps(value, *, sort_keys=True):
+def json_dumps(value, *, sort_keys=True, compact=False):
     """Serialize JSON without turning exact decimals into strings or floats."""
     try:
-        return json.dumps(value, ensure_ascii=True, allow_nan=False, sort_keys=sort_keys)
+        return json.dumps(
+            value, ensure_ascii=not compact, allow_nan=False, sort_keys=sort_keys,
+            separators=(",", ":") if compact else None,
+        )
     except TypeError:
-        return _json_dumps_decimal(value, sort_keys=sort_keys)
+        return _json_dumps_decimal(value, sort_keys=sort_keys, compact=compact)
 
 
 @dataclass(frozen=True)

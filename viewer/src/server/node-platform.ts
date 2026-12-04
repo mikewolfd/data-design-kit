@@ -1,3 +1,4 @@
+import { resolveEffectiveSearchSources } from '../domain/search-source';
 import type { CatalogSnapshot } from '../domain/types';
 import { loadImpact } from './impact';
 import { impactPins } from './impact-pin';
@@ -7,8 +8,12 @@ import { access, store, unavailableOwners } from './registry';
 export class NodeLocalCatalogService implements CatalogServicePort {
   constructor(private readonly searchEngine?: SearchEnginePort) {}
 
-  async list(): Promise<{ catalogs: any[]; unavailable: any[] }> {
-    const base = await store.list();
+  verifiedCatalogId(id: string): string | undefined {
+    return store.verifiedCatalogId(id);
+  }
+
+  async list(signal?: AbortSignal): Promise<{ catalogs: any[]; unavailable: any[] }> {
+    const base = await store.list(signal);
     const unavailableMap = new Map<string, { id: string; code: string; reason: string }>();
     for (const item of base.unavailable ?? []) {
       unavailableMap.set(item.id, item);
@@ -24,16 +29,17 @@ export class NodeLocalCatalogService implements CatalogServicePort {
     };
   }
 
-  async snapshot(id: string): Promise<CatalogSnapshot> {
-    const snap = await access.snapshot(id);
+  async snapshot(id: string, signal?: AbortSignal): Promise<CatalogSnapshot> {
+    const snap = await access.snapshot(id, signal);
     if (!this.searchEngine?.isConfigured()) {
       return snap;
     }
+    const searchEnabled = resolveEffectiveSearchSources(snap, snap.audience).targets.size > 0;
     return {
       ...snap,
       capabilities: {
         ...snap.capabilities,
-        search: true,
+        search: searchEnabled,
       },
     };
   }

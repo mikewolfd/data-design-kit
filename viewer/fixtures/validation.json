@@ -1,24 +1,19 @@
 {
-  "scope": "Document shapes only against immutable installed DDK dev4 schemas; no native execution, DDK assembly, producer conformance or accepted-candidate claim.",
-  "wheelSha256": "7c4c6bb481316c95e13c5518089f90c71664ca7387c09eb1ae0f94219fe267b8",
+  "scope": "Document shape and fixture inventory verification against current repository schemas. The fixtures are synthetic.",
   "schemaSha256": {
-    "bindings.schema.json": "e8d95861cd1c69884f4c9fc23ac97b91bfedeb08a1714404ceee59d1a62ad5b6",
-    "report.schema.json": "36b6dbaa28ddbf1573d1faffa63c34f90ebe6b1ba5c8f9e3e9dbedb99daa932d",
-    "bundle.schema.json": "0dec3ba0558d30ac831e3d20a2e3c0546a34a2080c243b116ae973b6a814fa58",
-    "policy.schema.json": "50d297f26895087605701b522712f838ee373fc83d2a07bc4cf54dabb852f1b9",
     "adapter.schema.json": "7271593bf12247d265f80ead33d3567696f2c338cffb64337731cdce49be1749",
-    "common.schema.json": "88c36978c27513875b370930b2479cdbc0d6780bd207b77433d79fb5fd3756f8",
-    "design.schema.json": "dee0d3c3f47a91145e134d478f79a203c1fc9ac91bacd8cd2ec902a08a411dfa",
-    "catalog.schema.json": "e2a90b6a344e67b51471288ef025ca33abeca79e13427df983633fef98a21026",
-    "project.schema.json": "177a13d04bc5c9412355628621402e5d1c2e7882aa915237e8e8146307ad67a6",
-    "lock.schema.json": "2dae544fc6f651a1f62ba0b66089332fd9d65ed88695aa9a74a125062f876fc7",
-    "fixture.schema.json": "d70eb91310f37cefab5963244db36dd53853dd488599df63ee540ae4ca55b934",
-    "component.schema.json": "59f4ffb4abcab242e5e8ff9f47e3c04192ad26b9b08a070f6450ddfb07a80ba3"
+    "catalog.schema.json": "c64af81a26368bfe2c0c1a777895b1814768065a8b9fe37cea2223aad73e5404",
+    "common.schema.json": "1373aa6e3ba5cbae44f778124aa9d313b6c82e8f1437a3ad3cfa51cbcb130008",
+    "job.schema.json": "68ef19c61cd4e546e2af592bc06919571989fa8de4cffe63c924866ad7a30918",
+    "lock.schema.json": "c20d020bdef52205d0c0709581ca8a46fe4abc26e7581f6d79c55fa8eca80cb0",
+    "policy.schema.json": "4839bf7648de23636efd755f94f37a7101e4fd835159d957d4f41a75c868504e",
+    "project.schema.json": "6087cbe8cbb30ce05fd6e2156e78205ce84b984469d8ddacf6fc15dbe7a9196c",
+    "report.schema.json": "36b6dbaa28ddbf1573d1faffa63c34f90ebe6b1ba5c8f9e3e9dbedb99daa932d"
   },
   "results": [
     {
       "path": "fixtures/watershed/catalog.ddk.json",
-      "sha256": "c6bd7d9446973e67a602e505ec792600c20f90e9921483f0ff2d490a86c2e304",
+      "sha256": "5161ce775e8d30cb8d8448360b8a50682d0775309efe53cbc16977123c5f686f",
       "shapeErrors": 0
     },
     {
@@ -28,12 +23,12 @@
     },
     {
       "path": "fixtures/watershed/catalog.lock.json",
-      "sha256": "2ebbc353b92b2c3cb3788feec133cabb570da5def76cb9662cb133a3bda6fa8c",
+      "sha256": "c460d1ae017de8f560cbd6d950d6c4a48863ee19442eaeb12f24eb80bba77d4a",
       "shapeErrors": 0
     },
     {
       "path": "fixtures/grants/catalog.ddk.json",
-      "sha256": "4e5ef050c03c327fdff974e377c7a5c17ca7e9a6c0f5dc5082832dddf743ab53",
+      "sha256": "cb253c63b934a3876e0a1e9a2d5940e582a693dc63ab2763f43e324211d9c85e",
       "shapeErrors": 0
     },
     {
@@ -43,7 +38,7 @@
     },
     {
       "path": "fixtures/grants/catalog.lock.json",
-      "sha256": "38012075f96f84c8f5db64e629e4654b395670c948c464c3f38c2e5505929f76",
+      "sha256": "81d71b0b2aea7cb98a9735e20490029aef8bc7930fef195031699f560d820c8b",
       "shapeErrors": 0
     }
   ]

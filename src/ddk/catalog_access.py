@@ -16,6 +16,7 @@ from pathlib import Path, PurePosixPath
 import re
 import secrets
 import stat
+from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from . import __version__
@@ -33,6 +34,40 @@ class CatalogError(DocumentError):
         self.status = status
         self.related = tuple(related)
         self.step = step
+
+
+_MISSING = object()
+
+
+def _project_value_by_field_paths(value: Any, paths: list[list[dict[str, Any]]]) -> Any:
+    if isinstance(value, dict):
+        children: dict[str, list[list[dict[str, Any]]]] = {}
+        for path in paths:
+            if path and isinstance(path[0].get("field"), str):
+                children.setdefault(path[0]["field"], []).append(path[1:])
+        if not children:
+            return _MISSING
+        out = {}
+        for key, subpaths in children.items():
+            if key in value:
+                projected = _project_value_by_field_paths(value[key], subpaths)
+                if projected is not _MISSING:
+                    out[key] = projected
+        return out
+    if isinstance(value, list):
+        each_paths = [path[1:] for path in paths if path and path[0].get("each") is True]
+        if each_paths:
+            return [
+                projected for item in value
+                if (projected := _project_value_by_field_paths(item, each_paths)) is not _MISSING
+            ]
+        return [] if [] in paths else _MISSING
+    return value if [] in paths and not isinstance(value, tuple) else _MISSING
+
+
+def project_record_by_field_paths(record: dict[str, Any], paths: list[list[dict[str, Any]]]) -> dict[str, Any]:
+    projected = _project_value_by_field_paths(record, paths)
+    return {} if projected is _MISSING else projected
 
 
 def field_at(schema, path):
@@ -944,7 +979,7 @@ def _build_arrow_filter_expression(arrow_schema, filters, pa, pc):
     return expr
 
 
-def _normalize_arrow_table_rows(table, arrow_schema):
+def _normalize_arrow_table_rows(table):
     """Convert a sliced PyArrow Table page into Python row dicts with UTC-normalized timestamps."""
     import pyarrow as pa
 
@@ -1039,7 +1074,7 @@ def serve_catalog_browse(directory, *, expected_lock_sha256, audience=None):
         if ds.get("disclosure") == "withheld":
             continue
         try:
-            cols = disclosed_dataset_columns(catalog, ds)
+            cols = disclosed_dataset_columns(catalog, ds, include_nested=True)
         except CatalogError:
             cols = []
         datasets.append({
@@ -1103,60 +1138,6 @@ def _extract_member_partition_values(member):
     }
 
 
-def _prune_sources_by_partition_values(sources, norm_filters):
-    """Prune Parquet shards using catalog-declared string `partitionValues` before I/O."""
-    if not norm_filters:
-        return list(sources)
-    kept = []
-    for src in sources:
-        pv = src.get("partitionValues")
-        if not isinstance(pv, dict) or not pv:
-            kept.append(src)
-            continue
-        matched = True
-        for flt in norm_filters:
-            col = flt["column"]
-            if col not in pv:
-                continue
-            part_val = pv[col]
-            if not isinstance(part_val, str):
-                continue
-            op = flt["op"]
-            val = flt["value"]
-            if op == "eq":
-                if val is None or (isinstance(val, str) and part_val != val):
-                    matched = False
-                    break
-            elif op == "ne":
-                if isinstance(val, str) and part_val == val:
-                    matched = False
-                    break
-            elif op == "in":
-                if (
-                    isinstance(val, (list, tuple))
-                    and all(isinstance(item, str) for item in val)
-                    and part_val not in val
-                ):
-                    matched = False
-                    break
-            elif isinstance(val, str):
-                if op == "gt" and not (part_val > val):
-                    matched = False
-                    break
-                if op == "gte" and not (part_val >= val):
-                    matched = False
-                    break
-                if op == "lt" and not (part_val < val):
-                    matched = False
-                    break
-                if op == "lte" and not (part_val <= val):
-                    matched = False
-                    break
-        if matched:
-            kept.append(src)
-    return kept
-
-
 def _resolve_representation_sources(directory, captured, dataset_id, version_id, representation_id,
                                     *, permitted_roots=(), allow_insecure_http=False):
     from .catalog_metadata import FILE_SCHEME
@@ -1165,7 +1146,7 @@ def _resolve_representation_sources(directory, captured, dataset_id, version_id,
 
     catalog = captured.catalog
     dataset = resolve_catalog_dataset(catalog, dataset_id)
-    disclosed_cols = disclosed_dataset_columns(catalog, dataset)
+    disclosed_cols = disclosed_dataset_columns(catalog, dataset, include_nested=True)
 
     version = resolve_active_dataset_version(catalog, dataset.get("alias"), version_id=version_id)
     if version.get("referenceDisclosure") == "withheld":
@@ -1345,7 +1326,8 @@ def _read_row_group_with_partitions(pf, rg_idx, cols_to_read, *, physical_set, p
 
 def _read_parquet_representation(sources, *, requested_cols, norm_filters, norm_sort,
                                  effective_offset, limit, point_lookup,
-                                 timeout, max_requests, max_bytes_fetched, allow_insecure_http):
+                                 timeout, max_requests, max_bytes_fetched, allow_insecure_http,
+                                 allowed_paths=None):
     """Stream-bounded PyArrow Parquet reader with metadata RG offset-skip, O(limit) filter windowing, and top-K sort."""
     from .catalog_query import _verify_and_read_schema
     import pyarrow as pa
@@ -1364,7 +1346,7 @@ def _read_parquet_representation(sources, *, requested_cols, norm_filters, norm_
     shard_tables: list[pa.Table] = []
     matched_count = 0
     schema_cols: list[str] | None = None
-    first_arrow_schema = None
+    opaque_columns = set()
 
     unfiltered_slice_mode = not norm_filters and not norm_sort and not point_lookup
     filtered_window_mode = bool(norm_filters) and not norm_sort and not point_lookup
@@ -1378,7 +1360,7 @@ def _read_parquet_representation(sources, *, requested_cols, norm_filters, norm_
     single_shard_total_rows: int | None = None
     buffered_rows = 0
 
-    sources = _prune_sources_by_partition_values(sources, norm_filters)
+    from .catalog_query import arrow_column_kind, column_use, parquet_document_columns
 
     for shard_idx, src in enumerate(sources):
         if src["kind"] == "remote":
@@ -1427,8 +1409,12 @@ def _read_parquet_representation(sources, *, requested_cols, norm_filters, norm_
             if partition_only_cols
             else arrow_schema
         )
-        if first_arrow_schema is None:
-            first_arrow_schema = effective_schema
+        document_columns = parquet_document_columns(pf.schema)
+        if allowed_paths is not None:
+            opaque_columns.update(document_columns)
+            opaque_columns.update(
+                field.name for field in arrow_schema if isinstance(field.type, pa.BaseExtensionType)
+            )
 
         all_names = [*physical_names, *partition_only_cols]
         all_names_set = set(all_names)
@@ -1442,7 +1428,31 @@ def _read_parquet_representation(sources, *, requested_cols, norm_filters, norm_
         if schema_cols is None:
             schema_cols = proj_cols
 
+        for entry in (*norm_filters, *norm_sort):
+            column = entry["column"]
+            if column not in all_names_set:
+                continue
+            kind = ("composite" if column in document_columns
+                    else arrow_column_kind(effective_schema.field(column).type, pa))
+            if allowed_paths is not None and column_use(allowed_paths, column, kind) != "whole":
+                if reader is not None:
+                    reader.close()
+                raise CatalogError("CATALOG-DISCLOSURE-WITHHELD", f"Composite predicate column {column!r} is withheld")
+            if kind != "scalar":
+                if reader is not None:
+                    reader.close()
+                raise CatalogError("CATALOG-INVALID-FILTER", f"Filter and sort column {column!r} must be scalar")
         filter_expr = _build_arrow_filter_expression(effective_schema, norm_filters, pa, pc)
+        partition_filters = [f for f in norm_filters if f["column"] in partition_only_cols]
+        if partition_filters:
+            partition_row = pa.table({col: [part_map[col]] for col in partition_only_cols})
+            partition_expr = _build_arrow_filter_expression(effective_schema, partition_filters, pa, pc)
+            if partition_row.filter(partition_expr).num_rows == 0:
+                if reader is not None:
+                    telemetry["rangeRequests"] += reader.range_requests
+                    telemetry["bytesFetched"] += reader.bytes_fetched
+                    reader.close()
+                continue
         physical_filters = [f for f in norm_filters if f["column"] in physical_set]
         needed_cols = list(dict.fromkeys([
             *proj_cols,
@@ -1596,7 +1606,9 @@ def _read_parquet_representation(sources, *, requested_cols, norm_filters, norm_
         total_matched = combined.num_rows
         page_table = combined.select(proj_cols).slice(effective_offset, limit)
 
-    page_rows = _normalize_arrow_table_rows(page_table, first_arrow_schema) if page_table.num_rows > 0 else []
+    if opaque_columns:
+        page_table = page_table.select([column for column in proj_cols if column not in opaque_columns])
+    page_rows = _normalize_arrow_table_rows(page_table) if page_table.num_rows > 0 else []
     return "ok", page_rows, proj_cols, total_matched, telemetry
 
 
@@ -1634,8 +1646,20 @@ def serve_catalog_read(directory, *, expected_lock_sha256, dataset_id=None, data
     else:
         requested_cols = list(disclosed_cols) if disclosed_cols is not None else None
 
+    from .catalog_query import column_use, defined_column_kind, disclosed_dataset_field_paths
+
+    allowed_paths = disclosed_dataset_field_paths(captured.catalog, dataset_rec)
     norm_filters = _normalize_filter_specs(filters, disclosed_cols)
     norm_sort = _normalize_sort_specs(sort, disclosed_cols)
+    if allowed_paths is not None and (norm_filters or norm_sort):
+        assembly = captured.catalog["extensions"]["urn:ddk:catalog:assembly"]
+        definition = (assembly.get("datasetDefinitions") or {}).get(dataset_rec["alias"]) or {}
+        kinds = {prop["name"]: defined_column_kind(prop) for prop in definition.get("properties", ())}
+        for entry in (*norm_filters, *norm_sort):
+            column = entry["column"]
+            kind = kinds.get(column, "unknown")
+            if kind != "unknown" and column_use(allowed_paths, column, kind) != "whole":
+                raise CatalogError("CATALOG-DISCLOSURE-WITHHELD", f"Predicate column {column!r} is withheld")
 
     scope = {
         "catalogSha256": catalog_sha,
@@ -1671,6 +1695,7 @@ def serve_catalog_read(directory, *, expected_lock_sha256, dataset_id=None, data
             max_requests=max_requests,
             max_bytes_fetched=max_bytes_fetched,
             allow_insecure_http=allow_insecure_http,
+            allowed_paths=allowed_paths,
         )
     except CatalogError as exc:
         if exc.status in {"incomplete", "interrupted"}:
@@ -1706,6 +1731,9 @@ def serve_catalog_read(directory, *, expected_lock_sha256, dataset_id=None, data
             "telemetry": telemetry,
             "consumed": consumed,
         }
+
+    if allowed_paths is not None:
+        page_rows = [project_record_by_field_paths(row, allowed_paths) for row in page_rows]
 
     has_more = (effective_offset + len(page_rows)) < total_matched
     next_cursor = (

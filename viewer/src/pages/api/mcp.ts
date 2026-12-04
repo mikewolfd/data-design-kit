@@ -9,11 +9,18 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import type { CatalogDataset, CatalogRecipe, CatalogSnapshot, ExactBinding } from '../../domain/types';
 import type { CatalogAccess } from '../../server/access';
+import { disclosedDatasetColumns } from '../../server/read-disclosure';
 import type { CatalogStore } from '../../server/catalog-store';
 import { resolveRequestContainer } from '../../server/container';
 import { body, json, withApi } from '../../server/http';
 import type { SearchEnginePort, SereneDbSearchRequestInput } from '../../server/ports';
-import { ViewerError, disclosedDatasetColumns, isHttpErrorLike } from '../../server/shared';
+import {
+  ViewerError,
+  isHttpErrorLike,
+  loadCrossStackOntologyData,
+  LIMITS,
+  resultBudget,
+} from '../../server/shared';
 
 export interface McpDeps {
   access: Pick<CatalogAccess, 'read' | 'query' | 'sql'> & {
@@ -21,8 +28,9 @@ export interface McpDeps {
     sourceGaps?: CatalogAccess['sourceGaps'];
     availabilitySummary?: CatalogAccess['availabilitySummary'];
   };
-  store: Pick<CatalogStore, 'list' | 'snapshot'>;
+  store: Pick<CatalogStore, 'list' | 'snapshot'> & Partial<Pick<CatalogStore, 'verifiedCatalogId'>>;
   searchEngine?: SearchEnginePort;
+  signal?: AbortSignal;
 }
 
 export const MCP_TOOLS = [
@@ -119,6 +127,21 @@ export const MCP_TOOLS = [
         when: { type: 'object' },
         context: { type: 'object' },
         limit: { type: 'integer', minimum: 1, maximum: 100 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'catalog_ontology',
+    description:
+      'Inspect canonical DDK semantic concepts, SKOS exactMatch/closeMatch mappings, IRI templates, peer imports, and dataset occurrences across catalogs.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        concept: { type: 'string' },
+        catalogId: { type: 'string' },
+        kind: { type: 'string', enum: ['identifier', 'attribute'] },
+        sharedOnly: { type: 'boolean' },
       },
       additionalProperties: false,
     },
@@ -343,19 +366,56 @@ async function resolveCatalogSnapshot(
   rawCatalogId: string,
 ): Promise<{ catalogId: string; snapshot: CatalogSnapshot | undefined }> {
   try {
-    const snap = await deps.store.snapshot(rawCatalogId);
+    const snap = await deps.store.snapshot(rawCatalogId, deps.signal);
+    if (snap?.catalog && snap.id !== rawCatalogId && snap.catalog.id !== rawCatalogId)
+      throw new ViewerError('unknown_catalog', `Unknown catalog ${rawCatalogId}`, 404);
     return {
       catalogId: snap?.id ?? rawCatalogId,
       snapshot: snap?.catalog ? snap : undefined,
     };
   } catch (err) {
-    if (err instanceof ViewerError && err.code === 'unknown_catalog') {
-      const listed = await deps.store.list();
-      const catalogList = Array.isArray(listed) ? listed : listed?.catalogs ?? [];
-      const byUrn = catalogList.find((c: any) => c.catalogId === rawCatalogId);
-      if (byUrn) {
-        const snap = await deps.store.snapshot(byUrn.id);
-        return { catalogId: snap.id, snapshot: snap?.catalog ? snap : undefined };
+    if (isHttpErrorLike(err) && err.code === 'unknown_catalog') {
+      const timeout = AbortSignal.timeout(LIMITS.deadlineMs);
+      const signal = deps.signal ? AbortSignal.any([deps.signal, timeout]) : timeout;
+      async function beforeDeadline<T>(load: () => Promise<T>): Promise<T> {
+        signal.throwIfAborted();
+        let abort: () => void = () => {};
+        try {
+          return await Promise.race([new Promise<never>((_, reject) => {
+            abort = () => reject(signal.reason);
+            signal.addEventListener('abort', abort, { once: true });
+          }), load()]);
+        } finally {
+          signal.removeEventListener('abort', abort);
+        }
+      }
+      try {
+        const listed = await beforeDeadline(() => deps.store.list(signal));
+        const catalogList = Array.isArray(listed) ? listed : listed?.catalogs ?? [];
+        const hints = catalogList.filter((entry) => entry.catalogId === rawCatalogId);
+        const unhinted = catalogList.filter((entry) =>
+          entry.catalogId !== rawCatalogId && deps.store.verifiedCatalogId?.(entry.id) === undefined);
+        const cold = unhinted.slice(0, LIMITS.catalogs);
+        let failedProbe = false;
+        for (const candidates of [hints, cold]) {
+          for (let i = 0; i < candidates.length; i += LIMITS.parsedCatalogs) {
+            const batch = candidates.slice(i, i + LIMITS.parsedCatalogs);
+            const matches = await beforeDeadline(() => Promise.allSettled(
+              batch.map(({ id }) => deps.store.snapshot(id, signal)),
+            ));
+            const match = matches.find((result) => result.status === 'fulfilled' && result.value?.catalog?.id === rawCatalogId);
+            if (match?.status === 'fulfilled') return { catalogId: match.value.id, snapshot: match.value };
+            failedProbe ||= matches.some((result) => result.status === 'rejected');
+          }
+        }
+        if (unhinted.length > cold.length)
+          throw new ViewerError('catalog_lookup_incomplete', 'Canonical catalog lookup exceeded its probe budget.', 503);
+        if (failedProbe)
+          throw new ViewerError('catalog_lookup_incomplete', 'A catalog snapshot could not be checked during canonical lookup.', 503);
+      } catch (error) {
+        deps.signal?.throwIfAborted();
+        if (!timeout.aborted) throw error;
+        throw new ViewerError('catalog_lookup_incomplete', 'Canonical catalog lookup exceeded its time budget.', 503);
       }
     }
     throw err;
@@ -864,12 +924,17 @@ export const MCP_SEARCH_TOOLS = [
       'Execute BM25 / exact-phrase / identifier / hybrid full-text search via SereneDB (spicyengine), returning ranked snippets and disclosed compound-key record locators.',
     inputSchema: {
       type: 'object' as const,
+      required: ['catalogId'],
       properties: {
-        catalogId: { type: 'string' },
+        catalogId: {
+          type: 'string',
+          pattern: '\\S',
+          description: 'Required Viewer registration ID or canonical catalog ID.',
+        },
         dataset: { type: 'string' },
         query: { type: 'string' },
         identifier: { type: ['string', 'null'] },
-        limit: { type: 'integer', minimum: 1, maximum: 100 },
+        limit: { type: 'integer', minimum: 1, maximum: 50 },
         page: { type: 'integer', minimum: 1 },
         sort: { type: 'string' },
         must: { type: 'array', items: { type: 'string' } },
@@ -889,8 +954,13 @@ export const MCP_SEARCH_TOOLS = [
       'Compute faceted value distributions for a SereneDB full-text search query across disclosed catalog fields.',
     inputSchema: {
       type: 'object' as const,
+      required: ['catalogId'],
       properties: {
-        catalogId: { type: 'string' },
+        catalogId: {
+          type: 'string',
+          pattern: '\\S',
+          description: 'Required Viewer registration ID or canonical catalog ID.',
+        },
         dataset: { type: 'string' },
         query: { type: 'string' },
         identifier: { type: ['string', 'null'] },
@@ -898,7 +968,13 @@ export const MCP_SEARCH_TOOLS = [
         matching: { type: 'string', enum: ['all', 'any'] },
         date_from: { type: ['string', 'null'] },
         date_to: { type: ['string', 'null'] },
+        date_field: { type: 'string' },
         filters: { type: 'object' },
+        field: { type: 'string' },
+        prefix: { type: 'string' },
+        after: { type: ['string', 'null'] },
+        include_values: { type: 'boolean' },
+        limit: { type: 'integer', minimum: 1, maximum: 50 },
         configVersion: { type: ['string', 'null'] },
       },
       additionalProperties: false,
@@ -946,7 +1022,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               .map((d) => ({
                 id: d.id,
                 alias: d.alias,
-                disclosedColumns: disclosedDatasetColumns(snapshot, d.id) ?? [],
+                disclosedColumns: [...(disclosedDatasetColumns(snapshot, d.id) ?? [])],
               })),
             versions: catalog.versions.map((v) => ({
               id: v.id,
@@ -1011,6 +1087,50 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         }
         const actionReq = await resolveRowActionArguments(args, deps);
         toolOutput = await deps.access.rowAction(actionReq);
+      } else if (toolName === 'catalog_ontology') {
+        if (args.concept !== undefined && typeof args.concept !== 'string') {
+          throw new ViewerError('invalid_request', "catalog_ontology 'concept' must be a string.", 400);
+        }
+        if (args.catalogId !== undefined && typeof args.catalogId !== 'string') {
+          throw new ViewerError(
+            'invalid_request',
+            "catalog_ontology 'catalogId' must be a string.",
+            400,
+          );
+        }
+        if (
+          args.kind !== undefined &&
+          args.kind !== 'identifier' &&
+          args.kind !== 'attribute'
+        ) {
+          throw new ViewerError(
+            'invalid_request',
+            "catalog_ontology 'kind' must be 'identifier' or 'attribute'.",
+            400,
+          );
+        }
+        if (args.sharedOnly !== undefined && typeof args.sharedOnly !== 'boolean') {
+          throw new ViewerError(
+            'invalid_request',
+            "catalog_ontology 'sharedOnly' must be a boolean.",
+            400,
+          );
+        }
+        const conceptArg =
+          typeof args.concept === 'string' ? args.concept.trim() || undefined : undefined;
+        const catalogArg =
+          typeof args.catalogId === 'string' ? args.catalogId.trim() || undefined : undefined;
+        const kindArg =
+          args.kind === 'identifier' || args.kind === 'attribute' ? args.kind : undefined;
+        const sharedOnly = args.sharedOnly === true;
+
+        const { allFailed, result, unavailable } = await loadCrossStackOntologyData(deps.store, {
+          concept: conceptArg,
+          catalogId: catalogArg,
+          kind: kindArg,
+          sharedOnly,
+        }, { signal: deps.signal });
+        toolOutput = { status: allFailed ? 'unavailable' : 'ok', ...result, unavailable };
       } else if (toolName === 'catalog_search') {
         if (!deps.searchEngine?.isConfigured()) {
           throw new ViewerError(
@@ -1020,10 +1140,18 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           );
         }
         const rawCatalogId = typeof args.catalogId === 'string' ? args.catalogId.trim() : '';
-        const resolved = rawCatalogId ? await resolveCatalogSnapshot(deps, rawCatalogId) : undefined;
+        if (!rawCatalogId) {
+          throw new ViewerError(
+            'invalid_search_request',
+            'catalogId is required for catalog_search.',
+            400,
+          );
+        }
+        const resolved = await resolveCatalogSnapshot(deps, rawCatalogId);
+        const targetSnap = resolved.snapshot ?? (await deps.store.snapshot(rawCatalogId));
         toolOutput = await deps.searchEngine.search(args as SereneDbSearchRequestInput, {
-          snapshot: resolved?.snapshot,
-          audience: resolved?.snapshot?.audience,
+          snapshot: targetSnap,
+          audience: targetSnap.audience,
         });
       } else if (toolName === 'catalog_facets') {
         if (!deps.searchEngine?.isConfigured()) {
@@ -1034,10 +1162,18 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           );
         }
         const rawCatalogId = typeof args.catalogId === 'string' ? args.catalogId.trim() : '';
-        const resolved = rawCatalogId ? await resolveCatalogSnapshot(deps, rawCatalogId) : undefined;
+        if (!rawCatalogId) {
+          throw new ViewerError(
+            'invalid_search_request',
+            'catalogId is required for catalog_facets.',
+            400,
+          );
+        }
+        const resolved = await resolveCatalogSnapshot(deps, rawCatalogId);
+        const targetSnap = resolved.snapshot ?? (await deps.store.snapshot(rawCatalogId));
         toolOutput = await deps.searchEngine.facets(args as SereneDbSearchRequestInput, {
-          snapshot: resolved?.snapshot,
-          audience: resolved?.snapshot?.audience,
+          snapshot: targetSnap,
+          audience: targetSnap.audience,
         });
       } else {
         throw rpcError(ErrorCode.MethodNotFound, `Unknown MCP tool: ${String(toolName)}`);
@@ -1048,10 +1184,11 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           ? ((toolOutput as any).toJSON() as Record<string, unknown>)
           : (toolOutput as Record<string, unknown>);
 
-      return {
+      const result = {
         content: [{ type: 'text' as const, text: JSON.stringify(structured) }],
         structuredContent: structured,
       };
+      return toolName === 'catalog_ontology' ? resultBudget(result) : result;
     } catch (error) {
       if (isHttpErrorLike(error)) {
         throw rpcError(-32000, error.message, {
@@ -1159,6 +1296,7 @@ export const POST: APIRoute = ({ request, locals }) =>
         access: container.catalogService as unknown as McpDeps['access'],
         store: container.catalogService,
         searchEngine: container.searchEngine,
+        signal: request.signal,
       }),
     );
   });

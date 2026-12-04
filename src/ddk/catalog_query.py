@@ -49,66 +49,98 @@ def _local_path(uri, permitted_roots):
     return resolved
 
 
-def disclosed_dataset_columns(catalog, dataset):
-    """Return disclosed top-level column names for ``dataset`` or raise if withheld."""
-    if dataset.get("disclosure") == "withheld":
-        raise CatalogError("CATALOG-DISCLOSURE-WITHHELD",
-                           f"Dataset {dataset.get('alias')!r} is withheld in this catalog")
+def disclosed_dataset_field_paths(catalog, dataset):
+    """Return public field grants, including nested paths with withheld columns removed."""
+    if catalog.get("audience") != "public":
+        return None
     assembly = (catalog.get("extensions") or {}).get("urn:ddk:catalog:assembly") or {}
-    defs = assembly.get("datasetDefinitions")
-    disclosed_paths = assembly.get("disclosedDefinitionPaths")
     alias = dataset.get("alias")
-    withheld = set(dataset.get("withheldColumns") or ())
+    definition = (assembly.get("datasetDefinitions") or {}).get(alias) or {}
+    properties = definition.get("properties")
+    props = {prop["name"] for prop in properties} if isinstance(properties, list) else None
+    withheld = set(dataset.get("withheldColumns") or ()) | set(definition.get("withheldColumns") or ())
+    paths = assembly.get("disclosedDefinitionPaths")
+    raw = paths.get(alias) if isinstance(paths, dict) else None
+    return [
+        path for path in (raw if isinstance(raw, list) else ())
+        if isinstance(path, list) and path
+        and all(isinstance(step, dict) and len(step) == 1
+                and (isinstance(step.get("field"), str) or step.get("each") is True) for step in path)
+        and (name := path[0].get("field")) is not None
+        and (props is None or name in props) and name not in withheld
+    ]
 
+
+def defined_column_kind(field):
+    if not field:
+        return "unknown"
+    physical = field.get("physicalType") or ""
+    logical = field.get("logicalType")
+    if physical == "VARCHAR[]":
+        return "scalar-list"
+    if logical == "object" or "properties" in field or re.match(r"(?i)^(struct|object|map)\b", physical):
+        return "composite"
+    if logical == "array" or "items" in field:
+        return "scalar-list" if defined_column_kind(field.get("items")) == "scalar" else "composite"
+    if logical in {"string", "integer", "number", "boolean", "date", "timestamp", "time", "binary"} or re.match(
+        r"(?i)^(?:fixed\[|(?:fixed_size_)?binary\b)", physical
+    ):
+        return "scalar"
+    return "unknown"
+
+
+def column_use(paths, column, kind="unknown"):
+    grants = [path for path in paths if path[0]["field"] == column]
+    if not grants:
+        return "none"
+    parent = any(len(path) == 1 for path in grants)
+    children = [path for path in grants if len(path) > 1]
+    scalar = kind == "scalar" and not children
+    scalar_list = kind == "scalar-list" and bool(children) and all(
+        len(path) == 2 and path[1].get("each") is True for path in children
+    )
+    return "whole" if parent and (scalar or scalar_list) else "partial"
+
+
+def arrow_column_kind(typ, pa):
+    if pa.types.is_dictionary(typ):
+        return arrow_column_kind(typ.value_type, pa)
+    if pa.types.is_list(typ) or pa.types.is_large_list(typ) or pa.types.is_fixed_size_list(typ):
+        return "scalar-list" if arrow_column_kind(typ.value_type, pa) == "scalar" else "composite"
+    return "composite" if pa.types.is_nested(typ) or isinstance(typ, pa.BaseExtensionType) else "scalar"
+
+
+def parquet_document_columns(parquet_schema):
+    """Top-level fields containing JSON or BSON leaves as recorded in the footer."""
+    return {
+        column.path.split(".", 1)[0]
+        for index in range(len(parquet_schema))
+        if (column := parquet_schema.column(index)).logical_type.type.upper() in {"JSON", "BSON"}
+    }
+
+
+def disclosed_dataset_columns(catalog, dataset, *, include_nested=False):
+    """Return disclosed top-level columns or raise before accessing a withheld dataset."""
+    alias = dataset.get("alias")
+    if dataset.get("disclosure") == "withheld":
+        raise CatalogError("CATALOG-DISCLOSURE-WITHHELD", f"Dataset {alias!r} is withheld in this catalog")
+    assembly = (catalog.get("extensions") or {}).get("urn:ddk:catalog:assembly") or {}
+    definition = (assembly.get("datasetDefinitions") or {}).get(alias) or {}
     if catalog.get("audience") == "public":
-        if isinstance(disclosed_paths, dict):
-            if alias not in disclosed_paths:
-                raise CatalogError("CATALOG-DISCLOSURE-WITHHELD",
-                                   f"Dataset {alias!r} fields are withheld in this public catalog")
-            cols = [
-                item[0]["field"]
-                for item in disclosed_paths[alias]
-                if isinstance(item, list) and len(item) == 1
-                and isinstance(item[0], dict) and isinstance(item[0].get("field"), str)
-            ]
-            defn = defs.get(alias) if isinstance(defs, dict) else None
-            if isinstance(defn, dict) and isinstance(defn.get("properties"), list):
-                prop_names = {
-                    p["name"] for p in defn["properties"]
-                    if isinstance(p, dict) and isinstance(p.get("name"), str)
-                }
-                cols = [c for c in cols if c in prop_names and c not in withheld]
-            if not cols:
-                raise CatalogError("CATALOG-DISCLOSURE-WITHHELD",
-                                   f"Dataset {alias!r} has no disclosed fields in this public catalog")
-            return cols
-        if isinstance(defs, dict):
-            if alias not in defs:
-                raise CatalogError("CATALOG-DISCLOSURE-WITHHELD",
-                                   f"Dataset {alias!r} definition is withheld in this public catalog")
-            defn = defs[alias]
-            if isinstance(defn, dict):
-                withheld.update(defn.get("withheldColumns") or ())
-                if isinstance(defn.get("properties"), list):
-                    cols = [
-                        p["name"] for p in defn["properties"]
-                        if isinstance(p, dict) and isinstance(p.get("name"), str)
-                        and p["name"] not in withheld
-                    ]
-                    if not cols:
-                        raise CatalogError("CATALOG-DISCLOSURE-WITHHELD",
-                                           f"Dataset {alias!r} has no disclosed fields in this public catalog")
-                    return cols
+        paths = disclosed_dataset_field_paths(catalog, dataset)
+        kinds = {prop["name"]: defined_column_kind(prop) for prop in definition.get("properties", ())}
+        columns = dict.fromkeys(
+            column for column in (path[0]["field"] for path in paths)
+            if include_nested or column_use(paths, column, kinds.get(column, "unknown")) == "whole"
+        )
+        if not columns:
+            raise CatalogError("CATALOG-DISCLOSURE-WITHHELD",
+                               f"Dataset {alias!r} has no disclosed columns available to this reader")
+        return list(columns)
 
-    if isinstance(defs, dict) and alias in defs and isinstance(defs[alias], dict):
-        defn = defs[alias]
-        withheld.update(defn.get("withheldColumns") or ())
-        if withheld and isinstance(defn.get("properties"), list):
-            return [
-                p["name"] for p in defn["properties"]
-                if isinstance(p, dict) and isinstance(p.get("name"), str)
-                and p["name"] not in withheld
-            ]
+    withheld = set(dataset.get("withheldColumns") or ()) | set(definition.get("withheldColumns") or ())
+    if withheld and isinstance(definition.get("properties"), list):
+        return [prop["name"] for prop in definition["properties"] if prop["name"] not in withheld]
     return None
 
 
@@ -205,7 +237,7 @@ def compute_parquet_footer_sha256(stream_or_path, file_size=None):
 
 
 def _verify_and_read_schema(file_path, expected_size, expected_sha256, pq_module, *,
-                            footer_sha256=None, admitted_version=False, iceberg_snapshot=None):
+                            footer_sha256=None, admitted_version=False, iceberg_snapshot=None, document_columns=None):
     """Verify Parquet file admission and read its footer schema.
 
     When ``footer_sha256`` + ``expected_size`` (or ``admitted_version`` / ``iceberg_snapshot``)
@@ -235,7 +267,10 @@ def _verify_and_read_schema(file_path, expected_size, expected_sha256, pq_module
                  == (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns),
                  "Input bytes changed during schema admission")
         stream.seek(0)
-        return pq_module.read_schema(stream)
+        parquet = pq_module.ParquetFile(stream)
+        if document_columns is not None:
+            document_columns.update(parquet_document_columns(parquet.schema))
+        return parquet.schema_arrow
 
 
 def decode_exact_value(value):
@@ -419,6 +454,16 @@ def _can_use_owner_worker(adapter, exact_json):
     return Path(adapter.executable).is_file()
 
 
+def _check_sql_columns(schema, paths, columns, pa, document_columns):
+    for col in columns:
+        index = schema.get_field_index(col)
+        kind = arrow_column_kind(schema.field(index).type, pa) if index >= 0 else "unknown"
+        if col in document_columns:
+            kind = "composite"
+        if column_use(paths, col, kind) != "whole":
+            raise CatalogError("CATALOG-DISCLOSURE-WITHHELD", f"SQL column {col!r} is withheld")
+
+
 def execute_catalog_sql(directory, *, expected_lock_sha256, bindings, sql, adapter,
                         scratch, permitted_roots, max_rows=100, max_input_bytes=DEFAULT_MAX_INPUT_BYTES,
                         max_members=128, audience="local", columns_by_binding=None,
@@ -445,6 +490,7 @@ def execute_catalog_sql(directory, *, expected_lock_sha256, bindings, sql, adapt
     inputs, pins, footer_pins, iceberg_pins, total, members_count, schema_files = [], {}, {}, {}, 0, 0, {}
     worker_inputs = {}
     columns_map = dict(columns_by_binding or {})
+    public_inputs = {}
     for name, version_id in bindings.items():
         _require(isinstance(name, str) and len(name) <= 128 and bool(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", name)),
                  "SQL input names require letters, digits, underscores or hyphens; quote hyphenated names in SQL")
@@ -468,6 +514,10 @@ def execute_catalog_sql(directory, *, expected_lock_sha256, bindings, sql, adapt
             effective_cols = list(requested_cols)
         else:
             effective_cols = disclosed_cols
+
+        if catalog.get("audience") == "public":
+            _require(dataset is not None, "Public SQL input requires a disclosed dataset")
+            public_inputs[name] = (disclosed_dataset_field_paths(catalog, dataset), effective_cols)
 
         reference = version.get("reference", {})
         _require(version.get("retention") == "present" and reference.get("scheme") in {FILE_SCHEME, DIRECTORY_SCHEME},
@@ -538,24 +588,29 @@ def execute_catalog_sql(directory, *, expected_lock_sha256, bindings, sql, adapt
     }
 
     if _can_use_owner_worker(adapter, exact_json):
-        # Validate member schema equivalence without reading file contents into Python memory
-        # when multi-member inputs exist, unless already admitted.
-        if not admitted_version and any(len(files) > 1 for files in schema_files.values()):
-            import pyarrow.parquet as pq
-            for name, files in schema_files.items():
-                if len(files) <= 1:
-                    continue
-                schemas = [
-                    _verify_and_read_schema(
-                        file_path, size, pins[str(file_path)], pq,
-                        footer_sha256=footer_pins.get(str(file_path)),
-                        admitted_version=bool(admitted_version),
-                        iceberg_snapshot=iceberg_pins.get(str(file_path)),
-                    )
-                    for file_path, size in files
-                ]
-                _require(all(schema.equals(schemas[0], check_metadata=True) for schema in schemas),
-                         "All members require the same exact Arrow schema for local query admission")
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        for name, files in schema_files.items():
+            disclosure = public_inputs.get(name)
+            if disclosure is None and (admitted_version or len(files) <= 1):
+                continue
+            schemas = []
+            for file_path, size in files:
+                document_columns = set() if disclosure is not None else None
+                schema = _verify_and_read_schema(
+                    file_path, size, None if disclosure and len(files) == 1 else pins[str(file_path)], pq,
+                    footer_sha256=footer_pins.get(str(file_path)),
+                    admitted_version=bool(admitted_version),
+                    iceberg_snapshot=iceberg_pins.get(str(file_path)),
+                    document_columns=document_columns,
+                )
+                schemas.append(schema)
+                if disclosure is not None:
+                    paths, columns = disclosure
+                    _check_sql_columns(schema, paths, columns, pa, document_columns)
+            _require(all(schema.equals(schemas[0], check_metadata=True) for schema in schemas),
+                     "All members require the same exact Arrow schema for local query admission")
 
         evidence_dir = Path(getattr(adapter, "evidence_dir", scratch)).resolve()
         receipts_dir = evidence_dir / "worker-receipts"
@@ -618,6 +673,9 @@ def execute_catalog_sql(directory, *, expected_lock_sha256, bindings, sql, adapt
             "receipt": receipt,
             **({"plan": res["plan"]} if "plan" in res and res["plan"] is not None else {}),
         }
+
+    if public_inputs:
+        raise CatalogError("CATALOG-DISCLOSURE-WITHHELD", "Public SQL requires the native worker's column projection")
 
     # Legacy adapter / monkeypatch path (e.g. older pre-rtdp runtimes without lossless owner-worker)
     query_identity = sha256(json_dumps({"lock": captured.lock_sha256, "bindings": bindings, "sql": sql,

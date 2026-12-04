@@ -213,7 +213,11 @@ export class CatalogStore {
   readonly registrations: ReadonlyMap<string, CatalogRegistration>;
   private raw = new Map<string, Buffer>();
   private parsed = new Map<string, LoadedCatalog>();
-  private pending = new Map<string, Promise<LoadedCatalog>>();
+  private pending = new Map<string, {
+    controller: AbortController;
+    waiters: number;
+    promise: Promise<LoadedCatalog>;
+  }>();
   private retainedRaw = 0;
   private parsedBytes = new Map<string, number>();
   private rawCatalogs = new Map<string, number>();
@@ -274,7 +278,9 @@ export class CatalogStore {
     expected: string,
     deadline: number,
     cap = LIMITS.fileBytes,
+    callerSignal?: AbortSignal,
   ): Promise<Buffer> {
+    callerSignal?.throwIfAborted();
     relativePath(path);
     if (!digest(expected)) fail('invalid_digest', 'A file inventory digest is invalid.', 409);
     const key = `${registration.id}\0${registration.directory}\0${path}\0${expected}`;
@@ -293,9 +299,10 @@ export class CatalogStore {
       fail('unsafe_file', 'A registered companion leaves its catalog directory.', 409);
     const chunks: Buffer[] = [];
     let size = 0;
+    const timeout = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
     const stream = createReadStream(target, {
       highWaterMark: 64 * 1024,
-      signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+      signal: callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout,
     });
     try {
       for await (const part of stream) {
@@ -325,42 +332,65 @@ export class CatalogStore {
     this.rawCatalogs.set(registration.id, Date.now());
     return Buffer.from(bytes);
   }
-  async load(id: string, deadline = Date.now() + LIMITS.deadlineMs): Promise<LoadedCatalog> {
+  async load(id: string, deadline = Date.now() + LIMITS.deadlineMs, signal?: AbortSignal): Promise<LoadedCatalog> {
+    signal?.throwIfAborted();
     const cached = this.parsed.get(id);
     if (cached) {
       this.parsed.delete(id);
       this.parsed.set(id, cached);
       return cached;
     }
-    const pending = this.pending.get(id);
-    if (pending) return pending;
-    const registration = this.registrations.get(id);
-    if (!registration) fail('unknown_catalog', 'This catalog is not registered.', 404);
-    if (this.pending.size >= LIMITS.parsedCatalogs)
-      fail('server_busy', 'Two catalog sets are already loading. Retry this request shortly.', 503);
-    const promise = this.loadRegistered(registration, deadline);
-    this.pending.set(id, promise);
+    const remaining = deadline - Date.now();
+    const deadlineError = () => new ViewerError('deadline', 'Catalog load exceeded its deadline.', 504);
+    if (remaining <= 0) throw deadlineError();
+    let pending = this.pending.get(id);
+    if (!pending) {
+      const registration = this.registrations.get(id);
+      if (!registration) fail('unknown_catalog', 'This catalog is not registered.', 404);
+      if (this.pending.size >= LIMITS.parsedCatalogs)
+        fail('server_busy', 'Two catalog sets are already loading. Retry this request shortly.', 503);
+      const controller = new AbortController();
+      const promise = this.loadRegistered(registration, Date.now() + LIMITS.deadlineMs, controller.signal)
+        .then((result) => {
+          this.loadErrors.delete(id);
+          return result;
+        })
+        .catch((error) => {
+          if (!controller.signal.aborted) this.loadErrors.set(id, {
+            id,
+            code: error instanceof ViewerError ? error.code : 'catalog_unavailable',
+            reason: error instanceof ViewerError ? error.message : 'This registered catalog is currently unavailable.',
+          });
+          throw error;
+        })
+        .finally(() => {
+          if (this.pending.get(id)?.controller === controller) this.pending.delete(id);
+        });
+      pending = { controller, promise, waiters: 0 };
+      this.pending.set(id, pending);
+    }
+    pending.waiters++;
+    let cancel: (() => void) | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const result = await promise;
-      this.loadErrors.delete(id);
-      return result;
-    } catch (error) {
-      this.loadErrors.set(id, {
-        id,
-        code: error instanceof ViewerError ? error.code : 'catalog_unavailable',
-        reason:
-          error instanceof ViewerError
-            ? error.message
-            : 'This registered catalog is currently unavailable.',
-      });
-      throw error;
+      return await Promise.race([pending.promise, new Promise<never>((_, reject) => {
+        cancel = () => reject(signal?.reason);
+        signal?.addEventListener('abort', cancel, { once: true });
+        timer = setTimeout(() => reject(deadlineError()), remaining);
+      })]);
     } finally {
-      this.pending.delete(id);
+      clearTimeout(timer);
+      if (cancel) signal?.removeEventListener('abort', cancel);
+      if (--pending.waiters === 0 && this.pending.get(id) === pending) {
+        this.pending.delete(id);
+        pending.controller.abort();
+      }
     }
   }
   private async loadRegistered(
     registration: CatalogRegistration,
     deadline: number,
+    signal?: AbortSignal,
   ): Promise<LoadedCatalog> {
     const lockBytes = await this.readPinned(
       registration,
@@ -368,6 +398,7 @@ export class CatalogStore {
       registration.lockSha256,
       deadline,
       LIMITS.lockBytes,
+      signal,
     );
     const lock = parseMetadata(new TextDecoder('utf-8', { fatal: true }).decode(lockBytes));
     if (
@@ -415,7 +446,7 @@ export class CatalogStore {
     for (const path of ['catalog.ddk.json', 'catalog.report.json'])
       companions.set(
         path,
-        await this.readPinned(registration, path, outputRows.get(path).sha256, deadline),
+        await this.readPinned(registration, path, outputRows.get(path).sha256, deadline, LIMITS.fileBytes, signal),
       );
     const catalog = parseMetadata(
       new TextDecoder('utf-8', { fatal: true }).decode(companions.get('catalog.ddk.json')!),
@@ -467,6 +498,8 @@ export class CatalogStore {
         'catalog.gaps.json',
         outputRows.get('catalog.gaps.json')!.sha256,
         deadline,
+        LIMITS.fileBytes,
+        signal,
       );
       if (gapsBytes.byteLength <= LIMITS.requestBytes) {
         sourceGaps = parseMetadata(new TextDecoder('utf-8', { fatal: true }).decode(gapsBytes));
@@ -483,6 +516,8 @@ export class CatalogStore {
         'catalog.availability.json',
         outputRows.get('catalog.availability.json')!.sha256,
         deadline,
+        LIMITS.fileBytes,
+        signal,
       );
       if (availBytes.byteLength <= LIMITS.requestBytes) {
         availabilitySummaries = parseMetadata(
@@ -511,6 +546,7 @@ export class CatalogStore {
     const marker = catalog.extensions?.['urn:ddk-viewer:fixture'];
     if (registration.mode === 'fixture' && (!isObject(marker) || marker.synthetic !== true))
       fail('invalid_fixture', 'The registered fixture has no explicit synthetic marker.', 409);
+    signal?.throwIfAborted();
     const snapshot: CatalogSnapshot = freeze({
       id: registration.id,
       catalogId: catalog.id,
@@ -532,6 +568,7 @@ export class CatalogStore {
       },
       capabilities: {
         read: registration.mode === 'fixture',
+        structuredRead: registration.mode === 'fixture',
         query: registration.mode === 'fixture',
         ...(registration.mode === 'application'
           ? {
@@ -556,10 +593,15 @@ export class CatalogStore {
     this.knownCatalogIds.set(registration.id, String(catalog.id));
     return loaded;
   }
-  async snapshot(id: string): Promise<CatalogSnapshot> {
-    return (await this.load(id)).snapshot;
+  async snapshot(id: string, signal?: AbortSignal): Promise<CatalogSnapshot> {
+    return (await this.load(id, undefined, signal)).snapshot;
   }
-  async list() {
+  verifiedCatalogId(id: string): string | undefined {
+    return this.knownCatalogIds.get(id);
+  }
+
+  async list(signal?: AbortSignal) {
+    signal?.throwIfAborted();
     // Labels identify navigation targets only. Facts and admission come from the selected set.
     const catalogs = [...this.registrations.values()].map((row) => {
       const snapshot = this.parsed.get(row.id)?.snapshot;

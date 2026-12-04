@@ -31,7 +31,12 @@ test.describe('Shadow-mode live R2 + SereneDB parity (opt-in)', () => {
     const searchJson = await searchRes.json();
     expect(searchJson.status).toBe('succeeded');
     expect(searchJson.results.length).toBe(3);
-    expect(searchJson.results[0].snippet?.redacted).toBeUndefined();
+    for (const hit of searchJson.results) {
+      for (const field of ['score', 'page', 'page_end', 'page_url', 'page_end_url', 'passage_url', 'passage']) {
+        expect(hit[field]).toBeUndefined();
+        expect(hit.snippet?.[field]).toBeUndefined();
+      }
+    }
     expect(searchJson.results[0].locator?.dataset).toBe('detail');
 
     // Congressional Tech Overview + Data + Download + Axe

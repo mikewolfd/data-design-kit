@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from hashlib import sha256
 import inspect
+import json
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,28 @@ from .row_actions import (
     RowActionError,
     bind_row_action_parameters,
 )
+
+
+ONTOLOGY_RESULT_BYTES = 512 * 1024
+ONTOLOGY_WORK_BYTES = 8 * ONTOLOGY_RESULT_BYTES
+
+
+def _ontology_json(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=_encode_exact_json_value)
+
+
+def _ontology_result_budget(size: int) -> None:
+    if size > ONTOLOGY_RESULT_BYTES:
+        raise CatalogError("CATALOG-MCP-RESULT-BUDGET", "The ontology result exceeds its response byte budget.")
+
+
+def _mcp_tool_result(name, payload):
+    wire = _wire_payload(payload)
+    serialized = _ontology_json(wire) if name == "catalog_ontology" else json_dumps(wire)
+    result = {"content": [{"type": "text", "text": serialized}], "structuredContent": wire}
+    if name == "catalog_ontology":
+        _ontology_result_budget(len(_ontology_json(result).encode("utf-8")))
+    return result
 
 
 def _load_mcp_tool_schemas() -> tuple[tuple[dict[str, Any], ...], tuple[dict[str, Any], ...]]:
@@ -327,6 +350,214 @@ class CatalogMcpServer:
         if name == "catalog_row_action":
             return self._handle_row_action(args)
 
+        if name == "catalog_ontology":
+            raw_concept = args.get("concept")
+            if "concept" in args and not isinstance(raw_concept, str):
+                raise CatalogError("CATALOG-MCP-ARGUMENTS", "catalog_ontology 'concept' must be a string.")
+            raw_cat_filter = args.get("catalogId")
+            if "catalogId" in args and not isinstance(raw_cat_filter, str):
+                raise CatalogError("CATALOG-MCP-ARGUMENTS", "catalog_ontology 'catalogId' must be a string.")
+            raw_kind_filter = args.get("kind")
+            if "kind" in args and raw_kind_filter not in ("identifier", "attribute"):
+                raise CatalogError("CATALOG-MCP-ARGUMENTS", "catalog_ontology 'kind' must be 'identifier' or 'attribute'.")
+            raw_shared_only = args.get("sharedOnly")
+            if "sharedOnly" in args and not isinstance(raw_shared_only, bool):
+                raise CatalogError("CATALOG-MCP-ARGUMENTS", "catalog_ontology 'sharedOnly' must be a boolean.")
+
+            captured = load_catalog_artifacts(
+                self.directory,
+                expected_lock_sha256=self.expected_lock_sha256,
+                audience=self.audience,
+            )
+            cat = captured.catalog
+            cat_id = str(cat.get("id") or "")
+
+            raw_cat_filter_str = raw_cat_filter.strip() if isinstance(raw_cat_filter, str) and raw_cat_filter.strip() else None
+            raw_concept_filter = str(raw_concept or "").strip().lower()
+            shared_only = bool(raw_shared_only)
+
+            # Use the same charged inputs and order as the Viewer.
+            input_bytes = 0
+
+            def charge_input(value):
+                nonlocal input_bytes
+                input_bytes += len(json_dumps(value, sort_keys=False, compact=True).encode("utf-8")) + 1
+                if input_bytes > ONTOLOGY_WORK_BYTES:
+                    raise CatalogError("CATALOG-MCP-RESULT-BUDGET", "Ontology inputs exceed their cumulative byte budget.")
+
+            imports_map = cat.get("imports") or {}
+            for entry in imports_map.items():
+                charge_input(entry)
+            for item in cat.get("concepts", ()):
+                charge_input({key: value for key, value in item.items() if key != "fields"})
+                for field in item.get("fields", ()):
+                    charge_input(field)
+
+            assembly = (cat.get("extensions") or {}).get("urn:ddk:catalog:assembly") or {}
+            public = cat.get("audience") == "public"
+            disclosed_paths = assembly.get("disclosedDefinitionPaths")
+            grants = {}
+            if public and isinstance(disclosed_paths, dict):
+                for alias, paths in disclosed_paths.items():
+                    charge_input(alias)
+                    if not isinstance(paths, list):
+                        continue
+                    granted = set()
+                    for path in paths:
+                        charge_input(path)
+                        if isinstance(path, list) and path:
+                            granted.add(json_dumps(path))
+                    grants[alias] = granted
+
+            datasets_by_ref: dict[str, dict[str, Any]] = {}
+            for ds in cat.get("datasets", ()):
+                charge_input(ds)
+                if ds.get("id"):
+                    datasets_by_ref[ds["id"]] = ds
+                if ds.get("alias"):
+                    datasets_by_ref[ds["alias"]] = ds
+
+            for item in (*cat.get("recipes", ()), *cat.get("productions", ())):
+                charge_input(item)
+
+            work_bytes = 0
+
+            def charge(value):
+                nonlocal work_bytes
+                work_bytes += len(json_dumps(value, sort_keys=False, compact=True).encode("utf-8")) + 1
+                if work_bytes > ONTOLOGY_WORK_BYTES:
+                    raise CatalogError("CATALOG-MCP-RESULT-BUDGET", "Ontology aggregation exceeds its work byte budget.")
+
+            imports_out = []
+            for peer_alias, imp in imports_map.items():
+                if not isinstance(imp, dict):
+                    continue
+                entry = {
+                    "fromCatalogId": cat_id,
+                    "peerAlias": peer_alias,
+                    "toCatalogId": imp.get("id", peer_alias),
+                    "audience": imp.get("audience"),
+                    "lockSha256": imp.get("lockSha256"),
+                    "resolved": False,
+                }
+                charge([cat_id, peer_alias, entry["toCatalogId"], entry["audience"], entry["lockSha256"], False])
+                imports_out.append(entry)
+
+            concepts_out = []
+            local_concepts: set[str] = set()
+            for item in cat.get("concepts", ()):
+                if not isinstance(item, dict) or not item.get("concept"):
+                    continue
+                description = {key: value for key, value in item.items() if key != "fields"}
+                uri = str(item["concept"]).strip()
+                kind = item.get("conceptKind")
+                occurrences = []
+                occurrence_keys = set()
+                occ_catalogs: set[str] = set()
+                for field in item.get("fields", ()):
+                    if not isinstance(field, dict):
+                        continue
+                    peer_alias = field.get("catalog")
+                    peer = imports_map.get(peer_alias) or {}
+                    occ_cat = (peer.get("id") or peer_alias) if peer_alias else cat_id
+                    ds_ref = str(field.get("dataset") or "")
+                    ds_obj = datasets_by_ref.get(ds_ref) if not peer_alias else None
+                    path_steps = [
+                        dict(step)
+                        for step in (field.get("path") or ())
+                        if isinstance(step, dict) and ("field" in step or "each" in step)
+                    ]
+                    ds_alias = ds_obj.get("alias", ds_ref) if ds_obj else ds_ref
+                    if public and not peer_alias and (
+                        ds_obj is None or json_dumps(path_steps) not in grants.get(ds_alias, ())
+                    ):
+                        continue
+                    path_str = "".join(
+                        f"[{json.dumps(str(step['field']), ensure_ascii=False)}]"
+                        if "field" in step
+                        else "[each]"
+                        for step in path_steps
+                    )
+                    resolved = ds_obj is not None
+                    lock_sha = None if resolved else peer.get("lockSha256")
+                    charge([occ_cat, ds_alias, path_steps, resolved, lock_sha])
+                    key = (occ_cat, ds_alias, path_str, lock_sha)
+                    if key in occurrence_keys:
+                        continue
+                    occurrence_keys.add(key)
+                    occ_catalogs.add(occ_cat)
+                    occurrence = {
+                        "catalogId": occ_cat,
+                        "canonicalCatalogId": occ_cat,
+                        **({"registrationId": cat_id} if not peer_alias else {}),
+                        "dataset": ds_alias,
+                        "resolved": ds_obj is not None,
+                        **({"datasetId": ds_obj["id"]} if ds_obj and ds_obj.get("id") else {}),
+                        "fieldPath": path_str,
+                        "path": path_steps,
+                        **({"lockSha256": peer["lockSha256"]} if peer.get("lockSha256") else {}),
+                    }
+                    occurrences.append(occurrence)
+                if not occurrences:
+                    continue
+                charge(description)
+                if any(occ["resolved"] for occ in occurrences):
+                    local_concepts.add(uri)
+                if raw_kind_filter and kind != raw_kind_filter:
+                    continue
+                shared_across = len(occ_catalogs) > 1
+                if shared_only and not shared_across:
+                    continue
+                if raw_cat_filter_str and raw_cat_filter_str not in occ_catalogs:
+                    continue
+                if raw_concept_filter:
+                    haystack = "\n".join([
+                        uri,
+                        str(item.get("definition") or ""),
+                        str(item.get("description") or ""),
+                        *(str(u) for u in item.get("exactMatch", ())),
+                        *(str(u) for u in item.get("closeMatch", ())),
+                    ]).lower()
+                    if raw_concept_filter not in haystack:
+                        continue
+                concept = {
+                    "concept": uri,
+                    "definition": item.get("definition") or uri.split(":")[-1],
+                    **({"conceptKind": kind} if kind else {}),
+                    **({"description": item["description"]} if item.get("description") else {}),
+                    **({"iriTemplate": item["iriTemplate"]} if item.get("iriTemplate") else {}),
+                    "exactMatch": list(item.get("exactMatch") or ()),
+                    "closeMatch": list(item.get("closeMatch") or ()),
+                    "canonicalUrls": list(item.get("canonicalUrls") or ()),
+                    "catalogIds": sorted(occ_catalogs),
+                    "sharedAcrossCatalogs": shared_across,
+                }
+                concepts_out.append({**concept, "occurrences": occurrences})
+
+            result = {
+                "status": "ok",
+                "catalogs": [{
+                    "id": cat_id,
+                    "catalogId": cat_id,
+                    "title": cat.get("project", {}).get("id") or cat_id,
+                    "audience": cat.get("audience"),
+                    "conceptCount": len(local_concepts),
+                    "datasetCount": len(cat.get("datasets", ())),
+                }],
+                "imports": imports_out,
+                "concepts": concepts_out,
+                "summary": {
+                    "catalogCount": 1,
+                    "totalConcepts": len(concepts_out),
+                    "sharedConceptCount": sum(1 for c in concepts_out if c["sharedAcrossCatalogs"]),
+                    "occurrenceCount": sum(len(c["occurrences"]) for c in concepts_out),
+                    "importCount": len(imports_out),
+                },
+            }
+
+            _mcp_tool_result(name, result)
+            return result
+
         if name in {"catalog_search", "catalog_facets"}:
             if self.search_engine is None:
                 raise CatalogError("CATALOG-SEARCH-UNAVAILABLE", "No SereneDB search engine configured for this catalog server")
@@ -335,6 +566,16 @@ class CatalogMcpServer:
                 expected_lock_sha256=self.expected_lock_sha256,
                 audience=self.audience,
             )
+            requested_cat = args.get("catalogId")
+            if "catalogId" in args:
+                if not isinstance(requested_cat, str) or not requested_cat.strip():
+                    raise CatalogError("CATALOG-MCP-ARGUMENTS", f"{name} 'catalogId' must be a nonblank string.")
+                trimmed_cat = requested_cat.strip()
+                if trimmed_cat != captured.catalog.get("id"):
+                    raise CatalogError(
+                        "CATALOG-NOT-FOUND",
+                        f"Catalog {trimmed_cat!r} is not loaded on this MCP server ({captured.catalog.get('id')!r}).",
+                    )
             eff_audience = self.audience or captured.catalog.get("audience", "public")
             if name == "catalog_search":
                 return self.search_engine.search(args, catalog=captured.catalog, audience=eff_audience)
@@ -364,11 +605,8 @@ class CatalogMcpServer:
                 tool_name = params.get("name")
                 tool_args = params.get("arguments") or {}
                 payload = self.call_tool(tool_name, tool_args)
-                wire_payload = _wire_payload(payload)
-                result = {
-                    "content": [{"type": "text", "text": json_dumps(wire_payload)}],
-                    "structuredContent": parse_json(json_dumps(wire_payload).encode("utf-8")),
-                }
+                result = _mcp_tool_result(tool_name, payload)
+                result["structuredContent"] = parse_json(result["content"][0]["text"].encode("utf-8"))
             else:
                 return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}}
             return {"jsonrpc": "2.0", "id": req_id, "result": result}
@@ -434,9 +672,10 @@ def create_mcp_server(
     def _invoke_tool(name: str, arguments: dict[str, Any] | None):
         try:
             payload = dispatcher.call_tool(name, arguments or {})
-            wire_payload = _wire_payload(payload)
-            structured = parse_json(json_dumps(wire_payload).encode("utf-8"))
-            text_block = types.TextContent(type="text", text=json_dumps(wire_payload))
+            result = _mcp_tool_result(name, payload)
+            serialized = result["content"][0]["text"]
+            structured = parse_json(serialized.encode("utf-8"))
+            text_block = types.TextContent(type="text", text=serialized)
             if "structured_content" in types.CallToolResult.model_fields:
                 return types.CallToolResult(
                     content=[text_block],

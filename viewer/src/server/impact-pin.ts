@@ -2,6 +2,6 @@ export const impactPins = [
   {
     "catalogId": "watershed",
     "directory": "fixtures/impact",
-    "bindingSha256": "79588eafcea1c6e94d6b5163e1a8e00200f41b31513fdeafe98ccd16d672a279"
+    "bindingSha256": "3bfb825a7ac5e14f40270485328ea81e2ad2eb8a3407eb03902ebd1dd156eab1"
   }
 ] as const;

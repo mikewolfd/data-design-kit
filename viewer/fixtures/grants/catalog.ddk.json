@@ -10,7 +10,7 @@
   "audience": "public",
   "disclosurePolicy": {
     "uri": "urn:ddk-viewer:fixture:grants:disclosure",
-    "sha256": "5c77ae1e739ece024873b04290c6efa49ebe2005037ad1010447a29d068c0af7"
+    "sha256": "08855eb33dde8764afe3bc2b514ff091fdfcc36207251785567a145866c2b927"
   },
   "sourceInventory": [
     {
@@ -698,6 +698,91 @@
             }
           ]
         }
+      },
+      "disclosedDefinitionPaths": {
+        "awards": [
+          [
+            {
+              "field": "id"
+            }
+          ],
+          [
+            {
+              "field": "program_code"
+            }
+          ],
+          [
+            {
+              "field": "amount"
+            }
+          ],
+          [
+            {
+              "field": "payments"
+            }
+          ],
+          [
+            {
+              "field": "payments"
+            },
+            {
+              "each": true
+            }
+          ],
+          [
+            {
+              "field": "payments"
+            },
+            {
+              "each": true
+            },
+            {
+              "field": "amount"
+            }
+          ],
+          [
+            {
+              "field": "payments"
+            },
+            {
+              "each": true
+            },
+            {
+              "field": "tags"
+            }
+          ],
+          [
+            {
+              "field": "payments"
+            },
+            {
+              "each": true
+            },
+            {
+              "field": "tags"
+            },
+            {
+              "each": true
+            }
+          ],
+          [
+            {
+              "field": "note"
+            }
+          ]
+        ],
+        "programs": [
+          [
+            {
+              "field": "code"
+            }
+          ],
+          [
+            {
+              "field": "name"
+            }
+          ]
+        ]
       },
       "projectExtensions": [
         {

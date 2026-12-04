@@ -16,6 +16,7 @@ import type {
   RecordRef,
 } from '../domain/types';
 import { fail } from './catalog-store';
+import { markExactScalar } from './read-disclosure';
 
 export interface TemporalValueGuards {
   isDateValue?: (value: unknown) => boolean;
@@ -44,13 +45,13 @@ export function encodeExactOwnerValue(
       return { $number: lexeme };
     }
     if (item instanceof Uint8Array)
-      return { type: 'binary', encoding: 'base64', value: Buffer.from(item).toString('base64') };
+      return markExactScalar({ type: 'binary', encoding: 'base64', value: Buffer.from(item).toString('base64') });
     if (Array.isArray(item)) return item.map((child) => visit(child, depth + 1));
     if (item && typeof item === 'object') {
       if (guards.isDateValue?.(item))
-        return { type: 'date', days: visit(item.days, depth + 1) };
+        return markExactScalar({ type: 'date', days: visit(item.days, depth + 1) });
       if (guards.isTimestampValue?.(item))
-        return { type: 'timestamp', unit: item.unit, value: visit(item.value, depth + 1) };
+        return markExactScalar({ type: 'timestamp', unit: item.unit, value: visit(item.value, depth + 1) });
       const entries = Object.entries(item).map(
         ([key, child]) => [key, visit(child, depth + 1)] as [string, ExactValue],
       );
@@ -154,7 +155,7 @@ function decodeArrowVectorAt(vec: Vector, rowIdx: number, dtype: any, depth = 0)
           : unit === TimeUnit.MICROSECOND
             ? 'us'
             : 'ns';
-    return { type: 'timestamp', unit: unitName, value: { $number: raw.toString() } };
+    return markExactScalar({ type: 'timestamp', unit: unitName, value: { $number: raw.toString() } });
   }
 
   if (DataType.isStruct(dtype)) {
@@ -197,7 +198,7 @@ function decodeArrowVectorAt(vec: Vector, rowIdx: number, dtype: any, depth = 0)
     const num = Number(val);
     const days =
       dtype.unit === DateUnit.DAY ? Math.round(num / 86_400_000) : Math.trunc(num / 86_400_000);
-    return { type: 'date', days: { $number: String(days) } };
+    return markExactScalar({ type: 'date', days: { $number: String(days) } });
   }
   if (DataType.isUtf8(dtype) || DataType.isLargeUtf8(dtype)) {
     return String(val);
@@ -208,11 +209,11 @@ function decodeArrowVectorAt(vec: Vector, rowIdx: number, dtype: any, depth = 0)
     DataType.isFixedSizeBinary(dtype)
   ) {
     const bytes = val instanceof Uint8Array ? val : Buffer.from(val);
-    return {
+    return markExactScalar({
       type: 'binary',
       encoding: 'base64',
       value: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64'),
-    };
+    });
   }
   if (
     DataType.isList(dtype) ||

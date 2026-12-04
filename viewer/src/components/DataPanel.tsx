@@ -28,6 +28,7 @@ import {
 import { AttributionContext, Cautions, DateContext } from '../features/dataset-context';
 import { PreparedViews } from '../features/prepared-view';
 import { publisherMetadata } from '../features/publisher-metadata';
+import { extractReadPresets, type ReadPreset } from '../lib/layers';
 import { AvailabilityPanel } from './AvailabilityPanel';
 
 export { ResultTable } from './ResultTable';
@@ -105,6 +106,21 @@ export function DataPanel({
   const [filterText, setFilterText] = useState('');
   const [filterKind, setFilterKind] = useState('string');
   const [filter, setFilter] = useState<ReadRequest['filter']>();
+  const [selectedPreset, setActivePreset] = useState<ReadPreset>();
+  const readPresets = useMemo(
+    () => {
+      const compositeColumns = new Set((snapshot.definitions?.[dataset.alias]?.properties ?? [])
+        .filter((field) => field.logicalType === 'object' || field.logicalType === 'array' ||
+          field.properties || field.items || /^(struct|object|map|list|array)\b|\[\]$/i.test(field.physicalType ?? ''))
+        .map((field) => field.name));
+      return extractReadPresets(snapshot, dataset).filter((preset) =>
+        (snapshot.capabilities.structuredRead === true || !(preset.columns || preset.filters || preset.sort)) &&
+        ![...(preset.filters ?? []), ...(preset.sort ?? [])].some(({ column }) => compositeColumns.has(column)),
+      );
+    },
+    [snapshot, dataset.id, dataset.alias],
+  );
+  const activePreset = readPresets.find((preset) => preset.id === selectedPreset?.id);
   const [pageFilterField, setPageFilterField] = useState('');
   const [pageFilterText, setPageFilterText] = useState('');
   const [quickFacet, setQuickFacet] = useState<{ column: string; value: string }>();
@@ -129,6 +145,7 @@ export function DataPanel({
       setReceived(undefined);
       setError('');
       setErrorCode('');
+      setActivePreset(undefined);
       setPageFilterField('');
       setPageFilterText('');
       setQuickFacet(undefined);
@@ -155,7 +172,10 @@ export function DataPanel({
           representationId: rep.id,
           releaseId: releaseId || releaseFor(snapshot, version.id)?.id,
           cursor,
-          limit: 10,
+          limit: activePreset?.limit ?? 10,
+          ...(activePreset?.columns?.length ? { columns: activePreset.columns } : {}),
+          ...(activePreset?.filters?.length ? { filters: activePreset.filters } : {}),
+          ...(activePreset?.sort?.length ? { sort: activePreset.sort } : {}),
           filter,
         }
       : undefined;
@@ -229,6 +249,7 @@ export function DataPanel({
     releaseId,
     cursor,
     filter,
+    activePreset?.id,
     retry,
     readSupported,
     resourceAccess,
@@ -514,6 +535,52 @@ export function DataPanel({
 
         {readSupported && rep && resourceAccess === 'available' && (
           <>
+            {readPresets.length > 0 && (
+              <div className="quick-facets" role="group" aria-label="Starter read presets">
+                <span className="muted">Starter views:</span>
+                {readPresets.map((preset) => {
+                  const isSelected = activePreset?.id === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      className="datamap-chip"
+                      aria-pressed={isSelected}
+                      title={preset.description}
+                      onClick={() => {
+                        sqlController.current?.abort();
+                        setCursor(undefined);
+                        setHistory([]);
+                        setFilter(undefined);
+                        setPageFilterField('');
+                        setPageFilterText('');
+                        setQuickFacet(undefined);
+                        setSqlFilter(undefined);
+                        setActivePreset(isSelected ? undefined : preset);
+                        setReadRequested(true);
+                      }}
+                    >
+                      {preset.title}
+                    </button>
+                  );
+                })}
+                {activePreset && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sqlController.current?.abort();
+                      setSqlFilter(undefined);
+                      setCursor(undefined);
+                      setHistory([]);
+                      setActivePreset(undefined);
+                      setReadRequested(true);
+                    }}
+                  >
+                    Reset view
+                  </button>
+                )}
+              </div>
+            )}
             {snapshot.mode === 'fixture' ? (
               <form onSubmit={applyFilter} className="filter-form">
                 <label>
@@ -955,8 +1022,8 @@ export function DataPanel({
                     {result?.rowOrder === 'query-result'
                       ? `${result.continuation === 'complete' ? 'All records in this saved result returned' : 'This page only'} · query result order`
                       : snapshot.mode === 'fixture'
-                        ? '10 records per page · original order'
-                        : '10 records per page · source-reported positions'}
+                        ? `${activePreset?.limit ?? 10} records per page · original order`
+                        : `${activePreset?.limit ?? 10} records per page · source-reported positions`}
                   </span>
                   <div>
                     <button
