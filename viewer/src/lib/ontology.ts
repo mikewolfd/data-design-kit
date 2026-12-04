@@ -1,6 +1,6 @@
 import type { CatalogImport, CatalogSnapshot, FieldPath, FieldStep } from '../domain/types';
 import { pathLabel, titleOf } from './display';
-import { datasetLayer, normalizeDatasetRef, type LayerId } from './layers';
+import { datasetLayer, normalizeDatasetRef, type LayerId } from './dataset-layer';
 
 export type CrossStackConceptOccurrence = {
   catalogId: string;
