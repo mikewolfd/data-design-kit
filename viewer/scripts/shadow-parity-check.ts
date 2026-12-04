@@ -248,8 +248,12 @@ async function main() {
     assert.equal(vh.id, dh.id, `Viewer hit[${i}] id mismatch`);
     assert.equal(mh.id, dh.id, `MCP hit[${i}] id mismatch`);
     assert.equal(vh.member_key, dh.member_key);
-    assert.equal(vh.source_url, dh.source_url);
     for (const hit of [vh, mh]) {
+      if (grants?.has('source_url')) {
+        assert.equal(hit.source_url, dh.source_url);
+      } else {
+        assert.equal(Object.hasOwn(hit, 'source_url'), false, 'source_url');
+      }
       for (const field of ['score', 'page', 'page_end', 'page_url', 'page_end_url', 'passage_url', 'passage']) {
         assert.equal(Object.hasOwn(hit, field), false, field);
         if (hit.snippet) assert.equal(Object.hasOwn(hit.snippet, field), false, `snippet.${field}`);

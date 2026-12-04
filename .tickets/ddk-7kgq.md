@@ -1,6 +1,6 @@
 ---
 id: ddk-7kgq
-status: open
+status: closed
 deps: [ddk-m8rm]
 links: [ddk-8ror, ddk-x3uy, ddk-4lpj]
 created: 2026-11-25T20:29:43Z
@@ -32,3 +32,10 @@ Verified read-only 3-layer shadow parity harness & hardened Viewer runtime (`vie
 - **Layer 3 (`viewer/tests/browser/shadow-parity.spec.ts`):** Opt-in Playwright live run (`DDK_SHADOW_PARITY=1`) passed `1/1` (`45.2s` total, `29.6s` test), verifying `/api/catalogs`, `/api/search` via SereneDB, CT (`35` datasets, `meetings` `/api/read`, page JSON export, `0` Axe WCAG 2.2 AA violations), and SpicyRegs (`40` datasets, `federal-register` `/api/read`, `0` Axe WCAG 2.2 AA violations).
 - **Runbook & Closing Gate:** Signed-off shadow parity & instant-rollback cutover runbook documented in [docs/shadow-cutover-runbook.md](../docs/shadow-cutover-runbook.md). Close `ddk-7kgq` only after `ss-ixig` ships, `publish-ddk-bridge.yml` (`mode=publish`) completes cleanly across all 8 pilot families, and strict `scripts/shadow_parity_gate.py` exits `0`.
 
+## Closed 2026-12-04
+
+Strict live shadow parity passed against the SpicyGov Wave 4A bridge (`spicy-regs` release `5a52723e937cd2950d96333c595d223d6859781de76d0744c5568f8f193aab60`, publisher commit `d8e5da92`) and the `congressional-tech` bridge (release `52afed88034dca7c45e18ce49b601643c41c6e51eda1f5e5867b6e3b5bd31b47`).
+
+- Layer 1 exited 0 in 20.92 s. All eight pilot families were fresh under the strict gate.
+- Layer 2 exited 0 in 47.22 s. Viewer and MCP verified 13 tables and matched five direct SereneDB hits. Both omitted the undisclosed `source_url` on public `detail` hits.
+- Layer 3 exited 0 in 31.06 s. The opt-in Playwright test read live rows from both catalogs, checked search and JSON export, and reported zero accessibility violations on the two tested screens.
