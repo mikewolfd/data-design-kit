@@ -1,0 +1,235 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { constants, zstdCompressSync } from 'node:zlib';
+import { Decompress } from 'fzstd';
+import { parquetReadObjects, parquetSchema, type FileMetaData } from 'hyparquet';
+import { compressors } from 'hyparquet-compressors';
+import { parquetCompressors } from '../../src/server/parquet-compressors';
+import { ParquetWindowBudget, readParquetWindow } from '../../src/server/parquet-window';
+import { ViewerError } from '../../src/server/shared';
+
+const flatSchema: FileMetaData['schema'] = [
+  { name: 'schema', repetition_type: 'REQUIRED', num_children: 1 },
+  { name: 'value', type: 'INT32', repetition_type: 'OPTIONAL' },
+];
+const listSchema: FileMetaData['schema'] = [
+  flatSchema[0]!,
+  { name: 'items', repetition_type: 'OPTIONAL', converted_type: 'LIST', num_children: 1 },
+  { name: 'list', repetition_type: 'REPEATED', num_children: 1 },
+  { name: 'element', type: 'INT32', repetition_type: 'REQUIRED' },
+];
+
+const i32 = (...values: number[]) => {
+  const data = Buffer.alloc(values.length * 4);
+  values.forEach((value, i) => data.writeInt32LE(value, i * 4));
+  return data;
+};
+
+function varint(value: number): number[] {
+  return value < 128 ? [value] : [128 | (value & 127), ...varint(value >>> 7)];
+}
+
+function pageBytes(type: number, rawSize: number, body: Buffer, fields: number[]) {
+  // Thrift compact PageHeader, followed by the page body.
+  return Buffer.concat([Buffer.from([
+    0x15, type * 2, 0x15, ...varint(2 * rawSize), 0x15, ...varint(2 * body.length), ...fields, 0, 0,
+  ]), body]);
+}
+
+function page(version: 1 | 2, reps: number[], defs: number[], values: number[], rawSize?: number) {
+  // One bit-packed run of eight entries, with unused slots padded with zeros.
+  const repetitions = Buffer.from([3, reps.reduce((word, rep, i) => word | (rep << i), 0)]);
+  const definitions = Buffer.from([3, defs.reduce((word, def, i) => word | (def << (i * 2)), 0), 0]);
+  const body = Buffer.concat(version === 1
+    ? [i32(repetitions.length), repetitions, i32(definitions.length), definitions, i32(...values)]
+    : [repetitions, definitions, i32(...values)]);
+  return pageBytes(version === 1 ? 0 : 3, rawSize ?? body.length, body, version === 1
+    ? [0x2c, 0x15, 2 * reps.length, 0x15, 0, 0x15, 6, 0x15, 6]
+    : [0x5c, 0x15, 2 * reps.length, 0x15, 2 * (reps.length - values.length),
+        0x15, 2 * reps.filter((r) => r === 0).length, 0x15, 0, 0x15, 2 * definitions.length,
+        0x15, 2 * repetitions.length, 0x12]);
+}
+
+function flatPage(
+  version: 1 | 2, count: number, nulls: number, definitions: Buffer, values: Buffer,
+  { zstd = false, dictionary = false } = {},
+) {
+  const encoding = dictionary ? 16 : 0; // Zigzag-encoded RLE_DICTIONARY or PLAIN
+  if (version === 1) {
+    const raw = Buffer.concat([i32(definitions.length), definitions, values]);
+    return pageBytes(0, raw.length, zstd ? zstdCompressSync(raw) : raw,
+      [0x2c, 0x15, ...varint(2 * count), 0x15, encoding, 0x15, 6, 0x15, 6]);
+  }
+  const body = Buffer.concat([definitions, zstd ? zstdCompressSync(values) : values]);
+  return pageBytes(3, definitions.length + values.length, body,
+    [0x5c, 0x15, ...varint(2 * count), 0x15, ...varint(2 * nulls), 0x15, ...varint(2 * count),
+      0x15, encoding, 0x15, 2 * definitions.length, 0x15, 0, zstd ? 0x11 : 0x12]);
+}
+
+function fixture(pages: Buffer[], {
+  index, dictionary, flat = false, zstd = false, rows = 6, remaining = Infinity,
+}: { index?: Buffer; dictionary?: Buffer; flat?: boolean; zstd?: boolean; rows?: number; remaining?: number } = {}) {
+  const data = Buffer.concat([Buffer.from('PAR1'), ...(dictionary ? [dictionary] : []), ...pages]);
+  const file = index ? Buffer.concat([data, index]) : data;
+  const path = flat ? ['value'] : ['items', 'list', 'element'];
+  const group: FileMetaData['row_groups'][number] = {
+    num_rows: BigInt(rows), total_byte_size: BigInt(data.length - 4),
+    columns: [{
+      file_offset: 4n,
+      ...(index ? { offset_index_offset: BigInt(data.length), offset_index_length: index.length } : {}),
+      meta_data: {
+        path_in_schema: path, type: 'INT32', codec: zstd ? 'ZSTD' : 'UNCOMPRESSED',
+        encodings: dictionary ? ['PLAIN', 'RLE', 'RLE_DICTIONARY'] : ['PLAIN', 'RLE'],
+        ...(dictionary ? { dictionary_page_offset: 4n } : {}),
+        data_page_offset: BigInt(4 + (dictionary?.length ?? 0)), num_values: BigInt(flat ? rows : 8),
+        total_compressed_size: BigInt(data.length - 4), total_uncompressed_size: BigInt(data.length - 4),
+      },
+    }],
+  };
+  const metadata: FileMetaData = {
+    version: 2, schema: flat ? flatSchema : listSchema, num_rows: group.num_rows, row_groups: [group], metadata_length: 0,
+  };
+  const ranges: [number, number][] = [];
+  const telemetry = { pagesScanned: 0, uncompressedPageBytes: 0 };
+  const read = async (start: number, length: number) => {
+    ranges.push([start, start + length]);
+    return file.subarray(start, start + length);
+  };
+  const window = (start: number, end: number) => readParquetWindow(
+    read, group, parquetSchema(metadata), [path[0]!], start, end, {}, new ParquetWindowBudget(telemetry),
+    () => remaining,
+  );
+  const reference = (rowStart: number, rowEnd: number) => parquetReadObjects({
+    file: { byteLength: file.length, slice: (start, end) => Uint8Array.from(file.subarray(start, end)).buffer },
+    metadata, compressors, rowStart, rowEnd,
+  });
+  return { window, reference, ranges, telemetry };
+}
+
+for (const version of [1, 2] as const) {
+  test(`V${version} nested row windows finish lists on following pages and stop before trailing pages`, async () => {
+    const p1 = page(version, [0, 0, 0, 1], [0, 1, 2, 2], [10, 11]);
+    const p2 = page(version, [1, 0, 0], [2, 2, 1], [12, 20]);
+    const p3 = page(version, [0], [2], [30]);
+    for (const [start, end, expected] of [
+      [0, 3, [null, [], [10, 11, 12]]],
+      [2, 4, [[10, 11, 12], [20]]],
+      [3, 4, [[20]]],
+    ] as const) {
+      // The range budget allows the two useful pages, so prefetch must fall back to probes.
+      const { window, telemetry, ranges } = fixture([p1, p2, p3], { remaining: p1.length + p2.length });
+      assert.deepEqual(await window(start, end), expected.map((items) => ({ items })));
+      assert.equal(telemetry.pagesScanned, 2);
+      assert.ok(ranges.every(([, stop]) => stop <= 4 + p1.length + p2.length));
+      for (let i = 1; i < ranges.length; i++) {
+        assert.ok(ranges[i]![0] >= ranges[i - 1]![1], 'page reads must not overlap');
+      }
+    }
+  });
+}
+
+test('a small indexless chunk with many pages uses one range read', async () => {
+  const pages = Array.from({ length: 40 }, (_, i) => page(1, [0], [2], [i]));
+  const { window, ranges, telemetry } = fixture(pages, { rows: pages.length });
+  assert.deepEqual(await window(35, 36), [{ items: [35] }]);
+  assert.deepEqual(ranges, [[4, 4 + pages.reduce((sum, page) => sum + page.length, 0)]]);
+  assert.equal(telemetry.pagesScanned, 37);
+});
+
+test('an offset index skips leading data pages for a nonzero nested window', async () => {
+  const p1 = page(2, [0, 0, 0], [0, 1, 2], [10]);
+  const p2 = page(2, [0, 0, 0], [2, 1, 2], [20, 30]);
+  // OffsetIndex.page_locations is a list of two compact PageLocation structs.
+  const location = (offset: number, bytes: number, firstRow: number) => [
+    0x16, ...varint(offset * 2), 0x15, ...varint(bytes * 2), 0x16, firstRow * 2, 0,
+  ];
+  const index = Buffer.from([0x19, 0x2c, ...location(4, p1.length, 0),
+    ...location(4 + p1.length, p2.length, 3), 0]);
+  const { window, ranges, telemetry } = fixture([p1, p2], { index });
+  assert.deepEqual(await window(4, 6), [{ items: [] }, { items: [30] }]);
+  assert.ok(ranges.every(([start]) => start >= 4 + p1.length));
+  assert.equal(telemetry.pagesScanned, 1);
+});
+
+test('a chunk over 512 KiB reads only the pages needed for the window', async () => {
+  const first = flatPage(2, 1, 0, Buffer.from([2, 1]), i32(42));
+  const count = 132_000;
+  const last = flatPage(2, count, 0, Buffer.from([...varint(count * 2), 1]), Buffer.alloc(count * 4));
+  const { window, ranges, telemetry } = fixture([first, last], { flat: true, rows: count + 1 });
+  assert.deepEqual(await window(0, 1), [{ value: 42 }]);
+  assert.ok(ranges.every(([, stop]) => stop <= 4 + first.length + 32));
+  assert.equal(telemetry.pagesScanned, 1);
+});
+
+for (const version of [1, 2] as const) {
+  test(`a V${version} page over the uncompressed budget is refused before codec expansion`, async () => {
+    const { window, telemetry } = fixture([page(version, [0], [2], [1], 9 * 1024 * 1024)]);
+    await assert.rejects(window(0, 1), { code: 'remote_budget', status: 413 });
+    assert.equal(telemetry.uncompressedPageBytes, 0);
+  });
+}
+
+for (const version of [1, 2] as const) {
+  test(`V${version} ZSTD and dictionary pages match parquetReadObjects at a flat optional row offset`, async () => {
+    const definitions = Buffer.from([3, 0b1011]); // present, present, null, present
+    const dictionaryValues = i32(100, 200);
+    const dictionary = pageBytes(2, dictionaryValues.length, zstdCompressSync(dictionaryValues),
+      [0x4c, 0x15, 4, 0x15, 0]);
+    const dictionaryPage = flatPage(version, 4, 1, definitions, Buffer.from([1, 3, 0b010]),
+      { zstd: true, dictionary: true });
+    const plainPage = flatPage(version, 4, 1, definitions, i32(300, 400, 500), { zstd: true });
+    const { window, reference } = fixture([dictionaryPage, plainPage], { dictionary, flat: true, zstd: true, rows: 8 });
+    const expected = [200, null, 100, 300, 400, null].map((value) => ({ value }));
+    const actual = await window(1, 7);
+    assert.deepEqual(actual, expected);
+    assert.deepEqual(actual, await reference(1, 7));
+  });
+}
+
+test('a tiny Parquet page with a ZSTD frame claiming almost 2 GiB is refused at the frame header', async () => {
+  // 2032 MiB is below fzstd's own window limit and would otherwise reach allocation.
+  const frame = Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0xa0, 0, 0, 0, 0x7f]);
+  const planted = pageBytes(0, 8, frame, [0x2c, 0x15, 2, 0x15, 0, 0x15, 6, 0x15, 6]);
+  const { window, telemetry } = fixture([planted], { flat: true, zstd: true, rows: 1 });
+  await assert.rejects(window(0, 1), (error) => error instanceof ViewerError &&
+    error.code === 'remote_budget' && error.status === 413);
+  assert.equal(telemetry.pagesScanned, 0);
+});
+
+test('the ZSTD codec bounds concatenated, unknown-size, and large-window frames', () => {
+  const decode = parquetCompressors.ZSTD!;
+  const data = Buffer.alloc(12_000, 0x42);
+  const frame = zstdCompressSync(data);
+  const unknownSize = zstdCompressSync(data, { params: { [constants.ZSTD_c_contentSizeFlag]: 0 } });
+  const skippable = Buffer.from([0x50, 0x2a, 0x4d, 0x18, 1, 0, 0, 0, 255]);
+  const joined = Buffer.concat([frame, skippable, unknownSize]);
+  assert.deepEqual(Buffer.from(decode(joined, 2 * data.length)), Buffer.concat([data, data]));
+  const overBudget = { code: 'remote_budget', status: 413 };
+  assert.throws(() => decode(Buffer.concat([frame, frame]), 2 * data.length - 1), overBudget);
+  assert.throws(() => decode(joined, 2 * data.length - 1), overBudget);
+  const largeWindow = Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0, 0xff]);
+  assert.throws(() => decode(largeWindow, 8), overBudget);
+  assert.throws(() => decode(frame, data.length + 1), { code: 'remote_incomplete', status: 409 });
+});
+
+test('a Parquet page over the cumulative ZSTD window budget is refused before decoding', async (t) => {
+  // An empty standard frame with no content size, an 8 MiB window and an empty last block.
+  const emptyFrame = Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0, 0x68, 1, 0, 0]);
+  const raw = Buffer.concat([i32(2), Buffer.from([2, 1]), i32(42)]);
+  const body = Buffer.concat([emptyFrame, emptyFrame, emptyFrame, zstdCompressSync(raw)]);
+  const page = pageBytes(0, raw.length, body, [0x2c, 0x15, 2, 0x15, 0, 0x15, 6, 0x15, 6]);
+  const { window } = fixture([page], { flat: true, zstd: true, rows: 1 });
+  const push = t.mock.method(Decompress.prototype, 'push');
+
+  await assert.rejects(window(0, 1), { code: 'remote_budget', status: 413 });
+  assert.equal(push.mock.callCount(), 0);
+});
+
+test('an unexpected value decode failure is a typed incomplete read', async () => {
+  const body = Buffer.concat([i32(2), Buffer.from([2, 1]), i32(42)]);
+  // The data-page encoding enum is invalid, so Hyparquet throws a plain Error.
+  const malformed = pageBytes(0, body.length, body, [0x2c, 0x15, 2, 0x15, 126, 0x15, 6, 0x15, 6]);
+  const { window } = fixture([malformed], { flat: true, rows: 1 });
+  await assert.rejects(window(0, 1), (error) => error instanceof ViewerError &&
+    error.code === 'remote_incomplete' && error.status === 409);
+});

@@ -31,6 +31,7 @@ export interface McpDeps {
   store: Pick<CatalogStore, 'list' | 'snapshot'> & Partial<Pick<CatalogStore, 'verifiedCatalogId'>>;
   searchEngine?: SearchEnginePort;
   signal?: AbortSignal;
+  requestUrl?: string;
 }
 
 export const MCP_TOOLS = [
@@ -1130,7 +1131,22 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           kind: kindArg,
           sharedOnly,
         }, { signal: deps.signal });
-        toolOutput = { status: allFailed ? 'unavailable' : 'ok', ...result, unavailable };
+        const structuredContent = { status: allFailed ? 'unavailable' : 'ok', ...result, unavailable };
+        const response = {
+          content: [{ type: 'text' as const, text: JSON.stringify(structuredContent) }],
+          structuredContent,
+        };
+        if (Buffer.byteLength(JSON.stringify(response)) <= LIMITS.resultBytes) return response;
+
+        const query = new URLSearchParams();
+        if (conceptArg) query.set('concept', conceptArg);
+        if (catalogArg) query.set('catalogId', catalogArg);
+        if (kindArg) query.set('kind', kindArg);
+        if (args.sharedOnly !== undefined) query.set('sharedOnly', String(sharedOnly));
+        const path = '/api/ontology' + (query.size ? '?' + query : '');
+        const link = deps.requestUrl ? new URL(path, deps.requestUrl).href : path;
+        response.content[0]!.text = `Full ontology in structuredContent. Text clients can use:\n${link}`;
+        return resultBudget(response);
       } else if (toolName === 'catalog_search') {
         if (!deps.searchEngine?.isConfigured()) {
           throw new ViewerError(
@@ -1188,7 +1204,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         content: [{ type: 'text' as const, text: JSON.stringify(structured) }],
         structuredContent: structured,
       };
-      return toolName === 'catalog_ontology' ? resultBudget(result) : result;
+      return result;
     } catch (error) {
       if (isHttpErrorLike(error)) {
         throw rpcError(-32000, error.message, {
@@ -1297,6 +1313,7 @@ export const POST: APIRoute = ({ request, locals }) =>
         store: container.catalogService,
         searchEngine: container.searchEngine,
         signal: request.signal,
+        requestUrl: request.url,
       }),
     );
   });

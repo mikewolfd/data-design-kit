@@ -12,7 +12,7 @@ import {
   otherStackOccurrencesForConcept,
 } from '../../src/lib/ontology';
 import { handleMcpRequest } from '../../src/pages/api/mcp';
-import { loadCrossStackOntologyData } from '../../src/server/shared';
+import { LIMITS, loadCrossStackOntologyData } from '../../src/server/shared';
 import { GET as ontologyGet } from '../../src/pages/api/ontology';
 import { CatalogStore } from '../../src/server/catalog-store';
 import { setTestPlatformContainer } from '../../src/server/container';
@@ -305,19 +305,51 @@ test('ontology uses the same deadline for registration discovery and snapshot lo
   assert.equal('representations' in projected.catalog, false);
 });
 
-test('HTTP and MCP ontology responses apply the serialized result budget', async () => {
+test('MCP ontology keeps both formats when they fit and links to GET when only one fits', async () => {
   const snap = await loadFixtureSnapshot();
-  snap.catalog.concepts = [{
-    concept: 'urn:test:heavy-concept',
-    definition: 'A'.repeat(300 * 1024),
+  const concept = {
+    concept: 'urn:test:heavy/concept',
+    conceptKind: 'identifier' as const,
+    definition: 'A meeting identifier',
     fields: [{ dataset: snap.catalog.datasets[0]!.alias, path: [{ field: 'note' }] }],
-  }];
+  };
+  snap.catalog.concepts = [
+    concept,
+    { ...concept, concept: 'urn:test:attribute', conceptKind: 'attribute' },
+  ];
+
+  const peer = structuredClone(snap);
+  peer.id = 'peer';
+  peer.catalogId = peer.catalog.id = 'urn:test:peer';
+  peer.identity.catalogSha256 = 'b'.repeat(64);
+  const snapshots = [snap, peer];
+  const registrations = [...snapshots, { ...snap, id: 'broken' }];
   const store = {
     list: async () => ({
-      catalogs: [{ ...snap, exampleData: snap.exampleData, admission: 'admitted' as const }],
+      catalogs: registrations.map((snapshot) => ({ ...snapshot, exampleData: snapshot.exampleData, admission: 'admitted' as const })),
       unavailable: [],
     }),
-    snapshot: async () => snap,
+    snapshot: async (id: string) => {
+      const snapshot = snapshots.find((entry) => entry.id === id);
+      if (!snapshot) throw new Error('fixture unavailable');
+      return snapshot;
+    },
+  };
+  const requestUrl = 'https://example.com/api/mcp';
+  const getUrl = new URL('/api/ontology', requestUrl);
+  const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+  const get = async (url: URL) => ontologyGet({ url, locals: {} } as any);
+  const call = async (args: Record<string, string | boolean> = {}) => await handleMcpRequest({
+    jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'catalog_ontology', arguments: args },
+  }, { access: {} as any, store, requestUrl }) as any;
+  const expectedUrl = (args: Record<string, string | boolean>) => {
+    const url = new URL(getUrl);
+    for (const [key, value] of Object.entries(args)) url.searchParams.set(key, String(value));
+    return url;
+  };
+  const setDefinition = (definition: string, revision: string) => {
+    concept.definition = definition;
+    snap.identity.catalogSha256 = revision.repeat(64);
   };
   setTestPlatformContainer({
     provider: 'cloudflare',
@@ -327,21 +359,43 @@ test('HTTP and MCP ontology responses apply the serialized result budget', async
     searchEngine: { isConfigured: () => false } as any,
   });
   try {
-    const response = await ontologyGet({ url: new URL('https://example.com/api/ontology'), locals: {} } as any);
-    assert.equal(response.status, 200);
-    const rpc = await handleMcpRequest({
-      jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'catalog_ontology', arguments: {} },
-    }, { access: {} as any, store }) as any;
+    const fittingFilters: Record<string, string | boolean>[] = [
+      { kind: 'identifier' }, { kind: 'attribute' }, { sharedOnly: true },
+    ];
+    for (const args of fittingFilters) {
+      const rpc = await call(args);
+      const response = await get(expectedUrl(args));
+      assert.equal(response.status, 200);
+      const expected = await response.json();
+      assert.ok(expected.concepts.length > 0);
+      assert.deepEqual(rpc.result.structuredContent, expected);
+      assert.deepEqual(JSON.parse(rpc.result.content[0].text), expected);
+    }
+
+    setDefinition('A'.repeat(300 * 1024), 'c');
+    for (const args of [{}, { concept: concept.concept, catalogId: snap.id, kind: 'identifier', sharedOnly: true }]) {
+      const rpc = await call(args as Record<string, string | boolean>);
+      assert.equal(rpc.error, undefined);
+      const { content, structuredContent } = rpc.result;
+      const link = new URL(content[0].text.split('\n').at(-1));
+      assert.equal(link.href, expectedUrl(args as Record<string, string | boolean>).href);
+      const response = await get(link);
+      assert.equal(response.status, 200);
+      assert.deepEqual(structuredContent, await response.json());
+      assert.equal(structuredContent.unavailable[0].id, 'broken');
+      assert.ok(structuredContent.concepts[0].occurrences.length > 0);
+      assert.ok(bytes({ ...rpc.result, content: [{ type: 'text', text: JSON.stringify(structuredContent) }] }) > LIMITS.resultBytes);
+      assert.ok(bytes(rpc.result) <= LIMITS.resultBytes);
+    }
+
+    // The single GET object still fits. The MCP wrapper and link tip it over.
+    const getBytes = bytes(await (await get(getUrl)).json());
+    setDefinition(concept.definition + 'A'.repeat(LIMITS.resultBytes - getBytes), 'd');
+    assert.equal((await get(getUrl)).status, 200);
+    const rpc = await call();
     assert.equal(rpc.error.data.viewerCode, 'result_budget');
     assert.equal(rpc.error.data.status, 413);
-
-    snap.catalog.concepts.push({ ...snap.catalog.concepts[0]!, concept: 'urn:test:other-heavy' });
-    snap.identity.catalogSha256 = '4'.repeat(64);
-    const filtered = await handleMcpRequest({
-      jsonrpc: '2.0', id: 2, method: 'tools/call',
-      params: { name: 'catalog_ontology', arguments: { concept: 'no-matching-concept' } },
-    }, { access: {} as any, store }) as any;
-    assert.deepEqual(filtered.result.structuredContent.concepts, []);
+    assert.equal(rpc.result, undefined);
   } finally {
     setTestPlatformContainer(undefined);
   }

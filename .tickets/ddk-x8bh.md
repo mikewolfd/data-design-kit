@@ -1,6 +1,6 @@
 ---
 id: ddk-x8bh
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-04T19:14:40Z
@@ -47,3 +47,7 @@ Explicit field projection and cache warming are mitigations. A separately publis
 - The pinned meetings release returns the same three source-order rows and all disclosed fields from the real Worker on cold and warm requests, with exact values, nested lists and working continuation. The `event_id` and two-column docket-links projections retain their results.
 - On the existing indexless meetings file, measured bytes, page decodes and heap show that the first three rows no longer materialize all 18,778 rows of repeated leaves. Cover V1/V2 pages, lists spanning page boundaries, a nonzero offset and an indexed file. Check exact values against an independent reader.
 - Exercise cold and warm docket-links requests with the current parser. Record Worker invocation outcomes, CPU and wall time, plus local heap and decompressed bytes. Demonstrate headroom below the 128 MiB isolate ceiling at normal concurrency and an explicit bounded response for a page that cannot fit.
+
+## Closed 2026-12-04
+
+The unfiltered, unsorted Parquet read path now limits decoding to the requested row window and checks page and decompression budgets before expansion. All 13 focused Parquet tests passed. The V1 and V2 list fixtures scanned two pages without overlapping ranges and skipped the trailing page. The indexed offset, dictionary and oversized-page cases also passed.

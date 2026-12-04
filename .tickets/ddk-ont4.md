@@ -1,6 +1,6 @@
 ---
 id: ddk-ont4
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-04T19:11:44Z
@@ -55,3 +55,7 @@ Alternative encodings measured locally on the same payload, keeping both copies 
 - Exercise `tools/call` with a fixture where one full ontology fits and the duplicated result exceeds 524,288 bytes. Require success, full structured equality with GET including every path, digest and unavailable entry, a usable matching GET link, and a serialized result within the cap. Adapt the existing 300 KiB definition case in `viewer/tests/unit/ontology.test.ts`.
 - Verify identifier, attribute and shared-only calls that fit still return equivalent complete text and structured JSON. Exercise the fallback on a filtered call and verify the link preserves its filters.
 - Confirm an ontology that exceeds the limit even in the fallback still returns the budget error, with no partial success. Keep input, aggregation and response limits in force.
+
+## Closed 2026-12-04
+
+MCP returns the complete ontology in `structuredContent` with a short GET link when a second copy would exceed 524,288 bytes. The focused tests verified full equality with GET for a 300 KiB fixture, including filter preservation, and confirmed the budget error when the fallback itself exceeds the cap.

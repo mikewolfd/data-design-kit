@@ -1,0 +1,413 @@
+import { assembleLists, assembleNested } from 'hyparquet/src/assemble.js';
+import { parquetHeader, readPage } from 'hyparquet/src/column.js';
+import { convert, convertWithDictionary, DEFAULT_PARSERS } from 'hyparquet/src/convert.js';
+import { decompressPage, readDataPage, readDataPageV2 } from 'hyparquet/src/datapage.js';
+import { deltaBinaryUnpack } from 'hyparquet/src/delta.js';
+import { readRleBitPackedHybrid } from 'hyparquet/src/encoding.js';
+import { readOffsetIndex } from 'hyparquet/src/indexes.js';
+import { coalesceByteRanges } from 'hyparquet/src/plan.js';
+import { getMaxDefinitionLevel, getMaxRepetitionLevel, getTreePath } from 'hyparquet/src/schema.js';
+import type {
+  ColumnChunk, ColumnDecoder, DataReader, DecodedArray, PageHeader, ParquetParsers, SchemaTree,
+} from 'hyparquet/src/types.js';
+import type { FileMetaData } from 'hyparquet';
+import { MAX_PAGE_BYTES, parquetCompressors } from './parquet-compressors';
+import { ViewerError } from './shared';
+
+type ReadRange = (start: number, length: number) => Promise<Uint8Array>;
+
+// Bound both codec output and per-entry allocations (RLE can encode many
+// values in very few bytes). Track retained values across the entire request.
+const MAX_PAGE_VALUES = 256 * 1024;
+const MAX_INFLATED_BYTES = 64 * 1024 * 1024;
+const MAX_WINDOW_BYTES = 8 * 1024 * 1024;
+const MAX_HEADER_BYTES = 64 * 1024;
+const PARALLEL_LEAVES = 6;
+const SMALL_PAGE_RANGE = 512 * 1024;
+
+function budget(unit: string): never {
+  throw new ViewerError('remote_budget', `Parquet ${unit} exceeds the bounded read budget.`, 413);
+}
+
+function incomplete(message: string): never {
+  throw new ViewerError('remote_incomplete', `Parquet ${message}.`, 409);
+}
+
+export class ParquetWindowBudget {
+  private retainedBytes = 0;
+
+  constructor(private readonly telemetry: { pagesScanned: number; uncompressedPageBytes?: number }) {}
+
+  inflate(bytes: number) {
+    const total = (this.telemetry.uncompressedPageBytes ?? 0) + bytes;
+    if (bytes > MAX_PAGE_BYTES || total > MAX_INFLATED_BYTES) budget('uncompressed page data');
+    this.telemetry.uncompressedPageBytes = total;
+  }
+
+  scanPage() { this.telemetry.pagesScanned++; }
+
+  retain(bytes: number) {
+    this.retainedBytes += bytes;
+    if (this.retainedBytes > MAX_WINDOW_BYTES) budget('decoded row window');
+  }
+}
+
+function reader(bytes: Uint8Array): DataReader {
+  return { view: new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), offset: 0 };
+}
+
+function pageRange(column: ColumnChunk) {
+  const meta = column.meta_data!;
+  const startByte = Number(meta.dictionary_page_offset || meta.data_page_offset);
+  const endByte = startByte + Number(meta.total_compressed_size);
+  let first = startByte;
+  if (column.offset_index_offset && column.offset_index_length) {
+    // Preserve index-based skipping unless every window needs the same data page.
+    const pages = meta.encoding_stats?.filter(({ page_type }) =>
+      page_type === 'DATA_PAGE' || page_type === 'DATA_PAGE_V2');
+    if (pages?.length !== 1 || pages[0]!.count !== 1) return [];
+    if (!pages[0]!.encoding.endsWith('_DICTIONARY')) first = Number(meta.data_page_offset);
+  }
+  return Number.isSafeInteger(first) && first >= 0 && Number.isSafeInteger(endByte) &&
+    endByte > first && endByte - first <= SMALL_PAGE_RANGE ? [{ startByte: first, endByte }] : [];
+}
+
+async function readHeader(read: ReadRange, start: number, end: number, initial: Uint8Array) {
+  // Reuse any lookahead from the previous page. Extend only until the
+  // variable-length Thrift header can be parsed.
+  let bytes = initial.length ? initial : await read(start, Math.min(32, end - start));
+  while (true) {
+    const cursor = reader(bytes);
+    try {
+      const header = parquetHeader(cursor);
+      return { header, probe: bytes, headerBytes: cursor.offset };
+    } catch (error) {
+      const truncated = error instanceof RangeError || (error instanceof Error && (
+        error.message === 'thrift struct ended without STOP' || error.message.startsWith('thrift binary length ')
+      ));
+      if (!truncated) throw error;
+      if (start + bytes.length === end) incomplete('page header is truncated');
+      if (bytes.length === MAX_HEADER_BYTES) budget('page header');
+      const next = new Uint8Array(Math.min(bytes.length * 2, MAX_HEADER_BYTES, end - start));
+      next.set(bytes);
+      next.set(await read(start + bytes.length, next.length - bytes.length), bytes.length);
+      bytes = next;
+    }
+  }
+}
+
+function readLevel(cursor: DataReader, max: number, count: number, length?: number): number[] {
+  if (!max) return [];
+  // A typed array also prevents corrupt RLE runs from growing the level buffer.
+  const levels = new Uint32Array(count);
+  readRleBitPackedHybrid(cursor, 32 - Math.clz32(max), levels, length);
+  return Array.from(levels);
+}
+
+function selectEntries(repetitions: number[], count: number, firstRow: number, start: number, end: number) {
+  if (!repetitions.length) {
+    return {
+      from: Math.max(0, Math.min(count, start - firstRow)),
+      to: Math.max(0, Math.min(count, end - firstRow)),
+      nextRow: firstRow + count,
+      done: firstRow + count >= end,
+    };
+  }
+  let nextRow = firstRow;
+  let from = count;
+  for (let i = 0; i < count; i++) {
+    if (repetitions[i] === 0) nextRow++;
+    const row = nextRow - 1;
+    if (row >= end) return { from, to: i, nextRow, done: true };
+    if (row >= start && from === count) from = i;
+  }
+  return { from, to: count, nextRow, done: false };
+}
+
+function selectValues(definitions: number[], max: number, from: number, to: number, count: number) {
+  if (!definitions.length) return { first: from, last: to, values: count };
+  let values = 0;
+  let first = 0;
+  let last = 0;
+  for (let i = 0; i < count; i++) {
+    if (definitions[i] !== max) continue;
+    values++;
+    if (i < from) first++;
+    if (i < to) last++;
+  }
+  return { first, last, values };
+}
+
+function deltaWindow(bytes: Uint8Array, count: number, first: number, last: number, limit: ParquetWindowBudget) {
+  // Delta prefixes refer to the previous value. Walk the skipped prefix with
+  // one reusable buffer, and copy only the values that belong to the window.
+  const cursor = reader(bytes);
+  const prefixes = new Int32Array(count);
+  const suffixes = new Int32Array(count);
+  deltaBinaryUnpack(cursor, count, prefixes);
+  deltaBinaryUnpack(cursor, count, suffixes);
+  const output: Uint8Array[] = [];
+  let previous = new Uint8Array(0);
+  let previousLength = 0;
+  for (let i = 0; i < last; i++) {
+    const prefix = prefixes[i]!;
+    const suffix = suffixes[i]!;
+    const length = prefix + suffix;
+    if (prefix < 0 || prefix > previousLength || suffix < 0 || cursor.offset + suffix > bytes.length) {
+      incomplete('delta byte array is invalid');
+    }
+    if (length > MAX_PAGE_BYTES) budget('delta value');
+    if (length > previous.length) {
+      const grown = new Uint8Array(Math.min(MAX_PAGE_BYTES, Math.max(length, 2 * previous.length)));
+      grown.set(previous.subarray(0, prefix));
+      previous = grown;
+    }
+    previous.set(bytes.subarray(cursor.offset, cursor.offset + suffix), prefix);
+    previousLength = length;
+    cursor.offset += suffix;
+    if (i >= first) {
+      limit.retain(length * 2);
+      output.push(previous.slice(0, length));
+    }
+  }
+  return output;
+}
+
+async function readLeaf(
+  read: ReadRange, column: ColumnChunk, decoder: ColumnDecoder, start: number, end: number,
+  limit: ParquetWindowBudget,
+): Promise<DecodedArray> {
+  const meta = column.meta_data!;
+  const dataOffset = Number(meta.data_page_offset);
+  const chunkStart = Number(meta.dictionary_page_offset || meta.data_page_offset);
+  const chunkEnd = chunkStart + Number(meta.total_compressed_size);
+  let offset = dataOffset;
+  let nextRow = 0;
+
+  if (start > 0 && column.offset_index_offset && column.offset_index_length) {
+    if (column.offset_index_length > MAX_PAGE_BYTES) budget('offset index');
+    const index = await read(Number(column.offset_index_offset), column.offset_index_length);
+    // An offset index guarantees each page starts at a row boundary.
+    const locations = readOffsetIndex(reader(index)).page_locations;
+    const page = locations.findLast((p) => Number(p.first_row_index) <= start);
+    if (page) {
+      offset = Number(page.offset);
+      nextRow = Number(page.first_row_index);
+    }
+  }
+
+  const maxRep = getMaxRepetitionLevel(decoder.schemaPath);
+  const maxDef = getMaxDefinitionLevel(decoder.schemaPath);
+  // Hyparquet handles the value encodings. Passing only the value stream
+  // lets this reader inspect levels and trim the window before conversion.
+  const valueDecoder = { ...decoder, schemaPath: [], codec: 'UNCOMPRESSED' as const };
+  const output: unknown[] = [];
+  let dictionary: DecodedArray | undefined;
+
+  let lookahead: Uint8Array = new Uint8Array();
+  const readPageAt = async (at: number, boundary: number, initial: Uint8Array = new Uint8Array()) => {
+    const { header, probe, headerBytes } = await readHeader(read, at, boundary, initial);
+    const size = header.compressed_page_size;
+    const rawSize = header.uncompressed_page_size;
+    if (!Number.isSafeInteger(size) || size < 0 || at + headerBytes + size > boundary ||
+        !Number.isSafeInteger(rawSize) || rawSize < 0) incomplete('page size is invalid');
+    const bodyStart = at + headerBytes;
+    return {
+      header,
+      next: bodyStart + size,
+      lookahead: probe.subarray(headerBytes + size),
+      async body(from = 0, to = size) {
+        if (from < 0 || to < from || to > size) incomplete('page section is invalid');
+        if (to - from > MAX_PAGE_BYTES) budget('compressed page');
+        const prefix = probe.subarray(headerBytes + from, headerBytes + to);
+        if (prefix.length === to - from) return prefix;
+        const rest = await read(bodyStart + from + prefix.length, to - from - prefix.length);
+        if (!prefix.length) return rest;
+        const bytes = new Uint8Array(to - from);
+        bytes.set(prefix);
+        bytes.set(rest, prefix.length);
+        return bytes;
+      },
+    };
+  };
+
+  const readDictionary = async (header: PageHeader, load: () => Promise<Uint8Array>) => {
+    const count = header.dictionary_page_header?.num_values;
+    if (count === undefined || !Number.isSafeInteger(count) || count < 0) incomplete('dictionary header is invalid');
+    if (count > MAX_PAGE_VALUES) budget('dictionary value count');
+    limit.inflate(header.uncompressed_page_size);
+    limit.scanPage();
+    dictionary = readPage(reader(await load()), header, decoder, undefined, undefined, 0).data;
+  };
+
+  let dictionaryPage: Awaited<ReturnType<typeof readPageAt>> | undefined;
+  while (offset < chunkEnd) {
+    const page = await readPageAt(offset, chunkEnd, lookahead);
+    offset = page.next;
+    lookahead = page.lookahead;
+    const { header } = page;
+    if (header.type === 'DICTIONARY_PAGE') {
+      // Defer the dictionary until a selected page uses it.
+      dictionaryPage = page;
+      continue;
+    }
+    const v1 = header.data_page_header;
+    const v2 = header.data_page_header_v2;
+    const data = v1 ?? v2;
+    if (!data || !Number.isSafeInteger(data.num_values) || data.num_values < 0) incomplete('data page header is invalid');
+    const count = data.num_values;
+    if (!maxRep && nextRow + count <= start) {
+      nextRow += count;
+      continue;
+    }
+    if (count > MAX_PAGE_VALUES) budget('page value count');
+
+    let values: Uint8Array | undefined;
+    let levels: DataReader;
+    if (v2) {
+      const repBytes = v2.repetition_levels_byte_length;
+      const defBytes = v2.definition_levels_byte_length;
+      const boundary = repBytes + defBytes;
+      if (repBytes < 0 || defBytes < 0 || boundary > header.uncompressed_page_size) {
+        incomplete('level lengths are invalid');
+      }
+      levels = reader(await page.body(0, boundary));
+    } else {
+      limit.inflate(header.uncompressed_page_size);
+      const body = decompressPage(await page.body(), header.uncompressed_page_size, decoder.codec, decoder.compressors);
+      levels = reader(body);
+      values = body;
+    }
+    limit.scanPage();
+    const repetitions = readLevel(levels, maxRep, count, v2?.repetition_levels_byte_length);
+    if (v2) levels.offset = v2.repetition_levels_byte_length;
+    const selected = selectEntries(repetitions, count, nextRow, start, end);
+    nextRow = selected.nextRow;
+    if (selected.from < selected.to) {
+      const definitions = readLevel(levels, maxDef, count, v2?.definition_levels_byte_length);
+      const { first, last, values: numValues } = selectValues(definitions, maxDef, selected.from, selected.to, count);
+      limit.retain((selected.to - selected.from) * (24 + 8 * decoder.schemaPath.length));
+
+      let decoded: DecodedArray = [];
+      if (last > first) {
+        if (v2) {
+          limit.inflate(header.uncompressed_page_size);
+          const valuesOffset = v2.repetition_levels_byte_length + v2.definition_levels_byte_length;
+          const section = await page.body(valuesOffset);
+          const size = header.uncompressed_page_size - valuesOffset;
+          values = v2.is_compressed ? decompressPage(section, size, decoder.codec, decoder.compressors) : section;
+          if (values.length !== size) incomplete('value section length is invalid');
+        } else {
+          values = values!.subarray(levels.offset);
+        }
+
+        const encoding = data.encoding;
+        if (encoding === 'DELTA_BYTE_ARRAY') {
+          decoded = deltaWindow(values, numValues, first, last, limit);
+        } else {
+          const pageData = v1
+            ? readDataPage(values, { ...v1, num_values: numValues }, valueDecoder)
+            : readDataPageV2(values, {
+                ...header, uncompressed_page_size: values.length, data_page_header_v2: {
+                  ...v2!, num_values: numValues, num_nulls: 0, is_compressed: false,
+                  repetition_levels_byte_length: 0, definition_levels_byte_length: 0,
+                },
+              }, valueDecoder);
+          decoded = pageData.dataPage.slice(first, last);
+          if (encoding.endsWith('_DICTIONARY')) {
+            if (!dictionary) {
+              const dict = dictionaryPage ?? await readPageAt(chunkStart, dataOffset > chunkStart ? dataOffset : chunkEnd);
+              if (dict.header.type !== 'DICTIONARY_PAGE') incomplete('dictionary is missing');
+              await readDictionary(dict.header, dict.body);
+            }
+            decoded = convertWithDictionary(decoded, dictionary, encoding, decoder);
+          }
+          // Copy retained byte arrays so a tiny result cannot pin an entire page.
+          if (Array.isArray(decoded)) {
+            decoded = decoded.map((value) => {
+              if (!(value instanceof Uint8Array)) return value;
+              limit.retain(value.length * 2);
+              return value.slice();
+            });
+          }
+        }
+        decoded = convert(decoded, decoder);
+      }
+
+      const assembled = assembleLists(
+        output, definitions.slice(selected.from, selected.to), repetitions.slice(selected.from, selected.to),
+        decoded, decoder.schemaPath,
+      );
+      if (assembled !== output) {
+        for (const value of assembled) output.push(value);
+      }
+    }
+    if (selected.done) break;
+  }
+
+  if (output.length !== end - start) incomplete('column does not cover the requested rows');
+  return output;
+}
+
+export async function readParquetWindow(
+  read: ReadRange, group: FileMetaData['row_groups'][number], tree: SchemaTree,
+  columns: readonly string[], start: number, end: number, parsers: Partial<ParquetParsers>,
+  limit: ParquetWindowBudget, remainingFetchBytes: () => number = () => Infinity,
+): Promise<Record<string, unknown>[]> {
+  try {
+    const requested = new Set(columns);
+    const allParsers = { ...DEFAULT_PARSERS, ...parsers };
+    const leaves = group.columns.filter((column) => {
+      const root = column.meta_data?.path_in_schema[0];
+      return root !== undefined && requested.has(root);
+    });
+    const data = new Map<string, DecodedArray>();
+    for (let i = 0; i < leaves.length; i += PARALLEL_LEAVES) {
+      const columns = leaves.slice(i, i + PARALLEL_LEAVES);
+      const ranges = coalesceByteRanges(columns.flatMap(pageRange), 0, SMALL_PAGE_RANGE);
+      let remaining = remainingFetchBytes();
+      const prefetch = ranges.filter(({ startByte, endByte }) => {
+        const length = endByte - startByte;
+        if (length > remaining) return false;
+        remaining -= length;
+        return true;
+      });
+      const staged = await Promise.all(prefetch.map(async ({ startByte, endByte }) => ({
+        startByte, endByte, bytes: await read(startByte, endByte - startByte),
+      })));
+      const readPageRange: ReadRange = (start, length) => {
+        const span = staged.find(({ startByte, endByte }) => startByte <= start && start + length <= endByte);
+        return span ? Promise.resolve(span.bytes.subarray(start - span.startByte, start - span.startByte + length))
+          : read(start, length);
+      };
+      const batch = await Promise.allSettled(columns.map(async (column) => {
+        const { path_in_schema: pathInSchema, codec, type } = column.meta_data!;
+        const schemaPath = getTreePath(tree, pathInSchema);
+        const element = schemaPath.at(-1)!.element;
+        const values = await readLeaf(readPageRange, column, {
+          pathInSchema, element, schemaPath, type, codec, parsers: allParsers, compressors: parquetCompressors, utf8: false,
+        }, start, end, limit);
+        data.set(pathInSchema.join('.'), values);
+      }));
+      for (const result of batch) {
+        if (result.status === 'rejected') throw result.reason;
+      }
+    }
+
+    const rows: Record<string, unknown>[] = Array.from({ length: end - start }, () => ({}));
+    for (const node of tree.children) {
+      const name = node.element.name;
+      if (!requested.has(name)) continue;
+      if (node.children.length) assembleNested(data, node, allParsers);
+      const values = data.get(name);
+      if (!values) incomplete('column is missing');
+      for (let i = 0; i < rows.length; i++) {
+        Object.defineProperty(rows[i], name, { value: values[i], enumerable: true });
+      }
+    }
+    return rows;
+  } catch (error) {
+    if (error instanceof ViewerError) throw error;
+    incomplete('window could not be decoded');
+  }
+}

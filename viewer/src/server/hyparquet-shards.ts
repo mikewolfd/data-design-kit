@@ -1,6 +1,6 @@
 import type { FieldPath } from '../domain/types';
 import {
-  parquetMetadataAsync,
+  parquetMetadata,
   parquetReadObjects,
   parquetSchema,
   type AsyncBuffer,
@@ -10,9 +10,10 @@ import {
   type SchemaElement,
   type SchemaTree,
 } from 'hyparquet';
-import { compressors } from 'hyparquet-compressors';
+import { parquetCompressors } from './parquet-compressors';
 import type { ExactObject, ExactValue } from '../domain/types';
 import type { ObjectByteStorePort } from './ports';
+import { ParquetWindowBudget, readParquetWindow } from './parquet-window';
 import { columnUse, markExactScalar, type ColumnKind } from './read-disclosure';
 import { fail, sha256HexWeb, ViewerError } from './shared';
 
@@ -77,6 +78,7 @@ export interface RemoteReadTelemetry {
   rowGroupsPruned: number;
   pagesScanned: number;
   pagesPruned: number;
+  uncompressedPageBytes?: number;
   shardsRead: number;
 }
 
@@ -602,14 +604,29 @@ interface RangeReaderSession {
   fileSize: number;
   etag: string;
   initTail(): Promise<{ tailBuf: Uint8Array; tailStart: number }>;
-  readRange(start: number, length: number): Promise<Uint8Array>;
+  readRange(start: number, length: number, cache?: boolean): Promise<Uint8Array>;
   asAsyncBuffer(): AsyncBuffer;
+}
+
+async function readWindowRange(
+  session: RangeReaderSession, tail: Uint8Array | undefined, start: number, length: number,
+): Promise<Uint8Array> {
+  const bytesBeforeTail = session.fileSize - (tail?.length ?? 0) - start;
+  if (!tail || bytesBeforeTail <= 0 || bytesBeforeTail >= length) {
+    return session.readRange(start, length, false);
+  }
+  const prefix = await session.readRange(start, bytesBeforeTail, false);
+  const bytes = new Uint8Array(length);
+  bytes.set(prefix);
+  bytes.set(tail.subarray(0, length - bytesBeforeTail), bytesBeforeTail);
+  return bytes;
 }
 
 class HttpRangeSession implements RangeReaderSession {
   private spans: { start: number; endExcl: number; buf: Uint8Array }[] = [];
   rangeRequests = 0;
   bytesFetched = 0;
+  private pendingBytes = 0;
   fileSize = 0;
   etag = '';
   private readonly pinnedEtagNorm: string | undefined;
@@ -643,7 +660,7 @@ class HttpRangeSession implements RangeReaderSession {
     if (this.rangeRequests >= this.maxRequests) {
       throw new ViewerError('remote_budget', 'Remote Parquet Range request limit reached.', 409);
     }
-    if (this.bytesFetched + nextBytes > this.maxBytesFetched) {
+    if (this.bytesFetched + this.pendingBytes + nextBytes > this.maxBytesFetched) {
       throw new ViewerError('remote_budget', 'Remote Parquet byte fetch limit reached.', 413);
     }
   }
@@ -681,6 +698,15 @@ class HttpRangeSession implements RangeReaderSession {
     const reqLen = endIncl - start + 1;
     this.checkLimits(reqLen);
     this.rangeRequests++;
+    this.pendingBytes += reqLen;
+    try {
+      return await this.fetchRange(start, endIncl, reqLen);
+    } finally {
+      this.pendingBytes -= reqLen;
+    }
+  }
+
+  private async fetchRange(start: number, endIncl: number, reqLen: number): Promise<{ body: Uint8Array; totalSize: number }> {
     let resp: Response;
     const remaining = Math.max(50, this.deadline - Date.now());
     const ctrl = new AbortController();
@@ -751,7 +777,6 @@ class HttpRangeSession implements RangeReaderSession {
       throw new ViewerError('integrity_mismatch', 'Remote Parquet byte size disagrees with catalog pin.', 409);
     }
     this.bytesFetched += body.length;
-    this.spans.push({ start, endExcl: start + body.length, buf: body });
     return { body, totalSize };
   }
 
@@ -795,10 +820,11 @@ class HttpRangeSession implements RangeReaderSession {
     const tailLen = Math.min(16384, total);
     const tailStart = total - tailLen;
     const { body } = await this.httpRange(tailStart, total - 1);
+    this.spans.push({ start: tailStart, endExcl: total, buf: body });
     return { tailBuf: body, tailStart };
   }
 
-  async readRange(start: number, length: number): Promise<Uint8Array> {
+  async readRange(start: number, length: number, cache = true): Promise<Uint8Array> {
     if (length <= 0) return new Uint8Array(0);
     const endExcl = Math.min(this.fileSize, start + length);
     for (const sp of this.spans) {
@@ -807,6 +833,7 @@ class HttpRangeSession implements RangeReaderSession {
       }
     }
     const { body } = await this.httpRange(start, endExcl - 1);
+    if (cache) this.spans.push({ start, endExcl, buf: body });
     return body;
   }
 
@@ -829,6 +856,7 @@ class ObjectStoreRangeSession implements RangeReaderSession {
   private spans: { start: number; endExcl: number; buf: Uint8Array }[] = [];
   rangeRequests = 0;
   bytesFetched = 0;
+  private pendingBytes = 0;
   fileSize = 0;
   etag = '';
   private ifMatchRaw: string | undefined;
@@ -859,7 +887,7 @@ class ObjectStoreRangeSession implements RangeReaderSession {
     if (this.rangeRequests >= this.maxRequests) {
       throw new ViewerError('remote_budget', 'Object-store Range request limit reached.', 409);
     }
-    if (this.bytesFetched + nextBytes > this.maxBytesFetched) {
+    if (this.bytesFetched + this.pendingBytes + nextBytes > this.maxBytesFetched) {
       throw new ViewerError('remote_budget', 'Object-store byte fetch limit reached.', 413);
     }
   }
@@ -894,7 +922,7 @@ class ObjectStoreRangeSession implements RangeReaderSession {
     return { tailBuf, tailStart };
   }
 
-  async readRange(start: number, length: number): Promise<Uint8Array> {
+  async readRange(start: number, length: number, cache = true): Promise<Uint8Array> {
     if (length <= 0) return new Uint8Array(0);
     const endExcl = Math.min(this.fileSize, start + length);
     const actualLen = endExcl - start;
@@ -905,15 +933,20 @@ class ObjectStoreRangeSession implements RangeReaderSession {
     }
     this.checkLimits(actualLen);
     this.rangeRequests++;
-    const buf = await this.store.getBytes(this.key, {
-      offset: start,
-      length: actualLen,
-      ifMatch: this.ifMatchRaw,
-      signal: this.signal,
-    });
-    this.bytesFetched += buf.byteLength;
-    this.spans.push({ start, endExcl: start + buf.byteLength, buf });
-    return buf;
+    this.pendingBytes += actualLen;
+    try {
+      const buf = await this.store.getBytes(this.key, {
+        offset: start,
+        length: actualLen,
+        ifMatch: this.ifMatchRaw,
+        signal: this.signal,
+      });
+      this.bytesFetched += buf.byteLength;
+      if (cache) this.spans.push({ start, endExcl: start + buf.byteLength, buf });
+      return buf;
+    } finally {
+      this.pendingBytes -= actualLen;
+    }
   }
 
   asAsyncBuffer(): AsyncBuffer {
@@ -1143,6 +1176,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
   let skippedBeforeWindow = 0;
   const sortedMode = sort.length > 0;
   const unfilteredSliceMode = filters.length === 0 && sort.length === 0 && !options.pointLookup;
+  const windowBudget = new ParquetWindowBudget(telemetry);
   const sortTopK = offset + options.limit + 1;
 
   const trimSortedCandidates = () => {
@@ -1152,7 +1186,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
     }
   };
 
-  const maxReq = options.maxRequests ?? 64;
+  const maxReq = options.maxRequests ?? (unfilteredSliceMode ? 512 : 64);
   const maxBytes = options.maxBytesFetched ?? 32 * 1024 * 1024;
 
   try {
@@ -1230,15 +1264,19 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
         if (footerLen <= 0 || footerStart < 4) {
           throw new ViewerError('remote_incomplete', 'Remote Parquet footer length is invalid.', 409);
         }
-        const footerAndTrailer = await session.readRange(footerStart, footerLen + 8);
+        const footerBytes = footerLen + 8;
+        let footerAndTrailer = tailBuf.subarray(Math.max(0, tailBuf.length - footerBytes));
+        if (footerBytes > tailBuf.length) {
+          const prefix = await session.readRange(footerStart, footerBytes - tailBuf.length, false);
+          footerAndTrailer = new Uint8Array(footerBytes);
+          footerAndTrailer.set(prefix);
+          footerAndTrailer.set(tailBuf, prefix.length);
+        }
         const footerOnlySha = await sha256HexWeb(footerAndTrailer.subarray(0, footerLen));
         const footerTrailerSha = await sha256HexWeb(footerAndTrailer);
         verifyFooterPin(expectedFooterSha256, footerOnlySha, footerTrailerSha);
 
-        const asyncBuf = session.asAsyncBuffer();
-        const metadata = await parquetMetadataAsync(asyncBuf, {
-          initialFetchSize: Math.min(session.fileSize, Math.max(16384, footerLen + 8)),
-        });
+        const metadata = parquetMetadata(footerAndTrailer);
         const rawMetadata = buildLosslessReadMetadata(metadata);
         const schemaTree = parquetSchema(metadata);
         telemetry.shardsRead++;
@@ -1340,7 +1378,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
           ? Math.min(rgRowEnd, effectiveRowStart + remainingNeeded)
           : rgRowEnd;
 
-        if (filters.length === 0 && physicalNeededCols.length > 0) {
+        if (!unfilteredSliceMode && filters.length === 0 && physicalNeededCols.length > 0) {
           await prefetchRowGroupSpans(
             session,
             rg,
@@ -1359,12 +1397,21 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
           }
           rawRows = Array.from({ length: rowCount }, () => ({}));
           telemetry.rowGroupsScanned++;
+        } else if (unfilteredSliceMode) {
+          rawRows = await readParquetWindow(
+            (start, length) => readWindowRange(session, tailBuf, start, length),
+            rg, rawMetadata === metadata ? schemaTree : parquetSchema(rawMetadata),
+            physicalNeededCols, startLocalIdx, effectiveRowEnd - rgRowStart,
+            EXACT_PARQUET_PARSERS, windowBudget,
+            () => maxBytes - telemetry.bytesFetched - session.bytesFetched,
+          );
+          telemetry.rowGroupsScanned++;
         } else {
           let rgPagesScanned = 0;
           rawRows = await parquetReadObjects({
             file: asyncBuf,
             metadata: rawMetadata,
-            compressors,
+            compressors: parquetCompressors,
             utf8: false,
             parsers: EXACT_PARQUET_PARSERS,
             columns: physicalNeededCols,
