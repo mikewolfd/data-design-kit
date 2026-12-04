@@ -21,8 +21,6 @@ test('the built Cloudflare Worker serves GET /api/catalogs', async () => {
     local: true,
     persist: false,
     logLevel: 'error',
-    // The pinned local workerd predates this flag. This route makes no outbound fetches.
-    compatibilityFlags: config.compatibility_flags.filter((flag: string) => flag !== 'fetch_redirect_error'),
     experimental: { disableExperimentalWarning: true, disableDevRegistry: true, watch: false },
   });
   try {

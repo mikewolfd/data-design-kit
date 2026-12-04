@@ -128,7 +128,7 @@ export class SereneDbSearchClient implements SearchEnginePort {
       headers: this.buildHeaders(payload !== undefined),
       body: payload !== undefined ? JSON.stringify(payload) : undefined,
       // Refuse redirects so Bearer / CF-Access headers never leave the configured Droplet/Tunnel origin
-      redirect: 'error',
+      redirect: 'manual',
       signal,
     };
 

@@ -353,7 +353,7 @@ test('SereneDbSearchClient handles remote Droplet HTTPS + CF-Access headers, 409
   assert.equal(headers.authorization, 'Bearer super-secret-bearer-token-999');
   assert.equal(headers['cf-access-client-id'], 'cf-client-id-abc');
   assert.equal(headers['cf-access-client-secret'], 'cf-client-secret-xyz');
-  assert.equal(seenRequests[0]!.init.redirect, 'error');
+  assert.equal(seenRequests[0]!.init.redirect, 'manual');
 
   // Verify undisclosed snippet & facet are scrubbed while compound PK locator is decoded
   const hit = res.results[0];
@@ -1984,22 +1984,30 @@ test('cold MCP lookup discovers canonical IDs without hints and verifies stale h
   }
 });
 
-test('MCP checks each matching hint and Edge retains verified IDs after snapshot eviction', async () => {
+test('MCP checks each matching hint and Edge reuses three snapshots and retains IDs after eviction', async () => {
   const catalog = roundFourFixtures().partial;
   const bucket = new MockR2Bucket();
   const stale = await mountWriterCatalog('stale', { ...catalog, id: 'urn:test:stale' }, catalog.id, undefined, bucket);
   const main = await mountWriterCatalog('main', catalog, catalog.id, undefined, bucket);
   const last = await mountWriterCatalog('last', { ...catalog, id: 'urn:test:last' }, undefined, undefined, bucket);
+  const fourth = await mountWriterCatalog('fourth', { ...catalog, id: 'urn:test:fourth' }, undefined, undefined, bucket);
   const service = new CloudflareEdgeCatalogService(
-    new CloudflareR2ObjectStore({ bucket }), [stale.registration, main.registration, last.registration], 'public', true,
+    new CloudflareR2ObjectStore({ bucket }),
+    [stale.registration, main.registration, last.registration, fourth.registration],
+    'public',
+    true,
   );
   const reply = await handleMcpRequest({
     jsonrpc: '2.0', id: 1, method: 'tools/call',
     params: { name: 'catalog_search', arguments: { catalogId: catalog.id } },
   }, { store: service, access: service as any, searchEngine: main.searchEngine }) as any;
   assert.equal(reply.result.structuredContent.status, 'succeeded');
-  await service.snapshot('last');
-  await service.snapshot('main');
+  const ids = ['stale', 'main', 'last'];
+  const snapshots = [];
+  for (const id of ids) snapshots.push(await service.snapshot(id));
+  for (const [index, id] of ids.entries())
+    assert.strictEqual(await service.snapshot(id), snapshots[index]);
+  await service.snapshot('fourth');
   const entry = (await service.list()).catalogs.find(({ id }) => id === 'stale');
   assert.equal(entry.admission, 'not_loaded');
   assert.equal(entry.catalogId, 'urn:test:stale');

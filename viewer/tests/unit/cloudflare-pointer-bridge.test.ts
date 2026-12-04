@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
@@ -9,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import type { CatalogSnapshot } from '../../src/domain/types';
 import { CatalogStore } from '../../src/server/catalog-store';
 import {
+  CloudflareEdgeCatalogService,
   CloudflareR2ObjectStore,
   EdgeViewerError,
   parseCloudflareRegistrations,
@@ -38,6 +40,7 @@ async function buildPointerBundleFixtures(
   relDir: string,
   title: string,
   catalogIdSuffix: string,
+  reportPadding = 0,
 ): Promise<PointerBundleFixtures> {
   const wsDir = resolve(VIEWER_ROOT, 'fixtures/watershed');
   const catalogDoc = JSON.parse(readFileSync(resolve(wsDir, 'catalog.ddk.json'), 'utf8'));
@@ -47,7 +50,7 @@ async function buildPointerBundleFixtures(
   catalogDoc.id = `${catalogDoc.id}:${catalogIdSuffix}`;
   catalogDoc.project = { ...(catalogDoc.project ?? {}), id: title };
   const catalogBytes = utf8.encode(JSON.stringify(catalogDoc));
-  const reportBytes = utf8.encode(JSON.stringify(reportDoc));
+  const reportBytes = utf8.encode(JSON.stringify(reportDoc) + ' '.repeat(reportPadding));
   const catalogSha = await sha256HexWeb(catalogBytes);
   const reportSha = await sha256HexWeb(reportBytes);
 
@@ -92,6 +95,54 @@ async function buildPointerBundleFixtures(
   ]);
   return { files, catalogSha, lockSha, manifestSha };
 }
+
+test('the edge cache keeps three small snapshots and admits an oversized snapshot by itself', async () => {
+  const ids = ['first', 'second', 'third', 'oversized'];
+  const files = new Map<string, Uint8Array>();
+  const registrations = [];
+  for (const id of ids) {
+    const fixture = await buildPointerBundleFixtures(id, id, id, id === 'oversized' ? 12 * 1024 * 1024 : 0);
+    for (const [path, bytes] of fixture.files) files.set(path, bytes);
+    registrations.push({ id, prefix: `${id}/catalog`, lockSha256: fixture.lockSha });
+  }
+  const service = new CloudflareEdgeCatalogService(new CloudflareR2ObjectStore({
+    publicBaseUrl: 'https://edge-r2.example.org',
+    fetchImpl: async (input) => {
+      const bytes = files.get(new URL(String(input)).pathname.slice(1));
+      return bytes ? new Response(bytes as unknown as BodyInit) : new Response(null, { status: 404 });
+    },
+  }), registrations);
+
+  const first = await service.snapshot('first');
+  await service.snapshot('second');
+  await service.snapshot('third');
+  assert.equal(await service.snapshot('first'), first);
+
+  const oversized = await service.snapshot('oversized');
+  assert.equal(await service.snapshot('oversized'), oversized);
+  assert.notEqual(await service.snapshot('first'), first);
+  assert.notEqual(await service.snapshot('oversized'), oversized);
+});
+
+test('public object-store GET and HEAD refuse redirects without making a second request', async () => {
+  const requests: string[] = [];
+  const server = http.createServer((req, res) => {
+    requests.push(`${req.method} ${req.url}`);
+    if (req.url === '/object') res.writeHead(307, { Location: '/redirected' }).end();
+    else res.writeHead(200).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const { port } = server.address() as { port: number };
+    const store = new CloudflareR2ObjectStore({ publicBaseUrl: `http://127.0.0.1:${port}` });
+    for (const request of [() => store.getBytes('object'), () => store.head('object')])
+      await assert.rejects(request, { code: 'storage_error', status: 502 });
+    assert.deepEqual(requests, ['GET /object', 'HEAD /object']);
+  } finally {
+    server.close();
+  }
+});
 
 test('CloudflareR2ObjectStore and HttpRangeSession send explicit ddk-viewer/0.1 User-Agent on HEAD and GET', async () => {
   const seenStoreHeaders: Array<{ method: string; ua: string | null }> = [];

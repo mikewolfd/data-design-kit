@@ -1,7 +1,9 @@
 import { isLosslessNumber, LosslessNumber, parse, stringify } from 'lossless-json';
+import { visit } from 'jsonc-parser';
 import type { EscapedObject, ExactNumber, ExactValue } from './types';
 
 const JSON_NUMBER = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
+const JSON_INTEGER = /^-?(?:0|[1-9]\d*)$/;
 const FORBIDDEN = new Set(['__proto__', 'prototype', 'constructor']);
 export const isObject = (value: unknown): value is Record<string, any> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -32,30 +34,28 @@ export function validNumber(value: string): boolean {
 }
 
 /** Numeric lexemes remain exact. Literal source tag objects use an escaped entry list. */
-function parseSafe(text: string, mode: 'data' | 'metadata' | 'request'): any {
+function parseSafe(text: string, mode: 'data' | 'request'): any {
   const parsed = parse(text, null, {
     onDuplicateKey: ({ key }) => {
       throw new Error(`Duplicate JSON key: ${key}`);
     },
   });
-  const maxNodes = mode === 'metadata' ? 2_000_000 : 300_000;
-  const maxString = mode === 'metadata' ? 4_000_000 : 1_000_000;
   let nodes = 0;
   const visit = (value: any, depth: number): any => {
-    if (++nodes > maxNodes || depth > 48)
+    if (++nodes > 300_000 || depth > 48)
       throw new Error('JSON structure exceeds the supported budget.');
     if (isLosslessNumber(value)) {
       if (!validNumber(value.value))
         throw new Error('Numeric value exceeds the exact-value budget.');
       if (
         mode !== 'data' &&
-        /^-?(?:0|[1-9]\d*)$/.test(value.value) &&
+        JSON_INTEGER.test(value.value) &&
         Number.isSafeInteger(Number(value.value))
       )
         return Number(value.value);
       return { $number: value.value };
     }
-    if (typeof value === 'string' && value.length > maxString)
+    if (typeof value === 'string' && value.length > 1_000_000)
       throw new Error('JSON string exceeds the supported budget.');
     if (Array.isArray(value)) return value.map((item) => visit(item, depth + 1));
     if (isObject(value)) {
@@ -77,8 +77,60 @@ function parseSafe(text: string, mode: 'data' | 'metadata' | 'request'): any {
   return visit(parsed, 0);
 }
 export const parseExactData = (text: string): ExactValue => parseSafe(text, 'data');
-export const parseMetadata = (text: string): any => parseSafe(text, 'metadata');
 export const parseRequest = (text: string): any => parseSafe(text, 'request');
+
+/** Build the final metadata tree directly, using source text for exact numbers. */
+export function parseMetadata(text: string): any {
+  const containers: Array<Record<string, unknown> | unknown[]> = [];
+  let result: unknown;
+  let key = '';
+  let nodes = 0;
+  function append(value: unknown) {
+    if (++nodes > 2_000_000 || containers.length > 48)
+      throw new Error('JSON structure exceeds the supported budget.');
+    const parent = containers.at(-1);
+    if (Array.isArray(parent)) parent.push(value);
+    else if (parent) parent[key] = value;
+    else result = value;
+  }
+  function open(value: Record<string, unknown> | unknown[]) {
+    append(value);
+    containers.push(value);
+  }
+  visit(text, {
+    onObjectBegin: () => open(Object.create(null)),
+    onObjectProperty(property) {
+      if (Object.hasOwn(containers.at(-1)!, property))
+        throw new Error(`Duplicate JSON key: ${property}`);
+      key = property;
+    },
+    onObjectEnd() {
+      const value = containers.pop() as Record<string, unknown>;
+      if (Object.hasOwn(value, '$number') || Object.hasOwn(value, '$object')) {
+        const entries = Object.entries(value);
+        for (const [name] of entries) delete value[name];
+        value.$object = entries;
+      }
+    },
+    onArrayBegin: () => open([]),
+    onArrayEnd: () => { containers.pop(); },
+    onLiteralValue(value: unknown, offset, length) {
+      if (typeof value === 'number') {
+        const source = text.slice(offset, offset + length);
+        if (!validNumber(source)) throw new Error('Numeric value exceeds the exact-value budget.');
+        if (!Number.isSafeInteger(value) || !JSON_INTEGER.test(source))
+          value = { $number: source };
+      } else if (typeof value === 'string' && value.length > 4_000_000) {
+        throw new Error('JSON string exceeds the supported budget.');
+      }
+      append(value);
+    },
+    onError(_code, offset) {
+      throw new SyntaxError(`Invalid JSON at position ${offset}`);
+    },
+  }, { disallowComments: true });
+  return result;
+}
 
 export function exactStringify(value: unknown, space: number | string = 2, canonicalNumbers = false): string {
   const decode = (item: any): any => {

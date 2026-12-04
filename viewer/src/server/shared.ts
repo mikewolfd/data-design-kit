@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { READ_REQUEST_BYTES } from '../domain/read-limits';
 import {
   exactObjectEntries,
@@ -337,7 +338,7 @@ export async function readBoundedBody(
 }
 
 export function resultBudget<T>(result: T): T {
-  if (new TextEncoder().encode(JSON.stringify(result)).byteLength > LIMITS.resultBytes)
+  if (Buffer.byteLength(JSON.stringify(result) ?? '') > LIMITS.resultBytes)
     fail(
       'result_budget',
       'The result exceeds the supported response byte budget. Request fewer rows.',
@@ -427,7 +428,7 @@ export async function loadCrossStackOntologyData(
 
     const snapshots: OntologySnapshotInput[] = [];
     let inputBytes = 0;
-    const encodedSize = (value: unknown) => new TextEncoder().encode(exactStringify(value, 0, true)).byteLength;
+    const encodedSize = (value: unknown) => Buffer.byteLength(exactStringify(value, 0, true));
     const chargeInput = (value: unknown) => {
       checkWork();
       inputBytes += encodedSize(value) + 1;

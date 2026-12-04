@@ -83,7 +83,7 @@ export class DigitalOceanDropletSearchHost implements SearchHostPort {
           accept: 'application/json',
           authorization: `Bearer ${this.apiToken}`,
         },
-        redirect: 'error',
+        redirect: 'manual',
         signal: mergedSignal,
       });
     } catch (err: any) {
