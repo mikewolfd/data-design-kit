@@ -38,3 +38,13 @@ Each referenced finding has an owner or a recorded disposition backed by its rel
 **2026-12-04T09:07:56Z**
 
 Astra B3 outside export. Review declared physical array and JSON classification in other consumers of the shared classifier when addressing Sol 8 and Astra N1.
+
+**2026-12-06T04:17:00Z**
+
+Non-blocked Round 8 items shipped & live-verified on `origin/main` (`09019e6`, `262c9dd`, `c0eab40`; `ddk-viewer` version `469a7ded-8763-4c76-b0b3-33b685976bc3`):
+
+- **Done — Sol 9 / Astra W1:** Canonical discovery probe progression advances past repeated failed probes (`viewer/src/lib/discovery.ts`).
+- **Done — Sol 10 / Astra W3:** Strict integral decimal and exponent parsing parity across Python (`src/ddk/catalog_access.py`) and Viewer (`viewer/src/server/hyparquet-shards.ts`). Live-verified on `congressional-tech` `meetings.event_id`: `"100031.0"` -> HTTP 200 (1 row), `"1e5"` -> HTTP 200, `"100031.5"` -> HTTP 400 `invalid_parameters`, `""` -> HTTP 400 `invalid_parameters`.
+- **Done — Sol 11:** Scoped read-preset IDs preserved in Viewer selection and fallback payloads (`viewer/src/domain/read-presets.ts`).
+- **Done — Sol 12 / Astra N1 / B3:** Single declared column-kind classifier `definedColumnKind` in `viewer/src/domain/read-presets.ts` with `isCompositeDeclaredField` derived directly from it and re-exported by `viewer/src/domain/read-disclosure.ts`; redundant derivation label case removed and ontology registration set reused.
+- **Remaining (keeps ticket open):** Sol 1 / Astra W2 (`ss-4amj`, blocked upstream on SpicyEngine), Sol 2 / Astra B4 (`ss-yocj`, blocked upstream on SpicyEngine), Sol 5 / Astra W4, Sol 7, and Sol 8.
