@@ -420,6 +420,8 @@ export type CatalogSnapshot = CatalogSummary & {
     sql?: boolean;
     evidence?: boolean;
     search?: boolean;
+    rowAction?: boolean;
+    rowActionKinds?: readonly string[];
     readDatasetIds?: readonly string[];
     queryRecipeIds?: readonly string[];
     description?: string;

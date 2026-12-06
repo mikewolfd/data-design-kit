@@ -1,3 +1,4 @@
+import { catalogRouteMetadata } from './catalog-routes';
 import { resolveEffectiveSearchSources } from '../domain/search-source';
 import type { CatalogSnapshot } from '../domain/types';
 import { loadImpact } from './impact';
@@ -24,22 +25,27 @@ export class NodeLocalCatalogService implements CatalogServicePort {
       }
     }
     return {
-      catalogs: base.catalogs,
+      catalogs: base.catalogs.map((catalog) => {
+        const cached = store.cachedSnapshot(catalog.id);
+        return cached ? { ...catalog, ...catalogRouteMetadata(this.withSearch(access.withCapabilities(cached))) } : catalog;
+      }),
       unavailable: [...unavailableMap.values()],
     };
   }
 
   async snapshot(id: string, signal?: AbortSignal): Promise<CatalogSnapshot> {
-    const snap = await access.snapshot(id, signal);
-    if (!this.searchEngine?.isConfigured()) {
-      return snap;
-    }
-    const searchEnabled = resolveEffectiveSearchSources(snap, snap.audience).targets.size > 0;
+    return this.withSearch(await access.snapshot(id, signal));
+  }
+
+  private withSearch(snap: CatalogSnapshot): CatalogSnapshot {
+    const searchEnabled = Boolean(this.searchEngine?.isConfigured()) &&
+      resolveEffectiveSearchSources(snap, snap.audience).targets.size > 0;
     return {
       ...snap,
       capabilities: {
         ...snap.capabilities,
         search: searchEnabled,
+        rowAction: snap.capabilities.read || snap.capabilities.query,
       },
     };
   }

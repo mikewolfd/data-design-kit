@@ -596,6 +596,9 @@ export class CatalogStore {
   async snapshot(id: string, signal?: AbortSignal): Promise<CatalogSnapshot> {
     return (await this.load(id, undefined, signal)).snapshot;
   }
+  cachedSnapshot(id: string): CatalogSnapshot | undefined {
+    return this.parsed.get(id)?.snapshot;
+  }
   verifiedCatalogId(id: string): string | undefined {
     return this.knownCatalogIds.get(id);
   }

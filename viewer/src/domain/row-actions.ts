@@ -18,7 +18,7 @@
  * 3. Outcome classification (singular, multiple, missing, unresolved, interrupted, withheld, refused).
  */
 
-import { exactObjectField, isExactNumber } from './exact';
+import { compareExactNumbers, decodeExactBinary, decodeHexBytes, encodeBase64Bytes, exactObjectField, isExactNumber } from './exact';
 import type { ExactObject } from './types';
 
 export { isExactNumber };
@@ -26,10 +26,10 @@ export { isExactNumber };
 export const MAX_SAFE_INTEGER = 9007199254740991; // 2^53 - 1
 export const MIN_SAFE_INTEGER = -9007199254740991;
 
-export const SUPPORTED_PARAMETER_TYPES = ['integer', 'number', 'string', 'date', 'boolean'] as const;
+export const SUPPORTED_PARAMETER_TYPES = ['integer', 'number', 'string', 'date', 'boolean', 'binary'] as const;
 export type ParameterType = (typeof SUPPORTED_PARAMETER_TYPES)[number];
 
-export const SUPPORTED_ACTION_KINDS = ['inspect_row', 'related_rows', 'open_source_witness', 'explain_join'] as const;
+export const SUPPORTED_ACTION_KINDS = ['inspect_row', 'follow_relationship', 'related_rows', 'open_source_witness', 'explain_join'] as const;
 export type ActionKind = (typeof SUPPORTED_ACTION_KINDS)[number];
 
 export const SUPPORTED_LOCATOR_KINDS = [
@@ -523,7 +523,7 @@ export class JoinExplanation {
 
 export interface RowActionWhenDiscriminator {
   field: string;
-  equals: string | number | boolean;
+  equals: string | number | boolean | { readonly $number: string };
 }
 
 export function matchesWhenDiscriminator(
@@ -534,10 +534,16 @@ export function matchesWhenDiscriminator(
   const actual = exactObjectField(rowValues, when.field);
   if (actual === undefined || actual === null) return false;
   if (isExactNumber(actual)) {
+    if (isExactNumber(when.equals)) {
+      return compareExactNumbers(actual.$number, when.equals.$number) === 0;
+    }
     if (typeof when.equals === 'number') {
       return actual.$number === String(when.equals) || Number(actual.$number) === when.equals;
     }
     return actual.$number === String(when.equals);
+  }
+  if (isExactNumber(when.equals)) {
+    return typeof actual === 'number' && Number(when.equals.$number) === actual;
   }
   return actual === when.equals;
 }
@@ -551,6 +557,7 @@ export interface RowActionDefinitionInit {
   compositeScopes?: readonly (CompositeScopeRequirement | CompositeScopeRequirementInit)[];
   when?: RowActionWhenDiscriminator;
   recipeId?: string;
+  relationshipId?: string;
   sourceUri?: string;
   sourceVersion?: string;
   contentDigest?: string;
@@ -567,6 +574,7 @@ export class RowActionDefinition {
   readonly compositeScopes: readonly CompositeScopeRequirement[];
   readonly when?: RowActionWhenDiscriminator;
   readonly recipeId?: string;
+  readonly relationshipId?: string;
   readonly sourceUri?: string;
   readonly sourceVersion?: string;
   readonly contentDigest?: string;
@@ -638,6 +646,7 @@ export class RowActionDefinition {
       ? { field: init.when.field.trim(), equals: init.when.equals }
       : undefined;
     this.recipeId = init.recipeId;
+    this.relationshipId = init.relationshipId;
     this.sourceUri = init.sourceUri;
     this.sourceVersion = init.sourceVersion;
     this.contentDigest = init.contentDigest;
@@ -658,6 +667,7 @@ export class RowActionDefinition {
       parameters: this.parameters.map((p) => p.toJSON()),
       compositeScopes: this.compositeScopes.map((c) => c.toJSON()),
       ...(this.when ? { when: { ...this.when } } : {}),
+      ...(this.relationshipId ? { relationshipId: this.relationshipId } : {}),
       ...(this.recipeId ? { recipeId: this.recipeId } : {}),
       ...(this.sourceUri ? { sourceUri: this.sourceUri } : {}),
       ...(this.sourceVersion ? { sourceVersion: this.sourceVersion } : {}),
@@ -809,6 +819,18 @@ export function bindRowActionParameters(
 }
 
 function coerceAndValidateParameter(name: string, expectedType: ParameterType, value: unknown): unknown {
+  if (expectedType === 'binary') {
+    if (decodeExactBinary(value)) return value;
+    if (typeof value === 'string') {
+      const hex = decodeHexBytes(value);
+      if (hex) {
+        return { type: 'binary', encoding: 'base64', value: encodeBase64Bytes(hex) };
+      }
+    }
+    throw new ExactTypeMismatchError(
+      'ACTION-PARAM-TYPE-MISMATCH', `Parameter ${name} expected an exact binary value or hex key.`,
+    );
+  }
   if (expectedType === 'string') {
     if (typeof value !== 'string') {
       throw new ExactTypeMismatchError(

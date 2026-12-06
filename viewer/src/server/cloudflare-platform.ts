@@ -1,3 +1,6 @@
+import { prepareRowAction, readRowAction } from './row-action-read';
+import { RowActionOutcome } from '../domain/row-actions';
+import { catalogRouteMetadata } from './catalog-routes';
 import { enforceReadDisclosure, omitExactColumns, projectExactRowByFieldPaths } from './read-disclosure';
 import { parseSearchSourceTarget, resolveEffectiveSearchSources, SOURCE_ID_RE } from '../domain/search-source';
 import { isObject, parseMetadata } from '../domain/exact';
@@ -9,6 +12,8 @@ import type {
   CatalogReport,
   CatalogSnapshot,
   ExactBinding,
+  ExactObject,
+  ReadResult,
   SearchSourceMapTarget,
 } from '../domain/types';
 import {
@@ -326,6 +331,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
           mode: 'application' as const,
           audience: cached?.audience ?? reg.audience ?? this.defaultAudience,
           admission: cached ? ('admitted' as const) : ('not_loaded' as const),
+          ...(cached ? catalogRouteMetadata(cached) : {}),
         };
       });
     return { catalogs, unavailable: [] };
@@ -559,7 +565,9 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         structuredRead: true,
         query: false,
         search: searchEnabled,
-      } as any,
+        rowAction: true,
+        rowActionKinds: ['inspect_row', 'follow_relationship'],
+      },
       definitions: (ext[ASSEMBLY_EXT]?.datasetDefinitions ?? {}) as Record<string, CatalogField>,
       ...(searchSourceMap ? { searchSourceMap } : {}),
       ...(sourceGaps ? { sourceGaps } : {}),
@@ -653,7 +661,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
   }
 
   /** Unified edge Parquet reader delegating to Web-Standard `queryRemoteParquetShards()`. */
-  async read(body: unknown): Promise<unknown> {
+  async read(body: unknown): Promise<ReadResult & { outcome?: string }> {
     if (!isObject(body) || typeof body.catalogId !== 'string') {
       throw new EdgeViewerError('invalid_request', 'Read request requires catalogId.', 400);
     }
@@ -890,6 +898,30 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         details: out.telemetry as unknown as Record<string, any>,
       },
       ...(checked.release ? { release: checked.release } : {}),
+    });
+  }
+
+  async rowAction(request: unknown): Promise<RowActionOutcome> {
+    if (!isObject(request) || typeof request.catalogId !== 'string') {
+      throw new EdgeViewerError('invalid_request', 'Row action requires catalogId.', 400);
+    }
+    const pin = typeof request.catalogSha256 === 'string' ? request.catalogSha256 : undefined;
+    const { snapshot } = await this.loadBundle(request.catalogId, pin);
+    const row = request.row as ExactObject;
+    const prepared = prepareRowAction({ action: request.action, row, context: request.context });
+    if (prepared instanceof RowActionOutcome) return prepared;
+    if (prepared.action.kind === 'related_rows') {
+      return new RowActionOutcome({
+        status: 'refused',
+        refusalCode: 'ACTION-QUERY-UNAVAILABLE',
+        refusalReason: 'Edge cannot run recipe queries. Use catalog_read with the target dataset and disclosed key filters.',
+      });
+    }
+    const outcome = await readRowAction(snapshot, prepared, row, (input) => this.read(input));
+    return outcome ?? new RowActionOutcome({
+      status: 'refused',
+      refusalCode: 'ACTION-KIND-UNSUPPORTED',
+      refusalReason: `Edge does not support ${prepared.action.kind}.`,
     });
   }
 

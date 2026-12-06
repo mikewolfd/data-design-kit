@@ -1,5 +1,9 @@
-import { exactObjectEntries, isExactNumber, isObject } from '../domain/exact';
-import { READ_PRESET_BYTES, READ_PRESET_VALUE_BYTES } from '../domain/read-limits';
+import {
+  collectProjectExtensionValues,
+  extractLookupKeys,
+  type DeclaredLookupKey,
+  type LookupKeyCardinality,
+} from '../domain/read-presets';
 import type {
   CatalogConcept,
   CatalogDataset,
@@ -13,6 +17,16 @@ import { datasetLayer, normalizeDatasetRef, LAYER_ORDER, type LayerId } from './
 import { titleOf } from './display';
 
 export { datasetLayer, isLayerId, normalizeDatasetRef, LAYER_ORDER, type LayerId } from './dataset-layer';
+export {
+  extractLookupKeys,
+  extractReadPresets,
+  LOOKUP_KEYS_EXT,
+  type DeclaredLookupKey,
+  type LookupKeyCardinality,
+  type ReadPreset,
+  type ReadPresetFilter,
+  type ReadPresetSort,
+} from '../domain/read-presets';
 
 export type LayerMeta = {
   id: LayerId;
@@ -162,6 +176,9 @@ export type DataMapColumnPreview = {
   typeLabel: string;
   fullType: string;
   isPrimaryKey: boolean;
+  isLookupKey?: boolean;
+  lookupCardinality?: LookupKeyCardinality;
+  lookupMeaning?: string;
   required: boolean;
   description?: string;
   examples: unknown[];
@@ -278,89 +295,6 @@ type DerivationInfo = {
   recipe?: CatalogRecipe;
 };
 
-export type ReadPresetFilter = {
-  column: string;
-  op: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte' | 'in';
-  value: unknown;
-};
-
-export type ReadPresetSort = {
-  column: string;
-  direction: 'asc' | 'desc';
-};
-
-export type ReadPreset = {
-  id: string;
-  dataset: string;
-  title: string;
-  description?: string;
-  columns?: string[];
-  filters?: ReadPresetFilter[];
-  sort?: ReadPresetSort[];
-  limit?: number;
-};
-
-type ScopedExtensionValue = {
-  namespace: string;
-  value: unknown;
-};
-
-const VALID_READ_PRESET_OPS = new Set(['eq', 'ne', 'lt', 'lte', 'gt', 'gte', 'in']);
-
-function collectProjectExtensionValues(
-  snapshot: CatalogSnapshot,
-  extensionUri: string,
-): ScopedExtensionValue[] {
-  const out: ScopedExtensionValue[] = [];
-  const exts = snapshot.catalog.extensions as Record<string, unknown> | undefined;
-  const assembly = exts?.['urn:ddk:catalog:assembly'] as Record<string, unknown> | undefined;
-  const projectExtensions = Array.isArray(assembly?.projectExtensions)
-    ? (assembly.projectExtensions as Array<Record<string, unknown>>)
-    : [];
-  const rootProject = snapshot.catalog.project;
-  for (const row of projectExtensions) {
-    if (!row || typeof row !== 'object') continue;
-    const proj = row.project as Record<string, unknown> | undefined;
-    if (!proj || typeof proj !== 'object') continue;
-    if (typeof proj.id !== 'string' || typeof proj.version !== 'string') continue;
-    if (typeof row.namespace !== 'string') continue;
-    if (
-      row.namespace === '' &&
-      (proj.id !== rootProject.id || proj.version !== rootProject.version)
-    ) {
-      continue;
-    }
-    const extObj =
-      row.extensions && typeof row.extensions === 'object'
-        ? (row.extensions as Record<string, unknown>)
-        : undefined;
-    if (extObj && Object.hasOwn(extObj, extensionUri)) {
-      out.push({ namespace: row.namespace, value: extObj[extensionUri] });
-    }
-  }
-  if (exts && Object.hasOwn(exts, extensionUri)) {
-    out.push({ namespace: '', value: exts[extensionUri] });
-  }
-  return out;
-}
-
-function resolveScopedDataset(
-  snapshot: CatalogSnapshot,
-  namespace: string,
-  rawRef: string,
-): CatalogDataset | undefined {
-  const ref = rawRef.trim();
-  if (!ref) return undefined;
-  if (!namespace) {
-    return snapshot.catalog.datasets.find((d) => d.id === ref || d.alias === ref);
-  }
-  const prefix = `${namespace}/`;
-  const scopedAlias = ref.startsWith(prefix) ? ref : `${prefix}${ref}`;
-  return snapshot.catalog.datasets.find(
-    (d) => d.alias.startsWith(prefix) && (d.id === ref || d.alias === scopedAlias || d.alias === ref),
-  );
-}
-
 function resolveScopedDatasetNode(
   namespace: string,
   ref: string,
@@ -380,120 +314,6 @@ function resolveScopedDatasetNode(
   const byExactId = byId.get(trimmed);
   if (byExactId && byExactId.alias.startsWith(prefix)) return byExactId;
   return undefined;
-}
-
-function presetWireValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(presetWireValue);
-  if (!isObject(value) || isExactNumber(value)) return value;
-  return Object.fromEntries(exactObjectEntries(value).map(([key, item]) => [key, presetWireValue(item)]));
-}
-
-function parseAtomicReadPreset(
-  raw: unknown,
-  resolvedDataset: CatalogDataset,
-): ReadPreset | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const item = raw as Record<string, unknown>;
-  const id = typeof item.id === 'string' ? item.id.trim() : '';
-  const title = typeof item.title === 'string' ? item.title.trim() : '';
-  if (!id || !title) return null;
-
-  let columns: string[] | undefined;
-  if (item.columns !== undefined) {
-    if (!Array.isArray(item.columns) || item.columns.length === 0 || item.columns.length > 256) return null;
-    columns = [];
-    for (const col of item.columns) {
-      if (typeof col !== 'string' || !col.trim() || col.trim().length > 128) return null;
-      columns.push(col.trim());
-    }
-    if (new Set(columns).size !== columns.length) return null;
-  }
-
-  const byteLength = (value: unknown) => new TextEncoder().encode(JSON.stringify(presetWireValue(value))).byteLength;
-  let filters: ReadPresetFilter[] | undefined;
-  if (item.filters !== undefined) {
-    if (!Array.isArray(item.filters) || item.filters.length > 32) return null;
-    filters = [];
-    for (const rawFilter of item.filters) {
-      if (!rawFilter || typeof rawFilter !== 'object' || Array.isArray(rawFilter)) return null;
-      const flt = rawFilter as Record<string, unknown>;
-      const col = typeof flt.column === 'string' ? flt.column.trim() : '';
-      const op = typeof flt.op === 'string' ? flt.op : '';
-      if (!col || col.length > 128 || !VALID_READ_PRESET_OPS.has(op) || !Object.hasOwn(flt, 'value')) return null;
-      if (op === 'in' && (!Array.isArray(flt.value) || flt.value.length < 1 || flt.value.length > 256)) return null;
-      if (byteLength(flt.value) > READ_PRESET_VALUE_BYTES) return null;
-      filters.push({
-        column: col,
-        op: op as ReadPresetFilter['op'],
-        value: flt.value,
-      });
-    }
-  }
-
-  let sort: ReadPresetSort[] | undefined;
-  if (item.sort !== undefined) {
-    if (!Array.isArray(item.sort) || item.sort.length < 1 || item.sort.length > 8) return null;
-    sort = [];
-    for (const rawSort of item.sort) {
-      if (!rawSort || typeof rawSort !== 'object' || Array.isArray(rawSort)) return null;
-      const srt = rawSort as Record<string, unknown>;
-      const col = typeof srt.column === 'string' ? srt.column.trim() : '';
-      const direction = srt.direction;
-      if (!col || col.length > 128 || (direction !== 'asc' && direction !== 'desc')) return null;
-      sort.push({ column: col, direction });
-    }
-  }
-
-  let limit: number | undefined;
-  if (item.limit !== undefined) {
-    if (typeof item.limit !== 'number' || !Number.isInteger(item.limit) || item.limit < 1 || item.limit > 100) {
-      return null;
-    }
-    limit = item.limit;
-  }
-
-  const readOptions = { columns, filters, sort, limit };
-  if (byteLength(readOptions) > READ_PRESET_BYTES) return null;
-
-  return {
-    id,
-    dataset: resolvedDataset.alias,
-    title,
-    ...(typeof item.description === 'string' && item.description.trim()
-      ? { description: item.description.trim() }
-      : {}),
-    ...(columns ? { columns } : {}),
-    ...(filters ? { filters } : {}),
-    ...(sort ? { sort } : {}),
-    ...(limit !== undefined ? { limit } : {}),
-  };
-}
-
-export function extractReadPresets(
-  snapshot: CatalogSnapshot,
-  dataset?: Pick<CatalogDataset, 'id' | 'alias'>,
-): ReadPreset[] {
-  const seen = new Set<string>();
-  const presets: ReadPreset[] = [];
-  for (const { namespace, value } of collectProjectExtensionValues(snapshot, 'urn:ddk:read-presets')) {
-    const rows = Array.isArray(value) ? value : [value];
-    for (const raw of rows) {
-      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
-      const item = raw as Record<string, unknown>;
-      const dsRef = typeof item.dataset === 'string' ? item.dataset.trim() : '';
-      if (!dsRef) continue;
-      const resolvedDs = resolveScopedDataset(snapshot, namespace, dsRef);
-      if (!resolvedDs) continue;
-      if (dataset && resolvedDs.alias !== dataset.alias && resolvedDs.id !== dataset.id) continue;
-      const parsed = parseAtomicReadPreset(raw, resolvedDs);
-      if (!parsed) continue;
-      const dedupKey = `${namespace}:${resolvedDs.id}:${parsed.id}`;
-      if (seen.has(dedupKey)) continue;
-      seen.add(dedupKey);
-      presets.push(parsed);
-    }
-  }
-  return presets;
 }
 
 export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
@@ -539,13 +359,29 @@ export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
       }
     }
 
+    const datasetLookupKeys = extractLookupKeys(snapshot, ds);
+    const lookupByCol = new Map<string, DeclaredLookupKey>();
+    for (const lk of datasetLookupKeys) {
+      for (const field of lk.fields) {
+        if (!lookupByCol.has(field)) lookupByCol.set(field, lk);
+      }
+    }
+
     const columns: DataMapColumnPreview[] = props.map((p) => {
       const rawExamples = Array.isArray(p.examples) ? (p.examples as unknown[]) : [];
+      const lk = lookupByCol.get(p.name);
       return {
         name: p.name,
         typeLabel: compactTypeLabel(p),
         fullType: String(p.physicalType || p.logicalType || 'string'),
         isPrimaryKey: p.primaryKey === true,
+        ...(lk && p.primaryKey !== true
+          ? {
+              isLookupKey: true,
+              lookupCardinality: lk.cardinality,
+              ...(lk.meaning ? { lookupMeaning: lk.meaning } : {}),
+            }
+          : {}),
         required: p.required === true,
         description: typeof p.description === 'string' ? p.description : undefined,
         examples: rawExamples,
@@ -905,9 +741,7 @@ export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
       cardinality:
         deriv.basis === 'transform'
           ? 'odcs_transform'
-          : deriv.basis === 'declared'
-            ? 'declared_derivation'
-            : `${deriv.basis}_derivation`,
+          : `${deriv.basis}_derivation`,
       match: deriv.dialect || deriv.basis,
       meaning: deriv.meaning,
       recipeId: deriv.recipe?.id,

@@ -1,3 +1,10 @@
+import {
+  decodeExactBinary,
+  decodeHexBytes,
+  encodeBase64Bytes,
+  exactToIntegralBigInt,
+  isExactNumber,
+} from '../domain/exact';
 import type { FieldPath } from '../domain/types';
 import {
   parquetMetadata,
@@ -20,19 +27,6 @@ import { fail, sha256HexWeb, ViewerError } from './shared';
 const asciiDecoder = new TextDecoder('ascii');
 const utf8Encoder = new TextEncoder();
 const DDK_VIEWER_USER_AGENT = 'ddk-viewer/0.1';
-
-function encodeBase64Web(bytes: Uint8Array): string {
-  const g = globalThis as any;
-  if (typeof g.Buffer === 'function') {
-    return g.Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
-  }
-  let binary = '';
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, Math.min(i + chunk, bytes.length)));
-  }
-  return btoa(binary);
-}
 
 function compareBytes(a: Uint8Array, b: Uint8Array): number {
   const len = Math.min(a.byteLength, b.byteLength);
@@ -384,7 +378,7 @@ function toExactAndComparable(
   if (raw instanceof Uint8Array) {
     const view = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
     return {
-      exact: markExactScalar({ type: 'binary', encoding: 'base64', value: encodeBase64Web(view) }),
+      exact: markExactScalar({ type: 'binary', encoding: 'base64', value: encodeBase64Bytes(view) }),
       comp: view,
     };
   }
@@ -429,9 +423,9 @@ function parseFilterComparable(node: SchemaTree | undefined, rawVal: unknown): C
     return neg ? -scaled : scaled;
   }
   if (el.converted_type === 'DATE' || el.logical_type?.type === 'DATE') {
-    if (typeof val === 'number' || typeof val === 'bigint') return BigInt(val);
+    const integral = exactToIntegralBigInt(val);
+    if (integral !== undefined) return integral;
     const text = String(val).trim();
-    if (/^-?\d+$/.test(text)) return BigInt(text);
     const ms = Date.parse(`${text}T00:00:00Z`);
     if (!Number.isFinite(ms)) fail('invalid_parameters', `Invalid date filter value for ${el.name}.`, 400);
     return BigInt(Math.trunc(ms / 86_400_000));
@@ -449,9 +443,9 @@ function parseFilterComparable(node: SchemaTree | undefined, rawVal: unknown): C
           ? 'us'
           : undefined;
   if (tsUnit) {
-    if (typeof val === 'number' || typeof val === 'bigint') return BigInt(val);
+    const integral = exactToIntegralBigInt(val);
+    if (integral !== undefined) return integral;
     const text = String(val).trim();
-    if (/^-?\d+$/.test(text)) return BigInt(text);
     const ms = Date.parse(text);
     if (!Number.isFinite(ms)) fail('invalid_parameters', `Invalid timestamp filter value for ${el.name}.`, 400);
     if (tsUnit === 'ms') return BigInt(ms);
@@ -459,12 +453,44 @@ function parseFilterComparable(node: SchemaTree | undefined, rawVal: unknown): C
     return BigInt(ms) * 1_000_000n;
   }
   if (el.type === 'BOOLEAN') return Boolean(val);
-  if (el.type === 'INT32') return Number(val);
-  if (el.type === 'INT64') return BigInt(String(val));
-  if (el.type === 'FLOAT' || el.type === 'DOUBLE') return Number(val);
+  if (el.type === 'INT32') {
+    const integral = exactToIntegralBigInt(val);
+    if (integral === undefined || integral < -2147483648n || integral > 2147483647n) {
+      fail('invalid_parameters', `Invalid integer filter value for ${el.name}.`, 400);
+    }
+    return Number(integral);
+  }
+  if (el.type === 'INT64') {
+    const integral = exactToIntegralBigInt(val);
+    if (integral === undefined || integral < -9223372036854775808n || integral > 9223372036854775807n) {
+      fail('invalid_parameters', `Invalid integer filter value for ${el.name}.`, 400);
+    }
+    return integral;
+  }
+  if (el.type === 'FLOAT' || el.type === 'DOUBLE') {
+    const raw = isExactNumber(val) ? val.$number : val;
+    if (
+      typeof raw === 'boolean' ||
+      (typeof raw === 'string' && !raw.trim()) ||
+      (typeof raw !== 'number' && typeof raw !== 'string')
+    ) {
+      fail('invalid_parameters', `Invalid numeric filter value for ${el.name}.`, 400);
+    }
+    const n = Number(raw);
+    if (!Number.isFinite(n)) fail('invalid_parameters', `Invalid numeric filter value for ${el.name}.`, 400);
+    return n;
+  }
   if (el.type === 'BYTE_ARRAY' || el.type === 'FIXED_LEN_BYTE_ARRAY') {
     const isStr = el.converted_type === 'UTF8' || el.logical_type?.type === 'STRING' || el.converted_type === 'ENUM';
-    return isStr ? String(val) : utf8Encoder.encode(String(val));
+    if (isStr) return String(val);
+    const exact = decodeExactBinary(val);
+    if (exact) return exact;
+    if (typeof val !== 'string') fail('invalid_parameters', `Invalid binary filter value for ${el.name}.`, 400);
+    if (el.type === 'FIXED_LEN_BYTE_ARRAY' && val.length === 2 * (el.type_length ?? 0)) {
+      const hex = decodeHexBytes(val);
+      if (hex) return hex;
+    }
+    return utf8Encoder.encode(val);
   }
   return String(val);
 }
@@ -542,11 +568,7 @@ function toHyparquetPushdownValue(
   }
   if (el.type === 'BOOLEAN') return Boolean(val);
   if (el.type === 'INT64') {
-    try {
-      return BigInt(String(val));
-    } catch {
-      return undefined;
-    }
+    return exactToIntegralBigInt(val);
   }
   if (el.type === 'INT32' || el.type === 'FLOAT' || el.type === 'DOUBLE') {
     const n = Number(val);

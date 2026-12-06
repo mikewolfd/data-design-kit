@@ -23,7 +23,7 @@ export async function withApi(action: () => Promise<Response>): Promise<Response
     return await action();
   } catch (error) {
     if (isHttpErrorLike(error))
-      return json({ error: { code: error.code, message: error.message } }, error.status);
+      return json({ error: { code: error.code, message: error.message, ...(error.data ? { data: error.data } : {}) } }, error.status);
     if (error instanceof SyntaxError)
       return json(
         {

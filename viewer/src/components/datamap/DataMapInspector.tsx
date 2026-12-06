@@ -445,9 +445,22 @@ export function DataMapInspector({
                         <td>
                           {col.isPrimaryKey
                             ? 'PK'
-                            : col.required
-                              ? 'Req'
-                              : 'Opt'}
+                            : col.isLookupKey
+                              ? (
+                                <span
+                                  className="datamap-key-pill"
+                                  title={
+                                    col.lookupMeaning
+                                      ? `Lookup key (${col.lookupCardinality ?? 'one-to-many'}): ${col.lookupMeaning}`
+                                      : `Lookup key (${col.lookupCardinality ?? 'one-to-many'})`
+                                  }
+                                >
+                                  Lookup
+                                </span>
+                              )
+                              : col.required
+                                ? 'Req'
+                                : 'Opt'}
                         </td>
                         <td>
                           {samples.length > 0 && (

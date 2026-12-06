@@ -74,11 +74,18 @@ def disclosed_dataset_field_paths(catalog, dataset):
 def defined_column_kind(field):
     if not field:
         return "unknown"
-    physical = field.get("physicalType") or ""
+    physical = (field.get("physicalType") or "").strip()
     logical = field.get("logicalType")
-    if physical == "VARCHAR[]":
-        return "scalar-list"
-    if logical == "object" or "properties" in field or re.match(r"(?i)^(struct|object|map)\b", physical):
+    if re.match(r"(?i)^(?:struct|object|map|jsonb?)\b", physical):
+        return "composite"
+    if physical.endswith("[]") or re.match(r"(?i)^(?:list|array)\b", physical):
+        if re.match(
+            r"(?i)^(?:varchar|text|string|char|int|integer|bigint|smallint|tinyint|float|double|decimal|numeric|boolean|bool|date|timestamp|time|uuid|binary)\[\]$",
+            physical,
+        ):
+            return "scalar-list"
+        return "composite"
+    if logical == "object" or "properties" in field:
         return "composite"
     if logical == "array" or "items" in field:
         return "scalar-list" if defined_column_kind(field.get("items")) == "scalar" else "composite"

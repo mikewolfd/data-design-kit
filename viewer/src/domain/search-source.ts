@@ -15,9 +15,10 @@ export function parseSearchSourceTarget(value: unknown): SearchSourceMapTarget |
   const { keyFields, keyEncoding, snippetSourceFields, allowSnippetFields, directTextFields } = entry;
   if (keyEncoding !== undefined && !['colon', 'hex', 'raw'].includes(keyEncoding)) return undefined;
   if (directTextFields !== undefined && !stringList(directTextFields)) return undefined;
+  if (allowSnippetFields !== undefined && !stringList(allowSnippetFields)) return undefined;
   if (keyFields !== undefined && !stringList(keyFields)) return undefined;
   if (snippetSourceFields !== undefined && (!snippetSourceFields || typeof snippetSourceFields !== 'object' ||
-      Array.isArray(snippetSourceFields) || !Object.values(snippetSourceFields).every(stringList))) return undefined;
+      Array.isArray(snippetSourceFields) || !Object.entries(snippetSourceFields).every(([name, columns]) => name.trim() && stringList(columns)))) return undefined;
   return {
     dataset: entry.dataset.trim(),
     ...(keyEncoding !== undefined ? { keyEncoding } : {}),

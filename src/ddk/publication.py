@@ -3673,9 +3673,73 @@ def _format_key_template(template: str, ctx: Mapping[str, Any]) -> str:
     return _safe_rel_path(rendered.lstrip("/"), allow_equals=True)
 
 
+LOOKUP_KEYS_EXT = "urn:ddk:catalog:lookup-keys"
+_VALID_LOOKUP_KEY_CARDINALITIES = frozenset({"one-to-many", "partial", "many-to-many"})
+
+
+def _validate_lookup_keys(raw: Any) -> list[dict[str, Any]]:
+    _need(isinstance(raw, (list, tuple)), f"{LOOKUP_KEYS_EXT} must be a list of lookup-key declarations")
+    out: list[dict[str, Any]] = []
+    for idx, entry in enumerate(raw):
+        _need(isinstance(entry, Mapping), f"{LOOKUP_KEYS_EXT}[{idx}] must be an object")
+        ds = entry.get("dataset")
+        _need(isinstance(ds, str) and bool(ds.strip()), f"{LOOKUP_KEYS_EXT}[{idx}].dataset must be a non-empty string")
+        raw_fields = entry.get("fields")
+        _need(
+            isinstance(raw_fields, (list, tuple)) and 1 <= len(raw_fields) <= 16,
+            f"{LOOKUP_KEYS_EXT}[{idx}].fields must be a list of 1 to 16 field names",
+        )
+        fields: list[str] = []
+        for field_name in raw_fields:
+            _need(
+                isinstance(field_name, str) and 1 <= len(field_name.strip()) <= 128,
+                f"{LOOKUP_KEYS_EXT}[{idx}].fields entries must be non-empty strings <= 128 chars",
+            )
+            fields.append(field_name.strip())
+        _need(len(set(fields)) == len(fields), f"{LOOKUP_KEYS_EXT}[{idx}].fields must not contain duplicates")
+        cardinality = entry.get("cardinality", "one-to-many")
+        _need(
+            isinstance(cardinality, str) and cardinality.strip() in _VALID_LOOKUP_KEY_CARDINALITIES,
+            f"{LOOKUP_KEYS_EXT}[{idx}].cardinality must be one of {sorted(_VALID_LOOKUP_KEY_CARDINALITIES)}",
+        )
+        normalized: dict[str, Any] = {
+            "dataset": ds.strip(),
+            "fields": fields,
+            "cardinality": cardinality.strip(),
+        }
+        if "meaning" in entry and entry["meaning"] is not None:
+            _need(
+                isinstance(entry["meaning"], str) and bool(entry["meaning"].strip()),
+                f"{LOOKUP_KEYS_EXT}[{idx}].meaning must be a non-empty string when provided",
+            )
+            normalized["meaning"] = entry["meaning"].strip()
+        out.append(normalized)
+    return out
+
+
+def _external_search_extensions(raw, overrides=None):
+    from .serenedb_policy import SEARCH_SOURCE_MAP, validate_search_source_map
+
+    selected = {}
+    for extensions in (raw, overrides):
+        if extensions is None:
+            continue
+        _need(isinstance(extensions, Mapping), "External generation extensions must be an object")
+        if SEARCH_SOURCE_MAP in extensions:
+            selected[SEARCH_SOURCE_MAP] = validate_search_source_map(extensions[SEARCH_SOURCE_MAP])
+        if LOOKUP_KEYS_EXT in extensions:
+            validated_lookup = _validate_lookup_keys(extensions[LOOKUP_KEYS_EXT])
+            if validated_lookup:
+                selected[LOOKUP_KEYS_EXT] = validated_lookup
+            else:
+                selected.pop(LOOKUP_KEYS_EXT, None)
+    return selected
+
+
 def normalize_external_generation_descriptor(
     descriptor: Mapping[str, Any] | Path | str,
     *,
+    extensions: Mapping[str, Any] | None = None,
     base_url: str | None = None,
     key_template: str | None = None,
     contracts_base_dir: Path | None = None,
@@ -3694,6 +3758,7 @@ def normalize_external_generation_descriptor(
         raise CatalogError("CATALOG-PUBLICATION", "External generation descriptor must be a mapping or JSON file path")
 
     _need(isinstance(raw, dict), "External generation descriptor must be a JSON object")
+    search_extensions = _external_search_extensions(raw.get("extensions"), extensions)
     eff_base_url = (base_url or raw.get("base_url") or raw.get("public_base_url") or "").rstrip("/") or None
     eff_template = key_template or raw.get("key_template")
     manifest_ctx = {
@@ -3869,6 +3934,7 @@ def normalize_external_generation_descriptor(
 
     return {
         "tables": tuple(normalized_tables),
+        **({"extensions": search_extensions} if search_extensions else {}),
         "dataset": raw.get("dataset"),
         "catalog_id": raw.get("catalog_id"),
         "project_id": raw.get("project_id"),
@@ -3980,6 +4046,7 @@ def build_external_generation_bundle(
     peer_catalogs: Mapping[str, Any] | None = None,
     derivations: Sequence[Mapping[str, Any]] | None = None,
     read_presets: Sequence[Mapping[str, Any]] | None = None,
+    extensions: Mapping[str, Any] | None = None,
     product: Mapping[str, Any] | None = None,
     exports: Sequence[str] = ("dcat", "graph"),
     verify_schema_parity: bool = True,
@@ -4005,6 +4072,7 @@ def build_external_generation_bundle(
     pin directly to the pre-existing immutable Parquet keys/URLs.
     """
     from .catalog import assemble_catalog
+    from .serenedb_policy import SEARCH_SOURCE_MAP, parse_search_source_target
 
     _validate_max_workers(max_workers)
     _need(isinstance(destination, RemoteDestination), "destination must be a RemoteDestination")
@@ -4045,10 +4113,13 @@ def build_external_generation_bundle(
     if descriptor is not None:
         parsed_desc = normalize_external_generation_descriptor(
             descriptor,
+            extensions=extensions,
             base_url=base_url or destination.properties.get("public_base_url"),
             key_template=key_template,
             allow_insecure_http=allow_insecure_http,
         )
+    search_extensions = (parsed_desc.get("extensions", {}) if descriptor is not None
+                         else _external_search_extensions(None, extensions))
     resolved_tables: tuple[ExternalTableSpec, ...] = tuple(tables) if tables is not None else parsed_desc.get("tables", ())
     _need(bool(resolved_tables), "build_external_generation_bundle requires at least one external table")
     if schema_profile is not None or normalize_arrow_encodings or not check_column_order:
@@ -4219,7 +4290,9 @@ def build_external_generation_bundle(
         policy_digest = policy_document.sha256
         policy_bytes = policy_document.data
 
-    if eff_read_presets or eff_derivations:
+    raw_lookup_keys = search_extensions.get(LOOKUP_KEYS_EXT)
+    if eff_read_presets or eff_derivations or raw_lookup_keys:
+        from .catalog_query import defined_column_kind
         bundle_table_by_ref: dict[str, tuple[str, set[str], set[str]]] = {}
         for t in resolved_tables:
             t_alias = alias_by_table[t.table_name]
@@ -4244,8 +4317,7 @@ def build_external_generation_bundle(
             composite_cols = {
                 p["name"] for p in (t_schema_obj.get("properties") or ())
                 if isinstance(p, Mapping) and isinstance(p.get("name"), str)
-                and (p.get("logicalType") in {"object", "array"} or "properties" in p or "items" in p
-                     or re.match(r"(?i)^(struct|object|map|list|array)\b|.*\[\]$", p.get("physicalType") or ""))
+                and defined_column_kind(p) in {"composite", "scalar-list"}
             }
             t_entry = (t_alias, disclosed_top_cols, composite_cols)
             for ref_key in (
@@ -4356,6 +4428,25 @@ def build_external_generation_bundle(
                 raise CatalogError(code, f"Derivation references an unknown or undisclosed dataset ({up_ref!r} -> {down_ref!r}).")
             eff_derivations[index] = {**drv, "upstream": upstream[0], "downstream": downstream[0]}
 
+        if raw_lookup_keys:
+            normalized_lookup_keys: list[dict[str, Any]] = []
+            for idx, entry in enumerate(raw_lookup_keys):
+                ds_ref = entry["dataset"]
+                target_info = bundle_table_by_ref.get(ds_ref)
+                if target_info is None:
+                    code = "CATALOG-DISCLOSURE" if audience == "public" else "CATALOG-PUBLICATION"
+                    raise CatalogError(code, f"{LOOKUP_KEYS_EXT}[{idx}] references unknown or undisclosed dataset {ds_ref!r}.")
+                target_alias, disclosed_top_cols, _ = target_info
+                for col_name in entry["fields"]:
+                    if col_name not in disclosed_top_cols:
+                        code = "CATALOG-DISCLOSURE" if audience == "public" else "CATALOG-PUBLICATION"
+                        raise CatalogError(
+                            code,
+                            f"{LOOKUP_KEYS_EXT}[{idx}] references unknown or withheld column {col_name!r} on {target_alias!r}.",
+                        )
+                normalized_lookup_keys.append({**entry, "dataset": target_alias})
+            search_extensions = {**search_extensions, LOOKUP_KEYS_EXT: normalized_lookup_keys}
+
     # Compute deterministic generation seed before assembling Iceberg metadata + catalog.
     # Commit to every release-shaping input so release_id=seed_hex avoids hash cycles while
     # matching Iceberg metadataLocation == f"{public_base}/{remote_key}" identically.
@@ -4425,6 +4516,7 @@ def build_external_generation_bundle(
         **({"imports": deepcopy(eff_imports)} if eff_imports else {}),
         **({"derivations": deepcopy(eff_derivations)} if eff_derivations else {}),
         **({"read_presets": deepcopy(eff_read_presets)} if eff_read_presets else {}),
+        **({"extensions": search_extensions} if search_extensions else {}),
         **(
             {
                 "synthesized_concepts": [
@@ -4486,6 +4578,8 @@ def build_external_generation_bundle(
         output_ports: list[dict[str, Any]] = []
         catalog_ports: list[dict[str, Any]] = []
         dataset_ids_by_alias: dict[str, str] = {}
+        table_fields_by_alias: dict[str, set[str]] = {}
+        withheld_by_alias: dict[str, set[str]] = {}
 
         if synthesized_concepts:
             defs_dir = stage / "definitions"
@@ -4551,6 +4645,12 @@ def build_external_generation_bundle(
 
             ds_catalog_id = t.catalog_id or f"urn:ddk:dataset:{alias}"
             dataset_ids_by_alias[alias] = ds_catalog_id
+            table_fields_by_alias[alias] = {
+                p["name"]
+                for p in (schema_obj.get("properties") or ())
+                if isinstance(p, Mapping) and isinstance(p.get("name"), str)
+            }
+            withheld_by_alias[alias] = set(t.withheld_columns)
             artifacts_cfg[alias] = {
                 "kind": "dataset",
                 "path": contract_rel,
@@ -4594,7 +4694,59 @@ def build_external_generation_bundle(
         (stage / "product.odps.json").write_text(json_dumps(product_doc) + "\n", encoding="utf-8")
         artifacts_cfg["product"] = {"kind": "product", "path": "product.odps.json"}
 
-        project_extensions: dict[str, Any] = {}
+        alias_by_dataset_id = {ds_id: alias for alias, ds_id in dataset_ids_by_alias.items()}
+        normalized_search_map: dict[str, Any] = {}
+        for source_id, raw_target in search_extensions.get(SEARCH_SOURCE_MAP, {}).items():
+            parsed_target = parse_search_source_target(raw_target)
+            target = parsed_target["dataset"].strip()
+            target_alias = (
+                target
+                if target in dataset_ids_by_alias
+                else alias_by_table.get(target) or alias_by_dataset_id.get(target)
+            )
+            _need(target_alias is not None, f"Search source {source_id!r} names unknown dataset {target!r}")
+            known_fields = table_fields_by_alias.get(target_alias, set())
+            withheld_fields = withheld_by_alias.get(target_alias, set())
+            referenced_fields: list[str] = [
+                *parsed_target.get("keyFields", ()),
+                *parsed_target.get("allowSnippetFields", ()),
+                *parsed_target.get("directTextFields", ()),
+                *(col for cols in (parsed_target.get("snippetSourceFields") or {}).values() for col in cols),
+            ]
+            for field_name in referenced_fields:
+                if known_fields:
+                    _need(
+                        field_name in known_fields,
+                        f"Search source {source_id!r} references unknown field {field_name!r} on dataset {target_alias!r}",
+                    )
+                if audience == "public":
+                    _need(
+                        field_name not in withheld_fields,
+                        f"Public search source {source_id!r} cannot reference withheld field {field_name!r} on dataset {target_alias!r}",
+                    )
+            normalized_search_map[source_id] = (
+                target_alias if isinstance(raw_target, str) else {**deepcopy(parsed_target), "dataset": target_alias}
+            )
+        if normalized_search_map:
+            search_extensions = {**search_extensions, SEARCH_SOURCE_MAP: normalized_search_map}
+        for idx, lk_entry in enumerate(search_extensions.get(LOOKUP_KEYS_EXT, ())):
+            target = lk_entry["dataset"].strip()
+            target_alias = target if target in dataset_ids_by_alias else alias_by_dataset_id.get(target)
+            _need(target_alias is not None, f"{LOOKUP_KEYS_EXT}[{idx}] names unknown dataset {target!r}")
+            known_fields = table_fields_by_alias.get(target_alias, set())
+            withheld_fields = withheld_by_alias.get(target_alias, set())
+            for field_name in lk_entry["fields"]:
+                if known_fields:
+                    _need(
+                        field_name in known_fields,
+                        f"{LOOKUP_KEYS_EXT}[{idx}] references unknown field {field_name!r} on dataset {target_alias!r}",
+                    )
+                if audience == "public":
+                    _need(
+                        field_name not in withheld_fields,
+                        f"Public {LOOKUP_KEYS_EXT}[{idx}] cannot reference withheld field {field_name!r} on dataset {target_alias!r}",
+                    )
+        project_extensions: dict[str, Any] = deepcopy(search_extensions)
         if eff_derivations:
             project_extensions["urn:ddk:lineage:derivations"] = deepcopy(eff_derivations)
         if eff_read_presets:

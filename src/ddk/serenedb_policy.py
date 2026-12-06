@@ -5,11 +5,11 @@ from copy import deepcopy
 import re
 from typing import Any
 
-from .catalog_access import CatalogError, project_record_by_field_paths, row_identity_names
+from .catalog_access import CatalogError, _encode_exact_json_value, is_binary_field, project_record_by_field_paths, row_identity_names
 from .catalog_query import column_use, defined_column_kind, disclosed_dataset_field_paths
 
 _SOURCE_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
-_SEARCH_SOURCE_MAP = "urn:ddk:search:source-map"
+SEARCH_SOURCE_MAP = "urn:ddk:search:source-map"
 
 
 def normalize_search_sort(raw_sort: Any) -> str:
@@ -110,11 +110,19 @@ def decode_member_key(member_key: str, pk_fields: list[tuple[str, str | None]], 
     if encoding == "hex":
         if len(pk_fields) != 1 or not re.fullmatch(r"(?:[0-9a-f]{2})+", member_key):
             return {"member_key": member_key}
-        if pk_fields[0][1] != "binary":
-            try:
-                member_key = bytes.fromhex(member_key).decode("utf-8")
-            except UnicodeDecodeError:
+        decoded = bytes.fromhex(member_key)
+        field_name, field_type = pk_fields[0]
+        fixed = re.fullmatch(r"fixed\[([0-9]+)\]", field_type or "", re.IGNORECASE)
+        if fixed:
+            if int(fixed[1]) != len(decoded):
                 return {"member_key": member_key}
+            return {field_name: member_key}
+        if field_type == "binary":
+            return {field_name: _encode_exact_json_value(decoded)}
+        try:
+            member_key = decoded.decode("utf-8")
+        except UnicodeDecodeError:
+            return {"member_key": member_key}
     parts = member_key.split(":") if len(pk_fields) > 1 and encoding != "raw" else [member_key]
     if len(parts) != len(pk_fields):
         return {"member_key": member_key}
@@ -198,37 +206,53 @@ def _string_list(value):
     return isinstance(value, list) and all(isinstance(item, str) and item.strip() for item in value)
 
 
+def parse_search_source_target(raw):
+    entry = {"dataset": raw} if isinstance(raw, str) else raw
+    if not isinstance(entry, Mapping) or not isinstance(entry.get("dataset"), str) or not entry["dataset"].strip():
+        return None
+    if "keyEncoding" in entry and entry["keyEncoding"] not in ("colon", "hex", "raw"):
+        return None
+    if any(key in entry and not _string_list(entry[key])
+           for key in ("keyFields", "directTextFields", "allowSnippetFields")):
+        return None
+    if "snippetSourceFields" in entry:
+        fields = entry["snippetSourceFields"]
+        if not isinstance(fields, Mapping) or not all(
+            isinstance(name, str) and name.strip() and _string_list(cols) for name, cols in fields.items()
+        ):
+            return None
+    return entry
+
+
+def validate_search_source_map(value):
+    if not isinstance(value, Mapping):
+        raise CatalogError("CATALOG-PUBLICATION", f"{SEARCH_SOURCE_MAP} must be an object.")
+    for sid, raw in value.items():
+        if not isinstance(sid, str) or not _SOURCE_ID_RE.fullmatch(sid) or parse_search_source_target(raw) is None:
+            raise CatalogError("CATALOG-PUBLICATION", f"Invalid {SEARCH_SOURCE_MAP} entry for {sid!r}.")
+    return deepcopy(dict(value))
+
+
 def resolve_effective_search_sources(catalog, audience):
     """Use explicit source mappings for public search and derive source IDs for local catalogs."""
     datasets = [d for d in (catalog.get("datasets") or ()) if isinstance(d, dict) and isinstance(d.get("alias"), str)]
     targets = {}
-    raw_map = (catalog.get("extensions") or {}).get(_SEARCH_SOURCE_MAP)
+    raw_map = (catalog.get("extensions") or {}).get(SEARCH_SOURCE_MAP)
     explicit = isinstance(raw_map, Mapping)
     if explicit:
         for sid, raw in raw_map.items():
             if not isinstance(sid, str) or not _SOURCE_ID_RE.fullmatch(sid):
                 continue
-            entry = {"dataset": raw} if isinstance(raw, str) else raw
-            if not isinstance(entry, Mapping) or not isinstance(entry.get("dataset"), str):
+            entry = parse_search_source_target(raw)
+            if entry is None:
                 continue
             ref = entry["dataset"].strip()
             dataset = next((d for d in datasets if ref in (d["alias"], d.get("id"))), None)
-            if not ref or dataset is None:
+            if dataset is None:
                 continue
-            if "keyEncoding" in entry and entry["keyEncoding"] not in ("colon", "hex", "raw"):
-                continue
-            if any(key in entry and not _string_list(entry[key]) for key in ("keyFields", "directTextFields")):
-                continue
-            if "snippetSourceFields" in entry:
-                fields = entry["snippetSourceFields"]
-                if not isinstance(fields, Mapping) or not all(_string_list(cols) for cols in fields.values()):
-                    continue
-            allow_snippets = entry.get("allowSnippetFields")
             targets[sid] = {
                 **entry, "dataset": dataset["alias"],
-                "allowSnippetFields": {
-                    name.strip() for name in allow_snippets if isinstance(name, str) and name.strip()
-                } if isinstance(allow_snippets, list) else set(),
+                "allowSnippetFields": {name.strip() for name in entry.get("allowSnippetFields", ())},
             }
     elif audience == "local":
         targets = {sid: {"dataset": alias} for sid, alias in
@@ -284,8 +308,9 @@ def _build_catalog_maps(
         prop_names = [p["name"] for p in props]
         prop_set = set(prop_names) if prop_names else None
         prop_types = {
-            p["name"]: "binary" if re.match(r"(?i)^(?:fixed\[|(?:fixed_size_)?binary\b)", p.get("physicalType") or "")
-            else p.get("logicalType") for p in props
+            p["name"]: ((p.get("physicalType") if re.fullmatch(r"fixed\[[0-9]+\]", p.get("physicalType") or "", re.IGNORECASE)
+                         else "binary") if is_binary_field(p) else p.get("logicalType"))
+            for p in props
         }
 
         if ds.get("disclosure") == "withheld":

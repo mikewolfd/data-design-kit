@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import { READ_REQUEST_BYTES } from '../domain/read-limits';
 import {
   exactObjectEntries,
+  exactSafeInteger,
   exactStringify,
   isObject,
 } from '../domain/exact';
@@ -53,6 +54,7 @@ export class ViewerError extends Error {
     public code: string,
     message: string,
     public status = 400,
+    public readonly data?: Record<string, unknown>,
   ) {
     super(message);
   }
@@ -64,7 +66,7 @@ export function fail(code: string, message: string, status = 400): never {
 
 export function isHttpErrorLike(
   error: unknown,
-): error is Error & { readonly code: string; readonly status: number } {
+): error is Error & { readonly code: string; readonly status: number; readonly data?: Record<string, unknown> } {
   if (error instanceof ViewerError) return true;
   if (!(error instanceof Error)) return false;
   const candidate = error as unknown as Record<string, unknown>;
@@ -111,14 +113,10 @@ export function boundedText(value: unknown, label: string): asserts value is str
 
 export function pageLimit(value: unknown): number {
   if (value === undefined) return 25;
-  if (
-    typeof value !== 'number' ||
-    !Number.isSafeInteger(value) ||
-    value < 1 ||
-    value > LIMITS.pageRows
-  )
+  const parsed = exactSafeInteger(value);
+  if (parsed === undefined || parsed < 1 || parsed > LIMITS.pageRows)
     fail('page_budget', `Page size must be an integer from 1 to ${LIMITS.pageRows}.`);
-  return value;
+  return parsed;
 }
 
 export function checkedReadBinding(

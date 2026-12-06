@@ -19,6 +19,7 @@ Pure validators and builders for version-scoped rowActions:
 
 from __future__ import annotations
 
+import base64
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal, InvalidOperation
 import json
@@ -29,7 +30,7 @@ from typing import Any, Literal, Mapping, Sequence
 MAX_SAFE_INTEGER = 9007199254740991
 MIN_SAFE_INTEGER = -9007199254740991
 
-SUPPORTED_PARAMETER_TYPES = frozenset({"integer", "number", "string", "date", "boolean"})
+SUPPORTED_PARAMETER_TYPES = frozenset({"integer", "number", "string", "date", "boolean", "binary"})
 SUPPORTED_ACTION_KINDS = frozenset({"inspect_row", "related_rows", "open_source_witness", "explain_join"})
 SUPPORTED_LOCATOR_KINDS = frozenset({
     "pdf_text_offset",
@@ -594,8 +595,39 @@ def bind_row_action_parameters(
     return bound_params
 
 
+def _decode_exact_binary_value(value: Any) -> bytes:
+    if (
+        not isinstance(value, dict)
+        or set(value) != {"type", "encoding", "value"}
+        or value["type"] != "binary"
+        or value["encoding"] != "base64"
+        or not isinstance(value["value"], str)
+    ):
+        raise ValueError("Expected an exact base64 binary value.")
+    decoded = base64.b64decode(value["value"], validate=True)
+    if base64.b64encode(decoded).decode("ascii") != value["value"]:
+        raise ValueError("Expected an exact base64 binary value.")
+    return decoded
+
+
 def _coerce_and_validate_parameter(name: str, expected_type: str, value: Any) -> Any:
     """Coerce and validate a single parameter value against its declared type."""
+    if expected_type == "binary":
+        if isinstance(value, str) and re.fullmatch(r"(?:[0-9a-fA-F]{2})+", value):
+            raw_bytes = bytes.fromhex(value)
+            return {
+                "type": "binary",
+                "encoding": "base64",
+                "value": base64.b64encode(raw_bytes).decode("ascii"),
+            }
+        try:
+            _decode_exact_binary_value(value)
+        except ValueError:
+            raise ExactTypeMismatchError(
+                "ACTION-PARAM-TYPE-MISMATCH", f"Parameter {name} expected an exact binary value or hex key.",
+            ) from None
+        return value
+
     if expected_type == "string":
         if not isinstance(value, str):
             raise ExactTypeMismatchError(

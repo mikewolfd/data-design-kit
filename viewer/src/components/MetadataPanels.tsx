@@ -20,7 +20,7 @@ import {
   words,
 } from '../lib/display';
 import { datasetIntroduction, enumLabel, isRecordResource, recordAccess } from '../lib/content';
-import { LAYER_META, datasetLayer } from '../lib/layers';
+import { LAYER_META, datasetLayer, extractLookupKeys } from '../lib/layers';
 import { getSnapshotIndex } from '../lib/snapshot-index';
 import { request } from '../lib/client';
 import { publisherMetadata } from '../features/publisher-metadata';
@@ -371,6 +371,7 @@ export function Overview({
             <FieldTree
               fields={definition.properties}
               identities={identities}
+              lookupKeys={extractLookupKeys(snapshot, dataset)}
               documentedValues={
                 publisherMetadata(snapshot).datasets.get(dataset.id)?.documentedValues
               }

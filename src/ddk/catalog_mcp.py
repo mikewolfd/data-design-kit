@@ -20,6 +20,7 @@ from .catalog_access import (
     CatalogError,
     _encode_exact_json_value,
     follow_catalog_relationship,
+    is_binary_field,
     resolve_active_dataset_version,
     resolve_catalog_dataset,
     serve_catalog_browse,
@@ -77,7 +78,7 @@ def _wire_payload(payload: Any) -> Any:
 
 
 def _logical_to_action_param_type(logical_type: str | None) -> str:
-    if logical_type in {"integer", "number", "string", "date", "boolean"}:
+    if logical_type in {"integer", "number", "string", "date", "boolean", "binary"}:
         return logical_type
     return "string"
 
@@ -207,7 +208,7 @@ class CatalogMcpServer:
         defs = ((catalog.get("extensions") or {}).get("urn:ddk:catalog:assembly") or {}).get("datasetDefinitions") or {}
         ds_schema = defs.get(alias) if isinstance(defs, dict) else None
         prop_types = {
-            p["name"]: p.get("logicalType")
+            p["name"]: "binary" if is_binary_field(p) else p.get("logicalType")
             for p in ((ds_schema or {}).get("properties") or ())
             if isinstance(p, dict) and isinstance(p.get("name"), str)
         }
@@ -264,7 +265,7 @@ class CatalogMcpServer:
             permitted_roots=self.permitted_roots,
             allow_insecure_http=self.allow_insecure_http,
         )
-        if read_res.get("status") == "ambiguous":
+        if read_res.get("outcome") == "ambiguous" or read_res.get("status") == "ambiguous":
             action_status = "ambiguous"
         elif read_res.get("returned", 0) == 1:
             action_status = "singular"

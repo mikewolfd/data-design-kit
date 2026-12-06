@@ -1,6 +1,9 @@
 import { exactObjectEntries, isEscapedObject, isExactNumber, isObject } from '../domain/exact';
+import { definedColumnKind, type ColumnKind } from '../domain/read-presets';
 import type { CatalogField, CatalogSnapshot, ExactObject, ExactValue, FieldPath } from '../domain/types';
 import { ASSEMBLY, fail, type StructuredFilterSpec, type StructuredSortSpec } from './shared';
+
+export { definedColumnKind, type ColumnKind };
 
 export function disclosedDatasetFieldPaths(snapshot: CatalogSnapshot, datasetId: string): FieldPath[] | undefined {
   if (snapshot.audience === 'local') return undefined;
@@ -18,20 +21,6 @@ export function disclosedDatasetFieldPaths(snapshot: CatalogSnapshot, datasetId:
     !withheld.has(path[0].field) && (!names || names.has(path[0].field)) &&
     path.every((step) => isObject(step) && Object.keys(step).length === 1 &&
       (typeof step.field === 'string' || step.each === true)));
-}
-
-export type ColumnKind = 'scalar' | 'scalar-list' | 'composite' | 'unknown';
-
-export function definedColumnKind(field?: CatalogField): ColumnKind {
-  if (!field) return 'unknown';
-  if (field.physicalType === 'VARCHAR[]') return 'scalar-list';
-  if (field.logicalType === 'object' || field.properties ||
-      /^(?:struct|object|map)\b/i.test(field.physicalType ?? '')) return 'composite';
-  if (field.logicalType === 'array' || field.items) {
-    return definedColumnKind(field.items) === 'scalar' ? 'scalar-list' : 'composite';
-  }
-  return ['string', 'integer', 'number', 'boolean', 'date', 'timestamp', 'time', 'binary'].includes(field.logicalType ?? '') ||
-    /^(?:fixed\[|(?:fixed_size_)?binary\b)/i.test(field.physicalType ?? '') ? 'scalar' : 'unknown';
 }
 
 export function columnUse(paths: readonly FieldPath[], column: string, kind: ColumnKind = 'unknown'): 'none' | 'whole' | 'partial' {

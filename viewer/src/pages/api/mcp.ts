@@ -1,3 +1,7 @@
+import { catalogRouteMetadata, withSearchReadFallback } from '../../server/catalog-routes';
+import { findDatasetByAliasOrId, resolveCatalogDatasetBinding } from '../../server/read-binding';
+import { isBinaryField } from '../../domain/exact';
+export { resolveCatalogDatasetBinding } from '../../server/read-binding';
 import type { APIRoute } from 'astro';
 import { Server } from '@modelcontextprotocol/sdk/server';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
@@ -7,7 +11,7 @@ import {
   ListToolsRequestSchema,
   type JSONRPCMessage,
 } from '@modelcontextprotocol/sdk/types.js';
-import type { CatalogDataset, CatalogRecipe, CatalogSnapshot, ExactBinding } from '../../domain/types';
+import type { CatalogRecipe, CatalogSnapshot, ExactBinding } from '../../domain/types';
 import type { CatalogAccess } from '../../server/access';
 import { disclosedDatasetColumns } from '../../server/read-disclosure';
 import type { CatalogStore } from '../../server/catalog-store';
@@ -156,18 +160,6 @@ function rpcError(code: number, message: string, data?: Record<string, unknown>)
   });
 }
 
-function findDatasetByAliasOrId(
-  snapshot: CatalogSnapshot,
-  ref: string,
-): CatalogDataset | undefined {
-  const exact = snapshot.catalog.datasets.find((d) => d.id === ref || d.alias === ref);
-  if (exact) return exact;
-  const suffixMatches = snapshot.catalog.datasets.filter(
-    (d) => d.id.endsWith(`:${ref}`) || d.id.endsWith(`/${ref}`) || d.alias.endsWith(`/${ref}`),
-  );
-  return suffixMatches.length === 1 ? suffixMatches[0] : undefined;
-}
-
 function findRecipeByIdOrAlias(
   snapshot: CatalogSnapshot,
   ref: string,
@@ -180,186 +172,25 @@ function findRecipeByIdOrAlias(
   return suffixMatches.length === 1 ? suffixMatches[0] : undefined;
 }
 
-function activeReleaseForDataset(
-  snapshot: CatalogSnapshot,
-  ds: CatalogDataset,
-  explicitReleaseId?: string,
-): { releaseId?: string; memberSet?: ReadonlySet<string> } {
-  const { catalog } = snapshot;
-  if (explicitReleaseId) {
-    const rel = catalog.releases.find((r) => r.id === explicitReleaseId);
-    if (!rel) {
-      throw new ViewerError('release_mismatch', `Unknown releaseId: ${explicitReleaseId}`, 409);
-    }
-    return { releaseId: rel.id, memberSet: new Set(rel.members) };
+const failedCanonicalProbes = new WeakMap<object, Map<string, number>>();
+let failedProbeClock = 0;
+
+function recordFailedCanonicalProbe(store: object, id: string): void {
+  let map = failedCanonicalProbes.get(store);
+  if (!map) {
+    map = new Map<string, number>();
+    failedCanonicalProbes.set(store, map);
   }
-
-  const dsVersionIds = new Set(
-    catalog.versions
-      .filter((v) => v.dataset === ds.alias || v.dataset === ds.id)
-      .map((v) => v.id),
-  );
-
-  if (catalog.currentSelection) {
-    const { authority, purpose } = catalog.currentSelection;
-    const matchingSelections = catalog.selections.filter(
-      (s) => s.authority === authority && s.purpose === purpose,
-    );
-    for (const sel of matchingSelections) {
-      const rel = catalog.releases.find((r) => r.id === sel.release);
-      if (rel && rel.members.some((m) => dsVersionIds.has(m))) {
-        return {
-          ...(rel.membership === 'complete' ? { releaseId: rel.id } : {}),
-          memberSet: new Set(rel.members),
-        };
-      }
-    }
+  if (!map.has(id) && map.size >= LIMITS.files) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
   }
-
-  if (catalog.selections?.length === 1) {
-    const rel = catalog.releases.find((r) => r.id === catalog.selections[0]!.release);
-    if (rel && rel.members.some((m) => dsVersionIds.has(m))) {
-      return {
-        ...(rel.membership === 'complete' ? { releaseId: rel.id } : {}),
-        memberSet: new Set(rel.members),
-      };
-    }
-  }
-
-  const completeReleasesWithDs = catalog.releases.filter(
-    (r) => r.membership === 'complete' && r.members.some((m) => dsVersionIds.has(m)),
-  );
-  if (completeReleasesWithDs.length === 1) {
-    return {
-      releaseId: completeReleasesWithDs[0]!.id,
-      memberSet: new Set(completeReleasesWithDs[0]!.members),
-    };
-  }
-
-  return {};
+  map.delete(id);
+  map.set(id, ++failedProbeClock);
 }
 
-function isParquetRepresentation(rep: Record<string, unknown>): boolean {
-  const mediaType = typeof rep.mediaType === 'string' ? rep.mediaType.toLowerCase() : '';
-  const loc = typeof rep.location === 'string' ? rep.location.toLowerCase() : '';
-  const kind = typeof rep.kind === 'string' ? rep.kind.toLowerCase() : '';
-  return (
-    mediaType.includes('parquet') ||
-    loc.endsWith('.parquet') ||
-    kind === 'parquet' ||
-    Array.isArray(rep.members)
-  );
-}
-
-export function resolveCatalogDatasetBinding(
-  snapshot: CatalogSnapshot,
-  input: {
-    datasetRef: string;
-    versionId?: string;
-    representationId?: string;
-    releaseId?: string;
-  },
-): ExactBinding {
-  const ds = findDatasetByAliasOrId(snapshot, input.datasetRef);
-  if (!ds) {
-    if (input.versionId && input.representationId) {
-      return {
-        datasetId: input.datasetRef,
-        versionId: input.versionId,
-        representationId: input.representationId,
-        ...(input.releaseId ? { releaseId: input.releaseId } : {}),
-      };
-    }
-    throw new ViewerError(
-      'binding_mismatch',
-      `Dataset '${input.datasetRef}' is absent from catalog '${snapshot.id}'.`,
-      404,
-    );
-  }
-
-  let versionId = input.versionId;
-  let inferredReleaseId = input.releaseId;
-
-  if (!versionId) {
-    const activeRel = activeReleaseForDataset(snapshot, ds, input.releaseId);
-    if (inferredReleaseId === undefined && activeRel.releaseId) {
-      inferredReleaseId = activeRel.releaseId;
-    }
-    let candidates = snapshot.catalog.versions.filter(
-      (v) => v.dataset === ds.alias || v.dataset === ds.id,
-    );
-    if (activeRel.memberSet) {
-      const inRel = candidates.filter((v) => activeRel.memberSet!.has(v.id));
-      if (inRel.length > 0) candidates = inRel;
-    }
-    const presentDisclosed = candidates.filter(
-      (v) => v.retention === 'present' && v.referenceDisclosure !== 'withheld',
-    );
-    if (presentDisclosed.length > 0) {
-      const withAvailableParquet = presentDisclosed.filter((v) =>
-        snapshot.catalog.representations.some(
-          (r) =>
-            r.version === v.id &&
-            r.availability === 'available' &&
-            isParquetRepresentation(r as unknown as Record<string, unknown>),
-        ),
-      );
-      const withAvailableAny = presentDisclosed.filter((v) =>
-        snapshot.catalog.representations.some(
-          (r) => r.version === v.id && r.availability === 'available',
-        ),
-      );
-      const pool =
-        withAvailableParquet.length > 0
-          ? withAvailableParquet
-          : withAvailableAny.length > 0
-            ? withAvailableAny
-            : presentDisclosed;
-      if (pool.length > 1 && !activeRel.memberSet) {
-        throw new ViewerError(
-          'ambiguous_version',
-          `Dataset '${ds.alias}' has multiple candidate versions; specify versionId or releaseId.`,
-          409,
-        );
-      }
-      versionId = pool[0]!.id;
-    } else if (candidates.length === 1) {
-      versionId = candidates[0]!.id;
-    } else {
-      throw new ViewerError(
-        'binding_mismatch',
-        `No available version could be resolved for dataset '${ds.alias}'.`,
-        409,
-      );
-    }
-  }
-
-  let representationId = input.representationId;
-  if (!representationId) {
-    const reps = snapshot.catalog.representations.filter((r) => r.version === versionId);
-    const availableParquet = reps.filter(
-      (r) =>
-        r.availability === 'available' &&
-        isParquetRepresentation(r as unknown as Record<string, unknown>),
-    );
-    const availableAny = reps.filter((r) => r.availability === 'available');
-    const chosen = availableParquet[0] ?? availableAny[0] ?? reps[0];
-    if (!chosen) {
-      throw new ViewerError(
-        'binding_mismatch',
-        `No representation found for dataset '${ds.alias}' version '${versionId}'.`,
-        409,
-      );
-    }
-    representationId = chosen.id;
-  }
-
-  return {
-    datasetId: ds.id,
-    versionId,
-    representationId,
-    ...(input.releaseId ? { releaseId: input.releaseId } : {}),
-  };
+function clearFailedCanonicalProbe(store: object, id: string): void {
+  failedCanonicalProbes.get(store)?.delete(id);
 }
 
 async function resolveCatalogSnapshot(
@@ -396,7 +227,11 @@ async function resolveCatalogSnapshot(
         const hints = catalogList.filter((entry) => entry.catalogId === rawCatalogId);
         const unhinted = catalogList.filter((entry) =>
           entry.catalogId !== rawCatalogId && deps.store.verifiedCatalogId?.(entry.id) === undefined);
-        const cold = unhinted.slice(0, LIMITS.catalogs);
+        const failedMap = failedCanonicalProbes.get(deps.store);
+        const prioritizedUnhinted = failedMap && failedMap.size > 0
+          ? [...unhinted].sort((a, b) => (failedMap.get(a.id) ?? 0) - (failedMap.get(b.id) ?? 0))
+          : unhinted;
+        const cold = prioritizedUnhinted.slice(0, LIMITS.catalogs);
         let failedProbe = false;
         for (const candidates of [hints, cold]) {
           for (let i = 0; i < candidates.length; i += LIMITS.parsedCatalogs) {
@@ -404,12 +239,21 @@ async function resolveCatalogSnapshot(
             const matches = await beforeDeadline(() => Promise.allSettled(
               batch.map(({ id }) => deps.store.snapshot(id, signal)),
             ));
+            for (let j = 0; j < matches.length; j++) {
+              const result = matches[j]!;
+              const entryId = batch[j]!.id;
+              if (result.status === 'fulfilled') {
+                clearFailedCanonicalProbe(deps.store, entryId);
+              } else {
+                failedProbe = true;
+                recordFailedCanonicalProbe(deps.store, entryId);
+              }
+            }
             const match = matches.find((result) => result.status === 'fulfilled' && result.value?.catalog?.id === rawCatalogId);
             if (match?.status === 'fulfilled') return { catalogId: match.value.id, snapshot: match.value };
-            failedProbe ||= matches.some((result) => result.status === 'rejected');
           }
         }
-        if (unhinted.length > cold.length)
+        if (prioritizedUnhinted.length > cold.length)
           throw new ViewerError('catalog_lookup_incomplete', 'Canonical catalog lookup exceeded its probe budget.', 503);
         if (failedProbe)
           throw new ViewerError('catalog_lookup_incomplete', 'A catalog snapshot could not be checked during canonical lookup.', 503);
@@ -779,13 +623,13 @@ async function resolveRowActionArguments(
       keyIdent?.fields
         ?.map((f) => (f.path.length === 1 && 'field' in f.path[0] ? f.path[0].field : ''))
         .filter((f) => f.length > 0) ?? [];
-    const paramNames = keyFields.length > 0 ? keyFields : Object.keys(rowInput);
+    const paramNames = rawKind === 'follow_relationship' ? [] : keyFields.length > 0 ? keyFields : Object.keys(rowInput);
     const dsDef = matchedDs ? (snapshot.definitions?.[matchedDs.alias] as any) : undefined;
     const propTypes = new Map<string, string>();
     if (Array.isArray(dsDef?.properties)) {
       for (const p of dsDef.properties) {
-        if (p && typeof p.name === 'string' && typeof p.logicalType === 'string') {
-          propTypes.set(p.name, p.logicalType);
+        if (p && typeof p.name === 'string') {
+          propTypes.set(p.name, isBinaryField(p) ? 'binary' : p.logicalType);
         }
       }
     }
@@ -793,7 +637,7 @@ async function resolveRowActionArguments(
       const defType = propTypes.get(name);
       const val = rowInput[name];
       const inferred =
-        defType && ['integer', 'number', 'string', 'date', 'boolean'].includes(defType)
+        defType && ['integer', 'number', 'string', 'date', 'boolean', 'binary'].includes(defType)
           ? defType
           : typeof val === 'boolean'
             ? 'boolean'
@@ -1016,6 +860,9 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           toolOutput = {
             catalogId: snapshot.id,
             audience: catalog.audience,
+            ...catalogRouteMetadata(snapshot),
+            releases: catalog.releases ?? [],
+            selections: catalog.selections ?? [],
             catalogSha256: snapshot.identity.catalogSha256,
             lockSha256: snapshot.identity.lockSha256,
             datasets: catalog.datasets
@@ -1165,10 +1012,10 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         }
         const resolved = await resolveCatalogSnapshot(deps, rawCatalogId);
         const targetSnap = resolved.snapshot ?? (await deps.store.snapshot(rawCatalogId));
-        toolOutput = await deps.searchEngine.search(args as SereneDbSearchRequestInput, {
+        toolOutput = await withSearchReadFallback(targetSnap, args.dataset, () => deps.searchEngine!.search(args as SereneDbSearchRequestInput, {
           snapshot: targetSnap,
           audience: targetSnap.audience,
-        });
+        }));
       } else if (toolName === 'catalog_facets') {
         if (!deps.searchEngine?.isConfigured()) {
           throw new ViewerError(
@@ -1210,6 +1057,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         throw rpcError(-32000, error.message, {
           viewerCode: error.code,
           status: error.status,
+          ...error.data,
         });
       }
       if (error && typeof error === 'object' && typeof (error as any).code === 'number') {

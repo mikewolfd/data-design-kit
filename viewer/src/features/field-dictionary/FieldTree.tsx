@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { formatExactValue } from '../../domain/exact';
+import type { DeclaredLookupKey } from '../../domain/read-presets';
 import type { Catalog, CatalogField, FieldPath } from '../../domain/types';
 import { pathLabel } from '../../lib/display';
 import {
@@ -19,6 +20,7 @@ type FieldTreeProps = {
   path?: FieldPath;
   depth?: number;
   identities?: Identities;
+  lookupKeys?: readonly DeclaredLookupKey[];
   documentedValues?: readonly DocumentedFieldValues[];
 };
 
@@ -32,8 +34,9 @@ function Field({
   item,
   depth,
   identities,
+  lookupKeys,
   documentedValues,
-}: FieldEntry & Pick<Required<FieldTreeProps>, 'depth' | 'identities' | 'documentedValues'>) {
+}: FieldEntry & Pick<Required<FieldTreeProps>, 'depth' | 'identities' | 'lookupKeys' | 'documentedValues'>) {
   const [open, setOpen] = useState(false);
   const [announcement, setAnnouncement] = useState('');
   const name = typeof field.name === 'string' ? field.name : undefined;
@@ -53,6 +56,11 @@ function Field({
   const keyIdentities = declaredIdentities.filter((identity) => identity.kind === 'key');
   const isDeclaredKey = keyIdentities.length > 0;
   const keyScopeTitle = `Declared key (${[...new Set(keyIdentities.map((i) => i.scope).filter(Boolean))].join(', ') || 'declared'})`;
+  const declaredLookupKeys = lookupKeys.filter((lk) =>
+    lk.fields.some((f) => pathLabel([{ field: f }]) === address),
+  );
+  const isLookupOnlyKey = !isDeclaredKey && declaredLookupKeys.length > 0;
+  const lookupBadgeTitle = `Lookup key (${[...new Set(declaredLookupKeys.map((lk) => lk.cardinality))].join(', ')})`;
   async function copy(value: string, label: 'name' | 'path') {
     try {
       await navigator.clipboard.writeText(value);
@@ -69,6 +77,7 @@ function Field({
       path={path}
       depth={depth + 1}
       identities={identities}
+      lookupKeys={lookupKeys}
       documentedValues={documentedValues}
     />
   );
@@ -83,6 +92,11 @@ function Field({
           {isDeclaredKey && (
             <span className="badge neutral" title={keyScopeTitle}>
               Key
+            </span>
+          )}
+          {isLookupOnlyKey && (
+            <span className="badge info" title={lookupBadgeTitle}>
+              Lookup
             </span>
           )}
           {displayName !== undefined && (humanName || item) && (
@@ -104,6 +118,19 @@ function Field({
               <dd>
                 {identity.scope}
                 {identity.meaning && <> · {identity.meaning}</>}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {declaredLookupKeys.length > 0 && (
+        <dl className="field-identities">
+          {declaredLookupKeys.map((lk, index) => (
+            <div key={`lookup-${index}`}>
+              <dt>{lk.fields.length > 1 ? 'Part of a lookup key' : 'Lookup key'}</dt>
+              <dd>
+                {lk.cardinality}
+                {lk.meaning && <> · {lk.meaning}</>}
               </dd>
             </div>
           ))}
@@ -218,6 +245,7 @@ function FieldList({
   item,
   depth,
   identities,
+  lookupKeys,
   documentedValues,
 }: Required<FieldTreeProps> & { item?: CatalogField }) {
   return (
@@ -228,6 +256,7 @@ function FieldList({
           {...entry}
           depth={depth}
           identities={identities}
+          lookupKeys={lookupKeys}
           documentedValues={documentedValues}
         />
       ))}
@@ -243,6 +272,7 @@ export function FieldTree({
   path = [],
   depth = 0,
   identities = [],
+  lookupKeys = [],
   documentedValues = [],
 }: FieldTreeProps) {
   return (
@@ -251,6 +281,7 @@ export function FieldTree({
       path={path}
       depth={depth}
       identities={identities}
+      lookupKeys={lookupKeys}
       documentedValues={documentedValues}
     />
   );

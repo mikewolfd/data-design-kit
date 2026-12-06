@@ -1815,6 +1815,128 @@ def assemble_catalog(project_path, *, metadata=None, metadata_adapter=None, expo
                                CatalogError("CATALOG-RECIPE-WITHHELD", "A recipe was withheld by the public disclosure policy.",
                                             status="not_run"), required=False)
             _schema(assembly.catalog, "catalog")
+        # Only the root project's admitted extensions control search routing and top-level lookup-key hints.
+        from .serenedb_policy import SEARCH_SOURCE_MAP, parse_search_source_target
+        _LOOKUP_KEYS_EXT = "urn:ddk:catalog:lookup-keys"
+
+        def _public_dataset_disclosure(view):
+            details = view["extensions"][DETAILS]
+            pub_by_id = {d["id"]: d["alias"] for d in view.get("datasets", ()) if "id" in d and "alias" in d}
+            pub_aliases = set(pub_by_id.values())
+            ref_to_pub: dict[str, str] = {}
+            for d in view.get("datasets", ()):
+                alias = d.get("alias")
+                if alias:
+                    ref_to_pub[alias] = alias
+                    if d.get("id"):
+                        ref_to_pub[d["id"]] = alias
+            for d in local_admitted.get("datasets", ()):
+                pub_alias = pub_by_id.get(d.get("id"))
+                if pub_alias and d.get("alias"):
+                    ref_to_pub.setdefault(d["alias"], pub_alias)
+            disclosed_paths = details.get("disclosedDefinitionPaths")
+            defs = details.get("datasetDefinitions") or {}
+            disclosed_fields: dict[str, set[str] | None] = {}
+            for pub_alias in pub_aliases:
+                if isinstance(disclosed_paths, dict):
+                    paths = disclosed_paths.get(pub_alias, ())
+                    disclosed_fields[pub_alias] = {
+                        path[0]["field"]
+                        for path in paths
+                        if isinstance(path, list) and len(path) == 1
+                        and isinstance(path[0], dict) and isinstance(path[0].get("field"), str)
+                    }
+                elif pub_alias in defs and isinstance(defs[pub_alias], dict):
+                    disclosed_fields[pub_alias] = {
+                        p["name"] for p in (defs[pub_alias].get("properties") or ())
+                        if isinstance(p, dict) and isinstance(p.get("name"), str)
+                    }
+                else:
+                    disclosed_fields[pub_alias] = None
+            return ref_to_pub, disclosed_fields
+
+        def _sanitize_public_ext(view, top_ext, raw_value):
+            ref_to_pub, disclosed_fields = _public_dataset_disclosure(view)
+            if top_ext == _LOOKUP_KEYS_EXT:
+                if not isinstance(raw_value, list):
+                    return None
+                cleaned = []
+                for entry in raw_value:
+                    if not isinstance(entry, dict) or not isinstance(entry.get("dataset"), str):
+                        continue
+                    pub_alias = ref_to_pub.get(entry["dataset"].strip())
+                    if not pub_alias:
+                        continue
+                    allowed = disclosed_fields.get(pub_alias)
+                    fields = entry.get("fields")
+                    if not isinstance(fields, list) or not fields:
+                        continue
+                    if allowed is not None and not all(isinstance(f, str) and f in allowed for f in fields):
+                        continue
+                    cleaned.append({**deepcopy(entry), "dataset": pub_alias})
+                return cleaned or None
+            if top_ext == SEARCH_SOURCE_MAP:
+                if not isinstance(raw_value, dict):
+                    return None
+                cleaned_map = {}
+                for sid, raw_target in raw_value.items():
+                    parsed = parse_search_source_target(raw_target)
+                    if parsed is None:
+                        continue
+                    pub_alias = ref_to_pub.get(parsed["dataset"].strip())
+                    if not pub_alias:
+                        continue
+                    allowed = disclosed_fields.get(pub_alias)
+                    if isinstance(raw_target, str):
+                        cleaned_map[sid] = pub_alias
+                        continue
+                    entry = {**deepcopy(parsed), "dataset": pub_alias}
+                    if allowed is not None:
+                        key_fields = entry.get("keyFields")
+                        if key_fields and any(f not in allowed for f in key_fields):
+                            continue
+                        for list_key in ("allowSnippetFields", "directTextFields"):
+                            if list_key in entry:
+                                kept = [f for f in entry[list_key] if f in allowed]
+                                if kept:
+                                    entry[list_key] = kept
+                                else:
+                                    entry.pop(list_key, None)
+                        if "snippetSourceFields" in entry:
+                            kept_snips = {
+                                k: [f for f in cols if f in allowed]
+                                for k, cols in entry["snippetSourceFields"].items()
+                            }
+                            kept_snips = {k: cols for k, cols in kept_snips.items() if cols}
+                            if kept_snips:
+                                entry["snippetSourceFields"] = kept_snips
+                            else:
+                                entry.pop("snippetSourceFields", None)
+                    cleaned_map[sid] = entry
+                return cleaned_map or None
+            return deepcopy(raw_value)
+
+        if local_admitted is not assembly.catalog:
+            for row in local_admitted["extensions"][DETAILS].get("projectExtensions", ()):
+                if row["namespace"] == "":
+                    for top_ext in (SEARCH_SOURCE_MAP, _LOOKUP_KEYS_EXT):
+                        if top_ext in row["extensions"]:
+                            local_admitted["extensions"][top_ext] = deepcopy(row["extensions"][top_ext])
+
+        is_public_view = assembly.policy is not None or assembly.catalog["audience"] == "public"
+        for row in assembly.catalog["extensions"][DETAILS].get("projectExtensions", ()):
+            if row["namespace"] == "":
+                for top_ext in (SEARCH_SOURCE_MAP, _LOOKUP_KEYS_EXT):
+                    if top_ext in row["extensions"]:
+                        if is_public_view:
+                            sanitized = _sanitize_public_ext(assembly.catalog, top_ext, row["extensions"][top_ext])
+                            if sanitized is not None:
+                                row["extensions"][top_ext] = deepcopy(sanitized)
+                                assembly.catalog["extensions"][top_ext] = sanitized
+                            else:
+                                row["extensions"].pop(top_ext, None)
+                        else:
+                            assembly.catalog["extensions"][top_ext] = deepcopy(row["extensions"][top_ext])
         assembly.output_documents()
         assembly.catalog["files"] = [{"path": name, "role": role, "sha256": sha256(data).hexdigest()}
                                      for name, (role, data) in sorted(assembly.files.items())]

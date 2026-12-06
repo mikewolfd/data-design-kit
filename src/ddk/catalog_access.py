@@ -3,7 +3,7 @@
 import base64
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import hashlib
 from hashlib import sha256
 import hmac
@@ -11,6 +11,7 @@ import http.client
 import io
 import ipaddress
 import json
+import math
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -114,6 +115,26 @@ def row_identity_names(schema):
     if len(primary) > 1 and (any(position < 1 for position in positions) or len(set(positions)) != len(positions)):
         raise CatalogError("CATALOG-KEY-INCOMPLETE", "A composite ODCS key needs unambiguous positions.")
     return [field["name"] for field in sorted(primary, key=lambda field: field.get("primaryKeyPosition", -1))]
+
+
+def is_binary_field(field):
+    physical = (field.get("physicalType") or "").strip().lower()
+    if physical.endswith("[]") or field.get("logicalType") == "array" or field.get("items") is not None:
+        return False
+    return field.get("logicalType") == "binary" or bool(re.match(
+        r"^(?:fixed\[|(?:fixed_size_)?binary\b|(?:bytes|bytea|blob|varbinary)$)", physical,
+    ))
+
+
+def decode_exact_binary(value):
+    if (not isinstance(value, dict) or set(value) != {"type", "encoding", "value"}
+            or value["type"] != "binary" or value["encoding"] != "base64"
+            or not isinstance(value["value"], str)):
+        raise ValueError("Expected an exact base64 binary value.")
+    decoded = base64.b64decode(value["value"], validate=True)
+    if base64.b64encode(decoded).decode("ascii") != value["value"]:
+        raise ValueError("Expected an exact base64 binary value.")
+    return decoded
 
 
 def field_type(field):
@@ -786,6 +807,43 @@ class _HttpRangeParquetFile(io.RawIOBase):
         return bytes(result)
 
 
+def _coerce_exact_integer(val):
+    if isinstance(val, bool):
+        raise CatalogError("CATALOG-INVALID-FILTER", f"Invalid integer filter value: {val!r}")
+    if isinstance(val, int):
+        return val
+    if isinstance(val, float):
+        if not math.isfinite(val) or not val.is_integer():
+            raise CatalogError("CATALOG-INVALID-FILTER", f"Invalid integer filter value: {val!r}")
+        return int(Decimal(str(val)))
+    if isinstance(val, (str, Decimal)):
+        text = val.strip() if isinstance(val, str) else val
+        if isinstance(text, str) and not text:
+            raise CatalogError("CATALOG-INVALID-FILTER", "Invalid integer filter value: empty string")
+        try:
+            dec = Decimal(text) if isinstance(text, str) else text
+        except InvalidOperation:
+            raise CatalogError("CATALOG-INVALID-FILTER", f"Invalid integer filter value: {val!r}") from None
+        if not dec.is_finite() or dec != dec.to_integral_value():
+            raise CatalogError("CATALOG-INVALID-FILTER", f"Invalid integer filter value: {val!r}")
+        return int(dec)
+    raise CatalogError("CATALOG-INVALID-FILTER", f"Invalid integer filter value: {val!r}")
+
+
+def _coerce_exact_float(val):
+    if isinstance(val, bool):
+        raise CatalogError("CATALOG-INVALID-FILTER", f"Invalid numeric filter value: {val!r}")
+    if isinstance(val, str) and not val.strip():
+        raise CatalogError("CATALOG-INVALID-FILTER", "Invalid numeric filter value: empty string")
+    try:
+        out = float(val)
+    except (TypeError, ValueError):
+        raise CatalogError("CATALOG-INVALID-FILTER", f"Invalid numeric filter value: {val!r}") from None
+    if not math.isfinite(out):
+        raise CatalogError("CATALOG-INVALID-FILTER", f"Invalid numeric filter value: {val!r}")
+    return out
+
+
 def _coerce_comparable(val, arrow_type):
     import pyarrow as pa
 
@@ -794,9 +852,9 @@ def _coerce_comparable(val, arrow_type):
     if isinstance(val, dict) and "$number" in val:
         val = val["$number"]
     if pa.types.is_integer(arrow_type):
-        return int(val)
+        return _coerce_exact_integer(val)
     if pa.types.is_floating(arrow_type):
-        return float(val)
+        return _coerce_exact_float(val)
     if pa.types.is_decimal(arrow_type):
         return Decimal(str(val))
     if pa.types.is_boolean(arrow_type):
@@ -811,8 +869,11 @@ def _coerce_comparable(val, arrow_type):
         if isinstance(val, bytes):
             return val
         if isinstance(val, dict) and val.get("type") == "binary" and val.get("encoding") == "base64":
-            return base64.b64decode(val["value"])
+            return decode_exact_binary(val)
         if isinstance(val, str):
+            if (pa.types.is_fixed_size_binary(arrow_type) and len(val) == 2 * arrow_type.byte_width
+                    and re.fullmatch(r"[0-9a-fA-F]+", val)):
+                return bytes.fromhex(val)
             return val.encode("utf-8")
     if pa.types.is_date(arrow_type):
         if isinstance(val, date) and not isinstance(val, datetime):
@@ -920,7 +981,10 @@ def _coerce_arrow_scalar(val, arrow_type, pa):
             coerced = coerced.astimezone(timezone.utc).replace(tzinfo=None)
         elif arrow_type.tz is not None and coerced.tzinfo is None:
             coerced = coerced.replace(tzinfo=timezone.utc)
-    return pa.scalar(coerced, type=arrow_type)
+    try:
+        return pa.scalar(coerced, type=arrow_type)
+    except (OverflowError, TypeError, ValueError, pa.ArrowInvalid) as exc:
+        raise CatalogError("CATALOG-INVALID-FILTER", f"Invalid filter value for {arrow_type}: {exc}") from None
 
 
 def _build_arrow_filter_expression(arrow_schema, filters, pa, pc):

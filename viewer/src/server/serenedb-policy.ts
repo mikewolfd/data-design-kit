@@ -1,4 +1,11 @@
-import { exactObjectEntries, isObject } from '../domain/exact';
+import {
+  decodeHexBytes,
+  encodeBase64Bytes,
+  exactObjectEntries,
+  exactSafeInteger,
+  isBinaryField,
+  isObject,
+} from '../domain/exact';
 import { resolveEffectiveSearchSources, normalizeSereneDbSourceId, SearchServiceError, SOURCE_ID_RE } from '../domain/search-source';
 import type { CatalogAudience, CatalogField, CatalogSnapshot, ExactObject, FieldPath, SearchSourceMapTarget } from '../domain/types';
 import type { SereneDbSearchRequestInput } from './ports';
@@ -93,18 +100,23 @@ export function decodeSereneDbMemberKey(
   memberKey: string,
   pkFields: readonly KeyField[],
   encoding?: SearchSourceMapTarget['keyEncoding'],
-): Record<string, string | number> {
+): ExactObject {
   if (!pkFields.length) return { member_key: memberKey };
   if (encoding === 'hex') {
-    if (pkFields.length !== 1 || !/^(?:[0-9a-f]{2})+$/.test(memberKey)) return { member_key: memberKey };
+    if (pkFields.length !== 1 || !/^(?:[0-9a-f]{2})+(?![\s\S])/.test(memberKey)) return { member_key: memberKey };
     const field = pkFields[0]!;
-    if (field.logicalType !== 'binary' && !/^(?:fixed\[|(?:fixed_size_)?binary\b)/i.test(field.physicalType ?? '')) {
-      try {
-        const bytes = Uint8Array.from(memberKey.match(/../g)!, (pair) => Number.parseInt(pair, 16));
-        memberKey = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
-      } catch {
-        return { member_key: memberKey };
-      }
+    const bytes = decodeHexBytes(memberKey)!;
+    const fixed = /^fixed\[(\d+)\]$/i.exec(field.physicalType ?? '');
+    if (fixed) {
+      return Number(fixed[1]) === bytes.length ? { [field.name]: memberKey } : { member_key: memberKey };
+    }
+    if (isBinaryField(field)) {
+      return { [field.name]: { type: 'binary', encoding: 'base64', value: encodeBase64Bytes(bytes) } };
+    }
+    try {
+      memberKey = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    } catch {
+      return { member_key: memberKey };
     }
   }
   const parts = pkFields.length === 1 || encoding === 'raw' ? [memberKey] : memberKey.split(':');
@@ -575,12 +587,12 @@ export function resolveScopeAndAllowed(
 }
 
 export function buildWirePayload(input: SereneDbSearchRequestInput, datasetSourceId?: string, configVersion?: string): Record<string, unknown> {
-  const limit = input.limit === undefined ? 25 : input.limit;
-  if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 50) {
+  const limit = input.limit === undefined ? 25 : exactSafeInteger(input.limit);
+  if (limit === undefined || limit < 1 || limit > 50) {
     throw new SearchServiceError('invalid_search_request', 'Search limit must be an integer between 1 and 50.', 400);
   }
-  const page = input.page === undefined ? 1 : input.page;
-  if (typeof page !== 'number' || !Number.isInteger(page) || page < 1) {
+  const page = input.page === undefined ? 1 : exactSafeInteger(input.page);
+  if (page === undefined || page < 1) {
     throw new SearchServiceError('invalid_search_request', 'Search page must be an integer >= 1.', 400);
   }
   if (page * limit > 1000) {
@@ -650,8 +662,8 @@ export function buildSingleFacetWire(
   input: SereneDbSearchRequestInput,
   configVersion?: string,
 ): Record<string, unknown> {
-  const rawLimit = input.limit === undefined ? 25 : input.limit;
-  if (typeof rawLimit !== 'number' || !Number.isInteger(rawLimit) || rawLimit < 1) {
+  const rawLimit = input.limit === undefined ? 25 : exactSafeInteger(input.limit);
+  if (rawLimit === undefined || rawLimit < 1) {
     throw new SearchServiceError('invalid_search_request', 'Facet limit must be an integer >= 1.', 400);
   }
   const wire: Record<string, unknown> = {
@@ -824,7 +836,7 @@ export function sanitizeSearchRecord(
 type SearchCatalogMaps = ReturnType<typeof buildCatalogMaps>;
 
 function searchLocator(
-  snapshot: CatalogSnapshot, maps: SearchCatalogMaps, alias: string, primaryKey?: Record<string, string | number>,
+  snapshot: CatalogSnapshot, maps: SearchCatalogMaps, alias: string, primaryKey?: ExactObject,
 ) {
   return {
     catalogId: snapshot.id,

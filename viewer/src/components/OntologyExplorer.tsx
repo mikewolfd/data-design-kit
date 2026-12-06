@@ -98,6 +98,8 @@ export function OntologyExplorer({
     );
   }
 
+  const registeredStackMap = new Set(ontology.catalogs.map((c) => c.id));
+
   return (
     <div className="ontology-explorer">
       <Section
@@ -188,7 +190,6 @@ export function OntologyExplorer({
           </Notice>
         ) : (
           filtered.concepts.map((concept) => {
-            const registeredStackMap = new Set(ontology.catalogs.map((c) => c.id));
             return (
               <article className="relationship concept-card" key={concept.concept}>
                 <div className="relationship-route">

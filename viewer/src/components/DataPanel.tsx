@@ -28,7 +28,7 @@ import {
 import { AttributionContext, Cautions, DateContext } from '../features/dataset-context';
 import { PreparedViews } from '../features/prepared-view';
 import { publisherMetadata } from '../features/publisher-metadata';
-import { extractReadPresets, type ReadPreset } from '../lib/layers';
+import { extractReadPresets, isCompositeDeclaredField, type ReadPreset } from '../domain/read-presets';
 import { AvailabilityPanel } from './AvailabilityPanel';
 
 export { ResultTable } from './ResultTable';
@@ -110,8 +110,7 @@ export function DataPanel({
   const readPresets = useMemo(
     () => {
       const compositeColumns = new Set((snapshot.definitions?.[dataset.alias]?.properties ?? [])
-        .filter((field) => field.logicalType === 'object' || field.logicalType === 'array' ||
-          field.properties || field.items || /^(struct|object|map|list|array)\b|\[\]$/i.test(field.physicalType ?? ''))
+        .filter((field) => isCompositeDeclaredField(field))
         .map((field) => field.name));
       return extractReadPresets(snapshot, dataset).filter((preset) =>
         (snapshot.capabilities.structuredRead === true || !(preset.columns || preset.filters || preset.sort)) &&
@@ -120,7 +119,8 @@ export function DataPanel({
     },
     [snapshot, dataset.id, dataset.alias],
   );
-  const activePreset = readPresets.find((preset) => preset.id === selectedPreset?.id);
+  const presetKey = (preset: ReadPreset | undefined) => preset?.scopedId ?? preset?.id;
+  const activePreset = readPresets.find((preset) => presetKey(preset) === presetKey(selectedPreset));
   const [pageFilterField, setPageFilterField] = useState('');
   const [pageFilterText, setPageFilterText] = useState('');
   const [quickFacet, setQuickFacet] = useState<{ column: string; value: string }>();
@@ -539,10 +539,11 @@ export function DataPanel({
               <div className="quick-facets" role="group" aria-label="Starter read presets">
                 <span className="muted">Starter views:</span>
                 {readPresets.map((preset) => {
-                  const isSelected = activePreset?.id === preset.id;
+                  const key = presetKey(preset)!;
+                  const isSelected = presetKey(activePreset) === key;
                   return (
                     <button
-                      key={preset.id}
+                      key={key}
                       type="button"
                       className="datamap-chip"
                       aria-pressed={isSelected}

@@ -1,3 +1,4 @@
+import { withSearchReadFallback } from '../../server/catalog-routes';
 import type { APIRoute } from 'astro';
 import { resolveRequestContainer } from '../../server/container';
 import { body, json, withApi } from '../../server/http';
@@ -47,11 +48,11 @@ export const GET: APIRoute = ({ url, request, locals }) =>
       date_to: url.searchParams.get('date_to') || null,
     };
     return json(
-      await container.searchEngine.search(req, {
+      await withSearchReadFallback(snapshot, req.dataset, () => container.searchEngine.search(req, {
         snapshot,
-        audience: snapshot?.audience,
+        audience: snapshot.audience,
         signal: request.signal,
-      }),
+      })),
     );
   });
 
@@ -76,10 +77,10 @@ export const POST: APIRoute = ({ request, locals }) =>
       );
     }
     return json(
-      await container.searchEngine.search(payload, {
+      await withSearchReadFallback(snapshot, payload.dataset, () => container.searchEngine.search(payload, {
         snapshot,
-        audience: snapshot?.audience,
+        audience: snapshot.audience,
         signal: request.signal,
-      }),
+      })),
     );
   });

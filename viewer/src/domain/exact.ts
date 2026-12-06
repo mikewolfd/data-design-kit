@@ -47,12 +47,13 @@ function parseSafe(text: string, mode: 'data' | 'request'): any {
     if (isLosslessNumber(value)) {
       if (!validNumber(value.value))
         throw new Error('Numeric value exceeds the exact-value budget.');
-      if (
-        mode !== 'data' &&
-        JSON_INTEGER.test(value.value) &&
-        Number.isSafeInteger(Number(value.value))
-      )
-        return Number(value.value);
+      if (mode !== 'data') {
+        const canonical = canonicalNumber(value.value);
+        if (JSON_INTEGER.test(canonical)) {
+          const numeric = Number(canonical);
+          if (Number.isSafeInteger(numeric) && String(numeric) === canonical) return numeric;
+        }
+      }
       return { $number: value.value };
     }
     if (typeof value === 'string' && value.length > 1_000_000)
@@ -159,7 +160,7 @@ function parts(value: string): [bigint, number] {
   const fraction = mantissa.split('.')[1]?.length ?? 0;
   return [BigInt(mantissa.replace('.', '')), Number(exponent) - fraction];
 }
-function canonicalNumber(value: string): string {
+export function canonicalNumber(value: string): string {
   const [coefficient, exponent] = parts(value);
   if (coefficient === 0n) return '0';
   const sign = coefficient < 0n ? '-' : '';
@@ -168,6 +169,43 @@ function canonicalNumber(value: string): string {
   const padded = digits.padStart(1 - exponent, '0');
   const fraction = padded.slice(exponent).replace(/0+$/, '');
   return sign + padded.slice(0, exponent) + (fraction ? '.' + fraction : '');
+}
+
+/**
+ * Convert an integer JSON number, bigint, exact-number transport object, or numeric string
+ * (including integral decimal or exponent spellings such as `100031.0` or `1e5`) to BigInt.
+ */
+export function exactToIntegralBigInt(value: unknown): bigint | undefined {
+  if (typeof value === 'bigint') return value;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || !Number.isInteger(value)) return undefined;
+    if (Number.isSafeInteger(value)) return BigInt(value);
+    const canonical = canonicalNumber(String(value));
+    return JSON_INTEGER.test(canonical) ? BigInt(canonical) : undefined;
+  }
+  const text = isExactNumber(value)
+    ? value.$number
+    : typeof value === 'string'
+      ? value.trim()
+      : undefined;
+  if (text === undefined || !validNumber(text)) return undefined;
+  const canonical = canonicalNumber(text);
+  return JSON_INTEGER.test(canonical) ? BigInt(canonical) : undefined;
+}
+
+/**
+ * Normalize an integer JSON request parameter (`limit`, `offset`, `page`) when supplied
+ * as either a JS safe integer or an integral exact-number transport object (`10.0`, `1e1`).
+ */
+export function exactSafeInteger(value: unknown): number | undefined {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) ? value : undefined;
+  }
+  if (!isExactNumber(value)) return undefined;
+  const canonical = canonicalNumber(value.$number);
+  if (!JSON_INTEGER.test(canonical)) return undefined;
+  const num = Number(canonical);
+  return Number.isSafeInteger(num) && String(num) === canonical ? num : undefined;
 }
 
 /** Decimal comparison uses integer arithmetic; values never pass through a float. */
@@ -196,4 +234,40 @@ export function exactEqual(left: unknown, right: unknown): boolean {
     );
   }
   return left === right;
+}
+
+export function isBinaryField(
+  field: { logicalType?: string; physicalType?: string; items?: unknown },
+): boolean {
+  const physical = (field.physicalType ?? '').trim();
+  if (/\[\]$/.test(physical) || field.logicalType === 'array' || field.items !== undefined) {
+    return false;
+  }
+  return field.logicalType === 'binary' ||
+    /^(?:fixed\[|(?:fixed_size_)?binary\b|(?:bytes|bytea|blob|varbinary)$)/i.test(physical);
+}
+
+export function decodeExactBinary(value: unknown): Uint8Array | undefined {
+  if (!isObject(value) || Object.keys(value).length !== 3 || value.type !== 'binary' ||
+      value.encoding !== 'base64' || typeof value.value !== 'string') return undefined;
+  try {
+    const decoded = atob(value.value);
+    if (btoa(decoded) === value.value) return Uint8Array.from(decoded, (ch) => ch.charCodeAt(0));
+  } catch {
+    // Invalid base64 is not an exact binary scalar.
+  }
+  return undefined;
+}
+
+export function decodeHexBytes(value: string): Uint8Array | undefined {
+  if (!/^(?:[0-9a-fA-F]{2})+(?![\s\S])/.test(value)) return undefined;
+  return Uint8Array.from(value.match(/../g)!, (pair) => Number.parseInt(pair, 16));
+}
+
+export function encodeBase64Bytes(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 8192) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  }
+  return btoa(binary);
 }

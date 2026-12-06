@@ -1,3 +1,4 @@
+import { prepareRowAction, readRowAction } from './row-action-read';
 import { columnUse, definedColumnKind, disclosedDatasetColumns, enforceReadDisclosure, fixtureColumnKind, omitExactColumns, projectExactRow, projectExactRowByFieldPaths, withheldDatasetColumns } from './read-disclosure';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
@@ -38,14 +39,9 @@ import {
   type SourceGapRecord,
 } from '../domain/source-gaps';
 import {
-  bindRowActionParameters,
-  ExactTypeMismatchError,
-  MissingCompositeScopeError,
   RowActionContext,
   RowActionDefinition,
-  RowActionError,
   RowActionOutcome,
-  StaleContextRefusalError,
 } from '../domain/row-actions';
 import {
   boundedText as text,
@@ -508,7 +504,7 @@ export class CatalogAccess {
     )
       fail('invalid_deadline', 'The read deadline must stay within the viewer budget.');
   }
-  private capabilities(snapshot: CatalogSnapshot): CatalogSnapshot {
+  withCapabilities(snapshot: CatalogSnapshot): CatalogSnapshot {
     if (snapshot.mode === 'fixture') return snapshot;
     const owner = this.adapters.get(snapshot.id);
     const unavailable = this.unavailableOwners.get(snapshot.id);
@@ -542,7 +538,7 @@ export class CatalogAccess {
   }
   /** The same explicit adapter registry controls both UI capabilities and API access. */
   async snapshot(id: string, signal?: AbortSignal): Promise<CatalogSnapshot> {
-    return this.capabilities(await this.store.snapshot(id, signal));
+    return this.withCapabilities(await this.store.snapshot(id, signal));
   }
   /** Retrieve bounded source gaps for this catalog without scanning corpus rows. */
   async sourceGaps(
@@ -594,66 +590,13 @@ export class CatalogAccess {
     const loaded = request.catalogSha256
       ? await this.selected(request.catalogId, request.catalogSha256, deadline)
       : await this.store.load(request.catalogId, deadline);
-    const snapshot = this.capabilities(loaded.snapshot);
+    const snapshot = this.withCapabilities(loaded.snapshot);
 
-    const action =
-      request.action instanceof RowActionDefinition
-        ? request.action
-        : new RowActionDefinition(request.action as any);
-
-    const invocationContext = request.context
-      ? request.context instanceof RowActionContext
-        ? request.context
-        : new RowActionContext(request.context as any)
-      : undefined;
-
-    let boundParams: Record<string, unknown>;
-    try {
-      boundParams = bindRowActionParameters(action, request.row, invocationContext);
-    } catch (err: any) {
-      if (
-        err instanceof StaleContextRefusalError ||
-        err instanceof MissingCompositeScopeError ||
-        err instanceof ExactTypeMismatchError ||
-        (err instanceof RowActionError && err.code === 'ACTION-WHEN-MISMATCH')
-      ) {
-        return new RowActionOutcome({
-          status: 'refused',
-          refusalCode: err.code,
-          refusalReason: err.message,
-        });
-      }
-      throw err;
-    }
-
-    if (action.kind === 'inspect_row') {
-      const readRes = await this.read({
-        catalogId: snapshot.id,
-        catalogSha256: snapshot.identity.catalogSha256,
-        datasetId: action.context.datasetId,
-        versionId: action.context.versionId,
-        representationId: action.context.representationId,
-        pointLookup: boundParams as Record<string, ExactValue>,
-        limit: 10,
-      });
-      if (readRes.outcome === 'ambiguous' || readRes.rows.length > 1) {
-        return new RowActionOutcome({
-          status: 'multiple',
-          records: readRes.rows,
-          refusalReason: readRes.reason ?? 'Point lookup matched multiple candidate rows.',
-        });
-      }
-      if (readRes.rows.length === 1) {
-        return new RowActionOutcome({
-          status: 'singular',
-          records: readRes.rows,
-        });
-      }
-      return new RowActionOutcome({
-        status: 'missing',
-        records: [],
-      });
-    }
+    const prepared = prepareRowAction(request);
+    if (prepared instanceof RowActionOutcome) return prepared;
+    const { action, boundParams } = prepared;
+    const outcome = await readRowAction(snapshot, prepared, request.row, (input) => this.read(input));
+    if (outcome) return outcome;
 
     if (action.kind === 'related_rows') {
       if (!action.recipeId) {
@@ -881,7 +824,7 @@ export class CatalogAccess {
     const loaded = await this.store.load(id, deadline);
     if (loaded.snapshot.identity.catalogSha256 !== catalogSha256)
       fail('catalog_mismatch', 'The request does not match the exact selected catalog bytes.', 409);
-    return { ...loaded, snapshot: this.capabilities(loaded.snapshot) };
+    return { ...loaded, snapshot: this.withCapabilities(loaded.snapshot) };
   }
   private cursor(scope: string, offset: number): string {
     const payload = Buffer.from(JSON.stringify({ scope, offset })).toString('base64url');
