@@ -583,6 +583,69 @@ function toHyparquetPushdownValue(
   return undefined;
 }
 
+function rowGroupMatchesStats(
+  rg: FileMetaData['row_groups'][number],
+  colByName: ReadonlyMap<string, SchemaTree>,
+  filters: readonly RemoteFilterSpec[],
+): boolean {
+  if (filters.length === 0) return true;
+  for (const f of filters) {
+    if (f.op === 'ne') continue;
+    const node = colByName.get(f.column);
+    if (!node) continue;
+    const el = node.element;
+    if (el.converted_type === 'DECIMAL' || el.logical_type?.type === 'DECIMAL') continue;
+    const isBinary =
+      (el.type === 'FIXED_LEN_BYTE_ARRAY' || el.type === 'BYTE_ARRAY') &&
+      el.converted_type !== 'UTF8' &&
+      el.logical_type?.type !== 'STRING' &&
+      el.converted_type !== 'ENUM';
+    const isInt =
+      (el.type === 'INT32' || el.type === 'INT64') &&
+      el.converted_type !== 'DATE' &&
+      el.logical_type?.type !== 'DATE' &&
+      el.converted_type !== 'TIMESTAMP_MILLIS' &&
+      el.converted_type !== 'TIMESTAMP_MICROS' &&
+      el.logical_type?.type !== 'TIMESTAMP';
+    if (!isBinary && !isInt) continue;
+
+    const chunk = rg.columns.find(
+      (c) => c.meta_data?.path_in_schema?.length === 1 && c.meta_data.path_in_schema[0] === f.column,
+    );
+    const stats = chunk?.meta_data?.statistics;
+    if (!stats) continue;
+    const rawMin = stats.min_value;
+    const rawMax = stats.max_value;
+    if (rawMin === undefined || rawMax === undefined) continue;
+    if (isBinary && (!(rawMin instanceof Uint8Array) || !(rawMax instanceof Uint8Array))) continue;
+    const mn = toExactAndComparable(rawMin, node).comp;
+    const mx = toExactAndComparable(rawMax, node).comp;
+    if (mn === null || mx === null) continue;
+
+    if (f.op === 'in') {
+      if (!Array.isArray(f.value) || f.value.length === 0) return false;
+      const targets = f.value.map((item) => parseFilterComparable(node, item));
+      const anyCouldMatch = targets.some((t) => {
+        if (t === null) return stats.null_count === undefined || stats.null_count > 0n;
+        return compareValues(t, mn) >= 0 && compareValues(t, mx) <= 0;
+      });
+      if (!anyCouldMatch) return false;
+      continue;
+    }
+    const target = parseFilterComparable(node, f.value);
+    if (target === null) {
+      if (f.op === 'eq' && stats.null_count === 0n) return false;
+      continue;
+    }
+    if (f.op === 'eq' && (compareValues(target, mn) < 0 || compareValues(target, mx) > 0)) return false;
+    if (f.op === 'gt' && compareValues(mx, target) <= 0) return false;
+    if (f.op === 'gte' && compareValues(mx, target) < 0) return false;
+    if (f.op === 'lt' && compareValues(mn, target) >= 0) return false;
+    if (f.op === 'lte' && compareValues(mn, target) > 0) return false;
+  }
+  return true;
+}
+
 function buildHyparquetFilter(
   filters: readonly RemoteFilterSpec[],
   colByName: ReadonlyMap<string, SchemaTree>,
@@ -1371,8 +1434,14 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
         ...new Set([...projCols, ...filters.map((f) => f.column), ...sort.map((s) => s.column)]),
       ];
       const physicalNeededCols = neededCols.filter((c) => colByName.has(c));
+      const physicalFilterCols = [...new Set(filters.map((f) => f.column))].filter((c) => colByName.has(c));
+      const filterColSet = new Set(physicalFilterCols);
+      const physicalExtraCols = physicalNeededCols.filter((c) => !filterColSet.has(c));
+      const lateMaterialize =
+        !unfilteredSliceMode && !sortedMode && filters.length > 0 && physicalFilterCols.length > 0 && physicalExtraCols.length > 0;
       const pushdownFilter = buildHyparquetFilter(filters, colByName);
       const asyncBuf = session.asAsyncBuffer();
+      const rawSchemaTree = rawMetadata === metadata ? schemaTree : parquetSchema(rawMetadata);
 
       let rgRowStart = 0;
       for (let rgIdx = 0; rgIdx < metadata.row_groups.length; rgIdx++) {
@@ -1393,12 +1462,108 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
           continue;
         }
 
+        if (filters.length > 0 && !rowGroupMatchesStats(rg, colByName, filters)) {
+          telemetry.rowGroupsPruned++;
+          rgRowStart = rgRowEnd;
+          continue;
+        }
+
         const startLocalIdx = unfilteredSliceMode ? Math.max(0, offset - skippedBeforeWindow) : 0;
         const remainingNeeded = unfilteredSliceMode ? Math.max(0, options.limit - matched.length) : rgRows;
         const effectiveRowStart = unfilteredSliceMode ? rgRowStart + startLocalIdx : rgRowStart;
         const effectiveRowEnd = unfilteredSliceMode
           ? Math.min(rgRowEnd, effectiveRowStart + remainingNeeded)
           : rgRowEnd;
+
+        if (lateMaterialize) {
+          let rgPagesScanned = 0;
+          const filterRows = await parquetReadObjects({
+            file: asyncBuf,
+            metadata: rawMetadata,
+            compressors: parquetCompressors,
+            utf8: false,
+            parsers: EXACT_PARQUET_PARSERS,
+            columns: physicalFilterCols,
+            rowStart: effectiveRowStart,
+            rowEnd: effectiveRowEnd,
+            useOffsetIndex: true,
+            usePageIndex: true,
+            useBloomFilters: true,
+            onPage: () => {
+              rgPagesScanned++;
+            },
+          });
+          telemetry.rowGroupsScanned++;
+          telemetry.pagesScanned += rgPagesScanned;
+
+          const kept: Array<{ localIdx: number; physicalRowIdx: number; filterRow: Record<string, unknown> }> = [];
+          for (let localIdx = 0; localIdx < filterRows.length; localIdx++) {
+            const filterRow = filterRows[localIdx]!;
+            let rowOk = true;
+            for (const f of filters) {
+              const node = colByName.get(f.column);
+              const rawVal = node ? filterRow[f.column] : partitionMap.get(f.column);
+              const { comp } = toExactAndComparable(rawVal, node);
+              if (!scalarMatchesFilter(node, comp, f)) {
+                rowOk = false;
+                break;
+              }
+            }
+            if (!rowOk) continue;
+            totalMatchedSoFar++;
+            if (!options.pointLookup) {
+              if (totalMatchedSoFar <= offset) continue;
+              if (matched.length + kept.length < options.limit) {
+                kept.push({ localIdx, physicalRowIdx: effectiveRowStart + localIdx, filterRow });
+              }
+              if (matched.length + kept.length >= options.limit && totalMatchedSoFar > offset + options.limit) {
+                earlyExit = true;
+                stopAfterPage = true;
+                break;
+              }
+            } else {
+              kept.push({ localIdx, physicalRowIdx: effectiveRowStart + localIdx, filterRow });
+              if (matched.length + kept.length >= 2) {
+                stopAfterPage = true;
+                break;
+              }
+            }
+          }
+
+          if (kept.length > 0) {
+            // Coalesce contiguous row-group-local indices to minimize window reads.
+            let spanStart = 0;
+            while (spanStart < kept.length) {
+              let spanEnd = spanStart + 1;
+              while (spanEnd < kept.length && kept[spanEnd]!.localIdx === kept[spanEnd - 1]!.localIdx + 1) {
+                spanEnd++;
+              }
+              const localStart = kept[spanStart]!.localIdx;
+              const localEnd = kept[spanEnd - 1]!.localIdx + 1;
+              const extraRows = await readParquetWindow(
+                (start, length) => readWindowRange(session, tailBuf, start, length),
+                rg, rawSchemaTree, physicalExtraCols, localStart, localEnd,
+                EXACT_PARQUET_PARSERS, windowBudget,
+                () => maxBytes - telemetry.bytesFetched - session.bytesFetched,
+              );
+              for (let k = spanStart; k < spanEnd; k++) {
+                const entry = kept[k]!;
+                const merged: Record<string, unknown> = { ...entry.filterRow, ...(extraRows[k - spanStart] ?? {}) };
+                const projected: ExactObject = {};
+                for (const pCol of projCols) {
+                  const node = colByName.get(pCol);
+                  const rawVal = node ? merged[pCol] : partitionMap.get(pCol);
+                  projected[pCol] = toExactAndComparable(rawVal, node).exact;
+                }
+                matched.push({ shardIdx, rowIdx: entry.physicalRowIdx, projected, sortComps: [] });
+              }
+              spanStart = spanEnd;
+            }
+          }
+          rgRowStart = rgRowEnd;
+          if (stopAfterPage) break;
+          continue;
+        }
 
         if (!unfilteredSliceMode && filters.length === 0 && physicalNeededCols.length > 0) {
           await prefetchRowGroupSpans(
