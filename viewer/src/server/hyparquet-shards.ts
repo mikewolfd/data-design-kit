@@ -1182,6 +1182,7 @@ async function prefetchRowGroupSpans(
   neededCols: readonly string[],
   maxBytesRemaining: number,
   fileSize: number,
+  maxDataColBytes?: number,
 ): Promise<void> {
   if (fileSize <= 0 || maxBytesRemaining <= 0) return;
   const needed = new Set(neededCols);
@@ -1198,7 +1199,14 @@ async function prefetchRowGroupSpans(
       const colStart = dictOff > 0 && dataOff > 0 ? Math.min(dictOff, dataOff) : dictOff > 0 ? dictOff : dataOff;
       const colSize = Number(meta.total_compressed_size ?? 0);
       const colEnd = Math.min(fileSize, colStart + colSize);
-      if (Number.isFinite(colStart) && Number.isFinite(colEnd) && colStart >= 0 && colEnd > colStart) {
+      const colLen = colEnd - colStart;
+      if (
+        Number.isFinite(colStart) &&
+        Number.isFinite(colEnd) &&
+        colStart >= 0 &&
+        colLen > 0 &&
+        (maxDataColBytes === undefined || colLen <= maxDataColBytes)
+      ) {
         dataSpans.push({ start: colStart, end: colEnd });
       }
     }
@@ -1271,7 +1279,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
     }
   };
 
-  const maxReq = options.maxRequests ?? (unfilteredSliceMode ? 512 : 64);
+  const maxReq = options.maxRequests ?? (unfilteredSliceMode || options.pointLookup ? 512 : 256);
   const maxBytes = options.maxBytesFetched ?? 32 * 1024 * 1024;
 
   try {
@@ -1531,6 +1539,15 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
           }
 
           if (kept.length > 0) {
+            // Coalesce offset indexes and small extra column chunks into a few Range calls before window reads.
+            await prefetchRowGroupSpans(
+              session,
+              rg,
+              physicalExtraCols,
+              maxBytes - telemetry.bytesFetched - session.bytesFetched,
+              session.fileSize,
+              256 * 1024,
+            );
             // Coalesce contiguous row-group-local indices to minimize window reads.
             let spanStart = 0;
             while (spanStart < kept.length) {
