@@ -1051,12 +1051,21 @@ test('per-source searchCollection routes Scope switching, facets, record inspect
     expect(backendRecordRequests.at(-1)).toContain('collection=fcc_filings');
 
     // 3) Switch Scope to "All indexed catalogs (RRF)" -> ONE federated search across ct + state_comments + fcc_filings!
+    // Also verify switching to __all_catalogs__ does NOT fire an unused /api/search?catalogs=1 fan-out.
+    const catalogsMetaRequestsInAllMode: string[] = [];
+    page.on('request', (req) => {
+      const reqUrl = new URL(req.url());
+      if (reqUrl.pathname === '/api/search' && reqUrl.searchParams.get('catalogs') === '1') {
+        catalogsMetaRequestsInAllMode.push(reqUrl.search);
+      }
+    });
     await scopeSelect.selectOption('__all_catalogs__');
     await page.getByRole('searchbox', { name: 'Search terms' }).fill('broadband');
     await page.getByRole('button', { name: 'Search records' }).click();
 
     const cards = page.locator('.search-hit-card');
     await expect(cards).toHaveCount(3);
+    expect(catalogsMetaRequestsInAllMode).toEqual([]);
     const fedWire = backendSearchBodies.find((b) => Array.isArray(b.collections));
     expect(fedWire?.collections).toEqual(['ct', 'state_comments', 'fcc_filings']);
     await expect(cards.nth(1)).toContainText('Catalog: SpicyRegs');

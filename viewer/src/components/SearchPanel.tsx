@@ -524,6 +524,10 @@ export function SearchPanel({
   }, [showIdentifierInput, identifier]);
 
   useEffect(() => {
+    if (isAllCatalogs) {
+      setMeta(undefined);
+      return;
+    }
     const abort = new AbortController();
     setMeta(undefined);
     const params = new URLSearchParams({ catalogId: snapshot.id, catalogs: '1' });
@@ -552,7 +556,7 @@ export function SearchPanel({
       })
       .catch(() => {});
     return () => abort.abort();
-  }, [snapshot.id, digest, metaSourceId]);
+  }, [snapshot.id, digest, metaSourceId, isAllCatalogs]);
 
   async function executeSearch(nextPage = 1, nextFilters = selectedFilters) {
     searchAbortRef.current?.abort();

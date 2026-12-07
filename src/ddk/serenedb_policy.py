@@ -378,6 +378,7 @@ def resolve_effective_search_sources(catalog, audience, registration_map=None):
     """Use explicit source mappings for public search and derive source IDs for local catalogs."""
     datasets = [d for d in (catalog.get("datasets") or ()) if isinstance(d, dict) and isinstance(d.get("alias"), str)]
     targets: dict[str, dict[str, Any]] = {}
+    invalid_sources: set[str] = set()
     ext_map = (catalog.get("extensions") or {}).get(SEARCH_SOURCE_MAP)
     reg_map = registration_map if registration_map is not None else catalog.get("searchSourceMap")
     explicit = False
@@ -390,7 +391,12 @@ def resolve_effective_search_sources(catalog, audience, registration_map=None):
                 continue
             entry = parse_search_source_target(raw)
             if entry is None:
+                if sid in targets:
+                    raise CatalogError("CATALOG-SEARCH-CONFIG", f"Conflicting search source mapping {sid!r}.")
+                invalid_sources.add(sid)
                 continue
+            if sid in invalid_sources:
+                raise CatalogError("CATALOG-SEARCH-CONFIG", f"Conflicting search source mapping {sid!r}.")
             ref = entry["dataset"].strip()
             dataset = next((d for d in datasets if ref in (d["alias"], d.get("id"))), None)
             if dataset is None:

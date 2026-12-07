@@ -3065,6 +3065,53 @@ test('per-source searchCollection inside searchSourceMap validates syntax/reserv
   assert.equal(conflicting.conflict, 'state_comments');
   assert.equal(conflicting.targets.size, 0);
 
+  // Cross-map invalid/untrimmed searchCollection vs valid searchCollection fails closed in BOTH orders
+  for (const badCol of [' fcc_filings ', 'default']) {
+    // 1) Invalid in catalog extension, valid in registration map -> fail-closed conflict
+    const badExtCatalog = {
+      datasets: baseCatalog.datasets,
+      extensions: {
+        'urn:ddk:search:source-map': {
+          fcc_filings: { dataset: 'fcc-filings', searchCollection: badCol },
+        },
+      },
+    } as any;
+    const extInvalidRes = resolveSearchSources(badExtCatalog, {
+      fcc_filings: { dataset: 'fcc-filings', searchCollection: 'fcc_filings' },
+    });
+    assert.equal(extInvalidRes.conflict, 'fcc_filings', `Expected conflict for ext=${JSON.stringify(badCol)}`);
+    assert.equal(extInvalidRes.targets.size, 0);
+
+    // 2) Valid in catalog extension, invalid in registration map -> fail-closed conflict
+    const validExtCatalog = {
+      datasets: baseCatalog.datasets,
+      extensions: {
+        'urn:ddk:search:source-map': {
+          fcc_filings: { dataset: 'fcc-filings', searchCollection: 'fcc_filings' },
+        },
+      },
+    } as any;
+    const regInvalidRes = resolveSearchSources(validExtCatalog, {
+      fcc_filings: { dataset: 'fcc-filings', searchCollection: badCol },
+    });
+    assert.equal(regInvalidRes.conflict, 'fcc_filings', `Expected conflict for reg=${JSON.stringify(badCol)}`);
+    assert.equal(regInvalidRes.targets.size, 0);
+  }
+
+  // Single-map invalid searchCollection still drops only that source without tainting valid siblings
+  const singleMapBadCatalog = {
+    datasets: baseCatalog.datasets,
+    extensions: {
+      'urn:ddk:search:source-map': {
+        state_comments: { dataset: 'state-comments', searchCollection: 'state_comments' },
+        fcc_filings: { dataset: 'fcc-filings', searchCollection: 'default' },
+      },
+    },
+  } as any;
+  const singleMapRes = resolveSearchSources(singleMapBadCatalog);
+  assert.equal(singleMapRes.conflict, undefined);
+  assert.deepEqual([...singleMapRes.targets.keys()], ['state_comments']);
+
   // 3) parseCloudflareRegistrations validates per-source searchCollection and rejects reserved/invalid names
   for (const bad of ['all', 'default', 'UPPER', 'bad;col', '']) {
     assert.throws(

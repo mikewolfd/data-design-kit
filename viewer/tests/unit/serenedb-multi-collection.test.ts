@@ -1856,12 +1856,31 @@ test('ddk-x17g: mixed-collection catalog routes single-catalog search, facets, r
     () => client.record('fcc_filings:ecfs-900', { snapshot: spicyRegs, collection: 'state_comments' }),
     { code: 'invalid_search_request', status: 400 },
   );
+  // Invalid recordId shapes / unknown source fail closed before transport
+  const recordCallsBeforeInvalid = recordQueries.length;
+  await assert.rejects(
+    () => client.record('unknown_src:123', { snapshot: spicyRegs }),
+    { code: 'unknown_dataset', status: 404 },
+  );
+  await assert.rejects(
+    () => client.record('no_colon', { snapshot: spicyRegs }),
+    { code: 'invalid_record_id', status: 400 },
+  );
+  assert.equal(recordQueries.length, recordCallsBeforeInvalid);
 
   // scopedCatalogMeta supports per-source filtering AND merged unscoped metadata across both collections
   const fccScopedMeta = (await client.scopedCatalogMeta(spicyRegs, { sourceId: 'fcc_filings' })) as any;
   assert.deepEqual(fccScopedMeta.recencySources, ['fcc_filings']);
   assert.deepEqual(fccScopedMeta.identifierSources, ['fcc_filings']);
   assert.deepEqual(fccScopedMeta.filterFields, [{ name: 'proceeding_code', label: 'Proceeding' }]);
+
+  // Conflicting dataset vs sourceId on scopedCatalogMeta fails closed before transport
+  const catalogCallsBeforeMetaConflict = catalogCalls.length;
+  await assert.rejects(
+    () => client.scopedCatalogMeta(spicyRegs, { dataset: 'state-comments', sourceId: 'fcc_filings' }),
+    { code: 'invalid_search_request', status: 400 },
+  );
+  assert.equal(catalogCalls.length, catalogCallsBeforeMetaConflict);
 
   const mergedScopedMeta = (await client.scopedCatalogMeta(spicyRegs)) as any;
   assert.deepEqual(mergedScopedMeta.recencySources, ['state_comments', 'fcc_filings']);
@@ -2279,4 +2298,164 @@ test('ddk-x17g: searchAll evicts all raw keys aliasing one canonical collection 
     res.results.map((r: any) => r.locator.dataset),
     ['comments-a', 'comments-b'],
   );
+});
+
+test('ddk-x17g P1: searchAll enforces 16-collection fan-out cap across 10 catalogs x 2 collections in explicit and implicit modes', async () => {
+  const cv = '9'.repeat(64);
+  const snapshots = Array.from({ length: 10 }, (_, idx) =>
+    makeSnapshot({
+      id: `cat-${idx}`,
+      title: `Catalog ${idx}`,
+      datasets: [
+        {
+          alias: `ds-${idx}-a`,
+          id: `urn:test:ds:${idx}:a`,
+          props: [{ name: 'id' }, { name: 'title' }, { name: 'body' }],
+          disclosed: ['id', 'title', 'body'],
+          keyFields: ['id'],
+        },
+        {
+          alias: `ds-${idx}-b`,
+          id: `urn:test:ds:${idx}:b`,
+          props: [{ name: 'id' }, { name: 'title' }, { name: 'body' }],
+          disclosed: ['id', 'title', 'body'],
+          keyFields: ['id'],
+        },
+      ],
+      searchSourceMap: {
+        [`src_${idx}_a`]: {
+          dataset: `ds-${idx}-a`,
+          searchCollection: `col_${idx}_a`,
+          keyFields: ['id'],
+          keyEncoding: 'raw',
+          directTextFields: ['body'],
+        },
+        [`src_${idx}_b`]: {
+          dataset: `ds-${idx}-b`,
+          searchCollection: `col_${idx}_b`,
+          keyFields: ['id'],
+          keyEncoding: 'raw',
+          directTextFields: ['body'],
+        },
+      },
+    }),
+  );
+
+  // 1) explicitCatalogIds: true fails fast with 400 BEFORE any /v1/catalogs or /v1/search transport call!
+  let explicitTransportCalls = 0;
+  const explicitClient = new SereneDbSearchClient({
+    baseUrl: 'https://spicyengine.example.org',
+    fetchImpl: async () => {
+      explicitTransportCalls++;
+      throw new Error('Must fail before transport');
+    },
+  });
+  await assert.rejects(
+    () => explicitClient.searchAll({ query: 'policy' }, { snapshots, explicitCatalogIds: true }),
+    (err: any) => err instanceof SearchServiceError && err.code === 'invalid_search_request' && err.status === 400,
+  );
+  assert.equal(explicitTransportCalls, 0);
+
+  // 2) explicitCatalogIds: false caps admitted collections at 16 and records 4 collection_limit_reached skips
+  const searchWires: any[] = [];
+  const implicitClient = new SereneDbSearchClient({
+    baseUrl: 'https://spicyengine.example.org',
+    fetchImpl: async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/catalogs') {
+        const col = url.searchParams.get('collection') ?? 'default';
+        return Response.json(makeMeta(col, cv, { preparedFields: { title: 'title', text: ['body'] } }));
+      }
+      const wire = JSON.parse(String(init?.body ?? '{}'));
+      searchWires.push(wire);
+      return Response.json({
+        collections: wire.collections,
+        skippedCollections: [],
+        fusion: { method: 'rrf', k: 60, branchLimit: 100 },
+        request: wire,
+        configVersion: 'f'.repeat(64),
+        configVersions: wire.configVersions,
+        hasMore: false,
+        results: [
+          { collection: 'col_0_a', id: 'src_0_a:1', source_id: 'src_0_a', member_key: '1', title: 'Admitted', rrf_score: '0.016' },
+          // Rogue hit from skipped collection #17 -> MUST be dropped fail-closed!
+          { collection: 'col_8_a', id: 'src_8_a:9', source_id: 'src_8_a', member_key: '9', title: 'Leaked', rrf_score: '0.015' },
+        ],
+      });
+    },
+  });
+
+  const res = (await implicitClient.searchAll(
+    { query: 'policy' },
+    { snapshots, explicitCatalogIds: false },
+  )) as any;
+
+  assert.equal(searchWires.length, 1);
+  assert.equal(searchWires[0].collections.length, 16);
+  assert.deepEqual(res.catalogIds, ['cat-0', 'cat-1', 'cat-2', 'cat-3', 'cat-4', 'cat-5', 'cat-6', 'cat-7']);
+  assert.deepEqual(res.skippedCatalogs, [
+    { catalogId: 'cat-8', collection: 'col_8_a', reason: 'collection_limit_reached' },
+    { catalogId: 'cat-8', collection: 'col_8_b', reason: 'collection_limit_reached' },
+    { catalogId: 'cat-9', collection: 'col_9_a', reason: 'collection_limit_reached' },
+    { catalogId: 'cat-9', collection: 'col_9_b', reason: 'collection_limit_reached' },
+  ]);
+  assert.equal(res.results.length, 1);
+  assert.equal(res.results[0].locator.catalogId, 'cat-0');
+});
+
+test('ddk-x17g P2: scopedCatalogMeta uses "default" instead of internal "__default__" when legacy /v1/catalogs omits collection', async () => {
+  const cvDefault = '4'.repeat(64);
+  const cvFcc = '5'.repeat(64);
+  const legacyMixedSnap = makeSnapshot({
+    id: 'legacy-mixed',
+    title: 'Legacy Mixed',
+    datasets: [
+      {
+        alias: 'default-ds',
+        id: 'urn:legacy:ds:default',
+        props: [{ name: 'id' }, { name: 'title' }, { name: 'body' }],
+        disclosed: ['id', 'title', 'body'],
+        keyFields: ['id'],
+      },
+      {
+        alias: 'fcc-ds',
+        id: 'urn:legacy:ds:fcc',
+        props: [{ name: 'id' }, { name: 'title' }, { name: 'body' }],
+        disclosed: ['id', 'title', 'body'],
+        keyFields: ['id'],
+      },
+    ],
+    searchSourceMap: {
+      default_src: { dataset: 'default-ds', keyFields: ['id'], keyEncoding: 'raw', directTextFields: ['body'] },
+      fcc_src: {
+        dataset: 'fcc-ds',
+        searchCollection: 'fcc_filings',
+        keyFields: ['id'],
+        keyEncoding: 'raw',
+        directTextFields: ['body'],
+      },
+    },
+  });
+
+  const client = new SereneDbSearchClient({
+    baseUrl: 'https://spicyengine.example.org',
+    fetchImpl: async (input) => {
+      const url = new URL(String(input));
+      const col = url.searchParams.get('collection');
+      if (!col) {
+        // Legacy /v1/catalogs response without top-level `collection` property
+        const legacyMeta: any = makeMeta('ignored', cvDefault);
+        delete legacyMeta.collection;
+        return Response.json(legacyMeta);
+      }
+      return Response.json(makeMeta(col, cvFcc));
+    },
+  });
+
+  const meta = (await client.scopedCatalogMeta(legacyMixedSnap)) as any;
+  assert.deepEqual(meta.configVersions, {
+    default: cvDefault,
+    fcc_filings: cvFcc,
+  });
+  assert.equal(Object.hasOwn(meta.configVersions, '__default__'), false);
 });

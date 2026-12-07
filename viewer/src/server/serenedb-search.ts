@@ -360,7 +360,7 @@ export class SereneDbSearchClient implements SearchEnginePort {
       const meta = metas[i]!;
       const colName =
         (group.rawCol && group.rawCol !== 'default' ? group.rawCol : meta.collection) ??
-        this.collectionKey(group.rawCol);
+        'default';
       configVersions[colName] = meta.configVersion;
       const scoped = scopedCatalogMetadata(snapshot, audience, meta, group.sourceIds);
       for (const sid of scoped.recencySources) {
@@ -621,8 +621,36 @@ export class SereneDbSearchClient implements SearchEnginePort {
       );
     }
 
+    const distinctNamedRawCols = new Set<string>();
+    for (const rawCol of allRawCollectionKeys) {
+      if (rawCol && rawCol !== 'default') {
+        distinctNamedRawCols.add(rawCol);
+      }
+    }
+    if (explicitCatalogIds && distinctNamedRawCols.size > MAX_FEDERATED_COLLECTIONS) {
+      throw new SearchServiceError(
+        'invalid_search_request',
+        `Multi-collection search accepts at most ${MAX_FEDERATED_COLLECTIONS} collections.`,
+        400,
+      );
+    }
+
+    // Keep /v1/catalogs fan-out strictly bounded in implicit catalogIds='all' mode so a large
+    // catalog set cannot exceed the 32-entry cache or Workers subrequest budget.
+    const boundedRawKeys: Array<string | undefined> = [];
+    const fetchedRawKeySet = new Set<string>();
+    for (const rawCol of allRawCollectionKeys) {
+      const key = this.collectionKey(rawCol);
+      if (fetchedRawKeySet.has(key)) continue;
+      if (!explicitCatalogIds && fetchedRawKeySet.size >= SereneDbSearchClient.MAX_CACHED_COLLECTIONS) {
+        continue;
+      }
+      fetchedRawKeySet.add(key);
+      boundedRawKeys.push(rawCol);
+    }
+
     for (let attempt = 0; attempt < 2; attempt++) {
-      const metaByKey = await fetchMetaForCollections(allRawCollectionKeys, false);
+      const metaByKey = await fetchMetaForCollections(boundedRawKeys, false);
       const skippedCatalogs: Array<{ catalogId: string; collection?: string; reason: string }> = [
         ...staticSkippedCatalogs,
       ];
@@ -652,10 +680,22 @@ export class SereneDbSearchClient implements SearchEnginePort {
           { sourceIds: string[]; meta: SereneDbCatalogMeta; rawMetas: Map<string | undefined, SereneDbCatalogMeta> }
         >();
         const skippedUnknownRawKeys = new Set<string>();
+        const skippedLimitRawKeys = new Set<string>();
         let recordedMissingCollection = false;
 
         for (const { sourceId, rawCol } of sourceRawCols) {
           const key = this.collectionKey(rawCol);
+          if (!fetchedRawKeySet.has(key)) {
+            if (!skippedLimitRawKeys.has(key)) {
+              skippedLimitRawKeys.add(key);
+              skippedCatalogs.push({
+                catalogId: snap.id,
+                ...(rawCol ? { collection: rawCol } : {}),
+                reason: 'collection_limit_reached',
+              });
+            }
+            continue;
+          }
           const meta = metaByKey.get(key);
           if (!meta) {
             if (!skippedUnknownRawKeys.has(key)) {
@@ -769,6 +809,22 @@ export class SereneDbSearchClient implements SearchEnginePort {
             catalogId: snap.id,
             collection: resolvedCol,
             reason: evalResult.reason,
+          });
+          continue;
+        }
+
+        if (!collectionScopes[resolvedCol] && collectionsOrder.length >= MAX_FEDERATED_COLLECTIONS) {
+          if (explicitCatalogIds) {
+            throw new SearchServiceError(
+              'invalid_search_request',
+              `Multi-collection search accepts at most ${MAX_FEDERATED_COLLECTIONS} collections.`,
+              400,
+            );
+          }
+          skippedCatalogs.push({
+            catalogId: snap.id,
+            collection: resolvedCol,
+            reason: 'collection_limit_reached',
           });
           continue;
         }

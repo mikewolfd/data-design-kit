@@ -566,6 +566,53 @@ def test_per_source_search_collection_validation_conflict_and_routing():
         )
     assert exc_conflict.value.code == "CATALOG-SEARCH-CONFIG"
 
+    # Cross-map invalid/untrimmed searchCollection vs valid searchCollection fails closed in BOTH orders
+    for bad_col in (" fcc_filings ", "default"):
+        bad_ext_cat = {
+            **conflict_cat,
+            "extensions": {
+                "urn:ddk:search:source-map": {
+                    "fcc_filings": {"dataset": "fcc-filings", "searchCollection": bad_col},
+                }
+            },
+        }
+        with pytest.raises(CatalogError) as exc_ext_bad:
+            resolve_effective_search_sources(
+                bad_ext_cat,
+                "public",
+                registration_map={"fcc_filings": {"dataset": "fcc-filings", "searchCollection": "fcc_filings"}},
+            )
+        assert exc_ext_bad.value.code == "CATALOG-SEARCH-CONFIG"
+
+        valid_ext_cat = {
+            **conflict_cat,
+            "extensions": {
+                "urn:ddk:search:source-map": {
+                    "fcc_filings": {"dataset": "fcc-filings", "searchCollection": "fcc_filings"},
+                }
+            },
+        }
+        with pytest.raises(CatalogError) as exc_reg_bad:
+            resolve_effective_search_sources(
+                valid_ext_cat,
+                "public",
+                registration_map={"fcc_filings": {"dataset": "fcc-filings", "searchCollection": bad_col}},
+            )
+        assert exc_reg_bad.value.code == "CATALOG-SEARCH-CONFIG"
+
+    # Single-map invalid searchCollection still drops only that source without tainting valid siblings
+    single_map_bad = {
+        **conflict_cat,
+        "extensions": {
+            "urn:ddk:search:source-map": {
+                "state_comments": {"dataset": "state-comments", "searchCollection": "state_comments"},
+                "fcc_filings": {"dataset": "fcc-filings", "searchCollection": "default"},
+            }
+        },
+    }
+    kept_targets, _ = resolve_effective_search_sources(single_map_bad, "public")
+    assert list(kept_targets.keys()) == ["state_comments"]
+
     # 3) Mixed-collection catalog (spicyregs: state_comments inherits catalog default; fcc_filings overrides)
     cv_sc = "1" * 64
     cv_fcc_v1 = "2" * 64
@@ -832,4 +879,14 @@ def test_per_source_search_collection_validation_conflict_and_routing():
     with pytest.raises(CatalogError) as exc_rec_conflict:
         adapter.record("fcc_filings:ecfs-900", catalog=mixed_cat, collection="state_comments")
     assert exc_rec_conflict.value.code == "CATALOG-SEARCH-ARGUMENTS"
+
+    # Invalid record_id shapes / unknown source fail closed before transport
+    rec_calls_before = len(record_queries)
+    with pytest.raises(CatalogError) as exc_rec_unknown:
+        adapter.record("unknown_src:123", catalog=mixed_cat)
+    assert exc_rec_unknown.value.code == "CATALOG-DATASET-UNKNOWN"
+    with pytest.raises(CatalogError) as exc_rec_malformed:
+        adapter.record("no_colon", catalog=mixed_cat)
+    assert exc_rec_malformed.value.code == "CATALOG-SEARCH-RECORD-ID"
+    assert len(record_queries) == rec_calls_before
 

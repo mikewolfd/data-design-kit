@@ -54,6 +54,7 @@ export function parseSearchSourceTarget(value: unknown): SearchSourceMapTarget |
 
 export function resolveSearchSources(catalog: Catalog, registrationMap?: unknown) {
   const targets = new Map<string, SearchSourceMapTarget>();
+  const invalidSources = new Set<string>();
   let explicit = false;
   for (const map of [catalog.extensions?.[SEARCH_SOURCE_MAP], registrationMap]) {
     if (!map || typeof map !== 'object' || Array.isArray(map)) continue;
@@ -61,8 +62,18 @@ export function resolveSearchSources(catalog: Catalog, registrationMap?: unknown
     for (const [sourceId, raw] of Object.entries(map)) {
       if (!SOURCE_ID_RE.test(sourceId)) continue;
       const target = parseSearchSourceTarget(raw);
-      const dataset = target && catalog.datasets.find((d) => d.alias === target.dataset || d.id === target.dataset);
-      if (!dataset || !target) continue;
+      if (!target) {
+        if (targets.has(sourceId)) {
+          return { targets: new Map<string, SearchSourceMapTarget>(), explicit, conflict: sourceId };
+        }
+        invalidSources.add(sourceId);
+        continue;
+      }
+      if (invalidSources.has(sourceId)) {
+        return { targets: new Map<string, SearchSourceMapTarget>(), explicit, conflict: sourceId };
+      }
+      const dataset = catalog.datasets.find((d) => d.alias === target.dataset || d.id === target.dataset);
+      if (!dataset) continue;
       const previous = targets.get(sourceId);
       if (previous && (previous.dataset !== dataset.alias ||
           (previous.searchCollection && target.searchCollection && previous.searchCollection !== target.searchCollection) ||
