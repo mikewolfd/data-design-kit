@@ -161,9 +161,11 @@ export function datasetFamily(snapshot: CatalogSnapshot, dataset: CatalogDataset
       );
     });
     if (matches) {
+      const rawAlias = product.alias || product.id.split(':').pop() || 'Product';
+      const cleanedAlias = rawAlias.replace(/-[0-9a-f]{16,}$/i, '') || rawAlias;
       return {
         id: product.alias || product.id,
-        label: humanizeSlug(product.alias || product.id.split(':').pop() || 'Product'),
+        label: product.name?.trim() || humanizeSlug(cleanedAlias),
       };
     }
   }
@@ -215,7 +217,12 @@ export type DataMapNode = {
   primaryKeys: string[];
   columns: DataMapColumnPreview[];
   schemaSampleRows: Record<string, string>[];
-  operationalLoops: { targetId: string; targetTitle: string }[];
+  operationalLoops: {
+    targetId: string;
+    targetTitle: string;
+    kind?: 'operational' | 'hierarchy';
+    detail?: string;
+  }[];
   peerBridges: DataMapPeerBridge[];
   accessState: string;
   concepts: string[];
@@ -332,6 +339,20 @@ export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
     }
   }
 
+  const identityPkByDataset = new Map<string, Set<string>>();
+  for (const ident of snapshot.catalog.identities ?? []) {
+    if (ident.kind !== 'key' && ident.kind !== 'primary_key') continue;
+    const key = normalizeDatasetRef(ident.dataset);
+    const set = identityPkByDataset.get(key) ?? new Set<string>();
+    for (const f of ident.fields ?? []) {
+      const first = f.path?.[0];
+      if (first && 'field' in first && typeof first.field === 'string') {
+        set.add(first.field);
+      }
+    }
+    identityPkByDataset.set(key, set);
+  }
+
   const rawLoopRefs = new Map<string, string[]>();
 
   const nodes: DataMapNode[] = snapshot.catalog.datasets.map((ds) => {
@@ -340,7 +361,16 @@ export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
     const intro = datasetIntroduction(snapshot, ds);
     const def = snapshot.definitions?.[ds.alias];
     const props = def?.properties ?? [];
-    const pks = props.filter((p) => p.primaryKey === true).map((p) => p.name);
+    const identPks =
+      identityPkByDataset.get(normalizeDatasetRef(ds.alias)) ??
+      identityPkByDataset.get(ds.id) ??
+      new Set<string>();
+    const explicitPks = props.filter((p) => p.primaryKey === true).map((p) => p.name);
+    const pks =
+      explicitPks.length > 0
+        ? explicitPks
+        : props.filter((p) => identPks.has(p.name)).map((p) => p.name);
+    const pkSet = new Set(pks);
     const physicalKind =
       typeof def?.physicalType === 'string' && def.physicalType.toLowerCase() === 'view'
         ? 'view'
@@ -370,12 +400,13 @@ export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
     const columns: DataMapColumnPreview[] = props.map((p) => {
       const rawExamples = Array.isArray(p.examples) ? (p.examples as unknown[]) : [];
       const lk = lookupByCol.get(p.name);
+      const isPk = pkSet.has(p.name);
       return {
         name: p.name,
         typeLabel: compactTypeLabel(p),
         fullType: String(p.physicalType || p.logicalType || 'string'),
-        isPrimaryKey: p.primaryKey === true,
-        ...(lk && p.primaryKey !== true
+        isPrimaryKey: isPk,
+        ...(lk && !isPk
           ? {
               isLookupKey: true,
               lookupCardinality: lk.cardinality,
@@ -655,7 +686,21 @@ export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
     }
     if (!('dataset' in rel.target) || !rel.target.dataset) continue;
     const tgtNode = resolveDatasetNode(rel.target.dataset, nodeById, nodeByAlias);
-    if (!tgtNode || tgtNode.id === srcNode.id) continue;
+    if (!tgtNode) continue;
+    if (tgtNode.id === srcNode.id) {
+      const srcFields = formatKeyTuple(rel.source.paths);
+      const tgtFields = formatKeyTuple(rel.target.paths);
+      const detail = `${srcFields} → ${tgtFields}`;
+      if (!srcNode.operationalLoops.some((l) => l.kind === 'hierarchy' && l.detail === detail)) {
+        srcNode.operationalLoops.push({
+          targetId: srcNode.id,
+          targetTitle: srcNode.title,
+          kind: 'hierarchy',
+          detail,
+        });
+      }
+      continue;
+    }
 
     const forwardCausal = causalDerivations.get(`${srcNode.id}->${tgtNode.id}`);
     const reverseCausal = causalDerivations.get(`${tgtNode.id}->${srcNode.id}`);

@@ -206,14 +206,17 @@ export function DataMapInspector({
 
             {focusedNode.operationalLoops.length > 0 && (
               <div className="datamap-loop-wrap">
-                {focusedNode.operationalLoops.map((loop) => (
+                {focusedNode.operationalLoops.map((loop, index) => (
                   <button
                     type="button"
-                    key={loop.targetId}
+                    key={`${loop.targetId}-${loop.detail ?? index}`}
                     className="datamap-loop-badge"
                     onClick={() => selectNode(loop.targetId, true)}
                   >
-                    <span aria-hidden="true">↺ </span>Operational loop → {loop.targetTitle}
+                    <span aria-hidden="true">↺ </span>
+                    {loop.kind === 'hierarchy'
+                      ? `Self-hierarchy · ${loop.detail ?? loop.targetTitle}`
+                      : `Operational loop → ${loop.targetTitle}`}
                   </button>
                 ))}
               </div>

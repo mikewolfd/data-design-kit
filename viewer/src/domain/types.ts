@@ -279,6 +279,7 @@ export type Catalog = {
   products: {
     id: string;
     alias: string;
+    name?: string;
     version: string;
     definition: RecordRef;
     ports: { dataset: string; direction: string; [key: string]: unknown }[];

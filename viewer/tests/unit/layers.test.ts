@@ -854,3 +854,76 @@ test('read preset value and options limits count literal transport keys as raw w
   }));
   assert.deepEqual(extractReadPresets(snap).map(({ id }) => id), ['value-exact', 'options-exact']);
 });
+
+test('DataMap falls back to catalog.identities for PKs, prefers product.name over hashed alias, and surfaces self-hierarchy loops', async () => {
+  const snap = await baseSnapshot();
+  snap.catalog.products = [
+    {
+      id: 'urn:spicyentities:product:public',
+      alias: 'public-a8792157cb4f27fb949c035f45518c61e884bb86e6f420204379c2baa8beb66e',
+      name: 'SpicyEntities',
+      version: '1.0.0',
+      definition: { uri: 'urn:ddk:sha256:test', sha256: '0'.repeat(64) },
+      ports: [{ dataset: 'organizations', direction: 'output', port: 'organizations' }],
+    },
+  ];
+  snap.catalog.datasets = [
+    {
+      id: 'urn:spicyentities:dataset:organizations',
+      alias: 'organizations',
+      title: 'Publishable civic and federal organizations',
+      role: 'derived',
+      origin: 'rule',
+      tags: ['layer:linked'],
+      definition: {
+        contractId: 'urn:spicyentities:contract:organizations',
+        version: '1.0.0',
+        object: 'organizations',
+        source: { uri: 'urn:ddk:sha256:test', sha256: '0'.repeat(64) },
+      },
+    },
+  ];
+  snap.definitions = {
+    organizations: {
+      name: 'organizations',
+      logicalType: 'object',
+      properties: [
+        { name: 'org_id', logicalType: 'string', physicalType: 'utf8', required: true },
+        { name: 'parent_org_id', logicalType: 'string', physicalType: 'utf8' },
+      ],
+    },
+  };
+  snap.catalog.identities = [
+    {
+      dataset: 'organizations',
+      kind: 'key',
+      scope: 'dataset_version',
+      meaning: 'Declared row identity',
+      fields: [{ path: [{ field: 'org_id' }], virtual: false, physicalType: 'utf8' }],
+    },
+  ];
+  snap.catalog.relationships = [
+    {
+      id: 'urn:spicyentities:relationship:organizations-parent',
+      source: { dataset: 'organizations', paths: [[{ field: 'parent_org_id' }]] },
+      target: { dataset: 'organizations', paths: [[{ field: 'org_id' }]] },
+      match: 'equal',
+      cardinality: 'many_to_one',
+      scope: 'same_release',
+      resolution: 'unresolved_allowed',
+      nulls: 'skip',
+      meaning: 'Links a subagency or subsidiary to its parent organization.',
+    },
+  ];
+  snap.catalog.recipes = [];
+  snap.catalog.concepts = [];
+
+  const graph = buildDataMapGraph(snap);
+  const org = graph.nodeById.get('urn:spicyentities:dataset:organizations')!;
+  assert.equal(org.familyLabel, 'SpicyEntities');
+  assert.deepEqual(org.primaryKeys, ['org_id']);
+  assert.equal(org.columns.find((c) => c.name === 'org_id')?.isPrimaryKey, true);
+  assert.equal(org.operationalLoops.length, 1);
+  assert.equal(org.operationalLoops[0].kind, 'hierarchy');
+  assert.equal(org.operationalLoops[0].detail, 'parent_org_id → org_id');
+});
