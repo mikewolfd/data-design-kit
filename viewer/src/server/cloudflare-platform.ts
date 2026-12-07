@@ -148,10 +148,15 @@ function validateRegistrationConfig(reg: CloudflareCatalogRegistrationConfig): C
   }
   let searchCollection: string | undefined;
   if (reg.searchCollection !== undefined) {
-    if (typeof reg.searchCollection !== 'string' || !COLLECTION_NAME_RE.test(reg.searchCollection)) {
+    if (
+      typeof reg.searchCollection !== 'string' ||
+      !COLLECTION_NAME_RE.test(reg.searchCollection) ||
+      reg.searchCollection === 'all' ||
+      reg.searchCollection === 'default'
+    ) {
       throw new EdgeViewerError(
         'invalid_config',
-        `Catalog registration '${id}' has invalid searchCollection; must match /^[a-z][a-z0-9_-]{0,43}$/.`,
+        `Catalog registration '${id}' has invalid searchCollection; must match /^[a-z][a-z0-9_-]{0,43}$/ and cannot be reserved ('all' or 'default'; omit searchCollection to target the default collection).`,
         500,
       );
     }
@@ -1024,18 +1029,21 @@ export function createSpicyEntitiesRegistration(
         keyFields: ['org_id'],
         keyEncoding: 'raw',
         directTextFields: ['canonical_name'],
+        snippetSourceFields: { title: ['canonical_name'] },
       },
       entity_labels: {
         dataset: 'entity-labels',
         keyFields: ['entity_id', 'label_kind', 'label', 'tenure'],
-        keyEncoding: 'colon',
+        keyEncoding: 'at',
         directTextFields: ['label'],
+        snippetSourceFields: { title: ['label'] },
       },
       people: {
         dataset: 'people',
         keyFields: ['person_id'],
         keyEncoding: 'raw',
         directTextFields: ['canonical_name'],
+        snippetSourceFields: { title: ['canonical_name'] },
       },
     },
     ...overrides,

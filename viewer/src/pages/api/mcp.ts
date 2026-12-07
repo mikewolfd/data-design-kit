@@ -1114,7 +1114,16 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           let explicitCatalogIds = false;
           if (rawIds === 'all') {
             const listed = await deps.store.list(deps.signal);
-            const entries = (Array.isArray(listed) ? listed : listed?.catalogs ?? []).slice(0, 16);
+            const allListed = Array.isArray(listed) ? listed : listed?.catalogs ?? [];
+            const searchable: typeof allListed = [];
+            for (const entry of allListed) {
+              if (entry?.capabilities?.search === false) {
+                preSkipped.push({ catalogId: entry.id, reason: 'search_not_indexed' });
+              } else {
+                searchable.push(entry);
+              }
+            }
+            const entries = searchable.slice(0, 16);
             const settled = await Promise.allSettled(
               entries.map((entry: any) => deps.store.snapshot(entry.id, deps.signal)),
             );

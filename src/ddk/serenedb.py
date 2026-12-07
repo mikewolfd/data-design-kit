@@ -449,7 +449,7 @@ class SereneDbSearchAdapter:
                             has_more_by_field[field] = False
                             after_by_field[field] = None
                     batch_completed = True
-                elif status in (400, 200):
+                elif status == 400:
                     batch_unsupported = True
                 else:
                     raise CatalogError("CATALOG-SEARCH-ERROR", f"SereneDB /v1/facets returned HTTP {status}")

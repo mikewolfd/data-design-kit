@@ -1243,6 +1243,12 @@ test('SereneDB disclosure blocks withheld backing columns, redacts passage_url, 
       }
       if (url.endsWith('/v1/facets')) {
         const body = JSON.parse(String(init?.body ?? '{}'));
+        if (Array.isArray(body.fields)) {
+          return new Response(
+            JSON.stringify({ error: 'field is required' }),
+            { status: 400, headers: { 'content-type': 'application/json' } },
+          );
+        }
         facetCalls.push(body);
         if (body.field === 'f6' && driftOnce) {
           driftOnce = false;
@@ -2772,7 +2778,7 @@ test('parseCloudflareRegistrations validates searchCollection, keeps 4 live cata
   assert.equal(validRegs[2]!.searchCollection, undefined);
   assert.equal(validRegs[3]!.searchCollection, 'spicy_entities');
 
-  for (const badCollection of ['', 'CT', '1bad', 'ct; DROP TABLE x', 'ct/sub', 'a'.repeat(45), 'ct\n', 123]) {
+  for (const badCollection of ['', 'all', 'default', 'CT', '1bad', 'ct; DROP TABLE x', 'ct/sub', 'a'.repeat(45), 'ct\n', 123]) {
     assert.throws(
       () =>
         parseCloudflareRegistrations({
@@ -2979,4 +2985,8 @@ test('parseCloudflareRegistrations validates searchCollection, keeps 4 live cata
   assert.equal(snapSe.searchCollection, 'spicy_entities');
   assert.equal(snapSe.capabilities.search, true);
   assert.deepEqual(Object.keys(snapSe.searchSourceMap ?? {}).sort(), ['entity_labels', 'organizations', 'people']);
+  assert.equal((snapSe.searchSourceMap?.entity_labels as any)?.keyEncoding, 'at');
+  assert.deepEqual((snapSe.searchSourceMap?.organizations as any)?.snippetSourceFields, { title: ['canonical_name'] });
+  assert.deepEqual((snapSe.searchSourceMap?.entity_labels as any)?.snippetSourceFields, { title: ['label'] });
+  assert.deepEqual((snapSe.searchSourceMap?.people as any)?.snippetSourceFields, { title: ['canonical_name'] });
 });

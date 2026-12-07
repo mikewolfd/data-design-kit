@@ -44,8 +44,17 @@ async function loadCrossCatalogSnapshots(
   const parsed = parseCatalogIdsInput(rawCatalogIds);
   if (parsed === 'all') {
     const listed = await catalogService.list(signal);
-    const candidates = (listed.catalogs ?? []).slice(0, MAX_FEDERATED_COLLECTIONS);
+    const allListed = listed.catalogs ?? [];
     const preSkipped: Array<{ catalogId: string; reason: string }> = [];
+    const searchable: typeof allListed = [];
+    for (const entry of allListed) {
+      if (entry.capabilities?.search === false) {
+        preSkipped.push({ catalogId: entry.id, reason: 'search_not_indexed' });
+      } else {
+        searchable.push(entry);
+      }
+    }
+    const candidates = searchable.slice(0, MAX_FEDERATED_COLLECTIONS);
     const snapshots: CatalogSnapshot[] = [];
     const settled = await Promise.allSettled(
       candidates.map((entry) => catalogService.snapshot(entry.id, signal)),

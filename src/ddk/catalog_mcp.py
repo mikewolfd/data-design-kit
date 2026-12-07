@@ -595,11 +595,19 @@ class CatalogMcpServer:
                             "CATALOG-MCP-ARGUMENTS",
                             "catalog_search 'catalogIds' must be 'all' or a non-empty list of 1 to 16 nonblank strings.",
                         )
+                    seen_ids: set[str] = set()
                     for item in raw_ids:
-                        if item.strip() != captured.catalog.get("id"):
+                        trimmed = item.strip()
+                        if trimmed in seen_ids:
+                            raise CatalogError(
+                                "CATALOG-MCP-ARGUMENTS",
+                                f"Duplicate catalogId {trimmed!r} in catalogIds.",
+                            )
+                        seen_ids.add(trimmed)
+                        if trimmed != captured.catalog.get("id"):
                             raise CatalogError(
                                 "CATALOG-NOT-FOUND",
-                                f"Catalog {item.strip()!r} is not loaded on this MCP server ({captured.catalog.get('id')!r}).",
+                                f"Catalog {trimmed!r} is not loaded on this MCP server ({captured.catalog.get('id')!r}).",
                             )
                 args = {k: v for k, v in args.items() if k != "catalogIds"}
             eff_audience = self.audience or captured.catalog.get("audience", "public")

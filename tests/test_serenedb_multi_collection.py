@@ -62,10 +62,14 @@ def test_collection_name_validation_parity():
     assert COLLECTION_NAME_RE.fullmatch("ct\n") is None
     assert validate_collection_name(None) is None
     assert validate_collection_name("spicy_entities") == "spicy_entities"
-    for bad in ("", "CT", "1bad", "ct; DROP TABLE x", "a" * 45, "ct\n", 123):
+    for bad in ("", "all", "CT", "1bad", "ct; DROP TABLE x", "a" * 45, "ct\n", 123):
         with pytest.raises(CatalogError) as exc_info:
             validate_collection_name(bad)
         assert exc_info.value.code == "CATALOG-SEARCH-ARGUMENTS"
+
+    with pytest.raises(CatalogError) as meta_exc:
+        validate_catalog_metadata(200, wire_metadata({"collection": "all", "configVersion": "a" * 64}))
+    assert meta_exc.value.code == "CATALOG-SEARCH-UNAVAILABLE"
 
 
 def test_per_collection_config_version_caching_and_single_collection_409_eviction():
@@ -231,6 +235,8 @@ def test_python_batch_facets_and_400_fallback_with_collection():
             wire = json.loads(body.decode("utf-8"))
             wires.append(wire)
             if "fields" in wire:
+                if state.get("malformed_200"):
+                    return 200, {}, json.dumps({"collection": wire["collection"], "configVersion": cv, "unexpected": True}).encode("utf-8")
                 if state["reject_batch"]:
                     return 400, {}, json.dumps({"error": "field is required"}).encode("utf-8")
                 return 200, {}, json.dumps({
@@ -281,6 +287,15 @@ def test_python_batch_facets_and_400_fallback_with_collection():
     assert res["facets"]["agency_code"] == [{"value": "EPA", "count": 7}]
     assert "extra_unadmitted" not in res["facets"]
     assert res["facetLabels"] == {"agency_code": {"EPA": "EPA Label"}}
+
+    # Malformed 200 without facets object raises CATALOG-SEARCH-ERROR without amplifying to single-field loop
+    wires.clear()
+    state["malformed_200"] = True
+    with pytest.raises(CatalogError) as exc_malformed:
+        adapter.facets({"query": "emissions"}, catalog=cat)
+    assert exc_malformed.value.code == "CATALOG-SEARCH-ERROR"
+    assert len(wires) == 1
+    state["malformed_200"] = False
 
     # 400 fallback -> retries single-field loop with collection preserved
     wires.clear()
@@ -391,6 +406,13 @@ def test_python_filters_all_citation_roles_disclosure_and_hit_sanitization_parit
         adapter.search({"citation_roles": ["defining"]}, catalog=cat_withheld_cit)
     with pytest.raises(CatalogError, match="citation_role"):
         adapter.search({"citation_roles": ["invalid_tier"]}, catalog=cat_disclosed)
+    # Explicit None for filters_all / citation_roles rejected (strict TS/Python parity)
+    with pytest.raises(CatalogError) as exc_fa_none:
+        adapter.search({"filters_all": None}, catalog=cat_disclosed)
+    assert exc_fa_none.value.code == "CATALOG-SEARCH-ARGUMENTS"
+    with pytest.raises(CatalogError) as exc_cr_none:
+        adapter.search({"citation_roles": None}, catalog=cat_disclosed)
+    assert exc_cr_none.value.code == "CATALOG-SEARCH-ARGUMENTS"
     assert len(seen_wires) == before
 
     # Direct sanitize_search_hit & sanitize_search_record parity (preserving Wave 1C sourceUrlField!)
@@ -484,4 +506,9 @@ def test_python_mcp_catalog_search_accepts_filters_all_citation_roles_and_catalo
     with pytest.raises(CatalogError) as exc_unknown:
         srv.call_tool("catalog_search", {"catalogIds": ["urn:test:other"]})
     assert exc_unknown.value.code == "CATALOG-NOT-FOUND"
+
+    # Duplicate catalogId entries refused (matching Edge MCP)
+    with pytest.raises(CatalogError) as exc_dup:
+        srv.call_tool("catalog_search", {"catalogIds": [bound_id, bound_id]})
+    assert exc_dup.value.code == "CATALOG-MCP-ARGUMENTS"
 

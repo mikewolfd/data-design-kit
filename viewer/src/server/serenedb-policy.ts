@@ -28,10 +28,10 @@ export const MAX_FEDERATED_WINDOW = 100;
 
 export function validateCollectionName(value: unknown): string | undefined {
   if (value === undefined || value === null) return undefined;
-  if (typeof value !== 'string' || !COLLECTION_NAME_RE.test(value)) {
+  if (typeof value !== 'string' || !COLLECTION_NAME_RE.test(value) || value === 'all') {
     throw new SearchServiceError(
       'invalid_search_request',
-      'Search collection name must match /^[a-z][a-z0-9_-]{0,43}$/.',
+      "Search collection name must match /^[a-z][a-z0-9_-]{0,43}$/ and cannot be 'all'.",
       400,
     );
   }
@@ -262,7 +262,7 @@ export function validateCatalogMetadata(status: number, data: any): SereneDbCata
   if (status !== 200 || !data || typeof data !== 'object' || Array.isArray(data) ||
       typeof data.configVersion !== 'string' || !/^[0-9a-f]{64}(?![\s\S])/.test(data.configVersion)) throw invalid();
   if ('collection' in data && data.collection !== undefined &&
-      (typeof data.collection !== 'string' || !COLLECTION_NAME_RE.test(data.collection))) throw invalid();
+      (typeof data.collection !== 'string' || !COLLECTION_NAME_RE.test(data.collection) || data.collection === 'all')) throw invalid();
   const fields = (key: 'filterFields' | 'dateFields') => {
     const items = data[key];
     if (!Array.isArray(items)) throw invalid();
@@ -1268,39 +1268,21 @@ export function evaluateCatalogForFederation(
 
   const allUnrestricted = entries.every((e) => e.allowed === null);
 
-  // Fail-closed multi-source column check: a column is safe across multiple sources inside one
-  // collection only if at least one source discloses it AND every other source that does not
-  // disclose it has known schema properties proving the column does not exist (and is not withheld).
+  // Strict fail-closed intersection across every mapped source in the collection:
+  // a column or prepared field is admitted ONLY if every mapped source is unrestricted or
+  // explicitly discloses it (for prepared fields like `title`, via `snippetSourceFields` /
+  // `directTextFields` / `allowSnippetFields` authorized on EVERY source). Never infer safety
+  // from column absence in `datasetDefinitions` (which public catalog output strips for withheld columns).
   const isColumnSafeAcrossSources = (
-    column: string,
     disclosedOn: (entry: (typeof entries)[number]) => boolean,
-    checkSnippetMap = false,
-  ): boolean => {
-    let anyDisclosed = false;
-    for (const entry of entries) {
-      if (entry.allowed === null || disclosedOn(entry)) {
-        anyDisclosed = true;
-        continue;
-      }
-      const props = entry.evidence?.props;
-      if (
-        !props ||
-        props.has(column) ||
-        entry.evidence?.withheld.has(column) ||
-        (checkSnippetMap && Object.hasOwn(entry.target?.snippetSourceFields ?? {}, column))
-      ) {
-        return false;
-      }
-    }
-    return anyDisclosed;
-  };
+  ): boolean => entries.every((entry) => entry.allowed === null || disclosedOn(entry));
 
   const isFieldSafeAcrossSources = (fieldName: string, kind: 'filter' | 'date'): boolean => {
     const list = kind === 'date' ? meta.dateFields : meta.filterFields;
     const desc = list.find((f) => f.name === fieldName);
     if (!desc?.column) return false;
     if (allUnrestricted) return true;
-    return isColumnSafeAcrossSources(desc.column, (e) => e.allowed === null || e.allowed.has(desc.column!));
+    return isColumnSafeAcrossSources((e) => e.allowed === null || e.allowed.has(desc.column!));
   };
 
   // Check cited_reference coverage & filter disclosure
@@ -1333,7 +1315,7 @@ export function evaluateCatalogForFederation(
       isFieldSafeAcrossSources('cited_reference', 'filter') &&
       (allUnrestricted ||
         !rolesCol ||
-        isColumnSafeAcrossSources(rolesCol, (e) => e.allowed === null || e.allowed.has(rolesCol)));
+        isColumnSafeAcrossSources((e) => e.allowed === null || e.allowed.has(rolesCol)));
     if (!rolesSafe) {
       return {
         eligible: false,
@@ -1405,7 +1387,7 @@ export function evaluateCatalogForFederation(
         Boolean(desc?.column && desc?.expansionColumn) &&
         isFieldSafeAcrossSources(field, 'filter') &&
         (allUnrestricted ||
-          isColumnSafeAcrossSources(desc!.expansionColumn!, (e) => e.allowed === null || e.allowed.has(desc!.expansionColumn!)));
+          isColumnSafeAcrossSources((e) => e.allowed === null || e.allowed.has(desc!.expansionColumn!)));
       if (!ok) {
         return {
           eligible: false,
@@ -1422,7 +1404,7 @@ export function evaluateCatalogForFederation(
     const idOk =
       Boolean(idCol) &&
       (allUnrestricted ||
-        isColumnSafeAcrossSources(idCol!, (e) => e.allowed === null || e.allowed.has(idCol!)));
+        isColumnSafeAcrossSources((e) => e.allowed === null || e.allowed.has(idCol!)));
     if (!idOk) {
       return {
         eligible: false,
@@ -1432,29 +1414,24 @@ export function evaluateCatalogForFederation(
     }
   }
 
-  // Compute collection search_fields scope
+  // Compute collection search_fields scope via strict fail-closed intersection across all mapped sources
   let collectionSearchFields: SearchFieldScope | undefined;
   if (!allUnrestricted) {
     const pf = meta.preparedFields;
     const text = pf.text.filter((col) =>
       isColumnSafeAcrossSources(
-        col,
         (e) => e.allowed === null || isSnippetSourceDisclosed(col, e.allowed, e.target, meta),
-        true,
       ),
     );
     const include_title = Boolean(
       pf.title &&
         isColumnSafeAcrossSources(
-          pf.title,
           (e) => e.allowed === null || indexedFieldDisclosed(pf.title!, e.allowed, e.target, meta),
-          true,
         ),
     );
     const include_identifiers = Boolean(
       pf.identifiers &&
         isColumnSafeAcrossSources(
-          pf.identifiers,
           (e) => e.allowed === null || e.allowed.has(pf.identifiers!),
         ),
     );
@@ -1469,8 +1446,7 @@ export function evaluateCatalogForFederation(
     hasTextQuery &&
     collectionSearchFields &&
     collectionSearchFields.text.length === 0 &&
-    !collectionSearchFields.include_title &&
-    !collectionSearchFields.include_identifiers
+    !collectionSearchFields.include_title
   ) {
     return {
       eligible: false,

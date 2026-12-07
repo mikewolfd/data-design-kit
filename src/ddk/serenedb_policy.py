@@ -19,13 +19,16 @@ _CITATION_ROLE_SET = frozenset(CITATION_ROLE_TIERS)
 _CITATION_TIER_SET = frozenset((*CITATION_ROLE_TIERS, "reference"))
 
 
+_MISSING = object()
+
+
 def validate_collection_name(value: Any) -> str | None:
     if value is None:
         return None
-    if not isinstance(value, str) or not COLLECTION_NAME_RE.fullmatch(value):
+    if not isinstance(value, str) or not COLLECTION_NAME_RE.fullmatch(value) or value == "all":
         raise CatalogError(
             "CATALOG-SEARCH-ARGUMENTS",
-            "Search collection name must match /^[a-z][a-z0-9_-]{0,43}$/.",
+            "Search collection name must match /^[a-z][a-z0-9_-]{0,43}$/ and cannot be 'all'.",
         )
     return value
 
@@ -57,8 +60,8 @@ def resolve_collection(
     return chosen or cat_col
 
 
-def normalize_filters_all(raw: Any) -> dict[str, list[str]] | None:
-    if raw is None:
+def normalize_filters_all(raw: Any = _MISSING) -> dict[str, list[str]] | None:
+    if raw is _MISSING:
         return None
     if not isinstance(raw, Mapping):
         raise CatalogError("CATALOG-SEARCH-ARGUMENTS", "Search filters_all must be an object when supplied.")
@@ -78,8 +81,8 @@ def normalize_filters_all(raw: Any) -> dict[str, list[str]] | None:
     return out
 
 
-def normalize_citation_roles(raw: Any) -> list[str] | None:
-    if raw is None:
+def normalize_citation_roles(raw: Any = _MISSING) -> list[str] | None:
+    if raw is _MISSING:
         return None
     if not isinstance(raw, list) or not raw:
         raise CatalogError(
@@ -240,7 +243,7 @@ def validate_catalog_metadata(status: int, data: Any) -> dict[str, Any]:
             or not re.fullmatch(r"[0-9a-f]{64}", data["configVersion"])):
         raise invalid()
     if "collection" in data and data["collection"] is not None:
-        if not isinstance(data["collection"], str) or not COLLECTION_NAME_RE.fullmatch(data["collection"]):
+        if not isinstance(data["collection"], str) or not COLLECTION_NAME_RE.fullmatch(data["collection"]) or data["collection"] == "all":
             raise invalid()
 
     def fields(key):

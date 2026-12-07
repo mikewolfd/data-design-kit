@@ -136,8 +136,11 @@ export class SereneDbSearchClient implements SearchEnginePort {
   }
 
   private clearCatalogMeta(collection: string | undefined, meta: SereneDbCatalogMeta | undefined): void {
+    // Only evict when a specific stale cache entry was observed; never delete an entry
+    // concurrently populated by another request when starting from a cold (undefined) cache.
+    if (meta === undefined) return;
     const key = this.collectionKey(collection);
-    if (meta === undefined || this.cachedCatalogMetaByCollection.get(key) === meta) {
+    if (this.cachedCatalogMetaByCollection.get(key) === meta) {
       this.cachedCatalogMetaByCollection.delete(key);
     }
   }
@@ -474,7 +477,7 @@ export class SereneDbSearchClient implements SearchEnginePort {
       const collectionsOrder: string[] = [];
       const collectionScopes: Record<string, FederatedCollectionScope> = {};
       const collectionMetas = new Map<string, SereneDbCatalogMeta>();
-      const collectionRawKey = new Map<string, string | undefined>();
+      const collectionMetasByRawKey = new Map<string, Map<string | undefined, SereneDbCatalogMeta>>();
       const ownersByCollectionAndSource = new Map<string, FederatedSourceOwner>();
       const ownersByCollection = new Map<string, FederatedSourceOwner[]>();
       const catalogIdsByCollection = new Map<string, string[]>();
@@ -491,7 +494,8 @@ export class SereneDbSearchClient implements SearchEnginePort {
           });
           continue;
         }
-        const resolvedCol = rawCol ?? validateCollectionName(meta.collection);
+        const resolvedCol =
+          rawCol && rawCol !== 'default' ? rawCol : validateCollectionName(meta.collection);
         if (!resolvedCol) {
           if (explicitCatalogIds) {
             throw new SearchServiceError(
@@ -535,11 +539,17 @@ export class SereneDbSearchClient implements SearchEnginePort {
         }
 
         participatingCatalogIds.push(snap.id);
+        let rawKeyMap = collectionMetasByRawKey.get(resolvedCol);
+        if (!rawKeyMap) {
+          rawKeyMap = new Map<string | undefined, SereneDbCatalogMeta>();
+          collectionMetasByRawKey.set(resolvedCol, rawKeyMap);
+        }
+        rawKeyMap.set(rawCol, meta);
+
         if (!collectionScopes[resolvedCol]) {
           collectionsOrder.push(resolvedCol);
           collectionScopes[resolvedCol] = { ...evalResult.scope };
           collectionMetas.set(resolvedCol, meta);
-          collectionRawKey.set(resolvedCol, rawCol);
           ownersByCollection.set(resolvedCol, [...evalResult.owners]);
           catalogIdsByCollection.set(resolvedCol, [snap.id]);
         } else {
@@ -643,12 +653,19 @@ export class SereneDbSearchClient implements SearchEnginePort {
             : rawStale.length > 0
               ? rawStale
               : collectionsOrder;
+        const staleRawKeys = new Map<string, string | undefined>();
         for (const col of staleCols) {
-          this.clearCatalogMeta(collectionRawKey.get(col), collectionMetas.get(col));
+          const rawKeyMap = collectionMetasByRawKey.get(col);
+          if (rawKeyMap) {
+            for (const [rk, m] of rawKeyMap) {
+              this.clearCatalogMeta(rk, m);
+              staleRawKeys.set(this.collectionKey(rk), rk);
+            }
+          }
         }
         if (!callerPinnedCvs && attempt === 0) {
           await Promise.all(
-            staleCols.map((col) => this.catalogs(options.signal, undefined, collectionRawKey.get(col))),
+            [...staleRawKeys.values()].map((rk) => this.catalogs(options.signal, undefined, rk)),
           );
           continue;
         }
@@ -864,7 +881,7 @@ export class SereneDbSearchClient implements SearchEnginePort {
             }
           }
           batchCompleted = true;
-        } else if (batchRes.status === 400 || batchRes.status === 200) {
+        } else if (batchRes.status === 400) {
           // Legacy server without batch `fields` support: fall back transparently to single-field loop.
           batchUnsupported = true;
         } else {

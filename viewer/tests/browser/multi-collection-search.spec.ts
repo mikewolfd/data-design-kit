@@ -306,7 +306,7 @@ test('single-URL multi-collection search supports SpicyEntities single search, c
           filterFields: [],
           dateFields: [],
           facetLabels: {},
-          preparedFields: { key: 'member_key', title: 'canonical_name', url: null, identifiers: null, text: ['canonical_name', 'label'], date_default: null },
+          preparedFields: { key: 'member_key', title: 'title', url: null, identifiers: null, text: ['canonical_name', 'label'], date_default: null },
         },
       };
       const meta = metaByCol[col];
@@ -494,18 +494,21 @@ test('single-URL multi-collection search supports SpicyEntities single search, c
           keyFields: ['org_id'],
           keyEncoding: 'raw',
           directTextFields: ['canonical_name'],
+          snippetSourceFields: { title: ['canonical_name'] },
         },
         entity_labels: {
           dataset: 'entity-labels',
           keyFields: ['entity_id', 'label_kind', 'label', 'tenure'],
-          keyEncoding: 'colon',
+          keyEncoding: 'at',
           directTextFields: ['label'],
+          snippetSourceFields: { title: ['label'] },
         },
         people: {
           dataset: 'people',
           keyFields: ['person_id'],
           keyEncoding: 'raw',
           directTextFields: ['canonical_name'],
+          snippetSourceFields: { title: ['canonical_name'] },
         },
       },
     },
@@ -594,6 +597,11 @@ test('single-URL multi-collection search supports SpicyEntities single search, c
     const fedWire = backendSearchBodies.find((b) => Array.isArray(b.collections));
     expect(fedWire).toBeTruthy();
     expect(fedWire.collections).toEqual(['ct', 'federal_register', 'spicy_entities']);
+    expect(fedWire.collection_scopes.spicy_entities.search_fields).toEqual({
+      text: [],
+      include_title: true,
+      include_identifiers: false,
+    });
 
     // Verify mixed CT + FR + SpicyEntities cards with Catalog badges + RRF chips
     await expect(cards.nth(0)).toContainText('Catalog: Congressional Tech');
