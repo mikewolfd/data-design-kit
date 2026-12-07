@@ -421,6 +421,7 @@ export type SearchLocator = {
 };
 export type SearchSourceMapTarget = {
   dataset: string;
+  searchCollection?: string;
   sourceUrlField?: string;
   allowSnippetFields?: string[];
   allowPageOffsetColumns?: string[];

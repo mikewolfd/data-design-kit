@@ -3,7 +3,7 @@ import { RowActionOutcome } from '../domain/row-actions';
 import { catalogRouteMetadata } from './catalog-routes';
 import { enforceReadDisclosure, omitExactColumns, projectExactRowByFieldPaths } from './read-disclosure';
 import {
-  COLLECTION_NAME_RE,
+  isValidConfiguredCollectionName,
   parseSearchSourceTarget,
   resolveEffectiveSearchSources,
   SOURCE_ID_RE,
@@ -148,12 +148,7 @@ function validateRegistrationConfig(reg: CloudflareCatalogRegistrationConfig): C
   }
   let searchCollection: string | undefined;
   if (reg.searchCollection !== undefined) {
-    if (
-      typeof reg.searchCollection !== 'string' ||
-      !COLLECTION_NAME_RE.test(reg.searchCollection) ||
-      reg.searchCollection === 'all' ||
-      reg.searchCollection === 'default'
-    ) {
+    if (!isValidConfiguredCollectionName(reg.searchCollection)) {
       throw new EdgeViewerError(
         'invalid_config',
         `Catalog registration '${id}' has invalid searchCollection; must match /^[a-z][a-z0-9_-]{0,43}$/ and cannot be reserved ('all' or 'default'; omit searchCollection to target the default collection).`,

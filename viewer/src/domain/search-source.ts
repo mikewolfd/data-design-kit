@@ -6,6 +6,16 @@ export const SOURCE_ID_RE = /^[a-z][a-z0-9_-]{0,63}(?![\s\S])/;
 /** Native spicyengine collection names use this grammar (strict TS/Python parity). */
 export const COLLECTION_NAME_RE = /^[a-z][a-z0-9_-]{0,43}(?![\s\S])/;
 
+/** Configured collection names (catalog registration or per-source override) reject reserved 'all' and 'default'. */
+export function isValidConfiguredCollectionName(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    COLLECTION_NAME_RE.test(value) &&
+    value !== 'all' &&
+    value !== 'default'
+  );
+}
+
 export const SEARCH_SOURCE_MAP = 'urn:ddk:search:source-map';
 
 function stringList(value: unknown): value is string[] {
@@ -16,6 +26,7 @@ export function parseSearchSourceTarget(value: unknown): SearchSourceMapTarget |
   const entry = typeof value === 'string' ? { dataset: value } : value as SearchSourceMapTarget | null;
   if (typeof entry?.dataset !== 'string' || !entry.dataset.trim()) return undefined;
   const { keyFields, keyEncoding, snippetSourceFields, allowSnippetFields, allowPageOffsetColumns, directTextFields } = entry;
+  if (entry.searchCollection !== undefined && !isValidConfiguredCollectionName(entry.searchCollection)) return undefined;
   if (entry.sourceUrlField !== undefined && (typeof entry.sourceUrlField !== 'string' || !entry.sourceUrlField.trim())) return undefined;
   if (keyEncoding !== undefined && !['colon', 'at', 'hex', 'raw'].includes(keyEncoding)) return undefined;
   if (directTextFields !== undefined && !stringList(directTextFields)) return undefined;
@@ -26,6 +37,7 @@ export function parseSearchSourceTarget(value: unknown): SearchSourceMapTarget |
       Array.isArray(snippetSourceFields) || !Object.entries(snippetSourceFields).every(([name, columns]) => name.trim() && stringList(columns)))) return undefined;
   return {
     dataset: entry.dataset.trim(),
+    ...(entry.searchCollection !== undefined ? { searchCollection: entry.searchCollection } : {}),
     ...(entry.sourceUrlField ? { sourceUrlField: entry.sourceUrlField.trim() } : {}),
     ...(keyEncoding !== undefined ? { keyEncoding } : {}),
     ...(directTextFields !== undefined ? { directTextFields } : {}),
@@ -53,6 +65,7 @@ export function resolveSearchSources(catalog: Catalog, registrationMap?: unknown
       if (!dataset || !target) continue;
       const previous = targets.get(sourceId);
       if (previous && (previous.dataset !== dataset.alias ||
+          (previous.searchCollection && target.searchCollection && previous.searchCollection !== target.searchCollection) ||
           (previous.sourceUrlField && target.sourceUrlField && previous.sourceUrlField !== target.sourceUrlField) ||
           (previous.keyFields && target.keyFields && JSON.stringify(previous.keyFields) !== JSON.stringify(target.keyFields)) ||
           (previous.keyEncoding && target.keyEncoding && previous.keyEncoding !== target.keyEncoding))) {
@@ -63,8 +76,10 @@ export function resolveSearchSources(catalog: Catalog, registrationMap?: unknown
         // Requirements from either declaration must hold when both describe a snippet.
         merged.set(field, [...new Set([...(merged.get(field) ?? []), ...columns])]);
       }
+      const mergedSearchCollection = target.searchCollection ?? previous?.searchCollection;
       targets.set(sourceId, {
         dataset: dataset.alias,
+        ...(mergedSearchCollection !== undefined ? { searchCollection: mergedSearchCollection } : {}),
         sourceUrlField: target.sourceUrlField ?? previous?.sourceUrlField,
         keyFields: target.keyFields ?? previous?.keyFields,
         keyEncoding: target.keyEncoding ?? previous?.keyEncoding,

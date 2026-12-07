@@ -79,6 +79,7 @@ interface FacetsResponse {
 interface ScopedSearchMeta {
   catalogId: string;
   digest: string;
+  sourceId: string;
   recencySources: string[];
   identifierSources?: string[];
   filterLabels: Record<string, string>;
@@ -439,7 +440,8 @@ function mappedSources(snapshot: CatalogSnapshot) {
   const { targets } = resolveEffectiveSearchSources(snapshot, snapshot.audience);
   return [...targets].flatMap(([sourceId, target]) => {
     const dataset = snapshot.catalog.datasets.find((item) => item.alias === target.dataset);
-    return dataset ? [[sourceId, dataset] as const] : [];
+    const collection = target.searchCollection ?? snapshot.searchCollection ?? '';
+    return dataset ? [[sourceId, dataset, collection] as const] : [];
   });
 }
 
@@ -470,11 +472,16 @@ export function SearchPanel({
   const isAllCatalogs = canSearchAllCatalogs && scope === ALL_CATALOGS_SCOPE;
   const sourceId = isAllCatalogs ? '' : sources.some(([id]) => id === scope) ? scope : defaultScope;
   const selectedScopeValue = isAllCatalogs ? ALL_CATALOGS_SCOPE : sourceId;
+  const hasDistinctCollections = new Set(sources.map(([, , col]) => col)).size > 1;
+  const metaSourceId = hasDistinctCollections && !isAllCatalogs && sourceId ? sourceId : '';
   const [matching, setMatching] = useState<'all' | 'any'>('all');
   const [sort, setSort] = useState('relevance');
   const [meta, setMeta] = useState<ScopedSearchMeta>();
   const digest = snapshot.identity.catalogSha256;
-  const metaMatches = meta?.catalogId === snapshot.id && meta.digest === digest;
+  const metaMatches =
+    meta?.catalogId === snapshot.id &&
+    meta.digest === digest &&
+    meta.sourceId === metaSourceId;
   const canSortByRecency = Boolean(
     !isAllCatalogs && metaMatches && meta!.recencySources.includes(sourceId),
   );
@@ -520,6 +527,7 @@ export function SearchPanel({
     const abort = new AbortController();
     setMeta(undefined);
     const params = new URLSearchParams({ catalogId: snapshot.id, catalogs: '1' });
+    if (metaSourceId) params.set('sourceId', metaSourceId);
     void request<{
       recencySources?: string[];
       identifierSources?: string[];
@@ -536,6 +544,7 @@ export function SearchPanel({
         setMeta({
           catalogId: snapshot.id,
           digest,
+          sourceId: metaSourceId,
           recencySources: res.recencySources ?? [],
           identifierSources: res.identifierSources,
           filterLabels,
@@ -543,7 +552,7 @@ export function SearchPanel({
       })
       .catch(() => {});
     return () => abort.abort();
-  }, [snapshot.id, digest]);
+  }, [snapshot.id, digest, metaSourceId]);
 
   async function executeSearch(nextPage = 1, nextFilters = selectedFilters) {
     searchAbortRef.current?.abort();

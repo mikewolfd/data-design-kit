@@ -185,6 +185,8 @@ export const GET: APIRoute = ({ url, request, locals }) =>
         return json(
           await container.searchEngine.scopedCatalogMeta(snapshot, {
             audience: snapshot.audience,
+            dataset: url.searchParams.get('dataset')?.trim() || undefined,
+            sourceId: url.searchParams.get('sourceId')?.trim() || undefined,
             signal: request.signal,
           }),
         );

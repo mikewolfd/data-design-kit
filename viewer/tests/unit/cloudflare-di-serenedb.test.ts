@@ -2990,3 +2990,147 @@ test('parseCloudflareRegistrations validates searchCollection, keeps 4 live cata
   assert.deepEqual((snapSe.searchSourceMap?.entity_labels as any)?.snippetSourceFields, { title: ['label'] });
   assert.deepEqual((snapSe.searchSourceMap?.people as any)?.snippetSourceFields, { title: ['canonical_name'] });
 });
+
+test('per-source searchCollection inside searchSourceMap validates syntax/reserved names, detects conflicts, and preserves single DDK_SERENEDB_URL', async () => {
+  // 1) parseSearchSourceTarget accepts valid collection names and rejects reserved/malformed names
+  assert.deepEqual(
+    parseSearchSourceTarget({
+      dataset: 'fcc-filings',
+      searchCollection: 'fcc_filings',
+      keyFields: ['filing_id'],
+      keyEncoding: 'raw',
+    }),
+    {
+      dataset: 'fcc-filings',
+      searchCollection: 'fcc_filings',
+      keyFields: ['filing_id'],
+      keyEncoding: 'raw',
+    },
+  );
+  assert.equal(
+    parseSearchSourceTarget({ dataset: 'fcc-filings', searchCollection: 'a'.repeat(44) })?.searchCollection,
+    'a'.repeat(44),
+  );
+  for (const bad of ['all', 'default', '', 'FCC_FILINGS', '1bad', ' fcc_filings ', 'fcc_filings\n', 'a'.repeat(45), null, 123]) {
+    assert.equal(
+      parseSearchSourceTarget({ dataset: 'fcc-filings', searchCollection: bad as any }),
+      undefined,
+      `Expected parseSearchSourceTarget to reject searchCollection=${JSON.stringify(bad)}`,
+    );
+  }
+
+  // 2) resolveSearchSources merges non-conflicting searchCollection and fails closed on conflict
+  const baseCatalog = {
+    datasets: [
+      { id: 'urn:ddk:ds:state-comments', alias: 'state-comments' },
+      { id: 'urn:ddk:ds:fcc-filings', alias: 'fcc-filings' },
+    ],
+    extensions: {
+      'urn:ddk:search:source-map': {
+        state_comments: {
+          dataset: 'state-comments',
+          searchCollection: 'state_comments',
+          keyFields: ['comment_id'],
+          keyEncoding: 'raw',
+        },
+        fcc_filings: {
+          dataset: 'fcc-filings',
+          keyFields: ['filing_id'],
+          keyEncoding: 'raw',
+        },
+      },
+    },
+  } as any;
+
+  // Inherit searchCollection from catalog extension + adopt override from registration map
+  const merged = resolveSearchSources(baseCatalog, {
+    state_comments: { dataset: 'state-comments', directTextFields: ['comment_body'] },
+    fcc_filings: { dataset: 'fcc-filings', searchCollection: 'fcc_filings', directTextFields: ['filing_text'] },
+  });
+  assert.equal(merged.conflict, undefined);
+  assert.equal(merged.targets.get('state_comments')?.searchCollection, 'state_comments');
+  assert.equal(merged.targets.get('fcc_filings')?.searchCollection, 'fcc_filings');
+
+  // Matching declarations on both sides succeed
+  const matching = resolveSearchSources(baseCatalog, {
+    state_comments: { dataset: 'state-comments', searchCollection: 'state_comments' },
+  });
+  assert.equal(matching.conflict, undefined);
+  assert.equal(matching.targets.get('state_comments')?.searchCollection, 'state_comments');
+
+  // Conflicting searchCollection between catalog extension and registration map fails closed
+  const conflicting = resolveSearchSources(baseCatalog, {
+    state_comments: { dataset: 'state-comments', searchCollection: 'fcc_filings' },
+  });
+  assert.equal(conflicting.conflict, 'state_comments');
+  assert.equal(conflicting.targets.size, 0);
+
+  // 3) parseCloudflareRegistrations validates per-source searchCollection and rejects reserved/invalid names
+  for (const bad of ['all', 'default', 'UPPER', 'bad;col', '']) {
+    assert.throws(
+      () =>
+        parseCloudflareRegistrations({
+          DDK_CATALOG_REGISTRATIONS: JSON.stringify([
+            {
+              id: 'spicyregs',
+              prefix: '',
+              pointerKey: 'ddk-catalogs/spicyregs/current.json',
+              searchSourceMap: {
+                fcc_filings: { dataset: 'fcc-filings', searchCollection: bad },
+              },
+            },
+          ]),
+        }),
+      (err: any) => err instanceof EdgeViewerError && err.code === 'invalid_config' && err.status === 500,
+      `Expected invalid_config for per-source searchCollection=${JSON.stringify(bad)}`,
+    );
+  }
+
+  const parsedRegs = parseCloudflareRegistrations({
+    DDK_CATALOG_REGISTRATIONS: JSON.stringify([
+      {
+        id: 'spicyregs',
+        prefix: '',
+        pointerKey: 'ddk-catalogs/spicyregs/current.json',
+        searchCollection: 'state_comments',
+        searchSourceMap: {
+          state_comments: { dataset: 'state-comments', keyFields: ['comment_id'], keyEncoding: 'raw' },
+          fcc_filings: {
+            dataset: 'fcc-filings',
+            searchCollection: 'fcc_filings',
+            keyFields: ['filing_id'],
+            keyEncoding: 'raw',
+          },
+        },
+      },
+    ]),
+  });
+  assert.equal(parsedRegs[0]!.searchCollection, 'state_comments');
+  assert.equal((parsedRegs[0]!.searchSourceMap?.state_comments as any)?.searchCollection, undefined);
+  assert.equal((parsedRegs[0]!.searchSourceMap?.fcc_filings as any)?.searchCollection, 'fcc_filings');
+
+  // Conflicting snapshot searchSourceMap override rejects search/facets/record with 500 invalid_search_config
+  const conflictSnap = structuredClone(roundThreeSearchSnapshot());
+  conflictSnap.catalog.extensions!['urn:ddk:search:source-map'] = {
+    primary: { dataset: 'docs', searchCollection: 'col_a', keyFields: ['part', 'sub'] },
+  };
+  conflictSnap.searchSourceMap = {
+    primary: { dataset: 'docs', searchCollection: 'col_b', keyFields: ['part', 'sub'] },
+  };
+  const client = new SereneDbSearchClient({
+    baseUrl: 'https://spicyengine.example.org',
+    fetchImpl: async () => assert.fail('Conflicting searchCollection must fail before transport'),
+  });
+  await assert.rejects(
+    () => client.search({ dataset: 'docs', query: 'x' }, { snapshot: conflictSnap }),
+    { code: 'invalid_search_config', status: 500 },
+  );
+  await assert.rejects(
+    () => client.facets({ dataset: 'docs' }, { snapshot: conflictSnap }),
+    { code: 'invalid_search_config', status: 500 },
+  );
+  await assert.rejects(
+    () => client.record('primary:a:b', { snapshot: conflictSnap }),
+    { code: 'invalid_search_config', status: 500 },
+  );
+});

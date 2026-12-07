@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { CatalogSnapshot } from '../../src/domain/types';
 import { handleMcpRequest } from '../../src/pages/api/mcp';
+import { POST as facetsPost } from '../../src/pages/api/facets';
 import { GET as searchGet, POST as searchPost } from '../../src/pages/api/search';
 import { createPlatformContainer, setTestPlatformContainer } from '../../src/server/container';
 import {
@@ -1557,4 +1558,725 @@ test('P2 /api/search and Edge MCP filter non-searchable catalogs BEFORE slicing 
   } finally {
     setTestPlatformContainer(undefined);
   }
+});
+
+function buildMixedSpicyRegsSnapshot(options: { catalogSearchCollection?: string; withholdFccText?: boolean } = {}) {
+  const fccDisclosed = options.withholdFccText
+    ? ['filing_id', 'proceeding_code', 'filed_date', 'docket_id']
+    : ['filing_id', 'title', 'filing_text', 'proceeding_code', 'filed_date', 'docket_id', 'filing_url'];
+  return makeSnapshot({
+    id: 'spicyregs',
+    title: 'SpicyRegs',
+    ...(options.catalogSearchCollection ? { searchCollection: options.catalogSearchCollection } : {}),
+    datasets: [
+      {
+        alias: 'state-comments',
+        id: 'urn:sr:ds:state-comments',
+        props: [
+          { name: 'comment_id' },
+          { name: 'title' },
+          { name: 'comment_body' },
+          { name: 'state', logicalType: 'array', physicalType: 'VARCHAR[]' },
+          { name: 'comment_date', logicalType: 'date', physicalType: 'DATE' },
+          { name: 'private_email' },
+        ],
+        disclosed: ['comment_id', 'title', 'comment_body', 'state', 'comment_date'],
+        keyFields: ['comment_id'],
+      },
+      {
+        alias: 'fcc-filings',
+        id: 'urn:sr:ds:fcc-filings',
+        props: [
+          { name: 'filing_id' },
+          { name: 'title' },
+          { name: 'filing_text' },
+          { name: 'proceeding_code', logicalType: 'array', physicalType: 'VARCHAR[]' },
+          { name: 'filed_date', logicalType: 'date', physicalType: 'DATE' },
+          { name: 'docket_id' },
+          { name: 'filing_url' },
+          { name: 'filer_private_phone' },
+        ],
+        disclosed: fccDisclosed,
+        keyFields: ['filing_id'],
+      },
+    ],
+    searchSourceMap: {
+      state_comments: {
+        dataset: 'state-comments',
+        ...(options.catalogSearchCollection ? {} : { searchCollection: 'state_comments' }),
+        keyFields: ['comment_id'],
+        keyEncoding: 'raw',
+        directTextFields: ['comment_body'],
+      },
+      fcc_filings: {
+        dataset: 'fcc-filings',
+        searchCollection: 'fcc_filings',
+        keyFields: ['filing_id'],
+        keyEncoding: 'raw',
+        sourceUrlField: 'filing_url',
+        directTextFields: ['filing_text'],
+      },
+    },
+  });
+}
+
+test('ddk-x17g: mixed-collection catalog routes single-catalog search, facets, record, and scopedCatalogMeta per source with selective 409 refresh', async () => {
+  const spicyRegs = buildMixedSpicyRegsSnapshot({ catalogSearchCollection: 'state_comments' });
+  const cvSc = '1'.repeat(64);
+  const cvFccV1 = '2'.repeat(64);
+  const cvFccV2 = '3'.repeat(64);
+  let fccRev = cvFccV1;
+  let triggerFcc409 = true;
+
+  const catalogCalls: string[] = [];
+  const searchWires: any[] = [];
+  const facetWires: any[] = [];
+  const recordQueries: Array<{ col: string | null; id: string | null; cv: string | null }> = [];
+  const seenOrigins = new Set<string>();
+
+  const client = new SereneDbSearchClient({
+    baseUrl: 'https://spicyengine.example.org',
+    fetchImpl: async (input, init) => {
+      const url = new URL(String(input));
+      seenOrigins.add(url.origin);
+      if (url.pathname === '/v1/catalogs') {
+        const col = url.searchParams.get('collection') ?? '__default__';
+        catalogCalls.push(col);
+        if (col === 'state_comments') {
+          return Response.json(
+            makeMeta('state_comments', cvSc, {
+              filterFields: [{ name: 'state', column: 'state', label: 'State' }],
+              dateFields: [{ name: 'comment_date', column: 'comment_date', label: 'Comment date' }],
+              facetLabels: { state: { CA: 'California' } },
+              preparedFields: {
+                title: 'title',
+                text: ['comment_body'],
+                date_default: 'comment_date',
+              },
+            }),
+          );
+        }
+        if (col === 'fcc_filings') {
+          return Response.json(
+            makeMeta('fcc_filings', fccRev, {
+              filterFields: [{ name: 'proceeding_code', column: 'proceeding_code', label: 'Proceeding' }],
+              dateFields: [{ name: 'filed_date', column: 'filed_date', label: 'Filed date' }],
+              facetLabels: { proceeding_code: { '17-108': 'Restoring Internet Freedom' } },
+              preparedFields: {
+                title: 'title',
+                url: 'source_url',
+                text: ['filing_text'],
+                identifiers: 'docket_id',
+                identifiersKind: 'scalar',
+                date_default: 'filed_date',
+              },
+            }),
+          );
+        }
+        return Response.json({ error: `Unknown collection: ${col}` }, { status: 404 });
+      }
+      if (url.pathname === '/v1/search') {
+        const wire = JSON.parse(String(init?.body ?? '{}'));
+        searchWires.push(wire);
+        if (wire.collection === 'fcc_filings' && triggerFcc409) {
+          triggerFcc409 = false;
+          fccRev = cvFccV2;
+          return Response.json({ error: 'stale', code: 'configuration_changed' }, { status: 409 });
+        }
+        const hit =
+          wire.collection === 'fcc_filings'
+            ? {
+                collection: 'fcc_filings',
+                id: 'fcc_filings:ecfs-900',
+                source_id: 'fcc_filings',
+                member_key: 'ecfs-900',
+                title: 'Broadband Comment Filing',
+                source_url: 'https://www.fcc.gov/ecfs/filing/900',
+                score: '14.5',
+                snippet: { field: 'filing_text', source_column: 'filing_text', text: 'broadband access' },
+              }
+            : {
+                collection: 'state_comments',
+                id: 'state_comments:ca-42',
+                source_id: 'state_comments',
+                member_key: 'ca-42',
+                title: 'California Utility Comment',
+                score: '11.2',
+                snippet: { field: 'comment_body', source_column: 'comment_body', text: 'grid reliability' },
+              };
+        return Response.json({
+          collection: wire.collection,
+          configVersion: wire.configVersion,
+          request: wire,
+          results: [hit],
+          hasMore: false,
+        });
+      }
+      if (url.pathname === '/v1/facets') {
+        const wire = JSON.parse(String(init?.body ?? '{}'));
+        facetWires.push(wire);
+        if (wire.collection === 'fcc_filings') {
+          return Response.json({
+            collection: 'fcc_filings',
+            field: wire.field,
+            configVersion: fccRev,
+            values: [{ value: '17-108', count: 12 }],
+            missingCount: 0,
+            hasMore: false,
+          });
+        }
+        return Response.json({
+          collection: 'state_comments',
+          field: wire.field,
+          configVersion: cvSc,
+          values: [{ value: 'CA', count: 7 }],
+          missingCount: 1,
+          hasMore: false,
+        });
+      }
+      if (url.pathname === '/v1/record') {
+        const col = url.searchParams.get('collection');
+        const id = url.searchParams.get('id');
+        const cv = url.searchParams.get('configVersion');
+        recordQueries.push({ col, id, cv });
+        if (col === 'fcc_filings') {
+          return Response.json({
+            configVersion: fccRev,
+            id: 'fcc_filings:ecfs-900',
+            source_id: 'fcc_filings',
+            member_key: 'ecfs-900',
+            title: 'Broadband Comment Filing',
+            source_url: 'https://www.fcc.gov/ecfs/filing/900',
+            record: {
+              filing_id: 'ecfs-900',
+              title: 'Broadband Comment Filing',
+              filing_url: 'https://www.fcc.gov/ecfs/filing/900',
+              filer_private_phone: '555-0199',
+            },
+          });
+        }
+        return Response.json({
+          configVersion: cvSc,
+          id: 'state_comments:ca-42',
+          source_id: 'state_comments',
+          member_key: 'ca-42',
+          title: 'California Utility Comment',
+          record: {
+            comment_id: 'ca-42',
+            title: 'California Utility Comment',
+            private_email: 'hidden@example.org',
+          },
+        });
+      }
+      throw new Error(`Unexpected ${url.pathname}`);
+    },
+  });
+
+  // Unscoped single-catalog search/facets on multi-source mixed-collection catalog still require dataset selection
+  await assert.rejects(
+    () => client.search({ query: 'broadband' }, { snapshot: spicyRegs }),
+    { code: 'invalid_search_request', status: 400 },
+  );
+  await assert.rejects(
+    () => client.facets({ query: 'broadband' }, { snapshot: spicyRegs }),
+    { code: 'invalid_search_request', status: 400 },
+  );
+
+  // Dataset='state-comments' inherits catalog searchCollection='state_comments'
+  const scRes = (await client.search(
+    { dataset: 'state-comments', query: 'grid', sort: 'recency' },
+    { snapshot: spicyRegs },
+  )) as any;
+  assert.equal(searchWires[0].collection, 'state_comments');
+  assert.equal(searchWires[0].source_id, 'state_comments');
+  assert.equal(searchWires[0].configVersion, cvSc);
+  assert.equal(scRes.results[0].locator.dataset, 'state-comments');
+  assert.deepEqual(scRes.results[0].locator.primaryKey, { comment_id: 'ca-42' });
+
+  // Dataset='fcc-filings' overrides to 'fcc_filings', triggers 409 -> refreshes ONLY fcc_filings!
+  const fccRes = (await client.search(
+    { dataset: 'fcc-filings', query: 'broadband', identifier: '17-108' },
+    { snapshot: spicyRegs },
+  )) as any;
+  assert.deepEqual(catalogCalls, ['state_comments', 'fcc_filings', 'fcc_filings']);
+  assert.equal(searchWires[1].collection, 'fcc_filings');
+  assert.equal(searchWires[1].configVersion, cvFccV1);
+  assert.equal(searchWires[2].collection, 'fcc_filings');
+  assert.equal(searchWires[2].configVersion, cvFccV2);
+  assert.equal(fccRes.results[0].locator.dataset, 'fcc-filings');
+  assert.equal(fccRes.results[0].source_url, 'https://www.fcc.gov/ecfs/filing/900');
+
+  // Switching via filters.source_id (SearchPanel scope select path) hits cached metadata (0 extra /v1/catalogs!)
+  await client.search(
+    { filters: { source_id: ['state_comments'] }, query: 'grid' },
+    { snapshot: spicyRegs },
+  );
+  await client.search(
+    { filters: { source_id: ['fcc_filings'] }, query: 'broadband' },
+    { snapshot: spicyRegs },
+  );
+  assert.deepEqual(catalogCalls, ['state_comments', 'fcc_filings', 'fcc_filings']);
+  assert.equal(searchWires[3].collection, 'state_comments');
+  assert.equal(searchWires[4].collection, 'fcc_filings');
+
+  // Explicit request.collection matching override succeeds; conflicting with source override fails closed (400)
+  await client.search(
+    { dataset: 'fcc-filings', collection: 'fcc_filings', query: 'broadband' },
+    { snapshot: spicyRegs },
+  );
+  await assert.rejects(
+    () => client.search({ dataset: 'fcc-filings', collection: 'state_comments', query: 'broadband' }, { snapshot: spicyRegs }),
+    { code: 'invalid_search_request', status: 400 },
+  );
+
+  // Facets route to exact source effective collection (both dataset and filters.source_id)
+  const scFacets = (await client.facets({ dataset: 'state-comments', query: 'grid' }, { snapshot: spicyRegs })) as any;
+  const fccFacets = (await client.facets({ filters: { source_id: ['fcc_filings'] }, query: 'broadband' }, { snapshot: spicyRegs })) as any;
+  assert.equal(facetWires[0].collection, 'state_comments');
+  assert.equal(facetWires[0].field, 'state');
+  assert.deepEqual(scFacets.facetLabels, { state: { CA: 'California' } });
+  assert.equal(facetWires[1].collection, 'fcc_filings');
+  assert.equal(facetWires[1].field, 'proceeding_code');
+  assert.deepEqual(fccFacets.facetLabels, { proceeding_code: { '17-108': 'Restoring Internet Freedom' } });
+
+  // Record lookup derives owning source from recordId and routes to effective collection with redaction
+  const fccRec = (await client.record('fcc_filings:ecfs-900', { snapshot: spicyRegs })) as any;
+  const scRec = (await client.record('state_comments:ca-42', { snapshot: spicyRegs })) as any;
+  assert.deepEqual(recordQueries, [
+    { col: 'fcc_filings', id: 'fcc_filings:ecfs-900', cv: cvFccV2 },
+    { col: 'state_comments', id: 'state_comments:ca-42', cv: cvSc },
+  ]);
+  assert.equal(fccRec.record.filing_url, 'https://www.fcc.gov/ecfs/filing/900');
+  assert.equal(fccRec.record.filer_private_phone, undefined);
+  assert.equal(fccRec.locator.dataset, 'fcc-filings');
+  assert.equal(scRec.record.private_email, undefined);
+  assert.equal(scRec.locator.dataset, 'state-comments');
+  // Conflicting explicit collection on record lookup fails closed
+  await assert.rejects(
+    () => client.record('fcc_filings:ecfs-900', { snapshot: spicyRegs, collection: 'state_comments' }),
+    { code: 'invalid_search_request', status: 400 },
+  );
+
+  // scopedCatalogMeta supports per-source filtering AND merged unscoped metadata across both collections
+  const fccScopedMeta = (await client.scopedCatalogMeta(spicyRegs, { sourceId: 'fcc_filings' })) as any;
+  assert.deepEqual(fccScopedMeta.recencySources, ['fcc_filings']);
+  assert.deepEqual(fccScopedMeta.identifierSources, ['fcc_filings']);
+  assert.deepEqual(fccScopedMeta.filterFields, [{ name: 'proceeding_code', label: 'Proceeding' }]);
+
+  const mergedScopedMeta = (await client.scopedCatalogMeta(spicyRegs)) as any;
+  assert.deepEqual(mergedScopedMeta.recencySources, ['state_comments', 'fcc_filings']);
+  assert.deepEqual(mergedScopedMeta.identifierSources, ['fcc_filings']);
+  assert.deepEqual(
+    mergedScopedMeta.filterFields.map((f: any) => f.name),
+    ['state', 'proceeding_code'],
+  );
+  assert.deepEqual(mergedScopedMeta.configVersions, {
+    state_comments: cvSc,
+    fcc_filings: cvFccV2,
+  });
+
+  // Confirm strictly ONE SereneDB origin across every request!
+  assert.deepEqual([...seenOrigins], ['https://spicyengine.example.org']);
+
+  // Verify HTTP routes (/api/search GET catalogs=1&sourceId=..., POST search, POST recordId, POST /api/facets)
+  const mockCatalogService = {
+    async list() { return { catalogs: [{ id: spicyRegs.id, capabilities: { search: true } }], unavailable: [] }; },
+    async snapshot(id: string) {
+      if (id === spicyRegs.id) return spicyRegs;
+      throw Object.assign(new Error('not found'), { status: 404 });
+    },
+    async companion() { return new Uint8Array(); },
+    async read() { return {}; },
+    async query() { return {}; },
+    async sql() { return {}; },
+    async evidence() { return {}; },
+    async impact() { return {}; },
+  };
+  setTestPlatformContainer(
+    createPlatformContainer({
+      provider: 'node-local',
+      catalogService: mockCatalogService,
+      searchEngine: client,
+    }),
+  );
+  try {
+    const metaHttp = await searchGet({
+      url: new URL('https://viewer.example.org/api/search?catalogId=spicyregs&catalogs=1&sourceId=fcc_filings'),
+      request: new Request('https://viewer.example.org/api/search?catalogId=spicyregs&catalogs=1&sourceId=fcc_filings'),
+      locals: {},
+    } as any);
+    assert.equal(metaHttp.status, 200);
+    assert.deepEqual((await metaHttp.json()).identifierSources, ['fcc_filings']);
+
+    const facetHttp = await facetsPost({
+      request: new Request('https://viewer.example.org/api/facets', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ catalogId: 'spicyregs', dataset: 'fcc-filings', query: 'broadband' }),
+      }),
+      locals: {},
+    } as any);
+    assert.equal(facetHttp.status, 200);
+    assert.deepEqual((await facetHttp.json()).facets.proceeding_code, [{ value: '17-108', count: 12 }]);
+  } finally {
+    setTestPlatformContainer(undefined);
+  }
+});
+
+test('ddk-x17g: searchAll fans out one mixed-collection catalog into two collections with independent fail-closed scopes, selective 409 refresh, and skipped/overlap guards', async () => {
+  const { ctSnap } = buildThreeCatalogFixtures();
+  // SpicyRegs omits catalog-level searchCollection entirely; both sources specify per-source overrides!
+  const spicyRegs = buildMixedSpicyRegsSnapshot();
+  const cvCt = 'a'.repeat(64);
+  const cvSc = 'b'.repeat(64);
+  const cvFccV1 = 'c'.repeat(64);
+  const cvFccV2 = 'd'.repeat(64);
+  let fccRev = cvFccV1;
+  let triggerFccStale = true;
+  let simulateServerSkipFcc = false;
+
+  const catalogCalls: string[] = [];
+  const searchWires: any[] = [];
+
+  const client = new SereneDbSearchClient({
+    baseUrl: 'https://spicyengine.example.org',
+    fetchImpl: async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/catalogs') {
+        const col = url.searchParams.get('collection') ?? '__default__';
+        catalogCalls.push(col);
+        if (col === 'ct') {
+          return Response.json(
+            makeMeta('ct', cvCt, {
+              filterFields: [{ name: 'cited_reference', column: 'cited_reference' }],
+              preparedFields: { title: 'title', text: ['body'] },
+            }),
+          );
+        }
+        if (col === 'state_comments') {
+          return Response.json(
+            makeMeta('state_comments', cvSc, {
+              filterFields: [{ name: 'state', column: 'state' }],
+              preparedFields: { title: 'title', text: ['comment_body'] },
+            }),
+          );
+        }
+        if (col === 'fcc_filings') {
+          return Response.json(
+            makeMeta('fcc_filings', fccRev, {
+              filterFields: [{ name: 'proceeding_code', column: 'proceeding_code' }],
+              preparedFields: { title: 'title', url: 'source_url', text: ['filing_text'] },
+            }),
+          );
+        }
+        return Response.json({ error: `Unknown collection: ${col}` }, { status: 404 });
+      }
+      if (url.pathname === '/v1/search') {
+        const wire = JSON.parse(String(init?.body ?? '{}'));
+        searchWires.push(wire);
+        if (triggerFccStale) {
+          triggerFccStale = false;
+          fccRev = cvFccV2;
+          return Response.json(
+            { error: 'stale', code: 'configuration_changed', staleCollections: ['fcc_filings'] },
+            { status: 409 },
+          );
+        }
+        if (simulateServerSkipFcc) {
+          const cvs = { ...wire.configVersions };
+          delete cvs.fcc_filings;
+          return Response.json({
+            collections: wire.collections,
+            skippedCollections: [{ collection: 'fcc_filings', reason: 'branch_timeout' }],
+            fusion: { method: 'rrf', k: 60, branchLimit: 100 },
+            request: wire,
+            configVersion: 'e'.repeat(64),
+            configVersions: cvs,
+            hasMore: false,
+            results: [
+              {
+                collection: 'state_comments',
+                id: 'state_comments:ca-42',
+                source_id: 'state_comments',
+                member_key: 'ca-42',
+                title: 'California Utility Comment',
+                rrf_score: '0.0161',
+                branch_rank: 1,
+              },
+              {
+                // Rogue hit from server-skipped fcc_filings branch -> MUST be dropped fail-closed!
+                collection: 'fcc_filings',
+                id: 'fcc_filings:leaked-1',
+                source_id: 'fcc_filings',
+                member_key: 'leaked-1',
+                title: 'Leaked Filing',
+                rrf_score: '0.0155',
+                branch_rank: 1,
+              },
+            ],
+          });
+        }
+        return Response.json({
+          collections: wire.collections,
+          skippedCollections: [],
+          fusion: { method: 'rrf', k: 60, branchLimit: 100 },
+          request: wire,
+          configVersion: 'f'.repeat(64),
+          configVersions: wire.configVersions,
+          hasMore: false,
+          results: [
+            {
+              collection: 'ct',
+              id: 'archive-documents:doc-1',
+              source_id: 'archive-documents',
+              member_key: 'doc-1',
+              title: 'Oversight Hearing',
+              rrf_score: '0.0164',
+              branch_rank: 1,
+            },
+            {
+              collection: 'state_comments',
+              id: 'state_comments:ca-42',
+              source_id: 'state_comments',
+              member_key: 'ca-42',
+              title: 'California Utility Comment',
+              rrf_score: '0.0161',
+              branch_rank: 1,
+            },
+            {
+              collection: 'fcc_filings',
+              id: 'fcc_filings:ecfs-900',
+              source_id: 'fcc_filings',
+              member_key: 'ecfs-900',
+              title: 'Broadband Comment Filing',
+              source_url: 'https://www.fcc.gov/ecfs/filing/900',
+              rrf_score: '0.0159',
+              branch_rank: 1,
+            },
+          ],
+        });
+      }
+      throw new Error(`Unexpected ${url.pathname}`);
+    },
+  });
+
+  // 1) Cross-catalog searchAll emits BOTH state_comments and fcc_filings from one spicyregs catalog
+  const res = (await client.searchAll(
+    { query: 'broadband', limit: 25, page: 1 },
+    { snapshots: [ctSnap, spicyRegs], explicitCatalogIds: false },
+  )) as any;
+
+  // Selective 409 refresh: ct + state_comments stayed cached, ONLY fcc_filings refreshed!
+  assert.deepEqual(catalogCalls.sort(), ['ct', 'fcc_filings', 'fcc_filings', 'state_comments']);
+  assert.equal(searchWires.length, 2);
+  assert.deepEqual(searchWires[1].collections, ['ct', 'state_comments', 'fcc_filings']);
+  assert.deepEqual(searchWires[1].configVersions, {
+    ct: cvCt,
+    state_comments: cvSc,
+    fcc_filings: cvFccV2,
+  });
+  // Independent fail-closed collection_scopes per collection
+  assert.deepEqual(searchWires[1].collection_scopes, {
+    ct: {
+      source_id: 'archive-documents',
+      search_fields: { text: ['body'], include_title: true, include_identifiers: false },
+    },
+    state_comments: {
+      source_id: 'state_comments',
+      search_fields: { text: ['comment_body'], include_title: true, include_identifiers: false },
+    },
+    fcc_filings: {
+      source_id: 'fcc_filings',
+      search_fields: { text: ['filing_text'], include_title: true, include_identifiers: false },
+    },
+  });
+
+  // Deduplicated catalogIds and exact per-dataset locators on hits from both collections of spicyregs
+  assert.deepEqual(res.catalogIds, ['congressional-tech', 'spicyregs']);
+  assert.equal(res.results.length, 3);
+  assert.equal(res.results[1].locator.catalogId, 'spicyregs');
+  assert.equal(res.results[1].locator.dataset, 'state-comments');
+  assert.deepEqual(res.results[1].locator.primaryKey, { comment_id: 'ca-42' });
+  assert.equal(res.results[2].locator.catalogId, 'spicyregs');
+  assert.equal(res.results[2].locator.dataset, 'fcc-filings');
+  assert.deepEqual(res.results[2].locator.primaryKey, { filing_id: 'ecfs-900' });
+  assert.equal(res.results[2].source_url, 'https://www.fcc.gov/ecfs/filing/900');
+
+  // 2) Server-side skippedCollections on ONE branch of spicyregs drops leaked fcc_filings hit
+  //    while keeping spicyregs in finalCatalogIds for healthy state_comments!
+  simulateServerSkipFcc = true;
+  const partialRes = (await client.searchAll(
+    { query: 'broadband' },
+    { snapshots: [spicyRegs], explicitCatalogIds: true },
+  )) as any;
+  assert.deepEqual(partialRes.catalogIds, ['spicyregs']);
+  assert.deepEqual(partialRes.skippedCatalogs, [
+    { catalogId: 'spicyregs', collection: 'fcc_filings', reason: 'branch_timeout' },
+  ]);
+  assert.equal(partialRes.results.length, 1);
+  assert.equal(partialRes.results[0].locator.dataset, 'state-comments');
+  simulateServerSkipFcc = false;
+
+  // 3) Client-side fail-closed disclosure: if fcc_filings has all text withheld -> skipped in catalogIds='all'
+  //    while state_comments still participates; rejected 400 when explicitCatalogIds=true!
+  const spicyRegsWithheldFcc = buildMixedSpicyRegsSnapshot({ withholdFccText: true });
+  const allRes = (await client.searchAll(
+    { query: 'broadband' },
+    { snapshots: [spicyRegsWithheldFcc], explicitCatalogIds: false },
+  )) as any;
+  assert.deepEqual(allRes.catalogIds, ['spicyregs']);
+  assert.deepEqual(allRes.skippedCatalogs, [
+    { catalogId: 'spicyregs', collection: 'fcc_filings', reason: 'no_searchable_text' },
+  ]);
+  assert.deepEqual(searchWires.at(-1).collections, ['state_comments']);
+
+  await assert.rejects(
+    () => client.searchAll({ query: 'broadband' }, { snapshots: [spicyRegsWithheldFcc], explicitCatalogIds: true }),
+    { code: 'invalid_search_request', status: 400 },
+  );
+
+  // 4) Overlapping sourceId in the SAME collection across two catalogs via per-source override fails closed!
+  const collidingCat = makeSnapshot({
+    id: 'other-regs',
+    title: 'Other Regs',
+    datasets: [
+      {
+        alias: 'fcc-mirror',
+        id: 'urn:other:ds:fcc-mirror',
+        props: [{ name: 'filing_id' }, { name: 'title' }, { name: 'filing_text' }],
+        disclosed: ['filing_id', 'title', 'filing_text'],
+        keyFields: ['filing_id'],
+      },
+    ],
+    searchSourceMap: {
+      fcc_filings: {
+        dataset: 'fcc-mirror',
+        searchCollection: 'fcc_filings',
+        keyFields: ['filing_id'],
+        keyEncoding: 'raw',
+        directTextFields: ['filing_text'],
+      },
+    },
+  });
+  await assert.rejects(
+    () => client.searchAll({ query: 'broadband' }, { snapshots: [spicyRegs, collidingCat], explicitCatalogIds: false }),
+    { code: 'invalid_search_config', status: 400 },
+  );
+
+  // 5) Same sourceId in TWO DIFFERENT collections across two catalogs does NOT collide!
+  const disjointColCat = makeSnapshot({
+    id: 'state-fcc-clone',
+    title: 'State Clone',
+    datasets: [
+      {
+        alias: 'clone-ds',
+        id: 'urn:clone:ds:clone',
+        props: [{ name: 'comment_id' }, { name: 'title' }, { name: 'comment_body' }],
+        disclosed: ['comment_id', 'title', 'comment_body'],
+        keyFields: ['comment_id'],
+      },
+    ],
+    searchSourceMap: {
+      // Same sourceId 'fcc_filings' as spicyRegs, but mapped to a DIFFERENT collection ('state_comments') -> no collision!
+      fcc_filings: {
+        dataset: 'clone-ds',
+        searchCollection: 'state_comments',
+        keyFields: ['comment_id'],
+        keyEncoding: 'raw',
+        directTextFields: ['comment_body'],
+      },
+    },
+  });
+  const nonColliding = (await client.searchAll(
+    { query: 'broadband' },
+    { snapshots: [spicyRegs, disjointColCat], explicitCatalogIds: true },
+  )) as any;
+  assert.deepEqual(nonColliding.catalogIds, ['spicyregs', 'state-fcc-clone']);
+});
+
+test('ddk-x17g: searchAll evicts all raw keys aliasing one canonical collection within a single mixed-override catalog on 409', async () => {
+  const cvV1 = '1'.repeat(64);
+  const cvV2 = '2'.repeat(64);
+  let rev = cvV1;
+  let trigger409 = true;
+  const catalogPaths: string[] = [];
+
+  // Single catalog: src_default omits searchCollection (__default__ -> canonical 'state_comments'),
+  // src_explicit sets searchCollection: 'state_comments' -> BOTH share canonical 'state_comments'!
+  const mixedAliasSnap = makeSnapshot({
+    id: 'spicyregs-alias',
+    title: 'SpicyRegs Alias',
+    datasets: [
+      {
+        alias: 'comments-a',
+        id: 'urn:sr:ds:a',
+        props: [{ name: 'id' }, { name: 'title' }, { name: 'body' }],
+        disclosed: ['id', 'title', 'body'],
+        keyFields: ['id'],
+      },
+      {
+        alias: 'comments-b',
+        id: 'urn:sr:ds:b',
+        props: [{ name: 'id' }, { name: 'title' }, { name: 'body' }],
+        disclosed: ['id', 'title', 'body'],
+        keyFields: ['id'],
+      },
+    ],
+    searchSourceMap: {
+      src_default: { dataset: 'comments-a', keyFields: ['id'], keyEncoding: 'raw', directTextFields: ['body'] },
+      src_explicit: {
+        dataset: 'comments-b',
+        searchCollection: 'state_comments',
+        keyFields: ['id'],
+        keyEncoding: 'raw',
+        directTextFields: ['body'],
+      },
+    },
+  });
+
+  const client = new SereneDbSearchClient({
+    baseUrl: 'https://spicyengine.example.org',
+    fetchImpl: async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/catalogs') {
+        catalogPaths.push(url.pathname + url.search);
+        return Response.json(makeMeta('state_comments', rev, { preparedFields: { title: 'title', text: ['body'] } }));
+      }
+      const wire = JSON.parse(String(init?.body ?? '{}'));
+      if (trigger409) {
+        trigger409 = false;
+        rev = cvV2;
+        return Response.json(
+          { error: 'stale', code: 'configuration_changed', staleCollections: ['state_comments'] },
+          { status: 409 },
+        );
+      }
+      return Response.json({
+        collections: wire.collections,
+        skippedCollections: [],
+        fusion: { method: 'rrf', k: 60, branchLimit: 100 },
+        request: wire,
+        configVersion: 'f'.repeat(64),
+        configVersions: wire.configVersions,
+        hasMore: false,
+        results: [
+          { collection: 'state_comments', id: 'src_default:1', source_id: 'src_default', member_key: '1', title: 'A', rrf_score: '0.016' },
+          { collection: 'state_comments', id: 'src_explicit:2', source_id: 'src_explicit', member_key: '2', title: 'B', rrf_score: '0.015' },
+        ],
+      });
+    },
+  });
+
+  const res = (await client.searchAll(
+    { query: 'rule' },
+    { snapshots: [mixedAliasSnap], explicitCatalogIds: true },
+  )) as any;
+
+  assert.deepEqual(catalogPaths.slice(0, 2).sort(), ['/v1/catalogs', '/v1/catalogs?collection=state_comments']);
+  assert.deepEqual(catalogPaths.slice(2).sort(), ['/v1/catalogs', '/v1/catalogs?collection=state_comments']);
+  assert.deepEqual(res.catalogIds, ['spicyregs-alias']);
+  assert.deepEqual(
+    res.results.map((r: any) => r.locator.dataset),
+    ['comments-a', 'comments-b'],
+  );
 });

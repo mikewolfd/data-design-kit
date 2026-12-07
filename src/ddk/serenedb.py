@@ -47,6 +47,7 @@ from .serenedb_policy import (
     record_key_disclosure,
     resolve_collection,
     resolve_record_scope,
+    resolve_target_collection,
     sanitize_search_results,
     search_field_scopes_match,
     validate_catalog_metadata,
@@ -254,11 +255,15 @@ class SereneDbSearchAdapter:
     ) -> dict[str, Any]:
         audience = audience or (catalog or {}).get("audience", "public")
         request = {**request, "sort": normalize_search_sort(request.get("sort"))}
-        eff_collection = resolve_collection(request, catalog, collection)
-        col_key = self._collection_key(eff_collection)
+        validate_collection_name(request.get("collection"))
+        validate_collection_name(collection)
+        resolve_target_collection(None, catalog)
         maps, target_alias, ds_filter_sid, effective_allowed = _resolve_scope_and_allowed(
             catalog, audience, request, "search"
         )
+        resolved_target = maps["source_targets"].get(ds_filter_sid) if ds_filter_sid else None
+        eff_collection = resolve_collection(request, catalog, collection, target=resolved_target)
+        col_key = self._collection_key(eff_collection)
 
         caller_pinned_cv = bool(request.get("configVersion"))
         if self._get_cached_meta(eff_collection) is None and (
@@ -337,11 +342,15 @@ class SereneDbSearchAdapter:
     ) -> dict[str, Any]:
         audience = audience or (catalog or {}).get("audience", "public")
         request = {**request, "sort": normalize_search_sort(request.get("sort"))}
-        eff_collection = resolve_collection(request, catalog, collection)
-        col_key = self._collection_key(eff_collection)
+        validate_collection_name(request.get("collection"))
+        validate_collection_name(collection)
+        resolve_target_collection(None, catalog)
         maps, target_alias, ds_filter_sid, effective_allowed = _resolve_scope_and_allowed(
             catalog, audience, request, "facets"
         )
+        resolved_target = maps["source_targets"].get(ds_filter_sid) if ds_filter_sid else None
+        eff_collection = resolve_collection(request, catalog, collection, target=resolved_target)
+        col_key = self._collection_key(eff_collection)
 
         caller_pinned_cv = bool(request.get("configVersion"))
         raw_field = request.get("field")
@@ -541,9 +550,12 @@ class SereneDbSearchAdapter:
         audience: str | None = None,
         collection: str | None = None,
     ) -> dict[str, Any]:
-        eff_collection = resolve_collection(None, catalog, collection)
+        validate_collection_name(collection)
+        resolve_target_collection(None, catalog)
         scope = resolve_record_scope(record_id, catalog, audience or (catalog or {}).get("audience", "public"))
-        allowed, *_ = scope
+        allowed, _, _, maps, sid = scope
+        resolved_target = maps["source_targets"].get(sid)
+        eff_collection = resolve_collection(None, catalog, collection, target=resolved_target)
         if allowed is not None and self._get_cached_meta(eff_collection) is None:
             self.catalogs(collection=eff_collection)
 

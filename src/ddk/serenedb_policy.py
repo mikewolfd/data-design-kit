@@ -22,6 +22,14 @@ _CITATION_TIER_SET = frozenset((*CITATION_ROLE_TIERS, "reference"))
 _MISSING = object()
 
 
+def is_valid_configured_collection_name(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and bool(COLLECTION_NAME_RE.fullmatch(value))
+        and value not in ("all", "default")
+    )
+
+
 def validate_collection_name(value: Any) -> str | None:
     if value is None:
         return None
@@ -33,10 +41,32 @@ def validate_collection_name(value: Any) -> str | None:
     return value
 
 
+def resolve_target_collection(
+    target: Mapping[str, Any] | None = None,
+    catalog: Mapping[str, Any] | None = None,
+) -> str | None:
+    raw_cat_col = None
+    if isinstance(catalog, Mapping):
+        raw_cat_col = catalog.get("searchCollection")
+        if raw_cat_col is None:
+            raw_cat_col = (catalog.get("extensions") or {}).get(SEARCH_COLLECTION_EXT)
+    cat_col = validate_collection_name(raw_cat_col)
+    if isinstance(target, Mapping) and "searchCollection" in target:
+        raw_target_col = target["searchCollection"]
+        if not is_valid_configured_collection_name(raw_target_col):
+            raise CatalogError(
+                "CATALOG-SEARCH-CONFIG",
+                "Source searchCollection must match /^[a-z][a-z0-9_-]{0,43}$/ and cannot be reserved ('all' or 'default').",
+            )
+        return raw_target_col
+    return cat_col
+
+
 def resolve_collection(
     request: Mapping[str, Any] | None,
     catalog: Mapping[str, Any] | None = None,
     explicit_collection: str | None = None,
+    target: Mapping[str, Any] | None = None,
 ) -> str | None:
     req_col = validate_collection_name((request or {}).get("collection"))
     arg_col = validate_collection_name(explicit_collection)
@@ -45,19 +75,15 @@ def resolve_collection(
             "CATALOG-SEARCH-ARGUMENTS",
             f"Conflicting search collection {req_col!r} vs {arg_col!r}.",
         )
-    raw_cat_col = None
-    if isinstance(catalog, Mapping):
-        raw_cat_col = catalog.get("searchCollection")
-        if raw_cat_col is None:
-            raw_cat_col = (catalog.get("extensions") or {}).get(SEARCH_COLLECTION_EXT)
-    cat_col = validate_collection_name(raw_cat_col)
+    bound_col = resolve_target_collection(target, catalog)
     chosen = arg_col or req_col
-    if cat_col and chosen and chosen != cat_col:
+    if bound_col and chosen and chosen != bound_col:
+        scope_kind = "source" if isinstance(target, Mapping) and "searchCollection" in target else "catalog"
         raise CatalogError(
             "CATALOG-SEARCH-ARGUMENTS",
-            f"Conflicting search collection {chosen!r} for catalog collection {cat_col!r}.",
+            f"Conflicting search collection {chosen!r} for {scope_kind} collection {bound_col!r}.",
         )
-    return chosen or cat_col
+    return chosen or bound_col
 
 
 def normalize_filters_all(raw: Any = _MISSING) -> dict[str, list[str]] | None:
@@ -321,6 +347,8 @@ def parse_search_source_target(raw):
     entry = {"dataset": raw} if isinstance(raw, str) else raw
     if not isinstance(entry, Mapping) or not isinstance(entry.get("dataset"), str) or not entry["dataset"].strip():
         return None
+    if "searchCollection" in entry and not is_valid_configured_collection_name(entry["searchCollection"]):
+        return None
     if "keyEncoding" in entry and entry["keyEncoding"] not in ("colon", "at", "hex", "raw"):
         return None
     if "sourceUrlField" in entry and not (isinstance(entry["sourceUrlField"], str) and entry["sourceUrlField"].strip()):
@@ -346,13 +374,17 @@ def validate_search_source_map(value):
     return deepcopy(dict(value))
 
 
-def resolve_effective_search_sources(catalog, audience):
+def resolve_effective_search_sources(catalog, audience, registration_map=None):
     """Use explicit source mappings for public search and derive source IDs for local catalogs."""
     datasets = [d for d in (catalog.get("datasets") or ()) if isinstance(d, dict) and isinstance(d.get("alias"), str)]
-    targets = {}
-    raw_map = (catalog.get("extensions") or {}).get(SEARCH_SOURCE_MAP)
-    explicit = isinstance(raw_map, Mapping)
-    if explicit:
+    targets: dict[str, dict[str, Any]] = {}
+    ext_map = (catalog.get("extensions") or {}).get(SEARCH_SOURCE_MAP)
+    reg_map = registration_map if registration_map is not None else catalog.get("searchSourceMap")
+    explicit = False
+    for raw_map in (ext_map, reg_map):
+        if not isinstance(raw_map, Mapping):
+            continue
+        explicit = True
         for sid, raw in raw_map.items():
             if not isinstance(sid, str) or not _SOURCE_ID_RE.fullmatch(sid):
                 continue
@@ -363,13 +395,59 @@ def resolve_effective_search_sources(catalog, audience):
             dataset = next((d for d in datasets if ref in (d["alias"], d.get("id"))), None)
             if dataset is None:
                 continue
-            targets[sid] = {
-                **entry, "dataset": dataset["alias"],
-                **({"sourceUrlField": entry["sourceUrlField"].strip()} if "sourceUrlField" in entry else {}),
-                "allowSnippetFields": {name.strip() for name in entry.get("allowSnippetFields", ())},
-                "allowPageOffsetColumns": {name.strip() for name in entry.get("allowPageOffsetColumns", ())},
+            alias = dataset["alias"]
+            normalized_source_url = entry["sourceUrlField"].strip() if "sourceUrlField" in entry else None
+            normalized_search_col = entry["searchCollection"] if "searchCollection" in entry else None
+            previous = targets.get(sid)
+            if previous is not None and (
+                previous["dataset"] != alias
+                or (previous.get("searchCollection") and normalized_search_col and previous["searchCollection"] != normalized_search_col)
+                or (previous.get("sourceUrlField") and normalized_source_url and previous["sourceUrlField"] != normalized_source_url)
+                or (previous.get("keyFields") and entry.get("keyFields") and list(previous["keyFields"]) != list(entry["keyFields"]))
+                or (previous.get("keyEncoding") and entry.get("keyEncoding") and previous["keyEncoding"] != entry["keyEncoding"])
+            ):
+                raise CatalogError("CATALOG-SEARCH-CONFIG", f"Conflicting search source mapping {sid!r}.")
+            merged_snips = {
+                k: list(cols)
+                for k, cols in ((previous or {}).get("snippetSourceFields") or {}).items()
             }
-    elif audience == "local":
+            for field, cols in (entry.get("snippetSourceFields") or {}).items():
+                merged_snips[field] = list(dict.fromkeys([*(merged_snips.get(field) or ()), *cols]))
+            merged_search_col = normalized_search_col or (previous.get("searchCollection") if previous else None)
+            merged_source_url = normalized_source_url or (previous.get("sourceUrlField") if previous else None)
+            merged_key_fields = entry.get("keyFields") or (previous.get("keyFields") if previous else None)
+            merged_key_encoding = entry.get("keyEncoding") or (previous.get("keyEncoding") if previous else None)
+            merged_direct_text = list(dict.fromkeys([
+                *((previous or {}).get("directTextFields") or ()),
+                *(entry.get("directTextFields") or ()),
+            ]))
+            merged_allow_snips = {
+                *((previous or {}).get("allowSnippetFields") or ()),
+                *(name.strip() for name in entry.get("allowSnippetFields", ())),
+            }
+            merged_allow_page = {
+                *((previous or {}).get("allowPageOffsetColumns") or ()),
+                *(name.strip() for name in entry.get("allowPageOffsetColumns", ())),
+            }
+            merged: dict[str, Any] = {
+                "dataset": alias,
+                "allowSnippetFields": merged_allow_snips,
+                "allowPageOffsetColumns": merged_allow_page,
+            }
+            if merged_search_col is not None:
+                merged["searchCollection"] = merged_search_col
+            if merged_source_url is not None:
+                merged["sourceUrlField"] = merged_source_url
+            if merged_key_fields is not None:
+                merged["keyFields"] = list(merged_key_fields)
+            if merged_key_encoding is not None:
+                merged["keyEncoding"] = merged_key_encoding
+            if merged_direct_text:
+                merged["directTextFields"] = merged_direct_text
+            if merged_snips:
+                merged["snippetSourceFields"] = merged_snips
+            targets[sid] = merged
+    if not explicit and audience == "local":
         targets = {sid: {"dataset": alias} for sid, alias in
                    unique_serenedb_source_ids(dataset["alias"] for dataset in datasets).items()}
     return targets, explicit

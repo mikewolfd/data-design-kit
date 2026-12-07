@@ -633,3 +633,450 @@ test('single-URL multi-collection search supports SpicyEntities single search, c
     mockBackend.close();
   }
 });
+
+test('per-source searchCollection routes Scope switching, facets, record inspection, and cross-catalog RRF fan-out', async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  const ctCat = buildCatalogDocument({
+    id: 'urn:congressional-tech:archive:catalog',
+    datasets: [
+      {
+        alias: 'detail',
+        id: 'urn:ct:ds:detail',
+        title: 'Hearing documents',
+        props: [{ name: 'link_key' }, { name: 'title' }, { name: 'body' }],
+        disclosed: ['link_key', 'title', 'body'],
+        keyFields: ['link_key'],
+      },
+    ],
+  });
+  const spicyRegsCat = buildCatalogDocument({
+    id: 'urn:spicyregs:catalog:public',
+    datasets: [
+      {
+        alias: 'state-comments',
+        id: 'urn:sr:ds:state-comments',
+        title: 'State comments',
+        props: [
+          { name: 'comment_id' },
+          { name: 'title' },
+          { name: 'comment_body' },
+          { name: 'state', logicalType: 'array', physicalType: 'VARCHAR[]' },
+          { name: 'private_email' },
+        ],
+        disclosed: ['comment_id', 'title', 'comment_body', 'state'],
+        keyFields: ['comment_id'],
+      },
+      {
+        alias: 'fcc-filings',
+        id: 'urn:sr:ds:fcc-filings',
+        title: 'FCC filings',
+        props: [
+          { name: 'filing_id' },
+          { name: 'title' },
+          { name: 'filing_text' },
+          { name: 'proceeding_code', logicalType: 'array', physicalType: 'VARCHAR[]' },
+          { name: 'private_phone' },
+        ],
+        disclosed: ['filing_id', 'title', 'filing_text', 'proceeding_code'],
+        keyFields: ['filing_id'],
+      },
+    ],
+  });
+  // Add element grants for array filter columns
+  spicyRegsCat.extensions['urn:ddk:catalog:assembly'].disclosedDefinitionPaths['state-comments'].push([
+    { field: 'state' },
+    { each: true },
+  ]);
+  spicyRegsCat.extensions['urn:ddk:catalog:assembly'].disclosedDefinitionPaths['fcc-filings'].push([
+    { field: 'proceeding_code' },
+    { each: true },
+  ]);
+
+  const r2Files = new Map<string, Uint8Array>();
+  for (const [slug, doc] of [
+    ['congressional-tech', ctCat],
+    ['spicyregs', spicyRegsCat],
+  ] as const) {
+    for (const [k, v] of buildPointerCatalogFiles(slug, doc)) {
+      r2Files.set(k, v);
+    }
+  }
+
+  const cvCt = '1'.repeat(64);
+  const cvSc = '2'.repeat(64);
+  const cvFcc = '3'.repeat(64);
+  const backendSearchBodies: any[] = [];
+  const backendFacetBodies: any[] = [];
+  const backendRecordRequests: string[] = [];
+
+  const mockBackend = http.createServer((req, res) => {
+    const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+    if (reqUrl.pathname.startsWith('/r2/')) {
+      const key = reqUrl.pathname.slice('/r2/'.length);
+      const bytes = r2Files.get(key);
+      if (!bytes) {
+        res.writeHead(404);
+        res.end('missing');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(bytes);
+      return;
+    }
+
+    if (reqUrl.pathname === '/serene/v1/catalogs') {
+      const col = reqUrl.searchParams.get('collection') ?? 'ct';
+      if (col === 'ct') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            collection: 'ct',
+            configVersion: cvCt,
+            filterFields: [],
+            dateFields: [],
+            facetLabels: {},
+            preparedFields: { key: 'member_key', title: 'title', url: null, text: ['body'], identifiers: null, date_default: null },
+          }),
+        );
+        return;
+      }
+      if (col === 'state_comments') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            collection: 'state_comments',
+            configVersion: cvSc,
+            filterFields: [{ name: 'state', column: 'state', label: 'State' }],
+            dateFields: [],
+            facetLabels: { state: { CA: 'California' } },
+            preparedFields: { key: 'member_key', title: 'title', url: null, text: ['comment_body'], identifiers: null, date_default: null },
+          }),
+        );
+        return;
+      }
+      if (col === 'fcc_filings') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            collection: 'fcc_filings',
+            configVersion: cvFcc,
+            filterFields: [{ name: 'proceeding_code', column: 'proceeding_code', label: 'Proceeding' }],
+            dateFields: [],
+            facetLabels: { proceeding_code: { '17-108': 'Restoring Internet Freedom' } },
+            preparedFields: { key: 'member_key', title: 'title', url: null, text: ['filing_text'], identifiers: null, date_default: null },
+          }),
+        );
+        return;
+      }
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: `Unknown collection: ${col}` }));
+      return;
+    }
+
+    if (reqUrl.pathname === '/serene/v1/record') {
+      backendRecordRequests.push(reqUrl.search);
+      const col = reqUrl.searchParams.get('collection');
+      res.writeHead(200, { 'content-type': 'application/json' });
+      if (col === 'fcc_filings') {
+        res.end(
+          JSON.stringify({
+            configVersion: cvFcc,
+            id: 'fcc_filings:ecfs-900',
+            source_id: 'fcc_filings',
+            member_key: 'ecfs-900',
+            title: 'FCC Broadband Filing',
+            record: {
+              filing_id: 'ecfs-900',
+              title: 'FCC Broadband Filing',
+              private_phone: '555-SECRET-PHONE',
+            },
+          }),
+        );
+        return;
+      }
+      res.end(
+        JSON.stringify({
+          configVersion: cvSc,
+          id: 'state_comments:ca-42',
+          source_id: 'state_comments',
+          member_key: 'ca-42',
+          title: 'California Utility Comment',
+          record: {
+            comment_id: 'ca-42',
+            title: 'California Utility Comment',
+            private_email: 'hidden-email@example.org',
+          },
+        }),
+      );
+      return;
+    }
+
+    if (reqUrl.pathname === '/serene/v1/search' || reqUrl.pathname === '/serene/v1/facets') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        if (reqUrl.pathname === '/serene/v1/facets') {
+          backendFacetBodies.push(body);
+          res.writeHead(200, { 'content-type': 'application/json' });
+          if (body.collection === 'fcc_filings') {
+            res.end(
+              JSON.stringify({
+                collection: 'fcc_filings',
+                field: body.field,
+                configVersion: cvFcc,
+                values: [{ value: '17-108', count: 12 }],
+                missingCount: 0,
+                hasMore: false,
+              }),
+            );
+            return;
+          }
+          res.end(
+            JSON.stringify({
+              collection: 'state_comments',
+              field: body.field,
+              configVersion: cvSc,
+              values: [{ value: 'CA', count: 7 }],
+              missingCount: 0,
+              hasMore: false,
+            }),
+          );
+          return;
+        }
+        backendSearchBodies.push(body);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        if (Array.isArray(body.collections)) {
+          res.end(
+            JSON.stringify({
+              collections: body.collections,
+              skippedCollections: [],
+              fusion: { method: 'rrf', k: 60, branchLimit: 100 },
+              request: body,
+              configVersion: 'f'.repeat(64),
+              configVersions: body.configVersions,
+              hasMore: false,
+              results: [
+                {
+                  collection: 'ct',
+                  id: 'archive-documents:ct-1',
+                  source_id: 'archive-documents',
+                  member_key: 'ct-1',
+                  title: 'Broadband Oversight Hearing',
+                  rrf_score: '0.0164',
+                  branch_rank: 1,
+                },
+                {
+                  collection: 'state_comments',
+                  id: 'state_comments:ca-42',
+                  source_id: 'state_comments',
+                  member_key: 'ca-42',
+                  title: 'California Utility Comment',
+                  rrf_score: '0.0161',
+                  branch_rank: 1,
+                },
+                {
+                  collection: 'fcc_filings',
+                  id: 'fcc_filings:ecfs-900',
+                  source_id: 'fcc_filings',
+                  member_key: 'ecfs-900',
+                  title: 'FCC Broadband Filing',
+                  rrf_score: '0.0159',
+                  branch_rank: 1,
+                },
+              ],
+            }),
+          );
+          return;
+        }
+        if (body.collection === 'fcc_filings') {
+          res.end(
+            JSON.stringify({
+              collection: 'fcc_filings',
+              configVersion: cvFcc,
+              request: body,
+              hasMore: false,
+              results: [
+                {
+                  collection: 'fcc_filings',
+                  id: 'fcc_filings:ecfs-900',
+                  source_id: 'fcc_filings',
+                  member_key: 'ecfs-900',
+                  title: 'FCC Broadband Filing',
+                  score: '14.50',
+                  snippet: { field: 'filing_text', source_column: 'filing_text', text: 'broadband filing text' },
+                },
+              ],
+            }),
+          );
+          return;
+        }
+        res.end(
+          JSON.stringify({
+            collection: 'state_comments',
+            configVersion: cvSc,
+            request: body,
+            hasMore: false,
+            results: [
+              {
+                collection: 'state_comments',
+                id: 'state_comments:ca-42',
+                source_id: 'state_comments',
+                member_key: 'ca-42',
+                title: 'California Utility Comment',
+                score: '11.20',
+                snippet: { field: 'comment_body', source_column: 'comment_body', text: 'state comment body' },
+              },
+            ],
+          }),
+        );
+      });
+      return;
+    }
+
+    res.writeHead(404);
+    res.end('not found');
+  });
+
+  const backendPort = await allocateFreePort();
+  mockBackend.listen(backendPort, '127.0.0.1');
+  await once(mockBackend, 'listening');
+
+  const r2Base = `http://127.0.0.1:${backendPort}/r2`;
+  const sereneUrl = `http://127.0.0.1:${backendPort}/serene`;
+
+  const registrations = [
+    {
+      id: 'congressional-tech',
+      prefix: '',
+      publicBaseUrl: r2Base,
+      pointerKey: 'ddk-catalogs/congressional-tech/current.json',
+      navigationLabel: 'Congressional Tech',
+      allowInsecureRemoteHttp: true,
+      searchCollection: 'ct',
+      searchSourceMap: {
+        'archive-documents': { dataset: 'detail', keyFields: ['link_key'], keyEncoding: 'raw', directTextFields: ['body'] },
+      },
+    },
+    {
+      id: 'spicyregs',
+      prefix: '',
+      publicBaseUrl: r2Base,
+      pointerKey: 'ddk-catalogs/spicyregs/current.json',
+      navigationLabel: 'SpicyRegs',
+      allowInsecureRemoteHttp: true,
+      searchCollection: 'state_comments',
+      searchSourceMap: {
+        state_comments: {
+          dataset: 'state-comments',
+          keyFields: ['comment_id'],
+          keyEncoding: 'raw',
+          directTextFields: ['comment_body'],
+        },
+        fcc_filings: {
+          dataset: 'fcc-filings',
+          searchCollection: 'fcc_filings',
+          keyFields: ['filing_id'],
+          keyEncoding: 'raw',
+          directTextFields: ['filing_text'],
+        },
+      },
+    },
+  ];
+
+  const viewerPort = await allocateFreePort();
+  const viewerUrl = `http://127.0.0.1:${viewerPort}`;
+  let viewerProc: ChildProcess | undefined;
+  const viewerLogs: string[] = [];
+
+  try {
+    viewerProc = spawn(process.execPath, ['dist/server/entry.mjs'], {
+      cwd: VIEWER_ROOT,
+      env: {
+        ...process.env,
+        HOST: '127.0.0.1',
+        PORT: String(viewerPort),
+        NO_PROXY: '127.0.0.1,localhost,::1',
+        DDK_PLATFORM: 'cloudflare',
+        DDK_R2_PUBLIC_URL: r2Base,
+        DDK_SERENEDB_URL: sereneUrl,
+        DDK_CATALOG_REGISTRATIONS: JSON.stringify(registrations),
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    viewerProc.stdout?.on('data', (d) => viewerLogs.push(String(d)));
+    viewerProc.stderr?.on('data', (d) => viewerLogs.push(String(d)));
+
+    await waitForHttpReady(`${viewerUrl}/api/catalogs`, viewerProc, viewerLogs);
+
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.goto(`${viewerUrl}/?catalog=spicyregs&dataset=state-comments&tab=Search`);
+
+    const scopeSelect = page.getByRole('combobox', { name: 'Scope', exact: true });
+    await expect(scopeSelect).toHaveValue('state_comments');
+
+    // 1) Search state_comments -> routes to state_comments collection + facets + record
+    await page.getByRole('searchbox', { name: 'Search terms' }).fill('utility');
+    await page.getByRole('button', { name: 'Search records' }).click();
+
+    const scCard = page.locator('.search-hit-card').first();
+    await expect(scCard).toContainText('California Utility Comment');
+    await expect(page.getByRole('button', { name: 'California (7)' })).toBeVisible();
+    expect(backendSearchBodies.at(-1)?.collection).toBe('state_comments');
+    expect(backendFacetBodies.at(-1)?.collection).toBe('state_comments');
+
+    await scCard.getByRole('button', { name: 'Inspect record' }).click();
+    await expect(scCard.getByRole('region', { name: 'Matched record details' })).toContainText('ca-42');
+    await expect(scCard.getByRole('region', { name: 'Matched record details' })).not.toContainText('hidden-email@example.org');
+    expect(backendRecordRequests.at(-1)).toContain('collection=state_comments');
+
+    // 2) Switch Scope to fcc_filings -> seamlessly routes /api/search, /api/facets, and /api/record to fcc_filings!
+    await scopeSelect.selectOption('fcc_filings');
+    await page.getByRole('searchbox', { name: 'Search terms' }).fill('broadband');
+    await page.getByRole('button', { name: 'Search records' }).click();
+
+    const fccCard = page.locator('.search-hit-card').first();
+    await expect(fccCard).toContainText('FCC Broadband Filing');
+    await expect(page.getByRole('button', { name: 'Restoring Internet Freedom (12)' })).toBeVisible();
+    expect(backendSearchBodies.at(-1)?.collection).toBe('fcc_filings');
+    expect(backendFacetBodies.at(-1)?.collection).toBe('fcc_filings');
+
+    await fccCard.getByRole('button', { name: 'Inspect record' }).click();
+    await expect(fccCard.getByRole('region', { name: 'Matched record details' })).toContainText('ecfs-900');
+    await expect(fccCard.getByRole('region', { name: 'Matched record details' })).not.toContainText('555-SECRET-PHONE');
+    expect(backendRecordRequests.at(-1)).toContain('collection=fcc_filings');
+
+    // 3) Switch Scope to "All indexed catalogs (RRF)" -> ONE federated search across ct + state_comments + fcc_filings!
+    await scopeSelect.selectOption('__all_catalogs__');
+    await page.getByRole('searchbox', { name: 'Search terms' }).fill('broadband');
+    await page.getByRole('button', { name: 'Search records' }).click();
+
+    const cards = page.locator('.search-hit-card');
+    await expect(cards).toHaveCount(3);
+    const fedWire = backendSearchBodies.find((b) => Array.isArray(b.collections));
+    expect(fedWire?.collections).toEqual(['ct', 'state_comments', 'fcc_filings']);
+    await expect(cards.nth(1)).toContainText('Catalog: SpicyRegs');
+    await expect(cards.nth(1)).toContainText('state-comments');
+    await expect(cards.nth(2)).toContainText('Catalog: SpicyRegs');
+    await expect(cards.nth(2)).toContainText('fcc-filings');
+
+    // Inspect record directly on the cross-catalog fcc_filings hit
+    await cards.nth(2).getByRole('button', { name: 'Inspect record' }).click();
+    await expect(cards.nth(2).getByRole('region', { name: 'Matched record details' })).toContainText('ecfs-900');
+    await expect(cards.nth(2).getByRole('region', { name: 'Matched record details' })).not.toContainText('555-SECRET-PHONE');
+    expect(backendRecordRequests.at(-1)).toContain('collection=fcc_filings');
+
+    expect(pageErrors).toEqual([]);
+  } finally {
+    if (viewerProc && !viewerProc.killed) {
+      viewerProc.kill('SIGTERM');
+      await new Promise((r) => setTimeout(r, 300));
+      if (viewerProc.exitCode === null) viewerProc.kill('SIGKILL');
+    }
+    mockBackend.close();
+  }
+});

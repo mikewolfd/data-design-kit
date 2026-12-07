@@ -8,6 +8,7 @@ import {
 } from '../domain/exact';
 import {
   COLLECTION_NAME_RE,
+  isValidConfiguredCollectionName,
   resolveEffectiveSearchSources,
   normalizeSereneDbSourceId,
   SearchServiceError,
@@ -18,7 +19,7 @@ import type { SereneDbSearchRequestInput } from './ports';
 import { ASSEMBLY as ASSEMBLY_EXT } from './shared';
 import { type ColumnKind, columnUse, definedColumnKind, disclosedDatasetFieldPaths, projectExactRowByFieldPaths } from './read-disclosure';
 
-export { COLLECTION_NAME_RE, normalizeSereneDbSourceId, SearchServiceError };
+export { COLLECTION_NAME_RE, isValidConfiguredCollectionName, normalizeSereneDbSourceId, SearchServiceError };
 
 export const CITATION_ROLE_TIERS = ['defining', 'value', 'amending', 'guard'] as const;
 const CITATION_ROLE_SET = new Set<string>(CITATION_ROLE_TIERS);
@@ -38,20 +39,39 @@ export function validateCollectionName(value: unknown): string | undefined {
   return value;
 }
 
+export function resolveTargetCollection(
+  target?: Pick<SearchSourceMapTarget, 'searchCollection'>,
+  snapshot?: Pick<CatalogSnapshot, 'searchCollection'>,
+): string | undefined {
+  const snapCol = validateCollectionName(snapshot?.searchCollection);
+  if (target && target.searchCollection !== undefined) {
+    if (!isValidConfiguredCollectionName(target.searchCollection)) {
+      throw new SearchServiceError(
+        'invalid_search_config',
+        "Source searchCollection must match /^[a-z][a-z0-9_-]{0,43}$/ and cannot be reserved ('all' or 'default').",
+        500,
+      );
+    }
+    return target.searchCollection;
+  }
+  return snapCol;
+}
+
 export function resolveCollection(
   request: Pick<SereneDbSearchRequestInput, 'collection'> | undefined,
   snapshot?: Pick<CatalogSnapshot, 'searchCollection'>,
+  target?: Pick<SearchSourceMapTarget, 'searchCollection'>,
 ): string | undefined {
   const reqCol = validateCollectionName(request?.collection);
-  const snapCol = validateCollectionName(snapshot?.searchCollection);
-  if (snapCol && reqCol && reqCol !== snapCol) {
+  const boundCol = resolveTargetCollection(target, snapshot);
+  if (boundCol && reqCol && reqCol !== boundCol) {
     throw new SearchServiceError(
       'invalid_search_request',
-      `Conflicting search collection '${reqCol}' for catalog collection '${snapCol}'.`,
+      `Conflicting search collection '${reqCol}' for ${target?.searchCollection ? 'source' : 'catalog'} collection '${boundCol}'.`,
       400,
     );
   }
-  return reqCol ?? snapCol;
+  return reqCol ?? boundCol;
 }
 
 export function normalizeFiltersAll(raw: unknown): Record<string, string[]> | undefined {
@@ -327,10 +347,24 @@ function dateColumnAllowed(column: string | undefined, allowed: Set<string> | nu
   return column !== undefined && (allowed === null || allowed.has(column));
 }
 
-export function scopedCatalogMetadata(snapshot: CatalogSnapshot, audience: CatalogAudience, meta: SereneDbCatalogMeta) {
+export function scopedCatalogMetadata(
+  snapshot: CatalogSnapshot,
+  audience: CatalogAudience,
+  meta: SereneDbCatalogMeta,
+  sourceIds?: readonly string[],
+) {
   const maps = buildCatalogMaps(snapshot, audience);
-  const { aliasToSourceId, mappedSourceIds, sourceToAlias } = maps;
-  const allowedByAlias = new Map([...aliasToSourceId.keys()].map((alias) => [alias, getAllowed(maps, alias, meta)]));
+  const { mappedSourceIds, sourceToAlias } = maps;
+  const activeSourceIds = sourceIds
+    ? [...new Set(sourceIds)].filter((sid) => mappedSourceIds.has(sid))
+    : [...mappedSourceIds];
+  const allowedByAlias = new Map<string, Set<string> | null>();
+  for (const sid of activeSourceIds) {
+    const alias = sourceToAlias.get(sid);
+    if (alias && !allowedByAlias.has(alias)) {
+      allowedByAlias.set(alias, getAllowed(maps, alias, meta));
+    }
+  }
   if (allowedByAlias.size === 0) {
     throw new SearchServiceError(
       'search_not_indexed',
@@ -348,12 +382,12 @@ export function scopedCatalogMetadata(snapshot: CatalogSnapshot, audience: Catal
     }
   }
   const dateColumn = resolveDateColumn(meta.preparedFields.date_default, meta);
-  const recencySources = dateColumn ? [...mappedSourceIds].filter((sourceId) => {
+  const recencySources = dateColumn ? activeSourceIds.filter((sourceId) => {
     const allowed = getAllowed(maps, sourceToAlias.get(sourceId), meta);
     return allowed === null || allowed.has(dateColumn);
   }) : [];
   const idColumn = meta.preparedFields.identifiers;
-  const identifierSources = idColumn ? [...mappedSourceIds].filter((sourceId) => {
+  const identifierSources = idColumn ? activeSourceIds.filter((sourceId) => {
     const allowed = getAllowed(maps, sourceToAlias.get(sourceId), meta);
     return allowed === null || allowed.has(idColumn);
   }) : [];
@@ -1230,6 +1264,7 @@ export function evaluateCatalogForFederation(
   input: SereneDbSearchRequestInput,
   meta: SereneDbCatalogMeta,
   collection: string,
+  sourceIds?: readonly string[],
 ):
   | {
       eligible: true;
@@ -1249,7 +1284,9 @@ export function evaluateCatalogForFederation(
     };
   }
   const maps = buildCatalogMaps(snapshot, audience);
-  const mappedSources = [...maps.mappedSourceIds];
+  const mappedSources = sourceIds
+    ? [...new Set(sourceIds)].filter((sid) => maps.mappedSourceIds.has(sid))
+    : [...maps.mappedSourceIds];
   if (mappedSources.length === 0) {
     return {
       eligible: false,

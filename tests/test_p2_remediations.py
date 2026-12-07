@@ -945,3 +945,140 @@ def test_publication_and_public_catalog_validate_source_url_field_and_at_key(tmp
     pub_dropped = assemble_catalog(proj_path, metadata=meta_path, metadata_adapter="example", disclosure_policy=policy_withheld)
     assert pub_dropped.catalog is not None, pub_dropped.report
     assert SEARCH_SOURCE_MAP not in pub_dropped.catalog.get("extensions", {})
+
+
+def test_publication_and_public_catalog_validate_and_preserve_per_source_search_collection(tmp_path: Path):
+    """External publication and public catalog projection preserve valid per-source searchCollection and reject reserved/invalid values."""
+    import copy
+    import shutil
+    from ddk.catalog import assemble_catalog
+
+    data_dir = tmp_path / "data"
+    fcc_table = pa.table({
+        "filing_id": ["ecfs-1"],
+        "filing_text": ["broadband deployment comment"],
+    })
+    fcc_stats = _write_parquet(data_dir / "fcc_filings.parquet", fcc_table)
+    contract_path = tmp_path / "fcc_filings.odcs.json"
+    contract_path.write_text(
+        json.dumps(
+            _odcs_contract(
+                contract_id="urn:ddk:contract:fcc-filings",
+                table_name="fcc_filings",
+                columns=[
+                    {"name": "filing_id", "logicalType": "string", "required": True, "primaryKey": True, "primaryKeyPosition": 1},
+                    {"name": "filing_text", "logicalType": "string", "required": False},
+                ],
+            )
+        ),
+        encoding="utf-8",
+    )
+    public_base = "https://data.example.org"
+    pub_dest = RemoteDestination(
+        owned_prefix="s3://test-bucket/sr",
+        properties={"public_base_url": public_base},
+    )
+    descriptor = {
+        "dataset": "sr_demo",
+        "catalog_id": "urn:ddk:catalog:sr_demo",
+        "project_id": "urn:ddk:project:sr_demo",
+        "version": "1.0.0",
+        "base_url": public_base,
+        "extensions": {
+            SEARCH_SOURCE_MAP: {
+                "fcc_filings": {
+                    "dataset": "fcc_filings",
+                    "searchCollection": "fcc_filings",
+                    "keyFields": ["filing_id"],
+                    "keyEncoding": "raw",
+                    "directTextFields": ["filing_text"],
+                }
+            }
+        },
+        "tables": [
+            {
+                "table_name": "fcc_filings",
+                "contract": str(contract_path),
+                "members": [
+                    {
+                        "remote_key": "fcc_filings.parquet",
+                        "url": f"{public_base}/fcc_filings.parquet",
+                        **fcc_stats,
+                    }
+                ],
+            }
+        ],
+    }
+
+    bundle = build_external_generation_bundle(
+        destination=pub_dest,
+        descriptor=descriptor,
+        output_dir=tmp_path / "bundle_col_ok",
+        audience="public",
+        verify_schema_parity=False,
+    )
+    cat_doc = json.loads((bundle.catalog_dir / "catalog.ddk.json").read_text(encoding="utf-8"))
+    assert cat_doc["extensions"][SEARCH_SOURCE_MAP]["fcc_filings"]["searchCollection"] == "fcc_filings"
+
+    for bad_col in ("all", "default", "UPPER", "fcc_filings\n", ""):
+        bad_desc = copy.deepcopy(descriptor)
+        bad_desc["extensions"][SEARCH_SOURCE_MAP]["fcc_filings"]["searchCollection"] = bad_col
+        with pytest.raises(CatalogError) as exc_bad:
+            build_external_generation_bundle(
+                destination=pub_dest,
+                descriptor=bad_desc,
+                output_dir=tmp_path / f"bundle_col_bad_{abs(hash(bad_col))}",
+                audience="public",
+                verify_schema_parity=False,
+            )
+        assert exc_bad.value.code == "CATALOG-PUBLICATION"
+
+    # Public catalog projection (_sanitize_public_ext) preserves valid searchCollection
+    # and drops entries carrying reserved/invalid searchCollection fail-closed.
+    commerce_root = tmp_path / "commerce_col"
+    shutil.copytree(Path(__file__).resolve().parents[1] / "examples" / "commerce", commerce_root)
+    proj_path = commerce_root / "project.ddk.json"
+    proj_doc = json.loads(proj_path.read_text(encoding="utf-8"))
+    proj_doc.setdefault("extensions", {})[SEARCH_SOURCE_MAP] = {
+        "orders_valid": {
+            "dataset": "orders",
+            "searchCollection": "orders_col",
+            "keyFields": ["order_id", "customer_id"],
+            "keyEncoding": "at",
+        },
+        "orders_reserved_all": {
+            "dataset": "orders",
+            "searchCollection": "all",
+            "keyFields": ["order_id", "customer_id"],
+        },
+        "orders_reserved_default": {
+            "dataset": "orders",
+            "searchCollection": "default",
+            "keyFields": ["order_id", "customer_id"],
+        },
+    }
+    proj_path.write_text(json.dumps(proj_doc), encoding="utf-8")
+    meta_path = commerce_root / "catalog" / "metadata.example.json"
+    baseline = assemble_catalog(proj_path, metadata=meta_path, metadata_adapter="example")
+    local_cat = baseline.catalog
+    identifiers = {local_cat["id"], local_cat["project"]["id"]}
+    for section in ("datasets", "products", "relationships", "versions", "representations", "recipes"):
+        identifiers.update(row["id"] for row in local_cat.get(section, ()))
+    identifiers.update(row["definition"]["contractId"] for row in local_cat["datasets"])
+    orders_id = next(row["id"] for row in local_cat["datasets"] if row["alias"] == "orders")
+
+    policy_path = tmp_path / "policy_col.json"
+    policy_path.write_text(json.dumps({
+        "identifiers": sorted(identifiers),
+        "descriptions": True,
+        "aliases": ["orders"],
+        "projectExtensions": [{"project": local_cat["project"], "extensions": [SEARCH_SOURCE_MAP]}],
+        "definitionFields": {
+            orders_id: [[{"field": "order_id"}], [{"field": "customer_id"}]],
+        },
+    }), encoding="utf-8")
+    pub = assemble_catalog(proj_path, metadata=meta_path, metadata_adapter="example", disclosure_policy=policy_path)
+    assert pub.catalog is not None, pub.report
+    pub_map = pub.catalog["extensions"][SEARCH_SOURCE_MAP]
+    assert list(pub_map.keys()) == ["orders_valid"]
+    assert pub_map["orders_valid"]["searchCollection"] == "orders_col"

@@ -1513,3 +1513,108 @@ def test_explicit_at_delimited_engine_identity_and_source_url_field():
     assert redacted_hit["locator"]["primaryKey"] == {
         "document_number": "2026-24227", "publication_date": "2026-11-30",
     }
+
+
+def test_per_source_search_collection_override_without_catalog_default_and_conflict():
+    from urllib.parse import parse_qs, urlsplit
+    from ddk.serenedb_policy import parse_search_source_target
+
+    assert parse_search_source_target({"dataset": "fcc-filings", "searchCollection": "fcc_filings"}) is not None
+    assert parse_search_source_target({"dataset": "fcc-filings", "searchCollection": "all"}) is None
+    assert parse_search_source_target({"dataset": "fcc-filings", "searchCollection": "default"}) is None
+
+    # Catalog omits top-level searchCollection; single source overrides to 'fcc_filings'
+    cv = "e" * 64
+    seen_cols: list[str] = []
+
+    def transport(_method, url, _headers, body, _timeout):
+        parts = urlsplit(url)
+        qs = parse_qs(parts.query)
+        if parts.path == "/v1/catalogs":
+            col = (qs.get("collection") or ["__default__"])[0]
+            seen_cols.append(f"catalogs:{col}")
+            return 200, {}, json.dumps(wire_metadata({
+                "collection": col,
+                "configVersion": cv,
+                "preparedFields": {"title": "title", "url": None, "text": ["body_text"], "date_default": None},
+            })).encode()
+        if parts.path == "/v1/search":
+            wire = json.loads(body)
+            seen_cols.append(f"search:{wire.get('collection')}")
+            return 200, {}, json.dumps({
+                "collection": wire.get("collection"),
+                "configVersion": cv,
+                "request": wire,
+                "results": [{
+                    "collection": "fcc_filings",
+                    "id": "fcc_filings:row-1",
+                    "source_id": "fcc_filings",
+                    "member_key": "row-1",
+                    "title": "Filing One",
+                }],
+            }).encode()
+        if parts.path == "/v1/record":
+            col = (qs.get("collection") or [""])[0]
+            seen_cols.append(f"record:{col}")
+            return 200, {}, json.dumps({
+                "configVersion": cv,
+                "id": "fcc_filings:row-1",
+                "source_id": "fcc_filings",
+                "member_key": "row-1",
+                "record": {"filing_id": "row-1", "title": "Filing One", "secret": "NO"},
+            }).encode()
+        raise AssertionError(url)
+
+    catalog = {
+        "specVersion": "0.1",
+        "kind": "catalog",
+        "id": "urn:ddk:catalog:fcc-only",
+        "audience": "public",
+        "datasets": [{"id": "urn:ddk:dataset:fcc-filings", "alias": "fcc-filings"}],
+        "identities": [],
+        "extensions": {
+            "urn:ddk:search:source-map": {
+                "fcc_filings": {
+                    "dataset": "fcc-filings",
+                    "searchCollection": "fcc_filings",
+                    "keyFields": ["filing_id"],
+                    "keyEncoding": "raw",
+                    "directTextFields": ["body_text"],
+                },
+            },
+            "urn:ddk:catalog:assembly": {
+                "datasetDefinitions": {
+                    "fcc-filings": {
+                        "name": "fcc-filings",
+                        "properties": [
+                            {"name": "filing_id", "logicalType": "string"},
+                            {"name": "title", "logicalType": "string"},
+                            {"name": "body_text", "logicalType": "string"},
+                            {"name": "secret", "logicalType": "string"},
+                        ],
+                    },
+                },
+                "disclosedDefinitionPaths": {
+                    "fcc-filings": [[{"field": "filing_id"}], [{"field": "title"}], [{"field": "body_text"}]],
+                },
+            },
+        },
+    }
+
+    adapter = SereneDbSearchAdapter("https://search.example", http_transport=transport)
+    out = adapter.search({"query": "spectrum"}, catalog=catalog, audience="public")
+    rec = adapter.record("fcc_filings:row-1", catalog=catalog, audience="public")
+    assert seen_cols == ["catalogs:fcc_filings", "search:fcc_filings", "record:fcc_filings"]
+    assert out["results"][0]["locator"]["primaryKey"] == {"filing_id": "row-1"}
+    assert "secret" not in rec["record"]
+
+    # Conflicting registration-level searchSourceMap override fails closed with CATALOG-SEARCH-CONFIG
+    conflicting = {
+        **catalog,
+        "searchSourceMap": {
+            "fcc_filings": {"dataset": "fcc-filings", "searchCollection": "other_col"},
+        },
+    }
+    with pytest.raises(CatalogError) as exc_conf:
+        adapter.search({"query": "spectrum"}, catalog=conflicting, audience="public")
+    assert exc_conf.value.code == "CATALOG-SEARCH-CONFIG"

@@ -4698,6 +4698,7 @@ def build_external_generation_bundle(
         normalized_search_map: dict[str, Any] = {}
         for source_id, raw_target in search_extensions.get(SEARCH_SOURCE_MAP, {}).items():
             parsed_target = parse_search_source_target(raw_target)
+            _need(parsed_target is not None, f"Invalid {SEARCH_SOURCE_MAP} entry for {source_id!r}")
             target = parsed_target["dataset"].strip()
             target_alias = (
                 target

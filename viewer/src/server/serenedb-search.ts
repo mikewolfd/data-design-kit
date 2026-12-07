@@ -5,6 +5,7 @@ import { readBoundedBody } from './shared';
 import {
   admittedFacetFields,
   buildBatchFacetWire,
+  buildCatalogMaps,
   buildFacetInnerRequest,
   buildFederatedWirePayload,
   buildSingleFacetWire,
@@ -19,6 +20,7 @@ import {
   resolveCollection,
   resolveRecordScope,
   resolveScopeAndAllowed,
+  resolveTargetCollection,
   sanitizeFederatedSearchResults,
   sanitizeSearchResults,
   scopedCatalogMetadata,
@@ -287,7 +289,7 @@ export class SereneDbSearchClient implements SearchEnginePort {
 
   async scopedCatalogMeta(
     snapshot: CatalogSnapshot,
-    options: { audience?: CatalogAudience; signal?: AbortSignal } = {},
+    options: { audience?: CatalogAudience; dataset?: string; sourceId?: string; signal?: AbortSignal } = {},
   ): Promise<Record<string, unknown>> {
     if (snapshot.capabilities?.search === false) {
       throw new SearchServiceError(
@@ -296,9 +298,106 @@ export class SereneDbSearchClient implements SearchEnginePort {
         400,
       );
     }
-    const collection = resolveCollection(undefined, snapshot);
-    const meta = await this.catalogs(options.signal, undefined, collection);
-    return scopedCatalogMetadata(snapshot, options.audience ?? snapshot.audience, meta);
+    const audience = options.audience ?? snapshot.audience;
+    if (options.dataset || options.sourceId) {
+      const { maps, datasetSourceId } = resolveScopeAndAllowed(
+        snapshot,
+        audience,
+        {
+          ...(options.dataset ? { dataset: options.dataset } : {}),
+          ...(options.sourceId ? { filters: { source_id: [options.sourceId] } } : {}),
+        },
+        'search',
+      );
+      const target = datasetSourceId ? maps.sourceTargets.get(datasetSourceId) : undefined;
+      const collection = resolveTargetCollection(target, snapshot);
+      const meta = await this.catalogs(options.signal, undefined, collection);
+      return scopedCatalogMetadata(
+        snapshot,
+        audience,
+        meta,
+        datasetSourceId ? [datasetSourceId] : undefined,
+      );
+    }
+    const maps = buildCatalogMaps(snapshot, audience);
+    const mappedSources = [...maps.mappedSourceIds];
+    if (mappedSources.length === 0) {
+      const collection = resolveCollection(undefined, snapshot);
+      const meta = await this.catalogs(options.signal, undefined, collection);
+      return scopedCatalogMetadata(snapshot, audience, meta);
+    }
+    const groups = new Map<string, { rawCol: string | undefined; sourceIds: string[] }>();
+    for (const sourceId of mappedSources) {
+      const rawCol = resolveTargetCollection(maps.sourceTargets.get(sourceId), snapshot);
+      const key = this.collectionKey(rawCol);
+      let entry = groups.get(key);
+      if (!entry) {
+        entry = { rawCol, sourceIds: [] };
+        groups.set(key, entry);
+      }
+      entry.sourceIds.push(sourceId);
+    }
+    if (groups.size === 1) {
+      const only = [...groups.values()][0]!;
+      const meta = await this.catalogs(options.signal, undefined, only.rawCol);
+      return scopedCatalogMetadata(snapshot, audience, meta);
+    }
+    const groupList = [...groups.values()];
+    const metas = await Promise.all(
+      groupList.map((group) => this.catalogs(options.signal, undefined, group.rawCol)),
+    );
+    const recencySources: string[] = [];
+    const identifierSources: string[] = [];
+    const filterFields: Array<{ name: string; label?: string; requiresPrefix?: boolean }> = [];
+    const dateFields: Array<{ name: string; label?: string }> = [];
+    const seenRecency = new Set<string>();
+    const seenIdentifier = new Set<string>();
+    const seenFilter = new Set<string>();
+    const seenDate = new Set<string>();
+    const configVersions: Record<string, string> = {};
+    for (let i = 0; i < groupList.length; i++) {
+      const group = groupList[i]!;
+      const meta = metas[i]!;
+      const colName =
+        (group.rawCol && group.rawCol !== 'default' ? group.rawCol : meta.collection) ??
+        this.collectionKey(group.rawCol);
+      configVersions[colName] = meta.configVersion;
+      const scoped = scopedCatalogMetadata(snapshot, audience, meta, group.sourceIds);
+      for (const sid of scoped.recencySources) {
+        if (!seenRecency.has(sid)) {
+          seenRecency.add(sid);
+          recencySources.push(sid);
+        }
+      }
+      for (const sid of scoped.identifierSources) {
+        if (!seenIdentifier.has(sid)) {
+          seenIdentifier.add(sid);
+          identifierSources.push(sid);
+        }
+      }
+      for (const field of scoped.filterFields) {
+        if (!seenFilter.has(field.name)) {
+          seenFilter.add(field.name);
+          filterFields.push(field);
+        }
+      }
+      for (const field of scoped.dateFields) {
+        if (!seenDate.has(field.name)) {
+          seenDate.add(field.name);
+          dateFields.push(field);
+        }
+      }
+    }
+    return {
+      status: 'ok',
+      catalogId: snapshot.id,
+      configVersion: metas[0]!.configVersion,
+      configVersions,
+      recencySources,
+      identifierSources,
+      filterFields,
+      dateFields,
+    };
   }
 
   async search(
@@ -308,13 +407,16 @@ export class SereneDbSearchClient implements SearchEnginePort {
     request = { ...request, sort: normalizeSearchSort(request.sort) };
     const snapshot = options.snapshot;
     const audience = options.audience ?? snapshot?.audience ?? 'public';
-    const collection = resolveCollection(request, snapshot);
+    validateCollectionName(request.collection);
+    validateCollectionName(snapshot?.searchCollection);
     const { maps, targetAlias, datasetSourceId, effectiveAllowed } = resolveScopeAndAllowed(
       snapshot,
       audience,
       request,
       'search',
     );
+    const resolvedTarget = datasetSourceId ? maps.sourceTargets.get(datasetSourceId) : undefined;
+    const collection = resolveCollection(request, snapshot, resolvedTarget);
 
     const callerPinnedCv = Boolean(request.configVersion);
     const needsMeta = effectiveAllowed !== null || request.sort === 'recency' || request.date_from || request.date_to;
@@ -468,47 +570,193 @@ export class SereneDbSearchClient implements SearchEnginePort {
       return results;
     };
 
-    const rawCollectionKeys = snapshots.map((s) => validateCollectionName(s.searchCollection));
+    const preparedSnapshots: Array<{
+      snap: CatalogSnapshot;
+      effAudience: CatalogAudience;
+      sourceRawCols: Array<{ sourceId: string; rawCol: string | undefined }>;
+    }> = [];
+    const staticSkippedCatalogs: Array<{ catalogId: string; collection?: string; reason: string }> = [];
+    const allRawCollectionKeys: Array<string | undefined> = [];
+
+    for (const snap of snapshots) {
+      if (snap.capabilities?.search === false) {
+        if (explicitCatalogIds) {
+          throw new SearchServiceError(
+            'search_not_indexed',
+            `Catalog '${snap.id}' does not have an active SereneDB search index.`,
+            400,
+          );
+        }
+        staticSkippedCatalogs.push({ catalogId: snap.id, reason: 'search_not_indexed' });
+        continue;
+      }
+      const effAudience = options.audience ?? snap.audience;
+      validateCollectionName(snap.searchCollection);
+      const maps = buildCatalogMaps(snap, effAudience);
+      const mappedSources = [...maps.mappedSourceIds];
+      if (mappedSources.length === 0) {
+        if (explicitCatalogIds) {
+          throw new SearchServiceError(
+            'search_not_indexed',
+            `Catalog '${snap.id}' does not map any disclosed dataset to SereneDB.`,
+            400,
+          );
+        }
+        staticSkippedCatalogs.push({ catalogId: snap.id, reason: 'search_not_indexed' });
+        continue;
+      }
+      const sourceRawCols = mappedSources.map((sourceId) => {
+        const rawCol = resolveTargetCollection(maps.sourceTargets.get(sourceId), snap);
+        allRawCollectionKeys.push(rawCol);
+        return { sourceId, rawCol };
+      });
+      preparedSnapshots.push({ snap, effAudience, sourceRawCols });
+    }
+
+    if (preparedSnapshots.length === 0) {
+      throw new SearchServiceError(
+        'search_not_indexed',
+        'No registered catalog has an active SereneDB search index.',
+        400,
+      );
+    }
 
     for (let attempt = 0; attempt < 2; attempt++) {
-      const metaByKey = await fetchMetaForCollections(rawCollectionKeys, false);
-      const skippedCatalogs: Array<{ catalogId: string; collection?: string; reason: string }> = [];
+      const metaByKey = await fetchMetaForCollections(allRawCollectionKeys, false);
+      const skippedCatalogs: Array<{ catalogId: string; collection?: string; reason: string }> = [
+        ...staticSkippedCatalogs,
+      ];
       const participatingCatalogIds: string[] = [];
+      const participatingCatalogSet = new Set<string>();
       const collectionsOrder: string[] = [];
       const collectionScopes: Record<string, FederatedCollectionScope> = {};
       const collectionMetas = new Map<string, SereneDbCatalogMeta>();
+      const seenColMetas = new Map<string, SereneDbCatalogMeta>();
       const collectionMetasByRawKey = new Map<string, Map<string | undefined, SereneDbCatalogMeta>>();
+      const inconsistentCollections = new Set<string>();
       const ownersByCollectionAndSource = new Map<string, FederatedSourceOwner>();
       const ownersByCollection = new Map<string, FederatedSourceOwner[]>();
       const catalogIdsByCollection = new Map<string, string[]>();
 
-      for (const snap of snapshots) {
-        const rawCol = validateCollectionName(snap.searchCollection);
-        const key = this.collectionKey(rawCol);
-        const meta = metaByKey.get(key);
-        if (!meta) {
-          skippedCatalogs.push({
-            catalogId: snap.id,
-            ...(rawCol ? { collection: rawCol } : {}),
-            reason: 'unknown_collection',
-          });
-          continue;
-        }
-        const resolvedCol =
-          rawCol && rawCol !== 'default' ? rawCol : validateCollectionName(meta.collection);
-        if (!resolvedCol) {
-          if (explicitCatalogIds) {
-            throw new SearchServiceError(
-              'invalid_search_request',
-              `Catalog '${snap.id}' does not declare a searchCollection.`,
-              400,
-            );
+      const groupedCandidates: Array<{
+        snap: CatalogSnapshot;
+        effAudience: CatalogAudience;
+        resolvedCol: string;
+        sourceIds: string[];
+        meta: SereneDbCatalogMeta;
+      }> = [];
+
+      for (const { snap, effAudience, sourceRawCols } of preparedSnapshots) {
+        const sourcesByResolvedCol = new Map<
+          string,
+          { sourceIds: string[]; meta: SereneDbCatalogMeta; rawMetas: Map<string | undefined, SereneDbCatalogMeta> }
+        >();
+        const skippedUnknownRawKeys = new Set<string>();
+        let recordedMissingCollection = false;
+
+        for (const { sourceId, rawCol } of sourceRawCols) {
+          const key = this.collectionKey(rawCol);
+          const meta = metaByKey.get(key);
+          if (!meta) {
+            if (!skippedUnknownRawKeys.has(key)) {
+              skippedUnknownRawKeys.add(key);
+              skippedCatalogs.push({
+                catalogId: snap.id,
+                ...(rawCol ? { collection: rawCol } : {}),
+                reason: 'unknown_collection',
+              });
+            }
+            continue;
           }
-          skippedCatalogs.push({ catalogId: snap.id, reason: 'missing_search_collection' });
+          const resolvedCol =
+            rawCol && rawCol !== 'default' ? rawCol : validateCollectionName(meta.collection);
+          if (!resolvedCol) {
+            if (explicitCatalogIds) {
+              throw new SearchServiceError(
+                'invalid_search_request',
+                `Catalog '${snap.id}' does not declare a searchCollection.`,
+                400,
+              );
+            }
+            if (!recordedMissingCollection) {
+              recordedMissingCollection = true;
+              skippedCatalogs.push({ catalogId: snap.id, reason: 'missing_search_collection' });
+            }
+            continue;
+          }
+          let group = sourcesByResolvedCol.get(resolvedCol);
+          if (!group) {
+            group = {
+              sourceIds: [],
+              meta,
+              rawMetas: new Map<string | undefined, SereneDbCatalogMeta>(),
+            };
+            sourcesByResolvedCol.set(resolvedCol, group);
+          } else if (group.meta.configVersion !== meta.configVersion) {
+            inconsistentCollections.add(resolvedCol);
+          }
+          group.sourceIds.push(sourceId);
+          group.rawMetas.set(rawCol, meta);
+        }
+
+        for (const [resolvedCol, group] of sourcesByResolvedCol) {
+          let rawKeyMap = collectionMetasByRawKey.get(resolvedCol);
+          if (!rawKeyMap) {
+            rawKeyMap = new Map<string | undefined, SereneDbCatalogMeta>();
+            collectionMetasByRawKey.set(resolvedCol, rawKeyMap);
+          }
+          for (const [rk, m] of group.rawMetas) {
+            rawKeyMap.set(rk, m);
+          }
+          const seenColMeta = seenColMetas.get(resolvedCol);
+          if (seenColMeta && seenColMeta.configVersion !== group.meta.configVersion) {
+            inconsistentCollections.add(resolvedCol);
+          } else if (!seenColMeta) {
+            seenColMetas.set(resolvedCol, group.meta);
+          }
+          groupedCandidates.push({
+            snap,
+            effAudience,
+            resolvedCol,
+            sourceIds: group.sourceIds,
+            meta: group.meta,
+          });
+        }
+      }
+
+      if (inconsistentCollections.size > 0) {
+        const staleRawKeys = new Map<string, string | undefined>();
+        for (const col of inconsistentCollections) {
+          const rawKeyMap = collectionMetasByRawKey.get(col);
+          if (rawKeyMap) {
+            for (const [rk, m] of rawKeyMap) {
+              this.clearCatalogMeta(rk, m);
+              staleRawKeys.set(this.collectionKey(rk), rk);
+            }
+          }
+        }
+        if (!callerPinnedCvs && attempt === 0) {
+          await Promise.all(
+            [...staleRawKeys.values()].map((rk) => this.catalogs(options.signal, undefined, rk)),
+          );
           continue;
         }
-        const effAudience = options.audience ?? snap.audience;
-        const evalResult = evaluateCatalogForFederation(snap, effAudience, normalizedRequest, meta, resolvedCol);
+        throw new SearchServiceError(
+          'search_conflict',
+          'Search configuration changed. Refresh the catalog metadata.',
+          409,
+        );
+      }
+
+      for (const { snap, effAudience, resolvedCol, sourceIds, meta } of groupedCandidates) {
+        const evalResult = evaluateCatalogForFederation(
+          snap,
+          effAudience,
+          normalizedRequest,
+          meta,
+          resolvedCol,
+          sourceIds,
+        );
         if (!evalResult.eligible) {
           if (explicitCatalogIds) {
             throw new SearchServiceError(
@@ -538,13 +786,10 @@ export class SereneDbSearchClient implements SearchEnginePort {
           ownersByCollectionAndSource.set(ownerKey, owner);
         }
 
-        participatingCatalogIds.push(snap.id);
-        let rawKeyMap = collectionMetasByRawKey.get(resolvedCol);
-        if (!rawKeyMap) {
-          rawKeyMap = new Map<string | undefined, SereneDbCatalogMeta>();
-          collectionMetasByRawKey.set(resolvedCol, rawKeyMap);
+        if (!participatingCatalogSet.has(snap.id)) {
+          participatingCatalogSet.add(snap.id);
+          participatingCatalogIds.push(snap.id);
         }
-        rawKeyMap.set(rawCol, meta);
 
         if (!collectionScopes[resolvedCol]) {
           collectionsOrder.push(resolvedCol);
@@ -686,7 +931,6 @@ export class SereneDbSearchClient implements SearchEnginePort {
         throw new SearchServiceError('search_error', `SereneDB /v1/search returned HTTP ${status}.`, 502);
       }
 
-      const serverSkippedCatalogIds = new Set<string>();
       if (Array.isArray(data.skippedCollections)) {
         for (const item of data.skippedCollections) {
           if (isObject(item) && typeof item.collection === 'string') {
@@ -694,7 +938,6 @@ export class SereneDbSearchClient implements SearchEnginePort {
             const reason = typeof item.reason === 'string' ? item.reason : 'skipped';
             const mappedCatalogs = catalogIdsByCollection.get(col) ?? [col];
             for (const cid of mappedCatalogs) {
-              serverSkippedCatalogIds.add(cid);
               skippedCatalogs.push({
                 catalogId: cid,
                 collection: col,
@@ -711,7 +954,10 @@ export class SereneDbSearchClient implements SearchEnginePort {
           if (key.startsWith(prefix)) ownersByCollectionAndSource.delete(key);
         }
       }
-      const finalCatalogIds = participatingCatalogIds.filter((cid) => !serverSkippedCatalogIds.has(cid));
+      const remainingCatalogIds = new Set(
+        [...ownersByCollectionAndSource.values()].map((o) => o.snapshot.id),
+      );
+      const finalCatalogIds = participatingCatalogIds.filter((cid) => remainingCatalogIds.has(cid));
 
       const observedScopes = isObject(data?.request?.collection_scopes)
         ? (data.request.collection_scopes as Record<string, any>)
@@ -753,13 +999,16 @@ export class SereneDbSearchClient implements SearchEnginePort {
     request = { ...request, sort: normalizeSearchSort(request.sort) };
     const snapshot = options.snapshot;
     const audience = options.audience ?? snapshot?.audience ?? 'public';
-    const collection = resolveCollection(request, snapshot);
+    validateCollectionName(request.collection);
+    validateCollectionName(snapshot?.searchCollection);
     const { maps, targetAlias, datasetSourceId, effectiveAllowed } = resolveScopeAndAllowed(
       snapshot,
       audience,
       request,
       'facets',
     );
+    const resolvedTarget = datasetSourceId ? maps.sourceTargets.get(datasetSourceId) : undefined;
+    const collection = resolveCollection(request, snapshot, resolvedTarget);
 
     const callerPinnedCv = Boolean(request.configVersion);
     const explicitField = typeof request.field === 'string' && request.field.trim() ? request.field.trim() : undefined;
@@ -1004,8 +1253,10 @@ export class SereneDbSearchClient implements SearchEnginePort {
   ): Promise<Record<string, unknown>> {
     const snapshot = options.snapshot;
     const audience = options.audience ?? snapshot?.audience ?? 'public';
-    const collection = resolveCollection({ collection: options.collection }, snapshot);
+    validateCollectionName(options.collection);
+    validateCollectionName(snapshot?.searchCollection);
     const scope = resolveRecordScope(recordId, snapshot, audience);
+    const collection = resolveCollection({ collection: options.collection }, snapshot, scope.target);
     const { allowed } = scope;
     const meta =
       this.getCachedCatalogMeta(collection) ??

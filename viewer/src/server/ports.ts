@@ -97,7 +97,7 @@ export interface SearchEnginePort {
   ): Promise<Record<string, unknown>>;
   scopedCatalogMeta?(
     snapshot: CatalogSnapshot,
-    options?: { audience?: CatalogAudience; signal?: AbortSignal },
+    options?: { audience?: CatalogAudience; dataset?: string; sourceId?: string; signal?: AbortSignal },
   ): Promise<Record<string, unknown>>;
   search(
     request: SereneDbSearchRequestInput,
