@@ -352,7 +352,7 @@ export function Overview({
           <div className="plain-list">
             {products.map((p) => (
               <div key={p.id}>
-                <strong>{words(p.alias)}</strong>
+                <strong>{p.name?.trim() || words(p.alias.replace(/-[0-9a-f]{16,}$/i, ''))}</strong>
                 <span>Version {p.version}</span>
                 <code>{p.id}</code>
               </div>
