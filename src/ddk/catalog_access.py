@@ -173,18 +173,37 @@ def compare_equal(source_key, target_key, types, nulls):
     return {"status": "passed", "matched": tuple(source_key) == tuple(target_key)}
 
 
+def endpoint_when_predicates(when):
+    """Normalize an endpoint ``when`` discriminator to a tuple of ``{"field", "equals"}`` clauses."""
+    if not when:
+        return ()
+    if isinstance(when, dict) and "all" in when:
+        clauses = when["all"]
+        if isinstance(clauses, (list, tuple)):
+            return tuple(clause for clause in clauses if isinstance(clause, dict))
+        return ()
+    if isinstance(when, dict) and "field" in when and "equals" in when:
+        return (when,)
+    return ()
+
+
 def endpoint_matches_row(endpoint, row):
     """Return True when *row* satisfies an endpoint's optional ``when`` discriminator."""
     when = endpoint.get("when") if isinstance(endpoint, dict) else None
-    if not when:
+    clauses = endpoint_when_predicates(when)
+    if not clauses:
         return True
     if not isinstance(row, dict):
         return False
-    val = row.get(when["field"])
-    expected = when["equals"]
-    if isinstance(expected, bool) or isinstance(val, bool):
-        return type(val) is type(expected) and val == expected
-    return val == expected
+    for clause in clauses:
+        val = row.get(clause["field"])
+        expected = clause["equals"]
+        if isinstance(expected, bool) or isinstance(val, bool):
+            if not (type(val) is type(expected) and val == expected):
+                return False
+        elif val != expected:
+            return False
+    return True
 
 
 def relationship_keys(row, paths, *, when=None):
@@ -1882,19 +1901,47 @@ def serve_catalog_read(directory, *, expected_lock_sha256, dataset_id=None, data
 def follow_catalog_relationship(directory, *, expected_lock_sha256, relationship_id, source_row,
                                 target_version_id=None, target_representation_id=None,
                                 columns=None, limit=25, audience=None, permitted_roots=(),
-                                allow_insecure_http=False):
-    """Follow a declared catalog relationship from ``source_row``, honoring ``when`` discriminators."""
-    from .catalog_delivery import load_catalog_artifacts
+                                allow_insecure_http=False, peer_catalogs=None):
+    """Follow a declared catalog relationship from ``source_row``, honoring ``when`` discriminators and peers."""
+    from .catalog_delivery import CatalogArtifacts, load_catalog_artifacts
 
     captured = load_catalog_artifacts(directory, expected_lock_sha256=expected_lock_sha256, audience=audience)
     catalog = captured.catalog
     relationship = _record(catalog.get("relationships", ()), relationship_id, "relationship")
     source = relationship["source"]
     target = relationship["target"]
-    if "external" in target or "catalog" in target:
+    if "external" in target:
         raise CatalogError("CATALOG-BINDING-UNRESOLVED",
                            "Following external or cross-catalog relationships requires peer catalog resolution",
                            status="unknown")
+    peer_dir = directory
+    peer_lock = expected_lock_sha256
+    peer_audience = audience
+    if "catalog" in target:
+        peer_alias = target["catalog"]
+        decl = (catalog.get("imports") or {}).get(peer_alias)
+        if not decl or not peer_catalogs or peer_alias not in peer_catalogs:
+            raise CatalogError("CATALOG-BINDING-UNRESOLVED",
+                               "Following external or cross-catalog relationships requires peer catalog resolution",
+                               status="unknown")
+        peer_entry = peer_catalogs[peer_alias]
+        if isinstance(peer_entry, CatalogArtifacts):
+            if (not peer_entry.externally_pinned or peer_entry.lock_sha256 != decl["lockSha256"]
+                    or peer_entry.catalog.get("id") != decl["id"]
+                    or peer_entry.catalog.get("audience") != decl["audience"]):
+                raise CatalogError("CATALOG-IMPORT-MISMATCH",
+                                   f"Peer catalog {peer_alias!r} does not match declared import lock or identity.")
+            peer_captured = peer_entry
+        else:
+            peer_captured = load_catalog_artifacts(
+                peer_entry, expected_lock_sha256=decl["lockSha256"], audience=decl["audience"],
+            )
+            if peer_captured.catalog.get("id") != decl["id"]:
+                raise CatalogError("CATALOG-IMPORT-MISMATCH",
+                                   f"Peer catalog {peer_alias!r} id differs from declared import.")
+        peer_dir = peer_captured.directory
+        peer_lock = peer_captured.lock_sha256
+        peer_audience = decl["audience"]
     if not endpoint_matches_row(source, source_row):
         return {
             "status": "ok",
@@ -1935,19 +1982,18 @@ def follow_catalog_relationship(directory, *, expected_lock_sha256, relationship
                     "nextCursor": None,
                 }
         filters.append({"column": tp[0]["field"], "op": "eq", "value": s_val})
-    tgt_when = target.get("when")
-    if tgt_when:
-        filters.append({"column": tgt_when["field"], "op": "eq", "value": tgt_when["equals"]})
+    for clause in endpoint_when_predicates(target.get("when")):
+        filters.append({"column": clause["field"], "op": "eq", "value": clause["equals"]})
     res = serve_catalog_read(
-        directory,
-        expected_lock_sha256=expected_lock_sha256,
+        peer_dir,
+        expected_lock_sha256=peer_lock,
         dataset=target["dataset"],
         version_id=target_version_id,
         representation_id=target_representation_id,
         columns=columns,
         filters=filters,
         limit=limit,
-        audience=audience,
+        audience=peer_audience,
         permitted_roots=permitted_roots,
         allow_insecure_http=allow_insecure_http,
     )
@@ -1978,15 +2024,38 @@ def serve_catalog_query(directory, *, expected_lock_sha256, adapter, scratch, pe
                         sql=None, recipe_id=None, bindings=None, parameters=None,
                         columns_by_binding=None, limit=100, audience=None,
                         admitted_version=False, explain=False, max_input_bytes=4 << 30,
-                        max_members=128):
+                        max_members=128, peer_catalogs=None):
     """Unified shared query handler for both prepared recipes and bounded read-only SELECT/WITH SQL."""
-    from .catalog_delivery import load_catalog_artifacts
+    from .catalog_delivery import CatalogArtifacts, load_catalog_artifacts
     from .catalog_query import execute_catalog_sql
 
     captured = load_catalog_artifacts(directory, expected_lock_sha256=expected_lock_sha256, audience=audience)
     catalog = captured.catalog
+    loaded_peers = {}
+    if peer_catalogs:
+        imports = catalog.get("imports") or {}
+        for alias, entry in peer_catalogs.items():
+            decl = imports.get(alias)
+            if isinstance(entry, CatalogArtifacts):
+                if decl and (not entry.externally_pinned or entry.lock_sha256 != decl["lockSha256"]
+                             or entry.catalog.get("id") != decl["id"]
+                             or entry.catalog.get("audience") != decl["audience"]):
+                    raise CatalogError("CATALOG-IMPORT-MISMATCH",
+                                       f"Peer catalog {alias!r} does not match declared import lock or identity.")
+                loaded_peers[alias] = entry
+            elif decl:
+                peer_cap = load_catalog_artifacts(
+                    entry, expected_lock_sha256=decl["lockSha256"], audience=decl["audience"],
+                )
+                if peer_cap.catalog.get("id") != decl["id"]:
+                    raise CatalogError("CATALOG-IMPORT-MISMATCH",
+                                       f"Peer catalog {alias!r} id differs from declared import.")
+                loaded_peers[alias] = peer_cap
+            else:
+                loaded_peers[alias] = load_catalog_artifacts(entry)
     if bindings is not None and isinstance(bindings, dict):
         bindings = _resolve_bindings_or_aliases(catalog, bindings)
+    has_peer_inputs = False
     if recipe_id is not None:
         # Support matching recipe by exact ID or unique short suffix/name
         recipes = catalog.get("recipes", ()) or ()
@@ -2000,15 +2069,21 @@ def serve_catalog_query(directory, *, expected_lock_sha256, adapter, scratch, pe
             if len(suffix_matches) == 1:
                 recipe_id = suffix_matches[0]["id"]
         recipe = _record(recipes, recipe_id, "query recipe")
-        effective_versions = bindings
-        if effective_versions is None:
-            effective_versions = {}
-            for input_name, input_ref in (recipe.get("inputs") or {}).items():
-                if isinstance(input_ref, str):
-                    ver = resolve_active_dataset_version(catalog, input_ref)
-                    effective_versions[input_name] = ver["id"]
+        effective_versions = dict(bindings) if bindings is not None else {}
+        for input_name, input_ref in (recipe.get("inputs") or {}).items():
+            if isinstance(input_ref, dict) and "catalog" in input_ref:
+                has_peer_inputs = True
+                if input_name not in effective_versions:
+                    peer_alias = input_ref["catalog"]
+                    if peer_alias in loaded_peers:
+                        ver = resolve_active_dataset_version(loaded_peers[peer_alias].catalog, input_ref["dataset"])
+                        effective_versions[input_name] = ver["id"]
+            elif isinstance(input_ref, str) and input_name not in effective_versions:
+                ver = resolve_active_dataset_version(catalog, input_ref)
+                effective_versions[input_name] = ver["id"]
         resolved = resolve_query(catalog, recipe_id, parameters=parameters or {},
-                                 versions=(effective_versions or None))
+                                 versions=(effective_versions or None),
+                                 peer_catalogs=(loaded_peers or None))
         sql_path_rel = recipe["sql"]
         sql_bytes = captured.companions.get(sql_path_rel)
         if sql_bytes is None:
@@ -2017,8 +2092,8 @@ def serve_catalog_query(directory, *, expected_lock_sha256, adapter, scratch, pe
         recipe_sql = sql_bytes.decode("utf-8")
         # Pass recipe SQL + parameter values using execute_catalog_sql or DocSpec owner-worker run_query
         version_bindings = {name: info["id"] for name, info in resolved["inputs"].items()}
-        if parameters:
-            # Delegate parameterized recipe to DocSpec owner-worker run_query cleanly
+        if parameters and not has_peer_inputs:
+            # Delegate parameterized single-catalog recipe to DocSpec owner-worker run_query cleanly
             from .catalog_query import _get_owner_worker
             worker = _get_owner_worker(
                 adapter.executable, directory, expected_lock_sha256,
@@ -2073,5 +2148,7 @@ def serve_catalog_query(directory, *, expected_lock_sha256, adapter, scratch, pe
         columns_by_binding=columns_by_binding,
         admitted_version=admitted_version,
         explain=explain,
+        parameters=parameters,
+        peer_catalogs=(loaded_peers or None),
     )
 

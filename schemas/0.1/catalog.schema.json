@@ -406,7 +406,7 @@
       },
       "minItems": 1
     },
-    "endpointDiscriminator": {
+    "endpointDiscriminatorClause": {
       "type": "object",
       "properties": {
         "field": {
@@ -425,6 +425,29 @@
         "equals"
       ],
       "additionalProperties": false
+    },
+    "endpointDiscriminator": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/endpointDiscriminatorClause"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "all": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/endpointDiscriminatorClause"
+              },
+              "minItems": 1
+            }
+          },
+          "required": [
+            "all"
+          ],
+          "additionalProperties": false
+        }
+      ]
     },
     "endpoint": {
       "type": "object",

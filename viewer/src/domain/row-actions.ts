@@ -521,31 +521,55 @@ export class JoinExplanation {
   }
 }
 
-export interface RowActionWhenDiscriminator {
+export interface RowActionWhenClause {
   field: string;
   equals: string | number | boolean | { readonly $number: string };
+}
+
+export type RowActionWhenDiscriminator =
+  | RowActionWhenClause
+  | { readonly all: readonly RowActionWhenClause[] };
+
+export function whenClauses(
+  when: RowActionWhenDiscriminator | undefined,
+): readonly RowActionWhenClause[] {
+  if (!when) return [];
+  if ('all' in when && Array.isArray(when.all)) return when.all;
+  if ('field' in when) return [when];
+  return [];
+}
+
+export function formatWhenDiscriminator(when: RowActionWhenDiscriminator | undefined): string {
+  return whenClauses(when)
+    .map((c) => `${c.field} = ${JSON.stringify(c.equals)}`)
+    .join(' AND ');
 }
 
 export function matchesWhenDiscriminator(
   rowValues: Record<string, unknown>,
   when: RowActionWhenDiscriminator | undefined,
 ): boolean {
-  if (!when) return true;
-  const actual = exactObjectField(rowValues, when.field);
-  if (actual === undefined || actual === null) return false;
-  if (isExactNumber(actual)) {
-    if (isExactNumber(when.equals)) {
-      return compareExactNumbers(actual.$number, when.equals.$number) === 0;
+  const clauses = whenClauses(when);
+  if (clauses.length === 0) return true;
+  for (const clause of clauses) {
+    const actual = exactObjectField(rowValues, clause.field);
+    if (actual === undefined || actual === null) return false;
+    if (isExactNumber(actual)) {
+      if (isExactNumber(clause.equals)) {
+        if (compareExactNumbers(actual.$number, clause.equals.$number) !== 0) return false;
+      } else if (typeof clause.equals === 'number') {
+        if (actual.$number !== String(clause.equals) && Number(actual.$number) !== clause.equals)
+          return false;
+      } else if (actual.$number !== String(clause.equals)) {
+        return false;
+      }
+    } else if (isExactNumber(clause.equals)) {
+      if (!(typeof actual === 'number' && Number(clause.equals.$number) === actual)) return false;
+    } else if (actual !== clause.equals) {
+      return false;
     }
-    if (typeof when.equals === 'number') {
-      return actual.$number === String(when.equals) || Number(actual.$number) === when.equals;
-    }
-    return actual.$number === String(when.equals);
   }
-  if (isExactNumber(when.equals)) {
-    return typeof actual === 'number' && Number(when.equals.$number) === actual;
-  }
-  return actual === when.equals;
+  return true;
 }
 
 export interface RowActionDefinitionInit {
@@ -613,16 +637,22 @@ export class RowActionDefinition {
       }
     }
     if (init.when !== undefined) {
+      const clauses = whenClauses(init.when);
+      const validClause = (c: unknown): c is RowActionWhenClause =>
+        Boolean(c) &&
+        typeof c === 'object' &&
+        typeof (c as RowActionWhenClause).field === 'string' &&
+        Boolean((c as RowActionWhenClause).field.trim()) &&
+        ['string', 'number', 'boolean'].includes(typeof (c as RowActionWhenClause).equals);
       if (
         !init.when ||
         typeof init.when !== 'object' ||
-        typeof init.when.field !== 'string' ||
-        !init.when.field.trim() ||
-        !['string', 'number', 'boolean'].includes(typeof init.when.equals)
+        clauses.length === 0 ||
+        !clauses.every(validClause)
       ) {
         throw new RowActionError(
           'ACTION-WHEN-INVALID',
-          'when discriminator requires a non-empty field name and scalar equals value.',
+          'when discriminator requires valid field name and scalar equals value(s).',
         );
       }
     }
@@ -643,7 +673,9 @@ export class RowActionDefinition {
         )
       : [];
     this.when = init.when
-      ? { field: init.when.field.trim(), equals: init.when.equals }
+      ? 'all' in init.when
+        ? { all: init.when.all.map((c) => ({ field: c.field.trim(), equals: c.equals })) }
+        : { field: init.when.field.trim(), equals: init.when.equals }
       : undefined;
     this.recipeId = init.recipeId;
     this.relationshipId = init.relationshipId;
@@ -780,7 +812,7 @@ export function bindRowActionParameters(
   if (action.when && !matchesWhenDiscriminator(rowValues, action.when)) {
     throw new MissingCompositeScopeError(
       'ACTION-WHEN-MISMATCH',
-      `Action ${action.id} applies only when ${action.when.field} = ${JSON.stringify(action.when.equals)}.`,
+      `Action ${action.id} applies only when ${formatWhenDiscriminator(action.when)}.`,
     );
   }
 

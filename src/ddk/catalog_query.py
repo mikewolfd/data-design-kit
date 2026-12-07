@@ -7,6 +7,7 @@ and bounded execution via the native DocSpec worker runtime.
 
 import atexit
 import base64
+from collections.abc import Mapping
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from hashlib import file_digest, sha256
@@ -471,17 +472,60 @@ def _check_sql_columns(schema, paths, columns, pa, document_columns):
             raise CatalogError("CATALOG-DISCLOSURE-WITHHELD", f"SQL column {col!r} is withheld")
 
 
+_PARAM_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_SQL_TOKEN_RE = re.compile(
+    r"'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|--[^\n]*|/\*.*?\*/|\$([A-Za-z_][A-Za-z0-9_]*)",
+    re.DOTALL,
+)
+
+
+def _format_sql_param(value):
+    if value is None:
+        return "NULL"
+    if isinstance(value, bool):
+        return "TRUE" if value else "FALSE"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, str):
+        return "'" + value.replace("'", "''") + "'"
+    raise CatalogError("CATALOG-QUERY-PARAMETERS", f"Unsupported SQL parameter type: {type(value).__name__}")
+
+
+def _bind_sql_parameters(sql, parameters):
+    """Safely bind ``$name`` SQL parameters outside quoted literals and comments."""
+    if not parameters:
+        return sql
+    _require(isinstance(parameters, Mapping), "SQL parameters must be a mapping")
+    validated = {}
+    for key, val in parameters.items():
+        _require(isinstance(key, str) and bool(_PARAM_NAME_RE.fullmatch(key)),
+                 f"Invalid SQL parameter name: {key!r}")
+        validated[key] = _format_sql_param(val)
+
+    def _replace(match):
+        name = match.group(1)
+        if name is None:
+            return match.group(0)
+        if name not in validated:
+            raise CatalogError("CATALOG-QUERY-PARAMETERS", f"Unbound SQL parameter ${name}")
+        return validated[name]
+
+    return _SQL_TOKEN_RE.sub(_replace, sql)
+
+
 def execute_catalog_sql(directory, *, expected_lock_sha256, bindings, sql, adapter,
                         scratch, permitted_roots, max_rows=100, max_input_bytes=DEFAULT_MAX_INPUT_BYTES,
                         max_members=128, audience="local", columns_by_binding=None,
-                        admitted_version=False, explain=False, exact_json=None):
+                        admitted_version=False, explain=False, exact_json=None,
+                        parameters=None, peer_catalogs=None):
     """Return native evidence and at most max_rows, refusing truncated answers.
 
-    bindings maps SQL table names to exact catalog version IDs. No latest lookup,
-    implicit release selection, query rewriting, or data
-    quality assertion occurs. Empty results remain successful empty results.
-    The native adapter must provide bounded execution and exact input admission.
+    bindings maps SQL table names to exact catalog version IDs (from the primary
+    catalog or any verified peer in ``peer_catalogs``). Optional ``parameters``
+    binds ``$name`` recipe/SQL placeholders safely before native execution.
     """
+    from .catalog_delivery import CatalogArtifacts
+
     _require(isinstance(expected_lock_sha256, str) and bool(re.fullmatch(r"[a-f0-9]{64}", expected_lock_sha256)),
              "Data access requires an external catalog lock SHA-256")
     _require(all(type(value) is int and value > 0 for value in (max_rows, max_input_bytes, max_members)),
@@ -491,23 +535,63 @@ def execute_catalog_sql(directory, *, expected_lock_sha256, bindings, sql, adapt
     _require(audience in (None, "local", "public"), "Invalid catalog audience scope")
     roots = tuple(Path(root).resolve(strict=True) for root in permitted_roots)
     _require(bool(roots), "Explicit data roots are required")
+    if parameters:
+        sql = _bind_sql_parameters(sql, parameters)
     captured = load_catalog_artifacts(directory, expected_lock_sha256=expected_lock_sha256, audience=audience)
     catalog = captured.catalog
+    loaded_peers = {}
+    if peer_catalogs:
+        imports = catalog.get("imports") or {}
+        for alias, entry in peer_catalogs.items():
+            decl = imports.get(alias)
+            if isinstance(entry, CatalogArtifacts):
+                if decl and (not entry.externally_pinned or entry.lock_sha256 != decl["lockSha256"]
+                             or entry.catalog.get("id") != decl["id"]
+                             or entry.catalog.get("audience") != decl["audience"]):
+                    raise CatalogError("CATALOG-IMPORT-MISMATCH",
+                                       f"Peer catalog {alias!r} does not match declared import lock or identity.")
+                loaded_peers[alias] = entry
+            elif decl:
+                peer_cap = load_catalog_artifacts(
+                    entry, expected_lock_sha256=decl["lockSha256"], audience=decl["audience"],
+                )
+                if peer_cap.catalog.get("id") != decl["id"]:
+                    raise CatalogError("CATALOG-IMPORT-MISMATCH",
+                                       f"Peer catalog {alias!r} id differs from declared import.")
+                loaded_peers[alias] = peer_cap
+            else:
+                loaded_peers[alias] = load_catalog_artifacts(entry)
     datasets_by_alias = {ds["alias"]: ds for ds in catalog.get("datasets", ()) if "alias" in ds}
+    peer_datasets_by_alias = {
+        alias: {ds["alias"]: ds for ds in cap.catalog.get("datasets", ()) if "alias" in ds}
+        for alias, cap in loaded_peers.items()
+    }
     inputs, pins, footer_pins, iceberg_pins, total, members_count, schema_files = [], {}, {}, {}, 0, 0, {}
     worker_inputs = {}
     columns_map = dict(columns_by_binding or {})
     public_inputs = {}
+    has_peer_inputs = False
     for name, version_id in bindings.items():
         _require(isinstance(name, str) and len(name) <= 128 and bool(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", name)),
                  "SQL input names require letters, digits, underscores or hyphens; quote hyphenated names in SQL")
+        owner_catalog = catalog
+        owner_datasets = datasets_by_alias
         versions = [v for v in catalog["versions"] if v["id"] == version_id]
+        if not versions and loaded_peers:
+            for p_alias, p_cap in loaded_peers.items():
+                p_vers = [v for v in p_cap.catalog["versions"] if v["id"] == version_id]
+                if p_vers:
+                    versions = p_vers
+                    owner_catalog = p_cap.catalog
+                    owner_datasets = peer_datasets_by_alias[p_alias]
+                    has_peer_inputs = True
+                    break
         _require(len(versions) == 1, "Each binding must resolve to one exact catalog version")
         version = versions[0]
         _require(version.get("referenceDisclosure") != "withheld",
                  "The exact version reference is withheld; no data reader may resolve it")
-        dataset = datasets_by_alias.get(version.get("dataset"))
-        disclosed_cols = disclosed_dataset_columns(catalog, dataset) if dataset else None
+        dataset = owner_datasets.get(version.get("dataset"))
+        disclosed_cols = disclosed_dataset_columns(owner_catalog, dataset) if dataset else None
         requested_cols = columns_map.get(name)
         if requested_cols is not None:
             _require(isinstance(requested_cols, (list, tuple)) and bool(requested_cols)
@@ -522,14 +606,14 @@ def execute_catalog_sql(directory, *, expected_lock_sha256, bindings, sql, adapt
         else:
             effective_cols = disclosed_cols
 
-        if catalog.get("audience") == "public":
+        if owner_catalog.get("audience") == "public":
             _require(dataset is not None, "Public SQL input requires a disclosed dataset")
-            public_inputs[name] = (disclosed_dataset_field_paths(catalog, dataset), effective_cols)
+            public_inputs[name] = (disclosed_dataset_field_paths(owner_catalog, dataset), effective_cols)
 
         reference = version.get("reference", {})
         _require(version.get("retention") == "present" and reference.get("scheme") in {FILE_SCHEME, DIRECTORY_SCHEME},
                  "Unsupported or unavailable local version reference")
-        representations = [r for r in catalog["representations"] if r["version"] == version_id]
+        representations = [r for r in owner_catalog["representations"] if r["version"] == version_id]
         _require(len(representations) == 1, "Each local version needs one unambiguous representation")
         representation = representations[0]
         value = reference.get("value", {})
@@ -594,7 +678,7 @@ def execute_catalog_sql(directory, *, expected_lock_sha256, bindings, sql, adapt
         "admittedInputMembers": members_count,
     }
 
-    if _can_use_owner_worker(adapter, exact_json):
+    if not has_peer_inputs and _can_use_owner_worker(adapter, exact_json):
         import pyarrow as pa
         import pyarrow.parquet as pq
 

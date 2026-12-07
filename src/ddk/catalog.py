@@ -1,6 +1,7 @@
 """Assemble a local product catalog from loaded definitions and admitted metadata."""
 
 import json
+import os
 from collections import defaultdict
 from collections.abc import Mapping
 from copy import deepcopy
@@ -12,8 +13,8 @@ from types import MappingProxyType
 from urllib.parse import unquote, urlsplit
 
 from .catalog_access import (
-    CatalogError, compare_equal, field_at, field_type, relationship_keys, row_identity_names,
-    row_identity_paths, resolve_query, resolve_relationship, run_checked_query,
+    CatalogError, compare_equal, endpoint_when_predicates, field_at, field_type, relationship_keys,
+    row_identity_names, row_identity_paths, resolve_query, resolve_relationship, run_checked_query,
 )
 from .catalog_exports import DCAT_ADAPTER, LINEAGE_ADAPTER, dcat_document, lineage_documents
 from .catalog_graph import GRAPH_ADAPTER, RML_ADAPTER, child_iri, graph_document, rml_documents, turtle_bytes
@@ -302,8 +303,41 @@ class Assembly:
                     continue
             return None
 
+        def discover_from_roots(expected_id, expected_lock, expected_audience):
+            raw_roots = os.environ.get("DDK_PEER_CATALOG_ROOTS", "").strip()
+            if not raw_roots:
+                return None
+            for part in raw_roots.split(os.pathsep):
+                if not part.strip():
+                    continue
+                root = Path(part).expanduser()
+                if not root.is_dir():
+                    continue
+                candidates = [root]
+                try:
+                    candidates.extend(sorted(p for p in root.iterdir() if p.is_dir())[:64])
+                except OSError:
+                    continue
+                for cand in candidates:
+                    try:
+                        cap = load_catalog_artifacts(cand, expected_lock_sha256=expected_lock, audience=expected_audience)
+                        if cap.catalog.get("id") == expected_id:
+                            return cap
+                    except (CatalogError, OSError, ValueError):
+                        continue
+            return None
+
         for alias, decl in sorted(self.imports.items()):
             if alias not in supplied:
+                auto_peer = discover_from_roots(decl["id"], decl["lockSha256"], decl["audience"])
+                if auto_peer is not None:
+                    if decl["audience"] == "local":
+                        paired_pub = discover_paired_public(auto_peer, None)
+                        if paired_pub is not None:
+                            self.paired_public_peers[alias] = paired_pub
+                    self.peers[alias] = auto_peer
+                    self.check("federation", f"import/{alias}", None, path=self.import_paths[alias], required=True)
+                    continue
                 self.unbound_peers[alias] = "unbound"
                 self.check(
                     "federation", f"import/{alias}",
@@ -954,33 +988,67 @@ class Assembly:
         self.identities[alias].append(identity)
 
     @staticmethod
+    def _endpoint_covers_identity(endpoint, identity):
+        """Return True when endpoint paths + equality ``when`` predicates cover ``identity`` in order."""
+        id_paths = [field["path"] for field in identity["fields"]]
+        ep_paths = list(endpoint.get("paths") or ())
+        if ep_paths == id_paths:
+            return True
+        pinned = [[{"field": clause["field"]}] for clause in endpoint_when_predicates(endpoint.get("when"))]
+        if not pinned:
+            return False
+        pinned_keys = {tuple(tuple(sorted(seg.items())) for seg in p) for p in pinned}
+        ep_keys = [tuple(tuple(sorted(seg.items())) for seg in p) for p in ep_paths]
+        if any(k in pinned_keys for k in ep_keys):
+            return False
+        expected_remaining = [
+            p for p in id_paths
+            if tuple(tuple(sorted(seg.items())) for seg in p) not in pinned_keys
+        ]
+        return ep_paths == expected_remaining and len(expected_remaining) < len(id_paths)
+
+    @staticmethod
     def _validate_endpoint_when(identifier, side, endpoint, schema):
         when = endpoint.get("when")
         if not when:
             return
-        when_name = when["field"]
-        when_field = field_at(schema, [{"field": when_name}])
-        if when_field is None:
+        clauses = endpoint_when_predicates(when)
+        if not clauses:
             raise CatalogError(
                 "CATALOG-KEY-PATH",
-                f"Relationship {identifier!r} {side} discriminator field {when_name!r} is missing.",
+                f"Relationship {identifier!r} {side} discriminator must supply at least one field/equals clause.",
             )
-        expected = when["equals"]
-        if isinstance(expected, bool):
-            wanted_type = "boolean"
-        elif isinstance(expected, int):
-            wanted_type = "integer"
-        elif isinstance(expected, str):
-            wanted_type = "string"
-        else:
-            wanted_type = None
-        actual_type = when_field.get("logicalType")
-        if wanted_type is None or actual_type != wanted_type:
-            raise CatalogError(
-                "CATALOG-KEY-TYPE",
-                f"Relationship {identifier!r} {side} discriminator field {when_name!r} "
-                f"has logicalType {actual_type!r}, expected {wanted_type!r}.",
-            )
+        seen_fields = set()
+        for clause in clauses:
+            when_name = clause["field"]
+            if when_name in seen_fields:
+                raise CatalogError(
+                    "CATALOG-KEY-PATH",
+                    f"Relationship {identifier!r} {side} discriminator repeats field {when_name!r}.",
+                )
+            seen_fields.add(when_name)
+            when_field = field_at(schema, [{"field": when_name}])
+            if when_field is None:
+                raise CatalogError(
+                    "CATALOG-KEY-PATH",
+                    f"Relationship {identifier!r} {side} discriminator field {when_name!r} is missing.",
+                )
+            expected = clause["equals"]
+            if isinstance(expected, bool):
+                wanted_type = "boolean"
+            elif isinstance(expected, int):
+                wanted_type = "integer"
+            elif isinstance(expected, str):
+                wanted_type = "string"
+            else:
+                wanted_type = None
+            actual_type = when_field.get("logicalType")
+            if wanted_type is None or actual_type != wanted_type:
+                raise CatalogError(
+                    "CATALOG-KEY-TYPE",
+                    f"Relationship {identifier!r} {side} discriminator field {when_name!r} "
+                    f"has logicalType {actual_type!r}, expected {wanted_type!r}.",
+                )
 
     def relationship(self, declaration, namespace, path):
         row = deepcopy(declaration)
@@ -1035,7 +1103,7 @@ class Assembly:
                 peer_schema = peer_defs.get(peer_ds)
                 peer_req_paths = [
                     *endpoint["paths"],
-                    *([[{"field": endpoint["when"]["field"]}]] if "when" in endpoint else ()),
+                    *([[{"field": clause["field"]}] for clause in endpoint_when_predicates(endpoint.get("when"))]),
                 ]
                 if peer.catalog["audience"] == "public" and (
                     peer_schema is None
@@ -1045,7 +1113,7 @@ class Assembly:
                 ):
                     key_ids = [item for item in peer_ids if item["kind"] in {"key", "row_position"}]
                     if row["cardinality"] in {"one_to_one", "many_to_one"} and key_ids and not any(
-                        endpoint["paths"] == [field["path"] for field in item["fields"]] for item in key_ids
+                        self._endpoint_covers_identity(endpoint, item) for item in key_ids
                     ):
                         raise CatalogError("CATALOG-KEY-INCOMPLETE",
                                            "The unique endpoint needs its full declared key in order.")
@@ -1107,7 +1175,7 @@ class Assembly:
             src_ids = [identity for identity in side_identities.get("source", ())
                        if identity["kind"] in {"key", "row_position"}]
             if row["cardinality"] in {"one_to_one", "one_to_many"} and src_ids and not any(
-                row["source"]["paths"] == [field["path"] for field in identity["fields"]] for identity in src_ids
+                self._endpoint_covers_identity(row["source"], identity) for identity in src_ids
             ):
                 raise CatalogError("CATALOG-KEY-INCOMPLETE", "The unique endpoint needs its full declared key in order.")
             deferred_error, deferred_required = peer_deferred
@@ -1123,7 +1191,7 @@ class Assembly:
                 identities = [identity for identity in side_identities[side]
                               if identity["kind"] in {"key", "row_position"}]
                 if row["cardinality"] in cardinalities and identities and not any(
-                    endpoint["paths"] == [field["path"] for field in identity["fields"]] for identity in identities
+                    self._endpoint_covers_identity(endpoint, identity) for identity in identities
                 ):
                     raise CatalogError("CATALOG-KEY-INCOMPLETE", "The unique endpoint needs its full declared key in order.")
             if row["match"] == "equal":

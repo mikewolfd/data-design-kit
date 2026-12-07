@@ -595,7 +595,33 @@ export class CatalogAccess {
     const prepared = prepareRowAction(request);
     if (prepared instanceof RowActionOutcome) return prepared;
     const { action, boundParams } = prepared;
-    const outcome = await readRowAction(snapshot, prepared, request.row, (input) => this.read(input));
+    const resolvePeer = async (alias: string): Promise<CatalogSnapshot | undefined> => {
+      const decl = snapshot.catalog.imports?.[alias];
+      if (!decl) return undefined;
+      for (const reg of this.store.registrations.values()) {
+        if (reg.lockSha256 !== decl.lockSha256) continue;
+        try {
+          const peerLoaded = await this.store.load(reg.id, deadline);
+          if (
+            peerLoaded.snapshot.catalog.id === decl.id &&
+            peerLoaded.snapshot.catalog.audience === decl.audience &&
+            peerLoaded.snapshot.identity.lockSha256 === decl.lockSha256
+          ) {
+            return this.withCapabilities(peerLoaded.snapshot);
+          }
+        } catch {
+          continue;
+        }
+      }
+      return undefined;
+    };
+    const outcome = await readRowAction(
+      snapshot,
+      prepared,
+      request.row,
+      (input) => this.read(input),
+      resolvePeer,
+    );
     if (outcome) return outcome;
 
     if (action.kind === 'related_rows') {

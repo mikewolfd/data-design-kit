@@ -850,8 +850,22 @@ test('when discriminators work across relationship types, RowActionDefinition, a
       when: { field: 'active', equals: true },
     },
   };
-  assert.equal(rel.source.when?.equals, 'committee');
-  assert.equal(rel.target.when?.equals, true);
+  assert.equal(rel.source.when && 'equals' in rel.source.when ? rel.source.when.equals : undefined, 'committee');
+  assert.equal(rel.target.when && 'equals' in rel.target.when ? rel.target.when.equals : undefined, true);
+  assert.equal(
+    matchesWhenDiscriminator(
+      { entity_kind: 'person', source_system: 'bioguide' },
+      { all: [{ field: 'entity_kind', equals: 'person' }, { field: 'source_system', equals: 'bioguide' }] },
+    ),
+    true,
+  );
+  assert.equal(
+    matchesWhenDiscriminator(
+      { entity_kind: 'organization', source_system: 'bioguide' },
+      { all: [{ field: 'entity_kind', equals: 'person' }, { field: 'source_system', equals: 'bioguide' }] },
+    ),
+    false,
+  );
 
   assert.equal(
     matchesWhenDiscriminator({ chamber: 'House', roll: { $number: '99' } }, { field: 'chamber', equals: 'House' }),

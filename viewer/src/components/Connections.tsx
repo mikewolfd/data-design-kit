@@ -976,7 +976,11 @@ export function Connections({
                         ? ([
                             [
                               'Source condition',
-                              <code>{`${r.source.when.field} = ${textValue(r.source.when.equals)}`}</code>,
+                              <code>
+                                {('all' in r.source.when ? r.source.when.all : [r.source.when])
+                                  .map((c) => `${c.field} = ${textValue(c.equals)}`)
+                                  .join(' AND ')}
+                              </code>,
                             ],
                           ] as [string, React.ReactNode][])
                         : []),
@@ -992,7 +996,11 @@ export function Connections({
                         ? ([
                             [
                               'Target condition',
-                              <code>{`${r.target.when.field} = ${textValue(r.target.when.equals)}`}</code>,
+                              <code>
+                                {('all' in r.target.when ? r.target.when.all : [r.target.when])
+                                  .map((c) => `${c.field} = ${textValue(c.equals)}`)
+                                  .join(' AND ')}
+                              </code>,
                             ],
                           ] as [string, React.ReactNode][])
                         : []),
@@ -1000,7 +1008,11 @@ export function Connections({
                         ? ([
                             [
                               'Condition',
-                              <code>{`${r.when.field} = ${textValue(r.when.equals)}`}</code>,
+                              <code>
+                                {('all' in r.when ? r.when.all : [r.when])
+                                  .map((c) => `${c.field} = ${textValue(c.equals)}`)
+                                  .join(' AND ')}
+                              </code>,
                             ],
                           ] as [string, React.ReactNode][])
                         : []),

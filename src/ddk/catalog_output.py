@@ -13,7 +13,7 @@ from shutil import rmtree
 import sys
 from tempfile import mkdtemp
 
-from .catalog_access import CatalogError, field_at
+from .catalog_access import CatalogError, endpoint_when_predicates, field_at
 from .catalog_descriptions import origin_gap, public_dataset, public_product
 from .documents import json_dumps, read_json, schema_registry, schema_validator, validate_document
 from .locks import build_lock
@@ -422,7 +422,7 @@ def public_view(catalog, policy, details_key):
                 or ("rule" in relationship and relationship["rule"]["id"] not in ids)):
             continue
         source["dataset"] = aliases[source["dataset"]]
-        src_paths = [*source["paths"], *([[{"field": source["when"]["field"]}]] if "when" in source else ())]
+        src_paths = [*source["paths"], *([[{"field": c["field"]}] for c in endpoint_when_predicates(source.get("when"))])]
         if not _paths_disclosed(source["dataset"], src_paths):
             continue
         if "catalog" in target:
@@ -432,7 +432,7 @@ def public_view(catalog, policy, details_key):
                 continue
             target["dataset"] = mapping[target["dataset"]]
             peer_summary = public_peer_summaries.get(peer_alias, {})
-            tgt_paths = [*target["paths"], *([[{"field": target["when"]["field"]}]] if "when" in target else ())]
+            tgt_paths = [*target["paths"], *([[{"field": c["field"]}] for c in endpoint_when_predicates(target.get("when"))])]
             if ("disclosedDefinitionPaths" in peer_summary
                     and not all(path in peer_summary["disclosedDefinitionPaths"].get(target["dataset"], ())
                                 for path in tgt_paths)):
@@ -441,7 +441,7 @@ def public_view(catalog, policy, details_key):
             if target["dataset"] not in aliases:
                 continue
             target["dataset"] = aliases[target["dataset"]]
-            tgt_paths = [*target["paths"], *([[{"field": target["when"]["field"]}]] if "when" in target else ())]
+            tgt_paths = [*target["paths"], *([[{"field": c["field"]}] for c in endpoint_when_predicates(target.get("when"))])]
             if not _paths_disclosed(target["dataset"], tgt_paths):
                 continue
         elif target["external"] not in ids:

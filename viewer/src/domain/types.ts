@@ -180,10 +180,13 @@ export type CatalogRelationshipJoinMetrics = {
   basis: string;
   record: RecordRef;
 };
-export type RelationshipWhenDiscriminator = {
+export type RelationshipWhenClause = {
   field: string;
   equals: string | number | boolean | ExactNumber;
 };
+export type RelationshipWhenDiscriminator =
+  | RelationshipWhenClause
+  | { all: RelationshipWhenClause[] };
 export type CatalogRelationship = {
   id: string;
   when?: RelationshipWhenDiscriminator;
