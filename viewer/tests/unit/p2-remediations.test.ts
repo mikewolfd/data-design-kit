@@ -1094,3 +1094,186 @@ test('ddk-1yg9 Sol 3 & Sol 8: native identifiers require array grant without sca
   );
   assert.equal(deferred.emptyRefusal, undefined);
 });
+
+test('ddk-q16g: bounded Federal Register point lookup succeeds for body_url via late materialization and preserves unknown/incomplete on oversized ZSTD body_text', async () => {
+  const targetDocNum = '2026-24227';
+  const targetDate = '2026-11-30';
+  const targetUrl = 'https://www.federalregister.gov/documents/full_text/xml/2026/11/30/2026-24227.xml';
+  // Multi-row-group ZSTD Parquet where the pinned row's uncompressed body_text page exceeds MAX_PAGE_BYTES (8 MiB).
+  const py = resolve(process.cwd(), '../.venv/bin/python');
+  const script = [
+    'import io, sys, pyarrow as pa, pyarrow.parquet as pq',
+    'doc_nums = [f"2026-{24000 + i:05d}" for i in range(60)]',
+    'pub_dates = ["2026-11-29" if i < 30 else "2026-11-30" for i in range(60)]',
+    'urls = [f"https://www.federalregister.gov/documents/full_text/xml/2026/11/29/{d}.xml" for d in doc_nums]',
+    'bodies = ["short body" for _ in range(60)]',
+    `doc_nums[42] = ${JSON.stringify(targetDocNum)}`,
+    `pub_dates[42] = ${JSON.stringify(targetDate)}`,
+    `urls[42] = ${JSON.stringify(targetUrl)}`,
+    'bodies[42] = "compliance pathway " * (500 * 1024)',
+    'table = pa.table({"document_number": doc_nums, "publication_date": pub_dates, "body_url": urls, "body_text": bodies})',
+    'buf = io.BytesIO()',
+    'pq.write_table(table, buf, compression="zstd", row_group_size=15, use_dictionary=False)',
+    'sys.stdout.buffer.write(buf.getvalue())',
+  ].join('\n');
+  const parquetBytes = new Uint8Array(execFileSync(py, ['-c', script]));
+  const parquetSha = createHash('sha256').update(parquetBytes).digest('hex');
+
+  const catalogDoc = {
+    specVersion: '0.1',
+    kind: 'catalog',
+    id: 'urn:ddk:catalog:spicyregs',
+    audience: 'public',
+    project: { id: 'urn:ddk:project:spicyregs', version: '1.0.0' },
+    datasets: [
+      {
+        id: 'urn:ddk:dataset:federal-register-document-bodies',
+        alias: 'federal-register-document-bodies',
+        definition: {
+          contractId: 'urn:ddk:contract:fr-bodies',
+          object: 'federal-register-document-bodies',
+          version: '1',
+          source: { uri: 'u' },
+        },
+      },
+    ],
+    versions: [
+      { id: 'v1', dataset: 'federal-register-document-bodies', retention: 'available', referenceDisclosure: 'disclosed' },
+    ],
+    representations: [
+      {
+        id: 'r1',
+        version: 'v1',
+        mediaType: 'application/vnd.apache.parquet',
+        availability: 'available',
+        location: 'r2://ddk-catalog/sr/data/fr_bodies.parquet',
+      },
+    ],
+    releases: [{ id: 'rel1', membership: 'complete', members: ['v1'] }],
+    selections: [{ authority: 'publisher', purpose: 'current', release: 'rel1' }],
+    currentSelection: { authority: 'publisher', purpose: 'current' },
+    identities: [
+      {
+        dataset: 'federal-register-document-bodies',
+        kind: 'key',
+        scope: 'dataset',
+        fields: [
+          { virtual: false, path: [{ field: 'document_number' }] },
+          { virtual: false, path: [{ field: 'publication_date' }] },
+        ],
+      },
+    ],
+    relationships: [],
+    recipes: [],
+    checks: [],
+    files: [
+      { path: 'data/fr_bodies.parquet', role: 'representation', sha256: parquetSha, sizeBytes: parquetBytes.byteLength },
+    ],
+    extensions: {
+      'urn:ddk:catalog:assembly': {
+        disclosedDefinitionPaths: {
+          'federal-register-document-bodies': [
+            [{ field: 'document_number' }],
+            [{ field: 'publication_date' }],
+            [{ field: 'body_url' }],
+            [{ field: 'body_text' }],
+          ],
+        },
+      },
+      'urn:ddk:catalog:definitions': {
+        'federal-register-document-bodies': {
+          name: 'federal-register-document-bodies',
+          properties: [
+            { name: 'document_number', logicalType: 'string', physicalType: 'VARCHAR', required: true, primaryKey: true, primaryKeyPosition: 1 },
+            { name: 'publication_date', logicalType: 'string', physicalType: 'VARCHAR', required: true, primaryKey: true, primaryKeyPosition: 2 },
+            { name: 'body_url', logicalType: 'string', physicalType: 'VARCHAR', required: false },
+            { name: 'body_text', logicalType: 'string', physicalType: 'VARCHAR', required: false },
+          ],
+        },
+      },
+    },
+  };
+  const reportBytes = new TextEncoder().encode(JSON.stringify({ specVersion: '0.1', kind: 'report', status: 'passed', checks: [] }));
+  const reportSha = createHash('sha256').update(reportBytes).digest('hex');
+  const catalogBytes = new TextEncoder().encode(JSON.stringify(catalogDoc));
+  const catalogSha = createHash('sha256').update(catalogBytes).digest('hex');
+  const lockBytes = new TextEncoder().encode(JSON.stringify({
+    specVersion: '0.1',
+    kind: 'lock',
+    audience: 'public',
+    catalog: { path: 'catalog.ddk.json', sha256: catalogSha, sizeBytes: catalogBytes.byteLength },
+    extensions: {
+      'urn:ddk:catalog:output-set': [
+        { path: 'catalog.ddk.json', role: 'catalog', sha256: catalogSha, sizeBytes: catalogBytes.byteLength },
+        { path: 'catalog.report.json', role: 'report', sha256: reportSha, sizeBytes: reportBytes.byteLength },
+        { path: 'data/fr_bodies.parquet', role: 'representation', sha256: parquetSha, sizeBytes: parquetBytes.byteLength },
+      ],
+    },
+  }));
+  const lockSha = createHash('sha256').update(lockBytes).digest('hex');
+  const objects = new Map<string, Uint8Array>([
+    ['sr/catalog.ddk.json', catalogBytes],
+    ['sr/catalog.report.json', reportBytes],
+    ['sr/catalog.lock.json', lockBytes],
+    ['sr/data/fr_bodies.parquet', parquetBytes],
+  ]);
+  let parquetRangeReads = 0;
+  const objectStore = {
+    async head(key: string) {
+      const data = objects.get(key);
+      if (!data) throw new ViewerError('not_found', `Missing ${key}`, 404);
+      return { size: data.byteLength, etag: `"${key}"` };
+    },
+    async getBytes(key: string, opts?: { offset?: number; length?: number }) {
+      const data = objects.get(key);
+      if (!data) throw new ViewerError('not_found', `Missing ${key}`, 404);
+      if (key.endsWith('.parquet')) parquetRangeReads++;
+      const start = opts?.offset ?? 0;
+      const end = opts?.length !== undefined ? start + opts.length : data.byteLength;
+      return data.subarray(start, end);
+    },
+  };
+  const service = new CloudflareEdgeCatalogService(
+    objectStore,
+    [{ id: 'spicyregs', prefix: 'sr', audience: 'public', lockSha256: lockSha }],
+    'public',
+    false,
+  );
+  const snapshot = await service.snapshot('spicyregs');
+  const baseRead = {
+    catalogId: 'spicyregs',
+    catalogSha256: snapshot.identity.catalogSha256,
+    datasetId: 'urn:ddk:dataset:federal-register-document-bodies',
+    versionId: 'v1',
+    representationId: 'r1',
+    releaseId: 'rel1',
+    pointLookup: { document_number: targetDocNum, publication_date: targetDate },
+    limit: 1,
+  };
+
+  // 1. Narrow body_url projection succeeds within Range budget via late materialization without decompressing body_text.
+  parquetRangeReads = 0;
+  const urlRead = await service.read({
+    ...baseRead,
+    columns: ['document_number', 'publication_date', 'body_url'],
+  });
+  assert.equal(urlRead.status, 'ok');
+  assert.equal(urlRead.outcome, 'complete');
+  assert.equal(urlRead.rows.length, 1);
+  assert.deepEqual(urlRead.rows[0], {
+    document_number: targetDocNum,
+    publication_date: targetDate,
+    body_url: targetUrl,
+  });
+  assert.ok(parquetRangeReads > 0 && parquetRangeReads < 32, `expected bounded Range reads, got ${parquetRangeReads}`);
+
+  // 2. Requesting oversized uncompressed ZSTD body_text page preserves explicit status="unknown", outcome="incomplete".
+  const bodyRead = await service.read({
+    ...baseRead,
+    columns: ['document_number', 'publication_date', 'body_url', 'body_text'],
+  });
+  assert.equal(bodyRead.status, 'unknown');
+  assert.equal(bodyRead.outcome, 'incomplete');
+  assert.deepEqual(bodyRead.rows, []);
+  assert.match(String(bodyRead.reason ?? ''), /exceeds the bounded read budget/i);
+});
