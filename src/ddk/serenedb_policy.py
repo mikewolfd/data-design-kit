@@ -716,7 +716,7 @@ def _copy_display_fields(
     if title and indexed_field_disclosed(title, allowed, target, meta) and "title" in raw:
         out["title"] = deepcopy(raw["title"])
     url_column = prepared.get("url")
-    if url_column and target.get("sourceUrlField", url_column) in allowed:
+    if url_column and (target.get("sourceUrlField") or url_column) in allowed:
         for key in ("url", "source_url"):
             if key in raw:
                 out[key] = deepcopy(raw[key])
@@ -740,7 +740,7 @@ def sanitize_search_hit(
             out["locator"] = locator
         return out
     prepared = meta.get("preparedFields") or {}
-    url_disclosed = bool(prepared.get("url") and target.get("sourceUrlField", prepared["url"]) in allowed)
+    url_disclosed = bool(prepared.get("url") and (target.get("sourceUrlField") or prepared["url"]) in allowed)
     source_snippet = raw_hit.get("snippet")
     snip = None
     snippet_proven_disclosed = False
@@ -863,6 +863,8 @@ def sanitize_search_record(
     for path in allowed_paths:
         field = path[0]["field"]
         if not pk_disclosed and (field == "member_key" or field in withheld_key_fields):
+            continue
+        if field == prepared.get("url") and (target.get("sourceUrlField") or field) not in (allowed or set()):
             continue
         indexed = (field == prepared.get("title") or field in prepared.get("text", ())
                    or field in (target.get("snippetSourceFields") or {}))

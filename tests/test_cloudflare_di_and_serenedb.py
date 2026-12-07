@@ -1254,7 +1254,27 @@ def test_search_policy_uses_positive_key_and_indexed_field_provenance():
     disclosed_url_hit = sanitize_search_hit(title, {"body_url"}, mapped, True, None, meta)
     assert disclosed_url_hit["url"] == source
     assert disclosed_url_hit["source_url"] == source
+    assert sanitize_search_hit(title, columns, {**target, "sourceUrlField": None}, True, None, meta)["url"] == source
     assert sanitize_search_hit(title, columns | {"private_heading", "body_url"}, mapped, True, None, meta)["display_truncated"] is False
+    url_record = {
+        **record,
+        "url": source,
+        "source_url": source,
+        "record": {**record["record"], "source_url": source},
+        "values": {**record["values"], "source_url": source},
+    }
+    for disclosed in (True, False):
+        redacted_rec = sanitize_search_record(url_record, "docs", "secret", columns, paths, mapped, disclosed, [], None, meta)
+        assert "url" not in redacted_rec and "source_url" not in redacted_rec
+        assert "source_url" not in redacted_rec.get("record", {})
+        assert "source_url" not in redacted_rec.get("values", {})
+        allowed_rec = sanitize_search_record(
+            url_record, "docs", "secret", columns | {"body_url"}, paths, mapped, disclosed, [], None, meta,
+        )
+        assert allowed_rec["url"] == source and allowed_rec["source_url"] == source
+        assert allowed_rec["record" if disclosed else "values"]["source_url"] == source
+        if disclosed:
+            assert allowed_rec["values"]["source_url"] == source
     assert sanitize_search_hit(title, columns | {"private_note", "private_heading", "later"}, target, True, None, meta)["snippet"] == {
         "field": "title", "text": "Title",
     }

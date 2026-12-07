@@ -193,7 +193,7 @@ export function SearchHitCard({
   onSelectDataset?: (datasetId: string) => void;
 }) {
   const snippetUrl = !hit.snippet?.redacted ? safeLink(hit.snippet?.url ?? '') : undefined;
-  const original = snippetUrl ?? safeLink(hit.source_url ?? hit.url ?? '');
+  const original = snippetUrl ?? safeLink(hit.source_url ?? '') ?? safeLink(hit.url ?? '');
   const snippetSource = hit.snippet?.source_column ?? hit.snippet?.field;
   const excerpt = !hit.snippet?.redacted && snippetSource === 'body' && hit.snippet?.text?.trim();
   const href = original && excerpt && !original.includes('#')

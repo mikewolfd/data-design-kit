@@ -924,6 +924,7 @@ export function sanitizeSearchRecord(
     if (!step || !('field' in step)) return false;
     const field = step.field;
     if (!pkDisclosed && (field === 'member_key' || withheldKeyFields.includes(field))) return false;
+    if (field === meta?.preparedFields.url && !(allowed ?? new Set()).has(target?.sourceUrlField ?? field)) return false;
     const indexed = field === meta?.preparedFields.title || meta?.preparedFields.text.includes(field) || Object.hasOwn(target?.snippetSourceFields ?? {}, field);
     return !indexed || indexedFieldDisclosed(field, allowed ?? new Set(), target, meta);
   });

@@ -52,24 +52,63 @@ test('search cards render native spans, legacy highlights, and finite string or 
 });
 
 test('search cards open a disclosed original and identify the body excerpt', () => {
-  const card = (source_url: string, redacted = false, text = 'A B', field = 'body', snippetUrl?: string) =>
+  const card = (
+    source_url: string,
+    redacted = false,
+    text = 'A B',
+    field = 'body',
+    snippetUrl?: string,
+    extras?: { url?: string; source_column?: string },
+  ) =>
     renderToStaticMarkup(createElement(SearchHitCard, {
       datasetId: 'docs',
       hit: {
         source_url,
-        snippet: { field, text, redacted, ...(snippetUrl ? { url: snippetUrl } : {}) },
+        ...(extras?.url !== undefined ? { url: extras.url } : {}),
+        snippet: {
+          field,
+          text,
+          redacted,
+          ...(snippetUrl ? { url: snippetUrl } : {}),
+          ...(extras?.source_column ? { source_column: extras.source_column } : {}),
+        },
       },
     }));
   assert.match(card('https://example.org/source'), /href="https:\/\/example\.org\/source#:~:text=A%20B"/);
   assert.match(card('https://example.org/source', false, 'foo-bar'), /href="https:\/\/example\.org\/source#:~:text=foo%2Dbar"/);
+  assert.match(
+    card('https://example.org/source', false, 'a,b%c#d&e"f'),
+    /href="https:\/\/example\.org\/source#:~:text=a%2Cb%25c%23d%26e%22f"/,
+  );
   assert.doesNotMatch(card('https://example.org/source', true), /:~:text/);
   assert.match(card('https://example.org/source', true), /href="https:\/\/example\.org\/source"/);
+  // Redacted snippet suppresses snippet.url so page-anchored fragment cannot leak.
+  const redactedWithSnippetUrl = card('https://example.org/source', true, 'A B', 'body', 'https://example.org/source#page=9');
+  assert.match(redactedWithSnippetUrl, /href="https:\/\/example\.org\/source"/);
+  assert.doesNotMatch(redactedWithSnippetUrl, /#page=9|:~:text/);
   assert.doesNotMatch(card('https://example.org/source', false, 'Title', 'title'), /:~:text/);
+  // source_column overrides fallback field='body' so title excerpts do not emit body text fragments.
+  assert.doesNotMatch(card('https://example.org/source', false, 'Heading', 'body', undefined, { source_column: 'title' }), /:~:text/);
+  assert.match(
+    card('https://example.org/source#section', false, 'A B'),
+    /href="https:\/\/example\.org\/source#section"/,
+  );
+  assert.doesNotMatch(card('https://example.org/source#section', false, 'A B'), /:~:text/);
   assert.match(
     card('https://example.org/source.pdf', false, '0938-AT81', 'body', 'https://example.org/source.pdf#page=158'),
     /href="https:\/\/example\.org\/source\.pdf#page=158"/,
   );
+  // Empty or unsafe source_url falls back to a safe hit.url.
+  assert.match(
+    card('', false, 'A B', 'body', undefined, { url: 'https://example.org/fallback' }),
+    /href="https:\/\/example\.org\/fallback#:~:text=A%20B"/,
+  );
+  assert.match(
+    card('javascript:alert(1)', false, 'A B', 'body', undefined, { url: 'https://example.org/fallback' }),
+    /href="https:\/\/example\.org\/fallback#:~:text=A%20B"/,
+  );
   assert.doesNotMatch(card('javascript:alert(1)'), /Open original/);
+  assert.doesNotMatch(card('data:text/html,<script>alert(1)</script>'), /Open original/);
 });
 
 test('DataPanel presents only supported starter presets for its reader', async () => {

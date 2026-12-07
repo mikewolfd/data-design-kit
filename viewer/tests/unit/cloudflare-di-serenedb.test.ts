@@ -2388,6 +2388,27 @@ test('search policy applies provenance to hit excerpts and record fields', () =>
   assert.equal(sanitizeSearchHit({ url: address, source_url: address }, columns, urlTarget, true, undefined, meta).url, undefined);
   assert.equal(sanitizeSearchHit({ url: address, source_url: address }, new Set(['body_url']), urlTarget, true, undefined, meta).source_url, address);
   assert.equal(sanitizeSearchHit({ url: address, source_url: address }, new Set(['body_url']), urlTarget, true, undefined, meta).url, address);
+  const urlRecord = {
+    ...record,
+    url: address,
+    source_url: address,
+    record: { ...record.record, source_url: address },
+    values: { ...record.values, source_url: address },
+  };
+  for (const pkDisclosed of [true, false]) {
+    const redactedRec = sanitizeSearchRecord(urlRecord, 'docs', 'secret', columns, paths, urlTarget, pkDisclosed, [], undefined, meta);
+    assert.equal(redactedRec.url, undefined);
+    assert.equal(redactedRec.source_url, undefined);
+    assert.equal((redactedRec.record as any)?.source_url, undefined);
+    assert.equal((redactedRec.values as any)?.source_url, undefined);
+    const allowedRec = sanitizeSearchRecord(
+      urlRecord, 'docs', 'secret', new Set([...columns, 'body_url']), paths, urlTarget, pkDisclosed, [], undefined, meta,
+    );
+    assert.equal(allowedRec.url, address);
+    assert.equal(allowedRec.source_url, address);
+    assert.equal((allowedRec[pkDisclosed ? 'record' : 'values'] as any)?.source_url, address);
+    if (pkDisclosed) assert.equal((allowedRec.values as any)?.source_url, address);
+  }
   const display = { title: 'Title', url: address, display_truncated: false };
   const both = new Set([...columns, 'private_heading']);
   assert.equal(sanitizeSearchHit(display, both, target, true, undefined, meta).display_truncated, false);
