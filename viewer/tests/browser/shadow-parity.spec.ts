@@ -32,9 +32,13 @@ test.describe('Shadow-mode live R2 + SereneDB parity (opt-in)', () => {
     expect(searchJson.status).toBe('succeeded');
     expect(searchJson.results.length).toBe(3);
     for (const hit of searchJson.results) {
-      for (const field of ['score', 'page', 'page_end', 'page_url', 'page_end_url', 'passage_url', 'passage']) {
-        expect(hit[field]).toBeUndefined();
-        expect(hit.snippet?.[field]).toBeUndefined();
+      expect(hit.source_url).toBeUndefined();
+      expect(hit.listed_on).toBeUndefined();
+      if (hit.score !== undefined) {
+        expect(searchJson.request?.search_fields).toBeTruthy();
+      }
+      if (hit.snippet?.page !== undefined) {
+        expect(hit.snippet?.page_offset_column).toBeTruthy();
       }
     }
     expect(searchJson.results[0].locator?.dataset).toBe('detail');

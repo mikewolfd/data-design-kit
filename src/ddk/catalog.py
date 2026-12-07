@@ -1853,10 +1853,27 @@ def assemble_catalog(project_path, *, metadata=None, metadata_adapter=None, expo
                     }
                 else:
                     disclosed_fields[pub_alias] = None
-            return ref_to_pub, disclosed_fields
+            local_defs = (local_admitted.get("extensions", {}).get(DETAILS) or {}).get("datasetDefinitions") or {}
+            local_alias_by_id = {
+                d.get("id"): d.get("alias")
+                for d in local_admitted.get("datasets", ())
+                if isinstance(d, dict) and d.get("id") and d.get("alias")
+            }
+            defined_fields: dict[str, set[str]] = {}
+            for d in view.get("datasets", ()):
+                if not isinstance(d, dict) or not isinstance(d.get("alias"), str):
+                    continue
+                pub_alias = d["alias"]
+                local_alias = local_alias_by_id.get(d.get("id"), pub_alias)
+                src_def = local_defs.get(local_alias) or defs.get(pub_alias)
+                defined_fields[pub_alias] = {
+                    p["name"] for p in ((src_def or {}).get("properties") or ())
+                    if isinstance(p, dict) and isinstance(p.get("name"), str)
+                }
+            return ref_to_pub, disclosed_fields, defined_fields
 
         def _sanitize_public_ext(view, top_ext, raw_value):
-            ref_to_pub, disclosed_fields = _public_dataset_disclosure(view)
+            ref_to_pub, disclosed_fields, defined_fields = _public_dataset_disclosure(view)
             if top_ext == _LOOKUP_KEYS_EXT:
                 if not isinstance(raw_value, list):
                     return None
@@ -1868,6 +1885,7 @@ def assemble_catalog(project_path, *, metadata=None, metadata_adapter=None, expo
                     if not pub_alias:
                         continue
                     allowed = disclosed_fields.get(pub_alias)
+                    all_defined = defined_fields.get(pub_alias, set())
                     fields = entry.get("fields")
                     if not isinstance(fields, list) or not fields:
                         continue
@@ -1887,6 +1905,7 @@ def assemble_catalog(project_path, *, metadata=None, metadata_adapter=None, expo
                     if not pub_alias:
                         continue
                     allowed = disclosed_fields.get(pub_alias)
+                    all_defined = defined_fields.get(pub_alias, set())
                     if isinstance(raw_target, str):
                         cleaned_map[sid] = pub_alias
                         continue
@@ -1895,13 +1914,30 @@ def assemble_catalog(project_path, *, metadata=None, metadata_adapter=None, expo
                         key_fields = entry.get("keyFields")
                         if key_fields and any(f not in allowed for f in key_fields):
                             continue
-                        for list_key in ("allowSnippetFields", "directTextFields"):
-                            if list_key in entry:
-                                kept = [f for f in entry[list_key] if f in allowed]
-                                if kept:
-                                    entry[list_key] = kept
-                                else:
-                                    entry.pop(list_key, None)
+                        if "directTextFields" in entry:
+                            kept = [f for f in entry["directTextFields"] if f in allowed]
+                            if kept:
+                                entry["directTextFields"] = kept
+                            else:
+                                entry.pop("directTextFields", None)
+                        if "allowSnippetFields" in entry:
+                            kept = [
+                                f for f in entry["allowSnippetFields"]
+                                if f in allowed or (f == "body" and f not in all_defined)
+                            ]
+                            if kept:
+                                entry["allowSnippetFields"] = kept
+                            else:
+                                entry.pop("allowSnippetFields", None)
+                        if "allowPageOffsetColumns" in entry:
+                            kept = [
+                                c for c in entry["allowPageOffsetColumns"]
+                                if c in allowed or c not in all_defined
+                            ]
+                            if kept:
+                                entry["allowPageOffsetColumns"] = kept
+                            else:
+                                entry.pop("allowPageOffsetColumns", None)
                         if "snippetSourceFields" in entry:
                             kept_snips = {
                                 k: [f for f in cols if f in allowed]

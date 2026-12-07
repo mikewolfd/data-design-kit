@@ -838,3 +838,141 @@ test('ddk-1yg9 Sol 9 / Astra W1: canonical discovery advances past failing unhin
   const payload = JSON.parse(second.content[0]!.text);
   assert.equal(payload.catalogId, 'healthy-33');
 });
+
+test('ddk-p49f: Viewer SereneDbSearchClient sends public search_fields and restores verified score and page links', async () => {
+  const { SereneDbSearchClient } = await import('../../src/server/serenedb-search');
+  const snapshot = makeMinimalSnapshot();
+  snapshot.audience = 'public';
+  snapshot.capabilities.search = true;
+  snapshot.catalog.datasets = [
+    {
+      id: 'urn:ddk:dataset:detail',
+      alias: 'detail',
+      definition: { contractId: 'c', object: 'detail', version: '1', source: { uri: 'u', sha256: 'a'.repeat(64) } },
+    },
+  ];
+  snapshot.catalog.identities = [
+    {
+      dataset: 'detail',
+      kind: 'key',
+      scope: 'row',
+      meaning: 'Document key',
+      fields: [{ path: [{ field: 'link_key' }], virtual: false, physicalType: 'fixed[8]' }],
+    },
+  ];
+  const assembly = snapshot.catalog.extensions!['urn:ddk:catalog:assembly'] as Record<string, unknown>;
+  snapshot.definitions = {
+    detail: {
+      name: 'detail',
+      properties: [
+        { name: 'link_key', logicalType: 'string', physicalType: 'fixed[8]' },
+        { name: 'title', logicalType: 'string', physicalType: 'VARCHAR' },
+      ],
+    },
+  };
+  assembly.datasetDefinitions = snapshot.definitions;
+  assembly.disclosedDefinitionPaths = {
+    detail: [[{ field: 'link_key' }], [{ field: 'title' }]],
+  };
+  snapshot.catalog.extensions!['urn:ddk:search:source-map'] = {
+    'archive-documents': {
+      dataset: 'detail',
+      keyFields: ['link_key'],
+      keyEncoding: 'hex',
+      allowSnippetFields: ['body'],
+      allowPageOffsetColumns: ['page_offsets'],
+    },
+  };
+
+  const sentBodies: Record<string, unknown>[] = [];
+  const makeFetch = (opts: { echoScope: boolean; offsetCol?: string }): typeof fetch =>
+    (async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/v1/catalogs')) {
+        return new Response(
+          JSON.stringify({
+            configVersion: 'a'.repeat(64),
+            filterFields: [],
+            dateFields: [],
+            facetLabels: {},
+            preparedFields: {
+              key: 'member_key',
+              title: 'title',
+              url: 'source_url',
+              text: ['body'],
+              identifiers: 'identifiers',
+              date_default: null,
+              pageOffsets: { body: 'page_offsets' },
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      const req = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      sentBodies.push(req);
+      const snippet: Record<string, unknown> = {
+        text: 'My name is Alan Shaw',
+        field: 'body',
+        source_column: 'body',
+        spans: [{ start: 11, end: 20 }],
+        page: 33,
+        page_end: 34,
+        page_url: '/page?id=archive-documents%3A6aec1123829dd0d4&field=body&page=33',
+        page_end_url: '/page?id=archive-documents%3A6aec1123829dd0d4&field=body&page=34',
+        url: 'https://example.gov/hearing.pdf#page=33',
+      };
+      if (opts.offsetCol) snippet.page_offset_column = opts.offsetCol;
+      return new Response(
+        JSON.stringify({
+          configVersion: 'a'.repeat(64),
+          request: {
+            query: req.query,
+            ...(opts.echoScope ? { search_fields: req.search_fields } : {}),
+          },
+          results: [
+            {
+              id: 'archive-documents:6aec1123829dd0d4',
+              source_id: 'archive-documents',
+              member_key: '6aec1123829dd0d4',
+              title: 'East Palestine Hearing',
+              source_url: 'https://example.gov/hearing.pdf',
+              score: '0.3333',
+              passage: { start_char: 100, end_char: 200 },
+              passage_url: '/passage?id=archive-documents%3A6aec1123829dd0d4&field=body&start=100&end=200',
+              snippet,
+            },
+          ],
+          hasMore: false,
+          pageLimitReached: false,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+  // 1. Verified provenance restores score, page, page_end, page_url, and passage_url.
+  const clientOk = new SereneDbSearchClient({ baseUrl: 'https://search.example', fetchImpl: makeFetch({ echoScope: true, offsetCol: 'page_offsets' }) });
+  const resOk = await clientOk.search({ query: 'Alan Shaw' }, { snapshot, audience: 'public' });
+  assert.deepEqual(sentBodies.at(-1)?.search_fields, {
+    text: ['body'],
+    include_title: true,
+    include_identifiers: false,
+  });
+  const hitOk = (resOk.results as Record<string, any>[])[0]!;
+  assert.equal(hitOk.score, '0.3333');
+  assert.match(String(hitOk.passage_url), /^\/passage\?/);
+  assert.equal(hitOk.snippet.source_column, 'body');
+  assert.equal(hitOk.snippet.page, 33);
+  assert.equal(hitOk.snippet.page_end, 34);
+  assert.equal(hitOk.snippet.page_offset_column, 'page_offsets');
+  assert.match(String(hitOk.snippet.page_url), /^\/page\?/);
+  assert.equal(hitOk.snippet.url, undefined);
+  assert.equal(hitOk.source_url, undefined);
+
+  // 2. Unverified scope echo & absent offset provenance fail closed.
+  const clientClosed = new SereneDbSearchClient({ baseUrl: 'https://search.example', fetchImpl: makeFetch({ echoScope: false }) });
+  const resClosed = await clientClosed.search({ query: 'Alan Shaw' }, { snapshot, audience: 'public' });
+  const hitClosed = (resClosed.results as Record<string, any>[])[0]!;
+  assert.equal(hitClosed.score, undefined);
+  assert.equal(hitClosed.snippet.page, undefined);
+  assert.equal(hitClosed.snippet.page_url, undefined);
+});

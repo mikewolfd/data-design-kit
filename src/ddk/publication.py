@@ -4709,7 +4709,6 @@ def build_external_generation_bundle(
             withheld_fields = withheld_by_alias.get(target_alias, set())
             referenced_fields: list[str] = [
                 *parsed_target.get("keyFields", ()),
-                *parsed_target.get("allowSnippetFields", ()),
                 *parsed_target.get("directTextFields", ()),
                 *(col for cols in (parsed_target.get("snippetSourceFields") or {}).values() for col in cols),
             ]
@@ -4723,6 +4722,23 @@ def build_external_generation_bundle(
                     _need(
                         field_name not in withheld_fields,
                         f"Public search source {source_id!r} cannot reference withheld field {field_name!r} on dataset {target_alias!r}",
+                    )
+            for field_name in parsed_target.get("allowSnippetFields", ()):
+                if known_fields and field_name != "body":
+                    _need(
+                        field_name in known_fields,
+                        f"Search source {source_id!r} references unknown field {field_name!r} on dataset {target_alias!r}",
+                    )
+                if audience == "public":
+                    _need(
+                        field_name not in withheld_fields,
+                        f"Public search source {source_id!r} cannot reference withheld field {field_name!r} on dataset {target_alias!r}",
+                    )
+            for col_name in parsed_target.get("allowPageOffsetColumns", ()):
+                if audience == "public":
+                    _need(
+                        col_name not in withheld_fields,
+                        f"Public search source {source_id!r} cannot reference withheld page offset column {col_name!r} on dataset {target_alias!r}",
                     )
             normalized_search_map[source_id] = (
                 target_alias if isinstance(raw_target, str) else {**deepcopy(parsed_target), "dataset": target_alias}

@@ -128,6 +128,12 @@ export function decodeSereneDbMemberKey(
   }));
 }
 
+export type SearchFieldScope = {
+  text: string[];
+  include_title: boolean;
+  include_identifiers: boolean;
+};
+
 export type SereneDbCatalogMeta = {
   configVersion: string;
   filterFields: Array<{
@@ -145,6 +151,7 @@ export type SereneDbCatalogMeta = {
     text: string[];
     identifiers: string | null;
     date_default: string | null;
+    pageOffsets?: Record<string, string>;
   };
   facetLabels: Record<string, Record<string, string>>;
 };
@@ -180,6 +187,13 @@ export function validateCatalogMetadata(status: number, data: any): SereneDbCata
       )) throw invalid();
   if (preparedFields.key !== 'member_key' ||
       (preparedFields.date_default !== null && !dateFields.some((entry) => entry.name === preparedFields.date_default))) throw invalid();
+  if ('pageOffsets' in preparedFields && preparedFields.pageOffsets !== undefined) {
+    const po = preparedFields.pageOffsets;
+    if (!po || typeof po !== 'object' || Array.isArray(po) ||
+        Object.entries(po).some(([field, col]) => !preparedFields.text.includes(field) || !nonblank(col))) {
+      throw invalid();
+    }
+  }
   const facetLabels = data.facetLabels ?? {};
   if (typeof facetLabels !== 'object' || Array.isArray(facetLabels) ||
       Object.values(facetLabels).some((labels) => !labels || typeof labels !== 'object' ||
@@ -586,7 +600,55 @@ export function resolveScopeAndAllowed(
   };
 }
 
-export function buildWirePayload(input: SereneDbSearchRequestInput, datasetSourceId?: string, configVersion?: string): Record<string, unknown> {
+export function isSnippetSourceDisclosed(
+  source: string,
+  allowed: Set<string>,
+  target: SearchSourceMapTarget | undefined,
+  meta: SereneDbCatalogMeta | undefined,
+): boolean {
+  return (
+    indexedFieldDisclosed(source, allowed, target, meta) ||
+    ((source === 'body' || allowed.has(source)) &&
+      !Object.hasOwn(target?.snippetSourceFields ?? {}, source) &&
+      Boolean(target?.allowSnippetFields?.includes(source)))
+  );
+}
+
+export function publicSearchFieldScope(
+  allowed: Set<string> | null,
+  target: SearchSourceMapTarget | undefined,
+  meta: SereneDbCatalogMeta | undefined,
+): SearchFieldScope | undefined {
+  if (allowed === null || !meta) return undefined;
+  const pf = meta.preparedFields;
+  return {
+    text: pf.text.filter((col) => isSnippetSourceDisclosed(col, allowed, target, meta)),
+    include_title: Boolean(pf.title && indexedFieldDisclosed(pf.title, allowed, target, meta)),
+    include_identifiers: Boolean(pf.identifiers && allowed.has(pf.identifiers)),
+  };
+}
+
+export function searchFieldScopesMatch(
+  expected: SearchFieldScope | undefined,
+  observed: unknown,
+): boolean {
+  if (!expected || !observed || typeof observed !== 'object' || Array.isArray(observed)) return false;
+  const obs = observed as Record<string, unknown>;
+  return (
+    Array.isArray(obs.text) &&
+    obs.text.length === expected.text.length &&
+    obs.text.every((col, idx) => col === expected.text[idx]) &&
+    obs.include_title === expected.include_title &&
+    obs.include_identifiers === expected.include_identifiers
+  );
+}
+
+export function buildWirePayload(
+  input: SereneDbSearchRequestInput,
+  datasetSourceId?: string,
+  configVersion?: string,
+  searchFields?: SearchFieldScope,
+): Record<string, unknown> {
   const limit = input.limit === undefined ? 25 : exactSafeInteger(input.limit);
   if (limit === undefined || limit < 1 || limit > 50) {
     throw new SearchServiceError('invalid_search_request', 'Search limit must be an integer between 1 and 50.', 400);
@@ -621,6 +683,7 @@ export function buildWirePayload(input: SereneDbSearchRequestInput, datasetSourc
   if (input.include_descendants) payload.include_descendants = input.include_descendants;
   if (input.missing_filters) payload.missing_filters = input.missing_filters;
   if (input.hybrid) payload.hybrid = input.hybrid;
+  if (searchFields) payload.search_fields = searchFields;
   if (input.configVersion) {
     payload.configVersion = input.configVersion;
   } else if (configVersion) {
@@ -632,6 +695,7 @@ export function buildWirePayload(input: SereneDbSearchRequestInput, datasetSourc
 export function buildFacetInnerRequest(
   input: SereneDbSearchRequestInput,
   datasetSourceId?: string,
+  searchFields?: SearchFieldScope,
 ): Record<string, unknown> {
   const { cleanFilters, effectiveSourceId } = resolveSourceFilter(input.filters, datasetSourceId);
 
@@ -653,6 +717,7 @@ export function buildFacetInnerRequest(
   if (input.date_field) req.date_field = input.date_field;
   if (input.include_descendants) req.include_descendants = input.include_descendants;
   if (input.missing_filters) req.missing_filters = input.missing_filters;
+  if (searchFields) req.search_fields = searchFields;
   return req;
 }
 
@@ -713,6 +778,7 @@ export function sanitizeSearchHit(
   pkDisclosed: boolean,
   locator: Record<string, unknown> | undefined,
   meta?: SereneDbCatalogMeta,
+  scoreVerified = false,
 ): Record<string, unknown> {
   if (allowed === null) {
     const hit = structuredClone(rawHit);
@@ -723,20 +789,42 @@ export function sanitizeSearchHit(
   const urlDisclosed = Boolean(prepared?.url && allowed.has(prepared.url));
   const sourceSnippet = rawHit.snippet;
   let snippet: Record<string, unknown> | undefined;
+  let snippetProvenDisclosed = false;
+  let snippetSourceCol: string | undefined;
   if (sourceSnippet && typeof sourceSnippet === 'object' && !Array.isArray(sourceSnippet)) {
     const field = sourceSnippet.field;
+    const rawSourceCol = typeof sourceSnippet.source_column === 'string' ? sourceSnippet.source_column : undefined;
     const sources = [...(prepared?.text ?? []), ...(prepared?.title ? [prepared.title] : [])];
-    // Only the first prepared source can also label a COALESCE fallback.
-    const contributors = field === sources[0] ? sources : [field];
-    const redactedSnippet = !sources.includes(field) || !contributors.every((source) =>
-      indexedFieldDisclosed(source, allowed, target, meta) ||
-      // The publisher can explicitly disclose a prepared body without a row field.
-      ((source === 'body' || allowed.has(source)) && !Object.hasOwn(target?.snippetSourceFields ?? {}, source) &&
-        target?.allowSnippetFields?.includes(source)));
+    // When SpicyEngine reports the actual source_column (ss-4amj), authorize against that column
+    // directly; otherwise fall back to the conservative COALESCE contributor check.
+    const hasProvenSource = Boolean(rawSourceCol && sources.includes(rawSourceCol));
+    const contributors = hasProvenSource
+      ? [rawSourceCol!]
+      : (field === sources[0] ? sources : [field]);
+    const validField = hasProvenSource ? true : sources.includes(field);
+    const redactedSnippet = !validField || !contributors.every((source) =>
+      isSnippetSourceDisclosed(source, allowed, target, meta));
     if (redactedSnippet) {
       snippet = { text: '', highlights: [], redacted: true };
     } else {
+      snippetProvenDisclosed = hasProvenSource;
+      snippetSourceCol = rawSourceCol;
       const keys = ['text', 'field', 'spans', 'highlights'];
+      if (hasProvenSource) keys.push('source_column');
+      const actualCol = rawSourceCol ?? field;
+      const offsetCol = typeof sourceSnippet.page_offset_column === 'string' ? sourceSnippet.page_offset_column : undefined;
+      const expectedOffsetCol = prepared?.pageOffsets?.[actualCol];
+      const pageOffsetDisclosed = Boolean(
+        offsetCol &&
+        expectedOffsetCol &&
+        offsetCol === expectedOffsetCol &&
+        (allowed.has(offsetCol) || target?.allowPageOffsetColumns?.includes(offsetCol)),
+      );
+      if (pageOffsetDisclosed) {
+        keys.push('page', 'page_end', 'page_offset_column');
+        if (pkDisclosed) keys.push('page_url', 'page_end_url');
+        if (urlDisclosed) keys.push('url');
+      }
       snippet = Object.fromEntries(keys.filter((key) => Object.hasOwn(sourceSnippet, key))
         .map((key) => [key, sourceSnippet[key]]));
     }
@@ -752,9 +840,18 @@ export function sanitizeSearchHit(
 
   const safeHit: Record<string, any> = {};
   const keys = ['source_id'];
+  if (scoreVerified) {
+    keys.push('score');
+  }
   if (pkDisclosed) {
     keys.push('id', 'member_key');
     if (typeof rawHit.record === 'string') keys.push('record');
+    if (snippetProvenDisclosed && snippetSourceCol && rawHit.snippet?.field === snippetSourceCol) {
+      if (typeof rawHit.passage_url === 'string') keys.push('passage_url');
+      if (rawHit.passage && typeof rawHit.passage === 'object' && !Array.isArray(rawHit.passage)) {
+        keys.push('passage');
+      }
+    }
   }
   copyDisplayFields(rawHit, safeHit, allowed, target, meta);
   if (prepared?.title && indexedFieldDisclosed(prepared.title, allowed, target, meta) && urlDisclosed) {
@@ -850,6 +947,7 @@ function searchLocator(
 export function sanitizeSearchResults(
   rawResults: unknown, sourceId: unknown, targetAlias: string | undefined,
   maps: SearchCatalogMaps, snapshot: CatalogSnapshot | undefined, meta: SereneDbCatalogMeta | undefined,
+  scoreVerified = false,
 ) {
   const results: Record<string, unknown>[] = [];
   const allowed = snapshot ? getAllowed(maps, targetAlias, meta) : null;
@@ -865,7 +963,7 @@ export function sanitizeSearchResults(
       const target = maps.sourceTargets.get(sid);
       const { pkDisclosed, keyFields } = resolveKeyDisclosure(maps.keyEvidence.get(alias), target, allowed, meta?.preparedFields.key);
       const locator = searchLocator(snapshot, maps, alias, pkDisclosed ? decodeSereneDbMemberKey(mk, keyFields, target?.keyEncoding) : undefined);
-      results.push(sanitizeSearchHit(rawHit as Record<string, any>, allowed, target, pkDisclosed, locator, meta));
+      results.push(sanitizeSearchHit(rawHit as Record<string, any>, allowed, target, pkDisclosed, locator, meta, scoreVerified));
     } else {
       results.push(sanitizeSearchHit(rawHit as Record<string, any>, null, undefined, true, undefined));
     }

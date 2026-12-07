@@ -531,3 +531,138 @@ def test_ddk_1yg9_python_defined_column_kind_matches_viewer():
     assert defined_column_kind({"name": "tags", "logicalType": "string", "physicalType": "VARCHAR[]"}) == "scalar-list"
     assert defined_column_kind({"name": "objs", "logicalType": "string", "physicalType": "STRUCT(a INT)[]"}) == "composite"
     assert defined_column_kind({"name": "title", "logicalType": "string", "physicalType": "VARCHAR"}) == "scalar"
+
+
+def test_ddk_p49f_restores_verified_score_and_page_links_and_omits_when_unverified():
+    """ddk-p49f: Python adapter sends public search_fields and restores score/page links iff provenance matches."""
+    from ddk.serenedb import SereneDbSearchAdapter
+
+    catalog = {
+        "audience": "public",
+        "datasets": [{"id": "urn:ddk:dataset:detail", "alias": "detail"}],
+        "identities": [
+            {
+                "dataset": "detail",
+                "kind": "key",
+                "fields": [{"path": [{"field": "link_key"}], "virtual": False}],
+            }
+        ],
+        "extensions": {
+            "urn:ddk:catalog:assembly": {
+                "datasetDefinitions": {
+                    "detail": {
+                        "properties": [
+                            {"name": "link_key", "logicalType": "string", "physicalType": "fixed[8]"},
+                            {"name": "title", "logicalType": "string", "physicalType": "VARCHAR"},
+                        ]
+                    }
+                },
+                "disclosedDefinitionPaths": {
+                    "detail": [[{"field": "link_key"}], [{"field": "title"}]],
+                },
+            },
+            SEARCH_SOURCE_MAP: {
+                "archive-documents": {
+                    "dataset": "detail",
+                    "keyFields": ["link_key"],
+                    "keyEncoding": "hex",
+                    "allowSnippetFields": ["body"],
+                    "allowPageOffsetColumns": ["page_offsets"],
+                }
+            },
+        },
+    }
+
+    seen_bodies: list[dict] = []
+
+    def make_transport(*, echo_scope=True, include_offset_col=True, offset_col="page_offsets"):
+        def transport(_method, url, _headers, body, _timeout):
+            if url.endswith("/v1/catalogs"):
+                return 200, {}, json.dumps({
+                    "configVersion": "a" * 64,
+                    "filterFields": [],
+                    "dateFields": [],
+                    "facetLabels": {},
+                    "preparedFields": {
+                        "key": "member_key",
+                        "title": "title",
+                        "url": "source_url",
+                        "text": ["body"],
+                        "identifiers": "identifiers",
+                        "date_default": None,
+                        "pageOffsets": {"body": "page_offsets"},
+                    },
+                }).encode()
+            req = json.loads(body.decode())
+            seen_bodies.append(req)
+            snip = {
+                "text": "My name is Alan Shaw",
+                "field": "body",
+                "source_column": "body",
+                "spans": [{"start": 11, "end": 20}],
+                "page": 33,
+                "page_end": 34,
+                "page_url": "/page?id=archive-documents%3A6aec1123829dd0d4&field=body&page=33",
+                "page_end_url": "/page?id=archive-documents%3A6aec1123829dd0d4&field=body&page=34",
+                "url": "https://example.gov/hearing.pdf#page=33",
+            }
+            if include_offset_col:
+                snip["page_offset_column"] = offset_col
+            resp_req = {"query": req["query"]}
+            if echo_scope:
+                resp_req["search_fields"] = req["search_fields"]
+            return 200, {}, json.dumps({
+                "configVersion": "a" * 64,
+                "request": resp_req,
+                "results": [{
+                    "id": "archive-documents:6aec1123829dd0d4",
+                    "source_id": "archive-documents",
+                    "member_key": "6aec1123829dd0d4",
+                    "title": "East Palestine Hearing",
+                    "source_url": "https://example.gov/hearing.pdf",
+                    "score": "0.3333",
+                    "passage": {"start_char": 100, "end_char": 200},
+                    "passage_url": "/passage?id=archive-documents%3A6aec1123829dd0d4&field=body&start=100&end=200",
+                    "snippet": snip,
+                }],
+                "hasMore": False,
+                "pageLimitReached": False,
+            }).encode()
+        return transport
+
+    # 1. Verified provenance restores score, page, page_end, page_url, passage_url (while keeping undisclosed source_url/snippet.url omitted).
+    res = SereneDbSearchAdapter("https://search.example", http_transport=make_transport()).search(
+        {"query": "Alan Shaw"}, catalog=catalog, audience="public",
+    )
+    assert seen_bodies[-1]["search_fields"] == {
+        "text": ["body"], "include_title": True, "include_identifiers": False,
+    }
+    hit = res["results"][0]
+    assert hit["score"] == "0.3333"
+    assert hit["passage_url"].startswith("/passage?")
+    assert hit["snippet"]["source_column"] == "body"
+    assert hit["snippet"]["page"] == 33
+    assert hit["snippet"]["page_end"] == 34
+    assert hit["snippet"]["page_offset_column"] == "page_offsets"
+    assert hit["snippet"]["page_url"].startswith("/page?")
+    assert "url" not in hit["snippet"]  # source_url is NOT disclosed on detail
+    assert "source_url" not in hit
+
+    # 2. Missing search_fields echo or mismatched page_offset_column fails closed (omits score and page metadata).
+    res_unverified = SereneDbSearchAdapter(
+        "https://search.example",
+        http_transport=make_transport(echo_scope=False, include_offset_col=False),
+    ).search({"query": "Alan Shaw"}, catalog=catalog, audience="public")
+    hit_u = res_unverified["results"][0]
+    assert "score" not in hit_u
+    assert "page" not in hit_u["snippet"]
+    assert "page_url" not in hit_u["snippet"]
+
+    res_wrong_col = SereneDbSearchAdapter(
+        "https://search.example",
+        http_transport=make_transport(echo_scope=True, include_offset_col=True, offset_col="secret_offsets"),
+    ).search({"query": "Alan Shaw"}, catalog=catalog, audience="public")
+    hit_w = res_wrong_col["results"][0]
+    assert hit_w["score"] == "0.3333"
+    assert "page" not in hit_w["snippet"]
+    assert "page_url" not in hit_w["snippet"]

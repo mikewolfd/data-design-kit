@@ -4,8 +4,9 @@ import type { CloudflareServiceFetcherLike, SearchEnginePort, SereneDbSearchRequ
 import { readBoundedBody } from './shared';
 import {
   admittedFacetFields, buildFacetInnerRequest, buildSingleFacetWire, buildWirePayload, getAllowed, normalizeSearchSort,
-  projectSearchRecord, recordKeyDisclosure, resolveRecordScope, resolveScopeAndAllowed, sanitizeSearchResults,
-  scopedCatalogMetadata, SearchServiceError, validateCatalogMetadata, validatePredicatesAgainstAllowed, type SereneDbCatalogMeta,
+  projectSearchRecord, publicSearchFieldScope, recordKeyDisclosure, resolveRecordScope, resolveScopeAndAllowed,
+  sanitizeSearchResults, scopedCatalogMetadata, searchFieldScopesMatch, SearchServiceError, validateCatalogMetadata,
+  validatePredicatesAgainstAllowed, type SearchFieldScope, type SereneDbCatalogMeta,
 } from './serenedb-policy';
 
 export { decodeSereneDbMemberKey, normalizeSereneDbSourceId, SearchServiceError } from './serenedb-policy';
@@ -234,19 +235,22 @@ export class SereneDbSearchClient implements SearchEnginePort {
           request.configVersion !== meta.configVersion) {
         throw new SearchServiceError('search_conflict', 'Search configuration changed. Refresh the catalog metadata.', 409);
       }
-      validatePredicatesAgainstAllowed(request, snapshot ? getAllowed(maps, targetAlias, meta) : null, meta);
-      const wire = buildWirePayload(request, datasetSourceId, meta?.configVersion);
+      const allowed = snapshot ? getAllowed(maps, targetAlias, meta) : null;
+      validatePredicatesAgainstAllowed(request, allowed, meta);
+      const target = datasetSourceId ? maps.sourceTargets.get(datasetSourceId) : undefined;
+      const searchFields: SearchFieldScope | undefined = publicSearchFieldScope(allowed, target, meta);
+      const wire = buildWirePayload(request, datasetSourceId, meta?.configVersion, searchFields);
       const { status, data } = await this.requestJson('POST', '/v1/search', wire, options.signal);
       if (status === 200 && wire.configVersion && (effectiveAllowed !== null || typeof data?.configVersion === 'string') &&
           data?.configVersion !== wire.configVersion) {
-        return { status: 409, data, wire, meta };
+        return { status: 409, data, wire, meta, searchFields };
       }
-      return { status, data, wire, meta };
+      return { status, data, wire, meta, searchFields };
     };
-    let { status, data, wire, meta } = await send(initialMeta);
+    let { status, data, wire, meta, searchFields } = await send(initialMeta);
     if (status === 409) this.clearCatalogMeta(meta);
     if (status === 409 && !callerPinnedCv) {
-      ({ status, data, wire, meta } = await send(await this.catalogs(options.signal)));
+      ({ status, data, wire, meta, searchFields } = await send(await this.catalogs(options.signal)));
     }
     if (status === 409) {
       this.clearCatalogMeta(meta);
@@ -259,6 +263,7 @@ export class SereneDbSearchClient implements SearchEnginePort {
     if (status !== 200 || !data || typeof data !== 'object') {
       throw new SearchServiceError('search_error', `SereneDB /v1/search returned HTTP ${status}.`, 502);
     }
+    const scoreVerified = Boolean(searchFields && searchFieldScopesMatch(searchFields, data?.request?.search_fields));
     return {
       status: 'succeeded',
       engine: {
@@ -266,7 +271,7 @@ export class SereneDbSearchClient implements SearchEnginePort {
         configVersion: data.configVersion ?? null,
       },
       request: data.request ?? wire,
-      results: sanitizeSearchResults(data.results, wire.source_id, targetAlias, maps, snapshot, meta),
+      results: sanitizeSearchResults(data.results, wire.source_id, targetAlias, maps, snapshot, meta, scoreVerified),
       hasMore: Boolean(data.hasMore),
       pageLimitReached: Boolean(data.pageLimitReached),
       configVersion: data.configVersion ?? null,
@@ -303,7 +308,7 @@ export class SereneDbSearchClient implements SearchEnginePort {
     const needsMeta = !explicitField || effectiveAllowed !== null || request.sort === 'recency' || request.date_from || request.date_to;
     let meta = this.cachedCatalogMeta ?? (needsMeta ? await refresh() : undefined);
 
-    const innerRequest = buildFacetInnerRequest(request, datasetSourceId);
+    let innerRequest = buildFacetInnerRequest(request, datasetSourceId);
     const BATCH_SIZE = 4;
 
     let facetsMap: Record<string, unknown[]> = {};
@@ -322,6 +327,8 @@ export class SereneDbSearchClient implements SearchEnginePort {
       }
       facetLabels = meta?.facetLabels;
       validatePredicatesAgainstAllowed(request, allowed, meta);
+      const target = datasetSourceId ? maps.sourceTargets.get(datasetSourceId) : undefined;
+      innerRequest = buildFacetInnerRequest(request, datasetSourceId, publicSearchFieldScope(allowed, target, meta));
       const requestedFields = admittedFacetFields(request, explicitField, allowed, meta);
       facetsMap = {};
       missingCounts = {};

@@ -402,6 +402,7 @@ export type CatalogListResult = {
 export type SearchSourceMapTarget = {
   dataset: string;
   allowSnippetFields?: string[];
+  allowPageOffsetColumns?: string[];
   keyFields?: string[];
   keyEncoding?: "colon" | "hex" | "raw";
   directTextFields?: string[];

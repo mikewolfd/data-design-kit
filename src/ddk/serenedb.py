@@ -41,9 +41,11 @@ from .serenedb_policy import (
     normalize_search_sort as normalize_search_sort,
     normalize_serenedb_source_id as normalize_serenedb_source_id,
     project_search_record,
+    public_search_field_scope,
     record_key_disclosure,
     resolve_record_scope,
     sanitize_search_results,
+    search_field_scopes_match,
     validate_catalog_metadata,
     validate_predicates_against_allowed,
 )
@@ -220,30 +222,34 @@ class SereneDbSearchAdapter:
             effective_allowed is not None or request["sort"] == "recency" or request.get("date_from") or request.get("date_to")
         ):
             self.catalogs()
-        def send() -> tuple[int, Any, dict[str, Any], Mapping[str, Any]]:
+        def send() -> tuple[int, Any, dict[str, Any], Mapping[str, Any], dict[str, Any] | None]:
             meta = self._cached_catalog_meta or {}
             metadata_version = meta.get("configVersion")
             if effective_allowed is not None and not metadata_version:
                 raise CatalogError("CATALOG-SEARCH-ERROR", "Restricted search requires versioned catalog metadata.")
             if effective_allowed is not None and metadata_version and caller_pinned_cv and request["configVersion"] != metadata_version:
                 raise CatalogError("CATALOG-SEARCH-CONFLICT", "Search configuration changed. Refresh the catalog metadata.")
-            validate_predicates_against_allowed(
-                request, _get_allowed(maps, target_alias, meta) if catalog is not None else None, meta,
-            )
+            allowed = _get_allowed(maps, target_alias, meta) if catalog is not None else None
+            validate_predicates_against_allowed(request, allowed, meta)
+            target = maps["source_targets"].get(ds_filter_sid, {}) if ds_filter_sid else {}
+            search_fields = public_search_field_scope(allowed, target, meta)
             wire = _normalize_search_request(
-                request, dataset_filter_sid=ds_filter_sid, config_version=metadata_version or self._cached_config_version,
+                request,
+                dataset_filter_sid=ds_filter_sid,
+                config_version=metadata_version or self._cached_config_version,
+                search_fields=search_fields,
             )
             status, data = self._request_json("POST", "/v1/search", wire)
             if status == 200 and wire.get("configVersion"):
                 response_version = data.get("configVersion") if isinstance(data, dict) else None
                 if (effective_allowed is not None or isinstance(response_version, str)) and response_version != wire["configVersion"]:
                     status = 409
-            return status, data, wire, meta
+            return status, data, wire, meta, search_fields
 
-        status, data, wire_req, meta = send()
+        status, data, wire_req, meta, search_fields = send()
         if status == 409 and not caller_pinned_cv:
             self.catalogs()
-            status, data, wire_req, meta = send()
+            status, data, wire_req, meta, search_fields = send()
         if status == 409:
             self._clear_catalog_meta()
             raise CatalogError("CATALOG-SEARCH-CONFLICT", "Search configuration changed. Refresh the catalog metadata.")
@@ -257,11 +263,16 @@ class SereneDbSearchAdapter:
         if isinstance(data.get("configVersion"), str):
             self._cached_config_version = data["configVersion"]
 
+        resp_req = data.get("request") if isinstance(data.get("request"), Mapping) else {}
+        score_verified = bool(search_fields and search_field_scopes_match(search_fields, resp_req.get("search_fields")))
         return {
             "status": "succeeded",
             "engine": {"id": "serenedb", "endpoint": self._base_url, "configVersion": data.get("configVersion")},
             "request": data.get("request", wire_req),
-            "results": sanitize_search_results(data.get("results"), wire_req.get("source_id"), target_alias, maps, catalog is not None, meta),
+            "results": sanitize_search_results(
+                data.get("results"), wire_req.get("source_id"), target_alias, maps, catalog is not None, meta,
+                score_verified=score_verified,
+            ),
             "hasMore": bool(data.get("hasMore", False)),
             "pageLimitReached": bool(data.get("pageLimitReached", False)),
             "configVersion": data.get("configVersion"),
@@ -316,6 +327,10 @@ class SereneDbSearchAdapter:
             if allowed is not None and not meta.get("configVersion"):
                 raise CatalogError("CATALOG-SEARCH-ERROR", "Restricted facets require versioned catalog metadata.")
             validate_predicates_against_allowed(request, allowed, meta)
+            target = maps["source_targets"].get(ds_filter_sid, {}) if ds_filter_sid else {}
+            inner_req = _build_facet_inner_request(
+                request, ds_filter_sid, public_search_field_scope(allowed, target, meta),
+            )
             requested_fields = admitted_facet_fields(request, explicit_field, allowed, meta)
             facets_map = {}
             missing_counts = {}

@@ -181,6 +181,12 @@ def validate_catalog_metadata(status: int, data: Any) -> dict[str, Any]:
     if prepared["key"] != "member_key" or (prepared["date_default"] is not None
                 and not any(field["name"] == prepared["date_default"] for field in date_fields)):
         raise invalid()
+    if "pageOffsets" in prepared and prepared["pageOffsets"] is not None:
+        po = prepared["pageOffsets"]
+        if not isinstance(po, dict) or any(
+            field not in prepared["text"] or not nonblank(col) for field, col in po.items()
+        ):
+            raise invalid()
     facet_labels = data.get("facetLabels")
     if facet_labels is None:
         facet_labels = {}
@@ -213,7 +219,7 @@ def parse_search_source_target(raw):
     if "keyEncoding" in entry and entry["keyEncoding"] not in ("colon", "hex", "raw"):
         return None
     if any(key in entry and not _string_list(entry[key])
-           for key in ("keyFields", "directTextFields", "allowSnippetFields")):
+           for key in ("keyFields", "directTextFields", "allowSnippetFields", "allowPageOffsetColumns")):
         return None
     if "snippetSourceFields" in entry:
         fields = entry["snippetSourceFields"]
@@ -253,6 +259,7 @@ def resolve_effective_search_sources(catalog, audience):
             targets[sid] = {
                 **entry, "dataset": dataset["alias"],
                 "allowSnippetFields": {name.strip() for name in entry.get("allowSnippetFields", ())},
+                "allowPageOffsetColumns": {name.strip() for name in entry.get("allowPageOffsetColumns", ())},
             }
     elif audience == "local":
         targets = {sid: {"dataset": alias} for sid, alias in
@@ -566,8 +573,43 @@ def _release_disclosures(catalog: dict[str, Any] | None) -> dict[str, Any]:
         disclosures["availability"] = deepcopy(ext["urn:ddk:availability"])
     return disclosures
 
+def is_snippet_source_disclosed(source, allowed, target, meta):
+    constituents = target.get("snippetSourceFields") or {}
+    return indexed_field_disclosed(source, allowed, target, meta) or (
+        (source == "body" or source in allowed)
+        and source not in constituents
+        and source in target.get("allowSnippetFields", ())
+    )
+
+
+def public_search_field_scope(allowed, target, meta):
+    if allowed is None or not meta:
+        return None
+    prepared = meta.get("preparedFields") or {}
+    return {
+        "text": [col for col in prepared.get("text", ()) if is_snippet_source_disclosed(col, allowed, target, meta)],
+        "include_title": bool(prepared.get("title") and indexed_field_disclosed(prepared["title"], allowed, target, meta)),
+        "include_identifiers": bool(prepared.get("identifiers") and prepared["identifiers"] in allowed),
+    }
+
+
+def search_field_scopes_match(expected, observed):
+    if not expected or not isinstance(observed, Mapping):
+        return False
+    return (
+        isinstance(observed.get("text"), list)
+        and observed.get("text") == expected["text"]
+        and observed.get("include_title") is expected["include_title"]
+        and observed.get("include_identifiers") is expected["include_identifiers"]
+    )
+
+
 def _normalize_search_request(
-    request: dict[str, Any], *, dataset_filter_sid: str | None = None, config_version: str | None = None,
+    request: dict[str, Any],
+    *,
+    dataset_filter_sid: str | None = None,
+    config_version: str | None = None,
+    search_fields: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     raw_limit = request.get("limit", 25)
     if isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or not (1 <= raw_limit <= 50):
@@ -598,6 +640,8 @@ def _normalize_search_request(
     for optional_key in ("date_field", "include_descendants", "missing_filters", "hybrid"):
         if optional_key in request and request[optional_key] is not None:
             payload[optional_key] = deepcopy(request[optional_key])
+    if search_fields is not None:
+        payload["search_fields"] = deepcopy(search_fields)
     if request.get("configVersion"):
         payload["configVersion"] = request["configVersion"]
     elif config_version:
@@ -607,6 +651,7 @@ def _normalize_search_request(
 def _build_facet_inner_request(
     request: dict[str, Any],
     dataset_filter_sid: str | None = None,
+    search_fields: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     clean_filters, effective_sid = _resolve_source_filter(request.get("filters"), dataset_filter_sid)
     req: dict[str, Any] = {
@@ -625,6 +670,8 @@ def _build_facet_inner_request(
     for optional_key in ("date_field", "include_descendants", "missing_filters"):
         if optional_key in request and request[optional_key] is not None:
             req[optional_key] = deepcopy(request[optional_key])
+    if search_fields is not None:
+        req["search_fields"] = deepcopy(search_fields)
     return req
 
 def _build_single_facet_wire(
@@ -677,6 +724,7 @@ def sanitize_search_hit(
     pk_disclosed: bool,
     locator: dict[str, Any] | None,
     meta: Mapping[str, Any],
+    score_verified: bool = False,
 ) -> dict[str, Any]:
     if allowed is None:
         out = deepcopy(dict(raw_hit))
@@ -687,26 +735,46 @@ def sanitize_search_hit(
     url_disclosed = prepared.get("url") in allowed
     source_snippet = raw_hit.get("snippet")
     snip = None
+    snippet_proven_disclosed = False
+    snippet_source_col = None
     if isinstance(source_snippet, dict):
         field = source_snippet.get("field")
+        raw_source_col = source_snippet.get("source_column") if isinstance(source_snippet.get("source_column"), str) else None
         sources = [*prepared.get("text", ())]
         if prepared.get("title"):
             sources.append(prepared["title"])
-        # Only the first prepared source can also label a COALESCE fallback.
-        contributors = sources if sources and field == sources[0] else [field]
-        constituents = target.get("snippetSourceFields") or {}
-        redacted_snippet = field not in sources or not all(
-            indexed_field_disclosed(source, allowed, target, meta)
-            # The publisher can explicitly disclose a prepared body without a row field.
-            or ((source == "body" or source in allowed) and source not in constituents
-                and source in target.get("allowSnippetFields", ()))
+        has_proven_source = bool(raw_source_col and raw_source_col in sources)
+        contributors = [raw_source_col] if has_proven_source else (sources if sources and field == sources[0] else [field])
+        valid_field = True if has_proven_source else field in sources
+        redacted_snippet = not valid_field or not all(
+            is_snippet_source_disclosed(source, allowed, target, meta)
             for source in contributors
         )
         if redacted_snippet:
             snip = {"text": "", "highlights": [], "redacted": True}
         else:
-            keys = ("text", "field", "spans", "highlights")
-            snip = {key: deepcopy(source_snippet[key]) for key in keys if key in source_snippet}
+            snippet_proven_disclosed = has_proven_source
+            snippet_source_col = raw_source_col
+            snip_keys = ["text", "field", "spans", "highlights"]
+            if has_proven_source:
+                snip_keys.append("source_column")
+            actual_col = raw_source_col or field
+            offset_col = source_snippet.get("page_offset_column") if isinstance(source_snippet.get("page_offset_column"), str) else None
+            page_offsets = prepared.get("pageOffsets") if isinstance(prepared.get("pageOffsets"), Mapping) else {}
+            expected_offset_col = page_offsets.get(actual_col)
+            page_offset_disclosed = bool(
+                offset_col
+                and expected_offset_col
+                and offset_col == expected_offset_col
+                and (offset_col in allowed or offset_col in target.get("allowPageOffsetColumns", ()))
+            )
+            if page_offset_disclosed:
+                snip_keys.extend(("page", "page_end", "page_offset_column"))
+                if pk_disclosed:
+                    snip_keys.extend(("page_url", "page_end_url"))
+                if url_disclosed:
+                    snip_keys.append("url")
+            snip = {key: deepcopy(source_snippet[key]) for key in snip_keys if key in source_snippet}
 
     facets = raw_hit.get("facets")
     clean_facets = (
@@ -723,6 +791,8 @@ def sanitize_search_hit(
 
     safe_hit: dict[str, Any] = {}
     keys = ["source_id"]
+    if score_verified:
+        keys.append("score")
     title = prepared.get("title")
     if title and indexed_field_disclosed(title, allowed, target, meta) and url_disclosed:
         keys.append("display_truncated")
@@ -730,6 +800,11 @@ def sanitize_search_hit(
         keys.extend(("id", "member_key"))
         if isinstance(raw_hit.get("record"), str):
             keys.append("record")
+        if snippet_proven_disclosed and snippet_source_col and isinstance(source_snippet, dict) and source_snippet.get("field") == snippet_source_col:
+            if isinstance(raw_hit.get("passage_url"), str):
+                keys.append("passage_url")
+            if isinstance(raw_hit.get("passage"), dict):
+                keys.append("passage")
     _copy_display_fields(raw_hit, safe_hit, allowed, target, meta)
     for key in keys:
         if key in raw_hit:
@@ -797,7 +872,7 @@ def sanitize_search_record(
     return safe_out
 
 
-def sanitize_search_results(raw_results, source_id, target_alias, maps, scoped, meta):
+def sanitize_search_results(raw_results, source_id, target_alias, maps, scoped, meta, score_verified: bool = False):
     redacted_hits: list[dict[str, Any]] = []
     allowed = _get_allowed(maps, target_alias, meta) if scoped else None
     for raw_hit in raw_results or ():
@@ -822,7 +897,7 @@ def sanitize_search_results(raw_results, source_id, target_alias, maps, scoped, 
                 "versionId": None,
             }
             redacted_hits.append(sanitize_search_hit(
-                raw_hit, allowed, target, pk_disclosed, locator, meta,
+                raw_hit, allowed, target, pk_disclosed, locator, meta, score_verified=score_verified,
             ))
         else:
             redacted_hits.append(sanitize_search_hit(raw_hit, None, {}, True, None, meta))

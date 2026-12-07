@@ -12,10 +12,11 @@ function stringList(value: unknown): value is string[] {
 export function parseSearchSourceTarget(value: unknown): SearchSourceMapTarget | undefined {
   const entry = typeof value === 'string' ? { dataset: value } : value as SearchSourceMapTarget | null;
   if (typeof entry?.dataset !== 'string' || !entry.dataset.trim()) return undefined;
-  const { keyFields, keyEncoding, snippetSourceFields, allowSnippetFields, directTextFields } = entry;
+  const { keyFields, keyEncoding, snippetSourceFields, allowSnippetFields, allowPageOffsetColumns, directTextFields } = entry;
   if (keyEncoding !== undefined && !['colon', 'hex', 'raw'].includes(keyEncoding)) return undefined;
   if (directTextFields !== undefined && !stringList(directTextFields)) return undefined;
   if (allowSnippetFields !== undefined && !stringList(allowSnippetFields)) return undefined;
+  if (allowPageOffsetColumns !== undefined && !stringList(allowPageOffsetColumns)) return undefined;
   if (keyFields !== undefined && !stringList(keyFields)) return undefined;
   if (snippetSourceFields !== undefined && (!snippetSourceFields || typeof snippetSourceFields !== 'object' ||
       Array.isArray(snippetSourceFields) || !Object.entries(snippetSourceFields).every(([name, columns]) => name.trim() && stringList(columns)))) return undefined;
@@ -27,6 +28,9 @@ export function parseSearchSourceTarget(value: unknown): SearchSourceMapTarget |
     ...(snippetSourceFields !== undefined ? { snippetSourceFields } : {}),
     ...(Array.isArray(allowSnippetFields) ? {
       allowSnippetFields: allowSnippetFields.flatMap((field) => typeof field === 'string' && field.trim() ? [field.trim()] : []),
+    } : {}),
+    ...(Array.isArray(allowPageOffsetColumns) ? {
+      allowPageOffsetColumns: allowPageOffsetColumns.flatMap((col) => typeof col === 'string' && col.trim() ? [col.trim()] : []),
     } : {}),
   };
 }
@@ -59,6 +63,7 @@ export function resolveSearchSources(catalog: Catalog, registrationMap?: unknown
         keyEncoding: target.keyEncoding ?? previous?.keyEncoding,
         directTextFields: [...new Set([...(previous?.directTextFields ?? []), ...(target.directTextFields ?? [])])],
         allowSnippetFields: [...new Set([...(previous?.allowSnippetFields ?? []), ...(target.allowSnippetFields ?? [])])],
+        allowPageOffsetColumns: [...new Set([...(previous?.allowPageOffsetColumns ?? []), ...(target.allowPageOffsetColumns ?? [])])],
         snippetSourceFields: Object.fromEntries(merged),
       });
     }
