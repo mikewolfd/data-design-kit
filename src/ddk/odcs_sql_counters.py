@@ -608,16 +608,23 @@ def compile_relationship_join_metrics_queries(catalog, *, table_schema="outputs"
 
         src_cols_sql = ", ".join(quote_sql_ident(f) for f in src_fields)
         tgt_cols_sql = ", ".join(quote_sql_ident(f) for f in tgt_fields)
-        src_when = source.get("when") if isinstance(source.get("when"), dict) else None
-        tgt_when = target.get("when") if isinstance(target.get("when"), dict) else None
+        from .catalog_access import endpoint_when_predicates
+        src_when_clauses = endpoint_when_predicates(source.get("when"))
+        tgt_when_clauses = endpoint_when_predicates(target.get("when"))
         src_when_pred = (
-            f"{quote_sql_ident(src_when['field'])} = {format_sql_literal(src_when['equals'])}"
-            if src_when and "field" in src_when and "equals" in src_when
+            " AND ".join(
+                f"{quote_sql_ident(c['field'])} = {format_sql_literal(c['equals'])}"
+                for c in src_when_clauses
+            )
+            if src_when_clauses
             else None
         )
         tgt_when_pred = (
-            f"{quote_sql_ident(tgt_when['field'])} = {format_sql_literal(tgt_when['equals'])}"
-            if tgt_when and "field" in tgt_when and "equals" in tgt_when
+            " AND ".join(
+                f"{quote_sql_ident(c['field'])} = {format_sql_literal(c['equals'])}"
+                for c in tgt_when_clauses
+            )
+            if tgt_when_clauses
             else None
         )
         s_where = f" WHERE {src_when_pred}" if src_when_pred else ""

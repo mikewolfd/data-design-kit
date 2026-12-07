@@ -58,6 +58,44 @@ def _read(root, name, maximum):
     return data
 
 
+def _discover_pinned_generation(directory, expected_lock_sha256, max_lock_bytes):
+    """If *directory* is (or points into) a `.generations` store, find an exact lock match."""
+    raw = Path(directory)
+    resolved = raw.resolve(strict=True)
+    gen_roots = []
+    # Case 1: symlink target lives at <store>/.<name>.generations/<gen>/catalog
+    if resolved.name == "catalog" and resolved.parent.parent.name.endswith(".generations"):
+        gen_roots.append(resolved.parent.parent)
+    # Case 2: sibling .<name>.generations next to raw path
+    sibling_gen = raw.parent / f".{raw.name}.generations"
+    if sibling_gen.is_dir() and sibling_gen.resolve() not in {g.resolve() for g in gen_roots}:
+        gen_roots.append(sibling_gen)
+    # Case 3: directory itself is a .generations store or parent containing .*.generations
+    if resolved.name.endswith(".generations") and resolved not in {g.resolve() for g in gen_roots}:
+        gen_roots.append(resolved)
+    for gen_root in gen_roots:
+        try:
+            entries = sorted(gen_root.iterdir())[:64]
+        except OSError:
+            continue
+        for child in entries:
+            if child.is_symlink() or not child.is_dir():
+                continue
+            cand = child / "catalog" if (child / "catalog" / "catalog.lock.json").is_file() else child
+            if cand.is_symlink() or not cand.is_dir():
+                continue
+            lock_path = cand / "catalog.lock.json"
+            if not lock_path.is_file() or lock_path.is_symlink():
+                continue
+            try:
+                body = _read(cand.resolve(strict=True), "catalog.lock.json", max_lock_bytes)
+                if sha256(body).hexdigest() == expected_lock_sha256:
+                    return cand.resolve(strict=True)
+            except (CatalogError, OSError, ValueError):
+                continue
+    return None
+
+
 def load_catalog_artifacts(directory, *, expected_lock_sha256=None, audience=None,
                            max_artifact_bytes=64 << 20, max_total_bytes=128 << 20,
                            max_lock_bytes=2 << 20, max_files=4096):
@@ -70,8 +108,15 @@ def load_catalog_artifacts(directory, *, expected_lock_sha256=None, audience=Non
         _need(type(value) is int and value > 0, "Catalog delivery budgets must be positive integers")
     root = Path(directory).resolve(strict=True)
     _need(root.is_dir(), "Catalog output must be a directory")
-    lock_bytes = _read(root, "catalog.lock.json", min(max_lock_bytes, max_total_bytes))
+    lock_limit = min(max_lock_bytes, max_total_bytes)
+    lock_bytes = _read(root, "catalog.lock.json", lock_limit)
     digest = sha256(lock_bytes).hexdigest()
+    if expected_lock_sha256 is not None and digest != expected_lock_sha256:
+        matched_gen = _discover_pinned_generation(directory, expected_lock_sha256, lock_limit)
+        if matched_gen is not None:
+            root = matched_gen
+            lock_bytes = _read(root, "catalog.lock.json", lock_limit)
+            digest = sha256(lock_bytes).hexdigest()
     _need(expected_lock_sha256 is None or digest == expected_lock_sha256,
           "Catalog lock differs from its selected external pin")
     lock = parse_json(lock_bytes)

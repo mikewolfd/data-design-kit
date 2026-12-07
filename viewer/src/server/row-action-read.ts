@@ -8,6 +8,7 @@ import {
   RowActionDefinition,
   RowActionOutcome,
   StaleContextRefusalError,
+  whenClauses,
 } from '../domain/row-actions';
 import type { CatalogSnapshot, ExactObject, ExactValue, FieldPath, ReadResult } from '../domain/types';
 import type { ExtendedReadRequest } from './access';
@@ -67,6 +68,7 @@ export async function readRowAction(
   { action, boundParams }: { action: RowActionDefinition; boundParams: Record<string, unknown> },
   row: ExactObject,
   read: (input: ExtendedReadRequest) => Promise<ActionRead>,
+  resolvePeer?: (alias: string) => Promise<CatalogSnapshot | undefined>,
 ): Promise<RowActionOutcome | undefined> {
   const scope = { catalogId: snapshot.id, catalogSha256: snapshot.identity.catalogSha256 };
   const sourceBinding = {
@@ -82,8 +84,23 @@ export async function readRowAction(
 
   const rel = snapshot.catalog.relationships.find((item) => item.id === action.relationshipId);
   if (!rel) return refuse('ACTION-RELATIONSHIP-MISSING', 'Choose a disclosed relationship from catalog_browse.');
-  if (rel.target.external || rel.target.catalog || rel.match !== 'equal' || !rel.target.dataset || !rel.target.paths) {
-    return refuse('ACTION-RELATIONSHIP-UNAVAILABLE', 'Only local equality relationships support structured reads.');
+  if (rel.target.external || rel.match !== 'equal' || !rel.target.dataset || !rel.target.paths) {
+    return refuse('ACTION-RELATIONSHIP-UNAVAILABLE', 'Only local or bound-peer equality relationships support structured reads.');
+  }
+  let targetSnapshot = snapshot;
+  let targetScope = scope;
+  let targetReleaseId = sourceBinding.releaseId;
+  if (rel.target.catalog) {
+    const peer = resolvePeer ? await resolvePeer(rel.target.catalog) : undefined;
+    if (!peer) {
+      return refuse(
+        'ACTION-RELATIONSHIP-UNAVAILABLE',
+        `Peer catalog '${rel.target.catalog}' is not registered with a matching lockSha256 in this viewer.`,
+      );
+    }
+    targetSnapshot = peer;
+    targetScope = { catalogId: peer.id, catalogSha256: peer.identity.catalogSha256 };
+    targetReleaseId = undefined;
   }
   if (findDatasetByAliasOrId(snapshot, rel.source.dataset)?.id !== sourceBinding.datasetId) {
     return refuse('ACTION-STALE-CONTEXT', 'The action context does not identify the relationship source dataset.');
@@ -97,7 +114,7 @@ export async function readRowAction(
       sourceFields.some((field) => !field) || targetFields.some((field) => !field)) {
     return refuse('ACTION-RELATIONSHIP-UNAVAILABLE', 'Both endpoints must declare matching top-level key fields.');
   }
-  const sourceChecks = [...sourceFields, ...(rel.source.when ? [rel.source.when.field] : [])]
+  const sourceChecks = [...sourceFields, ...whenClauses(rel.source.when).map((c) => c.field)]
     .map((column): StructuredFilterSpec => ({ column: column!, op: 'eq', value: null }));
   if (enforceReadDisclosure(snapshot, sourceBinding.datasetId, undefined, sourceChecks, undefined).emptyRefusal) {
     return refuse('ACTION-READ-REFUSED', 'The relationship source key is not disclosed.');
@@ -116,12 +133,14 @@ export async function readRowAction(
     }
     filters.push({ column: targetFields[index]!, op: 'eq', value: val });
   }
-  if (rel.target.when) filters.push({ column: rel.target.when.field, op: 'eq', value: rel.target.when.equals });
+  for (const clause of whenClauses(rel.target.when)) {
+    filters.push({ column: clause.field, op: 'eq', value: clause.equals });
+  }
   let binding;
   try {
-    binding = resolveCatalogDatasetBinding(snapshot, {
+    binding = resolveCatalogDatasetBinding(targetSnapshot, {
       datasetRef: rel.target.dataset,
-      releaseId: sourceBinding.releaseId,
+      releaseId: targetReleaseId,
     });
   } catch (error) {
     if (
@@ -135,5 +154,5 @@ export async function readRowAction(
     }
     throw error;
   }
-  return readOutcome(await read({ ...scope, ...binding, filters, limit: 25 }));
+  return readOutcome(await read({ ...targetScope, ...binding, filters, limit: 25 }));
 }

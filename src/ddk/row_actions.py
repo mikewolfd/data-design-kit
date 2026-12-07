@@ -89,13 +89,11 @@ class DiscriminatorMismatchError(RowActionError):
     """Raised when a row fails an endpoint or row-action `when` discriminator predicate."""
 
 
-def _validate_when_spec(when: Mapping[str, Any] | None, *, label: str = "when") -> dict[str, Any] | None:
-    if when is None:
-        return None
-    if not isinstance(when, Mapping) or set(when.keys()) != {"field", "equals"}:
+def _validate_when_clause(clause: Any, *, label: str) -> dict[str, Any]:
+    if not isinstance(clause, Mapping) or set(clause.keys()) != {"field", "equals"}:
         raise RowActionError("ACTION-WHEN-INVALID", f"{label} must be a mapping with exact keys 'field' and 'equals'.")
-    field_name = when["field"]
-    equals_val = when["equals"]
+    field_name = clause["field"]
+    equals_val = clause["equals"]
     if not isinstance(field_name, str) or not field_name.strip():
         raise RowActionError("ACTION-WHEN-INVALID", f"{label}.field must be a non-empty string.")
     if not isinstance(equals_val, (str, int, bool)):
@@ -103,15 +101,37 @@ def _validate_when_spec(when: Mapping[str, Any] | None, *, label: str = "when") 
     return {"field": field_name, "equals": equals_val}
 
 
+def _validate_when_spec(when: Mapping[str, Any] | None, *, label: str = "when") -> dict[str, Any] | None:
+    if when is None:
+        return None
+    if isinstance(when, Mapping) and set(when.keys()) == {"all"}:
+        raw_all = when["all"]
+        if not isinstance(raw_all, (list, tuple)) or not raw_all:
+            raise RowActionError("ACTION-WHEN-INVALID", f"{label}.all must be a non-empty list of clauses.")
+        clauses = [_validate_when_clause(c, label=f"{label}.all[{i}]") for i, c in enumerate(raw_all)]
+        seen: set[str] = set()
+        for c in clauses:
+            if c["field"] in seen:
+                raise RowActionError("ACTION-WHEN-INVALID", f"{label}.all repeats field {c['field']!r}.")
+            seen.add(c["field"])
+        return {"all": clauses}
+    return _validate_when_clause(when, label=label)
+
+
 def row_matches_when(row: Mapping[str, Any], when: Mapping[str, Any] | None) -> bool:
     """Return True when *row* matches the optional endpoint discriminator ``when``."""
     if not when:
         return True
-    val = row.get(when["field"])
-    expected = when["equals"]
-    if isinstance(expected, bool) or isinstance(val, bool):
-        return type(val) is type(expected) and val == expected
-    return val == expected
+    clauses = when["all"] if isinstance(when, Mapping) and "all" in when else (when,)
+    for clause in clauses:
+        val = row.get(clause["field"])
+        expected = clause["equals"]
+        if isinstance(expected, bool) or isinstance(val, bool):
+            if not (type(val) is type(expected) and val == expected):
+                return False
+        elif val != expected:
+            return False
+    return True
 
 
 # ---------------------------------------------------------------------------
