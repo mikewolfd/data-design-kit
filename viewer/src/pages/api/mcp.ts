@@ -769,15 +769,21 @@ export const MCP_SEARCH_TOOLS = [
   {
     name: 'catalog_search',
     description:
-      'Execute BM25 / exact-phrase / identifier / hybrid full-text search via SereneDB (spicyengine), returning ranked snippets and disclosed compound-key record locators.',
+      'Execute BM25 / exact-phrase / identifier / hybrid / cross-catalog RRF full-text search via SereneDB (spicyengine), returning ranked snippets and disclosed compound-key record locators.',
     inputSchema: {
       type: 'object' as const,
-      required: ['catalogId'],
       properties: {
         catalogId: {
           type: 'string',
           pattern: '\\S',
-          description: 'Required Viewer registration ID or canonical catalog ID.',
+          description: 'Viewer registration ID or canonical catalog ID (supply either catalogId or catalogIds, not both).',
+        },
+        catalogIds: {
+          oneOf: [
+            { const: 'all' },
+            { type: 'array', items: { type: 'string', pattern: '\\S' }, minItems: 1, maxItems: 16 },
+          ],
+          description: 'Cross-catalog search scope: "all" or 1 to 16 catalog IDs (mutually exclusive with catalogId).',
         },
         dataset: { type: 'string' },
         query: { type: 'string' },
@@ -791,6 +797,17 @@ export const MCP_SEARCH_TOOLS = [
         date_to: { type: ['string', 'null'] },
         date_field: { type: 'string' },
         filters: { type: 'object' },
+        filters_all: {
+          type: 'object',
+          description: 'Facet filter map requiring every listed value to match (AND semantics), e.g. cited_reference.',
+        },
+        citation_roles: {
+          type: 'array',
+          items: { type: 'string', enum: ['defining', 'value', 'amending', 'guard'] },
+          minItems: 1,
+          maxItems: 4,
+          description: 'Optional semantic citation roles to prioritize when filtering by cited_reference.',
+        },
         configVersion: { type: ['string', 'null'] },
       },
       additionalProperties: false,
@@ -1071,20 +1088,122 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
             503,
           );
         }
-        const rawCatalogId = typeof args.catalogId === 'string' ? args.catalogId.trim() : '';
-        if (!rawCatalogId) {
+        const hasCatalogId = args.catalogId !== undefined;
+        const hasCatalogIds = args.catalogIds !== undefined;
+        if (hasCatalogId && hasCatalogIds) {
           throw new ViewerError(
             'invalid_search_request',
-            'catalogId is required for catalog_search.',
+            'Specify either catalogId or catalogIds, not both.',
             400,
           );
         }
-        const resolved = await resolveCatalogSnapshot(deps, rawCatalogId);
-        const targetSnap = resolved.snapshot ?? (await deps.store.snapshot(rawCatalogId));
-        toolOutput = await withSearchReadFallback(targetSnap, args.dataset, () => deps.searchEngine!.search(args as SereneDbSearchRequestInput, {
-          snapshot: targetSnap,
-          audience: targetSnap.audience,
-        }));
+        if (!hasCatalogId && !hasCatalogIds) {
+          throw new ViewerError(
+            'invalid_search_request',
+            'catalog_search requires either catalogId or catalogIds.',
+            400,
+          );
+        }
+        if (hasCatalogIds) {
+          if (!deps.searchEngine.searchAll) {
+            throw new ViewerError('search_error', 'Cross-catalog search is unavailable on this engine.', 501);
+          }
+          const rawIds = args.catalogIds;
+          const snapshots: CatalogSnapshot[] = [];
+          const preSkipped: Array<{ catalogId: string; reason: string }> = [];
+          let explicitCatalogIds = false;
+          if (rawIds === 'all') {
+            const listed = await deps.store.list(deps.signal);
+            const entries = (Array.isArray(listed) ? listed : listed?.catalogs ?? []).slice(0, 16);
+            const settled = await Promise.allSettled(
+              entries.map((entry: any) => deps.store.snapshot(entry.id, deps.signal)),
+            );
+            const busyRetries: string[] = [];
+            settled.forEach((res, idx) => {
+              const id = entries[idx]!.id;
+              if (res.status === 'fulfilled') snapshots.push(res.value);
+              else if (isHttpErrorLike(res.reason) && res.reason.code === 'server_busy') busyRetries.push(id);
+              else preSkipped.push({ catalogId: id, reason: 'snapshot_unavailable' });
+            });
+            for (const id of busyRetries) {
+              try {
+                snapshots.push(await deps.store.snapshot(id, deps.signal));
+              } catch {
+                preSkipped.push({ catalogId: id, reason: 'snapshot_unavailable' });
+              }
+            }
+            if (snapshots.length === 0) {
+              throw new ViewerError(
+                entries.length > 0 ? 'catalog_unavailable' : 'search_not_indexed',
+                entries.length > 0
+                  ? 'No registered catalogs could be loaded for cross-catalog search.'
+                  : 'No searchable catalogs are registered.',
+                entries.length > 0 ? 503 : 400,
+              );
+            }
+          } else if (Array.isArray(rawIds) && rawIds.length >= 1 && rawIds.length <= 16) {
+            explicitCatalogIds = true;
+            const seen = new Set<string>();
+            for (const item of rawIds) {
+              if (typeof item !== 'string' || !item.trim()) {
+                throw new ViewerError(
+                  'invalid_search_request',
+                  'Each entry in catalogIds must be a non-empty string.',
+                  400,
+                );
+              }
+              const trimmed = item.trim();
+              if (seen.has(trimmed)) {
+                throw new ViewerError(
+                  'invalid_search_request',
+                  `Duplicate catalogId '${trimmed}' in catalogIds.`,
+                  400,
+                );
+              }
+              seen.add(trimmed);
+              const resolved = await resolveCatalogSnapshot(deps, trimmed);
+              const snap = resolved.snapshot ?? (await deps.store.snapshot(trimmed, deps.signal));
+              snapshots.push(snap);
+            }
+          } else {
+            throw new ViewerError(
+              'invalid_search_request',
+              'catalogIds must be "all" or an array of 1 to 16 catalog IDs.',
+              400,
+            );
+          }
+          const searchOut = await deps.searchEngine.searchAll(args as SereneDbSearchRequestInput, {
+            snapshots,
+            explicitCatalogIds,
+            signal: deps.signal,
+          });
+          toolOutput =
+            preSkipped.length > 0
+              ? {
+                  ...searchOut,
+                  skippedCatalogs: [
+                    ...preSkipped,
+                    ...(Array.isArray(searchOut.skippedCatalogs) ? searchOut.skippedCatalogs : []),
+                  ],
+                }
+              : searchOut;
+        } else {
+          const rawCatalogId = typeof args.catalogId === 'string' ? args.catalogId.trim() : '';
+          if (!rawCatalogId) {
+            throw new ViewerError(
+              'invalid_search_request',
+              'catalogId is required for catalog_search.',
+              400,
+            );
+          }
+          const resolved = await resolveCatalogSnapshot(deps, rawCatalogId);
+          const targetSnap = resolved.snapshot ?? (await deps.store.snapshot(rawCatalogId));
+          toolOutput = await withSearchReadFallback(targetSnap, args.dataset, () => deps.searchEngine!.search(args as SereneDbSearchRequestInput, {
+            snapshot: targetSnap,
+            audience: targetSnap.audience,
+            signal: deps.signal,
+          }));
+        }
       } else if (toolName === 'catalog_facets') {
         if (!deps.searchEngine?.isConfigured()) {
           throw new ViewerError(

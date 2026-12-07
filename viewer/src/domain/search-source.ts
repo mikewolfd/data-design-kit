@@ -3,6 +3,9 @@ import type { Catalog, CatalogAudience, CatalogSnapshot, SearchSourceMapTarget }
 /** Native spicyengine source IDs and prepared-field wire names use this grammar. */
 export const SOURCE_ID_RE = /^[a-z][a-z0-9_-]{0,63}(?![\s\S])/;
 
+/** Native spicyengine collection names use this grammar (strict TS/Python parity). */
+export const COLLECTION_NAME_RE = /^[a-z][a-z0-9_-]{0,43}(?![\s\S])/;
+
 export const SEARCH_SOURCE_MAP = 'urn:ddk:search:source-map';
 
 function stringList(value: unknown): value is string[] {

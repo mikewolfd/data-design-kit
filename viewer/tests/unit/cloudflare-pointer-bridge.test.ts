@@ -96,12 +96,13 @@ async function buildPointerBundleFixtures(
   return { files, catalogSha, lockSha, manifestSha };
 }
 
-test('the edge cache keeps three small snapshots and admits an oversized snapshot by itself', async () => {
-  const ids = ['first', 'second', 'third', 'oversized'];
+test('the edge cache keeps six small snapshots and admits an oversized snapshot by itself', async () => {
+  const ids = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'oversized'];
   const files = new Map<string, Uint8Array>();
   const registrations = [];
   for (const id of ids) {
-    const fixture = await buildPointerBundleFixtures(id, id, id, id === 'oversized' ? 12 * 1024 * 1024 : 0);
+    const padBytes = id === 'oversized' ? 16 * 1024 * 1024 - 4096 : 0;
+    const fixture = await buildPointerBundleFixtures(id, id, id, padBytes);
     for (const [path, bytes] of fixture.files) files.set(path, bytes);
     registrations.push({ id, prefix: `${id}/catalog`, lockSha256: fixture.lockSha });
   }
@@ -114,8 +115,9 @@ test('the edge cache keeps three small snapshots and admits an oversized snapsho
   }), registrations);
 
   const first = await service.snapshot('first');
-  await service.snapshot('second');
-  await service.snapshot('third');
+  for (const id of ['second', 'third', 'fourth', 'fifth', 'sixth']) {
+    await service.snapshot(id);
+  }
   assert.equal(await service.snapshot('first'), first);
 
   const oversized = await service.snapshot('oversized');

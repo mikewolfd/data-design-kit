@@ -570,7 +570,11 @@ class CatalogMcpServer:
                 audience=self.audience,
             )
             requested_cat = args.get("catalogId")
-            if "catalogId" in args:
+            has_cat_id = "catalogId" in args
+            has_cat_ids = "catalogIds" in args
+            if name == "catalog_search" and has_cat_id and has_cat_ids:
+                raise CatalogError("CATALOG-MCP-ARGUMENTS", "Specify either catalogId or catalogIds, not both.")
+            if has_cat_id:
                 if not isinstance(requested_cat, str) or not requested_cat.strip():
                     raise CatalogError("CATALOG-MCP-ARGUMENTS", f"{name} 'catalogId' must be a nonblank string.")
                 trimmed_cat = requested_cat.strip()
@@ -579,6 +583,25 @@ class CatalogMcpServer:
                         "CATALOG-NOT-FOUND",
                         f"Catalog {trimmed_cat!r} is not loaded on this MCP server ({captured.catalog.get('id')!r}).",
                     )
+            if name == "catalog_search" and has_cat_ids:
+                raw_ids = args["catalogIds"]
+                if raw_ids != "all":
+                    if (
+                        not isinstance(raw_ids, list)
+                        or not (1 <= len(raw_ids) <= 16)
+                        or any(not isinstance(item, str) or not item.strip() for item in raw_ids)
+                    ):
+                        raise CatalogError(
+                            "CATALOG-MCP-ARGUMENTS",
+                            "catalog_search 'catalogIds' must be 'all' or a non-empty list of 1 to 16 nonblank strings.",
+                        )
+                    for item in raw_ids:
+                        if item.strip() != captured.catalog.get("id"):
+                            raise CatalogError(
+                                "CATALOG-NOT-FOUND",
+                                f"Catalog {item.strip()!r} is not loaded on this MCP server ({captured.catalog.get('id')!r}).",
+                            )
+                args = {k: v for k, v in args.items() if k != "catalogIds"}
             eff_audience = self.audience or captured.catalog.get("audience", "public")
             if name == "catalog_search":
                 return self.search_engine.search(args, catalog=captured.catalog, audience=eff_audience)

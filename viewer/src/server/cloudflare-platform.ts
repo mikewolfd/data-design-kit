@@ -2,7 +2,12 @@ import { prepareRowAction, readRowAction } from './row-action-read';
 import { RowActionOutcome } from '../domain/row-actions';
 import { catalogRouteMetadata } from './catalog-routes';
 import { enforceReadDisclosure, omitExactColumns, projectExactRowByFieldPaths } from './read-disclosure';
-import { parseSearchSourceTarget, resolveEffectiveSearchSources, SOURCE_ID_RE } from '../domain/search-source';
+import {
+  COLLECTION_NAME_RE,
+  parseSearchSourceTarget,
+  resolveEffectiveSearchSources,
+  SOURCE_ID_RE,
+} from '../domain/search-source';
 import { isObject, parseMetadata } from '../domain/exact';
 import type {
   Catalog,
@@ -46,9 +51,10 @@ const ASSEMBLY_EXT = 'urn:ddk:catalog:assembly';
 const OUTPUT_MANIFEST_EXT = 'urn:ddk:catalog:output-set';
 const DDK_VIEWER_USER_AGENT = 'ddk-viewer/0.1';
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
-// Unlike LIMITS.parsedCatalogs (2), keep all three live registrations so /api/ontology avoids repeated eviction.
-const EDGE_PARSED_CATALOGS = 3;
-const EDGE_RETAINED_BYTES = 12 * 1024 * 1024;
+// Keep 4+ live registrations resident (CT, SpicyGov, CivicTechDC, SpicyEntities, plus headroom)
+// so /api/ontology and cross-catalog search avoid thrash-evicting active catalogs.
+const EDGE_PARSED_CATALOGS = 6;
+const EDGE_RETAINED_BYTES = 16 * 1024 * 1024;
 
 function edgeReadDeadlineMs(): number {
   const raw = Number((globalThis as any).process?.env?.DDK_EDGE_READ_DEADLINE_MS);
@@ -74,6 +80,7 @@ export interface CloudflareCatalogRegistrationConfig {
   navigationLabel?: string;
   navigationDescription?: string;
   audience?: CatalogAudience;
+  searchCollection?: string;
   searchSourceMap?: Record<string, string | SearchSourceMapTarget>;
   allowInsecureRemoteHttp?: boolean;
 }
@@ -139,6 +146,17 @@ function validateRegistrationConfig(reg: CloudflareCatalogRegistrationConfig): C
     }
     publicBaseUrl = reg.publicBaseUrl.trim().replace(/\/+$/, '');
   }
+  let searchCollection: string | undefined;
+  if (reg.searchCollection !== undefined) {
+    if (typeof reg.searchCollection !== 'string' || !COLLECTION_NAME_RE.test(reg.searchCollection)) {
+      throw new EdgeViewerError(
+        'invalid_config',
+        `Catalog registration '${id}' has invalid searchCollection; must match /^[a-z][a-z0-9_-]{0,43}$/.`,
+        500,
+      );
+    }
+    searchCollection = reg.searchCollection;
+  }
   return {
     ...reg,
     id,
@@ -147,6 +165,7 @@ function validateRegistrationConfig(reg: CloudflareCatalogRegistrationConfig): C
     lockSha256,
     pointerKey,
     publicBaseUrl,
+    ...(searchCollection ? { searchCollection } : {}),
     searchSourceMap: normalizeSearchSourceMap(reg.searchSourceMap),
     ...(reg.allowInsecureRemoteHttp === true ? { allowInsecureRemoteHttp: true } : {}),
   };
@@ -320,6 +339,11 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       .map((reg) => {
         const cached = this.cache.get(reg.id)?.snapshot;
         const catalogId = this.canonicalCatalogIds.get(reg.id) ?? reg.catalogId;
+        const configuredSearchHint = Boolean(
+          this.searchConfigured &&
+            reg.searchSourceMap &&
+            Object.keys(reg.searchSourceMap).length > 0,
+        );
         return {
           id: reg.id,
           ...(catalogId ? { catalogId } : {}),
@@ -331,7 +355,12 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
           mode: 'application' as const,
           audience: cached?.audience ?? reg.audience ?? this.defaultAudience,
           admission: cached ? ('admitted' as const) : ('not_loaded' as const),
-          ...(cached ? catalogRouteMetadata(cached) : {}),
+          ...(reg.searchCollection ? { searchCollection: reg.searchCollection } : {}),
+          ...(cached
+            ? catalogRouteMetadata(cached)
+            : configuredSearchHint
+              ? { capabilities: { search: true } }
+              : {}),
         };
       });
     return { catalogs, unavailable: [] };
@@ -569,6 +598,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         rowActionKinds: ['inspect_row', 'follow_relationship'],
       },
       definitions: (ext[ASSEMBLY_EXT]?.datasetDefinitions ?? {}) as Record<string, CatalogField>,
+      ...(reg.searchCollection ? { searchCollection: reg.searchCollection } : {}),
       ...(searchSourceMap ? { searchSourceMap } : {}),
       ...(sourceGaps ? { sourceGaps } : {}),
       ...(availabilitySummaries ? { availabilitySummaries } : {}),
@@ -966,8 +996,48 @@ export function parseCloudflareRegistrations(env?: CloudflareWorkerEnv): Cloudfl
       navigationLabel: item?.navigationLabel ? String(item.navigationLabel) : undefined,
       navigationDescription: item?.navigationDescription ? String(item.navigationDescription) : undefined,
       audience: item?.audience === 'local' ? 'local' : 'public',
+      ...(item?.searchCollection !== undefined ? { searchCollection: item.searchCollection } : {}),
       searchSourceMap: item?.searchSourceMap,
       ...(item?.allowInsecureRemoteHttp === true ? { allowInsecureRemoteHttp: true } : {}),
     }),
   );
+}
+
+/** Canonical SpicyEntities remote-pointer registration shape for multi-collection DDK deployments. */
+export function createSpicyEntitiesRegistration(
+  overrides: Partial<CloudflareCatalogRegistrationConfig> = {},
+): CloudflareCatalogRegistrationConfig {
+  return validateRegistrationConfig({
+    id: 'spicyentities',
+    catalogId: 'urn:spicyentities:catalog:public',
+    prefix: '',
+    publicBaseUrl: 'https://data.spicygov.ai',
+    pointerKey: 'ddk-catalogs/spicyentities/current.json',
+    navigationLabel: 'SpicyEntities',
+    navigationDescription:
+      'Publishable federal officials, agencies, contractors, SEC issuers, FEC committees, and institutional relationships.',
+    audience: 'public',
+    searchCollection: 'spicy_entities',
+    searchSourceMap: {
+      organizations: {
+        dataset: 'organizations',
+        keyFields: ['org_id'],
+        keyEncoding: 'raw',
+        directTextFields: ['canonical_name'],
+      },
+      entity_labels: {
+        dataset: 'entity-labels',
+        keyFields: ['entity_id', 'label_kind', 'label', 'tenure'],
+        keyEncoding: 'colon',
+        directTextFields: ['label'],
+      },
+      people: {
+        dataset: 'people',
+        keyFields: ['person_id'],
+        keyEncoding: 'raw',
+        directTextFields: ['canonical_name'],
+      },
+    },
+    ...overrides,
+  });
 }

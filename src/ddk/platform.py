@@ -62,7 +62,7 @@ class IcebergCatalogPort(Protocol):
 class SearchEnginePort(Protocol):
     """Port for full-text / BM25 + hybrid search (default: SereneDB / ``spicyengine``)."""
 
-    def catalogs(self) -> dict[str, Any]: ...
+    def catalogs(self, *, collection: str | None = None) -> dict[str, Any]: ...
 
     def search(
         self,
@@ -70,6 +70,7 @@ class SearchEnginePort(Protocol):
         *,
         catalog: dict[str, Any] | None = None,
         audience: str = "public",
+        collection: str | None = None,
     ) -> dict[str, Any]: ...
 
     def facets(
@@ -78,6 +79,7 @@ class SearchEnginePort(Protocol):
         *,
         catalog: dict[str, Any] | None = None,
         audience: str = "public",
+        collection: str | None = None,
     ) -> dict[str, Any]: ...
 
     def record(
@@ -86,6 +88,7 @@ class SearchEnginePort(Protocol):
         *,
         catalog: dict[str, Any] | None = None,
         audience: str = "public",
+        collection: str | None = None,
     ) -> dict[str, Any]: ...
 
 

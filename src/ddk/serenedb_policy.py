@@ -2,14 +2,102 @@
 
 from collections.abc import Mapping
 from copy import deepcopy
+import math
 import re
 from typing import Any
 
 from .catalog_access import CatalogError, _encode_exact_json_value, is_binary_field, project_record_by_field_paths, row_identity_names
 from .catalog_query import column_use, defined_column_kind, disclosed_dataset_field_paths
 
-_SOURCE_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
+_SOURCE_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}\Z")
+COLLECTION_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,43}\Z")
+_COLLECTION_NAME_RE = COLLECTION_NAME_RE
 SEARCH_SOURCE_MAP = "urn:ddk:search:source-map"
+SEARCH_COLLECTION_EXT = "urn:ddk:search:collection"
+CITATION_ROLE_TIERS = ("defining", "value", "amending", "guard")
+_CITATION_ROLE_SET = frozenset(CITATION_ROLE_TIERS)
+_CITATION_TIER_SET = frozenset((*CITATION_ROLE_TIERS, "reference"))
+
+
+def validate_collection_name(value: Any) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not COLLECTION_NAME_RE.fullmatch(value):
+        raise CatalogError(
+            "CATALOG-SEARCH-ARGUMENTS",
+            "Search collection name must match /^[a-z][a-z0-9_-]{0,43}$/.",
+        )
+    return value
+
+
+def resolve_collection(
+    request: Mapping[str, Any] | None,
+    catalog: Mapping[str, Any] | None = None,
+    explicit_collection: str | None = None,
+) -> str | None:
+    req_col = validate_collection_name((request or {}).get("collection"))
+    arg_col = validate_collection_name(explicit_collection)
+    if req_col and arg_col and req_col != arg_col:
+        raise CatalogError(
+            "CATALOG-SEARCH-ARGUMENTS",
+            f"Conflicting search collection {req_col!r} vs {arg_col!r}.",
+        )
+    raw_cat_col = None
+    if isinstance(catalog, Mapping):
+        raw_cat_col = catalog.get("searchCollection")
+        if raw_cat_col is None:
+            raw_cat_col = (catalog.get("extensions") or {}).get(SEARCH_COLLECTION_EXT)
+    cat_col = validate_collection_name(raw_cat_col)
+    chosen = arg_col or req_col
+    if cat_col and chosen and chosen != cat_col:
+        raise CatalogError(
+            "CATALOG-SEARCH-ARGUMENTS",
+            f"Conflicting search collection {chosen!r} for catalog collection {cat_col!r}.",
+        )
+    return chosen or cat_col
+
+
+def normalize_filters_all(raw: Any) -> dict[str, list[str]] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise CatalogError("CATALOG-SEARCH-ARGUMENTS", "Search filters_all must be an object when supplied.")
+    out: dict[str, list[str]] = {}
+    for key, val in raw.items():
+        if key == "source_id":
+            raise CatalogError(
+                "CATALOG-SEARCH-ARGUMENTS",
+                "filters_all cannot specify source_id; use dataset or filters.source_id.",
+            )
+        if not isinstance(key, str) or not isinstance(val, list) or not all(isinstance(item, str) for item in val):
+            raise CatalogError(
+                "CATALOG-SEARCH-ARGUMENTS",
+                f"filters_all.{key} must be an array of strings.",
+            )
+        out[key] = list(val)
+    return out
+
+
+def normalize_citation_roles(raw: Any) -> list[str] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, list) or not raw:
+        raise CatalogError(
+            "CATALOG-SEARCH-ARGUMENTS",
+            "citation_roles must be a non-empty array of defining, value, amending, or guard.",
+        )
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, str) or item not in _CITATION_ROLE_SET:
+            raise CatalogError(
+                "CATALOG-SEARCH-ARGUMENTS",
+                f"Invalid citation_role {item!r}; expected defining, value, amending, or guard.",
+            )
+        if item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out
 
 
 def normalize_search_sort(raw_sort: Any) -> str:
@@ -151,6 +239,9 @@ def validate_catalog_metadata(status: int, data: Any) -> dict[str, Any]:
     if (status != 200 or not isinstance(data, dict) or not isinstance(data.get("configVersion"), str)
             or not re.fullmatch(r"[0-9a-f]{64}", data["configVersion"])):
         raise invalid()
+    if "collection" in data and data["collection"] is not None:
+        if not isinstance(data["collection"], str) or not COLLECTION_NAME_RE.fullmatch(data["collection"]):
+            raise invalid()
 
     def fields(key):
         items = data.get(key)
@@ -176,7 +267,9 @@ def validate_catalog_metadata(status: int, data: Any) -> dict[str, Any]:
     if (not isinstance(prepared, dict) or not isinstance(prepared.get("text"), list)
             or not all(nonblank(item) for item in prepared["text"])
             or any(key not in prepared or (prepared[key] is not None and not isinstance(prepared[key], str))
-                   for key in ("key", "title", "url", "identifiers", "date_default"))):
+                   for key in ("key", "title", "url", "identifiers", "date_default"))
+            or ("citation_roles" in prepared and prepared["citation_roles"] is not None
+                and not isinstance(prepared["citation_roles"], str))):
         raise invalid()
     if prepared["key"] != "member_key" or (prepared["date_default"] is not None
                 and not any(field["name"] == prepared["date_default"] for field in date_fields)):
@@ -195,12 +288,21 @@ def validate_catalog_metadata(status: int, data: Any) -> dict[str, Any]:
         for labels in facet_labels.values()
     ):
         raise invalid()
+    optional_lists: dict[str, list[str]] = {}
+    for opt_key in ("citedReferenceCoverage", "citedReferenceKinds", "citationRoles"):
+        if opt_key in data and data[opt_key] is not None:
+            val = data[opt_key]
+            if not isinstance(val, list) or not all(nonblank(item) for item in val):
+                raise invalid()
+            optional_lists[opt_key] = list(val)
     return {
+        **({"collection": data["collection"]} if isinstance(data.get("collection"), str) else {}),
         "configVersion": data["configVersion"],
         "filterFields": filter_fields,
         "dateFields": date_fields,
         "facetLabels": facet_labels,
         "preparedFields": prepared,
+        **optional_lists,
     }
 
 
@@ -382,6 +484,9 @@ def _get_allowed(maps, alias, meta=None):
     ident_col = prepared.get("identifiers")
     if isinstance(ident_col, str) and ident_col and ident_col not in native_kinds:
         native_kinds[ident_col] = "scalar" if prepared.get("identifiersKind") == "scalar" else "scalar-list"
+    roles_col = prepared.get("citation_roles")
+    if isinstance(roles_col, str) and roles_col and roles_col not in native_kinds:
+        native_kinds[roles_col] = "scalar-list"
     for column, kind in native_kinds.items():
         if column_use(paths, column, kind) == "whole":
             allowed.add(column)
@@ -414,11 +519,24 @@ def _resolve_date_column(field_name: str | None, meta: Mapping[str, Any]) -> str
         None,
     )
 
+def is_citation_role_disclosed(allowed: set[str] | None, meta: Mapping[str, Any]) -> bool:
+    if allowed is None:
+        return True
+    if not _is_single_field_allowed("cited_reference", allowed, "filter", meta):
+        return False
+    roles_col = (meta.get("preparedFields") or {}).get("citation_roles")
+    if isinstance(roles_col, str) and roles_col and roles_col not in allowed:
+        return False
+    return True
+
+
 def validate_predicates_against_allowed(
     request: Mapping[str, Any],
     allowed: set[str] | None,
     meta: Mapping[str, Any],
 ) -> None:
+    filters_all = normalize_filters_all(request.get("filters_all")) if "filters_all" in request else None
+    citation_roles = normalize_citation_roles(request.get("citation_roles")) if "citation_roles" in request else None
     date_field = request.get("date_field")
     if date_field is not None and (meta or allowed is not None) and not _date_column_allowed(
         _resolve_date_column(date_field, meta), allowed,
@@ -440,6 +558,18 @@ def validate_predicates_against_allowed(
                     "CATALOG-SEARCH-ARGUMENTS",
                     f"Filter field {key!r} is not disclosed in this catalog view.",
                 )
+    if filters_all is not None:
+        for key in filters_all.keys():
+            if not _is_single_field_allowed(key, allowed, "filter", meta):
+                raise CatalogError(
+                    "CATALOG-SEARCH-ARGUMENTS",
+                    f"Filter field {key!r} in filters_all is not disclosed in this catalog view.",
+                )
+    if citation_roles is not None and not is_citation_role_disclosed(allowed, meta):
+        raise CatalogError(
+            "CATALOG-SEARCH-ARGUMENTS",
+            "Citation role filtering requires a disclosed cited_reference field in this catalog view.",
+        )
     missing = request.get("missing_filters")
     if isinstance(missing, (list, tuple)):
         for field_name in missing:
@@ -618,6 +748,7 @@ def _normalize_search_request(
     dataset_filter_sid: str | None = None,
     config_version: str | None = None,
     search_fields: dict[str, Any] | None = None,
+    collection: str | None = None,
 ) -> dict[str, Any]:
     raw_limit = request.get("limit", 25)
     if isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or not (1 <= raw_limit <= 50):
@@ -628,8 +759,12 @@ def _normalize_search_request(
     if raw_page * raw_limit > 1000:
         raise CatalogError("CATALOG-SEARCH-ARGUMENTS", "Search window page * limit cannot exceed 1000.")
 
+    valid_collection = validate_collection_name(collection)
     clean_filters, effective_sid = _resolve_source_filter(request.get("filters"), dataset_filter_sid)
+    filters_all = normalize_filters_all(request.get("filters_all")) if "filters_all" in request else None
+    citation_roles = normalize_citation_roles(request.get("citation_roles")) if "citation_roles" in request else None
     payload: dict[str, Any] = {
+        **({"collection": valid_collection} if valid_collection else {}),
         "query": str(request.get("query") or ""),
         "limit": raw_limit,
         "page": raw_page,
@@ -640,6 +775,10 @@ def _normalize_search_request(
         "date_to": request.get("date_to"),
         "filters": clean_filters,
     }
+    if filters_all:
+        payload["filters_all"] = filters_all
+    if citation_roles:
+        payload["citation_roles"] = citation_roles
     if effective_sid:
         payload["source_id"] = effective_sid
     raw_identifier = request.get("identifier")
@@ -662,6 +801,8 @@ def _build_facet_inner_request(
     search_fields: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     clean_filters, effective_sid = _resolve_source_filter(request.get("filters"), dataset_filter_sid)
+    filters_all = normalize_filters_all(request.get("filters_all")) if "filters_all" in request else None
+    citation_roles = normalize_citation_roles(request.get("citation_roles")) if "citation_roles" in request else None
     req: dict[str, Any] = {
         "query": str(request.get("query") or ""),
         "must": [str(item) for item in (request.get("must") or ())],
@@ -670,6 +811,10 @@ def _build_facet_inner_request(
         "date_to": request.get("date_to"),
         "filters": clean_filters,
     }
+    if filters_all:
+        req["filters_all"] = filters_all
+    if citation_roles:
+        req["citation_roles"] = citation_roles
     if effective_sid:
         req["source_id"] = effective_sid
     raw_identifier = request.get("identifier")
@@ -687,11 +832,14 @@ def _build_single_facet_wire(
     inner_request: dict[str, Any],
     request: dict[str, Any],
     config_version: str | None = None,
+    collection: str | None = None,
 ) -> dict[str, Any]:
     raw_limit = request.get("limit", 25)
     if isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or raw_limit < 1:
         raise CatalogError("CATALOG-SEARCH-ARGUMENTS", "Facet limit must be an integer >= 1.")
+    valid_collection = validate_collection_name(collection)
     wire: dict[str, Any] = {
+        **({"collection": valid_collection} if valid_collection else {}),
         "field": field,
         "request": inner_request,
         "limit": min(raw_limit, 50),
@@ -704,6 +852,28 @@ def _build_single_facet_wire(
         wire["after"] = after
     if request.get("include_values") is not None:
         wire["include_values"] = bool(request["include_values"])
+    if config_version:
+        wire["configVersion"] = config_version
+    return wire
+
+
+def _build_batch_facet_wire(
+    fields: list[str],
+    inner_request: dict[str, Any],
+    request: dict[str, Any],
+    config_version: str | None = None,
+    collection: str | None = None,
+) -> dict[str, Any]:
+    raw_limit = request.get("limit", 25)
+    if isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or raw_limit < 1:
+        raise CatalogError("CATALOG-SEARCH-ARGUMENTS", "Facet limit must be an integer >= 1.")
+    valid_collection = validate_collection_name(collection)
+    wire: dict[str, Any] = {
+        **({"collection": valid_collection} if valid_collection else {}),
+        "fields": list(fields),
+        "request": inner_request,
+        "limit": min(raw_limit, 50),
+    }
     if config_version:
         wire["configVersion"] = config_version
     return wire
@@ -799,8 +969,30 @@ def sanitize_search_hit(
 
     safe_hit: dict[str, Any] = {}
     keys = ["source_id"]
+    raw_col = raw_hit.get("collection")
+    if isinstance(raw_col, str) and COLLECTION_NAME_RE.fullmatch(raw_col):
+        keys.append("collection")
     if score_verified:
         keys.append("score")
+        raw_rrf = raw_hit.get("rrf_score")
+        if (isinstance(raw_rrf, (int, float)) and not isinstance(raw_rrf, bool) and math.isfinite(raw_rrf)):
+            keys.append("rrf_score")
+        elif isinstance(raw_rrf, str) and raw_rrf.strip():
+            try:
+                if math.isfinite(float(raw_rrf)):
+                    keys.append("rrf_score")
+            except ValueError:
+                pass
+        raw_branch_rank = raw_hit.get("branch_rank")
+        if isinstance(raw_branch_rank, int) and not isinstance(raw_branch_rank, bool) and raw_branch_rank >= 1:
+            keys.append("branch_rank")
+        if is_citation_role_disclosed(allowed, meta):
+            raw_cit_rank = raw_hit.get("citation_rank")
+            if isinstance(raw_cit_rank, int) and not isinstance(raw_cit_rank, bool) and 0 <= raw_cit_rank <= 4:
+                keys.append("citation_rank")
+            raw_cit_tier = raw_hit.get("citation_tier")
+            if isinstance(raw_cit_tier, str) and raw_cit_tier in _CITATION_TIER_SET:
+                keys.append("citation_tier")
     title = prepared.get("title")
     if title and indexed_field_disclosed(title, allowed, target, meta) and url_disclosed:
         keys.append("display_truncated")

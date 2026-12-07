@@ -245,8 +245,12 @@ export default function Workspace({
         setSnapshot(s);
         setCatalogs((previous) =>
           previous.map((entry) =>
-            entry.id === s.id && entry.catalogId !== s.catalog.id
-              ? { ...entry, catalogId: s.catalog.id }
+            entry.id === s.id
+              ? {
+                  ...entry,
+                  ...(entry.catalogId !== s.catalog.id ? { catalogId: s.catalog.id } : {}),
+                  capabilities: { ...entry.capabilities, ...s.capabilities },
+                }
               : entry,
           ),
         );
@@ -285,6 +289,17 @@ export default function Workspace({
     route.release || (snapshot ? releaseFor(snapshot, effectiveVersion?.id)?.id : undefined);
   const invalidVersion = !!route.version && !version;
   const searchTabEnabled = Boolean(snapshot?.capabilities?.search) || route.tab === 'Search';
+  const searchableCatalogs = useMemo(
+    () =>
+      catalogs
+        .filter(
+          (entry) =>
+            entry.capabilities?.search === true ||
+            (snapshot && entry.id === snapshot.id && snapshot.capabilities?.search === true),
+        )
+        .map((entry) => ({ id: entry.id, title: entry.title })),
+    [catalogs, snapshot],
+  );
   const visibleTabs = tabs.filter((t) => {
     if (t === 'Search' && !searchTabEnabled) return false;
     if (versions.length === 0 && ['Data', 'Query', 'Activity', 'Compare'].includes(t)) return false;
@@ -1224,7 +1239,11 @@ export default function Workspace({
                   <SearchPanel
                     snapshot={snapshot}
                     dataset={dataset}
+                    searchableCatalogs={searchableCatalogs}
                     onSelectDataset={(targetId) => chooseDataset(targetId)}
+                    onSelectCatalogDataset={(targetCatalogId, targetDatasetId) =>
+                      choosePeerDataset(targetCatalogId, targetDatasetId)
+                    }
                     onOpenData={versions.length > 0 ? () => switchTab('Data') : undefined}
                   />
                 )}

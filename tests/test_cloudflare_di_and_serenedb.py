@@ -646,6 +646,8 @@ def test_serenedb_python_wire_parity_and_facet_disclosure():
                 }],
             }).encode("utf-8")
         if url.endswith("/v1/facets"):
+            if "fields" in parsed:
+                return 400, {}, json.dumps({"error": "field is required"}).encode("utf-8")
             if parsed["field"] == "title" and drift_once["flag"]:
                 drift_once["flag"] = False
                 return 200, {}, json.dumps({
@@ -695,7 +697,7 @@ def test_serenedb_python_wire_parity_and_facet_disclosure():
     facet_wires = [payload for u, payload in seen if u.endswith("/v1/facets")]
     assert facet_wires[0]["limit"] == 50
     assert "request" in facet_wires[0] and facet_wires[0]["request"]["source_id"] == "archive-docs"
-    assert len([w for w in facet_wires if w["field"] == "code"]) >= 2
+    assert len([w for w in facet_wires if w.get("field") == "code"]) >= 2
     assert "alias_hidden" not in f_res["facets"]
     assert f_res["missingCounts"]["title"] is None
     assert f_res["countsUnavailableByField"]["title"] is True
@@ -862,9 +864,17 @@ def test_serenedb_date_facets_precede_filter_aliases_and_recompute_within_budget
             })
         else:
             wire = json.loads(body)
-            calls.append((wire["field"], timeout))
-            now += 0.1
-            data = {"configVersion": "2".zfill(64), "values": [{"value": "R"}]}
+            if "fields" in wire:
+                calls.append(("batch", timeout))
+                now += 0.1
+                data = {
+                    "configVersion": "2".zfill(64),
+                    "facets": {f: {"values": [{"value": "R"}], "missingCount": 0, "hasMore": False} for f in wire["fields"]},
+                }
+            else:
+                calls.append((wire["field"], timeout))
+                now += 0.1
+                data = {"configVersion": "2".zfill(64), "values": [{"value": "R"}]}
         return 200, {}, json.dumps(data).encode()
 
     client = SereneDbSearchAdapter(SereneDbConfig(base_url="https://search.example", timeout_seconds=8), http_transport=transport)

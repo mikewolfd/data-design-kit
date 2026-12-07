@@ -29,7 +29,9 @@ from .serenedb_compile import (
     serenedb_catalog_document as serenedb_catalog_document,
 )
 from .serenedb_policy import (
+    COLLECTION_NAME_RE as COLLECTION_NAME_RE,
     MAX_FACET_FIELDS as MAX_FACET_FIELDS,
+    _build_batch_facet_wire,
     _build_facet_inner_request,
     _build_single_facet_wire,
     _normalize_search_request,
@@ -43,10 +45,12 @@ from .serenedb_policy import (
     project_search_record,
     public_search_field_scope,
     record_key_disclosure,
+    resolve_collection,
     resolve_record_scope,
     sanitize_search_results,
     search_field_scopes_match,
     validate_catalog_metadata,
+    validate_collection_name as validate_collection_name,
     validate_predicates_against_allowed,
 )
 
@@ -114,6 +118,9 @@ class SereneDbConfig:
 class SereneDbSearchAdapter:
     """Authoritative ``SearchEnginePort`` client speaking ``spicyengine``'s ``/v1/*`` HTTP protocol."""
 
+    _MAX_CACHED_COLLECTIONS = 32
+    _DEFAULT_COLLECTION_KEY = "__default__"
+
     def __init__(
         self,
         config: SereneDbConfig | str,
@@ -130,8 +137,8 @@ class SereneDbSearchAdapter:
         self._config = config
         self._base_url = config.base_url.rstrip("/")
         self._transport = http_transport or default_serenedb_http_transport
-        self._cached_config_version: str | None = None
-        self._cached_catalog_meta: dict[str, Any] | None = None
+        self._cached_config_version: dict[str, str] = {}
+        self._cached_catalog_meta: dict[str, dict[str, Any]] = {}
 
     @property
     def base_url(self) -> str:
@@ -192,16 +199,49 @@ class SereneDbSearchAdapter:
                     parsed_body = {"error": self._scrub_secrets(raw.decode("utf-8", errors="replace")[:256])}
         return status, parsed_body
 
-    def _clear_catalog_meta(self) -> None:
-        self._cached_catalog_meta = None
-        self._cached_config_version = None
+    def _collection_key(self, collection: str | None = None) -> str:
+        if isinstance(collection, str) and collection.strip():
+            return collection.strip()
+        return self._DEFAULT_COLLECTION_KEY
 
-    def catalogs(self, *, timeout: float | None = None) -> dict[str, Any]:
-        self._clear_catalog_meta()
-        status, data = self._request_json("GET", "/v1/catalogs", timeout=timeout)
+    def _get_cached_meta(self, collection: str | None = None) -> dict[str, Any] | None:
+        key = self._collection_key(collection)
+        meta = self._cached_catalog_meta.get(key)
+        if meta is not None:
+            del self._cached_catalog_meta[key]
+            self._cached_catalog_meta[key] = meta
+        return meta
 
-        self._cached_catalog_meta = validate_catalog_metadata(status, data)
-        self._cached_config_version = data["configVersion"]
+    def _set_cached_meta(self, collection: str | None, meta: dict[str, Any]) -> None:
+        key = self._collection_key(collection)
+        self._cached_catalog_meta.pop(key, None)
+        self._cached_catalog_meta[key] = meta
+        if isinstance(meta.get("configVersion"), str):
+            self._cached_config_version[key] = meta["configVersion"]
+        while len(self._cached_catalog_meta) > self._MAX_CACHED_COLLECTIONS:
+            oldest = next(iter(self._cached_catalog_meta))
+            self._cached_catalog_meta.pop(oldest, None)
+            self._cached_config_version.pop(oldest, None)
+
+    def _clear_catalog_meta(self, collection: str | None = None) -> None:
+        key = self._collection_key(collection)
+        self._cached_catalog_meta.pop(key, None)
+        self._cached_config_version.pop(key, None)
+
+    def catalogs(self, *, timeout: float | None = None, collection: str | None = None) -> dict[str, Any]:
+        valid_collection = validate_collection_name(collection)
+        self._clear_catalog_meta(valid_collection)
+        path = (
+            f"/v1/catalogs?{urlencode({'collection': valid_collection})}"
+            if valid_collection
+            else "/v1/catalogs"
+        )
+        status, data = self._request_json("GET", path, timeout=timeout)
+        if valid_collection and status == 404:
+            msg = data.get("error", f"Unknown collection: {valid_collection}") if isinstance(data, dict) else f"Unknown collection: {valid_collection}"
+            raise CatalogError("CATALOG-SEARCH-UNKNOWN-COLLECTION", str(msg))
+        validated = validate_catalog_metadata(status, data)
+        self._set_cached_meta(valid_collection, validated)
         return data
 
     def search(
@@ -210,20 +250,24 @@ class SereneDbSearchAdapter:
         *,
         catalog: dict[str, Any] | None = None,
         audience: str | None = None,
+        collection: str | None = None,
     ) -> dict[str, Any]:
         audience = audience or (catalog or {}).get("audience", "public")
         request = {**request, "sort": normalize_search_sort(request.get("sort"))}
+        eff_collection = resolve_collection(request, catalog, collection)
+        col_key = self._collection_key(eff_collection)
         maps, target_alias, ds_filter_sid, effective_allowed = _resolve_scope_and_allowed(
             catalog, audience, request, "search"
         )
 
         caller_pinned_cv = bool(request.get("configVersion"))
-        if self._cached_catalog_meta is None and (
+        if self._get_cached_meta(eff_collection) is None and (
             effective_allowed is not None or request["sort"] == "recency" or request.get("date_from") or request.get("date_to")
         ):
-            self.catalogs()
+            self.catalogs(collection=eff_collection)
+
         def send() -> tuple[int, Any, dict[str, Any], Mapping[str, Any], dict[str, Any] | None]:
-            meta = self._cached_catalog_meta or {}
+            meta = self._get_cached_meta(eff_collection) or {}
             metadata_version = meta.get("configVersion")
             if effective_allowed is not None and not metadata_version:
                 raise CatalogError("CATALOG-SEARCH-ERROR", "Restricted search requires versioned catalog metadata.")
@@ -236,8 +280,9 @@ class SereneDbSearchAdapter:
             wire = _normalize_search_request(
                 request,
                 dataset_filter_sid=ds_filter_sid,
-                config_version=metadata_version or self._cached_config_version,
+                config_version=metadata_version or self._cached_config_version.get(col_key),
                 search_fields=search_fields,
+                collection=eff_collection,
             )
             status, data = self._request_json("POST", "/v1/search", wire)
             if status == 200 and wire.get("configVersion"):
@@ -248,12 +293,15 @@ class SereneDbSearchAdapter:
 
         status, data, wire_req, meta, search_fields = send()
         if status == 409 and not caller_pinned_cv:
-            self.catalogs()
+            self.catalogs(collection=eff_collection)
             status, data, wire_req, meta, search_fields = send()
         if status == 409:
-            self._clear_catalog_meta()
+            self._clear_catalog_meta(eff_collection)
             raise CatalogError("CATALOG-SEARCH-CONFLICT", "Search configuration changed. Refresh the catalog metadata.")
 
+        if status == 404 and eff_collection:
+            msg = data.get("error", f"Unknown collection: {eff_collection}") if isinstance(data, dict) else f"Unknown collection: {eff_collection}"
+            raise CatalogError("CATALOG-SEARCH-UNKNOWN-COLLECTION", str(msg))
         if status == 400:
             msg = data.get("error", "Invalid search request") if isinstance(data, dict) else "Invalid search request"
             raise CatalogError("CATALOG-SEARCH-ARGUMENTS", str(msg))
@@ -261,7 +309,7 @@ class SereneDbSearchAdapter:
             raise CatalogError("CATALOG-SEARCH-ERROR", f"SereneDB /v1/search returned HTTP {status}")
 
         if isinstance(data.get("configVersion"), str):
-            self._cached_config_version = data["configVersion"]
+            self._cached_config_version[col_key] = data["configVersion"]
 
         resp_req = data.get("request") if isinstance(data.get("request"), Mapping) else {}
         score_verified = bool(search_fields and search_field_scopes_match(search_fields, resp_req.get("search_fields")))
@@ -285,9 +333,12 @@ class SereneDbSearchAdapter:
         *,
         catalog: dict[str, Any] | None = None,
         audience: str | None = None,
+        collection: str | None = None,
     ) -> dict[str, Any]:
         audience = audience or (catalog or {}).get("audience", "public")
         request = {**request, "sort": normalize_search_sort(request.get("sort"))}
+        eff_collection = resolve_collection(request, catalog, collection)
+        col_key = self._collection_key(eff_collection)
         maps, target_alias, ds_filter_sid, effective_allowed = _resolve_scope_and_allowed(
             catalog, audience, request, "facets"
         )
@@ -304,11 +355,11 @@ class SereneDbSearchAdapter:
                 raise CatalogError("CATALOG-SEARCH-UNAVAILABLE", "Facet aggregation exceeded timeout budget.")
             return budget
 
-        if self._cached_catalog_meta is None and (
+        if self._get_cached_meta(eff_collection) is None and (
             not explicit_field or effective_allowed is not None or request["sort"] == "recency"
             or request.get("date_from") or request.get("date_to")
         ):
-            self.catalogs(timeout=remaining())
+            self.catalogs(timeout=remaining(), collection=eff_collection)
 
         inner_req = _build_facet_inner_request(request, ds_filter_sid)
         facets_map: dict[str, list[Any]] = {}
@@ -318,9 +369,23 @@ class SereneDbSearchAdapter:
         has_more_by_field: dict[str, bool] = {}
         field_errors: dict[str, str] = {}
         resolved_cv: str | None = None
+        batch_unsupported = False
+
+        def record_field_facet(field_name: str, entry: Mapping[str, Any]) -> None:
+            facets_map[field_name] = list(entry.get("values") or ()) if isinstance(entry.get("values"), list) else []
+            unavail = bool(entry.get("countsUnavailable"))
+            if unavail:
+                counts_unavail_by_field[field_name] = True
+                missing_counts[field_name] = None
+            elif isinstance(entry.get("missingCount"), int) and not isinstance(entry.get("missingCount"), bool):
+                missing_counts[field_name] = entry["missingCount"]
+            else:
+                missing_counts[field_name] = None
+            has_more_by_field[field_name] = bool(entry.get("hasMore"))
+            after_by_field[field_name] = entry.get("after") if isinstance(entry.get("after"), str) else None
 
         for attempt in range(2):
-            meta = self._cached_catalog_meta or {}
+            meta = self._get_cached_meta(eff_collection) or {}
             allowed = _get_allowed(maps, target_alias, meta) if catalog is not None else None
             if allowed is not None and meta.get("configVersion") and caller_pinned_cv and request["configVersion"] != meta["configVersion"]:
                 raise CatalogError("CATALOG-SEARCH-CONFLICT", "Search configuration changed. Refresh the catalog metadata.")
@@ -338,47 +403,88 @@ class SereneDbSearchAdapter:
             after_by_field = {}
             has_more_by_field = {}
             field_errors = {}
-            current_cv = request.get("configVersion") or meta.get("configVersion") or self._cached_config_version
+            current_cv = request.get("configVersion") or meta.get("configVersion") or self._cached_config_version.get(col_key)
             resolved_cv = current_cv
             restart_for_409 = False
 
-            for field in requested_fields:
-                wire = _build_single_facet_wire(field, inner_req, request, current_cv)
-                status, data = self._request_json("POST", "/v1/facets", wire, timeout=remaining())
+            has_prefix_or_after = (
+                (isinstance(request.get("prefix"), str) and bool(request["prefix"]))
+                or (isinstance(request.get("after"), str) and bool(request["after"]))
+                or request.get("include_values") is not None
+            )
+
+            batch_completed = False
+            if not batch_unsupported and not explicit_field and len(requested_fields) > 1 and not has_prefix_or_after:
+                batch_wire = _build_batch_facet_wire(
+                    requested_fields, inner_req, request, current_cv, eff_collection,
+                )
+                status, data = self._request_json("POST", "/v1/facets", batch_wire, timeout=remaining())
                 response_version = data.get("configVersion") if isinstance(data, dict) else None
                 if status == 409 or (
                     status == 200 and current_cv and (allowed is not None or isinstance(response_version, str))
                     and response_version != current_cv
                 ):
-                    self._clear_catalog_meta()
+                    self._clear_catalog_meta(eff_collection)
                     if not caller_pinned_cv and attempt == 0:
-                        self.catalogs(timeout=remaining())
+                        self.catalogs(timeout=remaining(), collection=eff_collection)
                         restart_for_409 = True
-                        break
+                        continue
                     raise CatalogError("CATALOG-SEARCH-CONFLICT", "SereneDB search index configuration changed during facet computation.")
-                if status == 400:
-                    msg = data.get("error", f"Invalid facet request for {field}.") if isinstance(data, dict) else f"Invalid facet request for {field}."
-                    if explicit_field:
-                        raise CatalogError("CATALOG-SEARCH-ARGUMENTS", str(msg))
-                    field_errors[field] = str(msg)
-                    continue
-                if status != 200 or not isinstance(data, dict):
-                    raise CatalogError("CATALOG-SEARCH-ERROR", f"SereneDB /v1/facets returned HTTP {status}")
-                if isinstance(data.get("configVersion"), str):
-                    self._cached_config_version = data["configVersion"]
-                    resolved_cv = data["configVersion"]
-                    current_cv = data["configVersion"]
-                facets_map[field] = list(data.get("values") or ()) if isinstance(data.get("values"), list) else []
-                unavail = bool(data.get("countsUnavailable"))
-                if unavail:
-                    counts_unavail_by_field[field] = True
-                    missing_counts[field] = None
-                elif isinstance(data.get("missingCount"), int) and not isinstance(data.get("missingCount"), bool):
-                    missing_counts[field] = data["missingCount"]
+                if status == 404 and eff_collection:
+                    msg = data.get("error", f"Unknown collection: {eff_collection}") if isinstance(data, dict) else f"Unknown collection: {eff_collection}"
+                    raise CatalogError("CATALOG-SEARCH-UNKNOWN-COLLECTION", str(msg))
+                if status == 200 and isinstance(data, dict) and isinstance(data.get("facets"), dict):
+                    if isinstance(data.get("configVersion"), str):
+                        self._cached_config_version[col_key] = data["configVersion"]
+                        resolved_cv = data["configVersion"]
+                        current_cv = data["configVersion"]
+                    batch_facets = data["facets"]
+                    for field in requested_fields:
+                        entry = batch_facets.get(field)
+                        if isinstance(entry, Mapping):
+                            record_field_facet(field, entry)
+                        else:
+                            facets_map[field] = []
+                            missing_counts[field] = None
+                            has_more_by_field[field] = False
+                            after_by_field[field] = None
+                    batch_completed = True
+                elif status in (400, 200):
+                    batch_unsupported = True
                 else:
-                    missing_counts[field] = None
-                has_more_by_field[field] = bool(data.get("hasMore"))
-                after_by_field[field] = data.get("after") if isinstance(data.get("after"), str) else None
+                    raise CatalogError("CATALOG-SEARCH-ERROR", f"SereneDB /v1/facets returned HTTP {status}")
+
+            if not batch_completed:
+                for field in requested_fields:
+                    wire = _build_single_facet_wire(field, inner_req, request, current_cv, eff_collection)
+                    status, data = self._request_json("POST", "/v1/facets", wire, timeout=remaining())
+                    response_version = data.get("configVersion") if isinstance(data, dict) else None
+                    if status == 409 or (
+                        status == 200 and current_cv and (allowed is not None or isinstance(response_version, str))
+                        and response_version != current_cv
+                    ):
+                        self._clear_catalog_meta(eff_collection)
+                        if not caller_pinned_cv and attempt == 0:
+                            self.catalogs(timeout=remaining(), collection=eff_collection)
+                            restart_for_409 = True
+                            break
+                        raise CatalogError("CATALOG-SEARCH-CONFLICT", "SereneDB search index configuration changed during facet computation.")
+                    if status == 404 and eff_collection:
+                        msg = data.get("error", f"Unknown collection: {eff_collection}") if isinstance(data, dict) else f"Unknown collection: {eff_collection}"
+                        raise CatalogError("CATALOG-SEARCH-UNKNOWN-COLLECTION", str(msg))
+                    if status == 400:
+                        msg = data.get("error", f"Invalid facet request for {field}.") if isinstance(data, dict) else f"Invalid facet request for {field}."
+                        if explicit_field:
+                            raise CatalogError("CATALOG-SEARCH-ARGUMENTS", str(msg))
+                        field_errors[field] = str(msg)
+                        continue
+                    if status != 200 or not isinstance(data, dict):
+                        raise CatalogError("CATALOG-SEARCH-ERROR", f"SereneDB /v1/facets returned HTTP {status}")
+                    if isinstance(data.get("configVersion"), str):
+                        self._cached_config_version[col_key] = data["configVersion"]
+                        resolved_cv = data["configVersion"]
+                        current_cv = data["configVersion"]
+                    record_field_facet(field, data)
 
             if not restart_for_409:
                 break
@@ -433,13 +539,15 @@ class SereneDbSearchAdapter:
         *,
         catalog: dict[str, Any] | None = None,
         audience: str | None = None,
+        collection: str | None = None,
     ) -> dict[str, Any]:
+        eff_collection = resolve_collection(None, catalog, collection)
         scope = resolve_record_scope(record_id, catalog, audience or (catalog or {}).get("audience", "public"))
         allowed, *_ = scope
-        if allowed is not None and self._cached_catalog_meta is None:
-            self.catalogs()
+        if allowed is not None and self._get_cached_meta(eff_collection) is None:
+            self.catalogs(collection=eff_collection)
 
-        meta = self._cached_catalog_meta or {}
+        meta = self._get_cached_meta(eff_collection) or {}
         if catalog is not None:
             paths, alias, maps, sid = scope[1:]
             scope = (_get_allowed(maps, alias, meta), paths, alias, maps, sid)
@@ -447,19 +555,24 @@ class SereneDbSearchAdapter:
         config_version = meta.get("configVersion")
         if allowed is not None and not config_version:
             raise CatalogError("CATALOG-SEARCH-ERROR", "Restricted record access requires versioned catalog metadata.")
-        query = {"id": record_id}
+        query: dict[str, str] = {}
+        if eff_collection:
+            query["collection"] = eff_collection
+        query["id"] = record_id
         if config_version:
             query["configVersion"] = config_version
         qs = urlencode(query)
         status, data = self._request_json("GET", f"/v1/record?{qs}")
         if status == 404:
+            if eff_collection and isinstance(data, dict) and isinstance(data.get("error"), str) and "unknown collection" in data["error"].lower():
+                raise CatalogError("CATALOG-SEARCH-UNKNOWN-COLLECTION", data["error"])
             return {"status": "missing", **({"id": record_id} if key[0] else {}), **_release_disclosures(catalog)}
         response_version = data.get("configVersion") if isinstance(data, dict) else None
         if status == 409 or (
             status == 200 and config_version and (allowed is not None or isinstance(response_version, str))
             and response_version != config_version
         ):
-            self._clear_catalog_meta()
+            self._clear_catalog_meta(eff_collection)
             raise CatalogError("CATALOG-SEARCH-CONFLICT", "Search configuration changed. Refresh the catalog metadata.")
         if status != 200 or not isinstance(data, dict):
             raise CatalogError("CATALOG-SEARCH-ERROR", f"SereneDB /v1/record returned HTTP {status}")

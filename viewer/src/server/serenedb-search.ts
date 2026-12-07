@@ -1,17 +1,48 @@
-import { parseMetadata } from '../domain/exact';
+import { isObject, parseMetadata } from '../domain/exact';
 import type { CatalogAudience, CatalogSnapshot } from '../domain/types';
 import type { CloudflareServiceFetcherLike, SearchEnginePort, SereneDbSearchRequestInput } from './ports';
 import { readBoundedBody } from './shared';
 import {
-  admittedFacetFields, buildFacetInnerRequest, buildSingleFacetWire, buildWirePayload, getAllowed, normalizeSearchSort,
-  projectSearchRecord, publicSearchFieldScope, recordKeyDisclosure, resolveRecordScope, resolveScopeAndAllowed,
-  sanitizeSearchResults, scopedCatalogMetadata, searchFieldScopesMatch, SearchServiceError, validateCatalogMetadata,
-  validatePredicatesAgainstAllowed, type SearchFieldScope, type SereneDbCatalogMeta,
+  admittedFacetFields,
+  buildBatchFacetWire,
+  buildFacetInnerRequest,
+  buildFederatedWirePayload,
+  buildSingleFacetWire,
+  buildWirePayload,
+  evaluateCatalogForFederation,
+  getAllowed,
+  MAX_FEDERATED_COLLECTIONS,
+  normalizeSearchSort,
+  projectSearchRecord,
+  publicSearchFieldScope,
+  recordKeyDisclosure,
+  resolveCollection,
+  resolveRecordScope,
+  resolveScopeAndAllowed,
+  sanitizeFederatedSearchResults,
+  sanitizeSearchResults,
+  scopedCatalogMetadata,
+  searchFieldScopesMatch,
+  SearchServiceError,
+  validateCatalogMetadata,
+  validateCollectionName,
+  validatePredicatesAgainstAllowed,
+  type FederatedCollectionScope,
+  type FederatedSourceOwner,
+  type SearchFieldScope,
+  type SereneDbCatalogMeta,
 } from './serenedb-policy';
 
-export { decodeSereneDbMemberKey, normalizeSereneDbSourceId, SearchServiceError } from './serenedb-policy';
+export {
+  COLLECTION_NAME_RE,
+  decodeSereneDbMemberKey,
+  normalizeSereneDbSourceId,
+  SearchServiceError,
+  validateCollectionName,
+} from './serenedb-policy';
 
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+const HEX_64_RE = /^[0-9a-f]{64}(?![\s\S])/;
 
 export interface SereneDbClientOptions {
   /** Remote HTTPS origin URL (e.g. DigitalOcean Droplet behind Cloudflare Tunnel or reverse proxy). */
@@ -31,6 +62,9 @@ export interface SereneDbClientOptions {
 }
 
 export class SereneDbSearchClient implements SearchEnginePort {
+  private static readonly MAX_CACHED_COLLECTIONS = 32;
+  private static readonly DEFAULT_COLLECTION_KEY = '__default__';
+
   private readonly baseUrl: string | undefined;
   private readonly serviceBinding: CloudflareServiceFetcherLike | undefined;
   private readonly bearerToken: string | undefined;
@@ -38,7 +72,7 @@ export class SereneDbSearchClient implements SearchEnginePort {
   private readonly cfAccessClientSecret: string | undefined;
   private readonly timeoutMs: number;
   private readonly fetchFn: typeof fetch;
-  private cachedCatalogMeta: SereneDbCatalogMeta | undefined;
+  private readonly cachedCatalogMetaByCollection = new Map<string, SereneDbCatalogMeta>();
 
   constructor(options: SereneDbClientOptions = {}) {
     const trimmed = options.baseUrl?.trim();
@@ -73,6 +107,39 @@ export class SereneDbSearchClient implements SearchEnginePort {
 
   isConfigured(): boolean {
     return Boolean(this.baseUrl || this.serviceBinding);
+  }
+
+  private collectionKey(collection?: string): string {
+    const trimmed = collection?.trim();
+    return trimmed || SereneDbSearchClient.DEFAULT_COLLECTION_KEY;
+  }
+
+  private getCachedCatalogMeta(collection?: string): SereneDbCatalogMeta | undefined {
+    const key = this.collectionKey(collection);
+    const meta = this.cachedCatalogMetaByCollection.get(key);
+    if (meta !== undefined) {
+      this.cachedCatalogMetaByCollection.delete(key);
+      this.cachedCatalogMetaByCollection.set(key, meta);
+    }
+    return meta;
+  }
+
+  private setCachedCatalogMeta(collection: string | undefined, meta: SereneDbCatalogMeta): void {
+    const key = this.collectionKey(collection);
+    this.cachedCatalogMetaByCollection.delete(key);
+    this.cachedCatalogMetaByCollection.set(key, meta);
+    while (this.cachedCatalogMetaByCollection.size > SereneDbSearchClient.MAX_CACHED_COLLECTIONS) {
+      const oldest = this.cachedCatalogMetaByCollection.keys().next().value;
+      if (oldest === undefined) break;
+      this.cachedCatalogMetaByCollection.delete(oldest);
+    }
+  }
+
+  private clearCatalogMeta(collection: string | undefined, meta: SereneDbCatalogMeta | undefined): void {
+    const key = this.collectionKey(collection);
+    if (meta === undefined || this.cachedCatalogMetaByCollection.get(key) === meta) {
+      this.cachedCatalogMetaByCollection.delete(key);
+    }
   }
 
   private scrubSecrets(text: string): string {
@@ -179,21 +246,38 @@ export class SereneDbSearchClient implements SearchEnginePort {
     return { status: response.status, data: parsed };
   }
 
-  private clearCatalogMeta(meta: SereneDbCatalogMeta | undefined): void {
-    if (this.cachedCatalogMeta === meta) {
-      this.cachedCatalogMeta = undefined;
+  async catalogs(
+    signal?: AbortSignal,
+    timeoutMsOrCollection?: number | string,
+    collectionArg?: string,
+  ): Promise<SereneDbCatalogMeta> {
+    let timeoutMsOverride: number | undefined;
+    let rawCollection: string | undefined;
+    if (typeof timeoutMsOrCollection === 'string') {
+      rawCollection = timeoutMsOrCollection;
+    } else {
+      timeoutMsOverride = timeoutMsOrCollection;
+      rawCollection = collectionArg;
     }
-  }
-
-  async catalogs(signal?: AbortSignal, timeoutMsOverride?: number): Promise<SereneDbCatalogMeta> {
-    const previous = this.cachedCatalogMeta;
+    const validCollection = validateCollectionName(rawCollection);
+    const previous = this.cachedCatalogMetaByCollection.get(this.collectionKey(validCollection));
+    const path = validCollection
+      ? `/v1/catalogs?collection=${encodeURIComponent(validCollection)}`
+      : '/v1/catalogs';
     try {
-      const { status, data } = await this.requestJson('GET', '/v1/catalogs', undefined, signal, timeoutMsOverride);
+      const { status, data } = await this.requestJson('GET', path, undefined, signal, timeoutMsOverride);
+      if (validCollection && status === 404) {
+        throw new SearchServiceError(
+          'unknown_collection',
+          String(data?.error ?? `Unknown search collection '${validCollection}'.`),
+          404,
+        );
+      }
       const meta: SereneDbCatalogMeta = { ...data, ...validateCatalogMetadata(status, data) };
-      this.cachedCatalogMeta = meta;
+      this.setCachedCatalogMeta(validCollection, meta);
       return meta;
     } catch (error) {
-      this.clearCatalogMeta(previous);
+      this.clearCatalogMeta(validCollection, previous);
       throw error;
     }
   }
@@ -209,7 +293,8 @@ export class SereneDbSearchClient implements SearchEnginePort {
         400,
       );
     }
-    const meta = await this.catalogs(options.signal);
+    const collection = resolveCollection(undefined, snapshot);
+    const meta = await this.catalogs(options.signal, undefined, collection);
     return scopedCatalogMetadata(snapshot, options.audience ?? snapshot.audience, meta);
   }
 
@@ -220,6 +305,7 @@ export class SereneDbSearchClient implements SearchEnginePort {
     request = { ...request, sort: normalizeSearchSort(request.sort) };
     const snapshot = options.snapshot;
     const audience = options.audience ?? snapshot?.audience ?? 'public';
+    const collection = resolveCollection(request, snapshot);
     const { maps, targetAlias, datasetSourceId, effectiveAllowed } = resolveScopeAndAllowed(
       snapshot,
       audience,
@@ -229,7 +315,9 @@ export class SereneDbSearchClient implements SearchEnginePort {
 
     const callerPinnedCv = Boolean(request.configVersion);
     const needsMeta = effectiveAllowed !== null || request.sort === 'recency' || request.date_from || request.date_to;
-    const initialMeta = this.cachedCatalogMeta ?? (needsMeta ? await this.catalogs(options.signal) : undefined);
+    const initialMeta =
+      this.getCachedCatalogMeta(collection) ??
+      (needsMeta ? await this.catalogs(options.signal, undefined, collection) : undefined);
     const send = async (meta: SereneDbCatalogMeta | undefined) => {
       if (effectiveAllowed !== null && meta?.configVersion && callerPinnedCv &&
           request.configVersion !== meta.configVersion) {
@@ -239,7 +327,7 @@ export class SereneDbSearchClient implements SearchEnginePort {
       validatePredicatesAgainstAllowed(request, allowed, meta);
       const target = datasetSourceId ? maps.sourceTargets.get(datasetSourceId) : undefined;
       const searchFields: SearchFieldScope | undefined = publicSearchFieldScope(allowed, target, meta);
-      const wire = buildWirePayload(request, datasetSourceId, meta?.configVersion, searchFields);
+      const wire = buildWirePayload(request, datasetSourceId, meta?.configVersion, searchFields, collection);
       const { status, data } = await this.requestJson('POST', '/v1/search', wire, options.signal);
       if (status === 200 && wire.configVersion && (effectiveAllowed !== null || typeof data?.configVersion === 'string') &&
           data?.configVersion !== wire.configVersion) {
@@ -248,15 +336,18 @@ export class SereneDbSearchClient implements SearchEnginePort {
       return { status, data, wire, meta, searchFields };
     };
     let { status, data, wire, meta, searchFields } = await send(initialMeta);
-    if (status === 409) this.clearCatalogMeta(meta);
+    if (status === 409) this.clearCatalogMeta(collection, meta);
     if (status === 409 && !callerPinnedCv) {
-      ({ status, data, wire, meta, searchFields } = await send(await this.catalogs(options.signal)));
+      ({ status, data, wire, meta, searchFields } = await send(await this.catalogs(options.signal, undefined, collection)));
     }
     if (status === 409) {
-      this.clearCatalogMeta(meta);
+      this.clearCatalogMeta(collection, meta);
       throw new SearchServiceError('search_conflict', 'Search configuration changed. Refresh the catalog metadata.', 409);
     }
 
+    if (status === 404 && collection) {
+      throw new SearchServiceError('unknown_collection', String(data?.error ?? `Unknown search collection '${collection}'.`), 404);
+    }
     if (status === 400) {
       throw new SearchServiceError('invalid_search_request', String(data?.error ?? 'Invalid search parameters.'), 400);
     }
@@ -280,6 +371,364 @@ export class SereneDbSearchClient implements SearchEnginePort {
     };
   }
 
+  async searchAll(
+    request: SereneDbSearchRequestInput,
+    options: {
+      snapshots: readonly CatalogSnapshot[];
+      audience?: CatalogAudience;
+      explicitCatalogIds?: boolean;
+      signal?: AbortSignal;
+    },
+  ): Promise<Record<string, unknown>> {
+    const normalizedRequest: SereneDbSearchRequestInput = {
+      ...request,
+      sort: normalizeSearchSort(request.sort),
+    };
+    const snapshots = options.snapshots ?? [];
+    const explicitCatalogIds = Boolean(options.explicitCatalogIds);
+
+    if (snapshots.length === 0) {
+      throw new SearchServiceError(
+        'search_not_indexed',
+        'No searchable catalogs are available for cross-catalog search.',
+        400,
+      );
+    }
+    if (snapshots.length > MAX_FEDERATED_COLLECTIONS) {
+      throw new SearchServiceError(
+        'invalid_search_request',
+        `Cross-catalog search accepts at most ${MAX_FEDERATED_COLLECTIONS} catalogs.`,
+        400,
+      );
+    }
+    const seenCatalogIds = new Set<string>();
+    for (const snap of snapshots) {
+      if (seenCatalogIds.has(snap.id)) {
+        throw new SearchServiceError(
+          'invalid_search_request',
+          `Duplicate catalog '${snap.id}' in cross-catalog search.`,
+          400,
+        );
+      }
+      seenCatalogIds.add(snap.id);
+    }
+
+    let callerPinnedCvs: Record<string, string> | undefined;
+    if (normalizedRequest.configVersions !== undefined) {
+      if (!isObject(normalizedRequest.configVersions) || Array.isArray(normalizedRequest.configVersions)) {
+        throw new SearchServiceError('invalid_search_request', 'configVersions must be an object mapping collection to 64-hex digest.', 400);
+      }
+      callerPinnedCvs = {};
+      for (const [col, rev] of Object.entries(normalizedRequest.configVersions)) {
+        const validCol = validateCollectionName(col)!;
+        if (typeof rev !== 'string' || !HEX_64_RE.test(rev)) {
+          throw new SearchServiceError('invalid_search_request', `Invalid configVersion digest for collection '${validCol}'.`, 400);
+        }
+        callerPinnedCvs[validCol] = rev;
+      }
+    }
+
+    const fetchMetaForCollections = async (
+      targets: readonly (string | undefined)[],
+      forceRefresh = false,
+    ): Promise<Map<string, SereneDbCatalogMeta>> => {
+      const uniqueTargets = new Map<string, string | undefined>();
+      for (const col of targets) {
+        uniqueTargets.set(this.collectionKey(col), col);
+      }
+      const results = new Map<string, SereneDbCatalogMeta>();
+      const missing: Array<[string, string | undefined]> = [];
+      for (const [key, col] of uniqueTargets) {
+        const cached = forceRefresh ? undefined : this.getCachedCatalogMeta(col);
+        if (cached) results.set(key, cached);
+        else missing.push([key, col]);
+      }
+      if (missing.length > 0) {
+        const fetched = await Promise.allSettled(
+          missing.map(async ([key, col]) => ({
+            key,
+            col,
+            meta: await this.catalogs(options.signal, undefined, col),
+          })),
+        );
+        for (const outcome of fetched) {
+          if (outcome.status === 'fulfilled') {
+            results.set(outcome.value.key, outcome.value.meta);
+          } else {
+            const err = outcome.reason;
+            if (explicitCatalogIds || !(err instanceof SearchServiceError && err.code === 'unknown_collection')) {
+              throw err;
+            }
+          }
+        }
+      }
+      return results;
+    };
+
+    const rawCollectionKeys = snapshots.map((s) => validateCollectionName(s.searchCollection));
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const metaByKey = await fetchMetaForCollections(rawCollectionKeys, false);
+      const skippedCatalogs: Array<{ catalogId: string; collection?: string; reason: string }> = [];
+      const participatingCatalogIds: string[] = [];
+      const collectionsOrder: string[] = [];
+      const collectionScopes: Record<string, FederatedCollectionScope> = {};
+      const collectionMetas = new Map<string, SereneDbCatalogMeta>();
+      const collectionRawKey = new Map<string, string | undefined>();
+      const ownersByCollectionAndSource = new Map<string, FederatedSourceOwner>();
+      const ownersByCollection = new Map<string, FederatedSourceOwner[]>();
+      const catalogIdsByCollection = new Map<string, string[]>();
+
+      for (const snap of snapshots) {
+        const rawCol = validateCollectionName(snap.searchCollection);
+        const key = this.collectionKey(rawCol);
+        const meta = metaByKey.get(key);
+        if (!meta) {
+          skippedCatalogs.push({
+            catalogId: snap.id,
+            ...(rawCol ? { collection: rawCol } : {}),
+            reason: 'unknown_collection',
+          });
+          continue;
+        }
+        const resolvedCol = rawCol ?? validateCollectionName(meta.collection);
+        if (!resolvedCol) {
+          if (explicitCatalogIds) {
+            throw new SearchServiceError(
+              'invalid_search_request',
+              `Catalog '${snap.id}' does not declare a searchCollection.`,
+              400,
+            );
+          }
+          skippedCatalogs.push({ catalogId: snap.id, reason: 'missing_search_collection' });
+          continue;
+        }
+        const effAudience = options.audience ?? snap.audience;
+        const evalResult = evaluateCatalogForFederation(snap, effAudience, normalizedRequest, meta, resolvedCol);
+        if (!evalResult.eligible) {
+          if (explicitCatalogIds) {
+            throw new SearchServiceError(
+              evalResult.reason === 'search_not_indexed' ? 'search_not_indexed' : 'invalid_search_request',
+              evalResult.message,
+              400,
+            );
+          }
+          skippedCatalogs.push({
+            catalogId: snap.id,
+            collection: resolvedCol,
+            reason: evalResult.reason,
+          });
+          continue;
+        }
+
+        for (const owner of evalResult.owners) {
+          const ownerKey = `${resolvedCol}\0${owner.sourceId}`;
+          const existing = ownersByCollectionAndSource.get(ownerKey);
+          if (existing) {
+            throw new SearchServiceError(
+              'invalid_search_config',
+              `Conflicting catalogs '${existing.snapshot.id}' and '${snap.id}' map source '${owner.sourceId}' in collection '${resolvedCol}'.`,
+              400,
+            );
+          }
+          ownersByCollectionAndSource.set(ownerKey, owner);
+        }
+
+        participatingCatalogIds.push(snap.id);
+        if (!collectionScopes[resolvedCol]) {
+          collectionsOrder.push(resolvedCol);
+          collectionScopes[resolvedCol] = { ...evalResult.scope };
+          collectionMetas.set(resolvedCol, meta);
+          collectionRawKey.set(resolvedCol, rawCol);
+          ownersByCollection.set(resolvedCol, [...evalResult.owners]);
+          catalogIdsByCollection.set(resolvedCol, [snap.id]);
+        } else {
+          // Two catalogs share one collection with disjoint sources: drop single source_id and
+          // intersect search_fields fail-closed across both catalogs.
+          const merged = collectionScopes[resolvedCol]!;
+          delete merged.source_id;
+          const prevSf = merged.search_fields;
+          const nextSf = evalResult.scope.search_fields;
+          const combinedSf: SearchFieldScope | undefined =
+            prevSf && nextSf
+              ? {
+                  text: prevSf.text.filter((c) => nextSf.text.includes(c)),
+                  include_title: prevSf.include_title && nextSf.include_title,
+                  include_identifiers: prevSf.include_identifiers && nextSf.include_identifiers,
+                }
+              : prevSf ?? nextSf;
+          if (combinedSf) merged.search_fields = combinedSf;
+          const colOwners = [...(ownersByCollection.get(resolvedCol) ?? []), ...evalResult.owners];
+          for (const o of colOwners) o.collectionSearchFields = combinedSf;
+          ownersByCollection.set(resolvedCol, colOwners);
+          catalogIdsByCollection.get(resolvedCol)!.push(snap.id);
+        }
+      }
+
+      if (collectionsOrder.length === 0) {
+        const allNotIndexed =
+          skippedCatalogs.length > 0 && skippedCatalogs.every((s) => s.reason === 'search_not_indexed');
+        throw new SearchServiceError(
+          allNotIndexed ? 'search_not_indexed' : 'invalid_search_request',
+          allNotIndexed
+            ? 'No registered catalog has an active SereneDB search index.'
+            : 'No selected catalog supports the requested search predicates.',
+          400,
+        );
+      }
+
+      const wireConfigVersions: Record<string, string> = {};
+      for (const col of collectionsOrder) {
+        const meta = collectionMetas.get(col)!;
+        const pinned = callerPinnedCvs?.[col];
+        const hasRestrictedOwner = (ownersByCollection.get(col) ?? []).some((o) => o.allowed !== null);
+        if (pinned && hasRestrictedOwner && pinned !== meta.configVersion) {
+          throw new SearchServiceError(
+            'search_conflict',
+            'Search configuration changed. Refresh the catalog metadata.',
+            409,
+          );
+        }
+        wireConfigVersions[col] = pinned ?? meta.configVersion;
+      }
+
+      const wire = buildFederatedWirePayload(
+        normalizedRequest,
+        collectionsOrder,
+        wireConfigVersions,
+        collectionScopes,
+      );
+
+      let { status, data } = await this.requestJson('POST', '/v1/search', wire, options.signal);
+
+      // Verify returned configVersions map against sent configVersions to detect silent drift
+      let driftedCollections: string[] = [];
+      const serverSkippedCols = new Set<string>();
+      if (status === 200 && data && typeof data === 'object') {
+        if (Array.isArray(data.skippedCollections)) {
+          for (const item of data.skippedCollections) {
+            if (isObject(item) && typeof item.collection === 'string') {
+              serverSkippedCols.add(item.collection);
+            }
+          }
+        }
+        const respCvs = isObject(data.configVersions) ? (data.configVersions as Record<string, unknown>) : undefined;
+        for (const col of collectionsOrder) {
+          const expected = wireConfigVersions[col];
+          const hasRestrictedOwner = (ownersByCollection.get(col) ?? []).some((o) => o.allowed !== null);
+          const observed = respCvs ? respCvs[col] : undefined;
+          // A collection skipped server-side may be omitted from configVersions; never treat
+          // absence of a skipped collection as drift, and strip it from admitted hit owners below.
+          if (serverSkippedCols.has(col) && observed === undefined) {
+            continue;
+          }
+          if (expected && (hasRestrictedOwner || typeof observed === 'string') && observed !== expected) {
+            driftedCollections.push(col);
+          }
+        }
+        if (driftedCollections.length > 0) {
+          status = 409;
+        }
+      }
+
+      if (status === 409) {
+        const rawStale = Array.isArray(data?.staleCollections)
+          ? (data.staleCollections as unknown[]).filter(
+              (c): c is string => typeof c === 'string' && collectionMetas.has(c),
+            )
+          : [];
+        const staleCols =
+          driftedCollections.length > 0
+            ? driftedCollections
+            : rawStale.length > 0
+              ? rawStale
+              : collectionsOrder;
+        for (const col of staleCols) {
+          this.clearCatalogMeta(collectionRawKey.get(col), collectionMetas.get(col));
+        }
+        if (!callerPinnedCvs && attempt === 0) {
+          await Promise.all(
+            staleCols.map((col) => this.catalogs(options.signal, undefined, collectionRawKey.get(col))),
+          );
+          continue;
+        }
+        throw new SearchServiceError(
+          'search_conflict',
+          'Search configuration changed. Refresh the catalog metadata.',
+          409,
+        );
+      }
+
+      if (status === 400) {
+        throw new SearchServiceError('invalid_search_request', String(data?.error ?? 'Invalid search parameters.'), 400);
+      }
+      if (status === 404) {
+        throw new SearchServiceError('unknown_collection', String(data?.error ?? 'Unknown search collection.'), 404);
+      }
+      if (status !== 200 || !data || typeof data !== 'object') {
+        throw new SearchServiceError('search_error', `SereneDB /v1/search returned HTTP ${status}.`, 502);
+      }
+
+      const serverSkippedCatalogIds = new Set<string>();
+      if (Array.isArray(data.skippedCollections)) {
+        for (const item of data.skippedCollections) {
+          if (isObject(item) && typeof item.collection === 'string') {
+            const col = item.collection;
+            const reason = typeof item.reason === 'string' ? item.reason : 'skipped';
+            const mappedCatalogs = catalogIdsByCollection.get(col) ?? [col];
+            for (const cid of mappedCatalogs) {
+              serverSkippedCatalogIds.add(cid);
+              skippedCatalogs.push({
+                catalogId: cid,
+                collection: col,
+                reason,
+              });
+            }
+          }
+        }
+      }
+      // Fail-closed: strip server-skipped collections from admitted owners so skipped branches cannot leak hits.
+      for (const skippedCol of serverSkippedCols) {
+        const prefix = `${skippedCol}\0`;
+        for (const key of [...ownersByCollectionAndSource.keys()]) {
+          if (key.startsWith(prefix)) ownersByCollectionAndSource.delete(key);
+        }
+      }
+      const finalCatalogIds = participatingCatalogIds.filter((cid) => !serverSkippedCatalogIds.has(cid));
+
+      const observedScopes = isObject(data?.request?.collection_scopes)
+        ? (data.request.collection_scopes as Record<string, any>)
+        : undefined;
+      const results = sanitizeFederatedSearchResults(
+        data.results,
+        ownersByCollectionAndSource,
+        observedScopes,
+      );
+      const returnedConfigVersions = isObject(data.configVersions) ? data.configVersions : wireConfigVersions;
+
+      return {
+        status: 'succeeded',
+        mode: 'cross_catalog',
+        engine: {
+          id: 'serenedb',
+          configVersions: returnedConfigVersions,
+        },
+        catalogIds: finalCatalogIds,
+        skippedCatalogs,
+        fusion: isObject(data.fusion) ? data.fusion : { method: 'rrf', k: 60, branchLimit: 100 },
+        request: data.request ?? wire,
+        results,
+        hasMore: Boolean(data.hasMore),
+        pageLimitReached: Boolean(data.pageLimitReached),
+        ...(data.verificationLimitReached ? { verificationLimitReached: true } : {}),
+        configVersion: typeof data.configVersion === 'string' ? data.configVersion : null,
+        configVersions: returnedConfigVersions,
+      };
+    }
+
+    throw new SearchServiceError('search_conflict', 'Search configuration changed. Refresh the catalog metadata.', 409);
+  }
+
   async facets(
     request: SereneDbSearchRequestInput,
     options: { snapshot?: CatalogSnapshot; audience?: CatalogAudience; signal?: AbortSignal } = {},
@@ -287,6 +736,7 @@ export class SereneDbSearchClient implements SearchEnginePort {
     request = { ...request, sort: normalizeSearchSort(request.sort) };
     const snapshot = options.snapshot;
     const audience = options.audience ?? snapshot?.audience ?? 'public';
+    const collection = resolveCollection(request, snapshot);
     const { maps, targetAlias, datasetSourceId, effectiveAllowed } = resolveScopeAndAllowed(
       snapshot,
       audience,
@@ -304,9 +754,9 @@ export class SereneDbSearchClient implements SearchEnginePort {
       }
       return Math.max(1, deadline - Date.now());
     };
-    const refresh = () => this.catalogs(options.signal, remaining());
+    const refresh = () => this.catalogs(options.signal, remaining(), collection);
     const needsMeta = !explicitField || effectiveAllowed !== null || request.sort === 'recency' || request.date_from || request.date_to;
-    let meta = this.cachedCatalogMeta ?? (needsMeta ? await refresh() : undefined);
+    let meta = this.getCachedCatalogMeta(collection) ?? (needsMeta ? await refresh() : undefined);
 
     let innerRequest = buildFacetInnerRequest(request, datasetSourceId);
     const BATCH_SIZE = 4;
@@ -319,6 +769,22 @@ export class SereneDbSearchClient implements SearchEnginePort {
     let fieldErrors: Record<string, string> = {};
     let resolvedConfigVersion: string | null = null;
     let facetLabels: SereneDbCatalogMeta['facetLabels'] | undefined;
+    let batchUnsupported = false;
+
+    const recordFieldFacet = (field: string, entry: Record<string, any>) => {
+      facetsMap[field] = Array.isArray(entry.values) ? entry.values : [];
+      const unavail = Boolean(entry.countsUnavailable);
+      if (unavail) {
+        countsUnavailableByField[field] = true;
+        missingCounts[field] = null;
+      } else if (typeof entry.missingCount === 'number') {
+        missingCounts[field] = entry.missingCount;
+      } else {
+        missingCounts[field] = null;
+      }
+      hasMoreByField[field] = Boolean(entry.hasMore);
+      afterByField[field] = typeof entry.after === 'string' ? entry.after : null;
+    };
 
     for (let attempt = 0; attempt < 2; attempt++) {
       const allowed = snapshot ? getAllowed(maps, targetAlias, meta) : null;
@@ -336,31 +802,31 @@ export class SereneDbSearchClient implements SearchEnginePort {
       afterByField = {};
       hasMoreByField = {};
       fieldErrors = {};
-      let currentCv =
-        request.configVersion || meta?.configVersion;
+      let currentCv = request.configVersion || meta?.configVersion;
       resolvedConfigVersion = currentCv ?? null;
       let restartFor409 = false;
 
-      for (let i = 0; i < requestedFields.length; i += BATCH_SIZE) {
-        const batch = requestedFields.slice(i, i + BATCH_SIZE);
-        const responses = await Promise.all(
-          batch.map(async (field) => ({
-            field,
-            ...(await this.requestJson(
-              'POST', '/v1/facets', buildSingleFacetWire(field, innerRequest, request, currentCv),
-              options.signal, remaining(),
-            )),
-          })),
-        );
-        if (responses.some((r) => r.status === 409 || (
-          r.status === 200 && currentCv && (allowed !== null || typeof r.data?.configVersion === 'string') &&
-          r.data?.configVersion !== currentCv
-        ))) {
-          this.clearCatalogMeta(meta);
+      const hasPrefixOrAfter =
+        (typeof request.prefix === 'string' && request.prefix.length > 0) ||
+        (typeof request.after === 'string' && request.after.length > 0) ||
+        request.include_values !== undefined;
+
+      let batchCompleted = false;
+      if (!batchUnsupported && !explicitField && requestedFields.length > 1 && !hasPrefixOrAfter) {
+        const batchWire = buildBatchFacetWire(requestedFields, innerRequest, request, currentCv, collection);
+        const batchRes = await this.requestJson('POST', '/v1/facets', batchWire, options.signal, remaining());
+        if (
+          batchRes.status === 409 ||
+          (batchRes.status === 200 &&
+            currentCv &&
+            (allowed !== null || typeof batchRes.data?.configVersion === 'string') &&
+            batchRes.data?.configVersion !== currentCv)
+        ) {
+          this.clearCatalogMeta(collection, meta);
           if (!callerPinnedCv && attempt === 0) {
             meta = await refresh();
             restartFor409 = true;
-            break;
+            continue;
           }
           throw new SearchServiceError(
             'search_conflict',
@@ -368,39 +834,102 @@ export class SereneDbSearchClient implements SearchEnginePort {
             409,
           );
         }
-        for (const res of responses) {
-          if (res.status === 400) {
-            if (explicitField) {
+        if (batchRes.status === 404 && collection) {
+          throw new SearchServiceError(
+            'unknown_collection',
+            String(batchRes.data?.error ?? `Unknown search collection '${collection}'.`),
+            404,
+          );
+        }
+        if (
+          batchRes.status === 200 &&
+          isObject(batchRes.data) &&
+          isObject(batchRes.data.facets) &&
+          !Array.isArray(batchRes.data.facets)
+        ) {
+          if (typeof batchRes.data.configVersion === 'string') {
+            resolvedConfigVersion = batchRes.data.configVersion;
+            currentCv = batchRes.data.configVersion;
+          }
+          const batchFacets = batchRes.data.facets as Record<string, unknown>;
+          for (const field of requestedFields) {
+            const entry = batchFacets[field];
+            if (isObject(entry) && !Array.isArray(entry)) {
+              recordFieldFacet(field, entry);
+            } else {
+              facetsMap[field] = [];
+              missingCounts[field] = null;
+              hasMoreByField[field] = false;
+              afterByField[field] = null;
+            }
+          }
+          batchCompleted = true;
+        } else if (batchRes.status === 400 || batchRes.status === 200) {
+          // Legacy server without batch `fields` support: fall back transparently to single-field loop.
+          batchUnsupported = true;
+        } else {
+          throw new SearchServiceError('search_error', `SereneDB /v1/facets returned HTTP ${batchRes.status}.`, 502);
+        }
+      }
+
+      if (!batchCompleted) {
+        for (let i = 0; i < requestedFields.length; i += BATCH_SIZE) {
+          const batch = requestedFields.slice(i, i + BATCH_SIZE);
+          const responses = await Promise.all(
+            batch.map(async (field) => ({
+              field,
+              ...(await this.requestJson(
+                'POST', '/v1/facets', buildSingleFacetWire(field, innerRequest, request, currentCv, collection),
+                options.signal, remaining(),
+              )),
+            })),
+          );
+          if (responses.some((r) => r.status === 409 || (
+            r.status === 200 && currentCv && (allowed !== null || typeof r.data?.configVersion === 'string') &&
+            r.data?.configVersion !== currentCv
+          ))) {
+            this.clearCatalogMeta(collection, meta);
+            if (!callerPinnedCv && attempt === 0) {
+              meta = await refresh();
+              restartFor409 = true;
+              break;
+            }
+            throw new SearchServiceError(
+              'search_conflict',
+              'SereneDB search index configuration changed during facet computation.',
+              409,
+            );
+          }
+          for (const res of responses) {
+            if (res.status === 404 && collection) {
               throw new SearchServiceError(
-                'invalid_search_request',
-                String(res.data?.error ?? `Invalid facet request for ${res.field}.`),
-                400,
+                'unknown_collection',
+                String(res.data?.error ?? `Unknown search collection '${collection}'.`),
+                404,
               );
             }
-            fieldErrors[res.field] = String(res.data?.error ?? 'Invalid facet request.');
-            continue;
+            if (res.status === 400) {
+              if (explicitField) {
+                throw new SearchServiceError(
+                  'invalid_search_request',
+                  String(res.data?.error ?? `Invalid facet request for ${res.field}.`),
+                  400,
+                );
+              }
+              fieldErrors[res.field] = String(res.data?.error ?? 'Invalid facet request.');
+              continue;
+            }
+            if (res.status !== 200 || !res.data || typeof res.data !== 'object') {
+              throw new SearchServiceError('search_error', `SereneDB /v1/facets returned HTTP ${res.status}.`, 502);
+            }
+            if (typeof res.data.configVersion === 'string') {
+              resolvedConfigVersion = res.data.configVersion;
+              currentCv = res.data.configVersion;
+            }
+            recordFieldFacet(res.field, res.data);
           }
-          if (res.status !== 200 || !res.data || typeof res.data !== 'object') {
-            throw new SearchServiceError('search_error', `SereneDB /v1/facets returned HTTP ${res.status}.`, 502);
-          }
-          if (typeof res.data.configVersion === 'string') {
-            resolvedConfigVersion = res.data.configVersion;
-            currentCv = res.data.configVersion;
-          }
-          facetsMap[res.field] = Array.isArray(res.data.values) ? res.data.values : [];
-          const unavail = Boolean(res.data.countsUnavailable);
-          if (unavail) {
-            countsUnavailableByField[res.field] = true;
-            missingCounts[res.field] = null;
-          } else if (typeof res.data.missingCount === 'number') {
-            missingCounts[res.field] = res.data.missingCount;
-          } else {
-            missingCounts[res.field] = null;
-          }
-          hasMoreByField[res.field] = Boolean(res.data.hasMore);
-          afterByField[res.field] = typeof res.data.after === 'string' ? res.data.after : null;
+          if (restartFor409) break;
         }
-        if (restartFor409) break;
       }
       if (!restartFor409) break;
     }
@@ -454,17 +983,24 @@ export class SereneDbSearchClient implements SearchEnginePort {
 
   async record(
     recordId: string,
-    options: { snapshot?: CatalogSnapshot; audience?: CatalogAudience; signal?: AbortSignal } = {},
+    options: { snapshot?: CatalogSnapshot; audience?: CatalogAudience; collection?: string; signal?: AbortSignal } = {},
   ): Promise<Record<string, unknown>> {
     const snapshot = options.snapshot;
     const audience = options.audience ?? snapshot?.audience ?? 'public';
+    const collection = resolveCollection({ collection: options.collection }, snapshot);
     const scope = resolveRecordScope(recordId, snapshot, audience);
     const { allowed } = scope;
-    const meta = this.cachedCatalogMeta ?? (allowed !== null ? await this.catalogs(options.signal) : undefined);
+    const meta =
+      this.getCachedCatalogMeta(collection) ??
+      (allowed !== null ? await this.catalogs(options.signal, undefined, collection) : undefined);
     if (snapshot) scope.allowed = getAllowed(scope.maps, scope.alias, meta);
     const key = recordKeyDisclosure(scope, meta);
     const configVersion = meta?.configVersion;
-    const parameters = new URLSearchParams({ id: recordId, ...(configVersion ? { configVersion } : {}) });
+    const parameters = new URLSearchParams({
+      ...(collection ? { collection } : {}),
+      id: recordId,
+      ...(configVersion ? { configVersion } : {}),
+    });
     const { status, data } = await this.requestJson(
       'GET',
       `/v1/record?${parameters}`,
@@ -472,6 +1008,9 @@ export class SereneDbSearchClient implements SearchEnginePort {
       options.signal,
     );
     if (status === 404) {
+      if (collection && typeof data?.error === 'string' && data.error.toLowerCase().includes('unknown collection')) {
+        throw new SearchServiceError('unknown_collection', data.error, 404);
+      }
       return {
         status: 'missing',
         ...(key.pkDisclosed ? { id: recordId } : {}),
@@ -479,7 +1018,7 @@ export class SereneDbSearchClient implements SearchEnginePort {
       };
     }
     if (status === 409 || (status === 200 && configVersion && (allowed !== null || typeof data?.configVersion === 'string') && data?.configVersion !== configVersion)) {
-      this.clearCatalogMeta(meta);
+      this.clearCatalogMeta(collection, meta);
       throw new SearchServiceError('search_conflict', 'Search configuration changed. Refresh the catalog metadata.', 409);
     }
     if (status !== 200 || !data || typeof data !== 'object') {

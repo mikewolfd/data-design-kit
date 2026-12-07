@@ -6,13 +6,106 @@ import {
   isBinaryField,
   isObject,
 } from '../domain/exact';
-import { resolveEffectiveSearchSources, normalizeSereneDbSourceId, SearchServiceError, SOURCE_ID_RE } from '../domain/search-source';
+import {
+  COLLECTION_NAME_RE,
+  resolveEffectiveSearchSources,
+  normalizeSereneDbSourceId,
+  SearchServiceError,
+  SOURCE_ID_RE,
+} from '../domain/search-source';
 import type { CatalogAudience, CatalogField, CatalogSnapshot, ExactObject, FieldPath, SearchSourceMapTarget } from '../domain/types';
 import type { SereneDbSearchRequestInput } from './ports';
 import { ASSEMBLY as ASSEMBLY_EXT } from './shared';
 import { type ColumnKind, columnUse, definedColumnKind, disclosedDatasetFieldPaths, projectExactRowByFieldPaths } from './read-disclosure';
 
-export { normalizeSereneDbSourceId, SearchServiceError };
+export { COLLECTION_NAME_RE, normalizeSereneDbSourceId, SearchServiceError };
+
+export const CITATION_ROLE_TIERS = ['defining', 'value', 'amending', 'guard'] as const;
+const CITATION_ROLE_SET = new Set<string>(CITATION_ROLE_TIERS);
+const CITATION_TIER_SET = new Set<string>([...CITATION_ROLE_TIERS, 'reference']);
+export const MAX_FEDERATED_COLLECTIONS = 16;
+export const MAX_FEDERATED_WINDOW = 100;
+
+export function validateCollectionName(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string' || !COLLECTION_NAME_RE.test(value)) {
+    throw new SearchServiceError(
+      'invalid_search_request',
+      'Search collection name must match /^[a-z][a-z0-9_-]{0,43}$/.',
+      400,
+    );
+  }
+  return value;
+}
+
+export function resolveCollection(
+  request: Pick<SereneDbSearchRequestInput, 'collection'> | undefined,
+  snapshot?: Pick<CatalogSnapshot, 'searchCollection'>,
+): string | undefined {
+  const reqCol = validateCollectionName(request?.collection);
+  const snapCol = validateCollectionName(snapshot?.searchCollection);
+  if (snapCol && reqCol && reqCol !== snapCol) {
+    throw new SearchServiceError(
+      'invalid_search_request',
+      `Conflicting search collection '${reqCol}' for catalog collection '${snapCol}'.`,
+      400,
+    );
+  }
+  return reqCol ?? snapCol;
+}
+
+export function normalizeFiltersAll(raw: unknown): Record<string, string[]> | undefined {
+  if (raw === undefined) return undefined;
+  if (!isObject(raw) || Array.isArray(raw)) {
+    throw new SearchServiceError('invalid_search_request', 'Search filters_all must be an object when supplied.', 400);
+  }
+  const out: Record<string, string[]> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (k === 'source_id') {
+      throw new SearchServiceError(
+        'invalid_search_request',
+        'filters_all cannot specify source_id; use dataset or filters.source_id.',
+        400,
+      );
+    }
+    if (!Array.isArray(v) || !v.every((item) => typeof item === 'string')) {
+      throw new SearchServiceError(
+        'invalid_search_request',
+        `filters_all.${k} must be an array of strings.`,
+        400,
+      );
+    }
+    out[k] = [...v];
+  }
+  return out;
+}
+
+export function normalizeCitationRoles(raw: unknown): string[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new SearchServiceError(
+      'invalid_search_request',
+      'citation_roles must be a non-empty array of defining, value, amending, or guard.',
+      400,
+    );
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== 'string' || !CITATION_ROLE_SET.has(item)) {
+      throw new SearchServiceError(
+        'invalid_search_request',
+        `Invalid citation_role '${String(item)}'; expected defining, value, amending, or guard.`,
+        400,
+      );
+    }
+    if (!seen.has(item)) {
+      seen.add(item);
+      out.push(item);
+    }
+  }
+  return out;
+}
 
 export function normalizeSearchSort(rawSort: unknown): 'relevance' | 'recency' {
   if (rawSort == null) return 'relevance';
@@ -135,6 +228,7 @@ export type SearchFieldScope = {
 };
 
 export type SereneDbCatalogMeta = {
+  collection?: string;
   configVersion: string;
   filterFields: Array<{
     name: string;
@@ -152,8 +246,12 @@ export type SereneDbCatalogMeta = {
     identifiers: string | null;
     date_default: string | null;
     pageOffsets?: Record<string, string>;
+    citation_roles?: string | null;
   };
   facetLabels: Record<string, Record<string, string>>;
+  citedReferenceCoverage?: string[];
+  citedReferenceKinds?: string[];
+  citationRoles?: string[];
 };
 
 export function validateCatalogMetadata(status: number, data: any): SereneDbCatalogMeta {
@@ -163,6 +261,8 @@ export function validateCatalogMetadata(status: number, data: any): SereneDbCata
   const nonblank = (value: unknown): value is string => typeof value === 'string' && Boolean(value.trim());
   if (status !== 200 || !data || typeof data !== 'object' || Array.isArray(data) ||
       typeof data.configVersion !== 'string' || !/^[0-9a-f]{64}(?![\s\S])/.test(data.configVersion)) throw invalid();
+  if ('collection' in data && data.collection !== undefined &&
+      (typeof data.collection !== 'string' || !COLLECTION_NAME_RE.test(data.collection))) throw invalid();
   const fields = (key: 'filterFields' | 'dateFields') => {
     const items = data[key];
     if (!Array.isArray(items)) throw invalid();
@@ -184,7 +284,11 @@ export function validateCatalogMetadata(status: number, data: any): SereneDbCata
       !Array.isArray(preparedFields.text) || !preparedFields.text.every(nonblank) ||
       ['key', 'title', 'url', 'identifiers', 'date_default'].some(
         (key) => preparedFields[key] !== null && typeof preparedFields[key] !== 'string',
-      )) throw invalid();
+      ) ||
+      ('citation_roles' in preparedFields &&
+        preparedFields.citation_roles !== undefined &&
+        preparedFields.citation_roles !== null &&
+        typeof preparedFields.citation_roles !== 'string')) throw invalid();
   if (preparedFields.key !== 'member_key' ||
       (preparedFields.date_default !== null && !dateFields.some((entry) => entry.name === preparedFields.date_default))) throw invalid();
   if ('pageOffsets' in preparedFields && preparedFields.pageOffsets !== undefined) {
@@ -198,7 +302,25 @@ export function validateCatalogMetadata(status: number, data: any): SereneDbCata
   if (typeof facetLabels !== 'object' || Array.isArray(facetLabels) ||
       Object.values(facetLabels).some((labels) => !labels || typeof labels !== 'object' ||
         Array.isArray(labels) || Object.values(labels).some((label) => typeof label !== 'string'))) throw invalid();
-  return { configVersion: data.configVersion, filterFields, dateFields, preparedFields, facetLabels };
+  const optionalStringArray = (key: 'citedReferenceCoverage' | 'citedReferenceKinds' | 'citationRoles'): string[] | undefined => {
+    if (!(key in data) || data[key] === undefined) return undefined;
+    if (!Array.isArray(data[key]) || !data[key].every(nonblank)) throw invalid();
+    return [...data[key]];
+  };
+  const citedReferenceCoverage = optionalStringArray('citedReferenceCoverage');
+  const citedReferenceKinds = optionalStringArray('citedReferenceKinds');
+  const citationRoles = optionalStringArray('citationRoles');
+  return {
+    ...(typeof data.collection === 'string' ? { collection: data.collection } : {}),
+    configVersion: data.configVersion,
+    filterFields,
+    dateFields,
+    preparedFields,
+    facetLabels,
+    ...(citedReferenceCoverage !== undefined ? { citedReferenceCoverage } : {}),
+    ...(citedReferenceKinds !== undefined ? { citedReferenceKinds } : {}),
+    ...(citationRoles !== undefined ? { citationRoles } : {}),
+  };
 }
 
 function dateColumnAllowed(column: string | undefined, allowed: Set<string> | null): boolean {
@@ -314,6 +436,10 @@ export function getAllowed(
     const idKind = (meta.preparedFields as Record<string, unknown>).identifiersKind;
     nativeKinds.set(identifiers, idKind === 'scalar' ? 'scalar' : 'scalar-list');
   }
+  const citationRolesCol = meta.preparedFields.citation_roles;
+  if (typeof citationRolesCol === 'string' && citationRolesCol && !nativeKinds.has(citationRolesCol)) {
+    nativeKinds.set(citationRolesCol, 'scalar-list');
+  }
   for (const [column, kind] of nativeKinds) {
     if (columnUse(paths, column, kind) === 'whole') allowed.add(column);
     else allowed.delete(column);
@@ -337,11 +463,24 @@ export function isSingleFieldAllowed(
   return column !== undefined && allowed.has(column);
 }
 
+export function isCitationRoleDisclosed(
+  allowed: Set<string> | null,
+  meta?: SereneDbCatalogMeta,
+): boolean {
+  if (allowed === null) return true;
+  if (!isSingleFieldAllowed('cited_reference', allowed, 'filter', meta)) return false;
+  const rolesCol = meta?.preparedFields?.citation_roles;
+  if (typeof rolesCol === 'string' && rolesCol && !allowed.has(rolesCol)) return false;
+  return true;
+}
+
 export function validatePredicatesAgainstAllowed(
   input: SereneDbSearchRequestInput,
   allowed: Set<string> | null,
   meta?: SereneDbCatalogMeta,
 ): void {
+  const filtersAll = normalizeFiltersAll(input.filters_all);
+  const citationRoles = normalizeCitationRoles(input.citation_roles);
   const dateField = input.date_field;
   if (dateField != null && (meta || allowed !== null) &&
       !dateColumnAllowed(resolveDateColumn(dateField, meta), allowed)) {
@@ -364,6 +503,24 @@ export function validatePredicatesAgainstAllowed(
         );
       }
     }
+  }
+  if (filtersAll) {
+    for (const key of Object.keys(filtersAll)) {
+      if (!isSingleFieldAllowed(key, allowed, 'filter', meta)) {
+        throw new SearchServiceError(
+          'invalid_search_request',
+          `Filter field '${key}' in filters_all is not disclosed in this catalog view.`,
+          400,
+        );
+      }
+    }
+  }
+  if (citationRoles && !isCitationRoleDisclosed(allowed, meta)) {
+    throw new SearchServiceError(
+      'invalid_search_request',
+      'Citation role filtering requires a disclosed cited_reference field in this catalog view.',
+      400,
+    );
   }
   if (Array.isArray(input.missing_filters)) {
     for (const field of input.missing_filters) {
@@ -660,6 +817,7 @@ export function buildWirePayload(
   datasetSourceId?: string,
   configVersion?: string,
   searchFields?: SearchFieldScope,
+  collection?: string,
 ): Record<string, unknown> {
   const limit = input.limit === undefined ? 25 : exactSafeInteger(input.limit);
   if (limit === undefined || limit < 1 || limit > 50) {
@@ -672,8 +830,12 @@ export function buildWirePayload(
   if (page * limit > 1000) {
     throw new SearchServiceError('invalid_search_request', 'Search window page * limit cannot exceed 1000.', 400);
   }
+  const validCollection = validateCollectionName(collection);
   const { cleanFilters, effectiveSourceId } = resolveSourceFilter(input.filters, datasetSourceId);
+  const filtersAll = normalizeFiltersAll(input.filters_all);
+  const citationRoles = normalizeCitationRoles(input.citation_roles);
   const payload: Record<string, unknown> = {
+    ...(validCollection ? { collection: validCollection } : {}),
     query: String(input.query ?? ''),
     limit,
     page,
@@ -684,6 +846,12 @@ export function buildWirePayload(
     date_to: input.date_to ?? null,
     filters: cleanFilters,
   };
+  if (filtersAll && Object.keys(filtersAll).length > 0) {
+    payload.filters_all = filtersAll;
+  }
+  if (citationRoles) {
+    payload.citation_roles = citationRoles;
+  }
   if (effectiveSourceId) {
     payload.source_id = effectiveSourceId;
   }
@@ -710,6 +878,8 @@ export function buildFacetInnerRequest(
   searchFields?: SearchFieldScope,
 ): Record<string, unknown> {
   const { cleanFilters, effectiveSourceId } = resolveSourceFilter(input.filters, datasetSourceId);
+  const filtersAll = normalizeFiltersAll(input.filters_all);
+  const citationRoles = normalizeCitationRoles(input.citation_roles);
 
   const req: Record<string, unknown> = {
     query: String(input.query ?? ''),
@@ -719,6 +889,12 @@ export function buildFacetInnerRequest(
     date_to: input.date_to ?? null,
     filters: cleanFilters,
   };
+  if (filtersAll && Object.keys(filtersAll).length > 0) {
+    req.filters_all = filtersAll;
+  }
+  if (citationRoles) {
+    req.citation_roles = citationRoles;
+  }
   if (effectiveSourceId) {
     req.source_id = effectiveSourceId;
   }
@@ -738,12 +914,15 @@ export function buildSingleFacetWire(
   innerRequest: Record<string, unknown>,
   input: SereneDbSearchRequestInput,
   configVersion?: string,
+  collection?: string,
 ): Record<string, unknown> {
   const rawLimit = input.limit === undefined ? 25 : exactSafeInteger(input.limit);
   if (rawLimit === undefined || rawLimit < 1) {
     throw new SearchServiceError('invalid_search_request', 'Facet limit must be an integer >= 1.', 400);
   }
+  const validCollection = validateCollectionName(collection);
   const wire: Record<string, unknown> = {
+    ...(validCollection ? { collection: validCollection } : {}),
     field,
     request: innerRequest,
     limit: Math.min(rawLimit, 50),
@@ -757,6 +936,30 @@ export function buildSingleFacetWire(
   if (input.include_values !== undefined) {
     wire.include_values = input.include_values;
   }
+  if (configVersion) {
+    wire.configVersion = configVersion;
+  }
+  return wire;
+}
+
+export function buildBatchFacetWire(
+  fields: readonly string[],
+  innerRequest: Record<string, unknown>,
+  input: SereneDbSearchRequestInput,
+  configVersion?: string,
+  collection?: string,
+): Record<string, unknown> {
+  const rawLimit = input.limit === undefined ? 25 : exactSafeInteger(input.limit);
+  if (rawLimit === undefined || rawLimit < 1) {
+    throw new SearchServiceError('invalid_search_request', 'Facet limit must be an integer >= 1.', 400);
+  }
+  const validCollection = validateCollectionName(collection);
+  const wire: Record<string, unknown> = {
+    ...(validCollection ? { collection: validCollection } : {}),
+    fields: [...fields],
+    request: innerRequest,
+    limit: Math.min(rawLimit, 50),
+  };
   if (configVersion) {
     wire.configVersion = configVersion;
   }
@@ -852,8 +1055,29 @@ export function sanitizeSearchHit(
 
   const safeHit: Record<string, any> = {};
   const keys = ['source_id'];
+  if (typeof rawHit.collection === 'string' && COLLECTION_NAME_RE.test(rawHit.collection)) {
+    keys.push('collection');
+  }
   if (scoreVerified) {
     keys.push('score');
+    if (
+      (typeof rawHit.rrf_score === 'number' && Number.isFinite(rawHit.rrf_score)) ||
+      (typeof rawHit.rrf_score === 'string' && rawHit.rrf_score.trim() && Number.isFinite(Number(rawHit.rrf_score)))
+    ) {
+      keys.push('rrf_score');
+    }
+    if (typeof rawHit.branch_rank === 'number' && Number.isInteger(rawHit.branch_rank) && rawHit.branch_rank >= 1) {
+      keys.push('branch_rank');
+    }
+    if (isCitationRoleDisclosed(allowed, meta)) {
+      if (typeof rawHit.citation_rank === 'number' && Number.isInteger(rawHit.citation_rank) &&
+          rawHit.citation_rank >= 0 && rawHit.citation_rank <= 4) {
+        keys.push('citation_rank');
+      }
+      if (typeof rawHit.citation_tier === 'string' && CITATION_TIER_SET.has(rawHit.citation_tier)) {
+        keys.push('citation_tier');
+      }
+    }
   }
   if (pkDisclosed) {
     keys.push('id', 'member_key');
@@ -946,15 +1170,505 @@ export function sanitizeSearchRecord(
 type SearchCatalogMaps = ReturnType<typeof buildCatalogMaps>;
 
 function searchLocator(
-  snapshot: CatalogSnapshot, maps: SearchCatalogMaps, alias: string, primaryKey?: ExactObject,
+  snapshot: CatalogSnapshot,
+  maps: SearchCatalogMaps,
+  alias: string,
+  primaryKey?: ExactObject,
+  includeCatalogTitle = false,
 ) {
   return {
     catalogId: snapshot.id,
+    ...(includeCatalogTitle && snapshot.title ? { catalogTitle: snapshot.title } : {}),
     dataset: alias,
     datasetId: maps.datasetIdByAlias.get(alias),
     ...(primaryKey ? { primaryKey } : {}),
     versionId: null,
   };
+}
+
+export type FederatedCollectionScope = {
+  source_id?: string;
+  search_fields?: SearchFieldScope;
+};
+
+export type FederatedSourceOwner = {
+  snapshot: CatalogSnapshot;
+  collection: string;
+  sourceId: string;
+  alias: string;
+  maps: SearchCatalogMaps;
+  target: SearchSourceMapTarget | undefined;
+  allowed: Set<string> | null;
+  meta: SereneDbCatalogMeta;
+  collectionSearchFields: SearchFieldScope | undefined;
+};
+
+function coversCitedReferenceTarget(coverage: readonly string[], target: string): boolean {
+  for (const pattern of coverage) {
+    if (pattern === target || pattern === '*') return true;
+    if (pattern.endsWith('*') && target.startsWith(pattern.slice(0, -1))) return true;
+  }
+  return false;
+}
+
+function citedReferenceTargetsFromInput(input: SereneDbSearchRequestInput): string[] {
+  const out: string[] = [];
+  for (const map of [input.filters, input.filters_all]) {
+    const vals = map && typeof map === 'object' ? (map as Record<string, unknown>).cited_reference : undefined;
+    if (Array.isArray(vals)) {
+      for (const v of vals) {
+        if (typeof v === 'string' && v.trim()) out.push(v.trim());
+      }
+    }
+  }
+  return out;
+}
+
+export function evaluateCatalogForFederation(
+  snapshot: CatalogSnapshot,
+  audience: CatalogAudience,
+  input: SereneDbSearchRequestInput,
+  meta: SereneDbCatalogMeta,
+  collection: string,
+):
+  | {
+      eligible: true;
+      scope: FederatedCollectionScope;
+      owners: FederatedSourceOwner[];
+    }
+  | {
+      eligible: false;
+      reason: string;
+      message: string;
+    } {
+  if (snapshot.capabilities?.search === false) {
+    return {
+      eligible: false,
+      reason: 'search_not_indexed',
+      message: `Catalog '${snapshot.id}' does not have an active SereneDB search index.`,
+    };
+  }
+  const maps = buildCatalogMaps(snapshot, audience);
+  const mappedSources = [...maps.mappedSourceIds];
+  if (mappedSources.length === 0) {
+    return {
+      eligible: false,
+      reason: 'search_not_indexed',
+      message: `Catalog '${snapshot.id}' does not map any disclosed dataset to SereneDB.`,
+    };
+  }
+
+  const entries = mappedSources.map((sourceId) => {
+    const alias = maps.sourceToAlias.get(sourceId)!;
+    const allowed = getAllowed(maps, alias, meta);
+    const target = maps.sourceTargets.get(sourceId);
+    const evidence = maps.keyEvidence.get(alias);
+    return { sourceId, alias, allowed, target, evidence };
+  });
+
+  const allUnrestricted = entries.every((e) => e.allowed === null);
+
+  // Fail-closed multi-source column check: a column is safe across multiple sources inside one
+  // collection only if at least one source discloses it AND every other source that does not
+  // disclose it has known schema properties proving the column does not exist (and is not withheld).
+  const isColumnSafeAcrossSources = (
+    column: string,
+    disclosedOn: (entry: (typeof entries)[number]) => boolean,
+    checkSnippetMap = false,
+  ): boolean => {
+    let anyDisclosed = false;
+    for (const entry of entries) {
+      if (entry.allowed === null || disclosedOn(entry)) {
+        anyDisclosed = true;
+        continue;
+      }
+      const props = entry.evidence?.props;
+      if (
+        !props ||
+        props.has(column) ||
+        entry.evidence?.withheld.has(column) ||
+        (checkSnippetMap && Object.hasOwn(entry.target?.snippetSourceFields ?? {}, column))
+      ) {
+        return false;
+      }
+    }
+    return anyDisclosed;
+  };
+
+  const isFieldSafeAcrossSources = (fieldName: string, kind: 'filter' | 'date'): boolean => {
+    const list = kind === 'date' ? meta.dateFields : meta.filterFields;
+    const desc = list.find((f) => f.name === fieldName);
+    if (!desc?.column) return false;
+    if (allUnrestricted) return true;
+    return isColumnSafeAcrossSources(desc.column, (e) => e.allowed === null || e.allowed.has(desc.column!));
+  };
+
+  // Check cited_reference coverage & filter disclosure
+  const citedTargets = citedReferenceTargetsFromInput(input);
+  if (citedTargets.length > 0) {
+    if (!isFieldSafeAcrossSources('cited_reference', 'filter')) {
+      return {
+        eligible: false,
+        reason: 'cited_reference_not_covered',
+        message: `Catalog '${snapshot.id}' does not disclose cited_reference.`,
+      };
+    }
+    if (
+      Array.isArray(meta.citedReferenceCoverage) &&
+      !citedTargets.every((t) => coversCitedReferenceTarget(meta.citedReferenceCoverage!, t))
+    ) {
+      return {
+        eligible: false,
+        reason: 'cited_reference_not_covered',
+        message: `Catalog '${snapshot.id}' does not cover the requested cited_reference target(s).`,
+      };
+    }
+  }
+
+  // Check citation_roles disclosure
+  const citationRoles = normalizeCitationRoles(input.citation_roles);
+  if (citationRoles) {
+    const rolesCol = meta.preparedFields.citation_roles;
+    const rolesSafe =
+      isFieldSafeAcrossSources('cited_reference', 'filter') &&
+      (allUnrestricted ||
+        !rolesCol ||
+        isColumnSafeAcrossSources(rolesCol, (e) => e.allowed === null || e.allowed.has(rolesCol)));
+    if (!rolesSafe) {
+      return {
+        eligible: false,
+        reason: 'cited_reference_not_covered',
+        message: `Catalog '${snapshot.id}' does not disclose citation_roles/cited_reference.`,
+      };
+    }
+  }
+
+  // Check date predicates
+  const dateField = input.date_field;
+  if (dateField != null && !isFieldSafeAcrossSources(dateField, 'date')) {
+    return {
+      eligible: false,
+      reason: 'unsupported_date_field',
+      message: `Date field '${dateField}' is not disclosed in catalog '${snapshot.id}'.`,
+    };
+  }
+  const defaultDate = meta.preparedFields.date_default;
+  if (dateField == null && (input.sort === 'recency' || input.date_from || input.date_to)) {
+    if (!defaultDate || !isFieldSafeAcrossSources(defaultDate, 'date')) {
+      return {
+        eligible: false,
+        reason: 'unsupported_date_field',
+        message: `Default date field is not disclosed in catalog '${snapshot.id}'.`,
+      };
+    }
+  }
+
+  // Check filters, filters_all, missing_filters, include_descendants
+  if (input.filters && typeof input.filters === 'object') {
+    for (const key of Object.keys(input.filters)) {
+      if (!isFieldSafeAcrossSources(key, 'filter')) {
+        return {
+          eligible: false,
+          reason: key === 'cited_reference' ? 'cited_reference_not_covered' : 'unsupported_filter',
+          message: `Filter field '${key}' is not disclosed in catalog '${snapshot.id}'.`,
+        };
+      }
+    }
+  }
+  const filtersAll = normalizeFiltersAll(input.filters_all);
+  if (filtersAll) {
+    for (const key of Object.keys(filtersAll)) {
+      if (!isFieldSafeAcrossSources(key, 'filter')) {
+        return {
+          eligible: false,
+          reason: key === 'cited_reference' ? 'cited_reference_not_covered' : 'unsupported_filter',
+          message: `Filter field '${key}' in filters_all is not disclosed in catalog '${snapshot.id}'.`,
+        };
+      }
+    }
+  }
+  if (Array.isArray(input.missing_filters)) {
+    for (const field of input.missing_filters) {
+      if (typeof field !== 'string' || !isFieldSafeAcrossSources(field, 'filter')) {
+        return {
+          eligible: false,
+          reason: 'unsupported_filter',
+          message: `Missing filter field '${String(field)}' is not disclosed in catalog '${snapshot.id}'.`,
+        };
+      }
+    }
+  }
+  if (Array.isArray(input.include_descendants)) {
+    for (const field of input.include_descendants) {
+      const desc = typeof field === 'string' ? meta.filterFields.find((f) => f.name === field) : undefined;
+      const ok =
+        Boolean(desc?.column && desc?.expansionColumn) &&
+        isFieldSafeAcrossSources(field, 'filter') &&
+        (allUnrestricted ||
+          isColumnSafeAcrossSources(desc!.expansionColumn!, (e) => e.allowed === null || e.allowed.has(desc!.expansionColumn!)));
+      if (!ok) {
+        return {
+          eligible: false,
+          reason: 'unsupported_filter',
+          message: `Descendant expansion field '${String(field)}' is not disclosed in catalog '${snapshot.id}'.`,
+        };
+      }
+    }
+  }
+
+  // Check identifier predicate
+  if (typeof input.identifier === 'string' && input.identifier.trim()) {
+    const idCol = meta.preparedFields.identifiers;
+    const idOk =
+      Boolean(idCol) &&
+      (allUnrestricted ||
+        isColumnSafeAcrossSources(idCol!, (e) => e.allowed === null || e.allowed.has(idCol!)));
+    if (!idOk) {
+      return {
+        eligible: false,
+        reason: 'unsupported_identifier',
+        message: `Identifier search field is not disclosed in catalog '${snapshot.id}'.`,
+      };
+    }
+  }
+
+  // Compute collection search_fields scope
+  let collectionSearchFields: SearchFieldScope | undefined;
+  if (!allUnrestricted) {
+    const pf = meta.preparedFields;
+    const text = pf.text.filter((col) =>
+      isColumnSafeAcrossSources(
+        col,
+        (e) => e.allowed === null || isSnippetSourceDisclosed(col, e.allowed, e.target, meta),
+        true,
+      ),
+    );
+    const include_title = Boolean(
+      pf.title &&
+        isColumnSafeAcrossSources(
+          pf.title,
+          (e) => e.allowed === null || indexedFieldDisclosed(pf.title!, e.allowed, e.target, meta),
+          true,
+        ),
+    );
+    const include_identifiers = Boolean(
+      pf.identifiers &&
+        isColumnSafeAcrossSources(
+          pf.identifiers,
+          (e) => e.allowed === null || e.allowed.has(pf.identifiers!),
+        ),
+    );
+    collectionSearchFields = { text, include_title, include_identifiers };
+  }
+
+  const hasTextQuery = Boolean(
+    (typeof input.query === 'string' && input.query.trim()) ||
+      (Array.isArray(input.must) && input.must.some((m) => typeof m === 'string' && m.trim())),
+  );
+  if (
+    hasTextQuery &&
+    collectionSearchFields &&
+    collectionSearchFields.text.length === 0 &&
+    !collectionSearchFields.include_title &&
+    !collectionSearchFields.include_identifiers
+  ) {
+    return {
+      eligible: false,
+      reason: 'no_searchable_text',
+      message: `Catalog '${snapshot.id}' has no disclosed full-text search columns.`,
+    };
+  }
+
+  const scope: FederatedCollectionScope = {
+    ...(entries.length === 1 ? { source_id: entries[0]!.sourceId } : {}),
+    ...(collectionSearchFields ? { search_fields: collectionSearchFields } : {}),
+  };
+
+  const owners: FederatedSourceOwner[] = entries.map((e) => ({
+    snapshot,
+    collection,
+    sourceId: e.sourceId,
+    alias: e.alias,
+    maps,
+    target: e.target,
+    allowed: e.allowed,
+    meta,
+    collectionSearchFields,
+  }));
+
+  return { eligible: true, scope, owners };
+}
+
+export function buildFederatedWirePayload(
+  input: SereneDbSearchRequestInput,
+  collections: readonly string[],
+  configVersions: Record<string, string>,
+  collectionScopes: Record<string, FederatedCollectionScope>,
+): Record<string, unknown> {
+  if (input.hybrid !== undefined) {
+    throw new SearchServiceError(
+      'invalid_search_request',
+      'Multi-collection search currently supports lexical and reverse-citation RRF only.',
+      400,
+    );
+  }
+  if (input.configVersion !== undefined && input.configVersion !== null && String(input.configVersion).trim() !== '') {
+    throw new SearchServiceError(
+      'invalid_search_request',
+      'Use configVersions map for multi-collection search.',
+      400,
+    );
+  }
+  if (typeof input.dataset === 'string' && input.dataset.trim()) {
+    throw new SearchServiceError(
+      'invalid_search_request',
+      'Cross-catalog search does not accept a single dataset parameter.',
+      400,
+    );
+  }
+  if (collections.length === 0 || collections.length > MAX_FEDERATED_COLLECTIONS) {
+    throw new SearchServiceError(
+      'invalid_search_request',
+      `Multi-collection search requires between 1 and ${MAX_FEDERATED_COLLECTIONS} collections.`,
+      400,
+    );
+  }
+  const limit = input.limit === undefined ? 25 : exactSafeInteger(input.limit);
+  if (limit === undefined || limit < 1 || limit > 50) {
+    throw new SearchServiceError('invalid_search_request', 'Search limit must be an integer between 1 and 50.', 400);
+  }
+  const page = input.page === undefined ? 1 : exactSafeInteger(input.page);
+  if (page === undefined || page < 1) {
+    throw new SearchServiceError('invalid_search_request', 'Search page must be an integer >= 1.', 400);
+  }
+  if (page * limit > MAX_FEDERATED_WINDOW) {
+    throw new SearchServiceError(
+      'invalid_search_request',
+      `Multi-collection search window page * limit cannot exceed ${MAX_FEDERATED_WINDOW}.`,
+      400,
+    );
+  }
+  if (input.filters !== undefined && (!isObject(input.filters) || Array.isArray(input.filters))) {
+    throw new SearchServiceError('invalid_search_request', 'Search filters must be an object when supplied.', 400);
+  }
+  if (input.filters && Object.hasOwn(input.filters, 'source_id')) {
+    throw new SearchServiceError(
+      'invalid_search_request',
+      'Cross-catalog search does not accept filters.source_id; use a single catalogId to filter one source.',
+      400,
+    );
+  }
+  const filtersAll = normalizeFiltersAll(input.filters_all);
+  const citationRoles = normalizeCitationRoles(input.citation_roles);
+  const colSet = new Set(collections);
+  let cleanWeights: Record<string, number> | undefined;
+  if (input.weights !== undefined) {
+    if (!isObject(input.weights) || Array.isArray(input.weights)) {
+      throw new SearchServiceError('invalid_search_request', 'Search weights must be an object when supplied.', 400);
+    }
+    cleanWeights = {};
+    for (const [col, w] of Object.entries(input.weights)) {
+      if (!colSet.has(col)) {
+        throw new SearchServiceError(
+          'invalid_search_request',
+          `Weight collection '${col}' is not part of this search.`,
+          400,
+        );
+      }
+      if (typeof w !== 'number' || !Number.isFinite(w) || w < 0.01 || w > 10.0) {
+        throw new SearchServiceError(
+          'invalid_search_request',
+          `Weight for collection '${col}' must be a finite number between 0.01 and 10.0.`,
+          400,
+        );
+      }
+      cleanWeights[col] = w;
+    }
+  }
+
+  const payload: Record<string, unknown> = {
+    collections: [...collections],
+    configVersions: { ...configVersions },
+    collection_scopes: collectionScopes,
+    query: String(input.query ?? ''),
+    limit,
+    page,
+    sort: input.sort,
+    must: Array.isArray(input.must) ? input.must.map(String) : [],
+    matching: String(input.matching ?? 'all'),
+    date_from: input.date_from ?? null,
+    date_to: input.date_to ?? null,
+    filters: input.filters ? { ...input.filters } : {},
+  };
+  if (filtersAll && Object.keys(filtersAll).length > 0) {
+    payload.filters_all = filtersAll;
+  }
+  if (citationRoles) {
+    payload.citation_roles = citationRoles;
+  }
+  if (cleanWeights && Object.keys(cleanWeights).length > 0) {
+    payload.weights = cleanWeights;
+  }
+  const trimmedIdentifier = typeof input.identifier === 'string' ? input.identifier.trim() : '';
+  if (trimmedIdentifier) {
+    payload.identifier = trimmedIdentifier;
+  }
+  if (input.date_field) payload.date_field = input.date_field;
+  if (input.include_descendants) payload.include_descendants = input.include_descendants;
+  if (input.missing_filters) payload.missing_filters = input.missing_filters;
+  return payload;
+}
+
+export function sanitizeFederatedSearchResults(
+  rawResults: unknown,
+  ownersByCollectionAndSource: ReadonlyMap<string, FederatedSourceOwner>,
+  observedCollectionScopes: Record<string, any> | undefined,
+): Record<string, unknown>[] {
+  const results: Record<string, unknown>[] = [];
+  for (const rawHit of Array.isArray(rawResults) ? rawResults : []) {
+    if (!rawHit || typeof rawHit !== 'object' || Array.isArray(rawHit)) continue;
+    const col = typeof (rawHit as any).collection === 'string' ? (rawHit as any).collection : '';
+    const sid = typeof (rawHit as any).source_id === 'string' ? (rawHit as any).source_id : '';
+    if (!col || !sid) continue;
+    const owner = ownersByCollectionAndSource.get(`${col}\0${sid}`);
+    // Fail-closed: drop any hit whose (collection, source_id) is not in the admitted map.
+    if (!owner) continue;
+    const mk = String((rawHit as any).member_key ?? '');
+    const { pkDisclosed, keyFields } = resolveKeyDisclosure(
+      owner.maps.keyEvidence.get(owner.alias),
+      owner.target,
+      owner.allowed,
+      owner.meta.preparedFields.key,
+    );
+    const locator = searchLocator(
+      owner.snapshot,
+      owner.maps,
+      owner.alias,
+      pkDisclosed ? decodeSereneDbMemberKey(mk, keyFields, owner.target?.keyEncoding) : undefined,
+      true,
+    );
+    const scoreVerified =
+      owner.allowed === null ||
+      Boolean(
+        owner.collectionSearchFields &&
+          searchFieldScopesMatch(
+            owner.collectionSearchFields,
+            observedCollectionScopes?.[col]?.search_fields,
+          ),
+      );
+    results.push(
+      sanitizeSearchHit(
+        rawHit as Record<string, any>,
+        owner.allowed,
+        owner.target,
+        pkDisclosed,
+        locator,
+        owner.meta,
+        scoreVerified,
+      ),
+    );
+  }
+  return results;
 }
 
 export function sanitizeSearchResults(

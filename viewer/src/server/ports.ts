@@ -59,6 +59,9 @@ export interface ObjectByteStorePort {
 
 export interface SereneDbSearchRequestInput {
   catalogId?: string;
+  catalogIds?: string[] | 'all';
+  collection?: string;
+  collections?: string[] | 'all';
   dataset?: string;
   query?: string;
   identifier?: string | null;
@@ -71,9 +74,13 @@ export interface SereneDbSearchRequestInput {
   date_to?: string | null;
   date_field?: string;
   filters?: Record<string, string[]>;
+  filters_all?: Record<string, string[]>;
+  citation_roles?: string[];
+  weights?: Record<string, number>;
   include_descendants?: string[];
   missing_filters?: string[];
   configVersion?: string | null;
+  configVersions?: Record<string, string>;
   hybrid?: { model: string; exact: boolean };
   field?: string;
   prefix?: string;
@@ -83,7 +90,11 @@ export interface SereneDbSearchRequestInput {
 
 export interface SearchEnginePort {
   isConfigured(): boolean;
-  catalogs(signal?: AbortSignal): Promise<Record<string, unknown>>;
+  catalogs(
+    signal?: AbortSignal,
+    timeoutMsOrCollection?: number | string,
+    collection?: string,
+  ): Promise<Record<string, unknown>>;
   scopedCatalogMeta?(
     snapshot: CatalogSnapshot,
     options?: { audience?: CatalogAudience; signal?: AbortSignal },
@@ -92,13 +103,22 @@ export interface SearchEnginePort {
     request: SereneDbSearchRequestInput,
     options?: { snapshot?: CatalogSnapshot; audience?: CatalogAudience; signal?: AbortSignal },
   ): Promise<Record<string, unknown>>;
+  searchAll?(
+    request: SereneDbSearchRequestInput,
+    options: {
+      snapshots: readonly CatalogSnapshot[];
+      audience?: CatalogAudience;
+      explicitCatalogIds?: boolean;
+      signal?: AbortSignal;
+    },
+  ): Promise<Record<string, unknown>>;
   facets(
     request: SereneDbSearchRequestInput,
     options?: { snapshot?: CatalogSnapshot; audience?: CatalogAudience; signal?: AbortSignal },
   ): Promise<Record<string, unknown>>;
   record(
     recordId: string,
-    options?: { snapshot?: CatalogSnapshot; audience?: CatalogAudience; signal?: AbortSignal },
+    options?: { snapshot?: CatalogSnapshot; audience?: CatalogAudience; collection?: string; signal?: AbortSignal },
   ): Promise<Record<string, unknown>>;
 }
 

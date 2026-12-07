@@ -15,7 +15,9 @@ import { GET as searchGet, POST as searchPost } from '../../src/pages/api/search
 import {
   CloudflareEdgeCatalogService,
   CloudflareR2ObjectStore,
+  createSpicyEntitiesRegistration,
   EdgeViewerError,
+  parseCloudflareRegistrations,
   sha256HexWeb,
 } from '../../src/server/cloudflare-platform';
 import {
@@ -801,7 +803,7 @@ test('CloudflareEdgeCatalogService executes standard ReadRequest->ReadResult wit
   assert.equal(sharedSchema.search[0].inputSchema.properties.limit.maximum, 50);
   assert.equal(viewerByName.get('catalog_facets').inputSchema.properties.limit.maximum, 50);
   assert.equal(sharedSchema.search[1].inputSchema.properties.limit.maximum, 50);
-  assert.deepEqual(viewerByName.get('catalog_search').inputSchema.required, ['catalogId']);
+  assert.equal(viewerByName.get('catalog_search').inputSchema.required, undefined);
   assert.deepEqual(viewerByName.get('catalog_facets').inputSchema.required, ['catalogId']);
 
   for (const spec of sharedSchema.search) {
@@ -1674,7 +1676,16 @@ test('SereneDB facets prioritize date descriptors, cap fan-out, and spend one ti
           dateFields: [{ name: 'field-0', column: catalogs === 1 ? 'shown_date' : 'private' }],
         }));
       }
-      const { field, configVersion } = JSON.parse(String(init?.body));
+      const parsed = JSON.parse(String(init?.body));
+      const { field, fields, configVersion } = parsed;
+      if (Array.isArray(fields)) {
+        posts.push(...fields);
+        now++;
+        return Response.json({
+          configVersion,
+          facets: Object.fromEntries(fields.map((f: string) => [f, { values: [{ value: 'R' }], missingCount: 0, hasMore: false }])),
+        });
+      }
       posts.push(field);
       now++;
       return catalogs === 1
@@ -1991,9 +2002,20 @@ test('MCP checks each matching hint and Edge reuses three snapshots and retains 
   const main = await mountWriterCatalog('main', catalog, catalog.id, undefined, bucket);
   const last = await mountWriterCatalog('last', { ...catalog, id: 'urn:test:last' }, undefined, undefined, bucket);
   const fourth = await mountWriterCatalog('fourth', { ...catalog, id: 'urn:test:fourth' }, undefined, undefined, bucket);
+  const fifth = await mountWriterCatalog('fifth', { ...catalog, id: 'urn:test:fifth' }, undefined, undefined, bucket);
+  const sixth = await mountWriterCatalog('sixth', { ...catalog, id: 'urn:test:sixth' }, undefined, undefined, bucket);
+  const seventh = await mountWriterCatalog('seventh', { ...catalog, id: 'urn:test:seventh' }, undefined, undefined, bucket);
   const service = new CloudflareEdgeCatalogService(
     new CloudflareR2ObjectStore({ bucket }),
-    [stale.registration, main.registration, last.registration, fourth.registration],
+    [
+      stale.registration,
+      main.registration,
+      last.registration,
+      fourth.registration,
+      fifth.registration,
+      sixth.registration,
+      seventh.registration,
+    ],
     'public',
     true,
   );
@@ -2002,12 +2024,12 @@ test('MCP checks each matching hint and Edge reuses three snapshots and retains 
     params: { name: 'catalog_search', arguments: { catalogId: catalog.id } },
   }, { store: service, access: service as any, searchEngine: main.searchEngine }) as any;
   assert.equal(reply.result.structuredContent.status, 'succeeded');
-  const ids = ['stale', 'main', 'last'];
+  const ids = ['stale', 'main', 'last', 'fourth', 'fifth', 'sixth'];
   const snapshots = [];
   for (const id of ids) snapshots.push(await service.snapshot(id));
   for (const [index, id] of ids.entries())
     assert.strictEqual(await service.snapshot(id), snapshots[index]);
-  await service.snapshot('fourth');
+  await service.snapshot('seventh');
   const entry = (await service.list()).catalogs.find(({ id }) => id === 'stale');
   assert.equal(entry.admission, 'not_loaded');
   assert.equal(entry.catalogId, 'urn:test:stale');
@@ -2719,4 +2741,242 @@ test('keyEncoding="at" and sourceUrlField validate, merge, decode compound locat
     document_number: '2026-24227',
     publication_date: '2026-11-30',
   });
+});
+
+test('parseCloudflareRegistrations validates searchCollection, keeps 4 live catalogs resident, and loads SpicyEntities remote pointer', async () => {
+  const validRegs = parseCloudflareRegistrations({
+    DDK_CATALOG_REGISTRATIONS: JSON.stringify([
+      {
+        id: 'congressional-tech',
+        prefix: '',
+        pointerKey: 'ddk-catalogs/congressional-tech/current.json',
+        searchCollection: 'ct',
+      },
+      {
+        id: 'spicy-regs',
+        prefix: '',
+        pointerKey: 'ddk-catalogs/spicy-regs/current.json',
+        searchCollection: 'federal_register',
+      },
+      {
+        id: 'civictechdc',
+        prefix: '',
+        pointerKey: 'ddk-catalogs/civictechdc/current.json',
+      },
+      createSpicyEntitiesRegistration(),
+    ]),
+  });
+  assert.equal(validRegs.length, 4);
+  assert.equal(validRegs[0]!.searchCollection, 'ct');
+  assert.equal(validRegs[1]!.searchCollection, 'federal_register');
+  assert.equal(validRegs[2]!.searchCollection, undefined);
+  assert.equal(validRegs[3]!.searchCollection, 'spicy_entities');
+
+  for (const badCollection of ['', 'CT', '1bad', 'ct; DROP TABLE x', 'ct/sub', 'a'.repeat(45), 'ct\n', 123]) {
+    assert.throws(
+      () =>
+        parseCloudflareRegistrations({
+          DDK_CATALOG_REGISTRATIONS: JSON.stringify([
+            {
+              id: 'bad',
+              prefix: '',
+              pointerKey: 'ddk/current.json',
+              searchCollection: badCollection,
+            },
+          ]),
+        }),
+      (err: any) => err instanceof EdgeViewerError && err.code === 'invalid_config' && err.status === 500,
+      `Expected invalid_config for searchCollection=${JSON.stringify(badCollection)}`,
+    );
+  }
+
+  // Mount 4 catalogs including a realistic SpicyEntities remote-pointer bundle (organizations, entity-labels, people)
+  const wsDir = resolve(VIEWER_ROOT, 'fixtures/watershed');
+  const baseCat = JSON.parse(readFileSync(resolve(wsDir, 'catalog.ddk.json'), 'utf8'));
+  const baseLock = JSON.parse(readFileSync(resolve(wsDir, 'catalog.lock.json'), 'utf8'));
+  const repBytes = new Uint8Array(readFileSync(resolve(wsDir, 'catalog.report.json')));
+  const repSha = await sha256HexWeb(repBytes);
+  const enc = new TextEncoder();
+
+  const buildRemotePointerCatalog = async (
+    slug: string,
+    catalogObj: any,
+  ): Promise<Map<string, Uint8Array>> => {
+    const files = new Map<string, Uint8Array>();
+    const catBytes = enc.encode(JSON.stringify(catalogObj));
+    const catSha = await sha256HexWeb(catBytes);
+    const lockObj = structuredClone(baseLock);
+    lockObj.extensions['urn:ddk:catalog:output-set'] = lockObj.extensions['urn:ddk:catalog:output-set'].map(
+      (entry: any) =>
+        entry.path === 'catalog.ddk.json'
+          ? { ...entry, sha256: catSha }
+          : entry.path === 'catalog.report.json'
+            ? { ...entry, sha256: repSha }
+            : entry,
+    );
+    const lockBytes = enc.encode(JSON.stringify(lockObj));
+    const lockSha = await sha256HexWeb(lockBytes);
+    const manifestObj = {
+      schema_version: 'ddk-release-manifest-v1',
+      catalog_artifacts: [
+        { name: 'catalog.lock.json', remote_key: `releases/${slug}/catalog.lock.json`, sha256: lockSha },
+        { name: 'catalog.ddk.json', remote_key: `releases/${slug}/catalog.ddk.json`, sha256: catSha },
+        { name: 'catalog.report.json', remote_key: `releases/${slug}/catalog.report.json`, sha256: repSha },
+      ],
+    };
+    const manifestBytes = enc.encode(JSON.stringify(manifestObj));
+    const manifestSha = await sha256HexWeb(manifestBytes);
+    const pointerBytes = enc.encode(
+      JSON.stringify({
+        schema_version: 'ddk-remote-pointer-v1',
+        catalogId: catalogObj.id,
+        release_manifest: {
+          remote_key: `releases/${slug}/release.manifest.json`,
+          sha256: manifestSha,
+        },
+      }),
+    );
+    files.set(`ddk-catalogs/${slug}/current.json`, pointerBytes);
+    files.set(`releases/${slug}/release.manifest.json`, manifestBytes);
+    files.set(`releases/${slug}/catalog.lock.json`, lockBytes);
+    files.set(`releases/${slug}/catalog.ddk.json`, catBytes);
+    files.set(`releases/${slug}/catalog.report.json`, repBytes);
+    return files;
+  };
+
+  const seCat = structuredClone(baseCat);
+  seCat.id = 'urn:spicyentities:catalog:public';
+  seCat.datasets = [
+    { id: 'urn:spicyentities:ds:organizations', alias: 'organizations', title: 'Organizations', definition: { contractId: 'c1', version: '1', object: 'organizations', source: { uri: 'u1', sha256: 'a'.repeat(64) } } },
+    { id: 'urn:spicyentities:ds:entity-labels', alias: 'entity-labels', title: 'Entity labels', definition: { contractId: 'c2', version: '1', object: 'entity-labels', source: { uri: 'u2', sha256: 'b'.repeat(64) } } },
+    { id: 'urn:spicyentities:ds:people', alias: 'people', title: 'People', definition: { contractId: 'c3', version: '1', object: 'people', source: { uri: 'u3', sha256: 'c'.repeat(64) } } },
+  ];
+  seCat.versions = [];
+  seCat.representations = [];
+  seCat.releases = [];
+  seCat.selections = [];
+  seCat.identities = [
+    { dataset: 'organizations', kind: 'key', scope: 'all', meaning: 'org pk', fields: [{ path: [{ field: 'org_id' }], virtual: false, physicalType: 'VARCHAR' }] },
+    {
+      dataset: 'entity-labels',
+      kind: 'key',
+      scope: 'all',
+      meaning: 'label pk',
+      fields: [
+        { path: [{ field: 'entity_id' }], virtual: false, physicalType: 'VARCHAR' },
+        { path: [{ field: 'label_kind' }], virtual: false, physicalType: 'VARCHAR' },
+        { path: [{ field: 'label' }], virtual: false, physicalType: 'VARCHAR' },
+        { path: [{ field: 'tenure' }], virtual: false, physicalType: 'VARCHAR' },
+      ],
+    },
+    { dataset: 'people', kind: 'key', scope: 'all', meaning: 'person pk', fields: [{ path: [{ field: 'person_id' }], virtual: false, physicalType: 'VARCHAR' }] },
+  ];
+  seCat.extensions['urn:ddk:catalog:assembly'] = {
+    datasetDefinitions: {
+      organizations: {
+        name: 'organizations',
+        properties: [
+          { name: 'org_id', logicalType: 'string', physicalType: 'VARCHAR' },
+          { name: 'canonical_name', logicalType: 'string', physicalType: 'VARCHAR' },
+        ],
+      },
+      'entity-labels': {
+        name: 'entity-labels',
+        properties: [
+          { name: 'entity_id', logicalType: 'string', physicalType: 'VARCHAR' },
+          { name: 'label_kind', logicalType: 'string', physicalType: 'VARCHAR' },
+          { name: 'label', logicalType: 'string', physicalType: 'VARCHAR' },
+          { name: 'tenure', logicalType: 'string', physicalType: 'VARCHAR' },
+        ],
+      },
+      people: {
+        name: 'people',
+        properties: [
+          { name: 'person_id', logicalType: 'string', physicalType: 'VARCHAR' },
+          { name: 'canonical_name', logicalType: 'string', physicalType: 'VARCHAR' },
+        ],
+      },
+    },
+    disclosedDefinitionPaths: {
+      organizations: [[{ field: 'org_id' }], [{ field: 'canonical_name' }]],
+      'entity-labels': [[{ field: 'entity_id' }], [{ field: 'label_kind' }], [{ field: 'label' }], [{ field: 'tenure' }]],
+      people: [[{ field: 'person_id' }], [{ field: 'canonical_name' }]],
+    },
+  };
+
+  const allFiles = new Map<string, Uint8Array>();
+  for (const [slug, catObj] of [
+    ['congressional-tech', { ...structuredClone(baseCat), id: 'urn:ct:catalog' }],
+    ['spicy-regs', { ...structuredClone(baseCat), id: 'urn:sr:catalog' }],
+    ['civictechdc', { ...structuredClone(baseCat), id: 'urn:cdc:catalog' }],
+    ['spicyentities', seCat],
+  ] as const) {
+    for (const [k, v] of await buildRemotePointerCatalog(slug, catObj)) {
+      allFiles.set(k, v);
+    }
+  }
+
+  const seReg = createSpicyEntitiesRegistration({ publicBaseUrl: 'https://r2-mock.example.org' });
+  const container = createPlatformContainer({
+    provider: 'cloudflare',
+    env: {
+      DDK_SERENEDB_URL: 'https://spicyengine.example.org',
+      DDK_R2_PUBLIC_URL: 'https://r2-mock.example.org',
+    },
+    registrations: [
+      {
+        id: 'congressional-tech',
+        prefix: '',
+        publicBaseUrl: 'https://r2-mock.example.org',
+        pointerKey: 'ddk-catalogs/congressional-tech/current.json',
+        searchCollection: 'ct',
+        searchSourceMap: { 'archive-documents': 'observations' },
+      },
+      {
+        id: 'spicy-regs',
+        prefix: '',
+        publicBaseUrl: 'https://r2-mock.example.org',
+        pointerKey: 'ddk-catalogs/spicy-regs/current.json',
+        searchCollection: 'federal_register',
+        searchSourceMap: { federal_register_bodies: 'observations' },
+      },
+      {
+        id: 'civictechdc',
+        prefix: '',
+        publicBaseUrl: 'https://r2-mock.example.org',
+        pointerKey: 'ddk-catalogs/civictechdc/current.json',
+      },
+      seReg,
+    ],
+    fetchImpl: async (input) => {
+      const key = new URL(String(input)).pathname.replace(/^\/+/, '');
+      const bytes = allFiles.get(key);
+      return bytes
+        ? new Response(bytes as unknown as BodyInit, { status: 200, headers: { 'content-type': 'application/json' } })
+        : new Response('missing', { status: 404 });
+    },
+  });
+
+  const snapCt = await container.catalogService.snapshot('congressional-tech');
+  const snapSr = await container.catalogService.snapshot('spicy-regs');
+  const snapCdc = await container.catalogService.snapshot('civictechdc');
+  const snapSe = await container.catalogService.snapshot('spicyentities');
+
+  // All 4 live catalogs stay resident without cache eviction (EDGE_PARSED_CATALOGS = 6)
+  const listing = await container.catalogService.list();
+  assert.deepEqual(
+    listing.catalogs.map((c: any) => [c.id, c.admission]),
+    [
+      ['congressional-tech', 'admitted'],
+      ['spicy-regs', 'admitted'],
+      ['civictechdc', 'admitted'],
+      ['spicyentities', 'admitted'],
+    ],
+  );
+  assert.equal(snapCt.searchCollection, 'ct');
+  assert.equal(snapSr.searchCollection, 'federal_register');
+  assert.equal(snapCdc.searchCollection, undefined);
+  assert.equal(snapSe.searchCollection, 'spicy_entities');
+  assert.equal(snapSe.capabilities.search, true);
+  assert.deepEqual(Object.keys(snapSe.searchSourceMap ?? {}).sort(), ['entity_labels', 'organizations', 'people']);
 });

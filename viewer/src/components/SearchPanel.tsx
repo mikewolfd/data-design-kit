@@ -25,6 +25,7 @@ interface SearchSnippet {
 
 interface SearchResultItem {
   id?: string;
+  collection?: string;
   source_id?: string;
   member_key?: string;
   title?: string;
@@ -32,11 +33,16 @@ interface SearchResultItem {
   url?: string;
   source_url?: string;
   score?: number | string;
+  rrf_score?: number | string;
+  branch_rank?: number;
+  citation_rank?: number;
+  citation_tier?: string;
   snippet?: SearchSnippet;
   facets?: Record<string, string | string[]>;
   dates?: Record<string, string>;
   locator?: {
     catalogId: string;
+    catalogTitle?: string;
     dataset: string;
     datasetId?: string;
     primaryKey?: Record<string, string | number>;
@@ -46,10 +52,14 @@ interface SearchResultItem {
 
 interface SearchResponse {
   status: string;
+  mode?: string;
   configVersion?: string | null;
+  configVersions?: Record<string, string>;
   hasMore?: boolean;
   results?: SearchResultItem[];
 }
+
+const ALL_CATALOGS_SCOPE = '__all_catalogs__';
 
 interface SearchRecordResponse {
   status: string;
@@ -183,14 +193,18 @@ export function SearchHitCard({
   hit,
   catalogId,
   datasetId,
+  crossCatalog = false,
   facetLabels,
   onSelectDataset,
+  onSelectCatalogDataset,
 }: {
   hit: SearchResultItem;
   catalogId?: string;
   datasetId: string;
+  crossCatalog?: boolean;
   facetLabels?: Record<string, Record<string, string>>;
   onSelectDataset?: (datasetId: string) => void;
+  onSelectCatalogDataset?: (catalogId: string, datasetId: string) => void;
 }) {
   const snippetUrl = !hit.snippet?.redacted ? safeLink(hit.snippet?.url ?? '') : undefined;
   const original = snippetUrl ?? safeLink(hit.source_url ?? '') ?? safeLink(hit.url ?? '');
@@ -200,9 +214,21 @@ export function SearchHitCard({
     ? `${original}#:~:text=${encodeURIComponent(excerpt).replaceAll('-', '%2D')}`
     : original;
   const score = typeof hit.score === 'string' && hit.score.trim() ? Number(hit.score) : hit.score;
+  const rrfScore =
+    typeof hit.rrf_score === 'string' && hit.rrf_score.trim()
+      ? Number(hit.rrf_score)
+      : hit.rrf_score;
+  const hasRrfScore = typeof rrfScore === 'number' && Number.isFinite(rrfScore);
   const pageLabel = pageCitationLabel(hit.snippet);
   const dateLabel = hitDateLabel(hit);
   const primaryKeyEntries = hit.locator?.primaryKey ? Object.entries(hit.locator.primaryKey) : [];
+  const inspectCatalogId = hit.locator?.catalogId ?? catalogId;
+  const isForeignCatalog = Boolean(
+    hit.locator?.catalogId && catalogId && hit.locator.catalogId !== catalogId,
+  );
+  const showCatalogPill = Boolean(
+    hit.locator?.catalogId && (crossCatalog || isForeignCatalog || hasRrfScore),
+  );
   const [inspectOpen, setInspectOpen] = useState(false);
   const [inspectLoading, setInspectLoading] = useState(false);
   const [inspectError, setInspectError] = useState<string | null>(null);
@@ -219,7 +245,7 @@ export function SearchHitCard({
     return () => {
       inspectAbortRef.current?.abort();
     };
-  }, [catalogId, hit.id]);
+  }, [inspectCatalogId, hit.id]);
 
   async function toggleInspectRecord() {
     if (inspectOpen) {
@@ -227,7 +253,7 @@ export function SearchHitCard({
       return;
     }
     setInspectOpen(true);
-    if (recordFields || !catalogId || !hit.id) return;
+    if (recordFields || !inspectCatalogId || !hit.id) return;
     inspectAbortRef.current?.abort();
     const abort = new AbortController();
     inspectAbortRef.current = abort;
@@ -235,7 +261,7 @@ export function SearchHitCard({
     setInspectError(null);
     try {
       const response = await request<SearchRecordResponse>('/api/search', abort.signal, {
-        catalogId,
+        catalogId: inspectCatalogId,
         recordId: hit.id,
       });
       if (abort.signal.aborted) return;
@@ -264,17 +290,35 @@ export function SearchHitCard({
             {hit.title || hit.member_key || hit.id || 'Matched record'}
           </strong>
           <div className="search-hit-badges">
+            {showCatalogPill && (
+              <span className="search-pill search-pill-accent">
+                Catalog: {hit.locator!.catalogTitle ?? hit.locator!.catalogId}
+              </span>
+            )}
             {pageLabel && <span className="search-pill search-pill-accent">{pageLabel}</span>}
             {dateLabel && <span className="search-pill">{dateLabel}</span>}
+            {hit.citation_tier && (
+              <span className="search-pill">{words(hit.citation_tier)}</span>
+            )}
             {hit.snippet?.source_column && (
               <span className="search-pill muted">Field: {hit.snippet.source_column}</span>
             )}
           </div>
         </div>
-        {typeof score === 'number' && Number.isFinite(score) && (
-          <span className="search-score-chip" title="BM25 lexical relevance score">
-            BM25 {score.toFixed(2)}
+        {hasRrfScore ? (
+          <span
+            className="search-score-chip"
+            title="Reciprocal Rank Fusion score across collections"
+          >
+            RRF {rrfScore.toFixed(4)}
           </span>
+        ) : (
+          typeof score === 'number' &&
+          Number.isFinite(score) && (
+            <span className="search-score-chip" title="BM25 lexical relevance score">
+              BM25 {score.toFixed(2)}
+            </span>
+          )
         )}
       </div>
       {hit.snippet && <p className="search-hit-snippet">{renderSafeSnippet(hit.snippet)}</p>}
@@ -304,7 +348,7 @@ export function SearchHitCard({
               Open original
             </a>
           )}
-          {catalogId && hit.id && (
+          {inspectCatalogId && hit.id && (
             <button
               type="button"
               className="button secondary"
@@ -315,16 +359,33 @@ export function SearchHitCard({
             </button>
           )}
           {hit.locator &&
-            onSelectDataset &&
-            (hit.locator.datasetId || hit.locator.dataset) !== datasetId && (
-              <button
-                type="button"
-                className="button secondary"
-                onClick={() => onSelectDataset(hit.locator!.datasetId ?? hit.locator!.dataset)}
-              >
-                Open dataset
-              </button>
-            )}
+            (isForeignCatalog
+              ? onSelectCatalogDataset && (
+                  <button
+                    type="button"
+                    className="button secondary"
+                    onClick={() =>
+                      onSelectCatalogDataset(
+                        hit.locator!.catalogId,
+                        hit.locator!.datasetId ?? hit.locator!.dataset,
+                      )
+                    }
+                  >
+                    Open dataset
+                  </button>
+                )
+              : onSelectDataset &&
+                (hit.locator.datasetId || hit.locator.dataset) !== datasetId && (
+                  <button
+                    type="button"
+                    className="button secondary"
+                    onClick={() =>
+                      onSelectDataset(hit.locator!.datasetId ?? hit.locator!.dataset)
+                    }
+                  >
+                    Open dataset
+                  </button>
+                ))}
         </div>
       </div>
       {inspectOpen && (
@@ -385,12 +446,16 @@ function mappedSources(snapshot: CatalogSnapshot) {
 export function SearchPanel({
   snapshot,
   dataset,
+  searchableCatalogs,
   onSelectDataset,
+  onSelectCatalogDataset,
   onOpenData,
 }: {
   snapshot: CatalogSnapshot;
   dataset: CatalogDataset;
+  searchableCatalogs?: ReadonlyArray<{ id: string; title: string }>;
   onSelectDataset?: (datasetId: string) => void;
+  onSelectCatalogDataset?: (catalogId: string, datasetId: string) => void;
   onOpenData?: () => void;
 }) {
   const searchAbortRef = useRef<AbortController | null>(null);
@@ -398,17 +463,23 @@ export function SearchPanel({
   const [mustInput, setMustInput] = useState('');
   const [identifier, setIdentifier] = useState('');
   const sources = mappedSources(snapshot);
+  const canSearchAllCatalogs = Boolean(searchableCatalogs && searchableCatalogs.length > 1);
   const defaultScope =
     sources.find(([, item]) => item.id === dataset.id)?.[0] ?? sources[0]?.[0] ?? '';
   const [scope, setScope] = useState(defaultScope);
-  const sourceId = sources.some(([id]) => id === scope) ? scope : defaultScope;
+  const isAllCatalogs = canSearchAllCatalogs && scope === ALL_CATALOGS_SCOPE;
+  const sourceId = isAllCatalogs ? '' : sources.some(([id]) => id === scope) ? scope : defaultScope;
+  const selectedScopeValue = isAllCatalogs ? ALL_CATALOGS_SCOPE : sourceId;
   const [matching, setMatching] = useState<'all' | 'any'>('all');
   const [sort, setSort] = useState('relevance');
   const [meta, setMeta] = useState<ScopedSearchMeta>();
   const digest = snapshot.identity.catalogSha256;
   const metaMatches = meta?.catalogId === snapshot.id && meta.digest === digest;
-  const canSortByRecency = Boolean(metaMatches && meta!.recencySources.includes(sourceId));
+  const canSortByRecency = Boolean(
+    !isAllCatalogs && metaMatches && meta!.recencySources.includes(sourceId),
+  );
   const showIdentifierInput =
+    isAllCatalogs ||
     !metaMatches ||
     meta!.identifierSources === undefined ||
     (sourceId ? meta!.identifierSources.includes(sourceId) : meta!.identifierSources.length > 0);
@@ -484,23 +555,37 @@ export function SearchPanel({
       .split(',')
       .map((item) => item.trim())
       .filter(Boolean);
-    const payload = {
-      catalogId: snapshot.id,
-      ...(!sourceId && snapshot.audience === 'local' ? { dataset: dataset.alias } : {}),
-      query,
-      identifier: showIdentifierInput ? identifier.trim() || null : null,
-      must,
-      matching,
-      sort: effectiveSort,
-      page: nextPage,
-      limit: 25,
-      filters: sourceId ? { ...nextFilters, source_id: [sourceId] } : nextFilters,
-    };
+    const payload = isAllCatalogs
+      ? {
+          catalogIds: 'all' as const,
+          query,
+          identifier: showIdentifierInput ? identifier.trim() || null : null,
+          must,
+          matching,
+          sort: effectiveSort,
+          page: nextPage,
+          limit: 25,
+          filters: nextFilters,
+        }
+      : {
+          catalogId: snapshot.id,
+          ...(!sourceId && snapshot.audience === 'local' ? { dataset: dataset.alias } : {}),
+          query,
+          identifier: showIdentifierInput ? identifier.trim() || null : null,
+          must,
+          matching,
+          sort: effectiveSort,
+          page: nextPage,
+          limit: 25,
+          filters: sourceId ? { ...nextFilters, source_id: [sourceId] } : nextFilters,
+        };
     try {
-      const [searchRes, facetRes] = await Promise.all([
-        request<SearchResponse>('/api/search', abort.signal, payload),
-        request<FacetsResponse>('/api/facets', abort.signal, payload).catch(() => null),
-      ]);
+      const [searchRes, facetRes] = isAllCatalogs
+        ? [await request<SearchResponse>('/api/search', abort.signal, payload), null]
+        : await Promise.all([
+            request<SearchResponse>('/api/search', abort.signal, payload),
+            request<FacetsResponse>('/api/facets', abort.signal, payload).catch(() => null),
+          ]);
       if (abort.signal.aborted) return;
       setResult(searchRes);
       setPage(nextPage);
@@ -601,11 +686,11 @@ export function SearchPanel({
               />
             </label>
           )}
-          {sources.length > 0 && (
+          {(sources.length > 0 || canSearchAllCatalogs) && (
             <label>
               Scope
               <select
-                value={sourceId}
+                value={selectedScopeValue}
                 onChange={(e) => {
                   searchAbortRef.current?.abort();
                   setScope(e.target.value);
@@ -627,6 +712,11 @@ export function SearchPanel({
                       : ''}
                   </option>
                 ))}
+                {canSearchAllCatalogs && (
+                  <optgroup label="Cross-catalog">
+                    <option value={ALL_CATALOGS_SCOPE}>All indexed catalogs (RRF)</option>
+                  </optgroup>
+                )}
               </select>
             </label>
           )}
@@ -643,7 +733,9 @@ export function SearchPanel({
           <label>
             Sort order
             <select value={effectiveSort} onChange={(e) => setSort(e.target.value)}>
-              <option value="relevance">Relevance (BM25)</option>
+              <option value="relevance">
+                {isAllCatalogs ? 'Relevance (RRF)' : 'Relevance (BM25)'}
+              </option>
               {canSortByRecency && <option value="recency">Newest first</option>}
             </select>
           </label>
@@ -692,6 +784,12 @@ export function SearchPanel({
         </Notice>
       )}
 
+      {isAllCatalogs && (
+        <p className="muted" style={{ marginTop: '0.5rem', marginBottom: 0 }}>
+          Facets are available when searching a single catalog.
+        </p>
+      )}
+
       {Object.keys(facets).length > 0 && (
         <div className="search-facets" aria-label="Search result filters">
           {Object.entries(facets).map(([field, buckets]) => (
@@ -738,12 +836,14 @@ export function SearchPanel({
             <div className="search-results-list">
               {(result.results ?? []).map((hit, idx) => (
                 <SearchHitCard
-                  key={hit.id ?? `${hit.source_id}:${hit.member_key}:${idx}`}
+                  key={`${hit.collection ?? hit.locator?.catalogId ?? ''}:${hit.id ?? `${hit.source_id}:${hit.member_key}:${idx}`}`}
                   hit={hit}
                   catalogId={snapshot.id}
                   datasetId={dataset.id}
+                  crossCatalog={isAllCatalogs || result.mode === 'cross_catalog'}
                   facetLabels={facetLabels}
                   onSelectDataset={onSelectDataset}
+                  onSelectCatalogDataset={onSelectCatalogDataset}
                 />
               ))}
             </div>

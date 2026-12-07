@@ -147,6 +147,61 @@ test('SearchPanel defaults to a mapped source and hides an unscoped option for m
   snapshot.searchSourceMap = { archive_: { dataset: 'observations' }, sibling: { dataset: 'observations' } };
   const html = renderToStaticMarkup(createElement(SearchPanel, { snapshot, dataset: snapshot.catalog.datasets[1]! }));
   assert.doesNotMatch(html, /All indexed datasets/);
+  assert.doesNotMatch(html, /All indexed catalogs/);
   assert.match(html, /value="archive_" selected=""/);
   assert.match(html, /value="sibling"/);
+
+  const multiHtml = renderToStaticMarkup(createElement(SearchPanel, {
+    snapshot,
+    dataset: snapshot.catalog.datasets[1]!,
+    searchableCatalogs: [
+      { id: 'congressional-tech', title: 'Congressional Tech' },
+      { id: 'spicyentities', title: 'SpicyEntities' },
+    ],
+  }));
+  assert.match(multiHtml, /optgroup label="Cross-catalog"/);
+  assert.match(multiHtml, /value="__all_catalogs__">All indexed catalogs \(RRF\)/);
+});
+
+test('SearchHitCard renders catalog pill, RRF score chip, citation tier, and cross-catalog dataset action', () => {
+  const html = renderToStaticMarkup(createElement(SearchHitCard, {
+    catalogId: 'congressional-tech',
+    datasetId: 'detail',
+    crossCatalog: true,
+    onSelectCatalogDataset: () => {},
+    hit: {
+      id: 'organizations:org:acme',
+      collection: 'spicy_entities',
+      source_id: 'organizations',
+      member_key: 'org:acme',
+      title: 'Acme Clean Energy LLC',
+      score: '12.5',
+      rrf_score: '0.0163934',
+      branch_rank: 1,
+      citation_rank: 0,
+      citation_tier: 'defining',
+      snippet: {
+        text: 'Acme Clean Energy LLC federal contractor',
+        field: 'canonical_name',
+        source_column: 'canonical_name',
+        spans: [[0, 4]],
+      },
+      locator: {
+        catalogId: 'spicyentities',
+        catalogTitle: 'SpicyEntities',
+        dataset: 'organizations',
+        datasetId: 'urn:spicyentities:dataset:organizations',
+        primaryKey: { org_id: 'org:acme' },
+        versionId: null,
+      },
+    },
+  }));
+  assert.match(html, /Catalog: SpicyEntities/);
+  assert.match(html, /RRF 0\.0164/);
+  assert.match(html, /Reciprocal Rank Fusion score across collections/);
+  assert.doesNotMatch(html, /BM25/);
+  assert.match(html, /defining/);
+  assert.match(html, /org_id: <code>org:acme<\/code>/);
+  assert.match(html, /Inspect record/);
+  assert.match(html, /Open dataset/);
 });

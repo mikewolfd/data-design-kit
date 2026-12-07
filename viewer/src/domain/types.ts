@@ -398,10 +398,26 @@ export type CatalogSummary = {
   exampleData?: 'synthetic' | 'authored';
   audience: 'public' | 'local';
   admission?: 'not_loaded' | 'admitted';
+  searchCollection?: string;
+  capabilities?: {
+    read?: boolean;
+    structuredRead?: boolean;
+    query?: boolean;
+    search?: boolean;
+    rowAction?: boolean;
+  };
 };
 export type CatalogListResult = {
   catalogs: CatalogSummary[];
   unavailable: { id: string; code: string; reason: string }[];
+};
+export type SearchLocator = {
+  catalogId: string;
+  catalogTitle?: string;
+  dataset: string;
+  datasetId?: string;
+  primaryKey?: ExactObject;
+  versionId: string | null;
 };
 export type SearchSourceMapTarget = {
   dataset: string;
@@ -434,6 +450,7 @@ export type CatalogSnapshot = CatalogSummary & {
     reason?: string;
   };
   definitions: Record<string, CatalogField>;
+  searchCollection?: string;
   searchSourceMap?: Record<string, string | SearchSourceMapTarget>;
   sourceGaps?: SourceGapRecord[];
   availabilitySummaries?: Record<string, AvailabilitySummary>;
