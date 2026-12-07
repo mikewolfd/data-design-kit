@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react';
 import type { CatalogSnapshot, ReadRequest, ReadResult } from '../domain/types';
 import { request } from '../lib/client';
 import { releaseFor, selectedVersion, textValue, versionsOf } from '../lib/display';
@@ -207,6 +216,19 @@ export function DataMapExplorer({
       });
     return () => abort.abort();
   }, [focusedId, graph, liveSamples, snapshot]);
+
+  const populatedLayers = useMemo(() => {
+    const nonEmpty = LAYER_ORDER.filter((layer) => graph.byLayer[layer].length > 0);
+    return nonEmpty.length > 0 ? nonEmpty : [...LAYER_ORDER];
+  }, [graph.byLayer]);
+
+  const layerRangeLabel = useMemo(
+    () =>
+      populatedLayers.length === LAYER_ORDER.length
+        ? 'L0–L4'
+        : populatedLayers.map((layer) => LAYER_META[layer].code).join(' · '),
+    [populatedLayers],
+  );
 
   const allowedKinds = useMemo(() => {
     const s = new Set<DataMapEdgeKind>();
@@ -747,6 +769,9 @@ export function DataMapExplorer({
     const showHumanTag = node.origin === 'human';
     const showViewTag = node.physicalKind === 'view';
     const showLiveTag = node.accessState === 'available';
+    const showRefTag =
+      node.accessState === 'no_versions' &&
+      (node.layer === 'source' || node.layer === 'original');
 
     const classes = [
       'datamap-node',
@@ -774,13 +799,14 @@ export function DataMapExplorer({
             aria-pressed={isFocused}
             onClick={() => selectNode(node.id, true)}
           >
-            {(showModelTag || showHumanTag || showViewTag || showLiveTag) && (
+            {(showModelTag || showHumanTag || showViewTag || showLiveTag || showRefTag) && (
               <span className="datamap-node-tags">
                 {showLiveTag && (
                   <span className="datamap-node-tag live">
                     <span aria-hidden="true">● </span>Live
                   </span>
                 )}
+                {showRefTag && <span className="datamap-node-tag ref">Upstream ref</span>}
                 {showModelTag && <span className="datamap-node-tag model">LLM</span>}
                 {showHumanTag && <span className="datamap-node-tag human">Human</span>}
                 {showViewTag && <span className="datamap-node-tag view">View</span>}
@@ -917,7 +943,7 @@ export function DataMapExplorer({
     <section className="datamap-page" aria-label="Data map and layer lineage">
       <div className="datamap-hero">
         <div>
-          <p className="eyebrow">Lineage &amp; architecture · L0–L4</p>
+          <p className="eyebrow">Lineage &amp; architecture · {layerRangeLabel}</p>
           <h1>{snapshot.title}</h1>
           <p className="datamap-hero-sub">
             Trace how raw files (<code>L0</code>) become normalized source tables (<code>L1</code>),
@@ -972,7 +998,7 @@ export function DataMapExplorer({
         <div className="datamap-scope-banner">
           <span>
             Focused on <strong>{focusedNode?.title ?? 'selected table'}</strong> · showing{' '}
-            {visibleCanvasCount} of {graph.nodes.length} tables across L0–L4
+            {visibleCanvasCount} of {graph.nodes.length} tables across {layerRangeLabel}
           </span>
           <button
             type="button"
@@ -1006,8 +1032,11 @@ export function DataMapExplorer({
               ))}
             </svg>
 
-            <div className="datamap-columns">
-              {LAYER_ORDER.map((layer) => {
+            <div
+              className="datamap-columns"
+              style={{ '--datamap-col-count': populatedLayers.length } as CSSProperties}
+            >
+              {populatedLayers.map((layer) => {
                 const meta = LAYER_META[layer];
                 const layerItems = hierarchicalByLayer[layer];
                 const totalInLayer = graph.byLayer[layer].length;

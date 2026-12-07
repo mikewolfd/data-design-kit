@@ -348,11 +348,17 @@ export function DataMapInspector({
                   ? `Showing ${inspectorSampleRows.length}${focusedLiveCache?.total ? ` of ${focusedLiveCache.total}` : ''} live rows.`
                   : focusedLiveCache?.loading
                     ? 'Reading live sample rows…'
-                    : 'Illustrative rows from declared column examples.'}
+                    : focusedNode.accessState === 'no_versions' && inspectorSampleRows.length === 0
+                      ? 'Schema & provenance only — rows live at the upstream publisher rather than re-hosted in this catalog.'
+                      : 'Illustrative rows from declared column examples.'}
               </p>
               <span className={`datamap-sample-badge ${isLiveSample ? 'live' : 'schema'}`}>
                 <span aria-hidden="true">{isLiveSample ? '● ' : '◇ '}</span>
-                {isLiveSample ? 'Connected Parquet' : 'Schema examples'}
+                {isLiveSample
+                  ? 'Connected Parquet'
+                  : focusedNode.accessState === 'no_versions' && inspectorSampleRows.length === 0
+                    ? 'Upstream schema'
+                    : 'Schema examples'}
               </span>
             </div>
 

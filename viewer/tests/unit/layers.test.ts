@@ -546,7 +546,12 @@ test('DataMapExplorer cards show title + per-table description without inline fi
       onOpenDataset: () => {},
     }),
   );
-  assert.match(html, /L2 Extracted/);
+  assert.doesNotMatch(html, /data-layer="original"/);
+  assert.doesNotMatch(html, /data-layer="source"/);
+  assert.doesNotMatch(html, /data-layer="extracted"/);
+  assert.match(html, /data-layer="linked"/);
+  assert.match(html, /data-layer="answers"/);
+  assert.match(html, /--datamap-col-count:2/);
   assert.match(html, /L3 Linked/);
   assert.match(html, /L4 Answers/);
   assert.match(html, /gemini-2\.5-pro-hearing-brief@1\.0\.0/);

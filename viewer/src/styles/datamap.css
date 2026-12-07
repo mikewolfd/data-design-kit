@@ -558,7 +558,7 @@
   position: relative;
   z-index: 2;
   display: grid;
-  grid-template-columns: repeat(5, minmax(150px, 1fr));
+  grid-template-columns: repeat(var(--datamap-col-count, 5), minmax(150px, 1fr));
   gap: 20px;
   align-items: start;
 }
@@ -837,7 +837,8 @@
   color: var(--stratum-l3-ink);
 }
 
-.datamap-node-tag.view {
+.datamap-node-tag.view,
+.datamap-node-tag.ref {
   background: var(--soft);
   color: var(--muted);
   border: 1px solid var(--line);
