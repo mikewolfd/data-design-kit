@@ -18,12 +18,12 @@ test('search cards render native spans, legacy highlights, and finite string or 
       publication_date: '2023-03-09',
       score: '8.75',
       snippet: {
-        text: 'Clean water',
+        text: '\uf0b7 Clean water',
         source_column: 'body',
         page: 3,
         page_end: 4,
-        spans: [{ start: 0, end: 5 }],
-        highlights: [[6, 11]],
+        spans: [{ start: 2, end: 7 }],
+        highlights: [[8, 13]],
       },
       locator: {
         catalogId: 'congressional-tech',
@@ -32,7 +32,8 @@ test('search cards render native spans, legacy highlights, and finite string or 
       },
     },
   }));
-  assert.match(html, /<mark>Clean<\/mark> <mark>water<\/mark>/);
+  assert.match(html, /• <mark>Clean<\/mark> <mark>water<\/mark>/);
+  assert.doesNotMatch(html, /\uf0b7/);
   assert.match(html, /BM25 8\.75/);
   assert.match(html, /Pages 3–4/);
   assert.match(html, /2023-03-09/);

@@ -2168,6 +2168,20 @@ main:focus {
   grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
   gap: 0.75rem;
   margin-bottom: 0.75rem;
+  align-items: end;
+}
+.search-form-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  font-size: 12px;
+  font-weight: 550;
+  min-width: 0;
+}
+.search-form-grid input,
+.search-form-grid select {
+  width: 100%;
+  min-width: 0;
 }
 .search-form-actions {
   display: flex;
@@ -2184,9 +2198,13 @@ main:focus {
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--soft);
+  max-width: 100%;
+  overflow: hidden;
 }
 .search-facet-group {
-  min-width: 180px;
+  flex: 1 1 200px;
+  min-width: 0;
+  max-width: 100%;
 }
 .search-facet-heading {
   display: block;
@@ -2197,6 +2215,54 @@ main:focus {
   display: flex;
   flex-wrap: wrap;
   gap: 0.35rem;
+  max-width: 100%;
+}
+.search-facet-pills .button {
+  white-space: normal;
+  text-align: left;
+  max-width: 100%;
+  height: auto;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.search-record-values {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+.ontology-filter-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.85rem 1rem;
+}
+.ontology-filter-form > label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  flex: 1 1 190px;
+  min-width: 0;
+}
+.ontology-filter-form > label.ontology-shared-toggle {
+  flex: 0 0 auto;
+  flex-direction: row;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 39px;
+}
+.ontology-filter-form > label.ontology-shared-toggle input[type='checkbox'] {
+  min-height: 0;
+  width: auto;
+  margin: 0;
+}
+.ontology-more-bindings {
+  margin-top: 0.4rem;
+}
+.ontology-more-bindings > summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--accent);
+  font-weight: 550;
 }
 .search-results-list {
   display: grid;

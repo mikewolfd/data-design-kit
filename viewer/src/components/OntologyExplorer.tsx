@@ -123,7 +123,7 @@ export function OntologyExplorer({
         )}
 
         <form
-          className="filter-form"
+          className="filter-form ontology-filter-form"
           onSubmit={(e) => {
             e.preventDefault();
           }}
@@ -134,7 +134,7 @@ export function OntologyExplorer({
               type="search"
               value={conceptQuery}
               onChange={(e) => setConceptQuery(e.target.value)}
-              placeholder="e.g. bioguide, duns, federal-register, SKOS…"
+              placeholder="e.g. bioguide, bill-id, rin…"
             />
           </label>
           <label>
@@ -159,7 +159,7 @@ export function OntologyExplorer({
               <option value="attribute">Attribute</option>
             </select>
           </label>
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+          <label className="ontology-shared-toggle">
             <input
               type="checkbox"
               checked={sharedOnly}
@@ -243,9 +243,14 @@ export function OntologyExplorer({
                     ))}
                   </p>
                 )}
-                <ul>
-                  {concept.occurrences.map((occ, idx) => {
-                    const canNavigate = occ.resolved && occ.catalogSha256 && registeredStackMap.has(occ.catalogId);
+                {(() => {
+                  const previewLimit = 8;
+                  const renderOccurrence = (
+                    occ: (typeof concept.occurrences)[number],
+                    idx: number,
+                  ) => {
+                    const canNavigate =
+                      occ.resolved && occ.catalogSha256 && registeredStackMap.has(occ.catalogId);
                     return (
                       <li key={`${occ.catalogId}:${occ.dataset}:${occ.fieldPath}:${idx}`}>
                         <Badge status={canNavigate ? 'available' : 'unknown'}>
@@ -262,7 +267,12 @@ export function OntologyExplorer({
                             href={`/?catalog=${encodeURIComponent(occ.catalogId)}&dataset=${encodeURIComponent(occ.datasetId ?? occ.dataset)}&tab=Overview${occ.catalogSha256 ? `&snapshot=${encodeURIComponent(occ.catalogSha256)}` : ''}`}
                             onClick={(e) => {
                               e.preventDefault();
-                              onNavigateCatalog(occ.catalogId, occ.datasetId ?? occ.dataset, 'Overview', occ.catalogSha256);
+                              onNavigateCatalog(
+                                occ.catalogId,
+                                occ.datasetId ?? occ.dataset,
+                                'Overview',
+                                occ.catalogSha256,
+                              );
                             }}
                           >
                             {occ.datasetTitle ?? occ.dataset} ↗
@@ -273,8 +283,24 @@ export function OntologyExplorer({
                         · <code>{occ.fieldPath}</code>
                       </li>
                     );
-                  })}
-                </ul>
+                  };
+                  const visible = concept.occurrences.slice(0, previewLimit);
+                  const remaining = concept.occurrences.slice(previewLimit);
+                  return (
+                    <>
+                      <ul>{visible.map(renderOccurrence)}</ul>
+                      {remaining.length > 0 && (
+                        <details className="ontology-more-bindings">
+                          <summary>
+                            Show {remaining.length} more column{' '}
+                            {remaining.length === 1 ? 'binding' : 'bindings'} ({concept.occurrences.length} total)
+                          </summary>
+                          <ul>{remaining.map((occ, idx) => renderOccurrence(occ, idx + previewLimit))}</ul>
+                        </details>
+                      )}
+                    </>
+                  );
+                })()}
               </article>
             );
           })

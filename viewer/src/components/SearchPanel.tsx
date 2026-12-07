@@ -77,7 +77,9 @@ function renderSafeSnippet(snippet?: SearchSnippet): ReactNode {
   if (snippet.redacted) {
     return <span className="muted">Snippet withheld under public disclosure policy.</span>;
   }
-  const text = snippet.text ?? '';
+  // Normalize 1-for-1 PDF Symbol/Wingdings Private-Use-Area bullets to standard '•'
+  // without altering UTF-16 length so highlight span offsets remain exact.
+  const text = (snippet.text ?? '').replace(/[\uf0b7\uf0a7\uf0d8\uf076\uf0fc]/g, '•');
   if (!text) return null;
   const rawSpans = [
     ...(Array.isArray(snippet.spans) ? snippet.spans : []),
@@ -140,15 +142,52 @@ function hitDateLabel(hit: SearchResultItem): string | undefined {
   return undefined;
 }
 
+function renderRecordFieldValue(
+  field: string,
+  value: unknown,
+  facetLabels?: Record<string, Record<string, string>>,
+): ReactNode {
+  if (Array.isArray(value)) {
+    const scalars = value.filter(
+      (item): item is string | number | boolean =>
+        typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean',
+    );
+    if (scalars.length > 0 && scalars.length === value.length) {
+      return (
+        <span className="search-record-values">
+          {scalars.map((item, idx) => {
+            const raw = String(item);
+            const label = facetLabels?.[field]?.[raw] ?? raw;
+            return (
+              <span key={`${raw}:${idx}`} className="search-pill">
+                {label}
+              </span>
+            );
+          })}
+        </span>
+      );
+    }
+  }
+  return <Value value={value} />;
+}
+
+function compactScopeLabel(item: CatalogDataset): string {
+  const title = titleOf(item).trim();
+  if (title && title.length <= 56) return title;
+  return words(item.alias);
+}
+
 export function SearchHitCard({
   hit,
   catalogId,
   datasetId,
+  facetLabels,
   onSelectDataset,
 }: {
   hit: SearchResultItem;
   catalogId?: string;
   datasetId: string;
+  facetLabels?: Record<string, Record<string, string>>;
   onSelectDataset?: (datasetId: string) => void;
 }) {
   const score = typeof hit.score === 'string' && hit.score.trim() ? Number(hit.score) : hit.score;
@@ -286,9 +325,7 @@ export function SearchHitCard({
               {recordEntries.map(([field, value]) => (
                 <div key={field} className="search-record-fact">
                   <dt>{words(field)}</dt>
-                  <dd>
-                    <Value value={value} />
-                  </dd>
+                  <dd>{renderRecordFieldValue(field, value, facetLabels)}</dd>
                 </div>
               ))}
             </dl>
@@ -522,7 +559,7 @@ export function SearchPanel({
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Keywords, witness names, or topics…"
+              placeholder="Keywords or topics…"
             />
           </label>
           <label>
@@ -531,7 +568,7 @@ export function SearchPanel({
               type="text"
               value={mustInput}
               onChange={(e) => setMustInput(e.target.value)}
-              placeholder="e.g. East Palestine, derailment"
+              placeholder="e.g. East Palestine, oversight"
             />
           </label>
           {showIdentifierInput && (
@@ -565,7 +602,7 @@ export function SearchPanel({
               >
                 {sources.map(([id, item]) => (
                   <option key={id} value={id}>
-                    {titleOf(item)}
+                    {compactScopeLabel(item)}
                     {sources.filter(([, candidate]) => candidate.id === item.id).length > 1
                       ? ` (${id})`
                       : ''}
@@ -594,7 +631,7 @@ export function SearchPanel({
         </div>
 
         <div className="search-form-actions">
-          <button type="submit" className="button" disabled={busy}>
+          <button type="submit" className="button primary" disabled={busy}>
             {busy ? 'Searching…' : 'Search records'}
           </button>
           {activeFilterCount > 0 && (
@@ -650,7 +687,7 @@ export function SearchPanel({
                     <button
                       key={bucket.value}
                       type="button"
-                      className={active ? 'button' : 'button secondary'}
+                      className={active ? 'button primary' : 'button secondary'}
                       aria-pressed={active}
                       onClick={() => toggleFacet(field, bucket.value)}
                     >
@@ -686,6 +723,7 @@ export function SearchPanel({
                   hit={hit}
                   catalogId={snapshot.id}
                   datasetId={dataset.id}
+                  facetLabels={facetLabels}
                   onSelectDataset={onSelectDataset}
                 />
               ))}

@@ -861,7 +861,9 @@ export default function Workspace({
                   </button>
                 </div>
               )}
-              <span className="header-context">Local preview</span>
+              <span className="header-context">
+                {snapshot?.audience === 'public' ? 'Public catalog' : 'Local preview'}
+              </span>
             </div>
           </header>
           {snapshot && hasStart && !error && !exactLinkMismatch && (
