@@ -290,6 +290,8 @@ class CatalogMcpServer:
                 self.directory,
                 expected_lock_sha256=self.expected_lock_sha256,
                 audience=aud,
+                dataset=args.get("dataset"),
+                query=args.get("query"),
             )
 
         if name == "catalog_read":

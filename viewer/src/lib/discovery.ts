@@ -27,7 +27,6 @@ export function discoveryItems(snapshot: CatalogSnapshot) {
   return snapshot.catalog.datasets.map((dataset) => {
     const supplied = metadata.datasets.get(dataset.id);
     const versions = versionsOf(snapshot, dataset);
-    const versionIds = new Set(versions.map((version) => version.id));
     const scoped = [supplied, ...versions.map((version) => metadata.versions.get(version.id))];
     const period = scoped.flatMap((row) => {
       const range = row?.coverage?.period;

@@ -1,11 +1,7 @@
 import type { CatalogDataset, CatalogSnapshot } from '../../domain/types';
 import {
   applyLegacyProjectExtensions,
-  names,
   object,
-  optionalText,
-  rows,
-  text,
   type ContextualRelation,
   type PublisherDatasetMetadata,
 } from './legacy-extensions';

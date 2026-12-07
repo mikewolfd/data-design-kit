@@ -1,5 +1,5 @@
 import type { CatalogSnapshot } from '../domain/types';
-import { extractReadPresets } from '../domain/read-presets';
+import { datasetBriefSummary, excerptText, extractLookupKeys, extractReadPresets } from '../domain/read-presets';
 import { activeCatalogReleaseId, findDatasetByAliasOrId } from './read-binding';
 import { isHttpErrorLike, ViewerError } from './shared';
 
@@ -36,17 +36,25 @@ export async function withSearchReadFallback<T>(
     const { activeReleaseId, catalogVersion, projectVersion, capabilities } = catalogRouteMetadata(snapshot);
     const readPresets = capabilities.structuredRead ? extractReadPresets(snapshot, dataset)
       .filter((preset) => !supported || supported.includes(findDatasetByAliasOrId(snapshot, preset.dataset)?.id ?? '')) : [];
+    const lookupKeys = extractLookupKeys(snapshot, dataset)
+      .filter((entry) => !supported || supported.includes(findDatasetByAliasOrId(snapshot, entry.dataset)?.id ?? ''));
+    const intro = dataset ? datasetBriefSummary(snapshot, dataset) : undefined;
+    const datasetDescription = excerptText(intro?.purpose ?? dataset?.description, 220);
+    const datasetLimitations = excerptText(intro?.limitations, 240);
     const fallback = {
       tool: 'catalog_read',
       endpoint: '/api/read',
       catalogId: snapshot.id,
       catalogSha256: snapshot.identity.catalogSha256,
       ...(dataset ? { dataset: dataset.alias, datasetId: dataset.id } : {}),
+      ...(datasetDescription ? { datasetDescription } : {}),
+      ...(datasetLimitations ? { limitations: datasetLimitations } : {}),
       ...(activeReleaseId ? { activeReleaseId } : {}),
       catalogVersion,
       projectVersion,
       structuredRead: capabilities.structuredRead,
       readPresets,
+      ...(lookupKeys.length > 0 ? { lookupKeys } : {}),
     };
     const message = capabilities.structuredRead
       ? 'Use catalog_read with a dataset and structured filters. Use catalog_browse to find datasets and exact version bindings.'

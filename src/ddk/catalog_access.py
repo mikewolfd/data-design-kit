@@ -1126,29 +1126,67 @@ def resolve_active_dataset_version(catalog, dataset_alias, version_id=None):
     )
 
 
-def serve_catalog_browse(directory, *, expected_lock_sha256, audience=None):
+def serve_catalog_browse(directory, *, expected_lock_sha256, audience=None, dataset=None, query=None):
     """Browse datasets, disclosed definitions/columns, versions, representations and recipes."""
     from .catalog_delivery import load_catalog_artifacts
     from .catalog_query import disclosed_dataset_columns
 
     captured = load_catalog_artifacts(directory, expected_lock_sha256=expected_lock_sha256, audience=audience)
     catalog = captured.catalog
+    lookup_ext = (catalog.get("extensions") or {}).get("urn:ddk:catalog:lookup-keys")
+    lookup_by_alias: dict[str, list[dict[str, Any]]] = {}
+    if isinstance(lookup_ext, list):
+        for item in lookup_ext:
+            if isinstance(item, dict) and isinstance(item.get("dataset"), str) and isinstance(item.get("fields"), list):
+                lookup_by_alias.setdefault(item["dataset"], []).append({
+                    "fields": list(item["fields"]),
+                    "cardinality": item.get("cardinality", "one-to-many"),
+                    **({"meaning": item["meaning"]} if isinstance(item.get("meaning"), str) and item["meaning"].strip() else {}),
+                })
+
+    ds_filter = dataset.strip() if isinstance(dataset, str) and dataset.strip() else None
+    q_filter = query.strip().lower() if isinstance(query, str) and query.strip() else None
+
     datasets = []
     for ds in catalog.get("datasets", ()):
         if ds.get("disclosure") == "withheld":
+            continue
+        if ds_filter is not None and ds_filter not in (ds.get("alias"), ds.get("id")):
             continue
         try:
             cols = disclosed_dataset_columns(catalog, ds, include_nested=True)
         except CatalogError:
             cols = []
+        contract_desc = (ds.get("contract") or {}).get("description") if isinstance(ds.get("contract"), dict) else {}
+        purpose = contract_desc.get("purpose") if isinstance(contract_desc, dict) else None
+        limitations = contract_desc.get("limitations") if isinstance(contract_desc, dict) else None
+        desc = ds.get("description") or (purpose if isinstance(purpose, str) and not purpose.startswith("Deterministic ODCS ") else None) or ds.get("rowMeaning")
+        if q_filter is not None:
+            haystack = " ".join(
+                str(part)
+                for part in (ds.get("alias"), ds.get("id"), ds.get("title"), desc, limitations, *cols)
+                if part
+            ).lower()
+            if q_filter not in haystack:
+                continue
+        lks = lookup_by_alias.get(ds["alias"], [])
         datasets.append({
             "id": ds["id"],
             "alias": ds["alias"],
             "disclosedColumns": cols,
-            **({"description": ds["description"]} if "description" in ds else {}),
+            **({"description": desc} if isinstance(desc, str) and desc.strip() else {}),
+            **({"limitations": limitations} if isinstance(limitations, str) and limitations.strip() else {}),
+            **({"lookupKeys": lks} if lks else {}),
         })
+    if ds_filter is not None and not datasets:
+        raise CatalogError("CATALOG-DATASET-NOT-FOUND", f"Dataset {ds_filter!r} was not found in catalog")
+
+    selected_aliases = {d["alias"] for d in datasets}
+    selected_ids = {d["id"] for d in datasets}
     versions = []
     for v in catalog.get("versions", ()):
+        if (ds_filter is not None or q_filter is not None) and v.get("dataset") not in selected_aliases and v.get("dataset") not in selected_ids:
+            continue
         withheld = v.get("referenceDisclosure") == "withheld" or "reference" not in v
         versions.append({
             "id": v["id"],
@@ -1157,8 +1195,11 @@ def serve_catalog_browse(directory, *, expected_lock_sha256, audience=None):
             "withheld": withheld,
             **({} if withheld or catalog.get("audience") == "public" else {"referenceScheme": v.get("reference", {}).get("scheme")}),
         })
+    selected_version_ids = {v["id"] for v in versions}
     representations = []
     for r in catalog.get("representations", ()):
+        if (ds_filter is not None or q_filter is not None) and r.get("version") not in selected_version_ids:
+            continue
         ver = next((v for v in catalog.get("versions", ()) if v["id"] == r["version"]), None)
         withheld = ver is None or ver.get("referenceDisclosure") == "withheld"
         loc = r.get("location")
@@ -1175,6 +1216,14 @@ def serve_catalog_browse(directory, *, expected_lock_sha256, audience=None):
         if not withheld and (catalog.get("audience") != "public" or is_remote):
             entry["location"] = loc
         representations.append(entry)
+    recipes = []
+    for rec in catalog.get("recipes", ()):
+        inputs = dict(rec.get("inputs", {}))
+        if ds_filter is not None or q_filter is not None:
+            refs = [inp if isinstance(inp, str) else (inp.get("dataset") if isinstance(inp, dict) else None) for inp in inputs.values()]
+            if not any(ref in selected_aliases or ref in selected_ids for ref in refs):
+                continue
+        recipes.append({"id": rec["id"], "inputs": inputs, "dialect": rec.get("dialect")})
     return {
         "catalogId": catalog["id"],
         "audience": catalog["audience"],
@@ -1183,8 +1232,7 @@ def serve_catalog_browse(directory, *, expected_lock_sha256, audience=None):
         "datasets": datasets,
         "versions": versions,
         "representations": representations,
-        "recipes": [{"id": rec["id"], "inputs": dict(rec.get("inputs", {})), "dialect": rec.get("dialect")}
-                    for rec in catalog.get("recipes", ())],
+        "recipes": recipes,
     }
 
 
@@ -1715,14 +1763,15 @@ def serve_catalog_read(directory, *, expected_lock_sha256, dataset_id=None, data
     allowed_paths = disclosed_dataset_field_paths(captured.catalog, dataset_rec)
     norm_filters = _normalize_filter_specs(filters, disclosed_cols)
     norm_sort = _normalize_sort_specs(sort, disclosed_cols)
+    # Missing parent grants fail early; whole-column kind admission runs against
+    # each shard's physical Arrow + Parquet JSON schema in _read_parquet_representation (Sol 8).
     if allowed_paths is not None and (norm_filters or norm_sort):
-        assembly = captured.catalog["extensions"]["urn:ddk:catalog:assembly"]
-        definition = (assembly.get("datasetDefinitions") or {}).get(dataset_rec["alias"]) or {}
-        kinds = {prop["name"]: defined_column_kind(prop) for prop in definition.get("properties", ())}
         for entry in (*norm_filters, *norm_sort):
             column = entry["column"]
-            kind = kinds.get(column, "unknown")
-            if kind != "unknown" and column_use(allowed_paths, column, kind) != "whole":
+            if (
+                column_use(allowed_paths, column, "scalar") != "whole"
+                and column_use(allowed_paths, column, "scalar-list") != "whole"
+            ):
                 raise CatalogError("CATALOG-DISCLOSURE-WITHHELD", f"Predicate column {column!r} is withheld")
 
     scope = {

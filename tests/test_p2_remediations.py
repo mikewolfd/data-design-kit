@@ -666,3 +666,123 @@ def test_ddk_p49f_restores_verified_score_and_page_links_and_omits_when_unverifi
     assert hit_w["score"] == "0.3333"
     assert "page" not in hit_w["snippet"]
     assert "page_url" not in hit_w["snippet"]
+
+
+def test_round8_identifier_role_public_export_and_physical_precedence(tmp_path: Path):
+    """ddk-1yg9 Sol 3, Sol 5 / Astra W4, and Sol 8 regression checks in Python."""
+    from ddk.serenedb import SereneDbSearchAdapter
+    from ddk.serenedb_compile import compile_serenedb_index_sql, serenedb_catalog_document
+
+    # 1. Sol 3 / Astra B4: parent-only scalar catalog declaration over native identifiers refuses identifier search until `each` is granted.
+    catalog = {
+        "specVersion": "0.1",
+        "kind": "catalog",
+        "id": "urn:ddk:catalog:sol3",
+        "version": "1.0.0",
+        "audience": "public",
+        "datasets": [{"id": "urn:ddk:dataset:docs", "alias": "docs"}],
+        "extensions": {
+            "urn:ddk:search:source-map": {
+                "docs": {"dataset": "docs", "keyFields": ["id"], "keyEncoding": "raw"},
+            },
+            "urn:ddk:catalog:assembly": {
+                "datasetDefinitions": {
+                    "docs": {
+                        "name": "docs",
+                        "properties": [
+                            {"name": "id", "logicalType": "string", "primaryKey": True},
+                            {"name": "body", "logicalType": "string"},
+                            {"name": "identifiers", "logicalType": "string"},
+                        ],
+                    },
+                },
+                "disclosedDefinitionPaths": {
+                    "docs": [[{"field": "id"}], [{"field": "body"}], [{"field": "identifiers"}]],
+                },
+            },
+        },
+    }
+
+    def transport(_method, url, _headers, _body, _timeout):
+        if url.endswith("/v1/catalogs"):
+            return 200, {}, json.dumps({
+                "configVersion": "b" * 64,
+                "filterFields": [],
+                "dateFields": [],
+                "preparedFields": {
+                    "key": "member_key",
+                    "title": None,
+                    "url": None,
+                    "identifiers": "identifiers",
+                    "text": ["body"],
+                    "date_default": None,
+                },
+                "sources": [{"id": "docs", "label": "Docs"}],
+            }).encode()
+        return 200, {}, json.dumps({"configVersion": "b" * 64, "results": []}).encode()
+
+    adapter = SereneDbSearchAdapter("https://search.example", http_transport=transport)
+    with pytest.raises(CatalogError, match="Identifier search field is not disclosed"):
+        adapter.search({"query": "test", "identifier": "ID-1"}, catalog=catalog, audience="public")
+    catalog["extensions"]["urn:ddk:catalog:assembly"]["disclosedDefinitionPaths"]["docs"].append(
+        [{"field": "identifiers"}, {"each": True}]
+    )
+    ok_res = adapter.search({"query": "test", "identifier": "ID-1"}, catalog=catalog, audience="public")
+    assert ok_res["results"] == []
+
+    # 2. Sol 5 / Astra W4: per-dataset DDL always binds literal source_id, non-searchable collisions don't block export,
+    #    and verified_physical_schemas blocks a physical composite column declared scalar in the catalog.
+    ddl = compile_serenedb_index_sql(
+        "source/docs",
+        {
+            "name": "docs",
+            "properties": [
+                {"name": "id", "logicalType": "string", "primaryKey": True},
+                {"name": "source_id", "logicalType": "string"},
+                {"name": "body", "logicalType": "string"},
+            ],
+        },
+        input_source={"parquet": "s3://bucket/docs/*.parquet"},
+    )
+    assert "'source--docs' AS \"source_id\"" in ddl["viewSql"]
+    assert ddl["viewSql"].count('"source_id"') == 1
+
+    export_cat = {
+        "id": "urn:ddk:catalog:w4",
+        "version": "1.0.0",
+        "audience": "public",
+        "datasets": [
+            {"id": "urn:ddk:dataset:slash", "alias": "a/b"},
+            {"id": "urn:ddk:dataset:dash", "alias": "a--b"},
+        ],
+        "extensions": {
+            "urn:ddk:catalog:assembly": {
+                "datasetDefinitions": {
+                    "a/b": {
+                        "name": "ab",
+                        "properties": [
+                            {"name": "id", "logicalType": "string", "primaryKey": True},
+                            {"name": "body", "logicalType": "string"},
+                            {"name": "drifted", "logicalType": "string"},
+                        ],
+                    },
+                    "a--b": {
+                        "name": "ab_no_text",
+                        "properties": [{"name": "id", "logicalType": "integer", "primaryKey": True}],
+                    },
+                },
+                "disclosedDefinitionPaths": {
+                    "a/b": [[{"field": "id"}], [{"field": "body"}], [{"field": "drifted"}]],
+                    "a--b": [[{"field": "id"}]],
+                },
+            },
+        },
+    }
+    doc = serenedb_catalog_document(
+        export_cat,
+        verified_physical_schemas={"a/b": {"id": "scalar", "body": "scalar", "drifted": "composite"}},
+    )
+    assert doc["physicalSchemaVerified"] is True
+    assert [e["dataset"] for e in doc["datasets"]] == ["a/b"]
+    assert '"drifted"' not in doc["datasets"][0]["ddl"]["viewSql"]
+    assert '"drifted"' not in doc["corpus"]["sql"]

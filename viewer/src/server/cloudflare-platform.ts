@@ -759,6 +759,8 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       reqColumns,
       reqFilters,
       reqSort,
+      undefined,
+      { deferCatalogKindCheck: true },
     );
     if (emptyRefusal) {
       return {

@@ -365,6 +365,8 @@ def _get_allowed(maps, alias, meta=None):
         return allowed
 
     # SpicyEngine registers scalar display fields and dates, and VARCHAR[] filters.
+    # Identifier columns may be scalar or VARCHAR[] and are omitted from filterFields;
+    # require explicit native scalar evidence or an array-level (`each`) grant (Sol 3 / Astra B4).
     prepared = meta.get("preparedFields") or {}
     native_kinds = {column: "scalar" for column in (
         *prepared.get("text", ()), prepared.get("title"), prepared.get("url"),
@@ -374,6 +376,9 @@ def _get_allowed(maps, alias, meta=None):
         native_kinds[entry["column"]] = "scalar-list"
         if "expansionColumn" in entry:
             native_kinds[entry["expansionColumn"]] = "scalar-list"
+    ident_col = prepared.get("identifiers")
+    if isinstance(ident_col, str) and ident_col and ident_col not in native_kinds:
+        native_kinds[ident_col] = "scalar" if prepared.get("identifiersKind") == "scalar" else "scalar-list"
     for column, kind in native_kinds.items():
         if column_use(paths, column, kind) == "whole":
             allowed.add(column)

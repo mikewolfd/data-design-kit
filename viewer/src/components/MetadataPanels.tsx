@@ -210,6 +210,7 @@ export function Overview({
     (tag) => !tag.startsWith('layer:'),
   );
   const layerMeta = LAYER_META[datasetLayer(snapshot, dataset)];
+  const lookupKeys = extractLookupKeys(snapshot, dataset);
   const coreContext = dataset.context ?? dataset.contract?.context;
   const canonicalUrls = dataset.contract?.canonicalUrls ?? [];
   return (
@@ -232,6 +233,14 @@ export function Overview({
             <p className="eyebrow">What one record represents</p>
             <p className="purpose">{introduction.rowMeaning}</p>
           </>
+        )}
+        {introduction.coverageNote && (
+          <div className="overview-scope-callout" role="note" aria-label="Dataset scope and limits">
+            <p className="eyebrow" style={{ marginTop: 0 }}>
+              Scope &amp; limits
+            </p>
+            <p style={{ marginBottom: 0 }}>{introduction.coverageNote}</p>
+          </div>
         )}
         <Facts
           items={[
@@ -258,6 +267,20 @@ export function Overview({
               : []),
             ...(coreTags.length > 0
               ? ([['Tags', coreTags.join(', ')]] as [string, ReactNode][])
+              : []),
+            ...(lookupKeys.length > 0
+              ? ([
+                  [
+                    'Lookup keys',
+                    <span className="lookup-keys-inline">
+                      {lookupKeys.map((entry, idx) => (
+                        <span key={`${entry.fields.join(',')}:${idx}`} className="search-pill">
+                          <code>{entry.fields.join(', ')}</code> ({entry.cardinality})
+                        </span>
+                      ))}
+                    </span>,
+                  ],
+                ] as [string, ReactNode][])
               : []),
             [
               'File availability',

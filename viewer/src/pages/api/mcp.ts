@@ -1,6 +1,7 @@
 import { catalogRouteMetadata, withSearchReadFallback } from '../../server/catalog-routes';
 import { findDatasetByAliasOrId, resolveCatalogDatasetBinding } from '../../server/read-binding';
 import { isBinaryField } from '../../domain/exact';
+import { datasetBriefSummary, excerptText, extractLookupKeys, extractReadPresets } from '../../domain/read-presets';
 export { resolveCatalogDatasetBinding } from '../../server/read-binding';
 import type { APIRoute } from 'astro';
 import { Server } from '@modelcontextprotocol/sdk/server';
@@ -42,11 +43,13 @@ export const MCP_TOOLS = [
   {
     name: 'catalog_browse',
     description:
-      'List registered catalogs or inspect disclosed datasets, columns, versions, representations, relationships, and recipes for a catalogId.',
+      'List registered catalogs or inspect disclosed datasets (with scope descriptions, limitations, lookup keys, and columns), versions, representations, and recipes for a catalogId. Pass optional dataset (alias/ID) or query to narrow large catalogs and include full usage guidance and starter readPresets.',
     inputSchema: {
       type: 'object' as const,
       properties: {
         catalogId: { type: 'string' },
+        dataset: { type: 'string' },
+        query: { type: 'string' },
         audience: { type: ['string', 'null'], enum: ['public', 'local', null] },
       },
       additionalProperties: false,
@@ -857,6 +860,77 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           const snapshot = resolvedSnap ?? (await deps.store.snapshot(args.catalogId));
           const catalog = snapshot.catalog;
           const isPublic = catalog.audience === 'public';
+          const datasetFilter = typeof args.dataset === 'string' && args.dataset.trim() ? args.dataset.trim() : undefined;
+          const queryFilter = typeof args.query === 'string' && args.query.trim() ? args.query.trim().toLowerCase() : undefined;
+          const visibleDatasets = catalog.datasets.filter((d) => (d as Record<string, unknown>).disclosure !== 'withheld');
+          let selectedDatasets = visibleDatasets;
+          if (datasetFilter) {
+            const matched = findDatasetByAliasOrId(snapshot, datasetFilter);
+            if (!matched || (matched as Record<string, unknown>).disclosure === 'withheld') {
+              throw new ViewerError('not_found', `Dataset '${datasetFilter}' was not found in catalog '${snapshot.id}'.`, 404);
+            }
+            selectedDatasets = [matched];
+          } else if (queryFilter) {
+            selectedDatasets = visibleDatasets.filter((d) => {
+              const intro = datasetBriefSummary(snapshot, d);
+              const haystack = [
+                d.alias,
+                d.id,
+                d.title,
+                intro.purpose,
+                intro.limitations,
+                intro.rowMeaning,
+                ...(disclosedDatasetColumns(snapshot, d.id) ?? []),
+              ]
+                .filter((part): part is string => typeof part === 'string' && part.length > 0)
+                .join(' ')
+                .toLowerCase();
+              return haystack.includes(queryFilter);
+            });
+          }
+          const singleDataset = Boolean(datasetFilter) && selectedDatasets.length === 1;
+          const selectedAliases = new Set(selectedDatasets.map((d) => d.alias));
+          const selectedIds = new Set(selectedDatasets.map((d) => d.id));
+          const filteredVersions = (datasetFilter || queryFilter)
+            ? catalog.versions.filter((v) => selectedAliases.has(v.dataset) || selectedIds.has(v.dataset))
+            : catalog.versions;
+          const filteredVersionIds = new Set(filteredVersions.map((v) => v.id));
+          const filteredRepresentations = (datasetFilter || queryFilter)
+            ? catalog.representations.filter((r) => filteredVersionIds.has(r.version))
+            : catalog.representations;
+          const filteredRecipes = (datasetFilter || queryFilter)
+            ? catalog.recipes.filter((rec) =>
+                Object.values(rec.inputs ?? {}).some((inp) => {
+                  const ref = typeof inp === 'string' ? inp : inp?.dataset;
+                  return typeof ref === 'string' && (selectedAliases.has(ref) || selectedIds.has(ref));
+                }),
+              )
+            : catalog.recipes;
+          const describeDataset = (d: (typeof catalog.datasets)[number]) => {
+            const intro = datasetBriefSummary(snapshot, d);
+            const rawDesc = intro.purpose ?? d.description;
+            const description = singleDataset ? rawDesc : excerptText(rawDesc, 160);
+            const limitations = singleDataset ? intro.limitations : excerptText(intro.limitations, 180);
+            const lookupKeys = extractLookupKeys(snapshot, d).map((k) => ({
+              fields: k.fields,
+              cardinality: k.cardinality,
+              ...(k.meaning ? { meaning: singleDataset ? k.meaning : excerptText(k.meaning, 140) } : {}),
+            }));
+            return {
+              id: d.id,
+              alias: d.alias,
+              ...(d.title && d.title !== d.alias ? { title: d.title } : {}),
+              ...(description ? { description } : {}),
+              ...(singleDataset && intro.usage ? { usage: intro.usage } : {}),
+              ...(limitations ? { limitations } : {}),
+              ...(singleDataset && intro.rowMeaning ? { rowMeaning: intro.rowMeaning } : {}),
+              ...(lookupKeys.length > 0 ? { lookupKeys } : {}),
+              disclosedColumns: [...(disclosedDatasetColumns(snapshot, d.id) ?? [])],
+            };
+          };
+          const singleReadPresets = singleDataset
+            ? extractReadPresets(snapshot, selectedDatasets[0]!)
+            : [];
           toolOutput = {
             catalogId: snapshot.id,
             audience: catalog.audience,
@@ -865,20 +939,15 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
             selections: catalog.selections ?? [],
             catalogSha256: snapshot.identity.catalogSha256,
             lockSha256: snapshot.identity.lockSha256,
-            datasets: catalog.datasets
-              .filter((d) => (d as Record<string, unknown>).disclosure !== 'withheld')
-              .map((d) => ({
-                id: d.id,
-                alias: d.alias,
-                disclosedColumns: [...(disclosedDatasetColumns(snapshot, d.id) ?? [])],
-              })),
-            versions: catalog.versions.map((v) => ({
+            datasets: selectedDatasets.map(describeDataset),
+            ...(singleReadPresets.length > 0 ? { readPresets: singleReadPresets } : {}),
+            versions: filteredVersions.map((v) => ({
               id: v.id,
               dataset: v.dataset,
               retention: v.retention,
               withheld: v.referenceDisclosure === 'withheld' || !v.reference,
             })),
-            representations: catalog.representations.map((r) => {
+            representations: filteredRepresentations.map((r) => {
               const ver = catalog.versions.find((v) => v.id === r.version);
               const withheld = !ver || ver.referenceDisclosure === 'withheld';
               const isRemote =
@@ -895,7 +964,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
                   : {}),
               };
             }),
-            recipes: catalog.recipes.map((rec) => ({
+            recipes: filteredRecipes.map((rec) => ({
               id: rec.id,
               ...(rec.title ? { title: rec.title } : {}),
               inputs: rec.inputs,

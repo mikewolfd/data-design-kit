@@ -203,9 +203,7 @@ def compile_serenedb_index_sql(
         raise CatalogError("CATALOG-SERENEDB-KEY", f"Dataset {dataset_alias!r} has a physical member_key that differs from its declared key.")
 
     source_id = normalize_serenedb_source_id(dataset_alias)
-    select_exprs: list[str] = []
-    if "source_id" not in prop_names:
-        select_exprs.append(f"{_quote_literal(source_id)} AS {_quote_ident('source_id')}")
+    select_exprs: list[str] = [f"{_quote_literal(source_id)} AS {_quote_ident('source_id')}"]
     if "member_key" not in prop_names:
         if len(pk_names) == 1:
             mk_expr = f"CAST({_quote_ident(pk_names[0])} AS VARCHAR)"
@@ -213,7 +211,7 @@ def compile_serenedb_index_sql(
             parts = " || ':' || ".join(f"CAST({_quote_ident(k)} AS VARCHAR)" for k in pk_names)
             mk_expr = f"({parts})"
         select_exprs.append(f"{mk_expr} AS {_quote_ident('member_key')}")
-    select_exprs.extend(_quote_ident(n) for n in prop_names)
+    select_exprs.extend(_quote_ident(n) for n in prop_names if n != "source_id")
     view_sql = f"CREATE OR REPLACE VIEW {VIEW_NAME} AS SELECT {', '.join(select_exprs)} FROM {scan_sql}"
 
     fields = infer_serenedb_fields(odcs_schema, field_overrides=field_overrides)
@@ -347,6 +345,7 @@ def serenedb_catalog_document(
     catalog: dict[str, Any],
     *,
     r2_base_url: str | None = None,
+    verified_physical_schemas: Mapping[str, Mapping[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Build a ``serenedb.search.json`` export bundle for all text-searchable datasets in ``catalog``."""
     ext = ((catalog.get("extensions") or {}).get("urn:ddk:catalog:assembly") or {})
@@ -354,7 +353,8 @@ def serenedb_catalog_document(
     base = (r2_base_url or "s3://ddk-catalog").rstrip("/")
 
     datasets = catalog.get("datasets") or ()
-    unique_serenedb_source_ids(ds["alias"] for ds in datasets)
+    if not defs:
+        unique_serenedb_source_ids(ds["alias"] for ds in datasets)
     entries: list[dict[str, Any]] = []
     filtered_defs: dict[str, Any] = {}
     for ds in datasets:
@@ -368,11 +368,20 @@ def serenedb_catalog_document(
             if ds.get("disclosure") == "withheld":
                 continue
             paths = disclosed_dataset_field_paths(catalog, ds)
-            filtered_schema["properties"] = [
-                prop for prop in (filtered_schema.get("properties") or ())
-                if not (prop.get("physicalType") or "").strip().upper().endswith(("[]", "JSON", "BSON"))
-                and column_use(paths, prop["name"], defined_column_kind(prop)) == "whole"
-            ]
+            phys_map = (verified_physical_schemas or {}).get(alias)
+            filtered_props = []
+            for prop in (filtered_schema.get("properties") or ()):
+                name = prop["name"]
+                if (prop.get("physicalType") or "").strip().upper().endswith(("[]", "JSON", "BSON")):
+                    continue
+                if column_use(paths, name, defined_column_kind(prop)) != "whole":
+                    continue
+                if phys_map is not None:
+                    phys_kind = phys_map.get(name, "unknown")
+                    if column_use(paths, name, phys_kind) != "whole":
+                        continue
+                filtered_props.append(prop)
+            filtered_schema["properties"] = filtered_props
         prop_names = {p["name"] for p in filtered_schema.get("properties", ())}
         if not pk or any(key not in prop_names for key in pk):
             continue
@@ -405,6 +414,8 @@ def serenedb_catalog_document(
             "ddl": ddl,
         })
 
+    if entries:
+        unique_serenedb_source_ids(entry["dataset"] for entry in entries)
     doc: dict[str, Any] = {
         "schemaVersion": "ddk-serenedb-export-v1",
         "catalogId": catalog["id"],
@@ -413,6 +424,11 @@ def serenedb_catalog_document(
         "adapter": SERENEDB_ADAPTER,
         "datasets": entries,
     }
+    if catalog.get("audience") == "public":
+        doc["physicalSchemaVerified"] = bool(
+            verified_physical_schemas is not None
+            and all(entry["dataset"] in verified_physical_schemas for entry in entries)
+        )
     if entries:
         corpus_parquet_uri = f"{base}/_serenedb/corpus.parquet"
         corpus_label = str(catalog.get("title") or catalog.get("id") or "Search corpus").strip()[:200] or "Search corpus"

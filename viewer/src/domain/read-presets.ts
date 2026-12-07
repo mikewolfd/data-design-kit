@@ -248,6 +248,51 @@ export function extractReadPresets(
   return presets;
 }
 
+export function excerptText(value: string | undefined, limit = 220): string | undefined {
+  if (!value) return undefined;
+  const text = value.replace(/\s+/g, ' ').trim();
+  if (!text) return undefined;
+  if (text.length <= limit) return text;
+  const end = text.lastIndexOf(' ', limit);
+  return `${text.slice(0, end > limit / 2 ? end : limit)}…`;
+}
+
+/** Pure, Worker-safe summary extraction without pulling Ajv/publisher-metadata into API bundles. */
+export function datasetBriefSummary(
+  snapshot: CatalogSnapshot,
+  dataset: CatalogDataset,
+): { purpose?: string; usage?: string; limitations?: string; rowMeaning?: string } {
+  const def = snapshot.definitions?.[dataset.alias];
+  const defDesc = typeof def?.description === 'string' ? def.description.trim() : undefined;
+  const coverageStart = defDesc?.indexOf('Coverage limits:') ?? -1;
+  const nullabilityStart = defDesc?.indexOf('Nullability basis:') ?? -1;
+  const hasTechnicalBlocks = coverageStart >= 0 && nullabilityStart > coverageStart;
+  const legacyCoverage =
+    hasTechnicalBlocks && defDesc
+      ? defDesc.slice(coverageStart + 'Coverage limits:'.length, nullabilityStart).trim() || undefined
+      : undefined;
+  const contractPurpose = dataset.contract?.description?.purpose?.trim() || undefined;
+  const contractUsage = dataset.contract?.description?.usage?.trim() || undefined;
+  const contractLimitations = dataset.contract?.description?.limitations?.trim() || undefined;
+  const rowMeaning =
+    dataset.rowMeaning?.trim() ||
+    (typeof def?.dataGranularityDescription === 'string' && def.dataGranularityDescription.trim()
+      ? def.dataGranularityDescription.trim()
+      : undefined);
+  const rawPurpose =
+    (contractPurpose && !contractPurpose.startsWith('Deterministic ODCS ') ? contractPurpose : undefined) ||
+    dataset.description?.trim() ||
+    (!hasTechnicalBlocks ? defDesc : defDesc?.slice(0, coverageStart).trim() || undefined) ||
+    rowMeaning ||
+    contractPurpose;
+  return {
+    ...(rawPurpose ? { purpose: rawPurpose } : {}),
+    ...(contractUsage ? { usage: contractUsage } : {}),
+    ...(contractLimitations || legacyCoverage ? { limitations: contractLimitations ?? legacyCoverage } : {}),
+    ...(rowMeaning ? { rowMeaning } : {}),
+  };
+}
+
 /**
  * Extract declared non-unique or partial lookup keys from optional `urn:ddk:catalog:lookup-keys`
  * extensions (ddk-erdu). Only returns fields present in the dataset's disclosed schema when known.

@@ -310,6 +310,7 @@ function buildLocalStructuredReadSql(options: {
   columns?: readonly string[];
   filters?: readonly StructuredFilterSpec[];
   sort?: readonly StructuredSortSpec[];
+  tieBreakerColumns?: readonly string[];
   limit: number;
   offset: number;
   pointLookup?: boolean;
@@ -351,8 +352,15 @@ function buildLocalStructuredReadSql(options: {
   const whereSql = whereClauses.length > 0 ? ` WHERE ${whereClauses.join(' AND ')}` : '';
   const orderParts = (options.sort ?? []).map((key) =>
     `${quoteSqlIdent(key.column)} ${key.direction.toUpperCase()}`);
-  // Break ties by position in the native scan.
-  if (orderParts.length > 0) orderParts.push('ROW_NUMBER() OVER ()');
+  // Prefer a verified whole scalar key tie-breaker for deterministic multi-shard paging (Sol 7);
+  // fall back to scan position only on single-shard keyless reads.
+  if (orderParts.length > 0) {
+    const sortCols = new Set((options.sort ?? []).map((key) => key.column));
+    for (const col of options.tieBreakerColumns ?? []) {
+      if (!sortCols.has(col)) orderParts.push(`${quoteSqlIdent(col)} ASC`);
+    }
+    if (!options.tieBreakerColumns?.length) orderParts.push('ROW_NUMBER() OVER ()');
+  }
   const orderSql = orderParts.length > 0 ? ` ORDER BY ${orderParts.join(', ')}` : '';
   const fetchLimit = options.pointLookup ? 2 : options.limit;
   const sqlFetch = options.pointLookup ? 2 : options.limit + 1;
@@ -728,7 +736,13 @@ export async function createDocSpecCatalogOwner(
                   ...(shard.rowRange ? { rowRange: shard.rowRange } : {}),
                 })),
                 ...(snapshot.audience === 'local' ? { schema: page.schema } : {}),
-                ...(resolved.extraDetails ?? {}),
+                ...(resolved.extraDetails
+                  ? Object.fromEntries(
+                      Object.entries(resolved.extraDetails).filter(
+                        ([key]) => snapshot.audience === 'local' || key !== 'schema',
+                      ),
+                    )
+                  : {}),
               }) as ExactObject;
               let rows = page.rows as ExactObject[];
               if (paths && rows.length && resolved.shards[0]) {
@@ -818,11 +832,38 @@ export async function createDocSpecCatalogOwner(
               const predicateColumns = [...new Set([...(filters ?? []), ...(sort ?? [])].map(({ column }) => column))];
               const schema = predicateColumns.length
                 ? await checkLocalWholeColumns(resolved.shards, paths, predicateColumns, true) : undefined;
+              let tieBreakerColumns: string[] = [];
+              if (sort && sort.length > 0 && ds) {
+                const candidateKeys = (snapshot.catalog.identities ?? [])
+                  .filter((id) => id.dataset === ds.id && id.kind === 'key')
+                  .map((id) =>
+                    id.fields.every((part) => !part.virtual && part.path.length === 1 && 'field' in part.path[0])
+                      ? id.fields.map((part) => (part.path[0] as { field: string }).field)
+                      : [],
+                  )
+                  .find((cols) => cols.length > 0 && (!disclosedCols || cols.every((c) => disclosedCols.includes(c))));
+                if (candidateKeys?.length) {
+                  try {
+                    await checkLocalWholeColumns(resolved.shards, paths, candidateKeys, true);
+                    tieBreakerColumns = candidateKeys;
+                  } catch {
+                    tieBreakerColumns = [];
+                  }
+                }
+                if (resolved.shards.length > 1 && tieBreakerColumns.length === 0) {
+                  fail(
+                    'invalid_request',
+                    'Multi-shard sorted reads require a disclosed scalar key tie-breaker for stable paging.',
+                    400,
+                  );
+                }
+              }
               const { sql, fetchLimit } = buildLocalStructuredReadSql({
                 tableAlias,
                 columns: columns ?? disclosedCols,
                 filters,
                 sort,
+                tieBreakerColumns,
                 limit,
                 offset,
                 pointLookup,

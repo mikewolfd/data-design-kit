@@ -23,6 +23,7 @@ import { FieldTree } from '../../src/features/field-dictionary/FieldTree';
 import { DataMapInspector } from '../../src/components/datamap/DataMapInspector';
 import { definedColumnKind } from '../../src/server/read-disclosure';
 import { buildWirePayload, buildSingleFacetWire } from '../../src/server/serenedb-policy';
+import { SereneDbSearchClient } from '../../src/server/serenedb-search';
 import { pageLimit, ViewerError } from '../../src/server/shared';
 import { queryRemoteParquetShards } from '../../src/server/hyparquet-shards';
 import { catalogRouteMetadata, withSearchReadFallback } from '../../src/server/catalog-routes';
@@ -386,8 +387,15 @@ test('ddk-1yg9 Sol 11 & Sol 12 / Astra N1/B3: scoped preset IDs stay distinct an
   assert.equal(isCompositeDeclaredField({ logicalType: 'string', physicalType: 'VARCHAR' }), false);
 });
 
-test('ddk-t1ow: catalog route discovery metadata and search_not_indexed structured-read fallback', async () => {
+test('ddk-t1ow: catalog route discovery metadata, catalog_browse scope/lookupKeys filtering, and search_not_indexed structured-read fallback', async () => {
   const snapshot = makeMinimalSnapshot();
+  snapshot.catalog.datasets[0]!.contract = {
+    description: {
+      purpose: 'OMB OIRA EO 12866 regulatory reviews.',
+      usage: 'Filter by rin to trace review history.',
+      limitations: 'Covers federal EO 12866 reviews only; independent agencies are excluded.',
+    },
+  };
   const meta = catalogRouteMetadata(snapshot);
   assert.equal(meta.activeReleaseId, 'urn:ddk:release:r1');
   assert.equal(meta.capabilities.read, true);
@@ -410,9 +418,42 @@ test('ddk-t1ow: catalog route discovery metadata and search_not_indexed structur
       assert.equal(fallback.dataset, 'oira_reviews');
       assert.equal(fallback.activeReleaseId, 'urn:ddk:release:r1');
       assert.equal(fallback.structuredRead, true);
+      assert.match(String(fallback.limitations), /independent agencies are excluded/);
+      assert.ok(Array.isArray(fallback.lookupKeys) && (fallback.lookupKeys as any[]).length === 2);
       return true;
     },
   );
+
+  // MCP catalog_browse exposes description, limitations, lookupKeys and supports dataset & query filters.
+  const store = {
+    list: async () => [{ id: snapshot.id, title: 'Test' }],
+    snapshot: async () => snapshot,
+  };
+  const server = createCatalogMcpServer({
+    store: store as unknown as Parameters<typeof createCatalogMcpServer>[0]['store'],
+    access: {} as unknown as Parameters<typeof createCatalogMcpServer>[0]['access'],
+  });
+  const callToolHandler = (server as unknown as { _requestHandlers: Map<string, (req: unknown) => Promise<unknown>> })
+    ._requestHandlers.get('tools/call');
+  assert.ok(callToolHandler);
+  const narrowed = (await callToolHandler({
+    method: 'tools/call',
+    params: { name: 'catalog_browse', arguments: { catalogId: snapshot.id, dataset: 'oira_reviews' } },
+  })) as { content: Array<{ text: string }> };
+  const narrowedPayload = JSON.parse(narrowed.content[0]!.text);
+  assert.equal(narrowedPayload.datasets.length, 1);
+  assert.equal(narrowedPayload.datasets[0].alias, 'oira_reviews');
+  assert.match(narrowedPayload.datasets[0].description, /EO 12866/);
+  assert.match(narrowedPayload.datasets[0].limitations, /independent agencies are excluded/);
+  assert.match(narrowedPayload.datasets[0].usage, /Filter by rin/);
+  assert.equal(narrowedPayload.datasets[0].lookupKeys[0].fields[0], 'rin');
+
+  const queried = (await callToolHandler({
+    method: 'tools/call',
+    params: { name: 'catalog_browse', arguments: { catalogId: snapshot.id, query: 'independent agencies' } },
+  })) as { content: Array<{ text: string }> };
+  const queriedPayload = JSON.parse(queried.content[0]!.text);
+  assert.deepEqual(queriedPayload.datasets.map((d: any) => d.alias), ['oira_reviews']);
 });
 
 test('ddk-kqw7: CloudflareEdgeCatalogService.rowAction executes inspect_row with hex binary key and refuses unsupported kinds', async () => {
@@ -975,4 +1016,81 @@ test('ddk-p49f: Viewer SereneDbSearchClient sends public search_fields and resto
   assert.equal(hitClosed.score, undefined);
   assert.equal(hitClosed.snippet.page, undefined);
   assert.equal(hitClosed.snippet.page_url, undefined);
+});
+
+test('ddk-1yg9 Sol 3 & Sol 8: native identifiers require array grant without scalar evidence, and physical scalar overrides catalog list', async () => {
+  const snapshot = makeMinimalSnapshot();
+  snapshot.capabilities.search = true;
+  const assembly = snapshot.catalog.extensions!['urn:ddk:catalog:assembly'] as Record<string, any>;
+  const oiraDef = snapshot.definitions.oira_reviews!;
+  oiraDef.properties = [
+    ...(oiraDef.properties ?? []),
+    { name: 'title', logicalType: 'string' },
+    { name: 'identifiers', logicalType: 'string' },
+  ];
+  assembly.datasetDefinitions = { ...(assembly.datasetDefinitions ?? {}), oira_reviews: oiraDef };
+  assembly.disclosedDefinitionPaths = {
+    oira_reviews: [[{ field: 'review_id' }], [{ field: 'rin' }], [{ field: 'title' }], [{ field: 'identifiers' }]],
+  };
+  snapshot.catalog.extensions!['urn:ddk:search:source-map'] = {
+    oira: { dataset: 'oira_reviews', keyFields: ['review_id'], keyEncoding: 'raw' },
+  };
+  const fetchImpl = (async (input: string | URL) => {
+    if (String(input).endsWith('/v1/catalogs')) {
+      return Response.json({
+        configVersion: 'c'.repeat(64),
+        filterFields: [],
+        dateFields: [],
+        preparedFields: {
+          key: 'member_key',
+          title: 'title',
+          url: null,
+          identifiers: 'identifiers',
+          text: ['title'],
+          date_default: null,
+        },
+        sources: [{ id: 'oira', label: 'OIRA' }],
+      });
+    }
+    return Response.json({ configVersion: 'c'.repeat(64), results: [] });
+  }) as typeof fetch;
+
+  const client = new SereneDbSearchClient({ baseUrl: 'https://search.example', fetchImpl });
+  await assert.rejects(
+    () => client.search({ query: 'rule', identifier: '2060-AA01' }, { snapshot, audience: 'public' }),
+    (err: unknown) => (err as { code?: string }).code === 'invalid_search_request',
+  );
+  assembly.disclosedDefinitionPaths.oira_reviews.push([{ field: 'identifiers' }, { each: true }]);
+  const ok = await client.search({ query: 'rule', identifier: '2060-AA01' }, { snapshot, audience: 'public' });
+  assert.deepEqual(ok.results, []);
+
+  // Sol 8: enforceReadDisclosure defers catalog-kind rejection when physical reader validates columns.
+  const { enforceReadDisclosure } = await import('../../src/server/read-disclosure');
+  oiraDef.properties.push({
+    name: 'overdeclared_list',
+    logicalType: 'array',
+    items: { name: 'item', logicalType: 'string' },
+  });
+  assembly.disclosedDefinitionPaths.oira_reviews.push([{ field: 'overdeclared_list' }]);
+  assert.throws(
+    () =>
+      enforceReadDisclosure(
+        snapshot,
+        'oira_reviews',
+        undefined,
+        [{ column: 'overdeclared_list', op: 'eq', value: 'x' }],
+        undefined,
+      ),
+    (err: unknown) => (err as { code?: string }).code === 'disclosure_refused',
+  );
+  const deferred = enforceReadDisclosure(
+    snapshot,
+    'oira_reviews',
+    undefined,
+    [{ column: 'overdeclared_list', op: 'eq', value: 'x' }],
+    undefined,
+    undefined,
+    { deferCatalogKindCheck: true },
+  );
+  assert.equal(deferred.emptyRefusal, undefined);
 });

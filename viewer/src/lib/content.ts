@@ -10,7 +10,7 @@ import { getSnapshotIndex } from './snapshot-index';
 
 /** Keep publisher prose intact while separating its explicitly labelled limits. */
 export function datasetIntroduction(snapshot: CatalogSnapshot, dataset: CatalogDataset) {
-  const description = snapshot.definitions[dataset.alias]?.description;
+  const description = snapshot.definitions?.[dataset.alias]?.description;
   const coverageStart = description?.indexOf('Coverage limits:') ?? -1;
   const nullabilityStart = description?.indexOf('Nullability basis:') ?? -1;
   const technicalDescription = coverageStart >= 0 && nullabilityStart > coverageStart;
@@ -51,8 +51,8 @@ export function datasetIntroduction(snapshot: CatalogSnapshot, dataset: CatalogD
     summary: purpose !== dataset.rowMeaning ? purpose : undefined,
     rowMeaning:
       dataset.rowMeaning ||
-      (typeof snapshot.definitions[dataset.alias]?.dataGranularityDescription === 'string'
-        ? (snapshot.definitions[dataset.alias].dataGranularityDescription as string)
+      (typeof snapshot.definitions?.[dataset.alias]?.dataGranularityDescription === 'string'
+        ? (snapshot.definitions?.[dataset.alias]?.dataGranularityDescription as string)
         : undefined),
   };
 }

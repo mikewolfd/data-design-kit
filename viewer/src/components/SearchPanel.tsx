@@ -2,8 +2,8 @@ import { resolveEffectiveSearchSources } from '../domain/search-source';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { CatalogDataset, CatalogSnapshot } from '../domain/types';
 import { RequestError, request } from '../lib/client';
-import { titleOf } from '../lib/display';
-import { Badge, Notice, Raw } from './Primitives';
+import { titleOf, words } from '../lib/display';
+import { Badge, Notice, Raw, Value } from './Primitives';
 
 interface HighlightSpan {
   start: number;
@@ -12,9 +12,13 @@ interface HighlightSpan {
 
 interface SearchSnippet {
   field?: string;
+  source_column?: string;
   text?: string;
   spans?: ([number, number] | HighlightSpan)[];
   highlights?: ([number, number] | HighlightSpan)[];
+  page?: number;
+  page_end?: number;
+  page_offset_column?: string;
   redacted?: boolean;
 }
 
@@ -23,6 +27,7 @@ interface SearchResultItem {
   source_id?: string;
   member_key?: string;
   title?: string;
+  publication_date?: string;
   url?: string;
   score?: number | string;
   snippet?: SearchSnippet;
@@ -44,6 +49,12 @@ interface SearchResponse {
   results?: SearchResultItem[];
 }
 
+interface SearchRecordResponse {
+  status: string;
+  id?: string;
+  record?: Record<string, unknown>;
+}
+
 interface FacetsResponse {
   status: string;
   facetLabels?: Record<string, Record<string, string>>;
@@ -51,6 +62,14 @@ interface FacetsResponse {
     string,
     Array<{ value: string; label?: string; count: number }> | Record<string, number>
   >;
+}
+
+interface ScopedSearchMeta {
+  catalogId: string;
+  digest: string;
+  recencySources: string[];
+  identifierSources?: string[];
+  filterLabels: Record<string, string>;
 }
 
 function renderSafeSnippet(snippet?: SearchSnippet): ReactNode {
@@ -95,70 +114,187 @@ function renderSafeSnippet(snippet?: SearchSnippet): ReactNode {
   return nodes;
 }
 
+function pageCitationLabel(snippet?: SearchSnippet): string | undefined {
+  if (!snippet || typeof snippet.page !== 'number' || !Number.isInteger(snippet.page) || snippet.page < 1) {
+    return undefined;
+  }
+  if (
+    typeof snippet.page_end === 'number' &&
+    Number.isInteger(snippet.page_end) &&
+    snippet.page_end > snippet.page
+  ) {
+    return `Pages ${snippet.page}–${snippet.page_end}`;
+  }
+  return `Page ${snippet.page}`;
+}
+
+function hitDateLabel(hit: SearchResultItem): string | undefined {
+  if (typeof hit.publication_date === 'string' && hit.publication_date.trim()) {
+    return hit.publication_date.trim();
+  }
+  if (hit.dates && typeof hit.dates === 'object') {
+    for (const val of Object.values(hit.dates)) {
+      if (typeof val === 'string' && val.trim()) return val.trim();
+    }
+  }
+  return undefined;
+}
+
 export function SearchHitCard({
   hit,
+  catalogId,
   datasetId,
   onSelectDataset,
 }: {
   hit: SearchResultItem;
+  catalogId?: string;
   datasetId: string;
   onSelectDataset?: (datasetId: string) => void;
 }) {
   const score = typeof hit.score === 'string' && hit.score.trim() ? Number(hit.score) : hit.score;
+  const pageLabel = pageCitationLabel(hit.snippet);
+  const dateLabel = hitDateLabel(hit);
+  const primaryKeyEntries = hit.locator?.primaryKey ? Object.entries(hit.locator.primaryKey) : [];
+  const [inspectOpen, setInspectOpen] = useState(false);
+  const [inspectLoading, setInspectLoading] = useState(false);
+  const [inspectError, setInspectError] = useState<string | null>(null);
+  const [recordFields, setRecordFields] = useState<Record<string, unknown> | null>(null);
+  const inspectAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    inspectAbortRef.current?.abort();
+    inspectAbortRef.current = null;
+    setInspectOpen(false);
+    setInspectLoading(false);
+    setInspectError(null);
+    setRecordFields(null);
+    return () => {
+      inspectAbortRef.current?.abort();
+    };
+  }, [catalogId, hit.id]);
+
+  async function toggleInspectRecord() {
+    if (inspectOpen) {
+      setInspectOpen(false);
+      return;
+    }
+    setInspectOpen(true);
+    if (recordFields || !catalogId || !hit.id) return;
+    inspectAbortRef.current?.abort();
+    const abort = new AbortController();
+    inspectAbortRef.current = abort;
+    setInspectLoading(true);
+    setInspectError(null);
+    try {
+      const response = await request<SearchRecordResponse>('/api/search', abort.signal, {
+        catalogId,
+        recordId: hit.id,
+      });
+      if (abort.signal.aborted) return;
+      if (response.record && typeof response.record === 'object') {
+        setRecordFields(response.record);
+      } else {
+        setInspectError('No additional disclosed fields were returned for this record.');
+      }
+    } catch (err: any) {
+      if (abort.signal.aborted) return;
+      setInspectError(err instanceof RequestError ? err.message : String(err?.message ?? err));
+    } finally {
+      if (!abort.signal.aborted) setInspectLoading(false);
+    }
+  }
+
+  const recordEntries = recordFields
+    ? Object.entries(recordFields).filter(([, val]) => val !== null && val !== undefined && val !== '')
+    : [];
+
   return (
-    <article
-      style={{
-        border: '1px solid var(--line, #d7dce4)',
-        borderRadius: '8px',
-        padding: '0.85rem 1rem',
-      }}
-    >
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          gap: '0.75rem',
-          alignItems: 'baseline',
-        }}
-      >
-        <strong>{hit.title || hit.member_key || hit.id || 'Matched record'}</strong>
+    <article className="search-hit-card">
+      <div className="search-hit-head">
+        <div className="search-hit-title-group">
+          <strong className="search-hit-title">
+            {hit.title || hit.member_key || hit.id || 'Matched record'}
+          </strong>
+          <div className="search-hit-badges">
+            {pageLabel && <span className="search-pill search-pill-accent">{pageLabel}</span>}
+            {dateLabel && <span className="search-pill">{dateLabel}</span>}
+            {hit.snippet?.source_column && (
+              <span className="search-pill muted">Field: {hit.snippet.source_column}</span>
+            )}
+          </div>
+        </div>
         {typeof score === 'number' && Number.isFinite(score) && (
-          <span className="muted" style={{ fontSize: '0.8rem' }}>
+          <span className="search-score-chip" title="BM25 lexical relevance score">
             BM25 {score.toFixed(2)}
           </span>
         )}
       </div>
-      {hit.snippet && (
-        <p style={{ margin: '0.45rem 0' }}>{renderSafeSnippet(hit.snippet)}</p>
-      )}
-      <div
-        style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          gap: '0.5rem',
-          alignItems: 'center',
-          fontSize: '0.82rem',
-        }}
-      >
-        {hit.locator && (
-          <>
-            <code>{hit.locator.dataset}</code>
-            {hit.locator.primaryKey && <code>{JSON.stringify(hit.locator.primaryKey)}</code>}
-            {onSelectDataset &&
-              (hit.locator.datasetId || hit.locator.dataset) !== datasetId && (
-                <button
-                  type="button"
-                  className="button secondary"
-                  onClick={() =>
-                    onSelectDataset(hit.locator!.datasetId ?? hit.locator!.dataset)
-                  }
-                >
-                  Open dataset
-                </button>
-              )}
-          </>
-        )}
+      {hit.snippet && <p className="search-hit-snippet">{renderSafeSnippet(hit.snippet)}</p>}
+      <div className="search-hit-footer">
+        <div className="search-hit-locator">
+          {hit.locator && (
+            <>
+              <span className="search-pill">
+                Dataset: <code>{hit.locator.dataset}</code>
+              </span>
+              {primaryKeyEntries.map(([key, value]) => (
+                <span key={key} className="search-pill">
+                  {key}: <code>{String(value)}</code>
+                </span>
+              ))}
+            </>
+          )}
+        </div>
+        <div className="search-hit-actions">
+          {catalogId && hit.id && (
+            <button
+              type="button"
+              className="button secondary"
+              aria-expanded={inspectOpen}
+              onClick={() => void toggleInspectRecord()}
+            >
+              {inspectOpen ? 'Hide details' : 'Inspect record'}
+            </button>
+          )}
+          {hit.locator &&
+            onSelectDataset &&
+            (hit.locator.datasetId || hit.locator.dataset) !== datasetId && (
+              <button
+                type="button"
+                className="button secondary"
+                onClick={() => onSelectDataset(hit.locator!.datasetId ?? hit.locator!.dataset)}
+              >
+                Open dataset
+              </button>
+            )}
+        </div>
       </div>
+      {inspectOpen && (
+        <div className="search-record-drawer" role="region" aria-label="Matched record details">
+          {inspectLoading && (
+            <p className="muted" role="status" style={{ margin: 0 }}>
+              Loading disclosed record details…
+            </p>
+          )}
+          {inspectError && (
+            <p className="muted" role="alert" style={{ margin: 0 }}>
+              {inspectError}
+            </p>
+          )}
+          {!inspectLoading && !inspectError && recordEntries.length > 0 && (
+            <dl className="search-record-facts">
+              {recordEntries.map(([field, value]) => (
+                <div key={field} className="search-record-fact">
+                  <dt>{words(field)}</dt>
+                  <dd>
+                    <Value value={value} />
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          )}
+        </div>
+      )}
     </article>
   );
 }
@@ -194,24 +330,32 @@ export function SearchPanel({
   snapshot,
   dataset,
   onSelectDataset,
+  onOpenData,
 }: {
   snapshot: CatalogSnapshot;
   dataset: CatalogDataset;
   onSelectDataset?: (datasetId: string) => void;
+  onOpenData?: () => void;
 }) {
   const searchAbortRef = useRef<AbortController | null>(null);
   const [query, setQuery] = useState('');
   const [mustInput, setMustInput] = useState('');
   const [identifier, setIdentifier] = useState('');
   const sources = mappedSources(snapshot);
-  const defaultScope = sources.find(([, item]) => item.id === dataset.id)?.[0] ?? sources[0]?.[0] ?? '';
+  const defaultScope =
+    sources.find(([, item]) => item.id === dataset.id)?.[0] ?? sources[0]?.[0] ?? '';
   const [scope, setScope] = useState(defaultScope);
   const sourceId = sources.some(([id]) => id === scope) ? scope : defaultScope;
   const [matching, setMatching] = useState<'all' | 'any'>('all');
   const [sort, setSort] = useState('relevance');
-  const [recency, setRecency] = useState<{ catalogId: string; digest: string; sources: string[] }>();
+  const [meta, setMeta] = useState<ScopedSearchMeta>();
   const digest = snapshot.identity.catalogSha256;
-  const canSortByRecency = recency?.catalogId === snapshot.id && recency.digest === digest && recency.sources.includes(sourceId);
+  const metaMatches = meta?.catalogId === snapshot.id && meta.digest === digest;
+  const canSortByRecency = Boolean(metaMatches && meta!.recencySources.includes(sourceId));
+  const showIdentifierInput =
+    !metaMatches ||
+    meta!.identifierSources === undefined ||
+    (sourceId ? meta!.identifierSources.includes(sourceId) : meta!.identifierSources.length > 0);
   const effectiveSort = canSortByRecency ? sort : 'relevance';
   const [page, setPage] = useState(1);
   const [selectedFilters, setSelectedFilters] = useState<Record<string, string[]>>({});
@@ -240,12 +384,35 @@ export function SearchPanel({
   }, [snapshot.id, snapshot.identity.catalogSha256, dataset.id, defaultScope]);
 
   useEffect(() => {
+    if (!showIdentifierInput && identifier) {
+      setIdentifier('');
+    }
+  }, [showIdentifierInput, identifier]);
+
+  useEffect(() => {
     const abort = new AbortController();
-    setRecency(undefined);
+    setMeta(undefined);
     const params = new URLSearchParams({ catalogId: snapshot.id, catalogs: '1' });
-    void request<{ recencySources?: string[] }>(`/api/search?${params}`, abort.signal)
-      .then((meta) => {
-        if (!abort.signal.aborted) setRecency({ catalogId: snapshot.id, digest, sources: meta.recencySources ?? [] });
+    void request<{
+      recencySources?: string[];
+      identifierSources?: string[];
+      filterFields?: Array<{ name: string; label?: string }>;
+    }>(`/api/search?${params}`, abort.signal)
+      .then((res) => {
+        if (abort.signal.aborted) return;
+        const filterLabels: Record<string, string> = {};
+        for (const field of res.filterFields ?? []) {
+          if (field && typeof field.name === 'string' && typeof field.label === 'string' && field.label.trim()) {
+            filterLabels[field.name] = field.label.trim();
+          }
+        }
+        setMeta({
+          catalogId: snapshot.id,
+          digest,
+          recencySources: res.recencySources ?? [],
+          identifierSources: res.identifierSources,
+          filterLabels,
+        });
       })
       .catch(() => {});
     return () => abort.abort();
@@ -265,7 +432,7 @@ export function SearchPanel({
       catalogId: snapshot.id,
       ...(!sourceId && snapshot.audience === 'local' ? { dataset: dataset.alias } : {}),
       query,
-      identifier: identifier.trim() || null,
+      identifier: showIdentifierInput ? identifier.trim() || null : null,
       must,
       matching,
       sort: effectiveSort,
@@ -319,6 +486,8 @@ export function SearchPanel({
     void executeSearch(1, nextFilters);
   }
 
+  const activeFilterCount = Object.values(selectedFilters).reduce((sum, list) => sum + list.length, 0);
+
   return (
     <section
       id="panel-Search"
@@ -328,13 +497,15 @@ export function SearchPanel({
     >
       <div className="panel-header">
         <div>
-          <h2>Full-text search (SereneDB)</h2>
+          <h2>Full-text search</h2>
           <p className="muted">
-            BM25, exact-phrase, and identifier retrieval powered by SereneDB, scoped to disclosed
-            catalog datasets and compound primary keys.
+            Search document text and exact phrases across indexed datasets, with verified page
+            provenance and inline record inspection.
           </p>
         </div>
-        {result?.configVersion && <Badge status="passed">Index {result.configVersion.slice(0, 10)}</Badge>}
+        {result?.configVersion && (
+          <Badge status="passed">Index {result.configVersion.slice(0, 10)}</Badge>
+        )}
       </div>
 
       <form
@@ -344,21 +515,14 @@ export function SearchPanel({
           void executeSearch(1);
         }}
       >
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
-            gap: '0.75rem',
-            marginBottom: '0.75rem',
-          }}
-        >
-          <label>
+        <div className="search-form-grid">
+          <label className="search-field-wide">
             Search terms
             <input
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Keywords or topics…"
+              placeholder="Keywords, witness names, or topics…"
             />
           </label>
           <label>
@@ -367,36 +531,44 @@ export function SearchPanel({
               type="text"
               value={mustInput}
               onChange={(e) => setMustInput(e.target.value)}
-              placeholder="e.g. clean water, oversight"
+              placeholder="e.g. East Palestine, derailment"
             />
           </label>
-          <label>
-            Exact identifier
-            <input
-              type="text"
-              value={identifier}
-              onChange={(e) => setIdentifier(e.target.value)}
-              placeholder="e.g. 119-hr-1 or docket ID"
-            />
-          </label>
+          {showIdentifierInput && (
+            <label>
+              Exact identifier
+              <input
+                type="text"
+                value={identifier}
+                onChange={(e) => setIdentifier(e.target.value)}
+                placeholder="e.g. 119-hr-1 or docket ID"
+              />
+            </label>
+          )}
           {sources.length > 0 && (
             <label>
               Scope
-              <select value={sourceId} onChange={(e) => {
-                searchAbortRef.current?.abort();
-                setScope(e.target.value);
-                setSort('relevance');
-                setSelectedFilters({});
-                setResult(null);
-                setFacets({});
-                setFacetLabels({});
-                setPage(1);
-                setError(null);
-                setBusy(false);
-              }}>
+              <select
+                value={sourceId}
+                onChange={(e) => {
+                  searchAbortRef.current?.abort();
+                  setScope(e.target.value);
+                  setSort('relevance');
+                  setSelectedFilters({});
+                  setResult(null);
+                  setFacets({});
+                  setFacetLabels({});
+                  setPage(1);
+                  setError(null);
+                  setBusy(false);
+                }}
+              >
                 {sources.map(([id, item]) => (
                   <option key={id} value={id}>
-                    {titleOf(item)}{sources.filter(([, candidate]) => candidate.id === item.id).length > 1 ? ` (${id})` : ''}
+                    {titleOf(item)}
+                    {sources.filter(([, candidate]) => candidate.id === item.id).length > 1
+                      ? ` (${id})`
+                      : ''}
                   </option>
                 ))}
               </select>
@@ -415,17 +587,17 @@ export function SearchPanel({
           <label>
             Sort order
             <select value={effectiveSort} onChange={(e) => setSort(e.target.value)}>
-              <option value="relevance">BM25 relevance</option>
+              <option value="relevance">Relevance (BM25)</option>
               {canSortByRecency && <option value="recency">Newest first</option>}
             </select>
           </label>
         </div>
 
-        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+        <div className="search-form-actions">
           <button type="submit" className="button" disabled={busy}>
-            {busy ? 'Searching SereneDB…' : 'Search records'}
+            {busy ? 'Searching…' : 'Search records'}
           </button>
-          {Object.keys(selectedFilters).length > 0 && (
+          {activeFilterCount > 0 && (
             <button
               type="button"
               className="button secondary"
@@ -434,7 +606,7 @@ export function SearchPanel({
                 void executeSearch(1, {});
               }}
             >
-              Clear facet filters
+              Clear facet filters ({activeFilterCount})
             </button>
           )}
         </div>
@@ -444,23 +616,34 @@ export function SearchPanel({
         <Notice
           title={
             error.code === 'search_unavailable'
-              ? 'Full-text search engine unavailable'
-              : 'Search request could not be completed'
+              ? 'Full-text search is temporarily unavailable'
+              : error.code === 'search_not_indexed'
+                ? 'This collection uses structured dataset reads'
+                : 'Search request could not be completed'
           }
-          kind={error.code === 'search_unavailable' ? 'warn' : 'error'}
+          kind={
+            error.code === 'search_unavailable' || error.code === 'search_not_indexed'
+              ? 'warn'
+              : 'error'
+          }
         >
-          {error.message}
+          <p style={{ margin: '0 0 0.5rem' }}>{error.message}</p>
+          {error.code === 'search_not_indexed' && onOpenData && (
+            <button type="button" className="button secondary" onClick={onOpenData}>
+              Browse dataset records →
+            </button>
+          )}
         </Notice>
       )}
 
       {Object.keys(facets).length > 0 && (
-        <div style={{ marginTop: '1rem', display: 'flex', flexWrap: 'wrap', gap: '1rem' }}>
+        <div className="search-facets" aria-label="Search result filters">
           {Object.entries(facets).map(([field, buckets]) => (
-            <div key={field} style={{ minWidth: '180px' }}>
-              <strong style={{ display: 'block', fontSize: '0.82rem', marginBottom: '0.35rem' }}>
-                {field}
+            <div key={field} className="search-facet-group">
+              <strong className="search-facet-heading">
+                {meta?.filterLabels[field] || words(field)}
               </strong>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+              <div className="search-facet-pills">
                 {buckets.slice(0, 8).map((bucket) => {
                   const active = (selectedFilters[field] ?? []).includes(bucket.value);
                   return (
@@ -468,9 +651,11 @@ export function SearchPanel({
                       key={bucket.value}
                       type="button"
                       className={active ? 'button' : 'button secondary'}
+                      aria-pressed={active}
                       onClick={() => toggleFacet(field, bucket.value)}
                     >
-                      {bucket.label || facetLabels[field]?.[bucket.value] || bucket.value} ({bucket.count})
+                      {bucket.label || facetLabels[field]?.[bucket.value] || bucket.value} (
+                      {bucket.count})
                     </button>
                   );
                 })}
@@ -486,16 +671,26 @@ export function SearchPanel({
             Showing {(result.results ?? []).length} result
             {(result.results ?? []).length === 1 ? '' : 's'} on page {page}.
           </p>
-          <div style={{ display: 'grid', gap: '0.75rem' }}>
-            {(result.results ?? []).map((hit, idx) => (
-              <SearchHitCard
-                key={hit.id ?? `${hit.source_id}:${hit.member_key}:${idx}`}
-                hit={hit}
-                datasetId={dataset.id}
-                onSelectDataset={onSelectDataset}
-              />
-            ))}
-          </div>
+          {(result.results ?? []).length === 0 ? (
+            <div className="search-empty-state">
+              <p style={{ margin: 0 }}>
+                No matching records were found for this query. Try broadening your terms, switching
+                to <strong>Match any term</strong>, or clearing facet filters.
+              </p>
+            </div>
+          ) : (
+            <div className="search-results-list">
+              {(result.results ?? []).map((hit, idx) => (
+                <SearchHitCard
+                  key={hit.id ?? `${hit.source_id}:${hit.member_key}:${idx}`}
+                  hit={hit}
+                  catalogId={snapshot.id}
+                  datasetId={dataset.id}
+                  onSelectDataset={onSelectDataset}
+                />
+              ))}
+            </div>
+          )}
           <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.85rem' }}>
             {page > 1 && (
               <button
@@ -519,8 +714,8 @@ export function SearchPanel({
             )}
           </div>
           <details style={{ marginTop: '0.85rem' }}>
-            <summary>Raw SereneDB search response</summary>
-            <Raw label="SereneDB response" value={result} />
+            <summary>Technical search response</summary>
+            <Raw label="Search response" value={result} />
           </details>
         </div>
       )}

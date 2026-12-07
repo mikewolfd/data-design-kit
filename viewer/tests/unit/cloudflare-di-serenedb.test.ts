@@ -2184,17 +2184,23 @@ sys.stdout.buffer.write(buf.getvalue().to_pybytes())
     catalogId: snap.id, catalogSha256: snap.identity.catalogSha256, datasetId: snap.catalog.datasets[0]!.id,
     versionId: snap.catalog.versions[0]!.id, representationId: snap.catalog.representations[0]!.id,
   };
+  // Missing parent grants on `meta` refuse before any R2 dispatch.
   for (const args of [
     { filters: [{ column: 'meta', op: 'eq', value: { public_note: 'visible' } }] },
     { filter: { path: [{ field: 'meta' }], equals: { public_note: 'visible' } } },
     { filter: { path: [{ field: 'meta' }, { field: 'public_note' }], equals: 'visible' } },
     { sort: [{ column: 'meta', direction: 'asc' }] },
-    { sort: [{ column: 'notes', direction: 'asc' }] },
   ]) {
     await assert.rejects(catalogService.read({ ...binding, ...args }), { code: 'disclosure_refused', status: 403 });
   }
   assert.deepEqual(bucket.headCalls, []);
   assert.equal(bucket.rangeReads.some(({ key }) => key.endsWith('.parquet')), false);
+  // Parent-granted modeled array (`notes`) defers kind decision to physical Parquet footer (Sol 8),
+  // then still refuses with 403 disclosure_refused because Parquet confirms `notes` is a list.
+  await assert.rejects(
+    catalogService.read({ ...binding, sort: [{ column: 'notes', direction: 'asc' }] }),
+    { code: 'disclosure_refused', status: 403 },
+  );
   const result = await catalogService.read(binding) as ReadResult;
   assert.deepEqual(result.rows, [{ meta: { public_note: 'visible' }, notes: [] }]);
 });

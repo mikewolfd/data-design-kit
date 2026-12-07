@@ -129,14 +129,26 @@ export function enforceReadDisclosure(
   filters: readonly StructuredFilterSpec[],
   sort: readonly StructuredSortSpec[] | undefined,
   legacyFilter?: { path: Array<{ field?: string; each?: boolean }>; equals?: unknown },
+  options?: { deferCatalogKindCheck?: boolean },
 ) {
   const allowedPaths = disclosedDatasetFieldPaths(snapshot, datasetId);
   const admission = enforceColumnDisclosure(snapshot, datasetId, columns, filters, sort, legacyFilter, allowedPaths);
   const alias = snapshot.catalog.datasets.find((d) => d.id === datasetId || d.alias === datasetId)?.alias;
   const datasetDefinition = alias === undefined ? undefined : snapshot.definitions?.[alias];
   if (!admission.emptyRefusal && allowedPaths !== undefined) {
-    const columns = [...filters, ...(sort ?? [])].map(({ column }) => column);
-    for (const column of columns) {
+    const predicateCols = [...filters, ...(sort ?? [])].map(({ column }) => column);
+    for (const column of predicateCols) {
+      if (options?.deferCatalogKindCheck) {
+        // Missing parent/element grants refuse early regardless of physical kind;
+        // catalog-declared composite/list kinds over granted parents defer to the physical Parquet boundary (Sol 8).
+        if (
+          columnUse(allowedPaths, column, 'scalar') !== 'whole' &&
+          columnUse(allowedPaths, column, 'scalar-list') !== 'whole'
+        ) {
+          fail('disclosure_refused', 'Filter and sort columns require a disclosed scalar or scalar array.', 403);
+        }
+        continue;
+      }
       const kind = definedColumnKind(datasetDefinition?.properties?.find((field) => field.name === column));
       // A name-only definition can be resolved against the reader's physical schema.
       if (kind !== 'unknown' && columnUse(allowedPaths, column, kind) !== 'whole') {

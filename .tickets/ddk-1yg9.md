@@ -1,6 +1,6 @@
 ---
 id: ddk-1yg9
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-04T09:01:54Z
@@ -47,4 +47,14 @@ Non-blocked Round 8 items shipped & live-verified on `origin/main` (`09019e6`, `
 - **Done — Sol 10 / Astra W3:** Strict integral decimal and exponent parsing parity across Python (`src/ddk/catalog_access.py`) and Viewer (`viewer/src/server/hyparquet-shards.ts`). Live-verified on `congressional-tech` `meetings.event_id`: `"100031.0"` -> HTTP 200 (1 row), `"1e5"` -> HTTP 200, `"100031.5"` -> HTTP 400 `invalid_parameters`, `""` -> HTTP 400 `invalid_parameters`.
 - **Done — Sol 11:** Scoped read-preset IDs preserved in Viewer selection and fallback payloads (`viewer/src/domain/read-presets.ts`).
 - **Done — Sol 12 / Astra N1 / B3:** Single declared column-kind classifier `definedColumnKind` in `viewer/src/domain/read-presets.ts` with `isCompositeDeclaredField` derived directly from it and re-exported by `viewer/src/domain/read-disclosure.ts`; redundant derivation label case removed and ontology registration set reused.
-- **Remaining (keeps ticket open):** Sol 1 / Astra W2 (`ss-4amj`, blocked upstream on SpicyEngine), Sol 2 / Astra B4 (`ss-yocj`, blocked upstream on SpicyEngine), Sol 5 / Astra W4, Sol 7, and Sol 8.
+- **Remaining (keeps ticket open):** Sol 3 (native identifier-role type disagreement), Sol 5 / Astra W4, Sol 7, and Sol 8.
+
+**2026-12-07T04:05:00Z**
+
+- **Done — Sol 1 / Astra W2 & Sol 2 / Astra B4 (search field restriction):** Resolved by `ss-4amj`, `ss-u92j`, `ss-yocj` (SpicyEngine `ca741a1`) and `ddk-p49f` (`ddk-viewer` `0f52b171-8339-4ab1-8ee4-63a61d92f946`). Viewer and Python verify `snippet.source_column`, `snippet.page_offset_column`, and echoed public `search_fields` fail-closed.
+- **Done — Sol 3 / Astra B4 (native identifier role):** Reconciled `preparedFields.identifiers` conservatively as `scalar-list` (unless explicit native scalar evidence is supplied) across `viewer/src/server/serenedb-policy.ts` and `src/ddk/serenedb_policy.py`.
+- **Done — Sol 4 / Astra B1 & Sol 6 / Astra B6 & Astra B7/B8:** Verified physical Parquet JSON/Arrow extension classification (`catalog_query.py`, `catalog_access.py`, `docspec-owner.ts`), deferred pre-physical partition pruning, required `checksPhysicalPredicateColumns` for public structured dispatch (`access.ts`), and defense-in-depth `schema` stripping on `resolved.extraDetails` (`docspec-owner.ts`).
+- **Done — Sol 5 / Astra B2 & W4:** Per-dataset DDL binds literal `source_id`, normalized source-ID collisions check eligible datasets when definitions are present, public export omits unprojected per-dataset manifests and accepts `verified_physical_schemas` (`src/ddk/serenedb_compile.py`).
+- **Done — Sol 7:** `docspec-owner.ts` appends physically verified whole scalar primary-key tie-breakers to sorted reads and requires a disclosed scalar key tie-breaker for multi-shard sorted reads.
+- **Done — Sol 8:** Deferred catalog-declared kind rejection to the physical Parquet schema boundary for physical-checking readers (`read-disclosure.ts`, `access.ts`, `cloudflare-platform.ts`, `catalog_access.py`), keeping missing-grant checks early.
+- All Round 8 findings are resolved with paired Python & Viewer regression tests; ticket closed.

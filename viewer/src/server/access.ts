@@ -878,6 +878,11 @@ export class CatalogAccess {
       fail('invalid_filter', 'pointLookup requires key filter predicates.');
     }
 
+    const reader: OwnerReader | undefined =
+      loaded.registration.mode === 'fixture'
+        ? this.fixture
+        : this.adapters.get(snapshot.id)?.reader;
+
     const { disclosedCols, withheldSet, emptyRefusal, allowedPaths, datasetDefinition } = enforceReadDisclosure(
       snapshot,
       binding.datasetId,
@@ -885,6 +890,7 @@ export class CatalogAccess {
       reqFilters,
       reqSort,
       request.filter,
+      { deferCatalogKindCheck: reader?.checksPhysicalPredicateColumns === true },
     );
     if (emptyRefusal) {
       return empty(
@@ -919,10 +925,6 @@ export class CatalogAccess {
       }
       offset = request.offset;
     }
-    const reader: OwnerReader | undefined =
-      loaded.registration.mode === 'fixture'
-        ? this.fixture
-        : this.adapters.get(snapshot.id)?.reader;
     if (!reader)
       return empty(
         binding,

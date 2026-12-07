@@ -230,6 +230,11 @@ export function scopedCatalogMetadata(snapshot: CatalogSnapshot, audience: Catal
     const allowed = getAllowed(maps, sourceToAlias.get(sourceId), meta);
     return allowed === null || allowed.has(dateColumn);
   }) : [];
+  const idColumn = meta.preparedFields.identifiers;
+  const identifierSources = idColumn ? [...mappedSourceIds].filter((sourceId) => {
+    const allowed = getAllowed(maps, sourceToAlias.get(sourceId), meta);
+    return allowed === null || allowed.has(idColumn);
+  }) : [];
   const isFieldAllowed = (f: { name: string; column?: string; expansionColumn?: string }) =>
     anyUnrestricted ||
     ((f.column !== undefined && unionDisclosed.has(f.column)) &&
@@ -239,6 +244,7 @@ export function scopedCatalogMetadata(snapshot: CatalogSnapshot, audience: Catal
     catalogId: snapshot.id,
     configVersion: meta.configVersion,
     recencySources,
+    identifierSources,
     filterFields: meta.filterFields.filter(isFieldAllowed).map((f) => ({
       name: f.name,
       ...(f.label ? { label: f.label } : {}),
@@ -294,13 +300,19 @@ export function getAllowed(
   if (!paths || !meta) return allowed;
 
   // SpicyEngine registers scalar display fields and dates, and VARCHAR[] filters.
+  // Identifier columns may be scalar or VARCHAR[] and are omitted from filterFields;
+  // require explicit native scalar evidence or an array-level (`each`) grant (Sol 3 / Astra B4).
   const nativeKinds = new Map<string, ColumnKind>();
-  const { text, title, url } = meta.preparedFields;
+  const { text, title, url, identifiers } = meta.preparedFields;
   for (const column of [...text, title, url]) if (column) nativeKinds.set(column, 'scalar');
   for (const { column } of meta.dateFields) if (column) nativeKinds.set(column, 'scalar');
   for (const { column, expansionColumn } of meta.filterFields) {
     if (column) nativeKinds.set(column, 'scalar-list');
     if (expansionColumn) nativeKinds.set(expansionColumn, 'scalar-list');
+  }
+  if (identifiers && !nativeKinds.has(identifiers)) {
+    const idKind = (meta.preparedFields as Record<string, unknown>).identifiersKind;
+    nativeKinds.set(identifiers, idKind === 'scalar' ? 'scalar' : 'scalar-list');
   }
   for (const [column, kind] of nativeKinds) {
     if (columnUse(paths, column, kind) === 'whole') allowed.add(column);

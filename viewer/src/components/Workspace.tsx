@@ -1221,6 +1221,7 @@ export default function Workspace({
                     snapshot={snapshot}
                     dataset={dataset}
                     onSelectDataset={(targetId) => chooseDataset(targetId)}
+                    onOpenData={versions.length > 0 ? () => switchTab('Data') : undefined}
                   />
                 )}
                 {activeTab === 'Connections' && (

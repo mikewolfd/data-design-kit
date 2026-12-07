@@ -4,11 +4,13 @@
   "core": [
     {
       "name": "catalog_browse",
-      "description": "List registered catalogs or inspect disclosed datasets, columns, versions, representations, relationships, and recipes.",
+      "description": "List registered catalogs or inspect disclosed datasets (with scope descriptions, limitations, lookup keys, and columns), versions, representations, relationships, and recipes. Pass optional dataset or query to narrow large catalogs.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "catalogId": { "type": "string" },
+          "dataset": { "type": "string" },
+          "query": { "type": "string" },
           "audience": { "type": ["string", "null"], "enum": ["public", "local", null] }
         },
         "additionalProperties": false

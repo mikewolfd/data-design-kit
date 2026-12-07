@@ -10,15 +10,36 @@ import { fixturePins } from '../../src/server/fixture-pins';
 
 test('search cards render native spans, legacy highlights, and finite string or numeric scores', () => {
   const html = renderToStaticMarkup(createElement(SearchHitCard, {
+    catalogId: 'congressional-tech',
     datasetId: 'example',
     hit: {
+      id: 'archive-documents:cd20111245824d59',
       title: 'Search result',
+      publication_date: '2023-03-09',
       score: '8.75',
-      snippet: { text: 'Clean water', spans: [{ start: 0, end: 5 }], highlights: [[6, 11]] },
+      snippet: {
+        text: 'Clean water',
+        source_column: 'body',
+        page: 3,
+        page_end: 4,
+        spans: [{ start: 0, end: 5 }],
+        highlights: [[6, 11]],
+      },
+      locator: {
+        catalogId: 'congressional-tech',
+        dataset: 'detail',
+        primaryKey: { link_key: 'cd20111245824d59' },
+      },
     },
   }));
   assert.match(html, /<mark>Clean<\/mark> <mark>water<\/mark>/);
   assert.match(html, /BM25 8\.75/);
+  assert.match(html, /Pages 3–4/);
+  assert.match(html, /2023-03-09/);
+  assert.match(html, /Field: body/);
+  assert.match(html, /Inspect record/);
+  assert.match(html, /link_key: <code>cd20111245824d59<\/code>/);
+  assert.doesNotMatch(html, /\{&quot;link_key&quot;/);
   for (const value of ['', 'Infinity', 'NaN', NaN, Infinity]) {
     assert.doesNotMatch(renderToStaticMarkup(createElement(SearchHitCard, {
       datasetId: 'example', hit: { score: value },
