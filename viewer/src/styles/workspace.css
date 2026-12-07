@@ -2245,8 +2245,20 @@ a.button {
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
-  flex: 1 1 190px;
+  flex: 0 1 220px;
   min-width: 0;
+}
+.ontology-filter-form > label:first-child {
+  flex: 1 1 260px;
+  max-width: 420px;
+}
+.ontology-filter-form > label:nth-child(3) {
+  flex: 0 1 170px;
+}
+.ontology-filter-form > label select,
+.ontology-filter-form > label input[type='search'] {
+  width: 100%;
+  max-width: none;
 }
 .ontology-filter-form > label.ontology-shared-toggle {
   flex: 0 0 auto;

@@ -967,7 +967,9 @@ export default function Workspace({
                   <h1 ref={titleRef} tabIndex={-1}>
                     {titleOf(dataset)}
                   </h1>
-                  {summary && <p className="dataset-subtitle">{summary}</p>}
+                  {summary && summary.trim() !== titleOf(dataset).trim() && (
+                    <p className="dataset-subtitle">{summary}</p>
+                  )}
                   {!!metadata?.datasets.get(dataset.id)?.alternateNames?.length && (
                     <p className="dataset-subtitle">
                       {metadata.datasets.get(dataset.id)!.alternateNames!.map((name, index) => (

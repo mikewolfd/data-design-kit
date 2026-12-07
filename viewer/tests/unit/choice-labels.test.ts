@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import type { CatalogSnapshot } from '../../src/domain/types';
 import { representationChoices, versionChoices } from '../../src/lib/choice-labels';
-import { selectedVersion } from '../../src/lib/display';
+import { selectedVersion, titleOf } from '../../src/lib/display';
 
 function snapshot(path = 'fixtures/applications/commerce-native/catalog.ddk.json') {
   return { catalog: JSON.parse(readFileSync(path, 'utf8')) } as CatalogSnapshot;
@@ -118,4 +118,29 @@ test('version choices retain exact observed counts and their supplied scope with
     versionChoices(input, dataset, [{ ...version, referenceDisclosure: 'withheld' }])[0].label,
     /rows observed/,
   );
+});
+
+test('ddk-rqwn: verbose multi-clause dataset titles shorten cleanly for headings and version labels', () => {
+  const verbose = {
+    id: 'urn:ct:dataset:detail',
+    alias: 'detail',
+    title:
+      'The keyed document table: one row per document with its stable link_key, files and every list field; list is its no-ID browser projection',
+  } as CatalogSnapshot['catalog']['datasets'][number];
+  assert.equal(titleOf(verbose), 'The keyed document table');
+
+  const noColonLong = {
+    id: 'urn:ct:dataset:hearing_records',
+    alias: 'hearing_records',
+    title:
+      'Every published committee hearing record across the archive with provenance metadata and captured files attached to the row',
+  } as CatalogSnapshot['catalog']['datasets'][number];
+  assert.equal(titleOf(noColonLong), 'Hearing records');
+
+  const concise = {
+    id: 'urn:ct:dataset:bills',
+    alias: 'bills',
+    title: 'Congressional bills',
+  } as CatalogSnapshot['catalog']['datasets'][number];
+  assert.equal(titleOf(concise), 'Congressional bills');
 });

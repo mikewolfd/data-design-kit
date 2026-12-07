@@ -25,6 +25,17 @@ export const titleOf = (dataset: CatalogDataset) => {
     const label = supplied.replaceAll('_', ' ');
     return label[0].toUpperCase() + label.slice(1);
   }
+  if (dataset.title && dataset.title.trim().length > 80) {
+    const trimmed = dataset.title.trim();
+    const clause = trimmed.split(/[:—–]/)[0]?.trim() ?? '';
+    if (clause.length >= 3 && clause.length <= 64) {
+      return clause;
+    }
+    const fallback = words(dataset.alias).trim();
+    return fallback
+      ? fallback[0].toUpperCase() + fallback.slice(1)
+      : `${trimmed.slice(0, 64).trimEnd()}…`;
+  }
   return dataset.title || words(dataset.alias);
 };
 export const versionsOf = (snapshot: CatalogSnapshot, dataset: CatalogDataset) =>
