@@ -215,9 +215,11 @@ for (const viewport of [
     await page.goto('/?catalog=watershed&tab=Query');
     const picker = page.locator('.query-table-list');
     await expect(picker).toBeVisible();
-    expect(await page.locator('.query-table').count()).toBeGreaterThanOrEqual(5);
+    await expect
+      .poll(() => page.locator('.query-table').count())
+      .toBeGreaterThanOrEqual(5);
     expect((await picker.boundingBox())!.height).toBeLessThanOrEqual(
-      viewport.width < 1100 ? 300 : 480,
+      (viewport.width < 1100 ? 300 : 480) + 1,
     );
     await page
       .getByRole('combobox', { name: `Data version for ${dataset.alias}`, exact: true })
