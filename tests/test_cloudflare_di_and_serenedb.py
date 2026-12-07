@@ -1247,6 +1247,14 @@ def test_search_policy_uses_positive_key_and_indexed_field_provenance():
 
     source = "https://example.com/file.pdf?q=open"
     title = {"title": "Title", "url": source, "display_truncated": False, "source_url": source, "snippet": {"field": "title", "text": "Title", "url": source + "#page=2&secret=1", "page": 2}}
+    mapped = {**target, "sourceUrlField": "body_url"}
+    assert "url" not in sanitize_search_hit(title, columns, mapped, True, None, meta)
+    assert "source_url" not in sanitize_search_hit(title, columns, mapped, True, None, meta)
+    assert "display_truncated" not in sanitize_search_hit(title, columns | {"private_heading"}, mapped, True, None, meta)
+    disclosed_url_hit = sanitize_search_hit(title, {"body_url"}, mapped, True, None, meta)
+    assert disclosed_url_hit["url"] == source
+    assert disclosed_url_hit["source_url"] == source
+    assert sanitize_search_hit(title, columns | {"private_heading", "body_url"}, mapped, True, None, meta)["display_truncated"] is False
     assert sanitize_search_hit(title, columns | {"private_note", "private_heading", "later"}, target, True, None, meta)["snippet"] == {
         "field": "title", "text": "Title",
     }
@@ -1343,3 +1351,135 @@ def test_compiler_and_local_resolver_refuse_native_source_id_collision():
     for resolve in (serenedb_catalog_document, lambda value: resolve_effective_search_sources(value, "local")):
         with pytest.raises(CatalogError, match="Conflicting search source mapping 'a--b'"):
             resolve(catalog)
+
+
+def test_explicit_at_delimited_engine_identity_and_source_url_field():
+    from ddk.serenedb_policy import parse_search_source_target, resolve_key_disclosure
+
+    fields = [("document_number", "string"), ("publication_date", "date")]
+    assert decode_member_key("2026-24227@2026-11-30", fields, "at") == {
+        "document_number": "2026-24227", "publication_date": "2026-11-30",
+    }
+    assert decode_member_key("a@b@c", fields, "at") == {"member_key": "a@b@c"}
+
+    # Parse validation accepts keyEncoding="at" and non-blank sourceUrlField, and rejects blank/invalid values.
+    parsed = parse_search_source_target({
+        "dataset": "federal-register-document-bodies",
+        "keyFields": ["document_number", "publication_date"],
+        "keyEncoding": "at",
+        "sourceUrlField": " body_url ",
+        "snippetSourceFields": {"body": ["body_text"]},
+    })
+    assert parsed is not None
+    assert parse_search_source_target({"dataset": "docs", "sourceUrlField": "   "}) is None
+    assert parse_search_source_target({"dataset": "docs", "sourceUrlField": 42}) is None
+    assert parse_search_source_target({"dataset": "docs", "keyEncoding": "slash"}) is None
+
+    # Compound key disclosure admits keyEncoding="at" when all keyFields are disclosed, and redacts when withheld.
+    evidence = (
+        ["document_number", "publication_date"],
+        [["document_number", "publication_date"]],
+        {"document_number": "string", "publication_date": "date", "body_url": "string", "body_text": "string"},
+        set(),
+    )
+    target = {
+        "dataset": "federal-register-document-bodies",
+        "keyFields": ["document_number", "publication_date"],
+        "keyEncoding": "at",
+        "sourceUrlField": "body_url",
+        "snippetSourceFields": {"body": ["body_text"]},
+    }
+    pk_ok, pk_fields, withheld = resolve_key_disclosure(
+        evidence, target, {"document_number", "publication_date", "body_url"}, "member_key",
+    )
+    assert pk_ok is True
+    assert pk_fields == [("document_number", "string"), ("publication_date", "date")]
+    assert withheld == []
+    pk_blocked, _, withheld_blocked = resolve_key_disclosure(
+        evidence, target, {"document_number"}, "member_key",
+    )
+    assert pk_blocked is False
+    assert set(withheld_blocked) == {"document_number", "publication_date"}
+
+    # End-to-end public search emits decoded @-delimited compound locator and respects sourceUrlField grants.
+    catalog = {
+        "specVersion": "0.1",
+        "kind": "catalog",
+        "id": "urn:ddk:catalog:fr-bodies",
+        "audience": "public",
+        "datasets": [{"id": "urn:ddk:dataset:fr-bodies", "alias": "federal-register-document-bodies"}],
+        "identities": [{
+            "dataset": "federal-register-document-bodies",
+            "kind": "key",
+            "fields": [
+                {"virtual": False, "path": [{"field": "document_number"}]},
+                {"virtual": False, "path": [{"field": "publication_date"}]},
+            ],
+        }],
+        "extensions": {
+            "urn:ddk:search:source-map": {"federal_register_bodies": target},
+            "urn:ddk:catalog:assembly": {
+                "datasetDefinitions": {
+                    "federal-register-document-bodies": {
+                        "name": "federal-register-document-bodies",
+                        "properties": [
+                            {"name": "document_number", "logicalType": "string", "primaryKey": True, "primaryKeyPosition": 1},
+                            {"name": "publication_date", "logicalType": "date", "primaryKey": True, "primaryKeyPosition": 2},
+                            {"name": "body_url", "logicalType": "string"},
+                            {"name": "body_text", "logicalType": "string"},
+                        ],
+                    },
+                },
+                "disclosedDefinitionPaths": {
+                    "federal-register-document-bodies": [
+                        [{"field": "document_number"}],
+                        [{"field": "publication_date"}],
+                        [{"field": "body_url"}],
+                        [{"field": "body_text"}],
+                    ],
+                },
+            },
+        },
+    }
+    doc_url = "https://www.federalregister.gov/documents/full_text/xml/2026/11/30/2026-24227.xml"
+
+    def transport(_method, url, _headers, _body, _timeout):
+        meta = wire_metadata({
+            "preparedFields": {"title": None, "url": "source_url", "text": ["body"], "date_default": None},
+            "dateFields": [],
+        })
+        if url.endswith("/v1/catalogs"):
+            return 200, {}, json.dumps(meta).encode()
+        return 200, {}, json.dumps({
+            "configVersion": meta["configVersion"],
+            "results": [{
+                "id": "federal_register_bodies:2026-24227@2026-11-30",
+                "source_id": "federal_register_bodies",
+                "member_key": "2026-24227@2026-11-30",
+                "source_url": doc_url,
+                "url": doc_url,
+                "snippet": {"field": "body", "text": "classification and other compliance pathways"},
+            }],
+        }).encode()
+
+    client = SereneDbSearchAdapter("https://search.example", http_transport=transport)
+    hit = client.search({"query": "compliance pathways"}, catalog=catalog, audience="public")["results"][0]
+    assert hit["locator"]["primaryKey"] == {
+        "document_number": "2026-24227", "publication_date": "2026-11-30",
+    }
+    assert hit["source_url"] == doc_url
+    assert hit["url"] == doc_url
+    assert hit["snippet"] == {"field": "body", "text": "classification and other compliance pathways"}
+
+    # Withholding body_url redacts source_url/url even when source_url is not listed or preparedFields.url differs.
+    catalog["extensions"]["urn:ddk:catalog:assembly"]["disclosedDefinitionPaths"]["federal-register-document-bodies"] = [
+        [{"field": "document_number"}],
+        [{"field": "publication_date"}],
+        [{"field": "body_text"}],
+    ]
+    redacted_hit = client.search({"query": "compliance pathways"}, catalog=catalog, audience="public")["results"][0]
+    assert "source_url" not in redacted_hit
+    assert "url" not in redacted_hit
+    assert redacted_hit["locator"]["primaryKey"] == {
+        "document_number": "2026-24227", "publication_date": "2026-11-30",
+    }

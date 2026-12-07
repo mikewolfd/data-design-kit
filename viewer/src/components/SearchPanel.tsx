@@ -2,7 +2,7 @@ import { resolveEffectiveSearchSources } from '../domain/search-source';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { CatalogDataset, CatalogSnapshot } from '../domain/types';
 import { RequestError, request } from '../lib/client';
-import { titleOf, words } from '../lib/display';
+import { safeLink, titleOf, words } from '../lib/display';
 import { Badge, Notice, Raw, Value } from './Primitives';
 
 interface HighlightSpan {
@@ -19,6 +19,7 @@ interface SearchSnippet {
   page?: number;
   page_end?: number;
   page_offset_column?: string;
+  url?: string;
   redacted?: boolean;
 }
 
@@ -29,6 +30,7 @@ interface SearchResultItem {
   title?: string;
   publication_date?: string;
   url?: string;
+  source_url?: string;
   score?: number | string;
   snippet?: SearchSnippet;
   facets?: Record<string, string | string[]>;
@@ -190,6 +192,13 @@ export function SearchHitCard({
   facetLabels?: Record<string, Record<string, string>>;
   onSelectDataset?: (datasetId: string) => void;
 }) {
+  const snippetUrl = !hit.snippet?.redacted ? safeLink(hit.snippet?.url ?? '') : undefined;
+  const original = snippetUrl ?? safeLink(hit.source_url ?? hit.url ?? '');
+  const snippetSource = hit.snippet?.source_column ?? hit.snippet?.field;
+  const excerpt = !hit.snippet?.redacted && snippetSource === 'body' && hit.snippet?.text?.trim();
+  const href = original && excerpt && !original.includes('#')
+    ? `${original}#:~:text=${encodeURIComponent(excerpt).replaceAll('-', '%2D')}`
+    : original;
   const score = typeof hit.score === 'string' && hit.score.trim() ? Number(hit.score) : hit.score;
   const pageLabel = pageCitationLabel(hit.snippet);
   const dateLabel = hitDateLabel(hit);
@@ -285,6 +294,16 @@ export function SearchHitCard({
           )}
         </div>
         <div className="search-hit-actions">
+          {href && (
+            <a
+              href={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="button secondary"
+            >
+              Open original
+            </a>
+          )}
           {catalogId && hit.id && (
             <button
               type="button"

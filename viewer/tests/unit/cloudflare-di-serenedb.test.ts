@@ -23,7 +23,7 @@ import {
   resolveRequestContainer,
   setTestPlatformContainer,
 } from '../../src/server/container';
-import { resolveEffectiveSearchSources } from '../../src/domain/search-source';
+import { parseSearchSourceTarget, resolveEffectiveSearchSources, resolveSearchSources } from '../../src/domain/search-source';
 import { buildCatalogMaps, resolveKeyDisclosure, sanitizeSearchHit,
   sanitizeSearchRecord, validateCatalogMetadata, validatePredicatesAgainstAllowed } from '../../src/server/serenedb-policy';
 import { queryRemoteParquetShards } from '../../src/server/hyparquet-shards';
@@ -2383,9 +2383,16 @@ test('search policy applies provenance to hit excerpts and record fields', () =>
     source_url: address, snippet: { field: 'title', text: 'Title excerpt', page: 2, url: address + '#page=2&secret=1' },
   }, new Set([...columns, 'private_note', 'private_heading', 'later']), target, true, undefined, meta).snippet,
   { field: 'title', text: 'Title excerpt' });
+  const urlTarget = { ...target, sourceUrlField: 'body_url' };
+  assert.equal(sanitizeSearchHit({ url: address, source_url: address }, columns, urlTarget, true, undefined, meta).source_url, undefined);
+  assert.equal(sanitizeSearchHit({ url: address, source_url: address }, columns, urlTarget, true, undefined, meta).url, undefined);
+  assert.equal(sanitizeSearchHit({ url: address, source_url: address }, new Set(['body_url']), urlTarget, true, undefined, meta).source_url, address);
+  assert.equal(sanitizeSearchHit({ url: address, source_url: address }, new Set(['body_url']), urlTarget, true, undefined, meta).url, address);
   const display = { title: 'Title', url: address, display_truncated: false };
   const both = new Set([...columns, 'private_heading']);
   assert.equal(sanitizeSearchHit(display, both, target, true, undefined, meta).display_truncated, false);
+  assert.equal(sanitizeSearchHit(display, both, urlTarget, true, undefined, meta).display_truncated, undefined);
+  assert.equal(sanitizeSearchHit(display, new Set([...both, 'body_url']), urlTarget, true, undefined, meta).display_truncated, false);
   both.delete('source_url');
   assert.equal(sanitizeSearchHit(display, both, target, true, undefined, meta).display_truncated, undefined);
   assert.doesNotThrow(() => validatePredicatesAgainstAllowed({ date_field: 'document_date', date_from: '2026-01-01' }, columns, meta));
@@ -2538,4 +2545,157 @@ test('malformed filters are refused before search or facet transport', async () 
         { code: 'invalid_search_request', status: 400 });
     }
   }
+});
+
+test('keyEncoding="at" and sourceUrlField validate, merge, decode compound locators, and enforce disclosure', async () => {
+  const fields = [{ name: 'document_number' }, { name: 'publication_date' }];
+  assert.deepEqual(decodeSereneDbMemberKey('2026-24227@2026-11-30', fields, 'at'), {
+    document_number: '2026-24227',
+    publication_date: '2026-11-30',
+  });
+  assert.deepEqual(decodeSereneDbMemberKey('a@b@c', fields, 'at'), { member_key: 'a@b@c' });
+
+  const parsed = parseSearchSourceTarget({
+    dataset: 'federal-register-document-bodies',
+    keyFields: ['document_number', 'publication_date'],
+    keyEncoding: 'at',
+    sourceUrlField: ' body_url ',
+    snippetSourceFields: { body: ['body_text'] },
+  });
+  assert.deepEqual(parsed, {
+    dataset: 'federal-register-document-bodies',
+    keyFields: ['document_number', 'publication_date'],
+    keyEncoding: 'at',
+    sourceUrlField: 'body_url',
+    snippetSourceFields: { body: ['body_text'] },
+  });
+  assert.equal(parseSearchSourceTarget({ dataset: 'docs', sourceUrlField: '   ' }), undefined);
+  assert.equal(parseSearchSourceTarget({ dataset: 'docs', keyEncoding: 'slash' as any }), undefined);
+
+  // Conflicting sourceUrlField between catalog extension and registration map fails closed.
+  const baseCatalog = {
+    datasets: [{ id: 'urn:ddk:dataset:fr', alias: 'federal-register-document-bodies' }],
+    extensions: {
+      'urn:ddk:search:source-map': {
+        federal_register_bodies: {
+          dataset: 'federal-register-document-bodies',
+          keyFields: ['document_number', 'publication_date'],
+          keyEncoding: 'at',
+          sourceUrlField: 'body_url',
+        },
+      },
+    },
+  } as any;
+  assert.equal(
+    resolveSearchSources(baseCatalog, {
+      federal_register_bodies: { dataset: 'federal-register-document-bodies', sourceUrlField: 'other_url' },
+    }).conflict,
+    'federal_register_bodies',
+  );
+  const merged = resolveSearchSources(baseCatalog, {
+    federal_register_bodies: { dataset: 'federal-register-document-bodies', snippetSourceFields: { body: ['body_text'] } },
+  });
+  assert.equal(merged.conflict, undefined);
+  assert.equal(merged.targets.get('federal_register_bodies')?.sourceUrlField, 'body_url');
+  assert.equal(merged.targets.get('federal_register_bodies')?.keyEncoding, 'at');
+
+  // End-to-end public search emits decoded @-delimited locator and gates source_url/url on sourceUrlField.
+  const snapshot = structuredClone(roundThreeSearchSnapshot());
+  snapshot.catalog.datasets = [{
+    ...snapshot.catalog.datasets[0]!,
+    id: 'urn:ddk:dataset:fr-bodies',
+    alias: 'federal-register-document-bodies',
+  }];
+  snapshot.catalog.identities = [{
+    dataset: 'federal-register-document-bodies',
+    kind: 'key',
+    scope: 'dataset',
+    meaning: 'Federal Register document number and publication date',
+    fields: [
+      { virtual: false, physicalType: 'VARCHAR', path: [{ field: 'document_number' }] },
+      { virtual: false, physicalType: 'DATE', path: [{ field: 'publication_date' }] },
+    ],
+  }];
+  snapshot.definitions = {
+    'federal-register-document-bodies': {
+      name: 'federal-register-document-bodies',
+      properties: [
+        { name: 'document_number', logicalType: 'string', primaryKey: true, primaryKeyPosition: 1 },
+        { name: 'publication_date', logicalType: 'date', primaryKey: true, primaryKeyPosition: 2 },
+        { name: 'body_url', logicalType: 'string' },
+        { name: 'body_text', logicalType: 'string' },
+      ],
+    },
+  };
+  (snapshot.catalog.extensions as any)['urn:ddk:catalog:assembly'] = {
+    datasetDefinitions: snapshot.definitions,
+    disclosedDefinitionPaths: {
+      'federal-register-document-bodies': [
+        [{ field: 'document_number' }],
+        [{ field: 'publication_date' }],
+        [{ field: 'body_url' }],
+        [{ field: 'body_text' }],
+      ],
+    },
+  };
+  snapshot.searchSourceMap = {
+    federal_register_bodies: {
+      dataset: 'federal-register-document-bodies',
+      keyFields: ['document_number', 'publication_date'],
+      keyEncoding: 'at',
+      sourceUrlField: 'body_url',
+      snippetSourceFields: { body: ['body_text'] },
+    },
+  };
+  const docUrl = 'https://www.federalregister.gov/documents/full_text/xml/2026/11/30/2026-24227.xml';
+  const revision = 'b'.repeat(64);
+  const client = new SereneDbSearchClient({
+    baseUrl: 'https://search.example',
+    fetchImpl: async (input) => {
+      if (new URL(String(input)).pathname === '/v1/catalogs') {
+        return Response.json(wireMetadata({
+          configVersion: revision,
+          preparedFields: { title: null, url: 'source_url', text: ['body'], date_default: null },
+          dateFields: [],
+        }));
+      }
+      return Response.json({
+        configVersion: revision,
+        results: [{
+          id: 'federal_register_bodies:2026-24227@2026-11-30',
+          source_id: 'federal_register_bodies',
+          member_key: '2026-24227@2026-11-30',
+          source_url: docUrl,
+          url: docUrl,
+          snippet: { field: 'body', text: 'classification and other compliance pathways' },
+        }],
+      });
+    },
+  });
+  const disclosed = await client.search({ query: 'compliance pathways' }, { snapshot, audience: 'public' });
+  const hit = (disclosed.results as any[])[0]!;
+  assert.deepEqual(hit.locator.primaryKey, {
+    document_number: '2026-24227',
+    publication_date: '2026-11-30',
+  });
+  assert.equal(hit.source_url, docUrl);
+  assert.equal(hit.url, docUrl);
+  assert.deepEqual(hit.snippet, { field: 'body', text: 'classification and other compliance pathways' });
+
+  // Withholding body_url redacts source_url/url while keeping disclosed @-key locator intact.
+  (snapshot.catalog.extensions as any)['urn:ddk:catalog:assembly'].disclosedDefinitionPaths[
+    'federal-register-document-bodies'
+  ] = [
+    [{ field: 'document_number' }],
+    [{ field: 'publication_date' }],
+    [{ field: 'body_text' }],
+  ];
+  const withheld = await client.search({ query: 'compliance pathways' }, { snapshot, audience: 'public' });
+  const withheldHit = (withheld.results as any[])[0]!;
+  assert.equal(withheldHit.source_url, undefined);
+  assert.equal(withheldHit.url, undefined);
+  assert.deepEqual(withheldHit.locator.primaryKey, {
+    document_number: '2026-24227',
+    publication_date: '2026-11-30',
+  });
 });

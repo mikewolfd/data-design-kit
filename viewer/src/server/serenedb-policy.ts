@@ -72,7 +72,7 @@ export function resolveKeyDisclosure(
   const physicalMismatch = physicalKey && (ordered.length !== 1 || ordered[0] !== 'member_key');
   const identityMatches = !evidence?.identities.length || evidence.identities.some((fields) =>
     fields?.length === ordered.length && fields.every((field, i) => field === ordered[i]));
-  const encodingMatches = !target?.keyEncoding || target.keyEncoding === 'colon' || ordered.length === 1;
+  const encodingMatches = !target?.keyEncoding || target.keyEncoding === 'colon' || target.keyEncoding === 'at' || ordered.length === 1;
   const pkDisclosed = allowed === null || (keyColumn === 'member_key' && Boolean(target?.keyFields) && valid &&
     identityMatches && encodingMatches && !physicalMismatch && !evidence?.withheld.has('member_key') &&
     (!physicalKey || allowed.has('member_key')) && keyFields.every(({ name }) => allowed.has(name)));
@@ -119,7 +119,7 @@ export function decodeSereneDbMemberKey(
       return { member_key: memberKey };
     }
   }
-  const parts = pkFields.length === 1 || encoding === 'raw' ? [memberKey] : memberKey.split(':');
+  const parts = pkFields.length === 1 || encoding === 'raw' ? [memberKey] : memberKey.split(encoding === 'at' ? '@' : ':');
   if (parts.length !== pkFields.length) return { member_key: memberKey };
   return Object.fromEntries(pkFields.map(({ name, logicalType }, index) => {
     const value = parts[index]!;
@@ -772,7 +772,7 @@ export function copyDisplayFields(
 ): void {
   const pf = meta?.preparedFields;
   if (pf?.title && indexedFieldDisclosed(pf.title, allowed, target, meta) && raw.title !== undefined) out.title = raw.title;
-  if (pf?.url && allowed.has(pf.url)) {
+  if (pf?.url && allowed.has(target?.sourceUrlField ?? pf.url)) {
     for (const key of ['url', 'source_url']) {
       if (raw[key] !== undefined) out[key] = raw[key];
     }
@@ -798,7 +798,7 @@ export function sanitizeSearchHit(
     return hit;
   }
   const prepared = meta?.preparedFields;
-  const urlDisclosed = Boolean(prepared?.url && allowed.has(prepared.url));
+  const urlDisclosed = Boolean(prepared?.url && allowed.has(target?.sourceUrlField ?? prepared.url));
   const sourceSnippet = rawHit.snippet;
   let snippet: Record<string, unknown> | undefined;
   let snippetProvenDisclosed = false;

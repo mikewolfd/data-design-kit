@@ -786,3 +786,162 @@ def test_round8_identifier_role_public_export_and_physical_precedence(tmp_path: 
     assert [e["dataset"] for e in doc["datasets"]] == ["a/b"]
     assert '"drifted"' not in doc["datasets"][0]["ddl"]["viewSql"]
     assert '"drifted"' not in doc["corpus"]["sql"]
+
+
+def test_publication_and_public_catalog_validate_source_url_field_and_at_key(tmp_path: Path):
+    """External publication validates sourceUrlField and keyEncoding='at' and refuses withheld/unknown sourceUrlField."""
+    import copy
+
+    data_dir = tmp_path / "data"
+    fr_table = pa.table({
+        "document_number": ["2026-24227"],
+        "publication_date": ["2026-11-30"],
+        "body_url": ["https://www.federalregister.gov/documents/full_text/xml/2026/11/30/2026-24227.xml"],
+        "body_text": ["classification and other compliance pathways"],
+        "source_url": ["https://example.invalid/unused"],
+    })
+    fr_stats = _write_parquet(data_dir / "fr_bodies.parquet", fr_table)
+    contract_path = tmp_path / "fr_bodies.odcs.json"
+    contract_path.write_text(
+        json.dumps(
+            _odcs_contract(
+                contract_id="urn:ddk:contract:fr-bodies",
+                table_name="federal_register_document_bodies",
+                columns=[
+                    {"name": "document_number", "logicalType": "string", "required": True, "primaryKey": True, "primaryKeyPosition": 1},
+                    {"name": "publication_date", "logicalType": "string", "required": True, "primaryKey": True, "primaryKeyPosition": 2},
+                    {"name": "body_url", "logicalType": "string", "required": False},
+                    {"name": "body_text", "logicalType": "string", "required": False},
+                    {"name": "source_url", "logicalType": "string", "required": False},
+                ],
+            )
+        ),
+        encoding="utf-8",
+    )
+    public_base = "https://data.example.org"
+    pub_dest = RemoteDestination(
+        owned_prefix="s3://test-bucket/fr",
+        properties={"public_base_url": public_base},
+    )
+    descriptor = {
+        "dataset": "fr_demo",
+        "catalog_id": "urn:ddk:catalog:fr_demo",
+        "project_id": "urn:ddk:project:fr_demo",
+        "version": "1.0.0",
+        "base_url": public_base,
+        "extensions": {
+            SEARCH_SOURCE_MAP: {
+                "federal_register_bodies": {
+                    "dataset": "federal_register_document_bodies",
+                    "keyFields": ["document_number", "publication_date"],
+                    "keyEncoding": "at",
+                    "sourceUrlField": " body_url ",
+                    "snippetSourceFields": {"body": ["body_text"]},
+                }
+            }
+        },
+        "tables": [
+            {
+                "table_name": "federal_register_document_bodies",
+                "contract": str(contract_path),
+                "members": [
+                    {
+                        "remote_key": "fr_bodies.parquet",
+                        "url": f"{public_base}/fr_bodies.parquet",
+                        **fr_stats,
+                    }
+                ],
+            }
+        ],
+    }
+    bundle = build_external_generation_bundle(
+        destination=pub_dest,
+        descriptor=descriptor,
+        output_dir=tmp_path / "bundle_ok",
+        audience="public",
+        verify_schema_parity=False,
+    )
+    cat_doc = json.loads((bundle.catalog_dir / "catalog.ddk.json").read_text(encoding="utf-8"))
+    entry = cat_doc["extensions"][SEARCH_SOURCE_MAP]["federal_register_bodies"]
+    assert entry["keyEncoding"] == "at"
+    assert entry["sourceUrlField"] == "body_url"
+
+    # Unknown sourceUrlField is rejected during publication.
+    bad_desc = copy.deepcopy(descriptor)
+    bad_desc["extensions"][SEARCH_SOURCE_MAP]["federal_register_bodies"]["sourceUrlField"] = "missing_url"
+    with pytest.raises(CatalogError, match="unknown field 'missing_url'"):
+        build_external_generation_bundle(
+            destination=pub_dest,
+            descriptor=bad_desc,
+            output_dir=tmp_path / "bundle_bad",
+            audience="public",
+            verify_schema_parity=False,
+        )
+
+    # Withheld sourceUrlField is rejected in public publication.
+    withheld_desc = copy.deepcopy(descriptor)
+    withheld_desc["tables"][0]["withheld_columns"] = ["body_url"]
+    with pytest.raises(CatalogError, match="withheld"):
+        build_external_generation_bundle(
+            destination=pub_dest,
+            descriptor=withheld_desc,
+            output_dir=tmp_path / "bundle_withheld",
+            audience="public",
+            verify_schema_parity=False,
+        )
+
+    # Projecting a local project into a public view via disclosure_policy preserves sourceUrlField
+    # when disclosed and drops the search source fail-closed when sourceUrlField is withheld.
+    import shutil
+    from ddk.catalog import assemble_catalog
+
+    commerce_root = tmp_path / "commerce_src"
+    shutil.copytree(Path(__file__).resolve().parents[1] / "examples" / "commerce", commerce_root)
+    proj_path = commerce_root / "project.ddk.json"
+    proj_doc = json.loads(proj_path.read_text(encoding="utf-8"))
+    proj_doc.setdefault("extensions", {})[SEARCH_SOURCE_MAP] = {
+        "orders_search": {
+            "dataset": "orders",
+            "keyFields": ["order_id", "customer_id"],
+            "keyEncoding": "at",
+            "sourceUrlField": " order_day ",
+        }
+    }
+    proj_path.write_text(json.dumps(proj_doc), encoding="utf-8")
+    meta_path = commerce_root / "catalog" / "metadata.example.json"
+    baseline = assemble_catalog(proj_path, metadata=meta_path, metadata_adapter="example")
+    local_cat = baseline.catalog
+    identifiers = {local_cat["id"], local_cat["project"]["id"]}
+    for section in ("datasets", "products", "relationships", "versions", "representations", "recipes"):
+        identifiers.update(row["id"] for row in local_cat.get(section, ()))
+    identifiers.update(row["definition"]["contractId"] for row in local_cat["datasets"])
+    orders_id = next(row["id"] for row in local_cat["datasets"] if row["alias"] == "orders")
+
+    policy_disclosed = tmp_path / "policy_disclosed.json"
+    policy_disclosed.write_text(json.dumps({
+        "identifiers": sorted(identifiers),
+        "descriptions": True,
+        "aliases": ["orders"],
+        "projectExtensions": [{"project": local_cat["project"], "extensions": [SEARCH_SOURCE_MAP]}],
+        "definitionFields": {
+            orders_id: [[{"field": "order_id"}], [{"field": "customer_id"}], [{"field": "order_day"}]],
+        },
+    }), encoding="utf-8")
+    pub_ok = assemble_catalog(proj_path, metadata=meta_path, metadata_adapter="example", disclosure_policy=policy_disclosed)
+    assert pub_ok.catalog is not None, pub_ok.report
+    assert pub_ok.catalog["extensions"][SEARCH_SOURCE_MAP]["orders_search"]["sourceUrlField"] == "order_day"
+    assert pub_ok.catalog["extensions"][SEARCH_SOURCE_MAP]["orders_search"]["keyEncoding"] == "at"
+
+    policy_withheld = tmp_path / "policy_withheld.json"
+    policy_withheld.write_text(json.dumps({
+        "identifiers": sorted(identifiers),
+        "descriptions": True,
+        "aliases": ["orders"],
+        "projectExtensions": [{"project": local_cat["project"], "extensions": [SEARCH_SOURCE_MAP]}],
+        "definitionFields": {
+            orders_id: [[{"field": "order_id"}], [{"field": "customer_id"}]],
+        },
+    }), encoding="utf-8")
+    pub_dropped = assemble_catalog(proj_path, metadata=meta_path, metadata_adapter="example", disclosure_policy=policy_withheld)
+    assert pub_dropped.catalog is not None, pub_dropped.report
+    assert SEARCH_SOURCE_MAP not in pub_dropped.catalog.get("extensions", {})

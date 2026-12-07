@@ -51,6 +51,27 @@ test('search cards render native spans, legacy highlights, and finite string or 
   })), /BM25 0\.00/);
 });
 
+test('search cards open a disclosed original and identify the body excerpt', () => {
+  const card = (source_url: string, redacted = false, text = 'A B', field = 'body', snippetUrl?: string) =>
+    renderToStaticMarkup(createElement(SearchHitCard, {
+      datasetId: 'docs',
+      hit: {
+        source_url,
+        snippet: { field, text, redacted, ...(snippetUrl ? { url: snippetUrl } : {}) },
+      },
+    }));
+  assert.match(card('https://example.org/source'), /href="https:\/\/example\.org\/source#:~:text=A%20B"/);
+  assert.match(card('https://example.org/source', false, 'foo-bar'), /href="https:\/\/example\.org\/source#:~:text=foo%2Dbar"/);
+  assert.doesNotMatch(card('https://example.org/source', true), /:~:text/);
+  assert.match(card('https://example.org/source', true), /href="https:\/\/example\.org\/source"/);
+  assert.doesNotMatch(card('https://example.org/source', false, 'Title', 'title'), /:~:text/);
+  assert.match(
+    card('https://example.org/source.pdf', false, '0938-AT81', 'body', 'https://example.org/source.pdf#page=158'),
+    /href="https:\/\/example\.org\/source\.pdf#page=158"/,
+  );
+  assert.doesNotMatch(card('javascript:alert(1)'), /Open original/);
+});
+
 test('DataPanel presents only supported starter presets for its reader', async () => {
   const pin = fixturePins.find((item) => item.id === 'watershed')!;
   const snap = structuredClone(await new CatalogStore([

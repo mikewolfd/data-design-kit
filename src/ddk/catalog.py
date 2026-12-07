@@ -1914,6 +1914,12 @@ def assemble_catalog(project_path, *, metadata=None, metadata_adapter=None, expo
                         key_fields = entry.get("keyFields")
                         if key_fields and any(f not in allowed for f in key_fields):
                             continue
+                        source_url_field = entry.get("sourceUrlField")
+                        if isinstance(source_url_field, str):
+                            source_url_field = source_url_field.strip()
+                            if source_url_field not in allowed:
+                                continue
+                            entry["sourceUrlField"] = source_url_field
                         if "directTextFields" in entry:
                             kept = [f for f in entry["directTextFields"] if f in allowed]
                             if kept:

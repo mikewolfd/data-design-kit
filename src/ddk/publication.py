@@ -4707,9 +4707,11 @@ def build_external_generation_bundle(
             _need(target_alias is not None, f"Search source {source_id!r} names unknown dataset {target!r}")
             known_fields = table_fields_by_alias.get(target_alias, set())
             withheld_fields = withheld_by_alias.get(target_alias, set())
+            source_url_field = parsed_target.get("sourceUrlField")
             referenced_fields: list[str] = [
                 *parsed_target.get("keyFields", ()),
                 *parsed_target.get("directTextFields", ()),
+                *([source_url_field.strip()] if isinstance(source_url_field, str) else ()),
                 *(col for cols in (parsed_target.get("snippetSourceFields") or {}).values() for col in cols),
             ]
             for field_name in referenced_fields:
@@ -4741,7 +4743,13 @@ def build_external_generation_bundle(
                         f"Public search source {source_id!r} cannot reference withheld page offset column {col_name!r} on dataset {target_alias!r}",
                     )
             normalized_search_map[source_id] = (
-                target_alias if isinstance(raw_target, str) else {**deepcopy(parsed_target), "dataset": target_alias}
+                target_alias
+                if isinstance(raw_target, str)
+                else {
+                    **deepcopy(parsed_target),
+                    "dataset": target_alias,
+                    **({"sourceUrlField": source_url_field.strip()} if isinstance(source_url_field, str) else {}),
+                }
             )
         if normalized_search_map:
             search_extensions = {**search_extensions, SEARCH_SOURCE_MAP: normalized_search_map}

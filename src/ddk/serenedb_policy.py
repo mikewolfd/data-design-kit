@@ -60,7 +60,7 @@ def resolve_key_disclosure(evidence, target, allowed, key_column):
     physical_key = props is not None and "member_key" in props
     physical_mismatch = physical_key and ordered != ["member_key"]
     identity_matches = not identities or ordered in identities
-    encoding_matches = target.get("keyEncoding") in (None, "colon") or len(ordered) == 1
+    encoding_matches = target.get("keyEncoding") in (None, "colon", "at") or len(ordered) == 1
     disclosed = allowed is None or (
         key_column == "member_key" and bool(target.get("keyFields")) and valid
         and identity_matches and encoding_matches and not physical_mismatch and "member_key" not in withheld
@@ -123,7 +123,7 @@ def decode_member_key(member_key: str, pk_fields: list[tuple[str, str | None]], 
             member_key = decoded.decode("utf-8")
         except UnicodeDecodeError:
             return {"member_key": member_key}
-    parts = member_key.split(":") if len(pk_fields) > 1 and encoding != "raw" else [member_key]
+    parts = member_key.split("@" if encoding == "at" else ":") if len(pk_fields) > 1 and encoding != "raw" else [member_key]
     if len(parts) != len(pk_fields):
         return {"member_key": member_key}
     result: dict[str, Any] = {}
@@ -216,7 +216,9 @@ def parse_search_source_target(raw):
     entry = {"dataset": raw} if isinstance(raw, str) else raw
     if not isinstance(entry, Mapping) or not isinstance(entry.get("dataset"), str) or not entry["dataset"].strip():
         return None
-    if "keyEncoding" in entry and entry["keyEncoding"] not in ("colon", "hex", "raw"):
+    if "keyEncoding" in entry and entry["keyEncoding"] not in ("colon", "at", "hex", "raw"):
+        return None
+    if "sourceUrlField" in entry and not (isinstance(entry["sourceUrlField"], str) and entry["sourceUrlField"].strip()):
         return None
     if any(key in entry and not _string_list(entry[key])
            for key in ("keyFields", "directTextFields", "allowSnippetFields", "allowPageOffsetColumns")):
@@ -258,6 +260,7 @@ def resolve_effective_search_sources(catalog, audience):
                 continue
             targets[sid] = {
                 **entry, "dataset": dataset["alias"],
+                **({"sourceUrlField": entry["sourceUrlField"].strip()} if "sourceUrlField" in entry else {}),
                 "allowSnippetFields": {name.strip() for name in entry.get("allowSnippetFields", ())},
                 "allowPageOffsetColumns": {name.strip() for name in entry.get("allowPageOffsetColumns", ())},
             }
@@ -713,7 +716,7 @@ def _copy_display_fields(
     if title and indexed_field_disclosed(title, allowed, target, meta) and "title" in raw:
         out["title"] = deepcopy(raw["title"])
     url_column = prepared.get("url")
-    if url_column in allowed:
+    if url_column and target.get("sourceUrlField", url_column) in allowed:
         for key in ("url", "source_url"):
             if key in raw:
                 out[key] = deepcopy(raw[key])
@@ -737,7 +740,7 @@ def sanitize_search_hit(
             out["locator"] = locator
         return out
     prepared = meta.get("preparedFields") or {}
-    url_disclosed = prepared.get("url") in allowed
+    url_disclosed = bool(prepared.get("url") and target.get("sourceUrlField", prepared["url"]) in allowed)
     source_snippet = raw_hit.get("snippet")
     snip = None
     snippet_proven_disclosed = False

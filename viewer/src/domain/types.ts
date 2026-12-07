@@ -401,10 +401,11 @@ export type CatalogListResult = {
 };
 export type SearchSourceMapTarget = {
   dataset: string;
+  sourceUrlField?: string;
   allowSnippetFields?: string[];
   allowPageOffsetColumns?: string[];
   keyFields?: string[];
-  keyEncoding?: "colon" | "hex" | "raw";
+  keyEncoding?: "colon" | "at" | "hex" | "raw";
   directTextFields?: string[];
   snippetSourceFields?: Record<string, string[]>;
 };

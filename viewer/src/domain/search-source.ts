@@ -13,7 +13,8 @@ export function parseSearchSourceTarget(value: unknown): SearchSourceMapTarget |
   const entry = typeof value === 'string' ? { dataset: value } : value as SearchSourceMapTarget | null;
   if (typeof entry?.dataset !== 'string' || !entry.dataset.trim()) return undefined;
   const { keyFields, keyEncoding, snippetSourceFields, allowSnippetFields, allowPageOffsetColumns, directTextFields } = entry;
-  if (keyEncoding !== undefined && !['colon', 'hex', 'raw'].includes(keyEncoding)) return undefined;
+  if (entry.sourceUrlField !== undefined && (typeof entry.sourceUrlField !== 'string' || !entry.sourceUrlField.trim())) return undefined;
+  if (keyEncoding !== undefined && !['colon', 'at', 'hex', 'raw'].includes(keyEncoding)) return undefined;
   if (directTextFields !== undefined && !stringList(directTextFields)) return undefined;
   if (allowSnippetFields !== undefined && !stringList(allowSnippetFields)) return undefined;
   if (allowPageOffsetColumns !== undefined && !stringList(allowPageOffsetColumns)) return undefined;
@@ -22,6 +23,7 @@ export function parseSearchSourceTarget(value: unknown): SearchSourceMapTarget |
       Array.isArray(snippetSourceFields) || !Object.entries(snippetSourceFields).every(([name, columns]) => name.trim() && stringList(columns)))) return undefined;
   return {
     dataset: entry.dataset.trim(),
+    ...(entry.sourceUrlField ? { sourceUrlField: entry.sourceUrlField.trim() } : {}),
     ...(keyEncoding !== undefined ? { keyEncoding } : {}),
     ...(directTextFields !== undefined ? { directTextFields } : {}),
     ...(keyFields !== undefined ? { keyFields } : {}),
@@ -48,6 +50,7 @@ export function resolveSearchSources(catalog: Catalog, registrationMap?: unknown
       if (!dataset || !target) continue;
       const previous = targets.get(sourceId);
       if (previous && (previous.dataset !== dataset.alias ||
+          (previous.sourceUrlField && target.sourceUrlField && previous.sourceUrlField !== target.sourceUrlField) ||
           (previous.keyFields && target.keyFields && JSON.stringify(previous.keyFields) !== JSON.stringify(target.keyFields)) ||
           (previous.keyEncoding && target.keyEncoding && previous.keyEncoding !== target.keyEncoding))) {
         return { targets: new Map<string, SearchSourceMapTarget>(), explicit, conflict: sourceId };
@@ -59,6 +62,7 @@ export function resolveSearchSources(catalog: Catalog, registrationMap?: unknown
       }
       targets.set(sourceId, {
         dataset: dataset.alias,
+        sourceUrlField: target.sourceUrlField ?? previous?.sourceUrlField,
         keyFields: target.keyFields ?? previous?.keyFields,
         keyEncoding: target.keyEncoding ?? previous?.keyEncoding,
         directTextFields: [...new Set([...(previous?.directTextFields ?? []), ...(target.directTextFields ?? [])])],
