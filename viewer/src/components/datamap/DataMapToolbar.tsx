@@ -5,6 +5,11 @@ export interface DataMapToolbarProps {
   query: string;
   setQuery: (q: string) => void;
   normalizedQuery: string;
+  layoutMode: 'radial' | 'lanes';
+  onSelectLayout: (mode: 'radial' | 'lanes') => void;
+  show2Hop: boolean;
+  setShow2Hop: Dispatch<SetStateAction<boolean>>;
+  canToggle2Hop: boolean;
   scopeMode: 'focused' | 'full';
   setScopeMode: (mode: 'focused' | 'full') => void;
   totalNodes: number;
@@ -44,6 +49,11 @@ export function DataMapToolbar({
   query,
   setQuery,
   normalizedQuery,
+  layoutMode,
+  onSelectLayout,
+  show2Hop,
+  setShow2Hop,
+  canToggle2Hop,
   scopeMode,
   setScopeMode,
   totalNodes,
@@ -93,6 +103,23 @@ export function DataMapToolbar({
         </div>
 
         <div className="datamap-toolbar-actions">
+          <div className="datamap-scope-switch" role="group" aria-label="Map view">
+            <button
+              type="button"
+              aria-pressed={layoutMode === 'radial'}
+              onClick={() => onSelectLayout('radial')}
+            >
+              Radial graph
+            </button>
+            <button
+              type="button"
+              aria-pressed={layoutMode === 'lanes'}
+              onClick={() => onSelectLayout('lanes')}
+            >
+              Layer lanes
+            </button>
+          </div>
+
           <div className="datamap-scope-switch" role="group" aria-label="Map scope">
             <button
               type="button"
@@ -109,6 +136,18 @@ export function DataMapToolbar({
               Full map ({totalNodes})
             </button>
           </div>
+
+          {canToggle2Hop && (
+            <button
+              type="button"
+              className="datamap-chip"
+              aria-pressed={show2Hop}
+              title="Toggle softer 2-hop indirect lineage context around direct connections"
+              onClick={() => setShow2Hop((v) => !v)}
+            >
+              2-hop context
+            </button>
+          )}
 
           <button
             type="button"

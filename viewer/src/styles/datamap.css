@@ -228,16 +228,16 @@
 }
 
 .datamap-hero {
-  padding-bottom: 14px;
-  margin-bottom: 14px;
+  padding-bottom: 10px;
+  margin-bottom: 10px;
   border-bottom: 1px solid var(--line);
 }
 
 .datamap-hero h1 {
   font-family: var(--font-reading);
-  font-size: 28px;
+  font-size: 26px;
   letter-spacing: -0.02em;
-  margin: 4px 0 6px;
+  margin: 2px 0 4px;
 }
 
 .datamap-hero-sub {
@@ -467,6 +467,40 @@
   border: 1px solid var(--line);
   background: var(--surface);
   border-radius: 4px;
+  flex-shrink: 0;
+}
+
+/* Live Edge Readout Bar */
+.datamap-edge-bar {
+  min-height: 36px;
+}
+
+.datamap-edge-bar-text {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.datamap-edge-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 650;
+  background: var(--accent);
+  color: var(--on-accent);
+  white-space: nowrap;
+}
+
+.datamap-edge-meaning {
+  color: var(--muted);
+}
+
+.datamap-edge-hint {
+  color: var(--muted);
 }
 
 /* Viewport-Bounded Split Workbench: 5-Column Canvas (left) + Sticky Inspector (right) */
@@ -479,7 +513,7 @@
 
 .datamap-canvas-scroll {
   max-height: calc(100vh - 185px);
-  min-height: 440px;
+  min-height: 360px;
   overflow: auto;
   scroll-padding-top: 88px;
   border: 1px solid var(--line);
@@ -487,6 +521,208 @@
   background: var(--paper);
   padding: 12px 14px 20px;
   scrollbar-width: thin;
+}
+
+.datamap-canvas-scroll.is-radial {
+  max-height: none;
+  padding: 8px 10px 10px;
+}
+
+/* Radial Constellation Graph Stage */
+.datamap-radial-stage {
+  position: relative;
+  width: 100%;
+  min-width: 680px;
+}
+
+.datamap-radial-nodes {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  height: 100%;
+}
+
+.datamap-radial-orbit {
+  fill: none;
+  stroke: var(--line);
+  stroke-width: 1;
+  stroke-dasharray: 4 5;
+  opacity: 0.9;
+}
+
+.datamap-radial-orbit.is-outer {
+  opacity: 0.55;
+}
+
+.datamap-radial-aura {
+  fill: var(--accent);
+  opacity: 0.055;
+}
+
+.datamap-radial-label {
+  fill: var(--muted);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  opacity: 0.8;
+}
+
+.datamap-radial-label.is-up {
+  fill: var(--stratum-l1-ink);
+}
+
+.datamap-radial-label.is-down {
+  fill: var(--accent);
+}
+
+.datamap-radial-node {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  text-align: left;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-left-width: 3px;
+  border-radius: 7px;
+  padding: 6px 9px;
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--ink) 5%, transparent);
+  transition:
+    border-color 140ms ease,
+    box-shadow 140ms ease,
+    opacity 140ms ease;
+}
+
+.datamap-radial-node.layer-original {
+  border-left-color: var(--stratum-l0-ink);
+}
+.datamap-radial-node.layer-source {
+  border-left-color: var(--stratum-l1-ink);
+}
+.datamap-radial-node.layer-extracted {
+  border-left-color: var(--stratum-l2-ink);
+}
+.datamap-radial-node.layer-linked {
+  border-left-color: var(--stratum-l3-ink);
+}
+.datamap-radial-node.layer-answers {
+  border-left-color: var(--stratum-l4-ink);
+}
+
+.datamap-radial-node:hover {
+  border-color: var(--accent);
+  background: var(--surface);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--ink) 11%, transparent);
+  z-index: 6;
+}
+
+.datamap-radial-node.is-center {
+  border-color: var(--accent);
+  border-left-width: 4px;
+  padding: 9px 11px;
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent),
+    0 8px 22px color-mix(in srgb, var(--ink) 12%, transparent);
+  z-index: 5;
+}
+
+.datamap-radial-node.is-ring1 {
+  border-color: color-mix(in srgb, var(--line) 75%, var(--ink) 12%);
+}
+
+.datamap-radial-node.is-compact {
+  padding: 5px 8px;
+}
+
+.datamap-radial-node.is-ring2 {
+  opacity: 0.84;
+  padding: 5px 8px;
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--ink) 4%, transparent);
+}
+
+.datamap-radial-node.is-hover-end {
+  border-color: var(--accent);
+  opacity: 1;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent);
+  z-index: 7;
+}
+
+.datamap-radial-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  margin-bottom: 1px;
+}
+
+.datamap-radial-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.datamap-radial-cols {
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  font-size: 10px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.datamap-radial-title {
+  font-size: 11.5px;
+  font-weight: 650;
+  line-height: 1.25;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.datamap-radial-node.is-center .datamap-radial-title {
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.datamap-radial-cue {
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  font-size: 10px;
+  line-height: 1.3;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.datamap-radial-compact-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.datamap-radial-compact-row .datamap-radial-title {
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.layer-pill.is-mini {
+  padding: 1px 5px;
+  font-size: 9.5px;
+}
+
+.datamap-radial-isolated {
+  position: absolute;
+  transform: translate(-50%, 0);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
 }
 
 .datamap-canvas-scroll:focus-visible,
@@ -514,18 +750,21 @@
   z-index: 1;
 }
 
-.datamap-svg-active {
+.datamap-svg-active,
+.datamap-svg-ports {
   z-index: 3;
 }
 
 .datamap-edge-path {
   fill: none;
-  stroke: color-mix(in srgb, var(--muted) 28%, transparent);
+  stroke: color-mix(in srgb, var(--muted) 32%, transparent);
   stroke-width: 1.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
   transition:
-    stroke 160ms ease,
-    stroke-width 160ms ease,
-    opacity 160ms ease;
+    stroke 150ms ease,
+    stroke-width 150ms ease,
+    opacity 150ms ease;
 }
 
 .datamap-edge-path.kind-recipe {
@@ -533,41 +772,131 @@
 }
 
 .datamap-edge-path.dimmed {
-  opacity: 0.1;
+  opacity: 0.08;
 }
 
-.datamap-edge-path.active-upstream {
+.datamap-edge-path.secondary,
+.datamap-edge-path.tier-secondary {
+  stroke: var(--muted);
+  stroke-width: 1.2;
+  opacity: 0.22;
+}
+
+.datamap-edge-path.active-upstream,
+.datamap-edge-path.tier-direct-up {
   stroke: var(--stratum-l1-ink);
-  stroke-width: 2.2;
-  opacity: 0.88;
+  stroke-width: 1.9;
+  opacity: 0.9;
 }
 
-.datamap-edge-path.active-downstream {
+.datamap-edge-path.active-downstream,
+.datamap-edge-path.tier-direct-down {
   stroke: var(--accent);
-  stroke-width: 2.2;
-  opacity: 0.88;
+  stroke-width: 1.9;
+  opacity: 0.9;
 }
 
 .datamap-edge-path.active-concept {
   stroke: var(--stratum-l2-ink);
-  stroke-width: 2;
-  opacity: 0.84;
+  stroke-width: 1.9;
+  opacity: 0.86;
+}
+
+.datamap-edge-path.is-hovered {
+  stroke: var(--accent);
+  stroke-width: 2.7;
+  opacity: 1;
+}
+
+.datamap-port-fill.is-up {
+  fill: var(--stratum-l1-ink);
+}
+
+.datamap-port-fill.is-down,
+.datamap-port-fill.is-hovered {
+  fill: var(--accent);
+}
+
+.datamap-port-fill.is-concept {
+  fill: var(--stratum-l2-ink);
+}
+
+.datamap-edge-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 12;
+  pointer-events: stroke;
+  cursor: pointer;
 }
 
 .datamap-columns {
   position: relative;
   z-index: 2;
   display: grid;
-  grid-template-columns: repeat(var(--datamap-col-count, 5), minmax(150px, 1fr));
-  gap: 20px;
-  align-items: start;
+  grid-template-columns: repeat(var(--datamap-col-count, 5), minmax(160px, 1fr));
+  gap: 36px;
+  align-items: stretch;
 }
 
 .datamap-column {
   display: flex;
   flex-direction: column;
-  gap: 8px;
   min-width: 0;
+}
+
+.datamap-column-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 22px;
+  padding-bottom: 18px;
+}
+
+.datamap-collapsed-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 4px;
+  min-height: 200px;
+  height: 100%;
+  background: color-mix(in srgb, var(--surface) 70%, var(--paper));
+  border: 1px dashed var(--line);
+  border-top-width: 3px;
+  border-radius: 5px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.datamap-collapsed-rail.layer-original {
+  border-top-color: var(--stratum-l0-ink);
+}
+.datamap-collapsed-rail.layer-source {
+  border-top-color: var(--stratum-l1-ink);
+}
+.datamap-collapsed-rail.layer-extracted {
+  border-top-color: var(--stratum-l2-ink);
+}
+.datamap-collapsed-rail.layer-linked {
+  border-top-color: var(--stratum-l3-ink);
+}
+.datamap-collapsed-rail.layer-answers {
+  border-top-color: var(--stratum-l4-ink);
+}
+
+.datamap-collapsed-rail:hover {
+  background: var(--surface);
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+.datamap-rail-vertical {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  font-size: 11px;
+  font-weight: 550;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
 }
 
 /* Sticky Layer Column Header (acts as layer filter button) */
@@ -897,6 +1226,16 @@
   box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--stratum-l2-ink) 35%, transparent);
 }
 
+.datamap-node.is-secondary {
+  opacity: 0.78;
+}
+
+.datamap-node.is-hover-end {
+  border-color: var(--accent);
+  opacity: 1;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
 .datamap-node.is-dimmed {
   opacity: 1;
   background: var(--paper);
@@ -949,11 +1288,11 @@
 }
 
 .datamap-node-desc {
-  font-size: 11px;
-  line-height: 1.4;
+  font-size: 10.5px;
+  line-height: 1.35;
   color: var(--muted);
   display: -webkit-box;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 1;
   -webkit-box-orient: vertical;
   overflow: hidden;
   overflow-wrap: anywhere;
@@ -1080,11 +1419,39 @@
   display: none;
 }
 
+.datamap-inspector-purpose-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
 .datamap-inspector-purpose {
   font-size: 12.5px;
   line-height: 1.5;
   color: var(--ink);
   margin: 0;
+}
+
+.datamap-inspector-purpose.is-clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.datamap-purpose-toggle {
+  padding: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent);
+  background: transparent;
+  border: 0;
+}
+
+.datamap-purpose-toggle:hover {
+  background: transparent;
+  text-decoration: underline;
 }
 
 .datamap-inspector-section {
@@ -1369,6 +1736,7 @@
 @media (prefers-reduced-motion: reduce) {
   .datamap-column-header,
   .datamap-node,
+  .datamap-radial-node,
   .datamap-edge-path {
     transition: none;
   }

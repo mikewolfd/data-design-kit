@@ -541,6 +541,7 @@ test('DataMapExplorer cards show title + per-table description without inline fi
     createElement(DataMapExplorer, {
       snapshot: snap,
       initialDatasetId: 'urn:test:hearing-list',
+      initialLayoutMode: 'lanes',
       activeLayerFilter: '',
       onSelectLayerFilter: () => {},
       onOpenDataset: () => {},
@@ -580,6 +581,22 @@ test('DataMapExplorer cards show title + per-table description without inline fi
   assert.match(html, /<caption class="sr-only">/);
   assert.match(html, /<th scope="col">/);
   assert.match(html, /role="status" aria-live="polite"/);
+
+  // Default view renders Radial constellation graph with center focal node & orbiting neighbors
+  const radialHtml = renderToStaticMarkup(
+    createElement(DataMapExplorer, {
+      snapshot: snap,
+      initialDatasetId: 'urn:test:hearing-list',
+      activeLayerFilter: '',
+      onSelectLayerFilter: () => {},
+      onOpenDataset: () => {},
+    }),
+  );
+  assert.match(radialHtml, /datamap-radial-stage/);
+  assert.match(radialHtml, /datamap-radial-node layer-answers is-center/);
+  assert.match(radialHtml, /aria-label="Map view"/);
+  assert.match(radialHtml, /Radial graph/);
+  assert.match(radialHtml, /Layer lanes/);
 });
 
 test('extractEdgeTransitions derives dynamic transition pills including skip-layer flows', async () => {
@@ -678,8 +695,9 @@ test('DataMapExplorer defaults to Focused lineage on >18-node catalogs and prese
   assert.match(html, /Focused lineage/);
   assert.match(html, /Full map \(22\)/);
   assert.match(html, /\+20 other tables — Show full map/);
+  assert.match(html, /datamap-radial-stage/);
   assert.match(html, /datamap-svg-base/);
-  assert.match(html, /datamap-svg-active/);
+  assert.match(html, /datamap-svg-ports/);
   assert.match(html, /Focused edges \(1\)/);
   assert.match(html, /All edges \(1\)/);
   assert.doesNotMatch(html, /Table 15/);
@@ -1026,4 +1044,14 @@ test('DataMapExplorer default focus selects highest cross-layer hub when initial
   );
   // Must focus Gamma cross-layer hub (2 cross-layer edges), NOT alphabetical datasets[0] (Alpha leaf)
   assert.match(html, /<h2>Gamma cross-layer hub<\/h2>/);
+  assert.match(html, /datamap-radial-stage/);
+
+  // Verify 1-hop vs 2-hop lineage partitioning
+  const graph = buildDataMapGraph(snap);
+  const nhFromAnswer = computeLineageNeighborhood(graph, 'urn:test:delta-answer');
+  assert.deepEqual([...nhFromAnswer.directUpstreamIds], ['urn:test:gamma-hub']);
+  assert.deepEqual([...nhFromAnswer.secondHopIds], ['urn:test:beta-source']);
+  assert.equal(nhFromAnswer.directEdgeIds.size, 1);
+  assert.equal(nhFromAnswer.secondHopEdgeIds.size, 1);
+  assert.equal(nhFromAnswer.twoHopNodeIds.has('urn:test:beta-source'), true);
 });

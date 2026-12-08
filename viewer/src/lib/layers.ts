@@ -1031,6 +1031,12 @@ export type LineageNeighborhood = {
   activeEdgeIds: Set<string>;
   directUpstreamEdges: DataMapEdge[];
   directDownstreamEdges: DataMapEdge[];
+  directUpstreamIds: Set<string>;
+  directDownstreamIds: Set<string>;
+  directEdgeIds: Set<string>;
+  secondHopIds: Set<string>;
+  secondHopEdgeIds: Set<string>;
+  twoHopNodeIds: Set<string>;
 };
 
 /** Compute full multi-hop upstream & downstream lineage around a focused dataset. */
@@ -1079,15 +1085,49 @@ export function computeLineageNeighborhood(
     }
   }
 
+  const directUpstreamEdges = usableEdges.filter((e) => e.downstreamId === focusId);
+  const directDownstreamEdges = usableEdges.filter((e) => e.upstreamId === focusId);
+  const directUpstreamIds = new Set(directUpstreamEdges.map((e) => e.upstreamId));
+  const directDownstreamIds = new Set(directDownstreamEdges.map((e) => e.downstreamId));
+  const directEdgeIds = new Set([
+    ...directUpstreamEdges.map((e) => e.id),
+    ...directDownstreamEdges.map((e) => e.id),
+  ]);
+  const directAllIds = new Set([focusId, ...directUpstreamIds, ...directDownstreamIds]);
+
+  const secondHopIds = new Set<string>();
+  const secondHopEdgeIds = new Set<string>();
+  for (const edge of usableEdges) {
+    if (directEdgeIds.has(edge.id)) continue;
+    const isUp2 = directUpstreamIds.has(edge.downstreamId) && edge.upstreamId !== focusId;
+    const isDown2 = directDownstreamIds.has(edge.upstreamId) && edge.downstreamId !== focusId;
+    if (isUp2) {
+      secondHopEdgeIds.add(edge.id);
+      if (!directAllIds.has(edge.upstreamId)) secondHopIds.add(edge.upstreamId);
+    }
+    if (isDown2) {
+      secondHopEdgeIds.add(edge.id);
+      if (!directAllIds.has(edge.downstreamId)) secondHopIds.add(edge.downstreamId);
+    }
+  }
+
   const activeNodeIds = new Set<string>([focusId, ...upstreamIds, ...downstreamIds]);
+  const twoHopNodeIds = new Set<string>([...directAllIds, ...secondHopIds]);
+
   return {
     focusId,
     upstreamIds,
     downstreamIds,
     activeNodeIds,
     activeEdgeIds,
-    directUpstreamEdges: usableEdges.filter((e) => e.downstreamId === focusId),
-    directDownstreamEdges: usableEdges.filter((e) => e.upstreamId === focusId),
+    directUpstreamEdges,
+    directDownstreamEdges,
+    directUpstreamIds,
+    directDownstreamIds,
+    directEdgeIds,
+    secondHopIds,
+    secondHopEdgeIds,
+    twoHopNodeIds,
   };
 }
 

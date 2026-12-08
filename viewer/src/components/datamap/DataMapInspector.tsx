@@ -1,4 +1,4 @@
-import type { RefObject } from 'react';
+import { useEffect, useState, type RefObject } from 'react';
 import type {
   computeLineageNeighborhood,
   DataMapEdge,
@@ -56,6 +56,18 @@ export function DataMapInspector({
   setColumnFilter,
   visibleColumns,
 }: DataMapInspectorProps) {
+  const [descExpanded, setDescExpanded] = useState(false);
+
+  useEffect(() => {
+    setDescExpanded(false);
+  }, [focusedNode?.id]);
+
+  const purposeText =
+    focusedNode?.purpose ||
+    focusedNode?.rowMeaning ||
+    'Select Open dataset to inspect full contract metadata and checks.';
+  const isLongPurpose = purposeText.length > 180;
+
   return (
     <aside className="datamap-inspector" aria-label="Selected dataset lineage and sample preview">
       {focusedNode ? (
@@ -174,11 +186,23 @@ export function DataMapInspector({
             tabIndex={inspectorTab === 'lineage' ? 0 : -1}
             hidden={inspectorTab !== 'lineage'}
           >
-            <p className="datamap-inspector-purpose">
-              {focusedNode.purpose ||
-                focusedNode.rowMeaning ||
-                'Select Open dataset to inspect full contract metadata and checks.'}
-            </p>
+            <div className="datamap-inspector-purpose-wrap">
+              <p
+                className={`datamap-inspector-purpose${!descExpanded && isLongPurpose ? ' is-clamped' : ''}`}
+              >
+                {purposeText}
+              </p>
+              {isLongPurpose && (
+                <button
+                  type="button"
+                  className="datamap-purpose-toggle"
+                  aria-expanded={descExpanded}
+                  onClick={() => setDescExpanded((v) => !v)}
+                >
+                  {descExpanded ? 'Show less' : 'Show more'}
+                </button>
+              )}
+            </div>
 
             {focusedNode.rowMeaning && focusedNode.rowMeaning !== focusedNode.purpose && (
               <p className="datamap-hop-meaning">

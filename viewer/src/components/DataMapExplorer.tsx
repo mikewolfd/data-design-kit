@@ -20,6 +20,7 @@ import {
   computeLineageNeighborhood,
   extractEdgeTransitions,
   formatSampleValue,
+  type DataMapEdge,
   type DataMapEdgeKind,
   type DataMapNode,
   type HierarchicalNodeItem,
@@ -28,26 +29,73 @@ import {
 import { DataMapInspector } from './datamap/DataMapInspector';
 import { DataMapToolbar } from './datamap/DataMapToolbar';
 import { LayerPill } from './datamap/LayerPill';
+import { RadialDataMap } from './datamap/RadialDataMap';
 
 export { LayerPill };
 
 type SvgCurve = {
   id: string;
+  edge: DataMapEdge;
   d: string;
   kind: DataMapEdgeKind;
-  state: 'active-upstream' | 'active-downstream' | 'active-concept' | 'dimmed' | 'normal';
+  state: 'active-upstream' | 'active-downstream' | 'active-concept' | 'secondary' | 'dimmed' | 'normal';
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  arrowDir: 'right' | 'left';
 };
 
 type ScopeMode = 'focused' | 'full';
+type LayoutMode = 'radial' | 'lanes';
 type InspectorTab = 'lineage' | 'schema';
 
 const DEFAULT_SHELF_LIMIT = 14;
 const EGO_DEFAULT_THRESHOLD = 18;
+const RADIAL_FULL_LIMIT = 24;
 const CONCEPT_PREVIEW_LIMIT = 12;
+
+function roundedOrthogonalPath(pts: [number, number][], radius: number): string {
+  if (pts.length < 2) return '';
+  let d = `M ${pts[0]![0].toFixed(1)} ${pts[0]![1].toFixed(1)}`;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const prev = pts[i - 1]!;
+    const curr = pts[i]!;
+    const next = pts[i + 1]!;
+    const v1x = curr[0] - prev[0];
+    const v1y = curr[1] - prev[1];
+    const v2x = next[0] - curr[0];
+    const v2y = next[1] - curr[1];
+    const len1 = Math.hypot(v1x, v1y);
+    const len2 = Math.hypot(v2x, v2y);
+    if (len1 < 0.5 || len2 < 0.5) {
+      d += ` L ${curr[0].toFixed(1)} ${curr[1].toFixed(1)}`;
+      continue;
+    }
+    const r = Math.min(radius, len1 * 0.48, len2 * 0.48);
+    const p1x = curr[0] - (v1x / len1) * r;
+    const p1y = curr[1] - (v1y / len1) * r;
+    const p2x = curr[0] + (v2x / len2) * r;
+    const p2y = curr[1] + (v2y / len2) * r;
+    d += ` L ${p1x.toFixed(1)} ${p1y.toFixed(1)} Q ${curr[0].toFixed(1)} ${curr[1].toFixed(1)} ${p2x.toFixed(1)} ${p2y.toFixed(1)}`;
+  }
+  const last = pts[pts.length - 1]!;
+  d += ` L ${last[0].toFixed(1)} ${last[1].toFixed(1)}`;
+  return d;
+}
+
+function laneArrowPoints(tipX: number, tipY: number, dir: 'right' | 'left', size: number): string {
+  const h = size * 0.6;
+  if (dir === 'right') {
+    return `${tipX.toFixed(1)},${tipY.toFixed(1)} ${(tipX - size).toFixed(1)},${(tipY - h).toFixed(1)} ${(tipX - size).toFixed(1)},${(tipY + h).toFixed(1)}`;
+  }
+  return `${tipX.toFixed(1)},${tipY.toFixed(1)} ${(tipX + size).toFixed(1)},${(tipY - h).toFixed(1)} ${(tipX + size).toFixed(1)},${(tipY + h).toFixed(1)}`;
+}
 
 export function DataMapExplorer({
   snapshot,
   initialDatasetId,
+  initialLayoutMode = 'radial',
   activeLayerFilter,
   onSelectLayerFilter,
   onOpenDataset,
@@ -55,6 +103,7 @@ export function DataMapExplorer({
 }: {
   snapshot: CatalogSnapshot;
   initialDatasetId?: string;
+  initialLayoutMode?: LayoutMode;
   activeLayerFilter: LayerId | '';
   onSelectLayerFilter: (layer: LayerId | '') => void;
   onOpenDataset: (datasetId: string, tab?: 'Overview' | 'Data' | 'Connections') => void;
@@ -89,6 +138,9 @@ export function DataMapExplorer({
   }, [graph, crossLayerDegreeById, degreeById, initialDatasetId]);
 
   const [focusedId, setFocusedId] = useState<string>(defaultFocusId);
+  const [layoutMode, setLayoutMode] = useState<LayoutMode>(initialLayoutMode);
+  const [show2Hop, setShow2Hop] = useState(true);
+  const [hoveredEdge, setHoveredEdge] = useState<DataMapEdge | null>(null);
   const [scopeMode, setScopeMode] = useState<ScopeMode>(() =>
     graph.nodes.length > EGO_DEFAULT_THRESHOLD ? 'focused' : 'full',
   );
@@ -130,6 +182,9 @@ export function DataMapExplorer({
     if (prevCatalogRef.current === catalogIdentityKey) return;
     prevCatalogRef.current = catalogIdentityKey;
     setFocusedId(defaultFocusId);
+    setLayoutMode('radial');
+    setShow2Hop(true);
+    setHoveredEdge(null);
     setScopeMode(graph.nodes.length > EGO_DEFAULT_THRESHOLD ? 'focused' : 'full');
     setInspectorTab('lineage');
     setFiltersOpen(false);
@@ -162,6 +217,7 @@ export function DataMapExplorer({
 
   useEffect(() => {
     setColumnFilter('');
+    setHoveredEdge(null);
   }, [focusedId]);
 
   // Fetch up to 4 live sample rows when focusing a connected dataset (`accessState === 'available'`)
@@ -367,13 +423,19 @@ export function DataMapExplorer({
     (node: DataMapNode): boolean => {
       if (scopeMode === 'focused') {
         if (hasDiscoveryFilter) return nodeMatchesAllFilters(node);
-        return lineage ? lineage.activeNodeIds.has(node.id) : node.id === focusedId;
+        if (!lineage) return node.id === focusedId;
+        if (show2Hop) return lineage.twoHopNodeIds.has(node.id);
+        return (
+          node.id === focusedId ||
+          lineage.directUpstreamIds.has(node.id) ||
+          lineage.directDownstreamIds.has(node.id)
+        );
       }
       // Full map hides query/family non-matches inside shelves, dims other lenses
       if (!nodeMatchesQuery(node)) return false;
       return true;
     },
-    [focusedId, hasDiscoveryFilter, lineage, nodeMatchesAllFilters, nodeMatchesQuery, scopeMode],
+    [focusedId, hasDiscoveryFilter, lineage, nodeMatchesAllFilters, nodeMatchesQuery, scopeMode, show2Hop],
   );
 
   // Hierarchical arrangement across all 5 layers (L0 -> L4)
@@ -517,30 +579,174 @@ export function DataMapExplorer({
     [graph.nodeById, onFocusDataset],
   );
 
+  const focusedNode = focusedId ? graph.nodeById.get(focusedId) : undefined;
+  const focusedHierarchy = focusedId ? hierarchyItemById.get(focusedId) : undefined;
+  const focusedLiveCache = focusedNode
+    ? liveSamples[`${snapshot.identity.catalogSha256}:${focusedNode.id}`]
+    : undefined;
+
+  const effectiveLayout: LayoutMode = useMemo(() => {
+    if (layoutMode === 'lanes') return 'lanes';
+    if (!focusedNode) return 'lanes';
+    if (hasDiscoveryFilter) return 'lanes';
+    if (scopeMode === 'full' && graph.nodes.length > RADIAL_FULL_LIMIT) return 'lanes';
+    return 'radial';
+  }, [focusedNode, graph.nodes.length, hasDiscoveryFilter, layoutMode, scopeMode]);
+
+  const canToggle2Hop =
+    scopeMode === 'focused' && !hasDiscoveryFilter && Boolean(lineage && lineage.secondHopIds.size > 0);
+
+  const visibleCountByLayer = useMemo(() => {
+    const counts: Record<LayerId, number> = {
+      original: hierarchicalByLayer.original.length,
+      source:
+        graph.familiesInSource.length > 1
+          ? sourceShelves.reduce((acc, s) => acc + s.items.length, 0)
+          : hierarchicalByLayer.source.length,
+      extracted:
+        graph.familiesInExtracted.length > 1
+          ? extractedShelves.reduce((acc, s) => acc + s.items.length, 0)
+          : hierarchicalByLayer.extracted.length,
+      linked: hierarchicalByLayer.linked.length,
+      answers: hierarchicalByLayer.answers.length,
+    };
+    return counts;
+  }, [
+    extractedShelves,
+    graph.familiesInExtracted.length,
+    graph.familiesInSource.length,
+    hierarchicalByLayer,
+    sourceShelves,
+  ]);
+
+  const activeNonCollapsedLayers = useMemo(() => {
+    if (scopeMode !== 'focused' || hasDiscoveryFilter) return populatedLayers;
+    return populatedLayers.filter((l) => visibleCountByLayer[l] > 0);
+  }, [hasDiscoveryFilter, populatedLayers, scopeMode, visibleCountByLayer]);
+
+  const lanesGridTemplate = useMemo(() => {
+    if (scopeMode !== 'focused' || hasDiscoveryFilter) {
+      return `repeat(${populatedLayers.length}, minmax(160px, 1fr))`;
+    }
+    return populatedLayers
+      .map((l) => (visibleCountByLayer[l] === 0 ? '42px' : 'minmax(164px, 1fr)'))
+      .join(' ');
+  }, [hasDiscoveryFilter, populatedLayers, scopeMode, visibleCountByLayer]);
+
+  const handleSelectLayout = useCallback(
+    (mode: LayoutMode) => {
+      setLayoutMode(mode);
+      setHoveredEdge(null);
+      if (mode === 'radial') {
+        if (hasDiscoveryFilter) {
+          onSelectLayerFilter('');
+          setSelectedFamily('');
+          setSelectedConcept('');
+          setSelectedAssurance('');
+          setQuery('');
+        }
+        if (scopeMode === 'full' && graph.nodes.length > RADIAL_FULL_LIMIT) {
+          setScopeMode('focused');
+        }
+      }
+    },
+    [graph.nodes.length, hasDiscoveryFilter, onSelectLayerFilter, scopeMode],
+  );
+
   const recomputeCurves = useCallback(() => {
+    if (effectiveLayout !== 'lanes') {
+      setCurves([]);
+      return;
+    }
     const container = canvasRef.current;
     if (!container) return;
     const cRect = container.getBoundingClientRect();
     if (cRect.width === 0 || cRect.height === 0) return;
 
-    const anchorFor = (nodeId: string, side: 'left' | 'right'): { x: number; y: number } | null => {
+    type RelRect = {
+      left: number;
+      right: number;
+      top: number;
+      bottom: number;
+      height: number;
+      midY: number;
+      layer: LayerId;
+    };
+
+    const rectFor = (nodeId: string): RelRect | null => {
       const nodeEl = nodeElementsRef.current.get(nodeId);
       const node = graph.nodeById.get(nodeId);
+      if (!node) return null;
       const targetEl =
         nodeEl ??
-        (node?.layer === 'source' || node?.layer === 'extracted'
+        (node.layer === 'source' || node.layer === 'extracted'
           ? shelfElementsRef.current.get(node.familyId)
           : undefined);
       if (!targetEl) return null;
       const r = targetEl.getBoundingClientRect();
       if (r.width === 0 && r.height === 0) return null;
+      const top = r.top - cRect.top;
+      const bottom = r.bottom - cRect.top;
       return {
-        x: (side === 'right' ? r.right : r.left) - cRect.left,
-        y: r.top + Math.min(26, r.height / 2) - cRect.top,
+        left: r.left - cRect.left,
+        right: r.right - cRect.left,
+        top,
+        bottom,
+        height: r.height,
+        midY: (top + bottom) / 2,
+        layer: node.layer,
       };
     };
 
-    const nextCurves: SvgCurve[] = [];
+    // Collect column bounds for skip-layer open-air bypass corridors in Focused Swimlanes mode
+    const colIdx = new Map<LayerId, number>(activeNonCollapsedLayers.map((l, idx) => [l, idx]));
+    const cardsByLayer = new Map<LayerId, RelRect[]>();
+    for (const [nid, el] of nodeElementsRef.current.entries()) {
+      const node = graph.nodeById.get(nid);
+      if (!node) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) continue;
+      const rel: RelRect = {
+        left: r.left - cRect.left,
+        right: r.right - cRect.left,
+        top: r.top - cRect.top,
+        bottom: r.bottom - cRect.top,
+        height: r.height,
+        midY: r.top - cRect.top + r.height / 2,
+        layer: node.layer,
+      };
+      const arr = cardsByLayer.get(node.layer) ?? [];
+      arr.push(rel);
+      cardsByLayer.set(node.layer, arr);
+    }
+
+    const headEls = container.querySelectorAll('.datamap-column-header');
+    let globalHeadBottom = 64;
+    headEls.forEach((el) => {
+      const b = el.getBoundingClientRect().bottom - cRect.top;
+      if (b > globalHeadBottom) globalHeadBottom = b;
+    });
+
+    type Candidate = {
+      edge: DataMapEdge;
+      ur: RelRect;
+      dr: RelRect;
+      sameCol: boolean;
+      state: SvgCurve['state'];
+      skipCorridor?: 'top' | 'bottom';
+      skipSpan?: number;
+      interTop?: number;
+      interBottom?: number;
+      busY?: number;
+      trackIdx?: number;
+      trackCount?: number;
+    };
+
+    const candidates: Candidate[] = [];
+    const topSkip: Candidate[] = [];
+    const botSkip: Candidate[] = [];
+    const allowSkipBypass = scopeMode === 'focused' && !hasDiscoveryFilter;
+
     for (const edge of graph.edges) {
       if (!allowedKinds.has(edge.kind)) continue;
       const up = graph.nodeById.get(edge.upstreamId);
@@ -575,48 +781,206 @@ export function DataMapExplorer({
           state = 'dimmed';
         }
       } else if (lineage) {
-        if (lineage.activeEdgeIds.has(edge.id)) {
-          state =
-            edge.downstreamId === lineage.focusId || lineage.upstreamIds.has(edge.downstreamId)
-              ? 'active-upstream'
-              : 'active-downstream';
+        if (lineage.directEdgeIds.has(edge.id)) {
+          state = edge.downstreamId === lineage.focusId ? 'active-upstream' : 'active-downstream';
+        } else if (lineage.secondHopEdgeIds.has(edge.id)) {
+          state = 'secondary';
+        } else if (lineage.activeEdgeIds.has(edge.id)) {
+          state = 'secondary';
         } else {
           state = 'dimmed';
         }
       }
 
-      if (sameCol && (state === 'dimmed' || state === 'normal')) continue;
+      if (sameCol && (state === 'dimmed' || state === 'normal' || state === 'secondary')) continue;
 
-      const p1 = anchorFor(edge.upstreamId, 'right');
-      const p2 = anchorFor(edge.downstreamId, sameCol ? 'right' : 'left');
-      if (!p1 || !p2) continue;
+      const ur = rectFor(edge.upstreamId);
+      const dr = rectFor(edge.downstreamId);
+      if (!ur || !dr) continue;
 
-      let d: string;
-      if (sameCol) {
-        const bulge = Math.min(24, Math.max(12, Math.abs(p2.y - p1.y) * 0.16));
-        d = `M ${p1.x} ${p1.y} C ${p1.x + bulge} ${p1.y}, ${p2.x + bulge} ${p2.y}, ${p2.x} ${p2.y}`;
-      } else {
-        const dx = Math.max(24, Math.abs(p2.x - p1.x) * 0.44);
-        const dir = p2.x >= p1.x ? 1 : -1;
-        d = `M ${p1.x} ${p1.y} C ${p1.x + dx * dir} ${p1.y}, ${p2.x - dx * dir} ${p2.y}, ${p2.x} ${p2.y}`;
+      const cand: Candidate = { edge, ur, dr, sameCol, state };
+
+      if (
+        allowSkipBypass &&
+        !sameCol &&
+        (state === 'active-upstream' || state === 'active-downstream' || state === 'secondary')
+      ) {
+        const c1 = colIdx.get(ur.layer);
+        const c2 = colIdx.get(dr.layer);
+        if (c1 !== undefined && c2 !== undefined && Math.abs(c2 - c1) >= 2) {
+          const lo = Math.min(c1, c2);
+          const hi = Math.max(c1, c2);
+          const interCards: RelRect[] = [];
+          for (let ci = lo + 1; ci < hi; ci++) {
+            const layerId = activeNonCollapsedLayers[ci];
+            if (layerId) interCards.push(...(cardsByLayer.get(layerId) ?? []));
+          }
+          if (interCards.length > 0) {
+            const interTop = Math.min(...interCards.map((r) => r.top));
+            const interBottom = Math.max(...interCards.map((r) => r.bottom));
+            const topBase = (globalHeadBottom + interTop) / 2;
+            const botBase = interBottom + 14;
+            const topCost = Math.abs(ur.midY - topBase) + Math.abs(dr.midY - topBase);
+            const botCost = Math.abs(ur.midY - botBase) + Math.abs(dr.midY - botBase);
+            cand.skipCorridor =
+              state === 'secondary' && botCost <= topCost + 90
+                ? 'bottom'
+                : topCost <= botCost
+                  ? 'top'
+                  : 'bottom';
+            cand.skipSpan = hi - lo;
+            cand.interTop = interTop;
+            cand.interBottom = interBottom;
+            if (cand.skipCorridor === 'top') topSkip.push(cand);
+            else botSkip.push(cand);
+          }
+        }
       }
 
-      nextCurves.push({ id: edge.id, d, kind: edge.kind, state });
+      candidates.push(cand);
+    }
+
+    // Assign open-air highway tracks for skip-column edges
+    topSkip.sort((a, b) => (b.skipSpan ?? 0) - (a.skipSpan ?? 0) || a.dr.midY - b.dr.midY);
+    botSkip.sort((a, b) => (a.skipSpan ?? 0) - (b.skipSpan ?? 0) || a.dr.midY - b.dr.midY);
+
+    if (topSkip.length > 0) {
+      const minInterTop = Math.min(...topSkip.map((c) => c.interTop ?? globalHeadBottom + 28));
+      const avail = Math.max(10, minInterTop - globalHeadBottom - 16);
+      const step = Math.min(9, topSkip.length > 1 ? avail / (topSkip.length - 1) : 9);
+      const totalH = (topSkip.length - 1) * step;
+      const startY = Math.max(globalHeadBottom + 7, (globalHeadBottom + minInterTop) / 2 - totalH / 2);
+      topSkip.forEach((c, idx) => {
+        c.busY = startY + idx * step;
+        c.trackIdx = idx;
+        c.trackCount = topSkip.length;
+      });
+    }
+    if (botSkip.length > 0) {
+      const maxInterBot = Math.max(...botSkip.map((c) => c.interBottom ?? 0));
+      botSkip.forEach((c, idx) => {
+        c.busY = maxInterBot + 12 + idx * 8;
+        c.trackIdx = idx;
+        c.trackCount = botSkip.length;
+      });
+    }
+
+    // Compute fanned Y ports per node-side so lines never smudge onto one pixel
+    const outBuckets = new Map<string, { cand: Candidate; sortY: number }[]>();
+    const inBuckets = new Map<string, { cand: Candidate; sortY: number }[]>();
+    for (const cand of candidates) {
+      const outSortY = cand.skipCorridor
+        ? cand.skipCorridor === 'top'
+          ? -10000 + (cand.busY ?? 0)
+          : 10000 + (cand.busY ?? 0)
+        : cand.dr.midY;
+      const inSortY = cand.skipCorridor
+        ? cand.skipCorridor === 'top'
+          ? -10000 - (cand.busY ?? 0)
+          : 10000 - (cand.busY ?? 0)
+        : cand.ur.midY;
+      const outArr = outBuckets.get(cand.edge.upstreamId) ?? [];
+      outArr.push({ cand, sortY: outSortY });
+      outBuckets.set(cand.edge.upstreamId, outArr);
+      const inArr = inBuckets.get(cand.edge.downstreamId) ?? [];
+      inArr.push({ cand, sortY: inSortY });
+      inBuckets.set(cand.edge.downstreamId, inArr);
+    }
+    for (const list of outBuckets.values()) list.sort((a, b) => a.sortY - b.sortY);
+    for (const list of inBuckets.values()) list.sort((a, b) => a.sortY - b.sortY);
+
+    const portY = (
+      rect: RelRect,
+      list: { cand: Candidate; sortY: number }[] | undefined,
+      cand: Candidate,
+    ) => {
+      if (!list || list.length <= 1) return rect.midY;
+      const idx = list.findIndex((x) => x.cand === cand);
+      const pad = Math.min(12, rect.height * 0.22);
+      const span = Math.max(6, rect.height - pad * 2);
+      const frac = idx < 0 ? 0.5 : idx / (list.length - 1);
+      return rect.top + pad + span * frac;
+    };
+
+    const ARROW_PAD = 4.5;
+    const nextCurves: SvgCurve[] = [];
+    for (const cand of candidates) {
+      const { edge, ur, dr, sameCol, state } = cand;
+      const isActive =
+        state === 'active-upstream' || state === 'active-downstream' || state === 'active-concept';
+      let d: string;
+      let x1: number;
+      let y1: number;
+      let x2: number;
+      let y2: number;
+      let arrowDir: 'right' | 'left' = 'right';
+
+      if (sameCol) {
+        x1 = ur.right;
+        y1 = portY(ur, outBuckets.get(edge.upstreamId), cand);
+        x2 = dr.right;
+        y2 = portY(dr, inBuckets.get(edge.downstreamId), cand);
+        const bulge = Math.min(26, Math.max(14, Math.abs(y2 - y1) * 0.2));
+        const endX = x2 + (isActive ? ARROW_PAD : 0);
+        d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${(x1 + bulge).toFixed(1)} ${y1.toFixed(1)}, ${(endX + bulge).toFixed(1)} ${y2.toFixed(1)}, ${endX.toFixed(1)} ${y2.toFixed(1)}`;
+        arrowDir = 'left';
+      } else if (cand.skipCorridor && cand.busY !== undefined) {
+        const leftToRight = ur.left < dr.left;
+        const dir = leftToRight ? 1 : -1;
+        x1 = leftToRight ? ur.right : ur.left;
+        x2 = leftToRight ? dr.left : dr.right;
+        y1 = portY(ur, outBuckets.get(edge.upstreamId), cand);
+        y2 = portY(dr, inBuckets.get(edge.downstreamId), cand);
+        const riserOffset = 10 + (cand.trackIdx ?? 0) * 6;
+        const dropOffset = 12 + ((cand.trackCount ?? 1) - 1 - (cand.trackIdx ?? 0)) * 6;
+        const gx1 = x1 + dir * riserOffset;
+        const gx2 = x2 - dir * dropOffset;
+        const endX = x2 - dir * (isActive ? ARROW_PAD : 0);
+        d = roundedOrthogonalPath(
+          [
+            [x1, y1],
+            [gx1, y1],
+            [gx1, cand.busY],
+            [gx2, cand.busY],
+            [gx2, y2],
+            [endX, y2],
+          ],
+          8,
+        );
+        arrowDir = leftToRight ? 'right' : 'left';
+      } else {
+        const leftToRight = ur.left < dr.left;
+        const dir = leftToRight ? 1 : -1;
+        x1 = leftToRight ? ur.right : ur.left;
+        x2 = leftToRight ? dr.left : dr.right;
+        y1 = portY(ur, outBuckets.get(edge.upstreamId), cand);
+        y2 = portY(dr, inBuckets.get(edge.downstreamId), cand);
+        const endX = x2 - dir * (isActive ? ARROW_PAD : 0);
+        const dx = Math.min(Math.max(18, Math.abs(endX - x1) * 0.45), 68);
+        d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${(x1 + dx * dir).toFixed(1)} ${y1.toFixed(1)}, ${(endX - dx * dir).toFixed(1)} ${y2.toFixed(1)}, ${endX.toFixed(1)} ${y2.toFixed(1)}`;
+        arrowDir = leftToRight ? 'right' : 'left';
+      }
+
+      nextCurves.push({ id: edge.id, edge, d, kind: edge.kind, state, x1, y1, x2, y2, arrowDir });
     }
 
     nextCurves.sort((a, b) => {
-      const rank = (s: SvgCurve['state']) => (s === 'dimmed' ? 0 : s === 'normal' ? 1 : 2);
+      const rank = (s: SvgCurve['state']) =>
+        s === 'dimmed' ? 0 : s === 'normal' ? 1 : s === 'secondary' ? 2 : 3;
       return rank(a.state) - rank(b.state);
     });
     setCurves(nextCurves);
   }, [
     activeLayerFilter,
+    activeNonCollapsedLayers,
     allowedKinds,
+    effectiveLayout,
     graph,
     hasDiscoveryFilter,
     lineage,
     nodeMatchesAllFilters,
     normalizedQuery,
+    scopeMode,
     selectedAssurance,
     selectedConcept,
     selectedFamily,
@@ -626,7 +990,9 @@ export function DataMapExplorer({
     recomputeCurves();
   }, [
     recomputeCurves,
+    effectiveLayout,
     scopeMode,
+    show2Hop,
     filtersOpen,
     expandedShelves,
     collapsedShelves,
@@ -649,27 +1015,6 @@ export function DataMapExplorer({
       window.removeEventListener('resize', recomputeCurves);
     };
   }, [recomputeCurves]);
-
-  const baseCurves = useMemo(
-    () => curves.filter((c) => c.state === 'dimmed' || c.state === 'normal'),
-    [curves],
-  );
-  const activeCurves = useMemo(
-    () =>
-      curves.filter(
-        (c) =>
-          c.state === 'active-upstream' ||
-          c.state === 'active-downstream' ||
-          c.state === 'active-concept',
-      ),
-    [curves],
-  );
-
-  const focusedNode = focusedId ? graph.nodeById.get(focusedId) : undefined;
-  const focusedHierarchy = focusedId ? hierarchyItemById.get(focusedId) : undefined;
-  const focusedLiveCache = focusedNode
-    ? liveSamples[`${snapshot.identity.catalogSha256}:${focusedNode.id}`]
-    : undefined;
 
   const relationshipCount = graph.edges.filter((e) => e.kind === 'relationship').length;
   const recipeEdgeCount = graph.edges.filter((e) => e.kind === 'recipe').length;
@@ -761,8 +1106,13 @@ export function DataMapExplorer({
   function renderHierarchicalNode(item: HierarchicalNodeItem) {
     const { node, depth, isLastSibling, intraDescendantCount } = item;
     const isFocused = focusedId === node.id;
-    const isUpstream = lineage?.upstreamIds.has(node.id) ?? false;
-    const isDownstream = lineage?.downstreamIds.has(node.id) ?? false;
+    const isDirectUp = lineage?.directUpstreamIds.has(node.id) ?? false;
+    const isDirectDown = lineage?.directDownstreamIds.has(node.id) ?? false;
+    const isSecondary =
+      !isFocused && !isDirectUp && !isDirectDown && (lineage?.secondHopIds.has(node.id) ?? false);
+    const isHoverEnd =
+      hoveredEdge !== null &&
+      (hoveredEdge.upstreamId === node.id || hoveredEdge.downstreamId === node.id);
     const matchesFilters = hasDiscoveryFilter ? nodeMatchesAllFilters(node) : false;
     const isConceptMatch = Boolean(selectedConcept && matchesFilters);
     const isDimmed = hasDiscoveryFilter
@@ -786,8 +1136,10 @@ export function DataMapExplorer({
       isTierHub ? 'is-tier-hub' : '',
       depth > 0 ? 'is-tier-child' : '',
       isFocused ? 'is-focused' : '',
-      !isFocused && isUpstream ? 'is-upstream' : '',
-      !isFocused && isDownstream ? 'is-downstream' : '',
+      !isFocused && isDirectUp ? 'is-upstream' : '',
+      !isFocused && isDirectDown ? 'is-downstream' : '',
+      isSecondary ? 'is-secondary' : '',
+      isHoverEnd ? 'is-hover-end' : '',
       isConceptMatch || (hasDiscoveryFilter && matchesFilters && !isFocused) ? 'is-concept-match' : '',
       isDimmed ? 'is-dimmed' : '',
     ]
@@ -965,6 +1317,11 @@ export function DataMapExplorer({
         query={query}
         setQuery={setQuery}
         normalizedQuery={normalizedQuery}
+        layoutMode={effectiveLayout}
+        onSelectLayout={handleSelectLayout}
+        show2Hop={show2Hop}
+        setShow2Hop={setShow2Hop}
+        canToggle2Hop={canToggle2Hop}
         scopeMode={scopeMode}
         setScopeMode={setScopeMode}
         totalNodes={graph.nodes.length}
@@ -1000,13 +1357,40 @@ export function DataMapExplorer({
         selectedConceptLabel={selectedConceptLabel}
       />
 
-      {/* Scope Banner when viewing Focused Lineage on large maps */}
-      {scopeMode === 'focused' && !hasDiscoveryFilter && graph.nodes.length > visibleCanvasCount && (
-        <div className="datamap-scope-banner">
-          <span>
-            Focused on <strong>{focusedNode?.title ?? 'selected table'}</strong> · showing{' '}
-            {visibleCanvasCount} of {graph.nodes.length} tables across {layerRangeLabel}
-          </span>
+      {/* Live Edge Readout & Focused Lineage Status Bar */}
+      <div className="datamap-scope-banner datamap-edge-bar">
+        <div className="datamap-edge-bar-text">
+          {hoveredEdge ? (
+            <>
+              <span className="datamap-edge-badge">
+                {hoveredEdge.kind === 'recipe' ? 'SQL derivation' : 'Key join'}
+              </span>
+              <strong>{graph.nodeById.get(hoveredEdge.upstreamId)?.title}</strong>
+              <span aria-hidden="true">→</span>
+              <strong>{graph.nodeById.get(hoveredEdge.downstreamId)?.title}</strong>
+              <code>
+                {hoveredEdge.kind === 'recipe'
+                  ? hoveredEdge.sourceFields
+                  : `${hoveredEdge.upstreamFields} ← ${hoveredEdge.downstreamFields}`}
+              </code>
+              {hoveredEdge.meaning && (
+                <span className="datamap-edge-meaning">— {hoveredEdge.meaning}</span>
+              )}
+            </>
+          ) : (
+            <span>
+              Focused on <strong>{focusedNode?.title ?? 'selected table'}</strong>
+              {' · '}
+              {lineage?.directUpstreamEdges.length ?? 0} direct in ·{' '}
+              {lineage?.directDownstreamEdges.length ?? 0} direct out
+              <span className="datamap-edge-hint">
+                {' '}
+                · Click any table to refocus, or hover a connecting line to inspect its join rule.
+              </span>
+            </span>
+          )}
+        </div>
+        {scopeMode === 'focused' && !hasDiscoveryFilter && graph.nodes.length > visibleCanvasCount && (
           <button
             type="button"
             className="datamap-scope-banner-btn"
@@ -1014,156 +1398,199 @@ export function DataMapExplorer({
           >
             +{graph.nodes.length - visibleCanvasCount} other tables — Show full map
           </button>
-        </div>
-      )}
+        )}
+      </div>
 
-      {/* Viewport-Bounded Split Workbench: Scrollable 5-Layer Canvas + Sticky Right Inspector */}
+      {/* Viewport-Bounded Split Workbench: Radial Graph or 5-Layer Swimlanes + Sticky Right Inspector */}
       <div className="datamap-workbench">
         <div
-          className="datamap-canvas-scroll"
+          className={`datamap-canvas-scroll${effectiveLayout === 'radial' ? ' is-radial' : ''}`}
           ref={scrollContainerRef}
           tabIndex={0}
           role="region"
           aria-label="Data map lineage canvas"
-          onScroll={recomputeCurves}
+          onScroll={effectiveLayout === 'lanes' ? recomputeCurves : undefined}
         >
-          <div className="datamap-canvas" ref={canvasRef}>
-            {/* Base (dimmed/normal) curves sit behind cards */}
-            <svg className="datamap-svg-overlay datamap-svg-base" aria-hidden="true">
-              {baseCurves.map((curve) => (
-                <path
-                  key={curve.id}
-                  d={curve.d}
-                  className={`datamap-edge-path kind-${curve.kind} ${curve.state}`}
-                />
-              ))}
-            </svg>
+          {effectiveLayout === 'radial' && focusedNode ? (
+            <RadialDataMap
+              graph={graph}
+              focusedNode={focusedNode}
+              lineage={lineage}
+              allowedKinds={allowedKinds}
+              show2Hop={show2Hop}
+              extraNodes={
+                scopeMode === 'full' && graph.nodes.length <= RADIAL_FULL_LIMIT
+                  ? graph.nodes
+                  : undefined
+              }
+              hoveredEdgeId={hoveredEdge?.id ?? null}
+              onHoverEdge={setHoveredEdge}
+              onSelectNode={(id) => selectNode(id, false)}
+              onShowFullMap={() => {
+                setLayoutMode('lanes');
+                setScopeMode('full');
+              }}
+            />
+          ) : (
+            <div className="datamap-canvas" ref={canvasRef}>
+              {/* ALL swimlane curves sit cleanly BEHIND opaque node cards */}
+              <svg className="datamap-svg-overlay datamap-svg-base" aria-hidden="true">
+                {curves.map((curve) => {
+                  const isHovered = hoveredEdge?.id === curve.id;
+                  return (
+                    <path
+                      key={curve.id}
+                      d={curve.d}
+                      className={`datamap-edge-path kind-${curve.kind} ${curve.state} ${isHovered ? 'is-hovered' : ''}`}
+                    />
+                  );
+                })}
+              </svg>
 
-            <div
-              className="datamap-columns"
-              style={{ '--datamap-col-count': populatedLayers.length } as CSSProperties}
-            >
-              {populatedLayers.map((layer) => {
-                const meta = LAYER_META[layer];
-                const layerItems = hierarchicalByLayer[layer];
-                const totalInLayer = graph.byLayer[layer].length;
-                const isLayerActive = activeLayerFilter === layer;
-                const visibleInLayer =
-                  layer === 'source' && graph.familiesInSource.length > 1
-                    ? sourceShelves.reduce((acc, s) => acc + s.items.length, 0)
-                    : layer === 'extracted' && graph.familiesInExtracted.length > 1
-                      ? extractedShelves.reduce((acc, s) => acc + s.items.length, 0)
-                      : layerItems.length;
+              <div
+                className="datamap-columns"
+                style={
+                  {
+                    '--datamap-col-count': populatedLayers.length,
+                    gridTemplateColumns: lanesGridTemplate,
+                  } as CSSProperties
+                }
+              >
+                {populatedLayers.map((layer) => {
+                  const meta = LAYER_META[layer];
+                  const layerItems = hierarchicalByLayer[layer];
+                  const totalInLayer = graph.byLayer[layer].length;
+                  const isLayerActive = activeLayerFilter === layer;
+                  const visibleInLayer = visibleCountByLayer[layer];
 
-                return (
-                  <div key={layer} className="datamap-column" data-layer={layer}>
-                    <button
-                      type="button"
-                      className={`datamap-column-header layer-${layer}`}
-                      aria-pressed={isLayerActive}
-                      title={`${meta.shortLabel}: ${meta.summary} Click to filter by ${meta.code}.`}
-                      onClick={() => onSelectLayerFilter(isLayerActive ? '' : layer)}
-                    >
-                      <span className="datamap-column-header-top">
-                        <LayerPill layer={layer} />
-                        <span className="datamap-family-count">
-                          {visibleInLayer === totalInLayer
-                            ? totalInLayer
-                            : `${visibleInLayer}/${totalInLayer}`}
-                          <span className="sr-only"> tables</span>
+                  if (
+                    scopeMode === 'focused' &&
+                    !hasDiscoveryFilter &&
+                    visibleInLayer === 0 &&
+                    totalInLayer > 0
+                  ) {
+                    return (
+                      <button
+                        key={layer}
+                        type="button"
+                        className={`datamap-collapsed-rail layer-${layer}`}
+                        title={`${meta.shortLabel}: 0 of ${totalInLayer} tables in this focused lineage. Click to view full map.`}
+                        onClick={() => setScopeMode('full')}
+                      >
+                        <LayerPill layer={layer} compact />
+                        <span className="datamap-rail-vertical">
+                          {meta.shortLabel.replace(/^L\d\s*/, '')} · 0/{totalInLayer}
                         </span>
-                      </span>
-                      <span className="sr-only">. </span>
-                      <span className="datamap-column-header-title">{meta.title}</span>
-                      <span className="sr-only">. </span>
-                      <span className="datamap-column-header-rule">{meta.rule}</span>
-                    </button>
-
-                    {layer === 'source' && graph.familiesInSource.length > 1 ? (
-                      renderFamilyShelves(
-                        sourceShelves,
-                        scopeMode === 'focused' && !hasDiscoveryFilter
-                          ? 'No L1 tables in this lineage.'
-                          : 'No L1 tables match this filter.',
-                      )
-                    ) : layer === 'extracted' && graph.familiesInExtracted.length > 1 ? (
-                      renderFamilyShelves(
-                        extractedShelves,
-                        scopeMode === 'focused' && !hasDiscoveryFilter
-                          ? 'No L2 tables in this lineage.'
-                          : 'No L2 tables match this filter.',
-                      )
-                    ) : layerItems.length > 0 ? (
-                      layerItems.map(renderHierarchicalNode)
-                    ) : (
-                      <p className="datamap-empty-col">
-                        {totalInLayer === 0
-                          ? `No ${meta.code} tables in this catalog.`
-                          : scopeMode === 'focused' && !hasDiscoveryFilter
-                            ? `No ${meta.code} tables in this lineage.`
-                            : `No ${meta.code} tables match.`}
-                      </p>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Active highlighted lineage/concept curves render cleanly above cards */}
-            <svg className="datamap-svg-overlay datamap-svg-active" aria-hidden="true">
-              <defs>
-                <marker
-                  id="dm-arrow-up"
-                  viewBox="0 0 10 10"
-                  refX="8"
-                  refY="5"
-                  markerWidth="5"
-                  markerHeight="5"
-                  orient="auto-start-reverse"
-                >
-                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#1d496b" />
-                </marker>
-                <marker
-                  id="dm-arrow-down"
-                  viewBox="0 0 10 10"
-                  refX="8"
-                  refY="5"
-                  markerWidth="5"
-                  markerHeight="5"
-                  orient="auto-start-reverse"
-                >
-                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="currentColor" />
-                </marker>
-                <marker
-                  id="dm-arrow-concept"
-                  viewBox="0 0 10 10"
-                  refX="8"
-                  refY="5"
-                  markerWidth="5"
-                  markerHeight="5"
-                  orient="auto-start-reverse"
-                >
-                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#4b337a" />
-                </marker>
-              </defs>
-              {activeCurves.map((curve) => (
-                <path
-                  key={curve.id}
-                  d={curve.d}
-                  className={`datamap-edge-path kind-${curve.kind} ${curve.state}`}
-                  markerEnd={
-                    curve.state === 'active-upstream'
-                      ? 'url(#dm-arrow-up)'
-                      : curve.state === 'active-downstream'
-                        ? 'url(#dm-arrow-down)'
-                        : curve.state === 'active-concept'
-                          ? 'url(#dm-arrow-concept)'
-                          : undefined
+                      </button>
+                    );
                   }
-                />
-              ))}
-            </svg>
-          </div>
+
+                  return (
+                    <div key={layer} className="datamap-column" data-layer={layer}>
+                      <button
+                        type="button"
+                        className={`datamap-column-header layer-${layer}`}
+                        aria-pressed={isLayerActive}
+                        title={`${meta.shortLabel}: ${meta.summary} Click to filter by ${meta.code}.`}
+                        onClick={() => onSelectLayerFilter(isLayerActive ? '' : layer)}
+                      >
+                        <span className="datamap-column-header-top">
+                          <LayerPill layer={layer} />
+                          <span className="datamap-family-count">
+                            {visibleInLayer === totalInLayer
+                              ? totalInLayer
+                              : `${visibleInLayer}/${totalInLayer}`}
+                            <span className="sr-only"> tables</span>
+                          </span>
+                        </span>
+                        <span className="sr-only">. </span>
+                        <span className="datamap-column-header-title">{meta.title}</span>
+                        <span className="sr-only">. </span>
+                        <span className="datamap-column-header-rule">{meta.rule}</span>
+                      </button>
+
+                      <div className="datamap-column-body">
+                        {layer === 'source' && graph.familiesInSource.length > 1 ? (
+                          renderFamilyShelves(
+                            sourceShelves,
+                            scopeMode === 'focused' && !hasDiscoveryFilter
+                              ? 'No L1 tables in this lineage.'
+                              : 'No L1 tables match this filter.',
+                          )
+                        ) : layer === 'extracted' && graph.familiesInExtracted.length > 1 ? (
+                          renderFamilyShelves(
+                            extractedShelves,
+                            scopeMode === 'focused' && !hasDiscoveryFilter
+                              ? 'No L2 tables in this lineage.'
+                              : 'No L2 tables match this filter.',
+                          )
+                        ) : layerItems.length > 0 ? (
+                          layerItems.map(renderHierarchicalNode)
+                        ) : (
+                          <p className="datamap-empty-col">
+                            {totalInLayer === 0
+                              ? `No ${meta.code} tables in this catalog.`
+                              : scopeMode === 'focused' && !hasDiscoveryFilter
+                                ? `No ${meta.code} tables in this lineage.`
+                                : `No ${meta.code} tables match.`}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Port dots, directional arrowheads & interactive hover targets sit cleanly at card boundaries */}
+              <svg className="datamap-svg-overlay datamap-svg-ports" aria-hidden="true">
+                {curves.map((curve) => {
+                  const isHovered = hoveredEdge?.id === curve.id;
+                  const isActive =
+                    curve.state === 'active-upstream' ||
+                    curve.state === 'active-downstream' ||
+                    curve.state === 'active-concept';
+                  const portClass = isHovered
+                    ? 'is-hovered'
+                    : curve.state === 'active-upstream'
+                      ? 'is-up'
+                      : curve.state === 'active-concept'
+                        ? 'is-concept'
+                        : 'is-down';
+                  return (
+                    <g key={curve.id}>
+                      {(isActive || isHovered) && (
+                        <>
+                          <circle
+                            cx={curve.x1}
+                            cy={curve.y1}
+                            r={isHovered ? 3.2 : 2.3}
+                            className={`datamap-port-fill ${portClass}`}
+                          />
+                          <polygon
+                            points={laneArrowPoints(
+                              curve.x2,
+                              curve.y2,
+                              curve.arrowDir,
+                              isHovered ? 6.5 : 5.2,
+                            )}
+                            className={`datamap-port-fill ${portClass}`}
+                          />
+                        </>
+                      )}
+                      {curve.state !== 'dimmed' && (
+                        <path
+                          d={curve.d}
+                          className="datamap-edge-hit"
+                          onMouseEnter={() => setHoveredEdge(curve.edge)}
+                          onMouseLeave={() => setHoveredEdge(null)}
+                        />
+                      )}
+                    </g>
+                  );
+                })}
+              </svg>
+            </div>
+          )}
         </div>
 
         {/* Sticky Right-Hand Inspector Drawer */}
