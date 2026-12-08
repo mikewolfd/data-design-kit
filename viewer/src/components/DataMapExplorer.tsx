@@ -62,24 +62,31 @@ export function DataMapExplorer({
 }) {
   const graph = useMemo(() => buildDataMapGraph(snapshot), [snapshot]);
 
-  const degreeById = useMemo(() => {
-    const map = new Map<string, number>();
+  const { degreeById, crossLayerDegreeById } = useMemo(() => {
+    const total = new Map<string, number>();
+    const cross = new Map<string, number>();
     for (const e of graph.edges) {
-      map.set(e.upstreamId, (map.get(e.upstreamId) ?? 0) + 1);
-      map.set(e.downstreamId, (map.get(e.downstreamId) ?? 0) + 1);
+      total.set(e.upstreamId, (total.get(e.upstreamId) ?? 0) + 1);
+      total.set(e.downstreamId, (total.get(e.downstreamId) ?? 0) + 1);
+      if (e.fromLayer !== e.toLayer) {
+        cross.set(e.upstreamId, (cross.get(e.upstreamId) ?? 0) + 1);
+        cross.set(e.downstreamId, (cross.get(e.downstreamId) ?? 0) + 1);
+      }
     }
-    return map;
+    return { degreeById: total, crossLayerDegreeById: cross };
   }, [graph]);
 
   const defaultFocusId = useMemo(() => {
     if (initialDatasetId && graph.nodeById.has(initialDatasetId)) return initialDatasetId;
     const ranked = [...graph.nodes].sort((a, b) => {
+      const crossDiff = (crossLayerDegreeById.get(b.id) ?? 0) - (crossLayerDegreeById.get(a.id) ?? 0);
+      if (crossDiff !== 0) return crossDiff;
       const degDiff = (degreeById.get(b.id) ?? 0) - (degreeById.get(a.id) ?? 0);
       if (degDiff !== 0) return degDiff;
       return LAYER_ORDER.indexOf(a.layer) - LAYER_ORDER.indexOf(b.layer);
     });
     return ranked[0]?.id ?? '';
-  }, [graph, degreeById, initialDatasetId]);
+  }, [graph, crossLayerDegreeById, degreeById, initialDatasetId]);
 
   const [focusedId, setFocusedId] = useState<string>(defaultFocusId);
   const [scopeMode, setScopeMode] = useState<ScopeMode>(() =>

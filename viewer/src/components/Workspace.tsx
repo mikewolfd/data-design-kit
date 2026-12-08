@@ -946,7 +946,7 @@ export default function Workspace({
             <DataMapExplorer
               key={snapshot.id}
               snapshot={snapshot}
-              initialDatasetId={dataset?.id}
+              initialDatasetId={route.dataset ? dataset?.id : undefined}
               activeLayerFilter={route.layer}
               onSelectLayerFilter={(layer) => navigate({ layer }, true)}
               onFocusDataset={(id) =>

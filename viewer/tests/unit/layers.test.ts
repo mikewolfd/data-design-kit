@@ -932,3 +932,98 @@ test('DataMap falls back to catalog.identities for PKs, prefers product.name ove
   assert.equal(org.operationalLoops[0].kind, 'hierarchy');
   assert.equal(org.operationalLoops[0].detail, 'parent_org_id → org_id');
 });
+
+test('DataMapExplorer default focus selects highest cross-layer hub when initialDatasetId is omitted', async () => {
+  const snap = await baseSnapshot();
+  snap.catalog.datasets = [
+    {
+      id: 'urn:test:alpha-leaf',
+      alias: 'source/alpha-leaf',
+      title: 'Alpha leaf',
+      role: 'source_record',
+      origin: 'publisher',
+      definition: {
+        contractId: 'urn:test:c:alpha',
+        version: '1.0.0',
+        object: 'alpha_leaf',
+        source: { uri: 'urn:test:s:alpha', sha256: 'a'.repeat(64) },
+      },
+    },
+    {
+      id: 'urn:test:beta-source',
+      alias: 'source/beta-source',
+      title: 'Beta source',
+      role: 'source_record',
+      origin: 'publisher',
+      definition: {
+        contractId: 'urn:test:c:beta',
+        version: '1.0.0',
+        object: 'beta_source',
+        source: { uri: 'urn:test:s:beta', sha256: 'b'.repeat(64) },
+      },
+    },
+    {
+      id: 'urn:test:gamma-hub',
+      alias: 'linked/gamma-hub',
+      title: 'Gamma cross-layer hub',
+      role: 'derived',
+      origin: 'rule',
+      definition: {
+        contractId: 'urn:test:c:gamma',
+        version: '1.0.0',
+        object: 'gamma_hub',
+        source: { uri: 'urn:test:s:gamma', sha256: 'c'.repeat(64) },
+      },
+    },
+    {
+      id: 'urn:test:delta-answer',
+      alias: 'answers/delta-answer',
+      title: 'Delta answer',
+      role: 'application',
+      origin: 'rule',
+      definition: {
+        contractId: 'urn:test:c:delta',
+        version: '1.0.0',
+        object: 'delta_answer',
+        source: { uri: 'urn:test:s:delta', sha256: 'd'.repeat(64) },
+      },
+    },
+  ];
+  snap.catalog.relationships = [
+    {
+      id: 'urn:test:rel:beta-gamma',
+      source: { dataset: 'linked/gamma-hub', paths: [[{ field: 'id' }]] },
+      target: { dataset: 'source/beta-source', paths: [[{ field: 'id' }]] },
+      match: 'equal',
+      cardinality: 'many_to_one',
+      scope: 'same_release',
+      resolution: 'required',
+      nulls: 'reject',
+      meaning: 'Links L3 hub to L1 source.',
+    },
+    {
+      id: 'urn:test:rel:delta-gamma',
+      source: { dataset: 'answers/delta-answer', paths: [[{ field: 'id' }]] },
+      target: { dataset: 'linked/gamma-hub', paths: [[{ field: 'id' }]] },
+      match: 'equal',
+      cardinality: 'many_to_one',
+      scope: 'same_release',
+      resolution: 'required',
+      nulls: 'reject',
+      meaning: 'Links L4 answer to L3 hub.',
+    },
+  ];
+  snap.catalog.recipes = [];
+  snap.catalog.concepts = [];
+
+  const html = renderToStaticMarkup(
+    createElement(DataMapExplorer, {
+      snapshot: snap,
+      activeLayerFilter: '',
+      onSelectLayerFilter: () => {},
+      onOpenDataset: () => {},
+    }),
+  );
+  // Must focus Gamma cross-layer hub (2 cross-layer edges), NOT alphabetical datasets[0] (Alpha leaf)
+  assert.match(html, /<h2>Gamma cross-layer hub<\/h2>/);
+});
