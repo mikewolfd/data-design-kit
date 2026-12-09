@@ -124,9 +124,9 @@
           "catalogIds": {
             "oneOf": [
               { "const": "all" },
-              { "type": "array", "items": { "type": "string", "pattern": "\\S" }, "minItems": 1, "maxItems": 16 }
+              { "type": "array", "items": { "type": "string", "pattern": "\\S" }, "minItems": 1, "maxItems": 32 }
             ],
-            "description": "Optional cross-catalog scope ('all' or 1-16 catalog IDs; mutually exclusive with catalogId)."
+            "description": "Optional cross-catalog scope ('all' or 1-32 catalog IDs; mutually exclusive with catalogId)."
           },
           "query": { "type": "string", "description": "Search query terms or quoted phrases." },
           "dataset": { "type": "string", "description": "Optional dataset alias filter (e.g. 'source/regulations-comments')." },

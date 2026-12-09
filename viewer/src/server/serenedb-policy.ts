@@ -24,7 +24,7 @@ export { COLLECTION_NAME_RE, isValidConfiguredCollectionName, normalizeSereneDbS
 export const CITATION_ROLE_TIERS = ['defining', 'value', 'amending', 'guard'] as const;
 const CITATION_ROLE_SET = new Set<string>(CITATION_ROLE_TIERS);
 const CITATION_TIER_SET = new Set<string>([...CITATION_ROLE_TIERS, 'reference']);
-export const MAX_FEDERATED_COLLECTIONS = 16;
+export const MAX_FEDERATED_COLLECTIONS = 32;
 export const MAX_FEDERATED_WINDOW = 100;
 
 export function validateCollectionName(value: unknown): string | undefined {

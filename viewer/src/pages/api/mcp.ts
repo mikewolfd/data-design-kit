@@ -19,6 +19,7 @@ import type { CatalogStore } from '../../server/catalog-store';
 import { resolveRequestContainer } from '../../server/container';
 import { body, json, withApi } from '../../server/http';
 import type { SearchEnginePort, SereneDbSearchRequestInput } from '../../server/ports';
+import { MAX_FEDERATED_COLLECTIONS } from '../../server/serenedb-policy';
 import {
   ViewerError,
   isHttpErrorLike,
@@ -781,9 +782,9 @@ export const MCP_SEARCH_TOOLS = [
         catalogIds: {
           oneOf: [
             { const: 'all' },
-            { type: 'array', items: { type: 'string', pattern: '\\S' }, minItems: 1, maxItems: 16 },
+            { type: 'array', items: { type: 'string', pattern: '\\S' }, minItems: 1, maxItems: MAX_FEDERATED_COLLECTIONS },
           ],
-          description: 'Cross-catalog search scope: "all" or 1 to 16 catalog IDs (mutually exclusive with catalogId).',
+          description: `Cross-catalog search scope: "all" or 1 to ${MAX_FEDERATED_COLLECTIONS} catalog IDs (mutually exclusive with catalogId).`,
         },
         dataset: { type: 'string' },
         query: { type: 'string' },
@@ -1123,7 +1124,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
                 searchable.push(entry);
               }
             }
-            const entries = searchable.slice(0, 16);
+            const entries = searchable.slice(0, MAX_FEDERATED_COLLECTIONS);
             const settled = await Promise.allSettled(
               entries.map((entry: any) => deps.store.snapshot(entry.id, deps.signal)),
             );
@@ -1150,7 +1151,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
                 entries.length > 0 ? 503 : 400,
               );
             }
-          } else if (Array.isArray(rawIds) && rawIds.length >= 1 && rawIds.length <= 16) {
+          } else if (Array.isArray(rawIds) && rawIds.length >= 1 && rawIds.length <= MAX_FEDERATED_COLLECTIONS) {
             explicitCatalogIds = true;
             const seen = new Set<string>();
             for (const item of rawIds) {
@@ -1177,7 +1178,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           } else {
             throw new ViewerError(
               'invalid_search_request',
-              'catalogIds must be "all" or an array of 1 to 16 catalog IDs.',
+              `catalogIds must be "all" or an array of 1 to ${MAX_FEDERATED_COLLECTIONS} catalog IDs.`,
               400,
             );
           }

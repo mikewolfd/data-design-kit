@@ -1487,12 +1487,12 @@ test('P1 searchAll resolves "default" to canonical meta.collection and evicts/re
   assert.equal(searchWires[3].configVersion, cvV2);
 });
 
-test('P2 /api/search and Edge MCP filter non-searchable catalogs BEFORE slicing to 16 in catalogIds="all"', async () => {
+test('P2 /api/search and Edge MCP filter non-searchable catalogs BEFORE slicing to 32 in catalogIds="all"', async () => {
   const { ctSnap } = buildThreeCatalogFixtures();
   const cvCt = 'a'.repeat(64);
   const snapshotCalls: string[] = [];
 
-  const nonSearchableEntries = Array.from({ length: 16 }, (_, i) => ({
+  const nonSearchableEntries = Array.from({ length: 32 }, (_, i) => ({
     id: `non-searchable-${i}`,
     catalogId: `urn:test:ns:${i}`,
     title: `Non-searchable ${i}`,
@@ -1538,7 +1538,7 @@ test('P2 /api/search and Edge MCP filter non-searchable catalogs BEFORE slicing 
 
   const mockCatalogService = {
     async list() {
-      // Put 16 non-searchable catalogs BEFORE the 1 searchable catalog!
+      // Put 32 non-searchable catalogs BEFORE the 1 searchable catalog!
       return { catalogs: [...nonSearchableEntries, ctEntry], unavailable: [] };
     },
     async snapshot(id: string) {
@@ -1572,7 +1572,7 @@ test('P2 /api/search and Edge MCP filter non-searchable catalogs BEFORE slicing 
     assert.equal(httpRes.status, 200);
     const httpBody = await httpRes.json();
     assert.deepEqual(httpBody.catalogIds, ['congressional-tech']);
-    assert.equal(httpBody.skippedCatalogs.length, 16);
+    assert.equal(httpBody.skippedCatalogs.length, 32);
     assert.deepEqual(snapshotCalls, ['congressional-tech']);
 
     snapshotCalls.length = 0;
@@ -1586,7 +1586,7 @@ test('P2 /api/search and Edge MCP filter non-searchable catalogs BEFORE slicing 
       { access: mockCatalogService as any, store: mockCatalogService, searchEngine },
     )) as any;
     assert.deepEqual(mcpRes.result.structuredContent.catalogIds, ['congressional-tech']);
-    assert.equal(mcpRes.result.structuredContent.skippedCatalogs.length, 16);
+    assert.equal(mcpRes.result.structuredContent.skippedCatalogs.length, 32);
     assert.deepEqual(snapshotCalls, ['congressional-tech']);
   } finally {
     setTestPlatformContainer(undefined);
@@ -2330,9 +2330,9 @@ test('ddk-x17g: searchAll evicts all raw keys aliasing one canonical collection 
   );
 });
 
-test('ddk-x17g P1: searchAll enforces 16-collection fan-out cap across 10 catalogs x 2 collections in explicit and implicit modes', async () => {
+test('ddk-x17g P1: searchAll enforces 32-collection fan-out cap across 18 catalogs x 2 collections in explicit and implicit modes', async () => {
   const cv = '9'.repeat(64);
-  const snapshots = Array.from({ length: 10 }, (_, idx) =>
+  const snapshots = Array.from({ length: 18 }, (_, idx) =>
     makeSnapshot({
       id: `cat-${idx}`,
       title: `Catalog ${idx}`,
@@ -2386,7 +2386,7 @@ test('ddk-x17g P1: searchAll enforces 16-collection fan-out cap across 10 catalo
   );
   assert.equal(explicitTransportCalls, 0);
 
-  // 2) explicitCatalogIds: false caps admitted collections at 16 and records 4 collection_limit_reached skips
+  // 2) explicitCatalogIds: false caps admitted collections at 32 and records 4 collection_limit_reached skips
   const searchWires: any[] = [];
   const implicitClient = new SereneDbSearchClient({
     baseUrl: 'https://spicyengine.example.org',
@@ -2408,8 +2408,8 @@ test('ddk-x17g P1: searchAll enforces 16-collection fan-out cap across 10 catalo
         hasMore: false,
         results: [
           { collection: 'col_0_a', id: 'src_0_a:1', source_id: 'src_0_a', member_key: '1', title: 'Admitted', rrf_score: '0.016' },
-          // Rogue hit from skipped collection #17 -> MUST be dropped fail-closed!
-          { collection: 'col_8_a', id: 'src_8_a:9', source_id: 'src_8_a', member_key: '9', title: 'Leaked', rrf_score: '0.015' },
+          // Rogue hit from skipped collection #33 -> MUST be dropped fail-closed!
+          { collection: 'col_16_a', id: 'src_16_a:9', source_id: 'src_16_a', member_key: '9', title: 'Leaked', rrf_score: '0.015' },
         ],
       });
     },
@@ -2421,13 +2421,16 @@ test('ddk-x17g P1: searchAll enforces 16-collection fan-out cap across 10 catalo
   )) as any;
 
   assert.equal(searchWires.length, 1);
-  assert.equal(searchWires[0].collections.length, 16);
-  assert.deepEqual(res.catalogIds, ['cat-0', 'cat-1', 'cat-2', 'cat-3', 'cat-4', 'cat-5', 'cat-6', 'cat-7']);
+  assert.equal(searchWires[0].collections.length, 32);
+  assert.deepEqual(
+    res.catalogIds,
+    Array.from({ length: 16 }, (_, idx) => `cat-${idx}`),
+  );
   assert.deepEqual(res.skippedCatalogs, [
-    { catalogId: 'cat-8', collection: 'col_8_a', reason: 'collection_limit_reached' },
-    { catalogId: 'cat-8', collection: 'col_8_b', reason: 'collection_limit_reached' },
-    { catalogId: 'cat-9', collection: 'col_9_a', reason: 'collection_limit_reached' },
-    { catalogId: 'cat-9', collection: 'col_9_b', reason: 'collection_limit_reached' },
+    { catalogId: 'cat-16', collection: 'col_16_a', reason: 'collection_limit_reached' },
+    { catalogId: 'cat-16', collection: 'col_16_b', reason: 'collection_limit_reached' },
+    { catalogId: 'cat-17', collection: 'col_17_a', reason: 'collection_limit_reached' },
+    { catalogId: 'cat-17', collection: 'col_17_b', reason: 'collection_limit_reached' },
   ]);
   assert.equal(res.results.length, 1);
   assert.equal(res.results[0].locator.catalogId, 'cat-0');

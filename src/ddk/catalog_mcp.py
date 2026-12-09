@@ -588,12 +588,12 @@ class CatalogMcpServer:
                 if raw_ids != "all":
                     if (
                         not isinstance(raw_ids, list)
-                        or not (1 <= len(raw_ids) <= 16)
+                        or not (1 <= len(raw_ids) <= 32)
                         or any(not isinstance(item, str) or not item.strip() for item in raw_ids)
                     ):
                         raise CatalogError(
                             "CATALOG-MCP-ARGUMENTS",
-                            "catalog_search 'catalogIds' must be 'all' or a non-empty list of 1 to 16 nonblank strings.",
+                            "catalog_search 'catalogIds' must be 'all' or a non-empty list of 1 to 32 nonblank strings.",
                         )
                     seen_ids: set[str] = set()
                     for item in raw_ids:
