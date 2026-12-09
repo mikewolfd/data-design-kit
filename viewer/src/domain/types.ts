@@ -429,6 +429,7 @@ export type SearchSourceMapTarget = {
   keyEncoding?: "colon" | "at" | "hex" | "raw";
   directTextFields?: string[];
   snippetSourceFields?: Record<string, string[]>;
+  derivedFieldSources?: Record<string, string[]>;
 };
 export type CatalogSnapshot = CatalogSummary & {
   catalog: Catalog;
@@ -488,9 +489,17 @@ export type SqlRequest = {
   sql: string;
   limit?: number;
 };
+export type ReadResultError = {
+  code: string;
+  message: string;
+  retryable: boolean;
+  suggestion?: string;
+};
 export type ReadResult = {
   status: 'ok' | 'refused' | 'unknown';
+  outcome?: 'complete' | 'more' | 'exhausted_empty' | 'ambiguous' | 'incomplete' | 'interrupted';
   reason?: string;
+  error?: ReadResultError;
   binding: ExactBinding;
   rows: ExactObject[];
   columns: string[];

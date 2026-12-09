@@ -8,11 +8,18 @@ import {
   buildCatalogMaps,
   buildFacetInnerRequest,
   buildFederatedWirePayload,
+  buildInterpretedWirePayload,
   buildSingleFacetWire,
   buildWirePayload,
-  evaluateCatalogForFederation,
+  evaluateCollectionSourcesForFanout,
+  fuseBranchSearchResults,
   getAllowed,
+  isInterpretedFederatedResponseDisclosed,
+  isInterpretedResponseDisclosed,
   MAX_FEDERATED_COLLECTIONS,
+  MAX_FEDERATED_WINDOW,
+  normalizeCitationRoles,
+  normalizeFiltersAll,
   normalizeSearchSort,
   projectSearchRecord,
   publicSearchFieldScope,
@@ -26,6 +33,7 @@ import {
   scopedCatalogMetadata,
   searchFieldScopesMatch,
   SearchServiceError,
+  shouldAttemptInterpretedSearch,
   validateCatalogMetadata,
   validateCollectionName,
   validatePredicatesAgainstAllowed,
@@ -33,6 +41,7 @@ import {
   type FederatedSourceOwner,
   type SearchFieldScope,
   type SereneDbCatalogMeta,
+  type SourceFanoutBranch,
 } from './serenedb-policy';
 
 export {
@@ -181,6 +190,7 @@ export class SereneDbSearchClient implements SearchEnginePort {
     payload?: unknown,
     callerSignal?: AbortSignal,
     timeoutMsOverride?: number,
+    allowStatuses?: readonly number[],
   ): Promise<{ status: number; data: any }> {
     if (!this.baseUrl) {
       throw new SearchServiceError(
@@ -226,7 +236,7 @@ export class SereneDbSearchClient implements SearchEnginePort {
         503,
       );
     }
-    if (response.status >= 500) {
+    if (response.status >= 500 && !allowStatuses?.includes(response.status)) {
       throw new SearchServiceError(
         'search_unavailable',
         `SereneDB search origin returned HTTP ${response.status}. Catalog browsing and R2 Parquet reads remain available.`,
@@ -350,10 +360,14 @@ export class SereneDbSearchClient implements SearchEnginePort {
     const identifierSources: string[] = [];
     const filterFields: Array<{ name: string; label?: string; requiresPrefix?: boolean }> = [];
     const dateFields: Array<{ name: string; label?: string }> = [];
+    const citedReferenceKinds: string[] = [];
+    const citationRoles: string[] = [];
     const seenRecency = new Set<string>();
     const seenIdentifier = new Set<string>();
     const seenFilter = new Set<string>();
     const seenDate = new Set<string>();
+    const seenCitedKinds = new Set<string>();
+    const seenCitationRoles = new Set<string>();
     const configVersions: Record<string, string> = {};
     for (let i = 0; i < groupList.length; i++) {
       const group = groupList[i]!;
@@ -387,6 +401,18 @@ export class SereneDbSearchClient implements SearchEnginePort {
           dateFields.push(field);
         }
       }
+      for (const kind of scoped.citedReferenceKinds ?? []) {
+        if (!seenCitedKinds.has(kind)) {
+          seenCitedKinds.add(kind);
+          citedReferenceKinds.push(kind);
+        }
+      }
+      for (const role of scoped.citationRoles ?? []) {
+        if (!seenCitationRoles.has(role)) {
+          seenCitationRoles.add(role);
+          citationRoles.push(role);
+        }
+      }
     }
     return {
       status: 'ok',
@@ -397,6 +423,8 @@ export class SereneDbSearchClient implements SearchEnginePort {
       identifierSources,
       filterFields,
       dateFields,
+      ...(citedReferenceKinds.length > 0 ? { citedReferenceKinds } : {}),
+      ...(citationRoles.length > 0 ? { citationRoles } : {}),
     };
   }
 
@@ -405,10 +433,43 @@ export class SereneDbSearchClient implements SearchEnginePort {
     options: { snapshot?: CatalogSnapshot; audience?: CatalogAudience; signal?: AbortSignal } = {},
   ): Promise<Record<string, unknown>> {
     request = { ...request, sort: normalizeSearchSort(request.sort) };
+    if (request.filters !== undefined && !isObject(request.filters)) {
+      throw new SearchServiceError('invalid_search_request', 'Search filters must be an object when supplied.', 400);
+    }
+    normalizeFiltersAll(request.filters_all);
+    normalizeCitationRoles(request.citation_roles);
     const snapshot = options.snapshot;
     const audience = options.audience ?? snapshot?.audience ?? 'public';
     validateCollectionName(request.collection);
     validateCollectionName(snapshot?.searchCollection);
+
+    // Single-catalog multi-source search without dataset/source_id fans out across all
+    // disclosed collections/sources of that catalog instead of refusing with HTTP 400.
+    const hasSourceIdFilter = isObject(request.filters) && Object.hasOwn(request.filters, 'source_id');
+    if (snapshot && !request.dataset && !hasSourceIdFilter && !request.collection) {
+      const probeMaps = buildCatalogMaps(snapshot, audience);
+      if (probeMaps.mappedSourceIds.size > 1) {
+        if (snapshot.capabilities?.search === false) {
+          throw new SearchServiceError(
+            'search_not_indexed',
+            `Catalog '${snapshot.id}' does not have an active SereneDB search index.`,
+            400,
+          );
+        }
+        const fanout = await this.searchAll(request, {
+          snapshots: [snapshot],
+          audience,
+          explicitCatalogIds: false,
+          signal: options.signal,
+        });
+        return {
+          ...fanout,
+          ...(snapshot.sourceGaps ? { sourceGaps: snapshot.sourceGaps } : {}),
+          ...(snapshot.availabilitySummaries ? { availability: snapshot.availabilitySummaries } : {}),
+        };
+      }
+    }
+
     const { maps, targetAlias, datasetSourceId, effectiveAllowed } = resolveScopeAndAllowed(
       snapshot,
       audience,
@@ -429,21 +490,70 @@ export class SereneDbSearchClient implements SearchEnginePort {
         throw new SearchServiceError('search_conflict', 'Search configuration changed. Refresh the catalog metadata.', 409);
       }
       const allowed = snapshot ? getAllowed(maps, targetAlias, meta) : null;
-      validatePredicatesAgainstAllowed(request, allowed, meta);
       const target = datasetSourceId ? maps.sourceTargets.get(datasetSourceId) : undefined;
+      validatePredicatesAgainstAllowed(request, allowed, meta, target);
       const searchFields: SearchFieldScope | undefined = publicSearchFieldScope(allowed, target, meta);
       const wire = buildWirePayload(request, datasetSourceId, meta?.configVersion, searchFields, collection);
-      const { status, data } = await this.requestJson('POST', '/v1/search', wire, options.signal);
+
+      let status: number;
+      let data: any;
+      let usedInterpreted = false;
+      if (shouldAttemptInterpretedSearch(request, meta)) {
+        const interpretedWire = buildInterpretedWirePayload(wire, request);
+        const interpRes = await this.requestJson(
+          'POST',
+          '/v1/search/interpreted',
+          interpretedWire,
+          options.signal,
+          undefined,
+          [501],
+        );
+        const fallbackStatus =
+          interpRes.status === 404 ||
+          interpRes.status === 405 ||
+          interpRes.status === 501 ||
+          interpRes.status === 400;
+        if (fallbackStatus) {
+          ({ status, data } = await this.requestJson('POST', '/v1/search', wire, options.signal));
+        } else if (
+          interpRes.status === 200 &&
+          wire.configVersion &&
+          (effectiveAllowed !== null || typeof interpRes.data?.configVersion === 'string') &&
+          interpRes.data?.configVersion !== wire.configVersion
+        ) {
+          return { status: 409, data: interpRes.data, wire, meta, searchFields, usedInterpreted: false };
+        } else if (
+          interpRes.status === 200 &&
+          !isInterpretedResponseDisclosed(
+            interpRes.data?.request,
+            allowed,
+            target,
+            meta,
+            searchFields,
+            typeof wire.source_id === 'string' ? wire.source_id : undefined,
+          )
+        ) {
+          // Fail closed: planner injected undisclosed predicates or dropped search_fields; fall back to literal /v1/search.
+          ({ status, data } = await this.requestJson('POST', '/v1/search', wire, options.signal));
+        } else {
+          status = interpRes.status;
+          data = interpRes.data;
+          usedInterpreted = status === 200;
+        }
+      } else {
+        ({ status, data } = await this.requestJson('POST', '/v1/search', wire, options.signal));
+      }
+
       if (status === 200 && wire.configVersion && (effectiveAllowed !== null || typeof data?.configVersion === 'string') &&
           data?.configVersion !== wire.configVersion) {
-        return { status: 409, data, wire, meta, searchFields };
+        return { status: 409, data, wire, meta, searchFields, usedInterpreted };
       }
-      return { status, data, wire, meta, searchFields };
+      return { status, data, wire, meta, searchFields, usedInterpreted };
     };
-    let { status, data, wire, meta, searchFields } = await send(initialMeta);
+    let { status, data, wire, meta, searchFields, usedInterpreted } = await send(initialMeta);
     if (status === 409) this.clearCatalogMeta(collection, meta);
     if (status === 409 && !callerPinnedCv) {
-      ({ status, data, wire, meta, searchFields } = await send(await this.catalogs(options.signal, undefined, collection)));
+      ({ status, data, wire, meta, searchFields, usedInterpreted } = await send(await this.catalogs(options.signal, undefined, collection)));
     }
     if (status === 409) {
       this.clearCatalogMeta(collection, meta);
@@ -467,6 +577,7 @@ export class SereneDbSearchClient implements SearchEnginePort {
         configVersion: data.configVersion ?? null,
       },
       request: data.request ?? wire,
+      ...(usedInterpreted && isObject(data.interpretation) ? { interpretation: data.interpretation } : {}),
       results: sanitizeSearchResults(data.results, wire.source_id, targetAlias, maps, snapshot, meta, scoreVerified),
       hasMore: Boolean(data.hasMore),
       pageLimitReached: Boolean(data.pageLimitReached),
@@ -492,6 +603,11 @@ export class SereneDbSearchClient implements SearchEnginePort {
     const snapshots = options.snapshots ?? [];
     const explicitCatalogIds = Boolean(options.explicitCatalogIds);
 
+    if (normalizedRequest.filters !== undefined && !isObject(normalizedRequest.filters)) {
+      throw new SearchServiceError('invalid_search_request', 'Search filters must be an object when supplied.', 400);
+    }
+    normalizeFiltersAll(normalizedRequest.filters_all);
+    normalizeCitationRoles(normalizedRequest.citation_roles);
     if (snapshots.length === 0) {
       throw new SearchServiceError(
         'search_not_indexed',
@@ -788,8 +904,39 @@ export class SereneDbSearchClient implements SearchEnginePort {
         );
       }
 
+      const allActiveColsOrder: string[] = [];
+      const allActiveColSet = new Set<string>();
+      const perSourceBranchesByCol = new Map<string, SourceFanoutBranch[]>();
+      const addActiveCol = (col: string, snapId: string, meta: SereneDbCatalogMeta) => {
+        if (!allActiveColSet.has(col)) {
+          allActiveColSet.add(col);
+          allActiveColsOrder.push(col);
+          collectionMetas.set(col, meta);
+          catalogIdsByCollection.set(col, [snapId]);
+        } else if (!catalogIdsByCollection.get(col)!.includes(snapId)) {
+          catalogIdsByCollection.get(col)!.push(snapId);
+        }
+      };
+      const promoteCollectionToPerSource = (col: string) => {
+        if (!collectionScopes[col]) return;
+        const existingOwners = ownersByCollection.get(col) ?? [];
+        const promoted: SourceFanoutBranch[] = existingOwners.map((owner) => {
+          const sf = publicSearchFieldScope(owner.allowed, owner.target, owner.meta);
+          return {
+            sourceId: owner.sourceId,
+            collection: col,
+            scope: { source_id: owner.sourceId, ...(sf ? { search_fields: sf } : {}) },
+            owner: { ...owner, collectionSearchFields: sf },
+          };
+        });
+        delete collectionScopes[col];
+        const idx = collectionsOrder.indexOf(col);
+        if (idx >= 0) collectionsOrder.splice(idx, 1);
+        perSourceBranchesByCol.set(col, [...(perSourceBranchesByCol.get(col) ?? []), ...promoted]);
+      };
+
       for (const { snap, effAudience, resolvedCol, sourceIds, meta } of groupedCandidates) {
-        const evalResult = evaluateCatalogForFederation(
+        const evalResult = evaluateCollectionSourcesForFanout(
           snap,
           effAudience,
           normalizedRequest,
@@ -797,7 +944,7 @@ export class SereneDbSearchClient implements SearchEnginePort {
           resolvedCol,
           sourceIds,
         );
-        if (!evalResult.eligible) {
+        if (evalResult.mode === 'ineligible') {
           if (explicitCatalogIds) {
             throw new SearchServiceError(
               evalResult.reason === 'search_not_indexed' ? 'search_not_indexed' : 'invalid_search_request',
@@ -813,7 +960,7 @@ export class SereneDbSearchClient implements SearchEnginePort {
           continue;
         }
 
-        if (!collectionScopes[resolvedCol] && collectionsOrder.length >= MAX_FEDERATED_COLLECTIONS) {
+        if (!allActiveColSet.has(resolvedCol) && allActiveColsOrder.length >= MAX_FEDERATED_COLLECTIONS) {
           if (explicitCatalogIds) {
             throw new SearchServiceError(
               'invalid_search_request',
@@ -829,7 +976,11 @@ export class SereneDbSearchClient implements SearchEnginePort {
           continue;
         }
 
-        for (const owner of evalResult.owners) {
+        const candidateOwners =
+          evalResult.mode === 'homogeneous'
+            ? evalResult.owners
+            : evalResult.branches.map((b) => b.owner);
+        for (const owner of candidateOwners) {
           const ownerKey = `${resolvedCol}\0${owner.sourceId}`;
           const existing = ownersByCollectionAndSource.get(ownerKey);
           if (existing) {
@@ -846,13 +997,43 @@ export class SereneDbSearchClient implements SearchEnginePort {
           participatingCatalogSet.add(snap.id);
           participatingCatalogIds.push(snap.id);
         }
+        addActiveCol(resolvedCol, snap.id, meta);
 
-        if (!collectionScopes[resolvedCol]) {
+        if (evalResult.mode === 'per_source' || perSourceBranchesByCol.has(resolvedCol)) {
+          promoteCollectionToPerSource(resolvedCol);
+          const nextBranches: SourceFanoutBranch[] =
+            evalResult.mode === 'per_source'
+              ? evalResult.branches
+              : evalResult.owners.map((owner) => {
+                  const sf = publicSearchFieldScope(owner.allowed, owner.target, owner.meta);
+                  return {
+                    sourceId: owner.sourceId,
+                    collection: resolvedCol,
+                    scope: { source_id: owner.sourceId, ...(sf ? { search_fields: sf } : {}) },
+                    owner: { ...owner, collectionSearchFields: sf },
+                  };
+                });
+          perSourceBranchesByCol.set(resolvedCol, [
+            ...(perSourceBranchesByCol.get(resolvedCol) ?? []),
+            ...nextBranches,
+          ]);
+          ownersByCollection.set(resolvedCol, [
+            ...(ownersByCollection.get(resolvedCol) ?? []),
+            ...nextBranches.map((b) => b.owner),
+          ]);
+          if (evalResult.mode === 'per_source') {
+            for (const skipped of evalResult.skippedSources) {
+              skippedCatalogs.push({
+                catalogId: snap.id,
+                collection: resolvedCol,
+                reason: `${skipped.sourceId}:${skipped.reason}`,
+              });
+            }
+          }
+        } else if (!collectionScopes[resolvedCol]) {
           collectionsOrder.push(resolvedCol);
           collectionScopes[resolvedCol] = { ...evalResult.scope };
-          collectionMetas.set(resolvedCol, meta);
           ownersByCollection.set(resolvedCol, [...evalResult.owners]);
-          catalogIdsByCollection.set(resolvedCol, [snap.id]);
         } else {
           // Two catalogs share one collection with disjoint sources: drop single source_id and
           // intersect search_fields fail-closed across both catalogs.
@@ -872,11 +1053,10 @@ export class SereneDbSearchClient implements SearchEnginePort {
           const colOwners = [...(ownersByCollection.get(resolvedCol) ?? []), ...evalResult.owners];
           for (const o of colOwners) o.collectionSearchFields = combinedSf;
           ownersByCollection.set(resolvedCol, colOwners);
-          catalogIdsByCollection.get(resolvedCol)!.push(snap.id);
         }
       }
 
-      if (collectionsOrder.length === 0) {
+      if (allActiveColsOrder.length === 0) {
         const allNotIndexed =
           skippedCatalogs.length > 0 && skippedCatalogs.every((s) => s.reason === 'search_not_indexed');
         throw new SearchServiceError(
@@ -889,7 +1069,7 @@ export class SereneDbSearchClient implements SearchEnginePort {
       }
 
       const wireConfigVersions: Record<string, string> = {};
-      for (const col of collectionsOrder) {
+      for (const col of allActiveColsOrder) {
         const meta = collectionMetas.get(col)!;
         const pinned = callerPinnedCvs?.[col];
         const hasRestrictedOwner = (ownersByCollection.get(col) ?? []).some((o) => o.allowed !== null);
@@ -903,19 +1083,221 @@ export class SereneDbSearchClient implements SearchEnginePort {
         wireConfigVersions[col] = pinned ?? meta.configVersion;
       }
 
-      const wire = buildFederatedWirePayload(
+      // Validate global federated request invariants (window, weights, hybrid, filters, etc.) across all active collections.
+      const globalValidated = buildFederatedWirePayload(
         normalizedRequest,
-        collectionsOrder,
+        allActiveColsOrder,
         wireConfigVersions,
         collectionScopes,
       );
+      const reqLimit = globalValidated.limit as number;
+      const reqPage = globalValidated.page as number;
+      const cleanWeights = (globalValidated.weights as Record<string, number> | undefined) ?? {};
+      const perSourceBranches: SourceFanoutBranch[] = [];
+      for (const col of allActiveColsOrder) {
+        const list = perSourceBranchesByCol.get(col);
+        if (list) perSourceBranches.push(...list);
+      }
+      const hasPerSource = perSourceBranches.length > 0;
 
-      let { status, data } = await this.requestJson('POST', '/v1/search', wire, options.signal);
+      // Build federated wire payload ONLY for homogeneous collections (if any).
+      let fedWire: Record<string, unknown> | undefined;
+      if (collectionsOrder.length > 0) {
+        const fedCvs: Record<string, string> = {};
+        const fedWeights: Record<string, number> = {};
+        for (const col of collectionsOrder) {
+          fedCvs[col] = wireConfigVersions[col]!;
+          if (cleanWeights[col] !== undefined) fedWeights[col] = cleanWeights[col]!;
+        }
+        const fedInput: SereneDbSearchRequestInput = {
+          ...normalizedRequest,
+          weights: Object.keys(fedWeights).length > 0 ? fedWeights : undefined,
+          // When fusing with per-source branches, fetch top page*limit candidates from federated branch.
+          ...(hasPerSource
+            ? {
+                limit: Math.min(50, Math.min(MAX_FEDERATED_WINDOW, reqPage * reqLimit + 1)),
+                page: 1,
+              }
+            : {}),
+        };
+        fedWire = buildFederatedWirePayload(fedInput, collectionsOrder, fedCvs, collectionScopes);
+      }
+
+      const executeFederated = async (): Promise<{
+        status: number;
+        data: any;
+        usedInterpreted: boolean;
+      }> => {
+        if (!fedWire) return { status: 200, data: null, usedInterpreted: false };
+        const fedMetas = collectionsOrder.map((col) => collectionMetas.get(col));
+        if (shouldAttemptInterpretedSearch(normalizedRequest, fedMetas)) {
+          const interpWire = buildInterpretedWirePayload(fedWire, normalizedRequest);
+          const interpRes = await this.requestJson(
+            'POST',
+            '/v1/search/interpreted',
+            interpWire,
+            options.signal,
+            undefined,
+            [501],
+          );
+          if (
+            interpRes.status === 404 ||
+            interpRes.status === 405 ||
+            interpRes.status === 501 ||
+            interpRes.status === 400
+          ) {
+            const lit = await this.requestJson('POST', '/v1/search', fedWire, options.signal);
+            return { ...lit, usedInterpreted: false };
+          }
+          if (interpRes.status === 200) {
+            const skipped = new Set<string>();
+            if (Array.isArray(interpRes.data?.skippedCollections)) {
+              for (const item of interpRes.data.skippedCollections) {
+                if (isObject(item) && typeof item.collection === 'string') skipped.add(item.collection);
+              }
+            }
+            if (
+              !isInterpretedFederatedResponseDisclosed(
+                interpRes.data?.request,
+                collectionsOrder,
+                collectionScopes,
+                ownersByCollection,
+                skipped,
+              )
+            ) {
+              const lit = await this.requestJson('POST', '/v1/search', fedWire, options.signal);
+              return { ...lit, usedInterpreted: false };
+            }
+            return { status: 200, data: interpRes.data, usedInterpreted: true };
+          }
+          return { ...interpRes, usedInterpreted: false };
+        }
+        const lit = await this.requestJson('POST', '/v1/search', fedWire, options.signal);
+        return { ...lit, usedInterpreted: false };
+      };
+
+      const executePerSourceBranch = async (branch: SourceFanoutBranch) => {
+        const expectedCv = wireConfigVersions[branch.collection]!;
+        const neededRows = Math.min(MAX_FEDERATED_WINDOW, reqPage * reqLimit + 1);
+        const pageSize = Math.min(50, neededRows);
+        const pagesToFetch = neededRows > 50 ? [1, 2] : [1];
+        const allHits: any[] = [];
+        let lastRequest: any;
+        let lastCv: string | undefined;
+        let lastInterp: Record<string, unknown> | undefined;
+        let pageLimitReached = false;
+        let branchHasMore = false;
+
+        for (const p of pagesToFetch) {
+          const branchInput: SereneDbSearchRequestInput = {
+            ...normalizedRequest,
+            limit: pageSize,
+            page: p,
+          };
+          const wire = buildWirePayload(
+            branchInput,
+            branch.sourceId,
+            expectedCv,
+            branch.scope.search_fields,
+            branch.collection,
+          );
+          let resStatus: number;
+          let resData: any;
+          let usedInterp = false;
+          if (shouldAttemptInterpretedSearch(normalizedRequest, branch.owner.meta)) {
+            const interpWire = buildInterpretedWirePayload(wire, normalizedRequest);
+            const interpRes = await this.requestJson(
+              'POST',
+              '/v1/search/interpreted',
+              interpWire,
+              options.signal,
+              undefined,
+              [501],
+            );
+            if (
+              interpRes.status === 404 ||
+              interpRes.status === 405 ||
+              interpRes.status === 501 ||
+              interpRes.status === 400
+            ) {
+              ({ status: resStatus, data: resData } = await this.requestJson('POST', '/v1/search', wire, options.signal));
+            } else if (
+              interpRes.status === 200 &&
+              expectedCv &&
+              (branch.owner.allowed !== null || typeof interpRes.data?.configVersion === 'string') &&
+              interpRes.data?.configVersion !== expectedCv
+            ) {
+              return { branch, status: 409, data: interpRes.data, hits: [], wire, request: undefined, interpretation: undefined, pageLimitReached: false, hasMore: false };
+            } else if (
+              interpRes.status === 200 &&
+              !isInterpretedResponseDisclosed(
+                interpRes.data?.request,
+                branch.owner.allowed,
+                branch.owner.target,
+                branch.owner.meta,
+                branch.scope.search_fields,
+                branch.sourceId,
+              )
+            ) {
+              ({ status: resStatus, data: resData } = await this.requestJson('POST', '/v1/search', wire, options.signal));
+            } else {
+              resStatus = interpRes.status;
+              resData = interpRes.data;
+              usedInterp = resStatus === 200;
+            }
+          } else {
+            ({ status: resStatus, data: resData } = await this.requestJson('POST', '/v1/search', wire, options.signal));
+          }
+
+          if (resStatus === 409) {
+            return { branch, status: 409, data: resData, hits: [], wire, request: undefined, interpretation: undefined, pageLimitReached: false, hasMore: false };
+          }
+          if (
+            resStatus === 200 &&
+            expectedCv &&
+            (branch.owner.allowed !== null || typeof resData?.configVersion === 'string') &&
+            resData?.configVersion !== expectedCv
+          ) {
+            return { branch, status: 409, data: resData, hits: [], wire, request: undefined, interpretation: undefined, pageLimitReached: false, hasMore: false };
+          }
+          if (resStatus !== 200 || !resData || typeof resData !== 'object') {
+            return { branch, status: resStatus, data: resData, hits: [], wire, request: undefined, interpretation: undefined, pageLimitReached: false, hasMore: false };
+          }
+          lastRequest = resData.request ?? wire;
+          if (typeof resData.configVersion === 'string') lastCv = resData.configVersion;
+          if (usedInterp && isObject(resData.interpretation)) lastInterp = resData.interpretation;
+          if (resData.pageLimitReached) pageLimitReached = true;
+          branchHasMore = Boolean(resData.hasMore);
+          const pageHits = Array.isArray(resData.results) ? resData.results : [];
+          allHits.push(...pageHits);
+          if (!branchHasMore) break;
+        }
+
+        return {
+          branch,
+          status: 200,
+          data: { configVersion: lastCv ?? expectedCv, request: lastRequest },
+          hits: allHits,
+          wire: lastRequest,
+          request: lastRequest,
+          interpretation: lastInterp,
+          pageLimitReached,
+          hasMore: branchHasMore,
+        };
+      };
+
+      const [fedRes, ...branchResults] = await Promise.all([
+        executeFederated(),
+        ...perSourceBranches.map((branch) => executePerSourceBranch(branch)),
+      ]);
+
+      let status = fedRes.status;
+      const data = fedRes.data;
 
       // Verify returned configVersions map against sent configVersions to detect silent drift
-      let driftedCollections: string[] = [];
+      const driftedSet = new Set<string>();
       const serverSkippedCols = new Set<string>();
-      if (status === 200 && data && typeof data === 'object') {
+      if (fedWire && status === 200 && data && typeof data === 'object') {
         if (Array.isArray(data.skippedCollections)) {
           for (const item of data.skippedCollections) {
             if (isObject(item) && typeof item.collection === 'string') {
@@ -934,26 +1316,32 @@ export class SereneDbSearchClient implements SearchEnginePort {
             continue;
           }
           if (expected && (hasRestrictedOwner || typeof observed === 'string') && observed !== expected) {
-            driftedCollections.push(col);
+            driftedSet.add(col);
           }
         }
-        if (driftedCollections.length > 0) {
+        if (driftedSet.size > 0) {
           status = 409;
         }
       }
 
-      if (status === 409) {
+      for (const br of branchResults) {
+        if (br.status === 409) {
+          driftedSet.add(br.branch.collection);
+        }
+      }
+
+      if (status === 409 || driftedSet.size > 0) {
         const rawStale = Array.isArray(data?.staleCollections)
           ? (data.staleCollections as unknown[]).filter(
               (c): c is string => typeof c === 'string' && collectionMetas.has(c),
             )
           : [];
         const staleCols =
-          driftedCollections.length > 0
-            ? driftedCollections
+          driftedSet.size > 0
+            ? [...driftedSet]
             : rawStale.length > 0
               ? rawStale
-              : collectionsOrder;
+              : allActiveColsOrder;
         const staleRawKeys = new Map<string, string | undefined>();
         for (const col of staleCols) {
           const rawKeyMap = collectionMetasByRawKey.get(col);
@@ -977,17 +1365,31 @@ export class SereneDbSearchClient implements SearchEnginePort {
         );
       }
 
-      if (status === 400) {
-        throw new SearchServiceError('invalid_search_request', String(data?.error ?? 'Invalid search parameters.'), 400);
-      }
-      if (status === 404) {
-        throw new SearchServiceError('unknown_collection', String(data?.error ?? 'Unknown search collection.'), 404);
-      }
-      if (status !== 200 || !data || typeof data !== 'object') {
-        throw new SearchServiceError('search_error', `SereneDB /v1/search returned HTTP ${status}.`, 502);
+      if (fedWire) {
+        if (status === 400) {
+          throw new SearchServiceError('invalid_search_request', String(data?.error ?? 'Invalid search parameters.'), 400);
+        }
+        if (status === 404) {
+          throw new SearchServiceError('unknown_collection', String(data?.error ?? 'Unknown search collection.'), 404);
+        }
+        if (status !== 200 || !data || typeof data !== 'object') {
+          throw new SearchServiceError('search_error', `SereneDB /v1/search returned HTTP ${status}.`, 502);
+        }
       }
 
-      if (Array.isArray(data.skippedCollections)) {
+      for (const br of branchResults) {
+        if (br.status === 400) {
+          throw new SearchServiceError('invalid_search_request', String(br.data?.error ?? 'Invalid search parameters.'), 400);
+        }
+        if (br.status === 404) {
+          throw new SearchServiceError('unknown_collection', String(br.data?.error ?? `Unknown search collection '${br.branch.collection}'.`), 404);
+        }
+        if (br.status !== 200) {
+          throw new SearchServiceError('search_error', `SereneDB /v1/search returned HTTP ${br.status}.`, 502);
+        }
+      }
+
+      if (fedWire && Array.isArray(data.skippedCollections)) {
         for (const item of data.skippedCollections) {
           if (isObject(item) && typeof item.collection === 'string') {
             const col = item.collection;
@@ -1015,15 +1417,103 @@ export class SereneDbSearchClient implements SearchEnginePort {
       );
       const finalCatalogIds = participatingCatalogIds.filter((cid) => remainingCatalogIds.has(cid));
 
-      const observedScopes = isObject(data?.request?.collection_scopes)
-        ? (data.request.collection_scopes as Record<string, any>)
-        : undefined;
-      const results = sanitizeFederatedSearchResults(
-        data.results,
-        ownersByCollectionAndSource,
-        observedScopes,
-      );
-      const returnedConfigVersions = isObject(data.configVersions) ? data.configVersions : wireConfigVersions;
+      const observedScopes =
+        fedWire && isObject(data?.request?.collection_scopes)
+          ? (data.request.collection_scopes as Record<string, any>)
+          : undefined;
+      const fedResults = fedWire
+        ? sanitizeFederatedSearchResults(data.results, ownersByCollectionAndSource, observedScopes)
+        : [];
+      const returnedConfigVersions: Record<string, string> = {
+        ...wireConfigVersions,
+        ...(fedWire && isObject(data.configVersions) ? (data.configVersions as Record<string, string>) : {}),
+      };
+      for (const br of branchResults) {
+        if (typeof br.data?.configVersion === 'string') {
+          returnedConfigVersions[br.branch.collection] = br.data.configVersion;
+        }
+      }
+
+      if (!hasPerSource) {
+        return {
+          status: 'succeeded',
+          mode: 'cross_catalog',
+          engine: {
+            id: 'serenedb',
+            configVersions: returnedConfigVersions,
+          },
+          catalogIds: finalCatalogIds,
+          skippedCatalogs,
+          fusion: isObject(data.fusion) ? data.fusion : { method: 'rrf', k: 60, branchLimit: 100 },
+          request: data.request ?? fedWire,
+          ...(fedRes.usedInterpreted && isObject(data.interpretation) ? { interpretation: data.interpretation } : {}),
+          results: fedResults,
+          hasMore: Boolean(data.hasMore),
+          pageLimitReached: Boolean(data.pageLimitReached),
+          ...(data.verificationLimitReached ? { verificationLimitReached: true } : {}),
+          configVersion: typeof data.configVersion === 'string' ? data.configVersion : null,
+          configVersions: returnedConfigVersions,
+        };
+      }
+
+      const fusionBranches: Array<{ hits: Record<string, unknown>[]; weight: number }> = [];
+      if (fedResults.length > 0) {
+        fusionBranches.push({ hits: fedResults, weight: 1 });
+      }
+      const sourceScopesReport: Record<string, Record<string, unknown>> = {};
+      let anyBranchHasMore = Boolean(fedWire && data?.hasMore);
+      let anyPageLimitReached = Boolean(fedWire && data?.pageLimitReached);
+      let firstInterpretation: Record<string, unknown> | undefined =
+        fedRes.usedInterpreted && isObject(data?.interpretation) ? data.interpretation : undefined;
+
+      for (const br of branchResults) {
+        const col = br.branch.collection;
+        const sid = br.branch.sourceId;
+        const branchOwnerMap = new Map<string, FederatedSourceOwner>([[`${col}\0${sid}`, br.branch.owner]]);
+        const normalizedHits = br.hits
+          .filter((h) => isObject(h) && !Array.isArray(h))
+          .map((h) => {
+            if (h.collection === undefined && h.source_id === sid) {
+              return { ...h, collection: col };
+            }
+            return h;
+          });
+        const branchObservedScopes: Record<string, any> = {
+          [col]: {
+            source_id: sid,
+            ...(isObject(br.request?.search_fields) ? { search_fields: br.request.search_fields } : {}),
+          },
+        };
+        const sanitizedBranchHits = sanitizeFederatedSearchResults(
+          normalizedHits,
+          branchOwnerMap,
+          branchObservedScopes,
+        );
+        fusionBranches.push({
+          hits: sanitizedBranchHits,
+          weight: cleanWeights[col] ?? 1,
+        });
+        sourceScopesReport[`${col}:${sid}`] = {
+          collection: col,
+          source_id: sid,
+          ...(br.branch.scope.search_fields ? { search_fields: br.branch.scope.search_fields } : {}),
+        };
+        if (br.hasMore) anyBranchHasMore = true;
+        if (br.pageLimitReached) anyPageLimitReached = true;
+        if (!firstInterpretation && br.interpretation) firstInterpretation = br.interpretation;
+      }
+
+      const fused = fuseBranchSearchResults(fusionBranches, {
+        limit: reqLimit,
+        page: reqPage,
+        sort: normalizedRequest.sort as 'relevance' | 'recency',
+        dateField: normalizedRequest.date_field,
+      });
+
+      const mergedRequest: Record<string, unknown> = {
+        ...globalValidated,
+        ...(Object.keys(sourceScopesReport).length > 0 ? { source_scopes: sourceScopesReport } : {}),
+      };
 
       return {
         status: 'succeeded',
@@ -1034,13 +1524,16 @@ export class SereneDbSearchClient implements SearchEnginePort {
         },
         catalogIds: finalCatalogIds,
         skippedCatalogs,
-        fusion: isObject(data.fusion) ? data.fusion : { method: 'rrf', k: 60, branchLimit: 100 },
-        request: data.request ?? wire,
-        results,
-        hasMore: Boolean(data.hasMore),
-        pageLimitReached: Boolean(data.pageLimitReached),
-        ...(data.verificationLimitReached ? { verificationLimitReached: true } : {}),
-        configVersion: typeof data.configVersion === 'string' ? data.configVersion : null,
+        fusion: { method: 'rrf', k: 60, branchLimit: 100 },
+        request: mergedRequest,
+        ...(firstInterpretation ? { interpretation: firstInterpretation } : {}),
+        results: fused.results,
+        hasMore: fused.hasMore || anyBranchHasMore,
+        pageLimitReached: anyPageLimitReached,
+        ...(fedWire && data?.verificationLimitReached ? { verificationLimitReached: true } : {}),
+        configVersion:
+          (fedWire && typeof data?.configVersion === 'string' ? data.configVersion : null) ??
+          (allActiveColsOrder.length === 1 ? returnedConfigVersions[allActiveColsOrder[0]!] ?? null : null),
         configVersions: returnedConfigVersions,
       };
     }
@@ -1053,6 +1546,11 @@ export class SereneDbSearchClient implements SearchEnginePort {
     options: { snapshot?: CatalogSnapshot; audience?: CatalogAudience; signal?: AbortSignal } = {},
   ): Promise<Record<string, unknown>> {
     request = { ...request, sort: normalizeSearchSort(request.sort) };
+    if (request.filters !== undefined && !isObject(request.filters)) {
+      throw new SearchServiceError('invalid_search_request', 'Search filters must be an object when supplied.', 400);
+    }
+    normalizeFiltersAll(request.filters_all);
+    normalizeCitationRoles(request.citation_roles);
     const snapshot = options.snapshot;
     const audience = options.audience ?? snapshot?.audience ?? 'public';
     validateCollectionName(request.collection);
@@ -1114,10 +1612,10 @@ export class SereneDbSearchClient implements SearchEnginePort {
         throw new SearchServiceError('search_conflict', 'Search configuration changed. Refresh the catalog metadata.', 409);
       }
       facetLabels = meta?.facetLabels;
-      validatePredicatesAgainstAllowed(request, allowed, meta);
       const target = datasetSourceId ? maps.sourceTargets.get(datasetSourceId) : undefined;
+      validatePredicatesAgainstAllowed(request, allowed, meta, target);
       innerRequest = buildFacetInnerRequest(request, datasetSourceId, publicSearchFieldScope(allowed, target, meta));
-      const requestedFields = admittedFacetFields(request, explicitField, allowed, meta);
+      const requestedFields = admittedFacetFields(request, explicitField, allowed, meta, target);
       facetsMap = {};
       missingCounts = {};
       countsUnavailableByField = {};

@@ -2022,6 +2022,16 @@ def assemble_catalog(project_path, *, metadata=None, metadata_adapter=None, expo
                                 entry["snippetSourceFields"] = kept_snips
                             else:
                                 entry.pop("snippetSourceFields", None)
+                        if "derivedFieldSources" in entry:
+                            kept_derived = {
+                                k.strip(): [f.strip() for f in cols]
+                                for k, cols in entry["derivedFieldSources"].items()
+                                if cols and all(f.strip() in allowed for f in cols)
+                            }
+                            if kept_derived:
+                                entry["derivedFieldSources"] = kept_derived
+                            else:
+                                entry.pop("derivedFieldSources", None)
                     cleaned_map[sid] = entry
                 return cleaned_map or None
             return deepcopy(raw_value)

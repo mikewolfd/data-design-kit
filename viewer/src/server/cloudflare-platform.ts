@@ -871,10 +871,29 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     });
 
     if (out.outcome === 'incomplete' || out.outcome === 'interrupted') {
+      const errorCode = out.errorCode ?? (out.outcome === 'interrupted' ? 'read_interrupted' : 'remote_budget');
+      const reason = out.reason ?? 'The bounded read did not complete.';
+      const suggestion =
+        errorCode === 'remote_budget'
+          ? 'Narrow the requested columns (omitting large text/body columns) or reduce limit/filters to fit within bounded edge read budgets.'
+          : errorCode === 'read_interrupted'
+            ? 'Retry the request or narrow the requested columns/filters to reduce remote Range I/O latency.'
+            : 'Inspect representation integrity or retry with narrower columns.';
       return {
-        ...emptyReadResult(binding, 'unknown', out.reason ?? 'The bounded read did not complete.'),
+        ...emptyReadResult(binding, 'unknown', reason),
         outcome: out.outcome,
+        error: {
+          code: errorCode,
+          message: reason,
+          retryable: out.outcome === 'interrupted',
+          suggestion,
+        },
         sourceMode,
+        readEvidence: {
+          kind: 'owner' as const,
+          consumed: binding,
+          details: out.telemetry as unknown as Record<string, any>,
+        },
       };
     }
     const finalRows =

@@ -1026,7 +1026,7 @@ test('ddk-1yg9 Sol 3 & Sol 8: native identifiers require array grant without sca
   oiraDef.properties = [
     ...(oiraDef.properties ?? []),
     { name: 'title', logicalType: 'string' },
-    { name: 'identifiers', logicalType: 'string' },
+    { name: 'identifiers', logicalType: 'array', items: { name: 'item', logicalType: 'string' } },
   ];
   assembly.datasetDefinitions = { ...(assembly.datasetDefinitions ?? {}), oira_reviews: oiraDef };
   assembly.disclosedDefinitionPaths = {
@@ -1064,6 +1064,16 @@ test('ddk-1yg9 Sol 3 & Sol 8: native identifiers require array grant without sca
   const ok = await client.search({ query: 'rule', identifier: '2060-AA01' }, { snapshot, audience: 'public' });
   assert.deepEqual(ok.results, []);
 
+  // Whole-column disclosed ODCS scalar identifiers column also survives without requiring { each: true }.
+  oiraDef.properties = oiraDef.properties.map((p: any) =>
+    p.name === 'identifiers' ? { name: 'identifiers', logicalType: 'string' } : p,
+  );
+  assembly.disclosedDefinitionPaths.oira_reviews = [
+    [{ field: 'review_id' }], [{ field: 'rin' }], [{ field: 'title' }], [{ field: 'identifiers' }],
+  ];
+  const scalarOk = await client.search({ query: 'rule', identifier: '2060-AA01' }, { snapshot, audience: 'public' });
+  assert.deepEqual(scalarOk.results, []);
+
   // Sol 8: enforceReadDisclosure defers catalog-kind rejection when physical reader validates columns.
   const { enforceReadDisclosure } = await import('../../src/server/read-disclosure');
   oiraDef.properties.push({
@@ -1099,7 +1109,7 @@ test('ddk-q16g: bounded Federal Register point lookup succeeds for body_url via 
   const targetDocNum = '2026-24227';
   const targetDate = '2026-11-30';
   const targetUrl = 'https://www.federalregister.gov/documents/full_text/xml/2026/11/30/2026-24227.xml';
-  // Multi-row-group ZSTD Parquet where the pinned row's uncompressed body_text page exceeds MAX_PAGE_BYTES (8 MiB).
+  // Multi-row-group ZSTD Parquet where the pinned row's uncompressed body_text page exceeds MAX_PAGE_BYTES (32 MiB).
   const py = resolve(process.cwd(), '../.venv/bin/python');
   const script = [
     'import io, sys, pyarrow as pa, pyarrow.parquet as pq',
@@ -1110,7 +1120,7 @@ test('ddk-q16g: bounded Federal Register point lookup succeeds for body_url via 
     `doc_nums[42] = ${JSON.stringify(targetDocNum)}`,
     `pub_dates[42] = ${JSON.stringify(targetDate)}`,
     `urls[42] = ${JSON.stringify(targetUrl)}`,
-    'bodies[42] = "compliance pathway " * (500 * 1024)',
+    'bodies[42] = "compliance pathway " * (1850 * 1024)',
     'table = pa.table({"document_number": doc_nums, "publication_date": pub_dates, "body_url": urls, "body_text": bodies})',
     'buf = io.BytesIO()',
     'pq.write_table(table, buf, compression="zstd", row_group_size=15, use_dictionary=False)',

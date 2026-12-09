@@ -32,6 +32,7 @@ from .serenedb_policy import (
     COLLECTION_NAME_RE as COLLECTION_NAME_RE,
     MAX_FACET_FIELDS as MAX_FACET_FIELDS,
     _build_batch_facet_wire,
+    _build_catalog_maps,
     _build_facet_inner_request,
     _build_single_facet_wire,
     _normalize_search_request,
@@ -39,7 +40,12 @@ from .serenedb_policy import (
     _release_disclosures,
     _resolve_scope_and_allowed,
     admitted_facet_fields,
+    build_interpreted_wire_payload,
     decode_member_key as decode_member_key,
+    fuse_branch_search_results,
+    is_interpreted_response_disclosed,
+    normalize_citation_roles,
+    normalize_filters_all,
     normalize_search_sort as normalize_search_sort,
     normalize_serenedb_source_id as normalize_serenedb_source_id,
     project_search_record,
@@ -50,6 +56,7 @@ from .serenedb_policy import (
     resolve_target_collection,
     sanitize_search_results,
     search_field_scopes_match,
+    should_attempt_interpreted_search,
     validate_catalog_metadata,
     validate_collection_name as validate_collection_name,
     validate_predicates_against_allowed,
@@ -166,7 +173,13 @@ class SereneDbSearchAdapter:
         return headers
 
     def _request_json(
-        self, method: str, path: str, payload: dict[str, Any] | None = None, *, timeout: float | None = None,
+        self,
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        timeout: float | None = None,
+        allow_statuses: tuple[int, ...] = (),
     ) -> tuple[int, Any]:
         url = f"{self._base_url}{path}"
         headers = self._auth_headers()
@@ -183,7 +196,7 @@ class SereneDbSearchAdapter:
 
         if status in {301, 302, 303, 307, 308}:
             raise CatalogError("CATALOG-SEARCH-REDIRECT-REFUSED", "SereneDB transport refused an unexpected HTTP redirect.", status="unknown")
-        if status in {502, 503, 504} or status >= 500:
+        if (status in {502, 503, 504} or status >= 500) and status not in allow_statuses:
             raise CatalogError(
                 "CATALOG-SEARCH-UNAVAILABLE",
                 f"SereneDB origin returned HTTP {status}; search is temporarily unavailable while R2 catalog access remains online.",
@@ -255,9 +268,29 @@ class SereneDbSearchAdapter:
     ) -> dict[str, Any]:
         audience = audience or (catalog or {}).get("audience", "public")
         request = {**request, "sort": normalize_search_sort(request.get("sort"))}
+        if "filters" in request and not isinstance(request.get("filters"), Mapping):
+            raise CatalogError("CATALOG-SEARCH-ARGUMENTS", "Search filters must be an object when supplied.")
+        if "filters_all" in request:
+            normalize_filters_all(request.get("filters_all"))
+        if "citation_roles" in request:
+            normalize_citation_roles(request.get("citation_roles"))
         validate_collection_name(request.get("collection"))
         validate_collection_name(collection)
         resolve_target_collection(None, catalog)
+
+        raw_filters = request.get("filters")
+        has_source_id_filter = isinstance(raw_filters, Mapping) and "source_id" in raw_filters
+        if (
+            catalog is not None
+            and not request.get("dataset")
+            and not has_source_id_filter
+            and not request.get("collection")
+            and not collection
+        ):
+            probe_maps = _build_catalog_maps(catalog, audience)
+            if len(probe_maps["mapped_source_ids"]) > 1:
+                return self._search_multi_source_catalog(request, catalog=catalog, audience=audience, maps=probe_maps)
+
         maps, target_alias, ds_filter_sid, effective_allowed = _resolve_scope_and_allowed(
             catalog, audience, request, "search"
         )
@@ -271,7 +304,7 @@ class SereneDbSearchAdapter:
         ):
             self.catalogs(collection=eff_collection)
 
-        def send() -> tuple[int, Any, dict[str, Any], Mapping[str, Any], dict[str, Any] | None]:
+        def send() -> tuple[int, Any, dict[str, Any], Mapping[str, Any], dict[str, Any] | None, bool]:
             meta = self._get_cached_meta(eff_collection) or {}
             metadata_version = meta.get("configVersion")
             if effective_allowed is not None and not metadata_version:
@@ -279,8 +312,8 @@ class SereneDbSearchAdapter:
             if effective_allowed is not None and metadata_version and caller_pinned_cv and request["configVersion"] != metadata_version:
                 raise CatalogError("CATALOG-SEARCH-CONFLICT", "Search configuration changed. Refresh the catalog metadata.")
             allowed = _get_allowed(maps, target_alias, meta) if catalog is not None else None
-            validate_predicates_against_allowed(request, allowed, meta)
             target = maps["source_targets"].get(ds_filter_sid, {}) if ds_filter_sid else {}
+            validate_predicates_against_allowed(request, allowed, meta, target)
             search_fields = public_search_field_scope(allowed, target, meta)
             wire = _normalize_search_request(
                 request,
@@ -289,17 +322,43 @@ class SereneDbSearchAdapter:
                 search_fields=search_fields,
                 collection=eff_collection,
             )
-            status, data = self._request_json("POST", "/v1/search", wire)
+            used_interpreted = False
+            if should_attempt_interpreted_search(request, meta):
+                interp_wire = build_interpreted_wire_payload(wire, request)
+                i_status, i_data = self._request_json(
+                    "POST", "/v1/search/interpreted", interp_wire, allow_statuses=(501,),
+                )
+                if i_status in (400, 404, 405, 501):
+                    status, data = self._request_json("POST", "/v1/search", wire)
+                elif i_status == 200 and wire.get("configVersion") and (
+                    (effective_allowed is not None or isinstance((i_data or {}).get("configVersion"), str))
+                    and (i_data or {}).get("configVersion") != wire["configVersion"]
+                ):
+                    return 409, i_data, wire, meta, search_fields, False
+                elif i_status == 200 and not is_interpreted_response_disclosed(
+                    i_data.get("request") if isinstance(i_data, Mapping) else None,
+                    allowed,
+                    target,
+                    meta,
+                    search_fields,
+                    wire.get("source_id") if isinstance(wire.get("source_id"), str) else None,
+                ):
+                    status, data = self._request_json("POST", "/v1/search", wire)
+                else:
+                    status, data = i_status, i_data
+                    used_interpreted = status == 200
+            else:
+                status, data = self._request_json("POST", "/v1/search", wire)
             if status == 200 and wire.get("configVersion"):
                 response_version = data.get("configVersion") if isinstance(data, dict) else None
                 if (effective_allowed is not None or isinstance(response_version, str)) and response_version != wire["configVersion"]:
                     status = 409
-            return status, data, wire, meta, search_fields
+            return status, data, wire, meta, search_fields, used_interpreted
 
-        status, data, wire_req, meta, search_fields = send()
+        status, data, wire_req, meta, search_fields, used_interpreted = send()
         if status == 409 and not caller_pinned_cv:
             self.catalogs(collection=eff_collection)
-            status, data, wire_req, meta, search_fields = send()
+            status, data, wire_req, meta, search_fields, used_interpreted = send()
         if status == 409:
             self._clear_catalog_meta(eff_collection)
             raise CatalogError("CATALOG-SEARCH-CONFLICT", "Search configuration changed. Refresh the catalog metadata.")
@@ -322,6 +381,11 @@ class SereneDbSearchAdapter:
             "status": "succeeded",
             "engine": {"id": "serenedb", "endpoint": self._base_url, "configVersion": data.get("configVersion")},
             "request": data.get("request", wire_req),
+            **(
+                {"interpretation": data["interpretation"]}
+                if used_interpreted and isinstance(data.get("interpretation"), Mapping)
+                else {}
+            ),
             "results": sanitize_search_results(
                 data.get("results"), wire_req.get("source_id"), target_alias, maps, catalog is not None, meta,
                 score_verified=score_verified,
@@ -329,6 +393,82 @@ class SereneDbSearchAdapter:
             "hasMore": bool(data.get("hasMore", False)),
             "pageLimitReached": bool(data.get("pageLimitReached", False)),
             "configVersion": data.get("configVersion"),
+            **_release_disclosures(catalog),
+        }
+
+    def _search_multi_source_catalog(
+        self,
+        request: dict[str, Any],
+        *,
+        catalog: dict[str, Any],
+        audience: str,
+        maps: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        raw_limit = request.get("limit", 25)
+        if isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or not (1 <= raw_limit <= 50):
+            raise CatalogError("CATALOG-SEARCH-ARGUMENTS", "Search limit must be an integer between 1 and 50.")
+        raw_page = request.get("page", 1)
+        if isinstance(raw_page, bool) or not isinstance(raw_page, int) or raw_page < 1:
+            raise CatalogError("CATALOG-SEARCH-ARGUMENTS", "Search page must be an integer >= 1.")
+        if raw_page * raw_limit > 100:
+            raise CatalogError("CATALOG-SEARCH-ARGUMENTS", "Multi-source search window page * limit cannot exceed 100.")
+        branch_limit = min(50, max(raw_page * raw_limit + 1, raw_limit))
+        branches: list[tuple[list[dict[str, Any]], float]] = []
+        skipped: list[dict[str, Any]] = []
+        config_versions: dict[str, str] = {}
+        any_has_more = False
+        any_page_limit = False
+        first_interpretation: dict[str, Any] | None = None
+        for sid in maps["mapped_source_ids"]:
+            alias = maps["source_to_alias"].get(sid)
+            if not alias:
+                continue
+            target = maps["source_targets"].get(sid) or {}
+            col = resolve_target_collection(target, catalog)
+            try:
+                sub_req = {**request, "dataset": alias, "limit": branch_limit, "page": 1}
+                res = self.search(sub_req, catalog=catalog, audience=audience)
+            except CatalogError as exc:
+                if exc.code in ("CATALOG-SEARCH-ARGUMENTS", "CATALOG-DATASET-UNKNOWN"):
+                    skipped.append({"sourceId": sid, **({"collection": col} if col else {}), "reason": exc.code})
+                    continue
+                raise
+            hits = list(res.get("results") or ())
+            if col:
+                for h in hits:
+                    if isinstance(h, dict) and "collection" not in h:
+                        h["collection"] = col
+                if isinstance(res.get("configVersion"), str):
+                    config_versions[col] = res["configVersion"]
+            branches.append((hits, 1.0))
+            if res.get("hasMore"):
+                any_has_more = True
+            if res.get("pageLimitReached"):
+                any_page_limit = True
+            if first_interpretation is None and isinstance(res.get("interpretation"), dict):
+                first_interpretation = res["interpretation"]
+        if not branches:
+            raise CatalogError("CATALOG-SEARCH-ARGUMENTS", "No disclosed dataset in this catalog supports the requested search predicates.")
+        fused_hits, fused_more = fuse_branch_search_results(
+            branches,
+            limit=raw_limit,
+            page=raw_page,
+            sort=request["sort"],
+            date_field=request.get("date_field"),
+        )
+        return {
+            "status": "succeeded",
+            "mode": "cross_catalog",
+            "engine": {"id": "serenedb", "endpoint": self._base_url, "configVersions": config_versions},
+            "skippedSources": skipped,
+            "fusion": {"method": "rrf", "k": 60, "branchLimit": 100},
+            "request": {**request, "limit": raw_limit, "page": raw_page},
+            **({"interpretation": first_interpretation} if first_interpretation is not None else {}),
+            "results": fused_hits,
+            "hasMore": fused_more or any_has_more,
+            "pageLimitReached": any_page_limit,
+            "configVersion": next(iter(config_versions.values()), None) if len(config_versions) == 1 else None,
+            "configVersions": config_versions,
             **_release_disclosures(catalog),
         }
 
@@ -342,6 +482,12 @@ class SereneDbSearchAdapter:
     ) -> dict[str, Any]:
         audience = audience or (catalog or {}).get("audience", "public")
         request = {**request, "sort": normalize_search_sort(request.get("sort"))}
+        if "filters" in request and not isinstance(request.get("filters"), Mapping):
+            raise CatalogError("CATALOG-SEARCH-ARGUMENTS", "Search filters must be an object when supplied.")
+        if "filters_all" in request:
+            normalize_filters_all(request.get("filters_all"))
+        if "citation_roles" in request:
+            normalize_citation_roles(request.get("citation_roles"))
         validate_collection_name(request.get("collection"))
         validate_collection_name(collection)
         resolve_target_collection(None, catalog)
@@ -400,12 +546,12 @@ class SereneDbSearchAdapter:
                 raise CatalogError("CATALOG-SEARCH-CONFLICT", "Search configuration changed. Refresh the catalog metadata.")
             if allowed is not None and not meta.get("configVersion"):
                 raise CatalogError("CATALOG-SEARCH-ERROR", "Restricted facets require versioned catalog metadata.")
-            validate_predicates_against_allowed(request, allowed, meta)
             target = maps["source_targets"].get(ds_filter_sid, {}) if ds_filter_sid else {}
+            validate_predicates_against_allowed(request, allowed, meta, target)
             inner_req = _build_facet_inner_request(
                 request, ds_filter_sid, public_search_field_scope(allowed, target, meta),
             )
-            requested_fields = admitted_facet_fields(request, explicit_field, allowed, meta)
+            requested_fields = admitted_facet_fields(request, explicit_field, allowed, meta, target)
             facets_map = {}
             missing_counts = {}
             counts_unavail_by_field = {}

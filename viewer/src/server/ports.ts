@@ -64,6 +64,7 @@ export interface SereneDbSearchRequestInput {
   collections?: string[] | 'all';
   dataset?: string;
   query?: string;
+  searchMode?: 'interpreted' | 'literal' | 'identifier';
   identifier?: string | null;
   limit?: number;
   page?: number;

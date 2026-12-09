@@ -22,10 +22,14 @@ function stringList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === 'string' && item.trim());
 }
 
+function nonEmptyStringList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.length > 0 && value.every((item) => typeof item === 'string' && item.trim());
+}
+
 export function parseSearchSourceTarget(value: unknown): SearchSourceMapTarget | undefined {
   const entry = typeof value === 'string' ? { dataset: value } : value as SearchSourceMapTarget | null;
   if (typeof entry?.dataset !== 'string' || !entry.dataset.trim()) return undefined;
-  const { keyFields, keyEncoding, snippetSourceFields, allowSnippetFields, allowPageOffsetColumns, directTextFields } = entry;
+  const { keyFields, keyEncoding, snippetSourceFields, derivedFieldSources, allowSnippetFields, allowPageOffsetColumns, directTextFields } = entry;
   if (entry.searchCollection !== undefined && !isValidConfiguredCollectionName(entry.searchCollection)) return undefined;
   if (entry.sourceUrlField !== undefined && (typeof entry.sourceUrlField !== 'string' || !entry.sourceUrlField.trim())) return undefined;
   if (keyEncoding !== undefined && !['colon', 'at', 'hex', 'raw'].includes(keyEncoding)) return undefined;
@@ -35,6 +39,16 @@ export function parseSearchSourceTarget(value: unknown): SearchSourceMapTarget |
   if (keyFields !== undefined && !stringList(keyFields)) return undefined;
   if (snippetSourceFields !== undefined && (!snippetSourceFields || typeof snippetSourceFields !== 'object' ||
       Array.isArray(snippetSourceFields) || !Object.entries(snippetSourceFields).every(([name, columns]) => name.trim() && stringList(columns)))) return undefined;
+  let normalizedDerived: Record<string, string[]> | undefined;
+  if (derivedFieldSources !== undefined) {
+    if (!derivedFieldSources || typeof derivedFieldSources !== 'object' || Array.isArray(derivedFieldSources)) return undefined;
+    normalizedDerived = {};
+    for (const [name, columns] of Object.entries(derivedFieldSources)) {
+      const trimmedName = name.trim();
+      if (!trimmedName || !nonEmptyStringList(columns)) return undefined;
+      normalizedDerived[trimmedName] = [...new Set(columns.map((col) => col.trim()))];
+    }
+  }
   return {
     dataset: entry.dataset.trim(),
     ...(entry.searchCollection !== undefined ? { searchCollection: entry.searchCollection } : {}),
@@ -43,6 +57,7 @@ export function parseSearchSourceTarget(value: unknown): SearchSourceMapTarget |
     ...(directTextFields !== undefined ? { directTextFields } : {}),
     ...(keyFields !== undefined ? { keyFields } : {}),
     ...(snippetSourceFields !== undefined ? { snippetSourceFields } : {}),
+    ...(normalizedDerived !== undefined ? { derivedFieldSources: normalizedDerived } : {}),
     ...(Array.isArray(allowSnippetFields) ? {
       allowSnippetFields: allowSnippetFields.flatMap((field) => typeof field === 'string' && field.trim() ? [field.trim()] : []),
     } : {}),
@@ -87,6 +102,11 @@ export function resolveSearchSources(catalog: Catalog, registrationMap?: unknown
         // Requirements from either declaration must hold when both describe a snippet.
         merged.set(field, [...new Set([...(merged.get(field) ?? []), ...columns])]);
       }
+      const mergedDerived = new Map(Object.entries(previous?.derivedFieldSources ?? {}));
+      for (const [field, columns] of Object.entries(target.derivedFieldSources ?? {})) {
+        // Requirements from either declaration must hold when both describe a derived field.
+        mergedDerived.set(field, [...new Set([...(mergedDerived.get(field) ?? []), ...columns])]);
+      }
       const mergedSearchCollection = target.searchCollection ?? previous?.searchCollection;
       targets.set(sourceId, {
         dataset: dataset.alias,
@@ -98,6 +118,7 @@ export function resolveSearchSources(catalog: Catalog, registrationMap?: unknown
         allowSnippetFields: [...new Set([...(previous?.allowSnippetFields ?? []), ...(target.allowSnippetFields ?? [])])],
         allowPageOffsetColumns: [...new Set([...(previous?.allowPageOffsetColumns ?? []), ...(target.allowPageOffsetColumns ?? [])])],
         snippetSourceFields: Object.fromEntries(merged),
+        ...(mergedDerived.size > 0 ? { derivedFieldSources: Object.fromEntries(mergedDerived) } : {}),
       });
     }
   }

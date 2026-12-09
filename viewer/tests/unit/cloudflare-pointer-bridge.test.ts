@@ -1180,15 +1180,15 @@ test('CloudflareEdgeCatalogService.read() supports live_external fresh HEAD cach
   });
   assert.notEqual(v1Bytes.byteLength, v2Bytes.byteLength);
 
-  // Large >40 KiB uncompressed Parquet so row-group Range reads occur after initial 16 KiB tail fetch
+  // Large >80 KiB uncompressed Parquet so row-group Range reads occur after initial 64 KiB tail fetch
   const largeV1Bytes = buildParquetFromColumns(
     {
-      c0: Array.from({ length: 500 }, (_, i) => i),
-      c1: Array.from({ length: 500 }, (_, i) => `row-${String(i).padStart(4, '0')}-${'x'.repeat(100)}`),
+      c0: Array.from({ length: 800 }, (_, i) => i),
+      c1: Array.from({ length: 800 }, (_, i) => `row-${String(i).padStart(4, '0')}-${'x'.repeat(100)}`),
     },
     { compression: 'NONE' },
   );
-  assert.ok(largeV1Bytes.byteLength > 40_000);
+  assert.ok(largeV1Bytes.byteLength > 80_000);
 
   let activeBytes = v1Bytes;
   let activeEtag = '"live-etag-v1"';

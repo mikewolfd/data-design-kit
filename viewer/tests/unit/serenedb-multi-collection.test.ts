@@ -629,6 +629,47 @@ test('searchAll fuses CT + FR + SpicyEntities in ONE POST /v1/search with fail-c
             { status: 409 },
           );
         }
+        if (body.collection === 'spicy_entities') {
+          if (body.source_id === 'organizations') {
+            return Response.json({
+              collection: 'spicy_entities',
+              request: body,
+              configVersion: cvSe,
+              hasMore: false,
+              pageLimitReached: false,
+              results: [
+                {
+                  collection: 'spicy_entities',
+                  id: 'organizations:org:epa',
+                  source_id: 'organizations',
+                  member_key: 'org:epa',
+                  title: 'Environmental Protection Agency',
+                  score: '9.8',
+                  // citation_rank/tier MUST be stripped on spicy_entities because cited_reference is not disclosed there
+                  citation_rank: 0,
+                  citation_tier: 'defining',
+                  snippet: { text: 'Environmental Protection Agency', field: 'canonical_name', source_column: 'canonical_name', spans: [[0, 13]] },
+                },
+                {
+                  // Unmapped source inside an admitted collection MUST be dropped fail-closed!
+                  collection: 'spicy_entities',
+                  id: 'unmapped_secret_table:row-9',
+                  source_id: 'unmapped_secret_table',
+                  member_key: 'row-9',
+                  title: 'SHOULD BE DROPPED',
+                },
+              ],
+            });
+          }
+          return Response.json({
+            collection: 'spicy_entities',
+            request: body,
+            configVersion: cvSe,
+            hasMore: false,
+            pageLimitReached: false,
+            results: [],
+          });
+        }
         return Response.json({
           collections: body.collections,
           skippedCollections: [],
@@ -667,28 +708,6 @@ test('searchAll fuses CT + FR + SpicyEntities in ONE POST /v1/search with fail-c
               citation_rank: 2,
               citation_tier: 'amending',
               snippet: { text: 'compliance rule body', field: 'body_text', source_column: 'body_text', spans: [[0, 10]] },
-            },
-            {
-              collection: 'spicy_entities',
-              id: 'organizations:org:epa',
-              source_id: 'organizations',
-              member_key: 'org:epa',
-              title: 'Environmental Protection Agency',
-              score: '9.8',
-              rrf_score: '0.015873',
-              branch_rank: 1,
-              // citation_rank/tier MUST be stripped on spicy_entities because cited_reference is not disclosed there
-              citation_rank: 0,
-              citation_tier: 'defining',
-              snippet: { text: 'Environmental Protection Agency', field: 'canonical_name', source_column: 'canonical_name', spans: [[0, 13]] },
-            },
-            {
-              // Unmapped source inside an admitted collection MUST be dropped fail-closed!
-              collection: 'spicy_entities',
-              id: 'unmapped_secret_table:row-9',
-              source_id: 'unmapped_secret_table',
-              member_key: 'row-9',
-              title: 'SHOULD BE DROPPED',
             },
             {
               // Foreign collection MUST be dropped fail-closed!
@@ -746,32 +765,35 @@ test('searchAll fuses CT + FR + SpicyEntities in ONE POST /v1/search with fail-c
 
   // Verify selective 409 refresh: initial fetch of all 3, then ONLY federal_register refetched on 409!
   assert.deepEqual(catalogRequests.sort(), ['ct', 'federal_register', 'federal_register', 'spicy_entities']);
-  assert.equal(searchPayloads.length, 2);
-  const finalWire = searchPayloads[1];
-  assert.deepEqual(finalWire.collections, ['ct', 'federal_register', 'spicy_entities']);
-  assert.deepEqual(finalWire.configVersions, { ct: cvCt, federal_register: cvFrV2, spicy_entities: cvSe });
+  // Homogeneous collections (ct + federal_register) share ONE federated POST /v1/search (retried once after 409),
+  // while heterogeneous spicy_entities fans out per-source preserving `label` on entity_labels and `canonical_name` on orgs/people!
+  const fedWires = searchPayloads.filter((p) => Array.isArray(p.collections));
+  assert.equal(fedWires.length, 2);
+  const finalWire = fedWires[1];
+  assert.deepEqual(finalWire.collections, ['ct', 'federal_register']);
+  assert.deepEqual(finalWire.configVersions, { ct: cvCt, federal_register: cvFrV2 });
   assert.equal(finalWire.collection_scopes.ct.source_id, 'archive-documents');
   assert.equal(finalWire.collection_scopes.federal_register.source_id, 'federal_register_bodies');
-  // Multi-source spicy_entities omits single source_id and enforces strict fail-closed intersection:
-  // `title` is explicitly authorized on all 3 sources via snippetSourceFields, while source-specific
-  // or withheld columns (`canonical_name`, `label`, `ein_private`) are excluded from collection text scope!
-  assert.equal(finalWire.collection_scopes.spicy_entities.source_id, undefined);
-  assert.deepEqual(finalWire.collection_scopes.spicy_entities.search_fields, {
-    text: [],
-    include_title: true,
-    include_identifiers: false,
-  });
 
-  // Verify fail-closed hit sanitization: 5 raw hits -> 3 admitted hits (2 unmapped/foreign dropped)
+  const seWires = searchPayloads.filter((p) => p.collection === 'spicy_entities');
+  const orgWire = seWires.find((p) => p.source_id === 'organizations');
+  const labelWire = seWires.find((p) => p.source_id === 'entity_labels');
+  const peopleWire = seWires.find((p) => p.source_id === 'people');
+  assert.deepEqual(orgWire?.search_fields, { text: ['canonical_name'], include_title: true, include_identifiers: false });
+  assert.deepEqual(labelWire?.search_fields, { text: ['label'], include_title: true, include_identifiers: false });
+  assert.deepEqual(peopleWire?.search_fields, { text: ['canonical_name'], include_title: true, include_identifiers: false });
+
+  // Verify fail-closed hit sanitization: unmapped/foreign hits dropped, 3 admitted hits fused via RRF
   assert.equal(res.status, 'succeeded');
   assert.equal(res.mode, 'cross_catalog');
   assert.deepEqual(res.catalogIds, ['congressional-tech', 'spicy-regs', 'spicyentities']);
   assert.equal(res.results.length, 3);
 
-  const [ctHit, frHit, seHit] = res.results;
+  const ctHit = res.results.find((h: any) => h.collection === 'ct');
+  const frHit = res.results.find((h: any) => h.collection === 'federal_register');
+  const seHit = res.results.find((h: any) => h.collection === 'spicy_entities');
+  assert.ok(ctHit && frHit && seHit);
   assert.equal(ctHit.collection, 'ct');
-  assert.equal(ctHit.rrf_score, '0.016393');
-  assert.equal(ctHit.branch_rank, 1);
   assert.equal(ctHit.citation_rank, 0);
   assert.equal(ctHit.citation_tier, 'defining');
   assert.deepEqual(ctHit.facets, { committee: ['hsif00'] });
@@ -783,7 +805,6 @@ test('searchAll fuses CT + FR + SpicyEntities in ONE POST /v1/search with fail-c
   assert.deepEqual(frHit.locator.primaryKey, { document_number: '2026-00100', publication_date: '2026-04-01' });
 
   assert.equal(seHit.collection, 'spicy_entities');
-  assert.equal(seHit.rrf_score, '0.015873');
   assert.equal(seHit.citation_rank, undefined);
   assert.equal(seHit.citation_tier, undefined);
   assert.equal(seHit.locator.catalogId, 'spicyentities');
@@ -792,6 +813,7 @@ test('searchAll fuses CT + FR + SpicyEntities in ONE POST /v1/search with fail-c
 
   // Reverse-citation cross-catalog search auto-skips spicyentities when catalogIds === 'all',
   // and refuses 400 when spicyentities is explicitly requested!
+  const beforeCitCount = searchPayloads.length;
   const citRes = (await client.searchAll(
     {
       query: '',
@@ -804,7 +826,7 @@ test('searchAll fuses CT + FR + SpicyEntities in ONE POST /v1/search with fail-c
   assert.deepEqual(citRes.skippedCatalogs, [
     { catalogId: 'spicyentities', collection: 'spicy_entities', reason: 'cited_reference_not_covered' },
   ]);
-  assert.deepEqual(searchPayloads[2].citation_roles, ['defining', 'amending']);
+  assert.deepEqual(searchPayloads[beforeCitCount].citation_roles, ['defining', 'amending']);
 
   await assert.rejects(
     () =>
@@ -960,6 +982,27 @@ test('/api/search (GET & POST) and Edge MCP catalog_search support catalogIds="a
       }
       if (url.pathname === '/v1/search') {
         lastWire = JSON.parse(String(init?.body ?? '{}'));
+        if (lastWire.collection === 'spicy_entities') {
+          return Response.json({
+            collection: 'spicy_entities',
+            request: lastWire,
+            configVersion: cvByCol.spicy_entities,
+            hasMore: false,
+            results:
+              lastWire.source_id === 'organizations'
+                ? [
+                    {
+                      collection: 'spicy_entities',
+                      id: 'organizations:org:1',
+                      source_id: 'organizations',
+                      member_key: 'org:1',
+                      title: 'Clean Grid Org',
+                      score: '9.5',
+                    },
+                  ]
+                : [],
+          });
+        }
         return Response.json({
           collections: lastWire.collections,
           skippedCollections: [],
@@ -968,17 +1011,7 @@ test('/api/search (GET & POST) and Edge MCP catalog_search support catalogIds="a
           configVersion: 'a'.repeat(64),
           configVersions: lastWire.configVersions,
           hasMore: false,
-          results: [
-            {
-              collection: 'spicy_entities',
-              id: 'organizations:org:1',
-              source_id: 'organizations',
-              member_key: 'org:1',
-              title: 'Clean Grid Org',
-              rrf_score: '0.0163',
-              branch_rank: 1,
-            },
-          ],
+          results: [],
         });
       }
       throw new Error(`Unexpected ${url.pathname}`);
@@ -1103,7 +1136,32 @@ test('/api/search (GET & POST) and Edge MCP catalog_search support catalogIds="a
 });
 
 test('searchAll handles server-side skippedCollections omitted from configVersions and drops leaked hits fail-closed', async () => {
-  const { ctSnap, frSnap, seSnap } = buildThreeCatalogFixtures();
+  const { ctSnap, frSnap } = buildThreeCatalogFixtures();
+  // Use a homogeneous 3rd collection so all 3 ride on ONE federated POST /v1/search
+  // and server-side skippedCollections + leaked-hit dropping are exercised directly.
+  const thirdSnap = makeSnapshot({
+    id: 'spicyentities',
+    title: 'SpicyEntities',
+    searchCollection: 'spicy_entities',
+    datasets: [
+      {
+        alias: 'organizations',
+        id: 'urn:se:ds:organizations',
+        props: [{ name: 'org_id' }, { name: 'canonical_name' }],
+        disclosed: ['org_id', 'canonical_name'],
+        keyFields: ['org_id'],
+      },
+    ],
+    searchSourceMap: {
+      organizations: {
+        dataset: 'organizations',
+        keyFields: ['org_id'],
+        keyEncoding: 'raw',
+        directTextFields: ['canonical_name'],
+        snippetSourceFields: { title: ['canonical_name'] },
+      },
+    },
+  });
   const cvByCol: Record<string, string> = {
     ct: '1'.repeat(64),
     federal_register: '2'.repeat(64),
@@ -1120,7 +1178,7 @@ test('searchAll handles server-side skippedCollections omitted from configVersio
           makeMeta(col, cvByCol[col]!, {
             preparedFields:
               col === 'spicy_entities'
-                ? { title: 'title', text: ['canonical_name', 'label'] }
+                ? { title: 'title', text: ['canonical_name'] }
                 : col === 'federal_register'
                   ? { title: 'title', url: 'source_url', text: ['body_text'] }
                   : { title: 'title', text: ['body'] },
@@ -1168,7 +1226,7 @@ test('searchAll handles server-side skippedCollections omitted from configVersio
 
   const res = (await client.searchAll(
     { query: 'clean air', limit: 25, page: 1 },
-    { snapshots: [ctSnap, frSnap, seSnap], explicitCatalogIds: false },
+    { snapshots: [ctSnap, frSnap, thirdSnap], explicitCatalogIds: false },
   )) as any;
 
   assert.equal(searchCalls, 1);
@@ -1772,11 +1830,8 @@ test('ddk-x17g: mixed-collection catalog routes single-catalog search, facets, r
     },
   });
 
-  // Unscoped single-catalog search/facets on multi-source mixed-collection catalog still require dataset selection
-  await assert.rejects(
-    () => client.search({ query: 'broadband' }, { snapshot: spicyRegs }),
-    { code: 'invalid_search_request', status: 400 },
-  );
+  // Unscoped single-catalog facets on multi-source mixed-collection catalog still require dataset selection;
+  // unscoped single-catalog search fans out across all disclosed collections of that catalog (tested below).
   await assert.rejects(
     () => client.facets({ query: 'broadband' }, { snapshot: spicyRegs }),
     { code: 'invalid_search_request', status: 400 },

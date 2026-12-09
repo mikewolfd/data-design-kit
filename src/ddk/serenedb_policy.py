@@ -324,6 +324,12 @@ def validate_catalog_metadata(status: int, data: Any) -> dict[str, Any]:
             if not isinstance(val, list) or not all(nonblank(item) for item in val):
                 raise invalid()
             optional_lists[opt_key] = list(val)
+    query_planner_extra: dict[str, Any] = {}
+    if "queryPlanner" in data:
+        qp = data["queryPlanner"]
+        if qp is not None and not isinstance(qp, str):
+            raise invalid()
+        query_planner_extra["queryPlanner"] = qp.strip() if isinstance(qp, str) and qp.strip() else None
     return {
         **({"collection": data["collection"]} if isinstance(data.get("collection"), str) else {}),
         "configVersion": data["configVersion"],
@@ -332,15 +338,60 @@ def validate_catalog_metadata(status: int, data: Any) -> dict[str, Any]:
         "facetLabels": facet_labels,
         "preparedFields": prepared,
         **optional_lists,
+        **query_planner_extra,
     }
 
 
-def _date_column_allowed(column: str | None, allowed: set[str] | None) -> bool:
-    return column is not None and (allowed is None or column in allowed)
+def is_derived_field_disclosed(
+    column: str | None,
+    allowed: set[str] | None,
+    target: Mapping[str, Any] | None = None,
+) -> bool:
+    if not column:
+        return False
+    if allowed is None:
+        return True
+    derived = (target or {}).get("derivedFieldSources")
+    if isinstance(derived, Mapping) and column in derived:
+        constituents = derived[column]
+        return (
+            isinstance(constituents, (list, tuple))
+            and bool(constituents)
+            and all(isinstance(col, str) and col in allowed for col in constituents)
+        )
+    return column in allowed
+
+
+def is_url_disclosed(
+    allowed: set[str] | None,
+    target: Mapping[str, Any] | None,
+    meta: Mapping[str, Any] | None,
+) -> bool:
+    url_col = ((meta or {}).get("preparedFields") or {}).get("url")
+    if not url_col:
+        return False
+    if allowed is None:
+        return True
+    source_url_field = (target or {}).get("sourceUrlField")
+    if source_url_field:
+        return source_url_field in allowed
+    return is_derived_field_disclosed(url_col, allowed, target)
+
+
+def _date_column_allowed(
+    column: str | None,
+    allowed: set[str] | None,
+    target: Mapping[str, Any] | None = None,
+) -> bool:
+    return column is not None and (allowed is None or is_derived_field_disclosed(column, allowed, target))
 
 
 def _string_list(value):
     return isinstance(value, list) and all(isinstance(item, str) and item.strip() for item in value)
+
+
+def _non_empty_string_list(value):
+    return isinstance(value, list) and bool(value) and all(isinstance(item, str) and item.strip() for item in value)
 
 
 def parse_search_source_target(raw):
@@ -360,6 +411,12 @@ def parse_search_source_target(raw):
         fields = entry["snippetSourceFields"]
         if not isinstance(fields, Mapping) or not all(
             isinstance(name, str) and name.strip() and _string_list(cols) for name, cols in fields.items()
+        ):
+            return None
+    if "derivedFieldSources" in entry:
+        derived = entry["derivedFieldSources"]
+        if not isinstance(derived, Mapping) or not all(
+            isinstance(name, str) and name.strip() and _non_empty_string_list(cols) for name, cols in derived.items()
         ):
             return None
     return entry
@@ -419,6 +476,15 @@ def resolve_effective_search_sources(catalog, audience, registration_map=None):
             }
             for field, cols in (entry.get("snippetSourceFields") or {}).items():
                 merged_snips[field] = list(dict.fromkeys([*(merged_snips.get(field) or ()), *cols]))
+            merged_derived = {
+                k: list(cols)
+                for k, cols in ((previous or {}).get("derivedFieldSources") or {}).items()
+            }
+            for field, cols in (entry.get("derivedFieldSources") or {}).items():
+                clean_field = field.strip()
+                merged_derived[clean_field] = list(
+                    dict.fromkeys([*(merged_derived.get(clean_field) or ()), *(c.strip() for c in cols)])
+                )
             merged_search_col = normalized_search_col or (previous.get("searchCollection") if previous else None)
             merged_source_url = normalized_source_url or (previous.get("sourceUrlField") if previous else None)
             merged_key_fields = entry.get("keyFields") or (previous.get("keyFields") if previous else None)
@@ -452,11 +518,31 @@ def resolve_effective_search_sources(catalog, audience, registration_map=None):
                 merged["directTextFields"] = merged_direct_text
             if merged_snips:
                 merged["snippetSourceFields"] = merged_snips
+            if merged_derived:
+                merged["derivedFieldSources"] = merged_derived
             targets[sid] = merged
     if not explicit and audience == "local":
         targets = {sid: {"dataset": alias} for sid, alias in
                    unique_serenedb_source_ids(dataset["alias"] for dataset in datasets).items()}
     return targets, explicit
+
+
+def _is_explicit_composite_field(prop: Mapping[str, Any] | None) -> bool:
+    if not isinstance(prop, Mapping):
+        return False
+    physical = str(prop.get("physicalType") or "").strip()
+    if re.match(r"^(?:struct|object|map|jsonb?)\b", physical, re.IGNORECASE):
+        return True
+    if (physical.endswith("[]") or re.match(r"^(?:list|array)\b", physical, re.IGNORECASE)) and re.search(
+        r"(?:struct|object|map|jsonb?)\b", physical, re.IGNORECASE
+    ):
+        return True
+    if prop.get("logicalType") == "object" or (isinstance(prop.get("properties"), list) and len(prop["properties"]) > 0):
+        return True
+    items = prop.get("items")
+    if isinstance(items, Mapping) and (defined_column_kind(items) == "composite" or _is_explicit_composite_field(items)):
+        return True
+    return False
 
 
 def _build_catalog_maps(
@@ -470,6 +556,8 @@ def _build_catalog_maps(
             "key_evidence": {},
             "allowed_by_alias": {},
             "allowed_paths_by_alias": {},
+            "defined_kinds_by_alias": {},
+            "explicit_composite_by_alias": {},
             "mapped_source_ids": [],
             "source_targets": {},
         }
@@ -486,6 +574,8 @@ def _build_catalog_maps(
     key_evidence: dict[str, Any] = {}
     allowed_by_alias: dict[str, set[str] | None] = {}
     allowed_paths_by_alias: dict[str, list[list[dict[str, Any]]] | None] = {}
+    defined_kinds_by_alias: dict[str, dict[str, str]] = {}
+    explicit_composite_by_alias: dict[str, set[str]] = {}
     mapped_source_ids: dict[str, None] = {}
     source_targets: dict[str, dict[str, Any]] = {}
 
@@ -527,6 +617,8 @@ def _build_catalog_maps(
         }
         allowed_by_alias[alias] = allowed_set
         allowed_paths_by_alias[alias] = allowed_paths
+        defined_kinds_by_alias[alias] = {prop["name"]: defined_column_kind(prop) for prop in props}
+        explicit_composite_by_alias[alias] = {prop["name"] for prop in props if _is_explicit_composite_field(prop)}
 
         key_evidence[alias] = (ordered_search_key(catalog, alias, schema), _catalog_key_identities(catalog, alias),
                                prop_types if prop_set else None, withheld)
@@ -544,6 +636,8 @@ def _build_catalog_maps(
         "key_evidence": key_evidence,
         "allowed_by_alias": allowed_by_alias,
         "allowed_paths_by_alias": allowed_paths_by_alias,
+        "defined_kinds_by_alias": defined_kinds_by_alias,
+        "explicit_composite_by_alias": explicit_composite_by_alias,
         "mapped_source_ids": list(mapped_source_ids),
         "source_targets": source_targets,
     }
@@ -556,26 +650,47 @@ def _get_allowed(maps, alias, meta=None):
     if not paths or not meta:
         return allowed
 
-    # SpicyEngine registers scalar display fields and dates, and VARCHAR[] filters.
-    # Identifier columns may be scalar or VARCHAR[] and are omitted from filterFields;
-    # require explicit native scalar evidence or an array-level (`each`) grant (Sol 3 / Astra B4).
+    # SpicyEngine registers scalar display/date fields, plus filter/identifier/citation_roles columns
+    # that may be backed by either whole-column disclosed ODCS scalars or scalar-lists (`each`).
+    # Composite, nested, partial, and withheld columns stay strictly fail-closed.
+    defined_kinds = (maps.get("defined_kinds_by_alias") or {}).get(alias) or {}
+    explicit_composite = (maps.get("explicit_composite_by_alias") or {}).get(alias) or set()
     prepared = meta.get("preparedFields") or {}
-    native_kinds = {column: "scalar" for column in (
+    scalar_cols = {column for column in (
         *prepared.get("text", ()), prepared.get("title"), prepared.get("url"),
     ) if column}
-    native_kinds.update((entry["column"], "scalar") for entry in meta.get("dateFields", ()))
+    scalar_cols.update(entry["column"] for entry in meta.get("dateFields", ()) if entry.get("column"))
+    flexible_cols: set[str] = set()
     for entry in meta.get("filterFields", ()):
-        native_kinds[entry["column"]] = "scalar-list"
-        if "expansionColumn" in entry:
-            native_kinds[entry["expansionColumn"]] = "scalar-list"
+        if entry.get("column"):
+            flexible_cols.add(entry["column"])
+        if entry.get("expansionColumn"):
+            flexible_cols.add(entry["expansionColumn"])
     ident_col = prepared.get("identifiers")
-    if isinstance(ident_col, str) and ident_col and ident_col not in native_kinds:
-        native_kinds[ident_col] = "scalar" if prepared.get("identifiersKind") == "scalar" else "scalar-list"
+    if isinstance(ident_col, str) and ident_col:
+        if prepared.get("identifiersKind") == "scalar":
+            scalar_cols.add(ident_col)
+        else:
+            flexible_cols.add(ident_col)
     roles_col = prepared.get("citation_roles")
-    if isinstance(roles_col, str) and roles_col and roles_col not in native_kinds:
-        native_kinds[roles_col] = "scalar-list"
-    for column, kind in native_kinds.items():
-        if column_use(paths, column, kind) == "whole":
+    if isinstance(roles_col, str) and roles_col:
+        flexible_cols.add(roles_col)
+    for column in scalar_cols:
+        if column in flexible_cols:
+            continue
+        if column_use(paths, column, "scalar") == "whole":
+            allowed.add(column)
+        else:
+            allowed.discard(column)
+    for column in flexible_cols:
+        odcs_kind = defined_kinds.get(column, "unknown")
+        whole = False
+        if column not in explicit_composite:
+            if column_use(paths, column, "scalar-list") == "whole":
+                whole = True
+            elif odcs_kind == "scalar" and column_use(paths, column, "scalar") == "whole":
+                whole = True
+        if whole:
             allowed.add(column)
         else:
             allowed.discard(column)
@@ -587,6 +702,7 @@ def _is_single_field_allowed(
     allowed: set[str] | None,
     kind: str,
     meta: Mapping[str, Any],
+    target: Mapping[str, Any] | None = None,
 ) -> bool:
     if allowed is None:
         return True
@@ -596,7 +712,7 @@ def _is_single_field_allowed(
         None,
     )
     if matched and isinstance(matched.get("column"), str) and matched["column"]:
-        return matched["column"] in allowed
+        return is_derived_field_disclosed(matched["column"], allowed, target)
     return False
 
 def _resolve_date_column(field_name: str | None, meta: Mapping[str, Any]) -> str | None:
@@ -606,13 +722,17 @@ def _resolve_date_column(field_name: str | None, meta: Mapping[str, Any]) -> str
         None,
     )
 
-def is_citation_role_disclosed(allowed: set[str] | None, meta: Mapping[str, Any]) -> bool:
+def is_citation_role_disclosed(
+    allowed: set[str] | None,
+    meta: Mapping[str, Any],
+    target: Mapping[str, Any] | None = None,
+) -> bool:
     if allowed is None:
         return True
-    if not _is_single_field_allowed("cited_reference", allowed, "filter", meta):
+    if not _is_single_field_allowed("cited_reference", allowed, "filter", meta, target):
         return False
     roles_col = (meta.get("preparedFields") or {}).get("citation_roles")
-    if isinstance(roles_col, str) and roles_col and roles_col not in allowed:
+    if isinstance(roles_col, str) and roles_col and not is_derived_field_disclosed(roles_col, allowed, target):
         return False
     return True
 
@@ -621,17 +741,18 @@ def validate_predicates_against_allowed(
     request: Mapping[str, Any],
     allowed: set[str] | None,
     meta: Mapping[str, Any],
+    target: Mapping[str, Any] | None = None,
 ) -> None:
     filters_all = normalize_filters_all(request.get("filters_all")) if "filters_all" in request else None
     citation_roles = normalize_citation_roles(request.get("citation_roles")) if "citation_roles" in request else None
     date_field = request.get("date_field")
     if date_field is not None and (meta or allowed is not None) and not _date_column_allowed(
-        _resolve_date_column(date_field, meta), allowed,
+        _resolve_date_column(date_field, meta), allowed, target,
     ):
         raise CatalogError("CATALOG-SEARCH-ARGUMENTS", f"Date field {date_field!r} is not disclosed in this catalog view.")
     if date_field is None and (request["sort"] == "recency" or request.get("date_from") or request.get("date_to")):
         default_date = (meta.get("preparedFields") or {}).get("date_default")
-        if not _date_column_allowed(_resolve_date_column(default_date, meta), allowed):
+        if not _date_column_allowed(_resolve_date_column(default_date, meta), allowed, target):
             raise CatalogError("CATALOG-SEARCH-ARGUMENTS", "Default date field for this request is not disclosed.")
     if allowed is None:
         return
@@ -640,19 +761,19 @@ def validate_predicates_against_allowed(
         for key in raw_filters.keys():
             if key == "source_id":
                 continue
-            if not isinstance(key, str) or not _is_single_field_allowed(key, allowed, "filter", meta):
+            if not isinstance(key, str) or not _is_single_field_allowed(key, allowed, "filter", meta, target):
                 raise CatalogError(
                     "CATALOG-SEARCH-ARGUMENTS",
                     f"Filter field {key!r} is not disclosed in this catalog view.",
                 )
     if filters_all is not None:
         for key in filters_all.keys():
-            if not _is_single_field_allowed(key, allowed, "filter", meta):
+            if not _is_single_field_allowed(key, allowed, "filter", meta, target):
                 raise CatalogError(
                     "CATALOG-SEARCH-ARGUMENTS",
                     f"Filter field {key!r} in filters_all is not disclosed in this catalog view.",
                 )
-    if citation_roles is not None and not is_citation_role_disclosed(allowed, meta):
+    if citation_roles is not None and not is_citation_role_disclosed(allowed, meta, target):
         raise CatalogError(
             "CATALOG-SEARCH-ARGUMENTS",
             "Citation role filtering requires a disclosed cited_reference field in this catalog view.",
@@ -660,7 +781,7 @@ def validate_predicates_against_allowed(
     missing = request.get("missing_filters")
     if isinstance(missing, (list, tuple)):
         for field_name in missing:
-            if not isinstance(field_name, str) or not _is_single_field_allowed(field_name, allowed, "filter", meta):
+            if not isinstance(field_name, str) or not _is_single_field_allowed(field_name, allowed, "filter", meta, target):
                 raise CatalogError(
                     "CATALOG-SEARCH-ARGUMENTS",
                     f"Missing filter field {field_name!r} is not disclosed in this catalog view.",
@@ -670,14 +791,14 @@ def validate_predicates_against_allowed(
         for field in descendants:
             entry = next((f for f in meta.get("filterFields", ()) if field == f["name"]), {})
             expansion = entry.get("expansionColumn")
-            if not isinstance(field, str) or not _is_single_field_allowed(field, allowed, "filter", meta) or (
-                expansion not in allowed
+            if not isinstance(field, str) or not _is_single_field_allowed(field, allowed, "filter", meta, target) or (
+                not is_derived_field_disclosed(expansion, allowed, target)
             ):
                 raise CatalogError("CATALOG-SEARCH-ARGUMENTS", f"Descendant expansion field {field!r} is not disclosed.")
     identifier = request.get("identifier")
     prepared = meta.get("preparedFields")
     if isinstance(identifier, str) and identifier.strip():
-        if (prepared or {}).get("identifiers") not in allowed:
+        if not is_derived_field_disclosed((prepared or {}).get("identifiers"), allowed, target):
             raise CatalogError("CATALOG-SEARCH-ARGUMENTS", "Identifier search field is not disclosed.")
 
 def _resolve_source_filter(
@@ -814,7 +935,7 @@ def public_search_field_scope(allowed, target, meta):
     return {
         "text": [col for col in prepared.get("text", ()) if is_snippet_source_disclosed(col, allowed, target, meta)],
         "include_title": bool(prepared.get("title") and indexed_field_disclosed(prepared["title"], allowed, target, meta)),
-        "include_identifiers": bool(prepared.get("identifiers") and prepared["identifiers"] in allowed),
+        "include_identifiers": bool(prepared.get("identifiers") and is_derived_field_disclosed(prepared["identifiers"], allowed, target)),
     }
 
 
@@ -972,14 +1093,13 @@ def _copy_display_fields(
     title = prepared.get("title")
     if title and indexed_field_disclosed(title, allowed, target, meta) and "title" in raw:
         out["title"] = deepcopy(raw["title"])
-    url_column = prepared.get("url")
-    if url_column and (target.get("sourceUrlField") or url_column) in allowed:
+    if is_url_disclosed(allowed, target, meta):
         for key in ("url", "source_url"):
             if key in raw:
                 out[key] = deepcopy(raw[key])
     default_date = prepared.get("date_default")
     date_column = _resolve_date_column(default_date, meta)
-    if date_column in allowed and "publication_date" in raw:
+    if _date_column_allowed(date_column, allowed, target) and "publication_date" in raw:
         out["publication_date"] = deepcopy(raw["publication_date"])
 
 def sanitize_search_hit(
@@ -997,7 +1117,7 @@ def sanitize_search_hit(
             out["locator"] = locator
         return out
     prepared = meta.get("preparedFields") or {}
-    url_disclosed = bool(prepared.get("url") and (target.get("sourceUrlField") or prepared["url"]) in allowed)
+    url_disclosed = is_url_disclosed(allowed, target, meta)
     source_snippet = raw_hit.get("snippet")
     snip = None
     snippet_proven_disclosed = False
@@ -1043,13 +1163,13 @@ def sanitize_search_hit(
 
     facets = raw_hit.get("facets")
     clean_facets = (
-        {k: deepcopy(v) for k, v in facets.items() if _is_single_field_allowed(k, allowed, "filter", meta)}
+        {k: deepcopy(v) for k, v in facets.items() if _is_single_field_allowed(k, allowed, "filter", meta, target)}
         if isinstance(facets, dict)
         else None
     )
     dates = raw_hit.get("dates")
     clean_dates = (
-        {k: deepcopy(v) for k, v in dates.items() if _is_single_field_allowed(k, allowed, "date", meta)}
+        {k: deepcopy(v) for k, v in dates.items() if _is_single_field_allowed(k, allowed, "date", meta, target)}
         if isinstance(dates, dict)
         else None
     )
@@ -1073,7 +1193,7 @@ def sanitize_search_hit(
         raw_branch_rank = raw_hit.get("branch_rank")
         if isinstance(raw_branch_rank, int) and not isinstance(raw_branch_rank, bool) and raw_branch_rank >= 1:
             keys.append("branch_rank")
-        if is_citation_role_disclosed(allowed, meta):
+        if is_citation_role_disclosed(allowed, meta, target):
             raw_cit_rank = raw_hit.get("citation_rank")
             if isinstance(raw_cit_rank, int) and not isinstance(raw_cit_rank, bool) and 0 <= raw_cit_rank <= 4:
                 keys.append("citation_rank")
@@ -1128,6 +1248,7 @@ def sanitize_search_record(
         out["status"] = "succeeded"
         return out
 
+    eff_allowed = allowed or set()
     safe_out: dict[str, Any] = {"status": "succeeded"}
     keys = ["source_id"]
     if pk_disclosed:
@@ -1136,22 +1257,78 @@ def sanitize_search_record(
     for key in keys:
         if key in raw_data:
             safe_out[key] = deepcopy(raw_data[key])
-    _copy_display_fields(raw_data, safe_out, allowed or set(), target, meta)
-    record_paths = []
+    _copy_display_fields(raw_data, safe_out, eff_allowed, target, meta)
     prepared = meta.get("preparedFields") or {}
+    url_disclosed = is_url_disclosed(eff_allowed, target, meta)
+    default_date_col = _resolve_date_column(prepared.get("date_default"), meta)
+    default_date_allowed = _date_column_allowed(default_date_col, eff_allowed, target)
+    raw_rec = raw_data.get("record")
+    if isinstance(raw_rec, dict):
+        title_col = prepared.get("title")
+        if "title" not in safe_out and title_col and indexed_field_disclosed(title_col, eff_allowed, target, meta):
+            if "title" in raw_rec:
+                safe_out["title"] = deepcopy(raw_rec["title"])
+            elif title_col in raw_rec:
+                safe_out["title"] = deepcopy(raw_rec[title_col])
+        if url_disclosed:
+            for ukey in ("url", "source_url"):
+                if ukey not in safe_out and ukey in raw_rec:
+                    safe_out[ukey] = deepcopy(raw_rec[ukey])
+            url_col = prepared.get("url")
+            if "source_url" not in safe_out and url_col and url_col in raw_rec:
+                safe_out["source_url"] = deepcopy(raw_rec[url_col])
+        if default_date_allowed and default_date_col:
+            if "publication_date" not in safe_out:
+                if "publication_date" in raw_rec:
+                    safe_out["publication_date"] = deepcopy(raw_rec["publication_date"])
+                elif default_date_col in raw_rec:
+                    safe_out["publication_date"] = deepcopy(raw_rec[default_date_col])
+            if default_date_col == "document_date" and "document_date" not in safe_out:
+                if "document_date" in raw_data:
+                    safe_out["document_date"] = deepcopy(raw_data["document_date"])
+                elif "document_date" in raw_rec:
+                    safe_out["document_date"] = deepcopy(raw_rec["document_date"])
+    elif default_date_allowed and default_date_col == "document_date" and "document_date" not in safe_out and "document_date" in raw_data:
+        safe_out["document_date"] = deepcopy(raw_data["document_date"])
+
+    derived_map = target.get("derivedFieldSources") or {}
+    snippet_map = target.get("snippetSourceFields") or {}
+    record_paths = []
     for path in allowed_paths:
         field = path[0]["field"]
         if not pk_disclosed and (field == "member_key" or field in withheld_key_fields):
             continue
-        if field == prepared.get("url") and (target.get("sourceUrlField") or field) not in (allowed or set()):
+        if field == prepared.get("url") and not url_disclosed:
+            continue
+        if field in derived_map and not is_derived_field_disclosed(field, eff_allowed, target):
             continue
         indexed = (field == prepared.get("title") or field in prepared.get("text", ())
-                   or field in (target.get("snippetSourceFields") or {}))
-        if not indexed or indexed_field_disclosed(field, allowed or set(), target, meta):
+                   or field in snippet_map)
+        if not indexed or indexed_field_disclosed(field, eff_allowed, target, meta):
             record_paths.append(path)
+    allowed_path_top_fields = {path[0]["field"] for path in allowed_paths if path and isinstance(path[0].get("field"), str)}
+
+    def can_admit_prepared_key(field: str) -> bool:
+        if field in allowed_path_top_fields:
+            return False
+        if not pk_disclosed and (field == "member_key" or field in withheld_key_fields):
+            return False
+        if field in snippet_map and indexed_field_disclosed(field, eff_allowed, target, meta):
+            return True
+        if field in derived_map and is_derived_field_disclosed(field, eff_allowed, target):
+            return True
+        if field == prepared.get("url") and url_disclosed:
+            return True
+        return False
+
     for key in ("record", "values"):
         if isinstance(raw_data.get(key), dict):
             projected = project_record_by_field_paths(raw_data[key], record_paths)
+            for field, val in raw_data[key].items():
+                if field in projected:
+                    continue
+                if isinstance(field, str) and can_admit_prepared_key(field):
+                    projected[field] = deepcopy(val)
             if pk_disclosed:
                 safe_out[key] = projected
             else:
@@ -1197,12 +1374,12 @@ def sanitize_search_results(raw_results, source_id, target_alias, maps, scoped, 
 MAX_FACET_FIELDS = 16
 
 
-def admitted_facet_fields(request, explicit_field, allowed, meta):
+def admitted_facet_fields(request, explicit_field, allowed, meta, target=None):
     def facet_allowed(field: str) -> bool:
         kind = "date" if any(
             field == entry["name"] for entry in meta.get("dateFields", ())
         ) else "filter"
-        return _is_single_field_allowed(field, allowed, kind, meta)
+        return _is_single_field_allowed(field, allowed, kind, meta, target)
 
     if explicit_field:
         if not facet_allowed(explicit_field):
@@ -1251,3 +1428,185 @@ def project_search_record(data, scope, key, meta):
     )
 
     return sanitize_search_record(data, sid, mk, allowed, allowed_paths, target, pk_disclosed, withheld_key_fields, locator, meta)
+
+
+_RAW_BOOLEAN_SYNTAX_RE = re.compile(r"\b(?:AND|OR|NOT)\b")
+
+
+def _strip_quoted_phrases(query: str) -> str | None:
+    out: list[str] = []
+    in_straight = False
+    curly_depth = 0
+    for ch in query:
+        if ch == '"' and curly_depth == 0:
+            in_straight = not in_straight
+            out.append(" ")
+            continue
+        if ch == "\u201c" and not in_straight:
+            curly_depth += 1
+            out.append(" ")
+            continue
+        if ch == "\u201d" and not in_straight:
+            if curly_depth == 0:
+                return None
+            curly_depth -= 1
+            out.append(" ")
+            continue
+        if not in_straight and curly_depth == 0:
+            out.append(ch)
+    if in_straight or curly_depth != 0:
+        return None
+    return "".join(out)
+
+
+def should_attempt_interpreted_search(
+    request: Mapping[str, Any],
+    meta: Mapping[str, Any] | None,
+) -> bool:
+    if request.get("searchMode") in ("literal", "identifier"):
+        return False
+    qp = (meta or {}).get("queryPlanner")
+    if not isinstance(qp, str) or not qp.strip():
+        return False
+    ident = request.get("identifier")
+    if isinstance(ident, str) and ident.strip():
+        return False
+    raw_q = request.get("query")
+    if not isinstance(raw_q, str) or not raw_q.strip():
+        return False
+    outside = _strip_quoted_phrases(raw_q.strip())
+    if outside is None or _RAW_BOOLEAN_SYNTAX_RE.search(outside):
+        return False
+    return True
+
+
+def build_interpreted_wire_payload(
+    base_wire: Mapping[str, Any],
+    request: Mapping[str, Any],
+) -> dict[str, Any]:
+    wire = deepcopy(dict(base_wire))
+    raw_matching = request.get("matching")
+    if raw_matching is None or (isinstance(raw_matching, str) and not raw_matching.strip()):
+        wire.pop("matching", None)
+    return wire
+
+
+def is_interpreted_response_disclosed(
+    executed_request: Any,
+    allowed: set[str] | None,
+    target: Mapping[str, Any] | None,
+    meta: Mapping[str, Any],
+    expected_search_fields: Mapping[str, Any] | None,
+    expected_source_id: str | None = None,
+) -> bool:
+    if allowed is None:
+        return True
+    if not isinstance(executed_request, Mapping):
+        return False
+    if expected_search_fields is not None and not search_field_scopes_match(
+        expected_search_fields, executed_request.get("search_fields"),
+    ):
+        return False
+    if expected_source_id and executed_request.get("source_id") != expected_source_id:
+        return False
+    try:
+        normalized = {**dict(executed_request), "sort": normalize_search_sort(executed_request.get("sort"))}
+        validate_predicates_against_allowed(normalized, allowed, meta, target)
+        return True
+    except CatalogError:
+        return False
+
+
+def fuse_branch_search_results(
+    branches: list[tuple[list[dict[str, Any]], float]],
+    *,
+    limit: int,
+    page: int,
+    sort: str = "relevance",
+    date_field: str | None = None,
+    rrf_k: int = 60,
+) -> tuple[list[dict[str, Any]], bool]:
+    by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for hits, raw_weight in branches:
+        weight = raw_weight if isinstance(raw_weight, (int, float)) and math.isfinite(raw_weight) and raw_weight > 0 else 1.0
+        for idx, hit in enumerate(hits):
+            col = hit.get("collection") if isinstance(hit.get("collection"), str) else ""
+            sid = hit.get("source_id") if isinstance(hit.get("source_id"), str) else ""
+            mk = hit.get("member_key") if isinstance(hit.get("member_key"), str) else str(hit.get("id", idx))
+            key = (col, sid, mk)
+            raw_rank = hit.get("branch_rank")
+            rank = raw_rank if isinstance(raw_rank, int) and not isinstance(raw_rank, bool) and raw_rank >= 1 else idx + 1
+            raw_rrf = hit.get("rrf_score")
+            pre_rrf = None
+            if isinstance(raw_rrf, (int, float)) and not isinstance(raw_rrf, bool) and math.isfinite(raw_rrf):
+                pre_rrf = float(raw_rrf)
+            elif isinstance(raw_rrf, str) and raw_rrf.strip():
+                try:
+                    val = float(raw_rrf)
+                    if math.isfinite(val):
+                        pre_rrf = val
+                except ValueError:
+                    pass
+            contrib = pre_rrf if pre_rrf is not None else weight / (rrf_k + rank)
+            raw_score = hit.get("score")
+            num_score = float("-inf")
+            if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool) and math.isfinite(raw_score):
+                num_score = float(raw_score)
+            elif isinstance(raw_score, str) and raw_score.strip():
+                try:
+                    val = float(raw_score)
+                    if math.isfinite(val):
+                        num_score = val
+                except ValueError:
+                    pass
+            dates_obj = hit.get("dates") if isinstance(hit.get("dates"), Mapping) else {}
+            raw_date = ""
+            if date_field and isinstance(dates_obj.get(date_field), str):
+                raw_date = dates_obj[date_field]
+            elif isinstance(hit.get("publication_date"), str):
+                raw_date = hit["publication_date"]
+            else:
+                for val in dates_obj.values():
+                    if isinstance(val, str):
+                        raw_date = val
+                        break
+            score_verified = "score" in hit or "rrf_score" in hit
+            enriched = dict(hit)
+            if score_verified and "branch_rank" not in enriched:
+                enriched["branch_rank"] = rank
+            prev = by_key.get(key)
+            if prev is not None:
+                prev["rrf"] += contrib
+                if rank < prev["rank"]:
+                    prev["rank"] = rank
+                if num_score > prev["score"]:
+                    prev["score"] = num_score
+                if raw_date > prev["date"]:
+                    prev["date"] = raw_date
+            else:
+                by_key[key] = {
+                    "hit": enriched,
+                    "rrf": contrib,
+                    "rank": rank,
+                    "score": num_score,
+                    "date": raw_date,
+                    "key": key,
+                }
+
+    def sort_key(entry: dict[str, Any]):
+        if sort == "recency":
+            has_date = 0 if entry["date"] else 1
+            # Invert date via tuple with descending marker using negative code points
+            inv_date = tuple(-ord(ch) for ch in entry["date"]) if entry["date"] else ()
+            return (has_date, inv_date, -entry["rrf"], entry["rank"], -entry["score"], entry["key"])
+        return (-entry["rrf"], entry["rank"], -entry["score"], entry["key"])
+
+    ordered = sorted(by_key.values(), key=sort_key)
+    start = (page - 1) * limit
+    page_items = []
+    for entry in ordered[start : start + limit]:
+        out_hit = dict(entry["hit"])
+        if ("score" in out_hit or "rrf_score" in out_hit) and "rrf_score" not in out_hit:
+            out_hit["rrf_score"] = f"{entry['rrf']:.6f}"
+        page_items.append(out_hit)
+    return page_items, len(ordered) > start + len(page_items)

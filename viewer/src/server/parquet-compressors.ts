@@ -3,7 +3,9 @@ import type { Compressors } from 'hyparquet';
 import { compressors } from 'hyparquet-compressors';
 import { ViewerError } from './shared';
 
-export const MAX_PAGE_BYTES = 8 * 1024 * 1024;
+// 32 MiB accommodates wide-text pages (e.g. hearing transcripts) while still
+// bounding single-page and cumulative ZSTD frame memory safely inside Workers' 128 MiB RAM.
+export const MAX_PAGE_BYTES = 32 * 1024 * 1024;
 
 function zstdBudget(): never {
   throw new ViewerError('remote_budget', 'Parquet ZSTD page exceeds the bounded read budget.', 413);

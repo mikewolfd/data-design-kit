@@ -18,11 +18,12 @@ type ReadRange = (start: number, length: number) => Promise<Uint8Array>;
 
 // Bound both codec output and per-entry allocations (RLE can encode many
 // values in very few bytes). Track retained values across the entire request.
-const MAX_PAGE_VALUES = 256 * 1024;
-const MAX_INFLATED_BYTES = 64 * 1024 * 1024;
-const MAX_WINDOW_BYTES = 8 * 1024 * 1024;
+export const MAX_PAGE_VALUES = 2 * 1024 * 1024;
+export const MAX_INFLATED_BYTES = 96 * 1024 * 1024;
+export const MAX_WINDOW_BYTES = 48 * 1024 * 1024;
 const MAX_HEADER_BYTES = 64 * 1024;
 const PARALLEL_LEAVES = 6;
+const LARGE_LEAF_UNCOMPRESSED_BYTES = 4 * 1024 * 1024;
 const SMALL_PAGE_RANGE = 512 * 1024;
 
 function budget(unit: string): never {
@@ -96,15 +97,19 @@ async function readHeader(read: ReadRange, start: number, end: number, initial: 
   }
 }
 
-function readLevel(cursor: DataReader, max: number, count: number, length?: number): number[] {
-  if (!max) return [];
-  // A typed array also prevents corrupt RLE runs from growing the level buffer.
-  const levels = new Uint32Array(count);
+type LevelArray = Uint8Array | Uint32Array;
+const EMPTY_LEVELS = new Uint8Array(0);
+
+function readLevel(cursor: DataReader, max: number, count: number, length?: number): LevelArray {
+  if (!max) return EMPTY_LEVELS;
+  // Compact typed array prevents corrupt RLE runs from growing the buffer and
+  // avoids boxing up to 2M level entries into JS arrays on high-row pages.
+  const levels: LevelArray = max <= 255 ? new Uint8Array(count) : new Uint32Array(count);
   readRleBitPackedHybrid(cursor, 32 - Math.clz32(max), levels, length);
-  return Array.from(levels);
+  return levels;
 }
 
-function selectEntries(repetitions: number[], count: number, firstRow: number, start: number, end: number) {
+function selectEntries(repetitions: LevelArray, count: number, firstRow: number, start: number, end: number) {
   if (!repetitions.length) {
     return {
       from: Math.max(0, Math.min(count, start - firstRow)),
@@ -124,7 +129,7 @@ function selectEntries(repetitions: number[], count: number, firstRow: number, s
   return { from, to: count, nextRow, done: false };
 }
 
-function selectValues(definitions: number[], max: number, from: number, to: number, count: number) {
+function selectValues(definitions: LevelArray, max: number, from: number, to: number, count: number) {
   if (!definitions.length) return { first: from, last: to, values: count };
   let values = 0;
   let first = 0;
@@ -334,8 +339,10 @@ async function readLeaf(
         decoded = convert(decoded, decoder);
       }
 
+      const defSlice = definitions.length ? Array.from(definitions.subarray(selected.from, selected.to)) : [];
+      const repSlice = repetitions.length ? Array.from(repetitions.subarray(selected.from, selected.to)) : [];
       const assembled = assembleLists(
-        output, definitions.slice(selected.from, selected.to), repetitions.slice(selected.from, selected.to),
+        output, defSlice, repSlice,
         decoded, decoder.schemaPath,
       );
       if (assembled !== output) {
@@ -362,9 +369,23 @@ export async function readParquetWindow(
       return root !== undefined && requested.has(root);
     });
     const data = new Map<string, DecodedArray>();
-    for (let i = 0; i < leaves.length; i += PARALLEL_LEAVES) {
-      const columns = leaves.slice(i, i + PARALLEL_LEAVES);
-      const ranges = coalesceByteRanges(columns.flatMap(pageRange), 0, SMALL_PAGE_RANGE);
+    // Partition leaves so small columns run in parallel batches while large-uncompressed
+    // columns (> 4 MiB, e.g. wide transcript text) decode one at a time to bound peak Workers RAM.
+    const smallLeaves = leaves.filter(
+      (col) => Number(col.meta_data?.total_uncompressed_size ?? 0) <= LARGE_LEAF_UNCOMPRESSED_BYTES,
+    );
+    const largeLeaves = leaves.filter(
+      (col) => Number(col.meta_data?.total_uncompressed_size ?? 0) > LARGE_LEAF_UNCOMPRESSED_BYTES,
+    );
+    const leafBatches: ColumnChunk[][] = [];
+    for (let i = 0; i < smallLeaves.length; i += PARALLEL_LEAVES) {
+      leafBatches.push(smallLeaves.slice(i, i + PARALLEL_LEAVES));
+    }
+    for (const largeLeaf of largeLeaves) {
+      leafBatches.push([largeLeaf]);
+    }
+    for (const batchCols of leafBatches) {
+      const ranges = coalesceByteRanges(batchCols.flatMap(pageRange), 0, SMALL_PAGE_RANGE);
       let remaining = remainingFetchBytes();
       const prefetch = ranges.filter(({ startByte, endByte }) => {
         const length = endByte - startByte;
@@ -380,7 +401,7 @@ export async function readParquetWindow(
         return span ? Promise.resolve(span.bytes.subarray(start - span.startByte, start - span.startByte + length))
           : read(start, length);
       };
-      const batch = await Promise.allSettled(columns.map(async (column) => {
+      const batch = await Promise.allSettled(batchCols.map(async (column) => {
         const { path_in_schema: pathInSchema, codec, type } = column.meta_data!;
         const schemaPath = getTreePath(tree, pathInSchema);
         const element = schemaPath.at(-1)!.element;

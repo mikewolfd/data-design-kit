@@ -4,7 +4,7 @@ import { constants, zstdCompressSync } from 'node:zlib';
 import { Decompress } from 'fzstd';
 import { parquetReadObjects, parquetSchema, type FileMetaData } from 'hyparquet';
 import { compressors } from 'hyparquet-compressors';
-import { parquetCompressors } from '../../src/server/parquet-compressors';
+import { MAX_PAGE_BYTES, parquetCompressors } from '../../src/server/parquet-compressors';
 import { ParquetWindowBudget, readParquetWindow } from '../../src/server/parquet-window';
 import { ViewerError } from '../../src/server/shared';
 
@@ -163,7 +163,7 @@ test('a chunk over 512 KiB reads only the pages needed for the window', async ()
 
 for (const version of [1, 2] as const) {
   test(`a V${version} page over the uncompressed budget is refused before codec expansion`, async () => {
-    const { window, telemetry } = fixture([page(version, [0], [2], [1], 9 * 1024 * 1024)]);
+    const { window, telemetry } = fixture([page(version, [0], [2], [1], MAX_PAGE_BYTES + 1024 * 1024)]);
     await assert.rejects(window(0, 1), { code: 'remote_budget', status: 413 });
     assert.equal(telemetry.uncompressedPageBytes, 0);
   });
@@ -213,8 +213,9 @@ test('the ZSTD codec bounds concatenated, unknown-size, and large-window frames'
 });
 
 test('a Parquet page over the cumulative ZSTD window budget is refused before decoding', async (t) => {
-  // An empty standard frame with no content size, an 8 MiB window and an empty last block.
-  const emptyFrame = Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0, 0x68, 1, 0, 0]);
+  // An empty standard frame with no content size, a 32 MiB window (0x78) and an empty last block:
+  // 3 frames => 96 MiB cumulative window > 2 * MAX_PAGE_BYTES (64 MiB).
+  const emptyFrame = Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0, 0x78, 1, 0, 0]);
   const raw = Buffer.concat([i32(2), Buffer.from([2, 1]), i32(42)]);
   const body = Buffer.concat([emptyFrame, emptyFrame, emptyFrame, zstdCompressSync(raw)]);
   const page = pageBytes(0, raw.length, body, [0x2c, 0x15, 2, 0x15, 0, 0x15, 6, 0x15, 6]);

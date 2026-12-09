@@ -1567,7 +1567,9 @@ test('public SereneDB hits and records disclose mapped roles, exact nested paths
       });
     },
   });
-  await assert.rejects(() => client.search({}, { snapshot }), { code: 'invalid_search_request' });
+  // Unscoped facets on multi-source catalog still requires dataset selection before any transport call;
+  // unscoped search without dataset now fans out across disclosed sources (Req 4).
+  await assert.rejects(() => client.facets({}, { snapshot }), { code: 'invalid_search_request' });
   assert.deepEqual(calls, []);
   const { results } = await client.search({ dataset: 'docs' }, { snapshot }) as any;
   assert.deepEqual(calls, ['/v1/catalogs', '/v1/search']);
@@ -1766,23 +1768,31 @@ function roundFourFixtures() {
   ], { encoding: 'utf8', maxBuffer: 2 * 1024 * 1024 }));
 }
 
-test('native array facet and expansion columns require element grants', async () => {
+test('native array facet and expansion columns require element grants while scalar filters survive whole-column grants', async () => {
   const snapshot = roundThreeSearchSnapshot();
   const assembly = (snapshot.catalog.extensions as any)['urn:ddk:catalog:assembly'];
   snapshot.definitions.docs!.properties!.push(
-    { name: 'tags', logicalType: 'string' }, { name: 'descendants', logicalType: 'string' });
+    { name: 'tags', logicalType: 'array', items: { name: 'item', logicalType: 'string' } },
+    { name: 'descendants', logicalType: 'array', items: { name: 'item', logicalType: 'string' } },
+    { name: 'office', logicalType: 'string' },
+  );
   const paths = assembly.disclosedDefinitionPaths.docs;
-  paths.push([{ field: 'tags' }], [{ field: 'descendants' }]);
+  paths.push([{ field: 'tags' }], [{ field: 'descendants' }], [{ field: 'office' }]);
   const metadata = wireMetadata({
-    filterFields: [{ name: 'tag', column: 'tags', expansionColumn: 'descendants' }],
+    filterFields: [
+      { name: 'tag', column: 'tags', expansionColumn: 'descendants' },
+      { name: 'office', column: 'office' },
+    ],
   });
   const client = new SereneDbSearchClient({
     baseUrl: 'https://search.example',
     fetchImpl: async (url) => String(url).endsWith('/v1/catalogs') ? Response.json(metadata)
       : Response.json({ configVersion: metadata.configVersion, values: [{ value: 'one' }],
-        results: [{ source_id: 'primary', facets: { tag: ['one'] } }] }),
+        results: [{ source_id: 'primary', facets: { tag: ['one'], office: ['SENATE'] } }] }),
   });
-  assert.deepEqual((await client.search({ dataset: 'docs' }, { snapshot }) as any).results[0].facets, {});
+  // Array column without {each: true} is stripped, while whole-column disclosed scalar 'office' survives!
+  assert.deepEqual((await client.search({ dataset: 'docs' }, { snapshot }) as any).results[0].facets, { office: ['SENATE'] });
+  assert.deepEqual((await client.facets({ dataset: 'docs', field: 'office' }, { snapshot })).values, [{ value: 'one' }]);
   await assert.rejects(client.search({ dataset: 'docs', filters: { tag: ['one'] } }, { snapshot }),
     { code: 'invalid_search_request' });
   await assert.rejects(client.facets({ dataset: 'docs', field: 'tag' }, { snapshot }),

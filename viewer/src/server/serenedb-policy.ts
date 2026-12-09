@@ -272,6 +272,7 @@ export type SereneDbCatalogMeta = {
   citedReferenceCoverage?: string[];
   citedReferenceKinds?: string[];
   citationRoles?: string[];
+  queryPlanner?: string | null;
 };
 
 export function validateCatalogMetadata(status: number, data: any): SereneDbCatalogMeta {
@@ -330,6 +331,10 @@ export function validateCatalogMetadata(status: number, data: any): SereneDbCata
   const citedReferenceCoverage = optionalStringArray('citedReferenceCoverage');
   const citedReferenceKinds = optionalStringArray('citedReferenceKinds');
   const citationRoles = optionalStringArray('citationRoles');
+  if ('queryPlanner' in data && data.queryPlanner !== undefined && data.queryPlanner !== null && typeof data.queryPlanner !== 'string') {
+    throw invalid();
+  }
+  const queryPlanner = typeof data.queryPlanner === 'string' && data.queryPlanner.trim() ? data.queryPlanner.trim() : data.queryPlanner === null ? null : undefined;
   return {
     ...(typeof data.collection === 'string' ? { collection: data.collection } : {}),
     configVersion: data.configVersion,
@@ -340,11 +345,43 @@ export function validateCatalogMetadata(status: number, data: any): SereneDbCata
     ...(citedReferenceCoverage !== undefined ? { citedReferenceCoverage } : {}),
     ...(citedReferenceKinds !== undefined ? { citedReferenceKinds } : {}),
     ...(citationRoles !== undefined ? { citationRoles } : {}),
+    ...(queryPlanner !== undefined ? { queryPlanner } : {}),
   };
 }
 
-function dateColumnAllowed(column: string | undefined, allowed: Set<string> | null): boolean {
-  return column !== undefined && (allowed === null || allowed.has(column));
+export function isDerivedFieldDisclosed(
+  column: string | null | undefined,
+  allowed: Set<string> | null,
+  target?: SearchSourceMapTarget,
+): boolean {
+  if (!column) return false;
+  if (allowed === null) return true;
+  const derived = target?.derivedFieldSources;
+  if (derived && Object.hasOwn(derived, column)) {
+    const constituents = derived[column];
+    return Array.isArray(constituents) && constituents.length > 0 && constituents.every((col) => allowed.has(col));
+  }
+  return allowed.has(column);
+}
+
+export function isUrlDisclosed(
+  allowed: Set<string> | null,
+  target: SearchSourceMapTarget | undefined,
+  meta: SereneDbCatalogMeta | undefined,
+): boolean {
+  const urlCol = meta?.preparedFields.url;
+  if (!urlCol) return false;
+  if (allowed === null) return true;
+  if (target?.sourceUrlField) return allowed.has(target.sourceUrlField);
+  return isDerivedFieldDisclosed(urlCol, allowed, target);
+}
+
+function dateColumnAllowed(
+  column: string | undefined,
+  allowed: Set<string> | null,
+  target?: SearchSourceMapTarget,
+): boolean {
+  return column !== undefined && (allowed === null || isDerivedFieldDisclosed(column, allowed, target));
 }
 
 export function scopedCatalogMetadata(
@@ -358,43 +395,49 @@ export function scopedCatalogMetadata(
   const activeSourceIds = sourceIds
     ? [...new Set(sourceIds)].filter((sid) => mappedSourceIds.has(sid))
     : [...mappedSourceIds];
-  const allowedByAlias = new Map<string, Set<string> | null>();
-  for (const sid of activeSourceIds) {
-    const alias = sourceToAlias.get(sid);
-    if (alias && !allowedByAlias.has(alias)) {
-      allowedByAlias.set(alias, getAllowed(maps, alias, meta));
-    }
-  }
-  if (allowedByAlias.size === 0) {
+  const activeEntries = activeSourceIds
+    .map((sid) => {
+      const alias = sourceToAlias.get(sid);
+      if (!alias) return undefined;
+      return {
+        sourceId: sid,
+        alias,
+        allowed: getAllowed(maps, alias, meta),
+        target: maps.sourceTargets.get(sid),
+      };
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== undefined);
+  if (activeEntries.length === 0) {
     throw new SearchServiceError(
       'search_not_indexed',
       `Catalog '${snapshot.id}' does not map any disclosed dataset to SereneDB.`,
       400,
     );
   }
-  const unionDisclosed = new Set<string>();
-  let anyUnrestricted = false;
-  for (const cols of allowedByAlias.values()) {
-    if (cols === null) {
-      anyUnrestricted = true;
-    } else {
-      for (const c of cols) unionDisclosed.add(c);
-    }
-  }
   const dateColumn = resolveDateColumn(meta.preparedFields.date_default, meta);
-  const recencySources = dateColumn ? activeSourceIds.filter((sourceId) => {
-    const allowed = getAllowed(maps, sourceToAlias.get(sourceId), meta);
-    return allowed === null || allowed.has(dateColumn);
-  }) : [];
+  const recencySources = dateColumn
+    ? activeEntries
+        .filter(({ allowed, target }) => allowed === null || isDerivedFieldDisclosed(dateColumn, allowed, target))
+        .map(({ sourceId }) => sourceId)
+    : [];
   const idColumn = meta.preparedFields.identifiers;
-  const identifierSources = idColumn ? activeSourceIds.filter((sourceId) => {
-    const allowed = getAllowed(maps, sourceToAlias.get(sourceId), meta);
-    return allowed === null || allowed.has(idColumn);
-  }) : [];
+  const identifierSources = idColumn
+    ? activeEntries
+        .filter(({ allowed, target }) => allowed === null || isDerivedFieldDisclosed(idColumn, allowed, target))
+        .map(({ sourceId }) => sourceId)
+    : [];
   const isFieldAllowed = (f: { name: string; column?: string; expansionColumn?: string }) =>
-    anyUnrestricted ||
-    ((f.column !== undefined && unionDisclosed.has(f.column)) &&
-      (!f.expansionColumn || unionDisclosed.has(f.expansionColumn)));
+    activeEntries.some(({ allowed, target }) =>
+      allowed === null ||
+      (isDerivedFieldDisclosed(f.column, allowed, target) &&
+        (!f.expansionColumn || isDerivedFieldDisclosed(f.expansionColumn, allowed, target))),
+    );
+  const citedRefDisclosed = activeEntries.some(({ allowed, target }) =>
+    isSingleFieldAllowed('cited_reference', allowed, 'filter', meta, target),
+  );
+  const citationRolesDisclosed = activeEntries.some(({ allowed, target }) =>
+    isCitationRoleDisclosed(allowed, meta, target),
+  );
   return {
     status: 'ok',
     catalogId: snapshot.id,
@@ -410,6 +453,12 @@ export function scopedCatalogMetadata(
       name: f.name,
       ...(f.label ? { label: f.label } : {}),
     })),
+    ...(citedRefDisclosed && meta.citedReferenceKinds?.length
+      ? { citedReferenceKinds: [...meta.citedReferenceKinds] }
+      : {}),
+    ...(citationRolesDisclosed && meta.citationRoles?.length
+      ? { citationRoles: [...meta.citationRoles] }
+      : {}),
   };
 }
 
@@ -445,6 +494,20 @@ export function resolveSourceFilter(
   return { cleanFilters, effectiveSourceId: datasetSourceId ?? filterSourceId };
 }
 
+function isExplicitCompositeField(field?: Partial<CatalogField>): boolean {
+  if (!field) return false;
+  const physical = (field.physicalType ?? '').trim();
+  if (/^(?:struct|object|map|jsonb?)\b/i.test(physical)) return true;
+  if ((/\[\]$/.test(physical) || /^(?:list|array)\b/i.test(physical)) && /(?:struct|object|map|jsonb?)\b/i.test(physical)) {
+    return true;
+  }
+  if (field.logicalType === 'object' || (Array.isArray(field.properties) && field.properties.length > 0)) return true;
+  if (field.items && (definedColumnKind(field.items) === 'composite' || isExplicitCompositeField(field.items))) {
+    return true;
+  }
+  return false;
+}
+
 export function getAllowed(
   maps: SearchCatalogMaps,
   alias: string | undefined,
@@ -455,27 +518,46 @@ export function getAllowed(
   const allowed = new Set(alias ? maps.allowedByAlias.get(alias) : undefined);
   if (!paths || !meta) return allowed;
 
-  // SpicyEngine registers scalar display fields and dates, and VARCHAR[] filters.
-  // Identifier columns may be scalar or VARCHAR[] and are omitted from filterFields;
-  // require explicit native scalar evidence or an array-level (`each`) grant (Sol 3 / Astra B4).
-  const nativeKinds = new Map<string, ColumnKind>();
+  // SpicyEngine registers scalar display/date fields, plus filter/identifier/citation_roles columns
+  // that may be backed by either whole-column disclosed ODCS scalars or scalar-lists (`each`).
+  // Composite structs/objects/maps/JSON, nested, partial, and withheld columns stay strictly fail-closed.
+  const definedKinds = alias ? maps.definedKindsByAlias.get(alias) : undefined;
+  const propsByCol = alias ? maps.keyEvidence.get(alias)?.props : undefined;
+  const scalarCols = new Set<string>();
+  const flexibleCols = new Set<string>();
   const { text, title, url, identifiers } = meta.preparedFields;
-  for (const column of [...text, title, url]) if (column) nativeKinds.set(column, 'scalar');
-  for (const { column } of meta.dateFields) if (column) nativeKinds.set(column, 'scalar');
+  for (const column of [...text, title, url]) if (column) scalarCols.add(column);
+  for (const { column } of meta.dateFields) if (column) scalarCols.add(column);
   for (const { column, expansionColumn } of meta.filterFields) {
-    if (column) nativeKinds.set(column, 'scalar-list');
-    if (expansionColumn) nativeKinds.set(expansionColumn, 'scalar-list');
+    if (column) flexibleCols.add(column);
+    if (expansionColumn) flexibleCols.add(expansionColumn);
   }
-  if (identifiers && !nativeKinds.has(identifiers)) {
+  if (identifiers) {
     const idKind = (meta.preparedFields as Record<string, unknown>).identifiersKind;
-    nativeKinds.set(identifiers, idKind === 'scalar' ? 'scalar' : 'scalar-list');
+    if (idKind === 'scalar') scalarCols.add(identifiers);
+    else flexibleCols.add(identifiers);
   }
   const citationRolesCol = meta.preparedFields.citation_roles;
-  if (typeof citationRolesCol === 'string' && citationRolesCol && !nativeKinds.has(citationRolesCol)) {
-    nativeKinds.set(citationRolesCol, 'scalar-list');
+  if (typeof citationRolesCol === 'string' && citationRolesCol) {
+    flexibleCols.add(citationRolesCol);
   }
-  for (const [column, kind] of nativeKinds) {
-    if (columnUse(paths, column, kind) === 'whole') allowed.add(column);
+  for (const column of scalarCols) {
+    if (flexibleCols.has(column)) continue;
+    if (columnUse(paths, column, 'scalar') === 'whole') allowed.add(column);
+    else allowed.delete(column);
+  }
+  for (const column of flexibleCols) {
+    const prop = propsByCol?.get(column);
+    const odcsKind = definedKinds?.get(column) ?? 'unknown';
+    let whole = false;
+    if (!isExplicitCompositeField(prop)) {
+      if (columnUse(paths, column, 'scalar-list') === 'whole') {
+        whole = true;
+      } else if (odcsKind === 'scalar' && columnUse(paths, column, 'scalar') === 'whole') {
+        whole = true;
+      }
+    }
+    if (whole) allowed.add(column);
     else allowed.delete(column);
   }
   return allowed;
@@ -490,21 +572,23 @@ export function isSingleFieldAllowed(
   allowed: Set<string> | null,
   kind: 'filter' | 'date',
   catalogMeta?: SereneDbCatalogMeta,
+  target?: SearchSourceMapTarget,
 ): boolean {
   if (allowed === null) return true;
   const fields = kind === 'date' ? catalogMeta?.dateFields : catalogMeta?.filterFields;
   const column = fields?.find((f) => f.name === fieldName)?.column;
-  return column !== undefined && allowed.has(column);
+  return column !== undefined && isDerivedFieldDisclosed(column, allowed, target);
 }
 
 export function isCitationRoleDisclosed(
   allowed: Set<string> | null,
   meta?: SereneDbCatalogMeta,
+  target?: SearchSourceMapTarget,
 ): boolean {
   if (allowed === null) return true;
-  if (!isSingleFieldAllowed('cited_reference', allowed, 'filter', meta)) return false;
+  if (!isSingleFieldAllowed('cited_reference', allowed, 'filter', meta, target)) return false;
   const rolesCol = meta?.preparedFields?.citation_roles;
-  if (typeof rolesCol === 'string' && rolesCol && !allowed.has(rolesCol)) return false;
+  if (typeof rolesCol === 'string' && rolesCol && !isDerivedFieldDisclosed(rolesCol, allowed, target)) return false;
   return true;
 }
 
@@ -512,24 +596,25 @@ export function validatePredicatesAgainstAllowed(
   input: SereneDbSearchRequestInput,
   allowed: Set<string> | null,
   meta?: SereneDbCatalogMeta,
+  target?: SearchSourceMapTarget,
 ): void {
   const filtersAll = normalizeFiltersAll(input.filters_all);
   const citationRoles = normalizeCitationRoles(input.citation_roles);
   const dateField = input.date_field;
   if (dateField != null && (meta || allowed !== null) &&
-      !dateColumnAllowed(resolveDateColumn(dateField, meta), allowed)) {
+      !dateColumnAllowed(resolveDateColumn(dateField, meta), allowed, target)) {
     throw new SearchServiceError('invalid_search_request', `Date field '${dateField}' is not disclosed in this catalog view.`, 400);
   }
   const defaultDate = meta?.preparedFields.date_default;
   if (dateField == null && (input.sort === 'recency' || input.date_from || input.date_to) &&
-      !dateColumnAllowed(resolveDateColumn(defaultDate, meta), allowed)) {
+      !dateColumnAllowed(resolveDateColumn(defaultDate, meta), allowed, target)) {
     throw new SearchServiceError('invalid_search_request', 'Default date field for this request is not disclosed in this catalog view.', 400);
   }
   if (allowed === null) return;
   if (input.filters && typeof input.filters === 'object') {
     for (const key of Object.keys(input.filters)) {
       if (key === 'source_id') continue;
-      if (!isSingleFieldAllowed(key, allowed, 'filter', meta)) {
+      if (!isSingleFieldAllowed(key, allowed, 'filter', meta, target)) {
         throw new SearchServiceError(
           'invalid_search_request',
           `Filter field '${key}' is not disclosed in this catalog view.`,
@@ -540,7 +625,7 @@ export function validatePredicatesAgainstAllowed(
   }
   if (filtersAll) {
     for (const key of Object.keys(filtersAll)) {
-      if (!isSingleFieldAllowed(key, allowed, 'filter', meta)) {
+      if (!isSingleFieldAllowed(key, allowed, 'filter', meta, target)) {
         throw new SearchServiceError(
           'invalid_search_request',
           `Filter field '${key}' in filters_all is not disclosed in this catalog view.`,
@@ -549,7 +634,7 @@ export function validatePredicatesAgainstAllowed(
       }
     }
   }
-  if (citationRoles && !isCitationRoleDisclosed(allowed, meta)) {
+  if (citationRoles && !isCitationRoleDisclosed(allowed, meta, target)) {
     throw new SearchServiceError(
       'invalid_search_request',
       'Citation role filtering requires a disclosed cited_reference field in this catalog view.',
@@ -558,7 +643,7 @@ export function validatePredicatesAgainstAllowed(
   }
   if (Array.isArray(input.missing_filters)) {
     for (const field of input.missing_filters) {
-      if (typeof field !== 'string' || !isSingleFieldAllowed(field, allowed, 'filter', meta)) {
+      if (typeof field !== 'string' || !isSingleFieldAllowed(field, allowed, 'filter', meta, target)) {
         throw new SearchServiceError(
           'invalid_search_request',
           `Missing filter field '${String(field)}' is not disclosed in this catalog view.`,
@@ -575,8 +660,10 @@ export function validatePredicatesAgainstAllowed(
       const descriptor = meta?.filterFields.find(
         (f) => f.name === field,
       );
-      const colAllowed = descriptor?.column !== undefined && allowed.has(descriptor.column);
-      const expAllowed = descriptor?.expansionColumn !== undefined && allowed.has(descriptor.expansionColumn);
+      const colAllowed = descriptor?.column !== undefined && isDerivedFieldDisclosed(descriptor.column, allowed, target);
+      const expAllowed =
+        descriptor?.expansionColumn !== undefined &&
+        isDerivedFieldDisclosed(descriptor.expansionColumn, allowed, target);
       if (!colAllowed || !expAllowed) {
         throw new SearchServiceError(
           'invalid_search_request',
@@ -588,7 +675,7 @@ export function validatePredicatesAgainstAllowed(
   }
   if (typeof input.identifier === 'string' && input.identifier.trim()) {
     const pf = meta?.preparedFields;
-    if (!pf?.identifiers || !allowed.has(pf.identifiers)) {
+    if (!pf?.identifiers || !isDerivedFieldDisclosed(pf.identifiers, allowed, target)) {
       throw new SearchServiceError(
         'invalid_search_request',
         'Identifier search field is not disclosed in this catalog view.',
@@ -606,6 +693,7 @@ export function buildCatalogMaps(snapshot: CatalogSnapshot | undefined, audience
   const keyEvidence = new Map<string, KeyEvidence>();
   const allowedByAlias = new Map<string, Set<string> | null>();
   const allowedPathsByAlias = new Map<string, FieldPath[] | null>();
+  const definedKindsByAlias = new Map<string, Map<string, ColumnKind>>();
   const sourceTargets = new Map<string, SearchSourceMapTarget>();
 
   if (!snapshot) {
@@ -617,6 +705,7 @@ export function buildCatalogMaps(snapshot: CatalogSnapshot | undefined, audience
       keyEvidence,
       allowedByAlias,
       allowedPathsByAlias,
+      definedKindsByAlias,
       sourceTargets,
     };
   }
@@ -663,6 +752,7 @@ export function buildCatalogMaps(snapshot: CatalogSnapshot | undefined, audience
       .map(({ name }) => name));
     allowedByAlias.set(alias, allowedSet);
     allowedPathsByAlias.set(alias, allowedPaths);
+    definedKindsByAlias.set(alias, new Map(props.map((prop) => [prop.name, definedColumnKind(prop)])));
 
     keyEvidence.set(alias, {
       ordered: orderedKeyNames(catalog, alias, schema),
@@ -691,6 +781,7 @@ export function buildCatalogMaps(snapshot: CatalogSnapshot | undefined, audience
     keyEvidence,
     allowedByAlias,
     allowedPathsByAlias,
+    definedKindsByAlias,
     sourceTargets,
   };
 }
@@ -827,7 +918,7 @@ export function publicSearchFieldScope(
   return {
     text: pf.text.filter((col) => isSnippetSourceDisclosed(col, allowed, target, meta)),
     include_title: Boolean(pf.title && indexedFieldDisclosed(pf.title, allowed, target, meta)),
-    include_identifiers: Boolean(pf.identifiers && allowed.has(pf.identifiers)),
+    include_identifiers: Boolean(pf.identifiers && isDerivedFieldDisclosed(pf.identifiers, allowed, target)),
   };
 }
 
@@ -1009,13 +1100,13 @@ export function copyDisplayFields(
 ): void {
   const pf = meta?.preparedFields;
   if (pf?.title && indexedFieldDisclosed(pf.title, allowed, target, meta) && raw.title !== undefined) out.title = raw.title;
-  if (pf?.url && allowed.has(target?.sourceUrlField ?? pf.url)) {
+  if (isUrlDisclosed(allowed, target, meta)) {
     for (const key of ['url', 'source_url']) {
       if (raw[key] !== undefined) out[key] = raw[key];
     }
   }
   const dateColumn = resolveDateColumn(pf?.date_default, meta);
-  if (dateColumn && allowed.has(dateColumn) && raw.publication_date !== undefined) {
+  if (dateColumnAllowed(dateColumn, allowed, target) && raw.publication_date !== undefined) {
     out.publication_date = raw.publication_date;
   }
 }
@@ -1035,7 +1126,7 @@ export function sanitizeSearchHit(
     return hit;
   }
   const prepared = meta?.preparedFields;
-  const urlDisclosed = Boolean(prepared?.url && allowed.has(target?.sourceUrlField ?? prepared.url));
+  const urlDisclosed = isUrlDisclosed(allowed, target, meta);
   const sourceSnippet = rawHit.snippet;
   let snippet: Record<string, unknown> | undefined;
   let snippetProvenDisclosed = false;
@@ -1080,11 +1171,11 @@ export function sanitizeSearchHit(
   }
   const facets =
     rawHit.facets && typeof rawHit.facets === 'object'
-      ? Object.fromEntries(Object.entries(rawHit.facets).filter(([k]) => isSingleFieldAllowed(k, allowed, 'filter', meta)))
+      ? Object.fromEntries(Object.entries(rawHit.facets).filter(([k]) => isSingleFieldAllowed(k, allowed, 'filter', meta, target)))
       : undefined;
   const dates =
     rawHit.dates && typeof rawHit.dates === 'object'
-      ? Object.fromEntries(Object.entries(rawHit.dates).filter(([k]) => isSingleFieldAllowed(k, allowed, 'date', meta)))
+      ? Object.fromEntries(Object.entries(rawHit.dates).filter(([k]) => isSingleFieldAllowed(k, allowed, 'date', meta, target)))
       : undefined;
 
   const safeHit: Record<string, any> = {};
@@ -1103,7 +1194,7 @@ export function sanitizeSearchHit(
     if (typeof rawHit.branch_rank === 'number' && Number.isInteger(rawHit.branch_rank) && rawHit.branch_rank >= 1) {
       keys.push('branch_rank');
     }
-    if (isCitationRoleDisclosed(allowed, meta)) {
+    if (isCitationRoleDisclosed(allowed, meta, target)) {
       if (typeof rawHit.citation_rank === 'number' && Number.isInteger(rawHit.citation_rank) &&
           rawHit.citation_rank >= 0 && rawHit.citation_rank <= 4) {
         keys.push('citation_rank');
@@ -1169,6 +1260,7 @@ export function sanitizeSearchRecord(
     return out;
   }
 
+  const effAllowed = allowed ?? new Set<string>();
   const safeOut: Record<string, unknown> = { status: 'succeeded' };
   if (pkDisclosed) {
     safeOut.id = rawData.id ?? `${sid}:${mk}`;
@@ -1177,22 +1269,86 @@ export function sanitizeSearchRecord(
   for (const key of ['source_id']) {
     if (rawData[key] !== undefined) safeOut[key] = rawData[key];
   }
-  copyDisplayFields(rawData, safeOut, allowed ?? new Set(), target, meta);
+  copyDisplayFields(rawData, safeOut, effAllowed, target, meta);
+  const pf = meta?.preparedFields;
+  const urlDisclosed = isUrlDisclosed(effAllowed, target, meta);
+  const defaultDateCol = resolveDateColumn(pf?.date_default, meta);
+  const defaultDateAllowed = dateColumnAllowed(defaultDateCol, effAllowed, target);
+  if (rawData.record && typeof rawData.record === 'object' && !Array.isArray(rawData.record)) {
+    const rawRec = rawData.record as Record<string, unknown>;
+    if (safeOut.title === undefined && pf?.title && indexedFieldDisclosed(pf.title, effAllowed, target, meta)) {
+      if (rawRec.title !== undefined) safeOut.title = structuredClone(rawRec.title);
+      else if (rawRec[pf.title] !== undefined) safeOut.title = structuredClone(rawRec[pf.title]);
+    }
+    if (urlDisclosed) {
+      for (const key of ['url', 'source_url']) {
+        if (safeOut[key] === undefined && rawRec[key] !== undefined) {
+          safeOut[key] = structuredClone(rawRec[key]);
+        }
+      }
+      if (safeOut.source_url === undefined && pf?.url && rawRec[pf.url] !== undefined) {
+        safeOut.source_url = structuredClone(rawRec[pf.url]);
+      }
+    }
+    if (defaultDateAllowed && defaultDateCol) {
+      if (safeOut.publication_date === undefined) {
+        if (rawRec.publication_date !== undefined) safeOut.publication_date = structuredClone(rawRec.publication_date);
+        else if (rawRec[defaultDateCol] !== undefined) safeOut.publication_date = structuredClone(rawRec[defaultDateCol]);
+      }
+      if (defaultDateCol === 'document_date' && safeOut.document_date === undefined) {
+        const docDate = rawData.document_date !== undefined ? rawData.document_date : rawRec.document_date;
+        if (docDate !== undefined) safeOut.document_date = structuredClone(docDate);
+      }
+    }
+  } else if (defaultDateAllowed && defaultDateCol === 'document_date' && safeOut.document_date === undefined && rawData.document_date !== undefined) {
+    safeOut.document_date = structuredClone(rawData.document_date);
+  }
+
   const recordPaths = allowedPaths.filter(([step]) => {
     if (!step || !('field' in step)) return false;
     const field = step.field;
     if (!pkDisclosed && (field === 'member_key' || withheldKeyFields.includes(field))) return false;
-    if (field === meta?.preparedFields.url && !(allowed ?? new Set()).has(target?.sourceUrlField ?? field)) return false;
-    const indexed = field === meta?.preparedFields.title || meta?.preparedFields.text.includes(field) || Object.hasOwn(target?.snippetSourceFields ?? {}, field);
-    return !indexed || indexedFieldDisclosed(field, allowed ?? new Set(), target, meta);
+    if (field === pf?.url && !urlDisclosed) return false;
+    if (Object.hasOwn(target?.derivedFieldSources ?? {}, field) && !isDerivedFieldDisclosed(field, effAllowed, target)) {
+      return false;
+    }
+    const indexed = field === pf?.title || pf?.text.includes(field) || Object.hasOwn(target?.snippetSourceFields ?? {}, field);
+    return !indexed || indexedFieldDisclosed(field, effAllowed, target, meta);
   });
+  const allowedPathTopFields = new Set(
+    allowedPaths.flatMap(([step]) => (step && 'field' in step ? [step.field] : [])),
+  );
+  const canAdmitPreparedKey = (field: string): boolean => {
+    if (allowedPathTopFields.has(field)) return false;
+    if (!pkDisclosed && (field === 'member_key' || withheldKeyFields.includes(field))) return false;
+    if (Object.hasOwn(target?.snippetSourceFields ?? {}, field) && indexedFieldDisclosed(field, effAllowed, target, meta)) {
+      return true;
+    }
+    if (Object.hasOwn(target?.derivedFieldSources ?? {}, field) && isDerivedFieldDisclosed(field, effAllowed, target)) {
+      return true;
+    }
+    if (field === pf?.url && urlDisclosed) {
+      return true;
+    }
+    return false;
+  };
   for (const key of ['record', 'values']) {
     if (rawData[key] && typeof rawData[key] === 'object' && !Array.isArray(rawData[key])) {
       const projected = projectExactRowByFieldPaths(rawData[key], recordPaths);
-      if (pkDisclosed) safeOut[key] = projected;
+      const entries: [string, any][] = [...exactObjectEntries(projected)];
+      const seenKeys = new Set(entries.map(([k]) => k));
+      for (const [field, val] of exactObjectEntries(rawData[key] as ExactObject)) {
+        if (seenKeys.has(field)) continue;
+        if (canAdmitPreparedKey(field)) {
+          entries.push([field, structuredClone(val)]);
+          seenKeys.add(field);
+        }
+      }
+      const merged = encodeExactObject(Object.fromEntries(entries));
+      if (pkDisclosed) safeOut[key] = merged;
       else safeOut.values = encodeExactObject(Object.fromEntries([
         ...exactObjectEntries((safeOut.values as ExactObject | undefined) ?? {}),
-        ...exactObjectEntries(projected),
+        ...exactObjectEntries(merged),
       ]));
     }
   }
@@ -1319,7 +1475,7 @@ export function evaluateCatalogForFederation(
     const desc = list.find((f) => f.name === fieldName);
     if (!desc?.column) return false;
     if (allUnrestricted) return true;
-    return isColumnSafeAcrossSources((e) => e.allowed === null || e.allowed.has(desc.column!));
+    return isColumnSafeAcrossSources((e) => e.allowed === null || isDerivedFieldDisclosed(desc.column!, e.allowed, e.target));
   };
 
   // Check cited_reference coverage & filter disclosure
@@ -1352,7 +1508,7 @@ export function evaluateCatalogForFederation(
       isFieldSafeAcrossSources('cited_reference', 'filter') &&
       (allUnrestricted ||
         !rolesCol ||
-        isColumnSafeAcrossSources((e) => e.allowed === null || e.allowed.has(rolesCol)));
+        isColumnSafeAcrossSources((e) => e.allowed === null || isDerivedFieldDisclosed(rolesCol, e.allowed, e.target)));
     if (!rolesSafe) {
       return {
         eligible: false,
@@ -1424,7 +1580,7 @@ export function evaluateCatalogForFederation(
         Boolean(desc?.column && desc?.expansionColumn) &&
         isFieldSafeAcrossSources(field, 'filter') &&
         (allUnrestricted ||
-          isColumnSafeAcrossSources((e) => e.allowed === null || e.allowed.has(desc!.expansionColumn!)));
+          isColumnSafeAcrossSources((e) => e.allowed === null || isDerivedFieldDisclosed(desc!.expansionColumn!, e.allowed, e.target)));
       if (!ok) {
         return {
           eligible: false,
@@ -1441,7 +1597,7 @@ export function evaluateCatalogForFederation(
     const idOk =
       Boolean(idCol) &&
       (allUnrestricted ||
-        isColumnSafeAcrossSources((e) => e.allowed === null || e.allowed.has(idCol!)));
+        isColumnSafeAcrossSources((e) => e.allowed === null || isDerivedFieldDisclosed(idCol!, e.allowed, e.target)));
     if (!idOk) {
       return {
         eligible: false,
@@ -1469,7 +1625,7 @@ export function evaluateCatalogForFederation(
     const include_identifiers = Boolean(
       pf.identifiers &&
         isColumnSafeAcrossSources(
-          (e) => e.allowed === null || e.allowed.has(pf.identifiers!),
+          (e) => e.allowed === null || isDerivedFieldDisclosed(pf.identifiers!, e.allowed, e.target),
         ),
     );
     collectionSearchFields = { text, include_title, include_identifiers };
@@ -1718,11 +1874,12 @@ const MAX_FACET_FIELDS = 16;
 export function admittedFacetFields(
   request: SereneDbSearchRequestInput, explicitField: string | undefined,
   allowed: Set<string> | null, meta: SereneDbCatalogMeta | undefined,
+  target?: SearchSourceMapTarget,
 ): string[] {
   const facetAllowed = (field: string) => {
     const kind = meta?.dateFields.some((entry) => entry.name === field)
       ? 'date' : 'filter';
-    return isSingleFieldAllowed(field, allowed, kind, meta);
+    return isSingleFieldAllowed(field, allowed, kind, meta, target);
   };
   if (explicitField && !facetAllowed(explicitField)) {
     throw new SearchServiceError('invalid_search_request', `Facet field '${explicitField}' is not disclosed in this catalog view.`, 400);
@@ -1777,4 +1934,339 @@ export function projectSearchRecord(
     ? searchLocator(snapshot, maps, alias, pkDisclosed ? decodeSereneDbMemberKey(mk, keyFields, target?.keyEncoding) : undefined)
     : undefined;
   return sanitizeSearchRecord(rawData, sid, mk, allowed, allowedPaths, target, pkDisclosed, withheldKeyFields, locator, meta);
+}
+
+const RAW_BOOLEAN_SYNTAX_RE = /\b(?:AND|OR|NOT)\b/;
+
+function stripQuotedPhrases(query: string): string | null {
+  let out = '';
+  let inStraight = false;
+  let curlyDepth = 0;
+  for (let i = 0; i < query.length; i++) {
+    const ch = query[i]!;
+    if (ch === '"' && curlyDepth === 0) {
+      inStraight = !inStraight;
+      out += ' ';
+      continue;
+    }
+    if (ch === '“' && !inStraight) {
+      curlyDepth += 1;
+      out += ' ';
+      continue;
+    }
+    if (ch === '”' && !inStraight) {
+      if (curlyDepth === 0) return null;
+      curlyDepth -= 1;
+      out += ' ';
+      continue;
+    }
+    if (!inStraight && curlyDepth === 0) out += ch;
+  }
+  if (inStraight || curlyDepth !== 0) return null;
+  return out;
+}
+
+export function shouldAttemptInterpretedSearch(
+  input: SereneDbSearchRequestInput,
+  metas: SereneDbCatalogMeta | readonly (SereneDbCatalogMeta | undefined)[] | undefined,
+): boolean {
+  if (input.searchMode === 'literal' || input.searchMode === 'identifier') return false;
+  const metaList = Array.isArray(metas) ? metas : metas ? [metas] : [];
+  if (metaList.length === 0) return false;
+  if (!metaList.every((m) => typeof m?.queryPlanner === 'string' && m.queryPlanner.trim().length > 0)) {
+    return false;
+  }
+  if (typeof input.identifier === 'string' && input.identifier.trim().length > 0) return false;
+  const q = typeof input.query === 'string' ? input.query.trim() : '';
+  if (!q) return false;
+  const outsideQuotes = stripQuotedPhrases(q);
+  if (outsideQuotes === null) return false;
+  if (RAW_BOOLEAN_SYNTAX_RE.test(outsideQuotes)) return false;
+  return true;
+}
+
+export function buildInterpretedWirePayload(
+  baseWire: Record<string, unknown>,
+  input: SereneDbSearchRequestInput,
+): Record<string, unknown> {
+  const wire: Record<string, unknown> = { ...baseWire };
+  // Omit default 'all' matching when caller did not explicitly specify matching,
+  // so spicyengine does not clobber the planner's natural-language matching ('any').
+  if (input.matching === undefined || input.matching === null || String(input.matching).trim() === '') {
+    delete wire.matching;
+  }
+  return wire;
+}
+
+export function isInterpretedResponseDisclosed(
+  executedRequest: unknown,
+  allowed: Set<string> | null,
+  target: SearchSourceMapTarget | undefined,
+  meta: SereneDbCatalogMeta | undefined,
+  expectedSearchFields: SearchFieldScope | undefined,
+  expectedSourceId?: string,
+): boolean {
+  if (allowed === null) return true;
+  if (!isObject(executedRequest) || Array.isArray(executedRequest)) return false;
+  if (expectedSearchFields && !searchFieldScopesMatch(expectedSearchFields, executedRequest.search_fields)) {
+    return false;
+  }
+  if (expectedSourceId && executedRequest.source_id !== expectedSourceId) {
+    return false;
+  }
+  try {
+    const reqInput: SereneDbSearchRequestInput = {
+      ...(executedRequest as SereneDbSearchRequestInput),
+      sort: normalizeSearchSort(executedRequest.sort),
+    };
+    validatePredicatesAgainstAllowed(reqInput, allowed, meta, target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function isInterpretedFederatedResponseDisclosed(
+  executedRequest: unknown,
+  collectionsOrder: readonly string[],
+  collectionScopes: Readonly<Record<string, FederatedCollectionScope>>,
+  ownersByCollection: ReadonlyMap<string, FederatedSourceOwner[]>,
+  serverSkippedCols: ReadonlySet<string>,
+): boolean {
+  const activeCols = collectionsOrder.filter((col) => !serverSkippedCols.has(col));
+  const hasAnyRestricted = activeCols.some((col) =>
+    (ownersByCollection.get(col) ?? []).some((owner) => owner.allowed !== null),
+  );
+  if (!hasAnyRestricted) return true;
+  if (!isObject(executedRequest) || Array.isArray(executedRequest)) return false;
+  const observedScopes = isObject(executedRequest.collection_scopes)
+    ? (executedRequest.collection_scopes as Record<string, unknown>)
+    : undefined;
+  let normalizedSort: 'relevance' | 'recency';
+  try {
+    normalizedSort = normalizeSearchSort(executedRequest.sort);
+  } catch {
+    return false;
+  }
+  for (const col of activeCols) {
+    const restrictedOwners = (ownersByCollection.get(col) ?? []).filter((owner) => owner.allowed !== null);
+    if (restrictedOwners.length === 0) continue;
+    const expectedScope = collectionScopes[col];
+    const observedScope = observedScopes && isObject(observedScopes[col])
+      ? (observedScopes[col] as Record<string, unknown>)
+      : undefined;
+    if (expectedScope?.search_fields && !searchFieldScopesMatch(expectedScope.search_fields, observedScope?.search_fields)) {
+      return false;
+    }
+    if (expectedScope?.source_id && observedScope?.source_id !== expectedScope.source_id) {
+      return false;
+    }
+    const mergedFilters: Record<string, string[]> = {
+      ...(isObject(executedRequest.filters) ? (executedRequest.filters as Record<string, string[]>) : {}),
+      ...(isObject(observedScope?.filters) ? (observedScope!.filters as Record<string, string[]>) : {}),
+    };
+    const mergedFiltersAll: Record<string, string[]> = {
+      ...(isObject(executedRequest.filters_all) ? (executedRequest.filters_all as Record<string, string[]>) : {}),
+      ...(isObject(observedScope?.filters_all) ? (observedScope!.filters_all as Record<string, string[]>) : {}),
+    };
+    const reqInput: SereneDbSearchRequestInput = {
+      ...(executedRequest as SereneDbSearchRequestInput),
+      sort: normalizedSort,
+      filters: mergedFilters,
+      ...(Object.keys(mergedFiltersAll).length > 0 ? { filters_all: mergedFiltersAll } : {}),
+      ...(typeof observedScope?.date_field === 'string' ? { date_field: observedScope.date_field } : {}),
+    };
+    for (const owner of restrictedOwners) {
+      try {
+        validatePredicatesAgainstAllowed(reqInput, owner.allowed, owner.meta, owner.target);
+      } catch {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+export type SourceFanoutBranch = {
+  sourceId: string;
+  collection: string;
+  scope: FederatedCollectionScope;
+  owner: FederatedSourceOwner;
+};
+
+export function evaluateCollectionSourcesForFanout(
+  snapshot: CatalogSnapshot,
+  audience: CatalogAudience,
+  input: SereneDbSearchRequestInput,
+  meta: SereneDbCatalogMeta,
+  collection: string,
+  sourceIds?: readonly string[],
+):
+  | { mode: 'homogeneous'; scope: FederatedCollectionScope; owners: FederatedSourceOwner[] }
+  | {
+      mode: 'per_source';
+      branches: SourceFanoutBranch[];
+      skippedSources: Array<{ sourceId: string; reason: string; message: string }>;
+    }
+  | { mode: 'ineligible'; reason: string; message: string } {
+  const maps = buildCatalogMaps(snapshot, audience);
+  const mappedSources = sourceIds
+    ? [...new Set(sourceIds)].filter((sid) => maps.mappedSourceIds.has(sid))
+    : [...maps.mappedSourceIds];
+  if (mappedSources.length <= 1) {
+    const single = evaluateCatalogForFederation(snapshot, audience, input, meta, collection, mappedSources);
+    return single.eligible
+      ? { mode: 'homogeneous', scope: single.scope, owners: single.owners }
+      : { mode: 'ineligible', reason: single.reason, message: single.message };
+  }
+
+  const branches: SourceFanoutBranch[] = [];
+  const skippedSources: Array<{ sourceId: string; reason: string; message: string }> = [];
+  for (const sid of mappedSources) {
+    const evalOne = evaluateCatalogForFederation(snapshot, audience, input, meta, collection, [sid]);
+    if (evalOne.eligible && evalOne.owners[0]) {
+      branches.push({
+        sourceId: sid,
+        collection,
+        scope: evalOne.scope,
+        owner: evalOne.owners[0]!,
+      });
+    } else if (!evalOne.eligible) {
+      skippedSources.push({ sourceId: sid, reason: evalOne.reason, message: evalOne.message });
+    }
+  }
+
+  if (branches.length === 0) {
+    const first = skippedSources[0] ?? {
+      reason: 'search_not_indexed',
+      message: `Catalog '${snapshot.id}' has no eligible sources in collection '${collection}'.`,
+    };
+    return { mode: 'ineligible', reason: first.reason, message: first.message };
+  }
+
+  // Fast path: if every source is eligible AND all have identical search_fields (or all unrestricted),
+  // collapse into ONE collection-level federated branch with zero extra subrequests!
+  if (skippedSources.length === 0) {
+    const firstSf = branches[0]!.scope.search_fields;
+    const allUnrestricted = branches.every((b) => b.owner.allowed === null);
+    const allSameSf =
+      allUnrestricted ||
+      branches.every((b) =>
+        firstSf === undefined
+          ? b.scope.search_fields === undefined
+          : searchFieldScopesMatch(firstSf, b.scope.search_fields),
+      );
+    if (allSameSf) {
+      const owners = branches.map((b) => ({ ...b.owner, collectionSearchFields: firstSf }));
+      return {
+        mode: 'homogeneous',
+        scope: { ...(firstSf ? { search_fields: firstSf } : {}) },
+        owners,
+      };
+    }
+  }
+
+  return { mode: 'per_source', branches, skippedSources };
+}
+
+export function fuseBranchSearchResults(
+  branches: ReadonlyArray<{ hits: Record<string, unknown>[]; weight: number }>,
+  options: { limit: number; page: number; sort: 'relevance' | 'recency'; dateField?: string; rrfK?: number },
+): { results: Record<string, unknown>[]; hasMore: boolean } {
+  const k = options.rrfK ?? 60;
+  const byDocKey = new Map<
+    string,
+    {
+      hit: Record<string, unknown>;
+      rrf: number;
+      bestBranchRank: number;
+      bestScore: number;
+      dateKey: string;
+    }
+  >();
+
+  for (const branch of branches) {
+    const weight = Number.isFinite(branch.weight) && branch.weight > 0 ? branch.weight : 1;
+    for (let idx = 0; idx < branch.hits.length; idx++) {
+      const raw = branch.hits[idx]!;
+      const col = typeof raw.collection === 'string' ? raw.collection : '';
+      const sid = typeof raw.source_id === 'string' ? raw.source_id : '';
+      const mk = typeof raw.member_key === 'string' ? raw.member_key : String(raw.id ?? idx);
+      const docKey = `${col}\0${sid}\0${mk}`;
+      const existingRank =
+        typeof raw.branch_rank === 'number' && Number.isInteger(raw.branch_rank) && raw.branch_rank >= 1
+          ? raw.branch_rank
+          : idx + 1;
+      const precomputedRrf =
+        typeof raw.rrf_score === 'number' && Number.isFinite(raw.rrf_score)
+          ? raw.rrf_score
+          : typeof raw.rrf_score === 'string' && raw.rrf_score.trim() && Number.isFinite(Number(raw.rrf_score))
+            ? Number(raw.rrf_score)
+            : undefined;
+      const contrib = precomputedRrf !== undefined ? precomputedRrf : weight / (k + existingRank);
+      const numScore =
+        typeof raw.score === 'number' && Number.isFinite(raw.score)
+          ? raw.score
+          : typeof raw.score === 'string' && raw.score.trim() && Number.isFinite(Number(raw.score))
+            ? Number(raw.score)
+            : -Infinity;
+      const datesObj = isObject(raw.dates) ? (raw.dates as Record<string, unknown>) : undefined;
+      const rawDate =
+        (options.dateField && typeof datesObj?.[options.dateField] === 'string'
+          ? String(datesObj[options.dateField])
+          : undefined) ??
+        (typeof raw.publication_date === 'string' ? raw.publication_date : undefined) ??
+        (datesObj
+          ? (Object.values(datesObj).find((v) => typeof v === 'string') as string | undefined)
+          : undefined) ??
+        '';
+      const scoreWasVerified = raw.score !== undefined || raw.rrf_score !== undefined;
+      const enriched: Record<string, unknown> = {
+        ...raw,
+        ...(scoreWasVerified && raw.branch_rank === undefined ? { branch_rank: existingRank } : {}),
+      };
+      const prev = byDocKey.get(docKey);
+      if (prev) {
+        prev.rrf += contrib;
+        if (existingRank < prev.bestBranchRank) prev.bestBranchRank = existingRank;
+        if (numScore > prev.bestScore) prev.bestScore = numScore;
+        if (rawDate > prev.dateKey) prev.dateKey = rawDate;
+      } else {
+        byDocKey.set(docKey, {
+          hit: enriched,
+          rrf: contrib,
+          bestBranchRank: existingRank,
+          bestScore: numScore,
+          dateKey: rawDate,
+        });
+      }
+    }
+  }
+
+  const sorted = [...byDocKey.values()].sort((a, b) => {
+    if (options.sort === 'recency' && a.dateKey !== b.dateKey) {
+      if (!a.dateKey) return 1;
+      if (!b.dateKey) return -1;
+      return b.dateKey.localeCompare(a.dateKey);
+    }
+    if (b.rrf !== a.rrf) return b.rrf - a.rrf;
+    if (a.bestBranchRank !== b.bestBranchRank) return a.bestBranchRank - b.bestBranchRank;
+    if (b.bestScore !== a.bestScore) return b.bestScore - a.bestScore;
+    const aKey = `${String(a.hit.collection ?? '')}\0${String(a.hit.source_id ?? '')}\0${String(a.hit.member_key ?? '')}`;
+    const bKey = `${String(b.hit.collection ?? '')}\0${String(b.hit.source_id ?? '')}\0${String(b.hit.member_key ?? '')}`;
+    return aKey.localeCompare(bKey);
+  });
+
+  const start = (options.page - 1) * options.limit;
+  const pageItems = sorted.slice(start, start + options.limit).map((entry) => {
+    const out = { ...entry.hit };
+    if ((out.score !== undefined || out.rrf_score !== undefined) && out.rrf_score === undefined) {
+      out.rrf_score = entry.rrf.toFixed(6);
+    }
+    return out;
+  });
+  return {
+    results: pageItems,
+    hasMore: sorted.length > start + pageItems.length,
+  };
 }

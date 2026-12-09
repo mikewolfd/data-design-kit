@@ -781,7 +781,7 @@ def test_serenedb_public_record_and_hit_disclose_exact_paths_roles_and_complete_
 
     client = SereneDbSearchAdapter("https://search.example", http_transport=transport)
     with pytest.raises(CatalogError, match="multiple"):
-        client.search({}, catalog=cat)
+        client.facets({}, catalog=cat)
     assert calls == []
     hits = client.search({"dataset": "docs"}, catalog=cat)["results"]
     assert calls == ["/v1/catalogs", "/v1/search"]
@@ -1304,31 +1304,38 @@ def test_search_facets_and_dates_require_whole_backing_columns():
     assembly = catalog["extensions"]["urn:ddk:catalog:assembly"]
     props = assembly["datasetDefinitions"]["docs"]["properties"]
     props.extend([
-        {"name": "tags", "logicalType": "string"},
-        {"name": "expansion", "logicalType": "string"},
+        {"name": "tags", "logicalType": "array", "items": {"name": "item", "logicalType": "string"}},
+        {"name": "expansion", "logicalType": "array", "items": {"name": "item", "logicalType": "string"}},
+        {"name": "office", "logicalType": "string"},
         {"name": "dates", "logicalType": "array", "items": {"name": "item", "logicalType": "date"}},
     ])
     grants = assembly["disclosedDefinitionPaths"]["docs"]
-    grants.extend([[{"field": "tags"}], [{"field": "dates"}], [{"field": "expansion"}]])
+    grants.extend([[{"field": "tags"}], [{"field": "dates"}], [{"field": "expansion"}], [{"field": "office"}]])
 
     def transport(_method, url, _headers, body, _timeout):
         data = wire_metadata({
-            "filterFields": [{"name": "tags", "column": "tags", "expansionColumn": "expansion"}],
+            "filterFields": [
+                {"name": "tags", "column": "tags", "expansionColumn": "expansion"},
+                {"name": "office", "column": "office"},
+            ],
             "dateFields": [{"name": "dates", "column": "dates"}],
         })
         if url.endswith("/v1/search"):
             data = {"configVersion": data["configVersion"], "results": [
-                {"source_id": "primary", "facets": {"tags": ["one"]}, "dates": {"dates": "2026-01-01"}},
+                {"source_id": "primary", "facets": {"tags": ["one"], "office": ["SENATE"]}, "dates": {"dates": "2026-01-01"}},
             ]}
         if url.endswith("/v1/facets"):
-            assert json.loads(body)["field"] == "tags"
+            req_field = json.loads(body)["field"]
+            assert req_field in ("tags", "office")
             data = {"configVersion": data["configVersion"], "values": [{"value": "one"}]}
         return 200, {}, json.dumps(data).encode()
 
     client = SereneDbSearchAdapter("https://search.example", http_transport=transport)
     hit = client.search({"dataset": "docs"}, catalog=catalog)["results"][0]
-    assert hit["facets"] == {}
+    # Array column without {each: True} is stripped while whole-column scalar 'office' survives
+    assert hit["facets"] == {"office": ["SENATE"]}
     assert hit["dates"] == {"dates": "2026-01-01"}
+    assert client.facets({"dataset": "docs", "field": "office"}, catalog=catalog)["facets"] == {"office": [{"value": "one"}]}
     with pytest.raises(CatalogError, match="not disclosed"):
         client.facets({"dataset": "docs", "field": "tags"}, catalog=catalog)
     with pytest.raises(CatalogError, match="not disclosed"):
@@ -1341,7 +1348,7 @@ def test_search_facets_and_dates_require_whole_backing_columns():
     with pytest.raises(CatalogError, match="not disclosed"):
         client.search({"dataset": "docs", "include_descendants": ["tags"]}, catalog=catalog)
     hit = client.search({"dataset": "docs"}, catalog=catalog)["results"][0]
-    assert hit["facets"] == {"tags": ["one"]}
+    assert hit["facets"] == {"tags": ["one"], "office": ["SENATE"]}
     assert hit["dates"] == {"dates": "2026-01-01"}
     assert client.facets({"dataset": "docs", "field": "tags"}, catalog=catalog)["facets"] == {"tags": [{"value": "one"}]}
 

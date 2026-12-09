@@ -819,9 +819,10 @@ def test_per_source_search_collection_validation_conflict_and_routing():
 
     adapter = SereneDbSearchAdapter("https://spicyengine.example.org", http_transport=transport)
 
-    # Unscoped search/facets still requires dataset selection
+    # Unscoped facets on multi-source catalog still requires dataset selection;
+    # unscoped search fans out across disclosed collections/sources (Req 4).
     with pytest.raises(CatalogError) as exc_unscoped:
-        adapter.search({"query": "broadband"}, catalog=mixed_cat)
+        adapter.facets({"query": "broadband"}, catalog=mixed_cat)
     assert exc_unscoped.value.code == "CATALOG-SEARCH-ARGUMENTS"
 
     # state-comments inherits catalog searchCollection='state_comments'

@@ -692,7 +692,7 @@ def test_round8_identifier_role_public_export_and_physical_precedence(tmp_path: 
                         "properties": [
                             {"name": "id", "logicalType": "string", "primaryKey": True},
                             {"name": "body", "logicalType": "string"},
-                            {"name": "identifiers", "logicalType": "string"},
+                            {"name": "identifiers", "logicalType": "array", "items": {"name": "item", "logicalType": "string"}},
                         ],
                     },
                 },
@@ -729,6 +729,16 @@ def test_round8_identifier_role_public_export_and_physical_precedence(tmp_path: 
     )
     ok_res = adapter.search({"query": "test", "identifier": "ID-1"}, catalog=catalog, audience="public")
     assert ok_res["results"] == []
+
+    # Whole-column disclosed scalar identifiers column also survives without requiring `each`.
+    catalog["extensions"]["urn:ddk:catalog:assembly"]["datasetDefinitions"]["docs"]["properties"][2] = {
+        "name": "identifiers", "logicalType": "string",
+    }
+    catalog["extensions"]["urn:ddk:catalog:assembly"]["disclosedDefinitionPaths"]["docs"] = [
+        [{"field": "id"}], [{"field": "body"}], [{"field": "identifiers"}],
+    ]
+    scalar_ok = adapter.search({"query": "test", "identifier": "ID-1"}, catalog=catalog, audience="public")
+    assert scalar_ok["results"] == []
 
     # 2. Sol 5 / Astra W4: per-dataset DDL always binds literal source_id, non-searchable collisions don't block export,
     #    and verified_physical_schemas blocks a physical composite column declared scalar in the catalog.

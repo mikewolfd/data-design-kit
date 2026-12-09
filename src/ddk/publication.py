@@ -4709,11 +4709,13 @@ def build_external_generation_bundle(
             known_fields = table_fields_by_alias.get(target_alias, set())
             withheld_fields = withheld_by_alias.get(target_alias, set())
             source_url_field = parsed_target.get("sourceUrlField")
+            derived_field_sources = parsed_target.get("derivedFieldSources")
             referenced_fields: list[str] = [
                 *parsed_target.get("keyFields", ()),
                 *parsed_target.get("directTextFields", ()),
                 *([source_url_field.strip()] if isinstance(source_url_field, str) else ()),
                 *(col for cols in (parsed_target.get("snippetSourceFields") or {}).values() for col in cols),
+                *(col.strip() for cols in (derived_field_sources or {}).values() for col in cols),
             ]
             for field_name in referenced_fields:
                 if known_fields:
@@ -4743,6 +4745,11 @@ def build_external_generation_bundle(
                         col_name not in withheld_fields,
                         f"Public search source {source_id!r} cannot reference withheld page offset column {col_name!r} on dataset {target_alias!r}",
                     )
+            normalized_derived = (
+                {k.strip(): [c.strip() for c in cols] for k, cols in derived_field_sources.items()}
+                if isinstance(derived_field_sources, Mapping)
+                else None
+            )
             normalized_search_map[source_id] = (
                 target_alias
                 if isinstance(raw_target, str)
@@ -4750,6 +4757,7 @@ def build_external_generation_bundle(
                     **deepcopy(parsed_target),
                     "dataset": target_alias,
                     **({"sourceUrlField": source_url_field.strip()} if isinstance(source_url_field, str) else {}),
+                    **({"derivedFieldSources": normalized_derived} if normalized_derived is not None else {}),
                 }
             )
         if normalized_search_map:

@@ -17,6 +17,10 @@ import {
   type SchemaElement,
   type SchemaTree,
 } from 'hyparquet';
+import { canSkipRowGroup } from 'hyparquet/src/filter.js';
+import { prefetchBloomFilters, prefetchPageIndexes } from 'hyparquet/src/plan.js';
+import { getPhysicalColumns } from 'hyparquet/src/schema.js';
+import type { BloomFilter, PageRanges } from 'hyparquet/src/types.js';
 import { parquetCompressors } from './parquet-compressors';
 import type { ExactObject, ExactValue } from '../domain/types';
 import type { ObjectByteStorePort } from './ports';
@@ -103,6 +107,7 @@ export interface RemoteReadOutput {
   nextOffset?: number;
   telemetry: RemoteReadTelemetry;
   reason?: string;
+  errorCode?: string;
 }
 
 const LOOPBACK_HOSTS = new Set([
@@ -583,58 +588,135 @@ function toHyparquetPushdownValue(
   return undefined;
 }
 
+function extractStatsComparable(
+  raw: unknown,
+  node: SchemaTree,
+  mode: 'utf8' | 'binary' | 'date' | 'timestamp' | 'int' | 'float' | 'boolean',
+): Exclude<ComparableValue, null> | null {
+  if (raw === undefined || raw === null) return null;
+  if (mode === 'utf8') {
+    if (typeof raw === 'string') return utf8Encoder.encode(raw);
+    if (raw instanceof Uint8Array) return raw;
+    return null;
+  }
+  if (mode === 'binary') {
+    return raw instanceof Uint8Array ? raw : null;
+  }
+  if (mode === 'date') {
+    if (raw instanceof ExactDateDays) return BigInt(raw.days);
+    if (typeof raw === 'number' && Number.isInteger(raw)) return BigInt(raw);
+    if (typeof raw === 'bigint') return raw;
+    return null;
+  }
+  if (mode === 'timestamp') {
+    if (raw instanceof ExactTimestampValue) return raw.value;
+    if (typeof raw === 'bigint') return raw;
+    return null;
+  }
+  if (mode === 'float') {
+    return typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
+  }
+  if (mode === 'boolean') {
+    return typeof raw === 'boolean' ? raw : null;
+  }
+  const comp = toExactAndComparable(raw, node).comp;
+  return comp === null ? null : comp;
+}
+
 function rowGroupMatchesStats(
   rg: FileMetaData['row_groups'][number],
   colByName: ReadonlyMap<string, SchemaTree>,
   filters: readonly RemoteFilterSpec[],
 ): boolean {
   if (filters.length === 0) return true;
+  const rgNumRows = BigInt(rg.num_rows);
   for (const f of filters) {
     if (f.op === 'ne') continue;
     const node = colByName.get(f.column);
-    if (!node) continue;
+    if (!node || node.children.length > 0) continue;
     const el = node.element;
     if (el.converted_type === 'DECIMAL' || el.logical_type?.type === 'DECIMAL') continue;
-    const isBinary =
-      (el.type === 'FIXED_LEN_BYTE_ARRAY' || el.type === 'BYTE_ARRAY') &&
-      el.converted_type !== 'UTF8' &&
-      el.logical_type?.type !== 'STRING' &&
-      el.converted_type !== 'ENUM';
-    const isInt =
-      (el.type === 'INT32' || el.type === 'INT64') &&
-      el.converted_type !== 'DATE' &&
-      el.logical_type?.type !== 'DATE' &&
-      el.converted_type !== 'TIMESTAMP_MILLIS' &&
-      el.converted_type !== 'TIMESTAMP_MICROS' &&
-      el.logical_type?.type !== 'TIMESTAMP';
-    if (!isBinary && !isInt) continue;
 
     const chunk = rg.columns.find(
       (c) => c.meta_data?.path_in_schema?.length === 1 && c.meta_data.path_in_schema[0] === f.column,
     );
     const stats = chunk?.meta_data?.statistics;
     if (!stats) continue;
+
+    // All-null row group pruning (sound for every scalar type).
+    if (stats.null_count !== undefined && BigInt(stats.null_count) === rgNumRows) {
+      if (f.op === 'in') {
+        if (!Array.isArray(f.value) || f.value.length === 0) return false;
+        const targets = f.value.map((item) => parseFilterComparable(node, item));
+        if (!targets.some((t) => t === null)) return false;
+        continue;
+      }
+      const target = parseFilterComparable(node, f.value);
+      if (f.op === 'eq' && target === null) continue;
+      return false;
+    }
+
+    const isUtf8 =
+      el.type === 'BYTE_ARRAY' &&
+      (el.converted_type === 'UTF8' || el.logical_type?.type === 'STRING' || el.converted_type === 'ENUM');
+    const isBinary = (el.type === 'FIXED_LEN_BYTE_ARRAY' || el.type === 'BYTE_ARRAY') && !isUtf8;
+    const isDate = el.type === 'INT32' && (el.converted_type === 'DATE' || el.logical_type?.type === 'DATE');
+    const isTimestamp =
+      el.type === 'INT64' &&
+      (el.converted_type === 'TIMESTAMP_MILLIS' ||
+        el.converted_type === 'TIMESTAMP_MICROS' ||
+        el.logical_type?.type === 'TIMESTAMP');
+    const isInt = (el.type === 'INT32' || el.type === 'INT64') && !isDate && !isTimestamp;
+    const isFloat = el.type === 'FLOAT' || el.type === 'DOUBLE';
+    const isBool = el.type === 'BOOLEAN';
+    const mode = isUtf8
+      ? 'utf8'
+      : isBinary
+        ? 'binary'
+        : isDate
+          ? 'date'
+          : isTimestamp
+            ? 'timestamp'
+            : isInt
+              ? 'int'
+              : isFloat
+                ? 'float'
+                : isBool
+                  ? 'boolean'
+                  : undefined;
+    if (!mode) continue;
+
+    // Strictly use Parquet 2.x min_value / max_value (unsigned byte order for UTF8/BINARY,
+    // NaN-free bounds for FLOAT/DOUBLE) — never deprecated min / max.
     const rawMin = stats.min_value;
     const rawMax = stats.max_value;
     if (rawMin === undefined || rawMax === undefined) continue;
-    if (isBinary && (!(rawMin instanceof Uint8Array) || !(rawMax instanceof Uint8Array))) continue;
-    const mn = toExactAndComparable(rawMin, node).comp;
-    const mx = toExactAndComparable(rawMax, node).comp;
+    const mn = extractStatsComparable(rawMin, node, mode);
+    const mx = extractStatsComparable(rawMax, node, mode);
     if (mn === null || mx === null) continue;
+
+    const toStatTarget = (item: unknown): ComparableValue => {
+      const parsed = parseFilterComparable(node, item);
+      if (parsed === null) return null;
+      if (mode === 'utf8') {
+        return typeof parsed === 'string' ? utf8Encoder.encode(parsed) : parsed;
+      }
+      return parsed;
+    };
 
     if (f.op === 'in') {
       if (!Array.isArray(f.value) || f.value.length === 0) return false;
-      const targets = f.value.map((item) => parseFilterComparable(node, item));
+      const targets = f.value.map(toStatTarget);
       const anyCouldMatch = targets.some((t) => {
-        if (t === null) return stats.null_count === undefined || stats.null_count > 0n;
+        if (t === null) return stats.null_count === undefined || BigInt(stats.null_count) > 0n;
         return compareValues(t, mn) >= 0 && compareValues(t, mx) <= 0;
       });
       if (!anyCouldMatch) return false;
       continue;
     }
-    const target = parseFilterComparable(node, f.value);
+    const target = toStatTarget(f.value);
     if (target === null) {
-      if (f.op === 'eq' && stats.null_count === 0n) return false;
+      if (f.op === 'eq' && stats.null_count !== undefined && BigInt(stats.null_count) === 0n) return false;
       continue;
     }
     if (f.op === 'eq' && (compareValues(target, mn) < 0 || compareValues(target, mx) > 0)) return false;
@@ -690,6 +772,7 @@ interface RangeReaderSession {
   etag: string;
   initTail(): Promise<{ tailBuf: Uint8Array; tailStart: number }>;
   readRange(start: number, length: number, cache?: boolean): Promise<Uint8Array>;
+  clearDataSpans(keepFromByte: number): void;
   asAsyncBuffer(): AsyncBuffer;
 }
 
@@ -902,11 +985,15 @@ class HttpRangeSession implements RangeReaderSession {
       throw new ViewerError('remote_incomplete', 'Remote Parquet is too small.', 409);
     }
     this.fileSize = total;
-    const tailLen = Math.min(16384, total);
+    const tailLen = Math.min(65536, total);
     const tailStart = total - tailLen;
     const { body } = await this.httpRange(tailStart, total - 1);
     this.spans.push({ start: tailStart, endExcl: total, buf: body });
     return { tailBuf: body, tailStart };
+  }
+
+  clearDataSpans(keepFromByte: number): void {
+    this.spans = this.spans.filter((sp) => sp.start >= keepFromByte);
   }
 
   async readRange(start: number, length: number, cache = true): Promise<Uint8Array> {
@@ -1001,10 +1088,14 @@ class ObjectStoreRangeSession implements RangeReaderSession {
       throw new ViewerError('remote_incomplete', `Object-store Parquet ${this.key} is smaller than 12 bytes.`, 409);
     }
     this.fileSize = total;
-    const tailLen = Math.min(16384, total);
+    const tailLen = Math.min(65536, total);
     const tailStart = total - tailLen;
     const tailBuf = await this.readRange(tailStart, tailLen);
     return { tailBuf, tailStart };
+  }
+
+  clearDataSpans(keepFromByte: number): void {
+    this.spans = this.spans.filter((sp) => sp.start >= keepFromByte);
   }
 
   async readRange(start: number, length: number, cache = true): Promise<Uint8Array> {
@@ -1280,7 +1371,8 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
   };
 
   const maxReq = options.maxRequests ?? (unfilteredSliceMode || options.pointLookup ? 512 : 256);
-  const maxBytes = options.maxBytesFetched ?? 32 * 1024 * 1024;
+  const maxBytes = options.maxBytesFetched ?? (options.pointLookup ? 48 * 1024 * 1024 : 32 * 1024 * 1024);
+  let activeSession: RangeReaderSession | undefined;
 
   try {
     for (let shardIdx = 0; shardIdx < options.shards.length; shardIdx++) {
@@ -1312,6 +1404,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
               options.signal,
               options.allowInsecureHttp ?? false,
             );
+      activeSession = session;
 
       const cacheLookupKey = shard.objectKey ? `r2:${shard.objectKey}` : shard.url;
       let tailBuf: Uint8Array | undefined;
@@ -1369,7 +1462,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
         const footerTrailerSha = await sha256HexWeb(footerAndTrailer);
         verifyFooterPin(expectedFooterSha256, footerOnlySha, footerTrailerSha);
 
-        const metadata = parquetMetadata(footerAndTrailer);
+        const metadata = parquetMetadata(footerAndTrailer, { parsers: EXACT_PARQUET_PARSERS });
         const rawMetadata = buildLosslessReadMetadata(metadata);
         const schemaTree = parquetSchema(metadata);
         telemetry.shardsRead++;
@@ -1434,6 +1527,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
           !scalarMatchesFilter(undefined, partitionMap.get(filter.column)!, filter))) {
         telemetry.rangeRequests += session.rangeRequests;
         telemetry.bytesFetched += session.bytesFetched;
+        activeSession = undefined;
         telemetry.rowGroupsPruned += metadata.row_groups.length;
         continue;
       }
@@ -1450,6 +1544,251 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
       const pushdownFilter = buildHyparquetFilter(filters, colByName);
       const asyncBuf = session.asAsyncBuffer();
       const rawSchemaTree = rawMetadata === metadata ? schemaTree : parquetSchema(rawMetadata);
+
+      if (lateMaterialize) {
+        type CandidateRg = {
+          rgIdx: number;
+          rg: FileMetaData['row_groups'][number];
+          rgRowStart: number;
+          rgRows: number;
+          pageRanges?: PageRanges;
+        };
+        let candidates: CandidateRg[] = [];
+        let cursorRow = 0;
+        for (let rgIdx = 0; rgIdx < metadata.row_groups.length; rgIdx++) {
+          const rg = metadata.row_groups[rgIdx]!;
+          const rgRows = Number(rg.num_rows);
+          const rgRowStart = cursorRow;
+          cursorRow += rgRows;
+          if (rgRows <= 0) continue;
+          if (!rowGroupMatchesStats(rg, colByName, filters)) {
+            telemetry.rowGroupsPruned++;
+            continue;
+          }
+          candidates.push({ rgIdx, rg, rgRowStart, rgRows });
+        }
+
+        // Optional Bloom-filter & ColumnIndex/OffsetIndex pruning (zero extra Range calls when absent).
+        if (candidates.length > 0 && pushdownFilter) {
+          const filterColSetLocal = new Set(physicalFilterCols);
+          const hasAnyBloom = candidates.some(({ rg }) =>
+            rg.columns.some(
+              (c) =>
+                c.meta_data?.path_in_schema?.length === 1 &&
+                filterColSetLocal.has(c.meta_data.path_in_schema[0]!) &&
+                Boolean(c.meta_data.bloom_filter_offset && c.meta_data.bloom_filter_length),
+            ),
+          );
+          let bloomFiltersByGroup: Record<string, BloomFilter>[] | undefined;
+          if (hasAnyBloom) {
+            bloomFiltersByGroup = await prefetchBloomFilters({
+              file: asyncBuf,
+              metadata: rawMetadata,
+              filter: pushdownFilter,
+            });
+            const physicalColumns = getPhysicalColumns(rawSchemaTree);
+            const nextCandidates: CandidateRg[] = [];
+            for (const cand of candidates) {
+              if (
+                canSkipRowGroup({
+                  rowGroup: cand.rg,
+                  physicalColumns,
+                  filter: pushdownFilter,
+                  bloomFilters: bloomFiltersByGroup[cand.rgIdx],
+                })
+              ) {
+                telemetry.rowGroupsPruned++;
+              } else {
+                nextCandidates.push(cand);
+              }
+            }
+            candidates = nextCandidates;
+          }
+
+          const hasAnyPageIndex = candidates.some(({ rg }) =>
+            rg.columns.some(
+              (c) =>
+                c.meta_data?.path_in_schema?.length === 1 &&
+                filterColSetLocal.has(c.meta_data.path_in_schema[0]!) &&
+                Boolean(c.column_index_offset && c.column_index_length && c.offset_index_offset && c.offset_index_length),
+            ),
+          );
+          if (candidates.length > 0 && hasAnyPageIndex) {
+            const { pageRangesByGroup, pageLocationsByGroup } = await prefetchPageIndexes({
+              file: asyncBuf,
+              metadata: rawMetadata,
+              filter: pushdownFilter,
+              columns: physicalFilterCols,
+              bloomFiltersByGroup,
+              parsers: EXACT_PARQUET_PARSERS,
+            });
+            const nextCandidates: CandidateRg[] = [];
+            for (const cand of candidates) {
+              const ranges = pageRangesByGroup[cand.rgIdx];
+              const pageLocs = pageLocationsByGroup[cand.rgIdx] ?? {};
+              const totalIndexedPages = Object.values(pageLocs).reduce((sum, locs) => sum + locs.length, 0);
+              if (ranges && ranges.length === 0) {
+                telemetry.rowGroupsPruned++;
+                telemetry.pagesPruned += totalIndexedPages;
+                continue;
+              }
+              if (ranges && totalIndexedPages > 0) {
+                // Approximate pruned pages for telemetry from covered vs total indexed rows.
+                const coveredRows = ranges.reduce((s, [a, b]) => s + Math.max(0, b - a), 0);
+                if (coveredRows < cand.rgRows) {
+                  const keptRatio = coveredRows / cand.rgRows;
+                  telemetry.pagesPruned += Math.max(1, Math.floor(totalIndexedPages * (1 - keptRatio)));
+                }
+              }
+              nextCandidates.push(ranges ? { ...cand, pageRanges: ranges } : cand);
+            }
+            candidates = nextCandidates;
+          }
+        }
+
+        // Scan surviving candidate row groups in bounded parallel batches.
+        // For non-pointLookup reads, probe the first RG solo so limit=1 hits in RG 0 incur zero wasted reads.
+        const FILTER_RG_CONCURRENCY = 4;
+        let candIdx = 0;
+        let batchIdx = 0;
+        while (candIdx < candidates.length && !stopAfterPage) {
+          const batchSize =
+            options.pointLookup || batchIdx > 0 ? FILTER_RG_CONCURRENCY : 1;
+          const batch = candidates.slice(candIdx, candIdx + batchSize);
+          candIdx += batch.length;
+          batchIdx++;
+
+          const scannedBatch = await Promise.all(
+            batch.map(async (cand) => {
+              const ranges: PageRanges = cand.pageRanges ?? [[0, cand.rgRows]];
+              // Coalesce multi-column filter chunks (e.g. compound PKs) into fewer Range requests.
+              if (!cand.pageRanges) {
+                await prefetchRowGroupSpans(
+                  session,
+                  cand.rg,
+                  physicalFilterCols,
+                  maxBytes - telemetry.bytesFetched - session.bytesFetched,
+                  session.fileSize,
+                  2 * 1024 * 1024,
+                );
+              }
+              let rgPagesScanned = 0;
+              const hits: Array<{ localIdx: number; physicalRowIdx: number; filterRow: Record<string, unknown> }> = [];
+              for (const [rangeStart, rangeEnd] of ranges) {
+                const filterRows = await parquetReadObjects({
+                  file: asyncBuf,
+                  metadata: rawMetadata,
+                  compressors: parquetCompressors,
+                  utf8: false,
+                  parsers: EXACT_PARQUET_PARSERS,
+                  columns: physicalFilterCols,
+                  rowStart: cand.rgRowStart + rangeStart,
+                  rowEnd: cand.rgRowStart + rangeEnd,
+                  useOffsetIndex: true,
+                  usePageIndex: true,
+                  useBloomFilters: true,
+                  onPage: () => {
+                    rgPagesScanned++;
+                  },
+                });
+                for (let i = 0; i < filterRows.length; i++) {
+                  const filterRow = filterRows[i]!;
+                  let rowOk = true;
+                  for (const f of filters) {
+                    const node = colByName.get(f.column);
+                    const rawVal = node ? filterRow[f.column] : partitionMap.get(f.column);
+                    const { comp } = toExactAndComparable(rawVal, node);
+                    if (!scalarMatchesFilter(node, comp, f)) {
+                      rowOk = false;
+                      break;
+                    }
+                  }
+                  if (rowOk) {
+                    const localIdx = rangeStart + i;
+                    hits.push({ localIdx, physicalRowIdx: cand.rgRowStart + localIdx, filterRow });
+                  }
+                }
+              }
+              return { cand, rgPagesScanned, hits };
+            }),
+          );
+
+          // Process batch hits in deterministic ascending row-group order.
+          for (const { cand, rgPagesScanned, hits } of scannedBatch) {
+            telemetry.rowGroupsScanned++;
+            telemetry.pagesScanned += rgPagesScanned;
+
+            const kept: Array<{ localIdx: number; physicalRowIdx: number; filterRow: Record<string, unknown> }> = [];
+            for (const hit of hits) {
+              totalMatchedSoFar++;
+              if (!options.pointLookup) {
+                if (totalMatchedSoFar <= offset) continue;
+                if (matched.length + kept.length < options.limit) {
+                  kept.push(hit);
+                }
+                if (matched.length + kept.length >= options.limit && totalMatchedSoFar > offset + options.limit) {
+                  earlyExit = true;
+                  stopAfterPage = true;
+                  break;
+                }
+              } else {
+                kept.push(hit);
+                if (matched.length + kept.length >= 2) {
+                  stopAfterPage = true;
+                  break;
+                }
+              }
+            }
+
+            if (kept.length > 0) {
+              await prefetchRowGroupSpans(
+                session,
+                cand.rg,
+                physicalExtraCols,
+                maxBytes - telemetry.bytesFetched - session.bytesFetched,
+                session.fileSize,
+                256 * 1024,
+              );
+              let spanStart = 0;
+              while (spanStart < kept.length) {
+                let spanEnd = spanStart + 1;
+                while (spanEnd < kept.length && kept[spanEnd]!.localIdx === kept[spanEnd - 1]!.localIdx + 1) {
+                  spanEnd++;
+                }
+                const localStart = kept[spanStart]!.localIdx;
+                const localEnd = kept[spanEnd - 1]!.localIdx + 1;
+                const extraRows = await readParquetWindow(
+                  (start, length) => readWindowRange(session, tailBuf, start, length),
+                  cand.rg, rawSchemaTree, physicalExtraCols, localStart, localEnd,
+                  EXACT_PARQUET_PARSERS, windowBudget,
+                  () => maxBytes - telemetry.bytesFetched - session.bytesFetched,
+                );
+                for (let k = spanStart; k < spanEnd; k++) {
+                  const entry = kept[k]!;
+                  const merged: Record<string, unknown> = { ...entry.filterRow, ...(extraRows[k - spanStart] ?? {}) };
+                  const projected: ExactObject = {};
+                  for (const pCol of projCols) {
+                    const node = colByName.get(pCol);
+                    const rawVal = node ? merged[pCol] : partitionMap.get(pCol);
+                    projected[pCol] = toExactAndComparable(rawVal, node).exact;
+                  }
+                  matched.push({ shardIdx, rowIdx: entry.physicalRowIdx, projected, sortComps: [] });
+                }
+                spanStart = spanEnd;
+              }
+            }
+            if (stopAfterPage) break;
+          }
+          // Release scanned filter-column spans between batches to keep Workers peak heap bounded.
+          session.clearDataSpans(cachedFooter.footerStart);
+        }
+
+        telemetry.rangeRequests += session.rangeRequests;
+        telemetry.bytesFetched += session.bytesFetched;
+        activeSession = undefined;
+        if (stopAfterPage) break;
+        continue;
+      }
 
       let rgRowStart = 0;
       for (let rgIdx = 0; rgIdx < metadata.row_groups.length; rgIdx++) {
@@ -1482,105 +1821,6 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
         const effectiveRowEnd = unfilteredSliceMode
           ? Math.min(rgRowEnd, effectiveRowStart + remainingNeeded)
           : rgRowEnd;
-
-        if (lateMaterialize) {
-          let rgPagesScanned = 0;
-          const filterRows = await parquetReadObjects({
-            file: asyncBuf,
-            metadata: rawMetadata,
-            compressors: parquetCompressors,
-            utf8: false,
-            parsers: EXACT_PARQUET_PARSERS,
-            columns: physicalFilterCols,
-            rowStart: effectiveRowStart,
-            rowEnd: effectiveRowEnd,
-            useOffsetIndex: true,
-            usePageIndex: true,
-            useBloomFilters: true,
-            onPage: () => {
-              rgPagesScanned++;
-            },
-          });
-          telemetry.rowGroupsScanned++;
-          telemetry.pagesScanned += rgPagesScanned;
-
-          const kept: Array<{ localIdx: number; physicalRowIdx: number; filterRow: Record<string, unknown> }> = [];
-          for (let localIdx = 0; localIdx < filterRows.length; localIdx++) {
-            const filterRow = filterRows[localIdx]!;
-            let rowOk = true;
-            for (const f of filters) {
-              const node = colByName.get(f.column);
-              const rawVal = node ? filterRow[f.column] : partitionMap.get(f.column);
-              const { comp } = toExactAndComparable(rawVal, node);
-              if (!scalarMatchesFilter(node, comp, f)) {
-                rowOk = false;
-                break;
-              }
-            }
-            if (!rowOk) continue;
-            totalMatchedSoFar++;
-            if (!options.pointLookup) {
-              if (totalMatchedSoFar <= offset) continue;
-              if (matched.length + kept.length < options.limit) {
-                kept.push({ localIdx, physicalRowIdx: effectiveRowStart + localIdx, filterRow });
-              }
-              if (matched.length + kept.length >= options.limit && totalMatchedSoFar > offset + options.limit) {
-                earlyExit = true;
-                stopAfterPage = true;
-                break;
-              }
-            } else {
-              kept.push({ localIdx, physicalRowIdx: effectiveRowStart + localIdx, filterRow });
-              if (matched.length + kept.length >= 2) {
-                stopAfterPage = true;
-                break;
-              }
-            }
-          }
-
-          if (kept.length > 0) {
-            // Coalesce offset indexes and small extra column chunks into a few Range calls before window reads.
-            await prefetchRowGroupSpans(
-              session,
-              rg,
-              physicalExtraCols,
-              maxBytes - telemetry.bytesFetched - session.bytesFetched,
-              session.fileSize,
-              256 * 1024,
-            );
-            // Coalesce contiguous row-group-local indices to minimize window reads.
-            let spanStart = 0;
-            while (spanStart < kept.length) {
-              let spanEnd = spanStart + 1;
-              while (spanEnd < kept.length && kept[spanEnd]!.localIdx === kept[spanEnd - 1]!.localIdx + 1) {
-                spanEnd++;
-              }
-              const localStart = kept[spanStart]!.localIdx;
-              const localEnd = kept[spanEnd - 1]!.localIdx + 1;
-              const extraRows = await readParquetWindow(
-                (start, length) => readWindowRange(session, tailBuf, start, length),
-                rg, rawSchemaTree, physicalExtraCols, localStart, localEnd,
-                EXACT_PARQUET_PARSERS, windowBudget,
-                () => maxBytes - telemetry.bytesFetched - session.bytesFetched,
-              );
-              for (let k = spanStart; k < spanEnd; k++) {
-                const entry = kept[k]!;
-                const merged: Record<string, unknown> = { ...entry.filterRow, ...(extraRows[k - spanStart] ?? {}) };
-                const projected: ExactObject = {};
-                for (const pCol of projCols) {
-                  const node = colByName.get(pCol);
-                  const rawVal = node ? merged[pCol] : partitionMap.get(pCol);
-                  projected[pCol] = toExactAndComparable(rawVal, node).exact;
-                }
-                matched.push({ shardIdx, rowIdx: entry.physicalRowIdx, projected, sortComps: [] });
-              }
-              spanStart = spanEnd;
-            }
-          }
-          rgRowStart = rgRowEnd;
-          if (stopAfterPage) break;
-          continue;
-        }
 
         if (!unfilteredSliceMode && filters.length === 0 && physicalNeededCols.length > 0) {
           await prefetchRowGroupSpans(
@@ -1723,9 +1963,15 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
 
       telemetry.rangeRequests += session.rangeRequests;
       telemetry.bytesFetched += session.bytesFetched;
+      activeSession = undefined;
       if (stopAfterPage) break;
     }
   } catch (err: any) {
+    if (activeSession) {
+      telemetry.rangeRequests += activeSession.rangeRequests;
+      telemetry.bytesFetched += activeSession.bytesFetched;
+      activeSession = undefined;
+    }
     if (
       err instanceof ViewerError &&
       (err.code === 'read_interrupted' ||
@@ -1741,6 +1987,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
         hasMore: false,
         telemetry,
         reason: err.message,
+        errorCode: err.code,
       };
     }
     throw err;
