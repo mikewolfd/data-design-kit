@@ -4072,7 +4072,7 @@ def build_external_generation_bundle(
     pin directly to the pre-existing immutable Parquet keys/URLs.
     """
     from .catalog import assemble_catalog
-    from .serenedb_policy import SEARCH_SOURCE_MAP, parse_search_source_target
+    from .serenedb_policy import SEARCH_SOURCE_MAP, _is_explicit_composite_field, parse_search_source_target
 
     _validate_max_workers(max_workers)
     _need(isinstance(destination, RemoteDestination), "destination must be a RemoteDestination")
@@ -4579,6 +4579,7 @@ def build_external_generation_bundle(
         catalog_ports: list[dict[str, Any]] = []
         dataset_ids_by_alias: dict[str, str] = {}
         table_fields_by_alias: dict[str, set[str]] = {}
+        table_props_by_alias: dict[str, dict[str, Mapping[str, Any]]] = {}
         withheld_by_alias: dict[str, set[str]] = {}
 
         if synthesized_concepts:
@@ -4645,11 +4646,12 @@ def build_external_generation_bundle(
 
             ds_catalog_id = t.catalog_id or f"urn:ddk:dataset:{alias}"
             dataset_ids_by_alias[alias] = ds_catalog_id
-            table_fields_by_alias[alias] = {
-                p["name"]
+            table_props_by_alias[alias] = {
+                p["name"]: p
                 for p in (schema_obj.get("properties") or ())
                 if isinstance(p, Mapping) and isinstance(p.get("name"), str)
             }
+            table_fields_by_alias[alias] = set(table_props_by_alias[alias])
             withheld_by_alias[alias] = set(t.withheld_columns)
             artifacts_cfg[alias] = {
                 "kind": "dataset",
@@ -4707,14 +4709,16 @@ def build_external_generation_bundle(
             )
             _need(target_alias is not None, f"Search source {source_id!r} names unknown dataset {target!r}")
             known_fields = table_fields_by_alias.get(target_alias, set())
+            known_props = table_props_by_alias.get(target_alias, {})
             withheld_fields = withheld_by_alias.get(target_alias, set())
             source_url_field = parsed_target.get("sourceUrlField")
+            snippet_source_fields = parsed_target.get("snippetSourceFields")
             derived_field_sources = parsed_target.get("derivedFieldSources")
             referenced_fields: list[str] = [
                 *parsed_target.get("keyFields", ()),
                 *parsed_target.get("directTextFields", ()),
                 *([source_url_field.strip()] if isinstance(source_url_field, str) else ()),
-                *(col for cols in (parsed_target.get("snippetSourceFields") or {}).values() for col in cols),
+                *(col.strip() for cols in (snippet_source_fields or {}).values() for col in cols),
                 *(col.strip() for cols in (derived_field_sources or {}).values() for col in cols),
             ]
             for field_name in referenced_fields:
@@ -4728,6 +4732,26 @@ def build_external_generation_bundle(
                         field_name not in withheld_fields,
                         f"Public search source {source_id!r} cannot reference withheld field {field_name!r} on dataset {target_alias!r}",
                     )
+            for map_label, mapping in (
+                ("snippetSourceFields", snippet_source_fields),
+                ("derivedFieldSources", derived_field_sources),
+            ):
+                if not isinstance(mapping, Mapping):
+                    continue
+                for out_key, cols in mapping.items():
+                    clean_out = out_key.strip()
+                    if audience == "public":
+                        _need(
+                            clean_out not in withheld_fields,
+                            f"Public search source {source_id!r} {map_label} key {clean_out!r} collides with withheld column on dataset {target_alias!r}",
+                        )
+                    for col in cols:
+                        clean_col = col.strip()
+                        prop = known_props.get(clean_col)
+                        _need(
+                            not _is_explicit_composite_field(prop),
+                            f"Search source {source_id!r} {map_label}[{clean_out!r}] references composite ODCS column {clean_col!r} on dataset {target_alias!r}",
+                        )
             for field_name in parsed_target.get("allowSnippetFields", ()):
                 if known_fields and field_name != "body":
                     _need(
@@ -4746,7 +4770,7 @@ def build_external_generation_bundle(
                         f"Public search source {source_id!r} cannot reference withheld page offset column {col_name!r} on dataset {target_alias!r}",
                     )
             normalized_derived = (
-                {k.strip(): [c.strip() for c in cols] for k, cols in derived_field_sources.items()}
+                {k.strip(): list(dict.fromkeys(c.strip() for c in cols)) for k, cols in derived_field_sources.items()}
                 if isinstance(derived_field_sources, Mapping)
                 else None
             )

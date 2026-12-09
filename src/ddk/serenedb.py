@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 import os
+import re
 import time
 from typing import Any
 import urllib.error
@@ -31,6 +32,8 @@ from .serenedb_compile import (
 from .serenedb_policy import (
     COLLECTION_NAME_RE as COLLECTION_NAME_RE,
     MAX_FACET_FIELDS as MAX_FACET_FIELDS,
+    MAX_LEGACY_PER_SOURCE_FALLBACK,
+    MAX_SEARCH_FIELD_SOURCES,
     _build_batch_facet_wire,
     _build_catalog_maps,
     _build_facet_inner_request,
@@ -40,6 +43,7 @@ from .serenedb_policy import (
     _release_disclosures,
     _resolve_scope_and_allowed,
     admitted_facet_fields,
+    build_by_source_search_field_scope,
     build_interpreted_wire_payload,
     decode_member_key as decode_member_key,
     fuse_branch_search_results,
@@ -52,8 +56,10 @@ from .serenedb_policy import (
     public_search_field_scope,
     record_key_disclosure,
     resolve_collection,
+    resolve_key_disclosure,
     resolve_record_scope,
     resolve_target_collection,
+    sanitize_search_hit,
     sanitize_search_results,
     search_field_scopes_match,
     should_attempt_interpreted_search,
@@ -313,8 +319,15 @@ class SereneDbSearchAdapter:
                 raise CatalogError("CATALOG-SEARCH-CONFLICT", "Search configuration changed. Refresh the catalog metadata.")
             allowed = _get_allowed(maps, target_alias, meta) if catalog is not None else None
             target = maps["source_targets"].get(ds_filter_sid, {}) if ds_filter_sid else {}
+            evidence = maps["key_evidence"].get(target_alias) if target_alias else None
+            withheld = evidence[3] if evidence and len(evidence) >= 4 else None
             validate_predicates_against_allowed(request, allowed, meta, target)
-            search_fields = public_search_field_scope(allowed, target, meta)
+            search_fields = public_search_field_scope(allowed, target, meta, withheld=withheld)
+            pk_disclosed = (
+                resolve_key_disclosure(evidence, target, allowed, (meta.get("preparedFields") or {}).get("key"))[0]
+                if catalog is not None and target_alias
+                else True
+            )
             wire = _normalize_search_request(
                 request,
                 dataset_filter_sid=ds_filter_sid,
@@ -328,6 +341,12 @@ class SereneDbSearchAdapter:
                 i_status, i_data = self._request_json(
                     "POST", "/v1/search/interpreted", interp_wire, allow_statuses=(501,),
                 )
+                i_req = (
+                    (i_data.get("request") if isinstance(i_data.get("request"), Mapping) else None)
+                    or (i_data.get("effective_request") if isinstance(i_data.get("effective_request"), Mapping) else None)
+                    if isinstance(i_data, Mapping)
+                    else None
+                )
                 if i_status in (400, 404, 405, 501):
                     status, data = self._request_json("POST", "/v1/search", wire)
                 elif i_status == 200 and wire.get("configVersion") and (
@@ -336,12 +355,13 @@ class SereneDbSearchAdapter:
                 ):
                     return 409, i_data, wire, meta, search_fields, False
                 elif i_status == 200 and not is_interpreted_response_disclosed(
-                    i_data.get("request") if isinstance(i_data, Mapping) else None,
+                    i_req,
                     allowed,
                     target,
                     meta,
                     search_fields,
                     wire.get("source_id") if isinstance(wire.get("source_id"), str) else None,
+                    pk_disclosed=pk_disclosed,
                 ):
                     status, data = self._request_json("POST", "/v1/search", wire)
                 else:
@@ -375,12 +395,16 @@ class SereneDbSearchAdapter:
         if isinstance(data.get("configVersion"), str):
             self._cached_config_version[col_key] = data["configVersion"]
 
-        resp_req = data.get("request") if isinstance(data.get("request"), Mapping) else {}
+        resp_req = (
+            (data.get("request") if isinstance(data.get("request"), Mapping) else None)
+            or (data.get("effective_request") if isinstance(data.get("effective_request"), Mapping) else None)
+            or {}
+        )
         score_verified = bool(search_fields and search_field_scopes_match(search_fields, resp_req.get("search_fields")))
         return {
             "status": "succeeded",
             "engine": {"id": "serenedb", "endpoint": self._base_url, "configVersion": data.get("configVersion")},
-            "request": data.get("request", wire_req),
+            "request": resp_req or wire_req,
             **(
                 {"interpretation": data["interpretation"]}
                 if used_interpreted and isinstance(data.get("interpretation"), Mapping)
@@ -412,41 +436,345 @@ class SereneDbSearchAdapter:
             raise CatalogError("CATALOG-SEARCH-ARGUMENTS", "Search page must be an integer >= 1.")
         if raw_page * raw_limit > 100:
             raise CatalogError("CATALOG-SEARCH-ARGUMENTS", "Multi-source search window page * limit cannot exceed 100.")
-        branch_limit = min(50, max(raw_page * raw_limit + 1, raw_limit))
-        branches: list[tuple[list[dict[str, Any]], float]] = []
-        skipped: list[dict[str, Any]] = []
-        config_versions: dict[str, str] = {}
-        any_has_more = False
-        any_page_limit = False
-        first_interpretation: dict[str, Any] | None = None
+        needed_rows = min(100, raw_page * raw_limit + 1)
+        branch_page_size = min(50, needed_rows)
+        branch_pages = (1, 2) if needed_rows > 50 else (1,)
+        has_text_query = bool(
+            (isinstance(request.get("query"), str) and request["query"].strip())
+            or any(isinstance(m, str) and m.strip() for m in (request.get("must") or ()))
+        )
+
+        # Group mapped sources by their resolved collection to avoid N-request fan-out storms.
+        groups: list[tuple[str | None, list[tuple[str, str, Mapping[str, Any]]]]] = []
+        group_idx: dict[str | None, int] = {}
         for sid in maps["mapped_source_ids"]:
             alias = maps["source_to_alias"].get(sid)
             if not alias:
                 continue
             target = maps["source_targets"].get(sid) or {}
             col = resolve_target_collection(target, catalog)
-            try:
-                sub_req = {**request, "dataset": alias, "limit": branch_limit, "page": 1}
-                res = self.search(sub_req, catalog=catalog, audience=audience)
-            except CatalogError as exc:
-                if exc.code in ("CATALOG-SEARCH-ARGUMENTS", "CATALOG-DATASET-UNKNOWN"):
-                    skipped.append({"sourceId": sid, **({"collection": col} if col else {}), "reason": exc.code})
-                    continue
-                raise
-            hits = list(res.get("results") or ())
-            if col:
-                for h in hits:
-                    if isinstance(h, dict) and "collection" not in h:
-                        h["collection"] = col
-                if isinstance(res.get("configVersion"), str):
-                    config_versions[col] = res["configVersion"]
-            branches.append((hits, 1.0))
-            if res.get("hasMore"):
-                any_has_more = True
-            if res.get("pageLimitReached"):
-                any_page_limit = True
-            if first_interpretation is None and isinstance(res.get("interpretation"), dict):
-                first_interpretation = res["interpretation"]
+            if col not in group_idx:
+                group_idx[col] = len(groups)
+                groups.append((col, []))
+            groups[group_idx[col]][1].append((sid, alias, target))
+
+        branches: list[tuple[list[dict[str, Any]], float]] = []
+        skipped: list[dict[str, Any]] = []
+        config_versions: dict[str, str] = {}
+        any_has_more = False
+        any_page_limit = False
+        first_interpretation: dict[str, Any] | None = None
+        single_collection_direct = len(groups) == 1
+
+        def run_per_source_entries(col: str | None, entries: list[dict[str, Any]]) -> None:
+            nonlocal any_has_more, any_page_limit, first_interpretation
+            for entry in entries:
+                alias = entry["alias"]
+                sid = entry["sid"]
+                all_hits: list[dict[str, Any]] = []
+                for p in branch_pages:
+                    try:
+                        sub_req = {**request, "dataset": alias, "limit": branch_page_size, "page": p}
+                        res = self.search(sub_req, catalog=catalog, audience=audience)
+                    except CatalogError as exc:
+                        if exc.code in ("CATALOG-SEARCH-ARGUMENTS", "CATALOG-DATASET-UNKNOWN"):
+                            skipped.append({"sourceId": sid, **({"collection": col} if col else {}), "reason": exc.code})
+                            all_hits = []
+                            break
+                        raise
+                    page_hits = list(res.get("results") or ())
+                    if col:
+                        for h in page_hits:
+                            if isinstance(h, dict) and "collection" not in h:
+                                h["collection"] = col
+                        if isinstance(res.get("configVersion"), str):
+                            config_versions[col] = res["configVersion"]
+                    all_hits.extend(page_hits)
+                    if res.get("pageLimitReached"):
+                        any_page_limit = True
+                    if first_interpretation is None and isinstance(res.get("interpretation"), dict):
+                        first_interpretation = res["interpretation"]
+                    if not res.get("hasMore"):
+                        break
+                    if p == branch_pages[-1]:
+                        any_has_more = True
+                branches.append((all_hits, 1.0))
+
+        for col, col_sources in groups:
+            if self._get_cached_meta(col) is None:
+                self.catalogs(collection=col)
+
+            def evaluate_group(meta: Mapping[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+                eligible_entries: list[dict[str, Any]] = []
+                group_skipped: list[dict[str, Any]] = []
+                for sid, alias, target in col_sources:
+                    allowed = _get_allowed(maps, alias, meta)
+                    evidence = maps["key_evidence"].get(alias)
+                    withheld = evidence[3] if evidence and len(evidence) >= 4 else None
+                    try:
+                        validate_predicates_against_allowed(request, allowed, meta, target)
+                    except CatalogError as exc:
+                        group_skipped.append({"sourceId": sid, **({"collection": col} if col else {}), "reason": exc.code})
+                        continue
+                    sf = public_search_field_scope(allowed, target, meta, withheld=withheld)
+                    if has_text_query and sf is not None and not sf["text"] and not sf["include_title"]:
+                        group_skipped.append({"sourceId": sid, **({"collection": col} if col else {}), "reason": "no_searchable_text"})
+                        continue
+                    eligible_entries.append({
+                        "sid": sid,
+                        "alias": alias,
+                        "target": target,
+                        "allowed": allowed,
+                        "evidence": evidence,
+                        "withheld": withheld,
+                        "sf": sf,
+                    })
+                return eligible_entries, group_skipped
+
+            meta = self._get_cached_meta(col) or {}
+            eligible, group_skipped = evaluate_group(meta)
+            skipped.extend(group_skipped)
+            if not eligible:
+                continue
+
+            if len(eligible) == 1:
+                only = eligible[0]
+                if single_collection_direct:
+                    res = self.search(
+                        {**request, "dataset": only["alias"], "limit": raw_limit, "page": raw_page},
+                        catalog=catalog,
+                        audience=audience,
+                    )
+                    res_hits = list(res.get("results") or ())
+                    if col:
+                        for h in res_hits:
+                            if isinstance(h, dict) and "collection" not in h:
+                                h["collection"] = col
+                        if isinstance(res.get("configVersion"), str):
+                            config_versions[col] = res["configVersion"]
+                    return {
+                        "status": "succeeded",
+                        "mode": "cross_catalog",
+                        "engine": {"id": "serenedb", "endpoint": self._base_url, "configVersions": config_versions},
+                        "skippedSources": skipped,
+                        "fusion": {"method": "rrf", "k": 60, "branchLimit": 100},
+                        "request": res.get("request", {**request, "limit": raw_limit, "page": raw_page}),
+                        **({"interpretation": res["interpretation"]} if isinstance(res.get("interpretation"), dict) else {}),
+                        "results": res_hits,
+                        "hasMore": bool(res.get("hasMore")),
+                        "pageLimitReached": bool(res.get("pageLimitReached")),
+                        "configVersion": res.get("configVersion"),
+                        "configVersions": config_versions,
+                        **_release_disclosures(catalog),
+                    }
+                run_per_source_entries(col, eligible)
+                continue
+
+            if len(eligible) > MAX_SEARCH_FIELD_SOURCES:
+                single_collection_direct = False
+                run_per_source_entries(col, eligible)
+                continue
+
+            # Collapse 2..128 sources in this collection into ONE HTTP request (flat if homogeneous, by_source otherwise).
+            col_done = False
+            for refresh_attempt in range(2):
+                meta = self._get_cached_meta(col) or {}
+                if refresh_attempt > 0:
+                    eligible, _ = evaluate_group(meta)
+                    if not eligible:
+                        col_done = True
+                        break
+                first_sf = eligible[0]["sf"]
+                all_unrestricted = all(e["allowed"] is None for e in eligible)
+                all_same_sf = (
+                    not group_skipped
+                    and (
+                        all_unrestricted
+                        or all(
+                            (e["sf"] is None if first_sf is None else search_field_scopes_match(first_sf, e["sf"]))
+                            for e in eligible
+                        )
+                    )
+                )
+                use_by_source = not all_same_sf
+                col_sf = (
+                    build_by_source_search_field_scope([(e["sid"], e["sf"]) for e in eligible], meta)
+                    if use_by_source
+                    else first_sf
+                )
+                pages_to_run = ((raw_page, raw_limit),) if single_collection_direct else tuple((p, branch_page_size) for p in branch_pages)
+                col_hits: list[dict[str, Any]] = []
+                col_has_more = False
+                col_page_limit = False
+                col_cv: str | None = meta.get("configVersion")
+                col_req_echo: Any = None
+                col_interp: dict[str, Any] | None = None
+                hit_409 = False
+                fallback_legacy_400 = False
+                by_sid = {e["sid"]: e for e in eligible}
+
+                for page_num, page_lim in pages_to_run:
+                    wire = _normalize_search_request(
+                        {**request, "limit": page_lim, "page": page_num},
+                        dataset_filter_sid=None,
+                        config_version=meta.get("configVersion"),
+                        search_fields=col_sf,
+                        collection=col,
+                    )
+                    used_interp = False
+                    if should_attempt_interpreted_search(request, meta):
+                        interp_wire = build_interpreted_wire_payload(wire, request)
+                        i_status, i_data = self._request_json(
+                            "POST", "/v1/search/interpreted", interp_wire, allow_statuses=(501,),
+                        )
+                        i_req = (
+                            (i_data.get("request") if isinstance(i_data.get("request"), Mapping) else None)
+                            or (i_data.get("effective_request") if isinstance(i_data.get("effective_request"), Mapping) else None)
+                            if isinstance(i_data, Mapping)
+                            else None
+                        )
+                        if i_status in (400, 404, 405, 501):
+                            status, data = self._request_json("POST", "/v1/search", wire)
+                        elif i_status == 200 and wire.get("configVersion") and (
+                            (not all_unrestricted or isinstance((i_data or {}).get("configVersion"), str))
+                            and (i_data or {}).get("configVersion") != wire["configVersion"]
+                        ):
+                            status, data = 409, i_data
+                        elif i_status == 200 and not all(
+                            is_interpreted_response_disclosed(
+                                i_req,
+                                e["allowed"],
+                                e["target"],
+                                meta,
+                                col_sf,
+                                None,
+                                pk_disclosed=resolve_key_disclosure(
+                                    e["evidence"], e["target"], e["allowed"], (meta.get("preparedFields") or {}).get("key"),
+                                )[0],
+                            )
+                            for e in eligible
+                            if e["allowed"] is not None
+                        ):
+                            status, data = self._request_json("POST", "/v1/search", wire)
+                        else:
+                            status, data = i_status, i_data
+                            used_interp = status == 200
+                    else:
+                        status, data = self._request_json("POST", "/v1/search", wire)
+
+                    if status == 200 and wire.get("configVersion"):
+                        rv = data.get("configVersion") if isinstance(data, dict) else None
+                        if (not all_unrestricted or isinstance(rv, str)) and rv != wire["configVersion"]:
+                            status = 409
+
+                    if status == 409:
+                        hit_409 = True
+                        break
+                    if (
+                        status == 400
+                        and use_by_source
+                        and len(eligible) <= MAX_LEGACY_PER_SOURCE_FALLBACK
+                        and isinstance(data, dict)
+                        and re.search(r"\b(?:by_source|search_fields)\b", str(data.get("error", "")), re.IGNORECASE)
+                    ):
+                        fallback_legacy_400 = True
+                        break
+                    if status == 404 and col:
+                        msg = data.get("error", f"Unknown collection: {col}") if isinstance(data, dict) else f"Unknown collection: {col}"
+                        raise CatalogError("CATALOG-SEARCH-UNKNOWN-COLLECTION", str(msg))
+                    if status == 400:
+                        msg = data.get("error", "Invalid search request") if isinstance(data, dict) else "Invalid search request"
+                        raise CatalogError("CATALOG-SEARCH-ARGUMENTS", str(msg))
+                    if status != 200 or not isinstance(data, dict):
+                        raise CatalogError("CATALOG-SEARCH-ERROR", f"SereneDB /v1/search returned HTTP {status}")
+
+                    if isinstance(data.get("configVersion"), str):
+                        col_cv = data["configVersion"]
+                        self._cached_config_version[self._collection_key(col)] = col_cv
+                    resp_req = (
+                        (data.get("request") if isinstance(data.get("request"), Mapping) else None)
+                        or (data.get("effective_request") if isinstance(data.get("effective_request"), Mapping) else None)
+                        or {}
+                    )
+                    col_req_echo = resp_req or wire
+                    score_ok = bool(col_sf is None or search_field_scopes_match(col_sf, resp_req.get("search_fields")))
+                    for raw_hit in data.get("results") or ():
+                        if not isinstance(raw_hit, dict):
+                            continue
+                        sid = raw_hit.get("source_id")
+                        entry = by_sid.get(sid) if isinstance(sid, str) else None
+                        if entry is None:
+                            continue
+                        mk = str(raw_hit.get("member_key") or "")
+                        pk_ok, key_fields, _ = resolve_key_disclosure(
+                            entry["evidence"], entry["target"], entry["allowed"], (meta.get("preparedFields") or {}).get("key"),
+                        )
+                        nullable_fields = (maps.get("nullable_fields_by_alias") or {}).get(entry["alias"])
+                        locator = {
+                            "dataset": entry["alias"],
+                            **(
+                                {"primaryKey": decode_member_key(mk, key_fields, entry["target"].get("keyEncoding"), nullable_fields=nullable_fields)}
+                                if pk_ok
+                                else {}
+                            ),
+                            "versionId": None,
+                        }
+                        safe_hit = sanitize_search_hit(
+                            raw_hit, entry["allowed"], entry["target"], pk_ok, locator, meta, score_verified=score_ok,
+                        )
+                        if col and "collection" not in safe_hit:
+                            safe_hit["collection"] = col
+                        col_hits.append(safe_hit)
+                    if data.get("pageLimitReached"):
+                        col_page_limit = True
+                    col_has_more = bool(data.get("hasMore", False))
+                    if used_interp and isinstance(data.get("interpretation"), dict):
+                        col_interp = data["interpretation"]
+                    if not col_has_more:
+                        break
+
+                if hit_409:
+                    self._clear_catalog_meta(col)
+                    if refresh_attempt == 0 and not request.get("configVersion"):
+                        self.catalogs(collection=col)
+                        continue
+                    raise CatalogError("CATALOG-SEARCH-CONFLICT", "Search configuration changed. Refresh the catalog metadata.")
+                if fallback_legacy_400:
+                    single_collection_direct = False
+                    run_per_source_entries(col, eligible)
+                    col_done = True
+                    break
+
+                if col and isinstance(col_cv, str):
+                    config_versions[col] = col_cv
+                if single_collection_direct:
+                    return {
+                        "status": "succeeded",
+                        "mode": "cross_catalog",
+                        "engine": {"id": "serenedb", "endpoint": self._base_url, "configVersions": config_versions},
+                        "skippedSources": skipped,
+                        "fusion": {"method": "rrf", "k": 60, "branchLimit": 100},
+                        "request": col_req_echo or {**request, "limit": raw_limit, "page": raw_page},
+                        **({"interpretation": col_interp} if col_interp is not None else {}),
+                        "results": col_hits,
+                        "hasMore": col_has_more,
+                        "pageLimitReached": col_page_limit,
+                        "configVersion": col_cv,
+                        "configVersions": config_versions,
+                        **_release_disclosures(catalog),
+                    }
+                branches.append((col_hits, 1.0))
+                if col_has_more:
+                    any_has_more = True
+                if col_page_limit:
+                    any_page_limit = True
+                if first_interpretation is None and col_interp is not None:
+                    first_interpretation = col_interp
+                col_done = True
+                break
+            if not col_done:
+                raise CatalogError("CATALOG-SEARCH-CONFLICT", "Search configuration changed. Refresh the catalog metadata.")
+
         if not branches:
             raise CatalogError("CATALOG-SEARCH-ARGUMENTS", "No disclosed dataset in this catalog supports the requested search predicates.")
         fused_hits, fused_more = fuse_branch_search_results(
@@ -547,9 +875,11 @@ class SereneDbSearchAdapter:
             if allowed is not None and not meta.get("configVersion"):
                 raise CatalogError("CATALOG-SEARCH-ERROR", "Restricted facets require versioned catalog metadata.")
             target = maps["source_targets"].get(ds_filter_sid, {}) if ds_filter_sid else {}
+            evidence = maps["key_evidence"].get(target_alias) if target_alias else None
+            withheld = evidence[3] if evidence and len(evidence) >= 4 else None
             validate_predicates_against_allowed(request, allowed, meta, target)
             inner_req = _build_facet_inner_request(
-                request, ds_filter_sid, public_search_field_scope(allowed, target, meta),
+                request, ds_filter_sid, public_search_field_scope(allowed, target, meta, withheld=withheld),
             )
             requested_fields = admitted_facet_fields(request, explicit_field, allowed, meta, target)
             facets_map = {}

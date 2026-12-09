@@ -136,7 +136,7 @@ export function normalizeSearchSort(rawSort: unknown): 'relevance' | 'recency' {
   throw new SearchServiceError('invalid_search_request', 'Search sort must be relevance or recency.', 400);
 }
 
-type KeyField = { name: string; logicalType?: string; physicalType?: string };
+type KeyField = { name: string; logicalType?: string; physicalType?: string; required?: boolean };
 type KeyEvidence = {
   ordered: unknown[];
   identities: (string[] | undefined)[];
@@ -178,7 +178,10 @@ export function resolveKeyDisclosure(
     ordered.every((name): name is string => typeof name === 'string' && Boolean(name) && (!props || props.has(name)));
   const keyFields = valid
     ? (ordered as string[]).map((name) => ({
-      name, logicalType: props?.get(name)?.logicalType, physicalType: props?.get(name)?.physicalType,
+      name,
+      logicalType: props?.get(name)?.logicalType,
+      physicalType: props?.get(name)?.physicalType,
+      required: props?.get(name)?.required,
     }))
     : [];
   const physicalKey = props?.has('member_key');
@@ -234,17 +237,28 @@ export function decodeSereneDbMemberKey(
   }
   const parts = pkFields.length === 1 || encoding === 'raw' ? [memberKey] : memberKey.split(encoding === 'at' ? '@' : ':');
   if (parts.length !== pkFields.length) return { member_key: memberKey };
-  return Object.fromEntries(pkFields.map(({ name, logicalType }, index) => {
+  return Object.fromEntries(pkFields.map(({ name, logicalType, required }, index) => {
     const value = parts[index]!;
+    if (pkFields.length > 1 && value === '' && required === false) {
+      return [name, null];
+    }
     const number = logicalType === 'integer' && /^-?\d+$/.test(value) ? Number(value) : NaN;
     return [name, Number.isSafeInteger(number) ? number : value];
   }));
 }
 
-export type SearchFieldScope = {
+export const MAX_SEARCH_FIELD_SOURCES = 128;
+export const MAX_LEGACY_PER_SOURCE_FALLBACK = 8;
+
+export type SearchFieldScopeFlat = {
   text: string[];
   include_title: boolean;
   include_identifiers: boolean;
+  include_cited_reference?: boolean;
+};
+
+export type SearchFieldScope = SearchFieldScopeFlat & {
+  by_source?: Record<string, SearchFieldScopeFlat>;
 };
 
 export type SereneDbCatalogMeta = {
@@ -353,9 +367,11 @@ export function isDerivedFieldDisclosed(
   column: string | null | undefined,
   allowed: Set<string> | null,
   target?: SearchSourceMapTarget,
+  withheld?: ReadonlySet<string>,
 ): boolean {
   if (!column) return false;
   if (allowed === null) return true;
+  if (withheld?.has(column)) return false;
   const derived = target?.derivedFieldSources;
   if (derived && Object.hasOwn(derived, column)) {
     const constituents = derived[column];
@@ -368,12 +384,13 @@ export function isUrlDisclosed(
   allowed: Set<string> | null,
   target: SearchSourceMapTarget | undefined,
   meta: SereneDbCatalogMeta | undefined,
+  withheld?: ReadonlySet<string>,
 ): boolean {
   const urlCol = meta?.preparedFields.url;
   if (!urlCol) return false;
   if (allowed === null) return true;
-  if (target?.sourceUrlField) return allowed.has(target.sourceUrlField);
-  return isDerivedFieldDisclosed(urlCol, allowed, target);
+  if (target?.sourceUrlField) return !withheld?.has(target.sourceUrlField) && allowed.has(target.sourceUrlField);
+  return isDerivedFieldDisclosed(urlCol, allowed, target, withheld);
 }
 
 function dateColumnAllowed(
@@ -543,7 +560,8 @@ export function getAllowed(
   }
   for (const column of scalarCols) {
     if (flexibleCols.has(column)) continue;
-    if (columnUse(paths, column, 'scalar') === 'whole') allowed.add(column);
+    const prop = propsByCol?.get(column);
+    if (!isExplicitCompositeField(prop) && columnUse(paths, column, 'scalar') === 'whole') allowed.add(column);
     else allowed.delete(column);
   }
   for (const column of flexibleCols) {
@@ -899,9 +917,11 @@ export function isSnippetSourceDisclosed(
   allowed: Set<string>,
   target: SearchSourceMapTarget | undefined,
   meta: SereneDbCatalogMeta | undefined,
+  withheld?: ReadonlySet<string>,
 ): boolean {
+  if (withheld?.has(source)) return false;
   return (
-    indexedFieldDisclosed(source, allowed, target, meta) ||
+    indexedFieldDisclosed(source, allowed, target, meta, withheld) ||
     ((source === 'body' || allowed.has(source)) &&
       !Object.hasOwn(target?.snippetSourceFields ?? {}, source) &&
       Boolean(target?.allowSnippetFields?.includes(source)))
@@ -912,14 +932,49 @@ export function publicSearchFieldScope(
   allowed: Set<string> | null,
   target: SearchSourceMapTarget | undefined,
   meta: SereneDbCatalogMeta | undefined,
+  withheld?: ReadonlySet<string>,
 ): SearchFieldScope | undefined {
   if (allowed === null || !meta) return undefined;
   const pf = meta.preparedFields;
+  const hasCitedFilter = meta.filterFields.some((f) => f.name === 'cited_reference');
+  const includeCited =
+    hasCitedFilter &&
+    !withheld?.has('cited_reference') &&
+    isSingleFieldAllowed('cited_reference', allowed, 'filter', meta, target);
   return {
-    text: pf.text.filter((col) => isSnippetSourceDisclosed(col, allowed, target, meta)),
-    include_title: Boolean(pf.title && indexedFieldDisclosed(pf.title, allowed, target, meta)),
-    include_identifiers: Boolean(pf.identifiers && isDerivedFieldDisclosed(pf.identifiers, allowed, target)),
+    text: pf.text.filter((col) => !withheld?.has(col) && isSnippetSourceDisclosed(col, allowed, target, meta, withheld)),
+    include_title: Boolean(pf.title && !withheld?.has(pf.title) && indexedFieldDisclosed(pf.title, allowed, target, meta, withheld)),
+    include_identifiers: Boolean(pf.identifiers && isDerivedFieldDisclosed(pf.identifiers, allowed, target, withheld)),
+    ...(includeCited ? { include_cited_reference: true } : {}),
   };
+}
+
+export function serializeSearchFieldScopeForWire(scope: SearchFieldScope): Record<string, unknown> {
+  if (scope.by_source && Object.keys(scope.by_source).length > 0) {
+    // Emit only `by_source` so spicyengine validates each source independently without top-level intersection.
+    return { by_source: scope.by_source };
+  }
+  return {
+    text: scope.text,
+    include_title: scope.include_title,
+    include_identifiers: scope.include_identifiers,
+    ...(scope.include_cited_reference !== undefined
+      ? { include_cited_reference: scope.include_cited_reference }
+      : {}),
+  };
+}
+
+function flatSearchFieldScopesMatch(expected: SearchFieldScopeFlat, observed: unknown): boolean {
+  if (!observed || typeof observed !== 'object' || Array.isArray(observed)) return false;
+  const obs = observed as Record<string, unknown>;
+  return (
+    Array.isArray(obs.text) &&
+    obs.text.length === expected.text.length &&
+    obs.text.every((col, idx) => col === expected.text[idx]) &&
+    obs.include_title === expected.include_title &&
+    obs.include_identifiers === expected.include_identifiers &&
+    Boolean(obs.include_cited_reference) === Boolean(expected.include_cited_reference)
+  );
 }
 
 export function searchFieldScopesMatch(
@@ -928,13 +983,29 @@ export function searchFieldScopesMatch(
 ): boolean {
   if (!expected || !observed || typeof observed !== 'object' || Array.isArray(observed)) return false;
   const obs = observed as Record<string, unknown>;
-  return (
-    Array.isArray(obs.text) &&
-    obs.text.length === expected.text.length &&
-    obs.text.every((col, idx) => col === expected.text[idx]) &&
-    obs.include_title === expected.include_title &&
-    obs.include_identifiers === expected.include_identifiers
-  );
+  if (expected.by_source && Object.keys(expected.by_source).length > 0) {
+    if (!obs.by_source || typeof obs.by_source !== 'object' || Array.isArray(obs.by_source)) return false;
+    const obsBy = obs.by_source as Record<string, unknown>;
+    const expKeys = Object.keys(expected.by_source);
+    const obsKeys = Object.keys(obsBy);
+    if (expKeys.length !== obsKeys.length) return false;
+    for (const sid of expKeys) {
+      if (!Object.hasOwn(obsBy, sid)) return false;
+      if (!flatSearchFieldScopesMatch(expected.by_source[sid]!, obsBy[sid])) return false;
+    }
+    if (obs.text !== undefined) {
+      return flatSearchFieldScopesMatch(expected, obs);
+    }
+    if (
+      obs.include_cited_reference !== undefined &&
+      Boolean(obs.include_cited_reference) !== Boolean(expected.include_cited_reference)
+    ) {
+      return false;
+    }
+    return true;
+  }
+  if (obs.by_source !== undefined) return false;
+  return flatSearchFieldScopesMatch(expected, obs);
 }
 
 export function buildWirePayload(
@@ -988,7 +1059,7 @@ export function buildWirePayload(
   if (input.include_descendants) payload.include_descendants = input.include_descendants;
   if (input.missing_filters) payload.missing_filters = input.missing_filters;
   if (input.hybrid) payload.hybrid = input.hybrid;
-  if (searchFields) payload.search_fields = searchFields;
+  if (searchFields) payload.search_fields = serializeSearchFieldScopeForWire(searchFields);
   if (input.configVersion) {
     payload.configVersion = input.configVersion;
   } else if (configVersion) {
@@ -1030,7 +1101,7 @@ export function buildFacetInnerRequest(
   if (input.date_field) req.date_field = input.date_field;
   if (input.include_descendants) req.include_descendants = input.include_descendants;
   if (input.missing_filters) req.missing_filters = input.missing_filters;
-  if (searchFields) req.search_fields = searchFields;
+  if (searchFields) req.search_fields = serializeSearchFieldScopeForWire(searchFields);
   return req;
 }
 
@@ -1234,7 +1305,9 @@ export function indexedFieldDisclosed(
   allowed: Set<string>,
   target: SearchSourceMapTarget | undefined,
   meta: SereneDbCatalogMeta | undefined,
+  withheld?: ReadonlySet<string>,
 ): boolean {
+  if (withheld?.has(field)) return false;
   if (Object.hasOwn(target?.snippetSourceFields ?? {}, field)) {
     const columns = target!.snippetSourceFields![field]!;
     return columns.length > 0 && columns.every((column) => allowed.has(column));
@@ -1252,6 +1325,7 @@ export function sanitizeSearchRecord(
   allowedPaths: FieldPath[] | null, target: SearchSourceMapTarget | undefined,
   pkDisclosed: boolean, withheldKeyFields: string[], locator: Record<string, unknown> | undefined,
   meta: SereneDbCatalogMeta | undefined,
+  withheld?: ReadonlySet<string>,
 ): Record<string, unknown> {
   if (allowedPaths === null) {
     const out: Record<string, any> = structuredClone(rawData);
@@ -1320,11 +1394,12 @@ export function sanitizeSearchRecord(
   );
   const canAdmitPreparedKey = (field: string): boolean => {
     if (allowedPathTopFields.has(field)) return false;
+    if (withheld?.has(field)) return false;
     if (!pkDisclosed && (field === 'member_key' || withheldKeyFields.includes(field))) return false;
-    if (Object.hasOwn(target?.snippetSourceFields ?? {}, field) && indexedFieldDisclosed(field, effAllowed, target, meta)) {
+    if (Object.hasOwn(target?.snippetSourceFields ?? {}, field) && indexedFieldDisclosed(field, effAllowed, target, meta, withheld)) {
       return true;
     }
-    if (Object.hasOwn(target?.derivedFieldSources ?? {}, field) && isDerivedFieldDisclosed(field, effAllowed, target)) {
+    if (Object.hasOwn(target?.derivedFieldSources ?? {}, field) && isDerivedFieldDisclosed(field, effAllowed, target, withheld)) {
       return true;
     }
     if (field === pf?.url && urlDisclosed) {
@@ -1613,22 +1688,42 @@ export function evaluateCatalogForFederation(
     const pf = meta.preparedFields;
     const text = pf.text.filter((col) =>
       isColumnSafeAcrossSources(
-        (e) => e.allowed === null || isSnippetSourceDisclosed(col, e.allowed, e.target, meta),
+        (e) =>
+          e.allowed === null ||
+          isSnippetSourceDisclosed(col, e.allowed, e.target, meta, e.evidence?.withheld),
       ),
     );
     const include_title = Boolean(
       pf.title &&
         isColumnSafeAcrossSources(
-          (e) => e.allowed === null || indexedFieldDisclosed(pf.title!, e.allowed, e.target, meta),
+          (e) =>
+            e.allowed === null ||
+            indexedFieldDisclosed(pf.title!, e.allowed, e.target, meta, e.evidence?.withheld),
         ),
     );
     const include_identifiers = Boolean(
       pf.identifiers &&
         isColumnSafeAcrossSources(
-          (e) => e.allowed === null || isDerivedFieldDisclosed(pf.identifiers!, e.allowed, e.target),
+          (e) =>
+            e.allowed === null ||
+            isDerivedFieldDisclosed(pf.identifiers!, e.allowed, e.target, e.evidence?.withheld),
         ),
     );
-    collectionSearchFields = { text, include_title, include_identifiers };
+    const hasCitedFilter = meta.filterFields.some((f) => f.name === 'cited_reference');
+    const include_cited_reference =
+      hasCitedFilter &&
+      isColumnSafeAcrossSources(
+        (e) =>
+          e.allowed === null ||
+          (!e.evidence?.withheld.has('cited_reference') &&
+            isSingleFieldAllowed('cited_reference', e.allowed, 'filter', meta, e.target)),
+      );
+    collectionSearchFields = {
+      text,
+      include_title,
+      include_identifiers,
+      ...(include_cited_reference ? { include_cited_reference: true } : {}),
+    };
   }
 
   const hasTextQuery = Boolean(
@@ -1755,10 +1850,18 @@ export function buildFederatedWirePayload(
     }
   }
 
+  const wireCollectionScopes: Record<string, Record<string, unknown>> = {};
+  for (const [col, scope] of Object.entries(collectionScopes)) {
+    wireCollectionScopes[col] = {
+      ...(scope.source_id ? { source_id: scope.source_id } : {}),
+      ...(scope.search_fields ? { search_fields: serializeSearchFieldScopeForWire(scope.search_fields) } : {}),
+    };
+  }
+
   const payload: Record<string, unknown> = {
     collections: [...collections],
     configVersions: { ...configVersions },
-    collection_scopes: collectionScopes,
+    collection_scopes: wireCollectionScopes,
     query: String(input.query ?? ''),
     limit,
     page,
@@ -1933,7 +2036,8 @@ export function projectSearchRecord(
   const locator = snapshot && alias
     ? searchLocator(snapshot, maps, alias, pkDisclosed ? decodeSereneDbMemberKey(mk, keyFields, target?.keyEncoding) : undefined)
     : undefined;
-  return sanitizeSearchRecord(rawData, sid, mk, allowed, allowedPaths, target, pkDisclosed, withheldKeyFields, locator, meta);
+  const withheld = alias ? maps.keyEvidence.get(alias)?.withheld : undefined;
+  return sanitizeSearchRecord(rawData, sid, mk, allowed, allowedPaths, target, pkDisclosed, withheldKeyFields, locator, meta, withheld);
 }
 
 const RAW_BOOLEAN_SYNTAX_RE = /\b(?:AND|OR|NOT)\b/;
@@ -2005,6 +2109,7 @@ export function isInterpretedResponseDisclosed(
   meta: SereneDbCatalogMeta | undefined,
   expectedSearchFields: SearchFieldScope | undefined,
   expectedSourceId?: string,
+  pkDisclosed = true,
 ): boolean {
   if (allowed === null) return true;
   if (!isObject(executedRequest) || Array.isArray(executedRequest)) return false;
@@ -2012,6 +2117,15 @@ export function isInterpretedResponseDisclosed(
     return false;
   }
   if (expectedSourceId && executedRequest.source_id !== expectedSourceId) {
+    return false;
+  }
+  if (!pkDisclosed && typeof executedRequest.member_key === 'string' && executedRequest.member_key.length > 0) {
+    return false;
+  }
+  const hasCitedPredicate =
+    (isObject(executedRequest.filters) && Object.hasOwn(executedRequest.filters, 'cited_reference')) ||
+    (isObject(executedRequest.filters_all) && Object.hasOwn(executedRequest.filters_all, 'cited_reference'));
+  if (hasCitedPredicate && expectedSearchFields && !expectedSearchFields.include_cited_reference) {
     return false;
   }
   try {
@@ -2048,6 +2162,7 @@ export function isInterpretedFederatedResponseDisclosed(
   } catch {
     return false;
   }
+  const globalMemberKey = typeof executedRequest.member_key === 'string' && executedRequest.member_key.length > 0;
   for (const col of activeCols) {
     const restrictedOwners = (ownersByCollection.get(col) ?? []).filter((owner) => owner.allowed !== null);
     if (restrictedOwners.length === 0) continue;
@@ -2069,6 +2184,9 @@ export function isInterpretedFederatedResponseDisclosed(
       ...(isObject(executedRequest.filters_all) ? (executedRequest.filters_all as Record<string, string[]>) : {}),
       ...(isObject(observedScope?.filters_all) ? (observedScope!.filters_all as Record<string, string[]>) : {}),
     };
+    const colHasCitedPredicate =
+      Object.hasOwn(mergedFilters, 'cited_reference') || Object.hasOwn(mergedFiltersAll, 'cited_reference');
+    const colMemberKey = globalMemberKey || (typeof observedScope?.member_key === 'string' && observedScope.member_key.length > 0);
     const reqInput: SereneDbSearchRequestInput = {
       ...(executedRequest as SereneDbSearchRequestInput),
       sort: normalizedSort,
@@ -2077,6 +2195,19 @@ export function isInterpretedFederatedResponseDisclosed(
       ...(typeof observedScope?.date_field === 'string' ? { date_field: observedScope.date_field } : {}),
     };
     for (const owner of restrictedOwners) {
+      if (colMemberKey) {
+        const { pkDisclosed } = resolveKeyDisclosure(
+          owner.maps.keyEvidence.get(owner.alias),
+          owner.target,
+          owner.allowed,
+          owner.meta.preparedFields.key,
+        );
+        if (!pkDisclosed) return false;
+      }
+      if (colHasCitedPredicate && expectedScope?.search_fields) {
+        const ownerSf = expectedScope.search_fields.by_source?.[owner.sourceId] ?? expectedScope.search_fields;
+        if (!ownerSf.include_cited_reference) return false;
+      }
       try {
         validatePredicatesAgainstAllowed(reqInput, owner.allowed, owner.meta, owner.target);
       } catch {
@@ -2085,6 +2216,46 @@ export function isInterpretedFederatedResponseDisclosed(
     }
   }
   return true;
+}
+
+export function buildBySourceSearchFieldScope(
+  branches: ReadonlyArray<Pick<SourceFanoutBranch, 'sourceId' | 'scope' | 'owner'>>,
+  meta: SereneDbCatalogMeta,
+): SearchFieldScope {
+  const pf = meta.preparedFields;
+  const hasCitedFilter = meta.filterFields.some((f) => f.name === 'cited_reference');
+  const sorted = [...branches].sort((a, b) => a.sourceId.localeCompare(b.sourceId));
+  const bySource: Record<string, SearchFieldScopeFlat> = {};
+  for (const b of sorted) {
+    if (b.scope.search_fields) {
+      const sf = b.scope.search_fields;
+      bySource[b.sourceId] = {
+        text: [...sf.text],
+        include_title: sf.include_title,
+        include_identifiers: sf.include_identifiers,
+        ...(sf.include_cited_reference ? { include_cited_reference: true } : {}),
+      };
+    } else {
+      bySource[b.sourceId] = {
+        text: [...pf.text],
+        include_title: Boolean(pf.title),
+        include_identifiers: Boolean(pf.identifiers),
+        ...(hasCitedFilter ? { include_cited_reference: true } : {}),
+      };
+    }
+  }
+  const entries = Object.values(bySource);
+  const unionText = pf.text.filter((col) => entries.some((e) => e.text.includes(col)));
+  const unionTitle = entries.some((e) => e.include_title);
+  const unionIdentifiers = entries.some((e) => e.include_identifiers);
+  const allCited = hasCitedFilter && entries.length > 0 && entries.every((e) => e.include_cited_reference === true);
+  return {
+    text: unionText,
+    include_title: unionTitle,
+    include_identifiers: unionIdentifiers,
+    ...(allCited ? { include_cited_reference: true } : {}),
+    by_source: bySource,
+  };
 }
 
 export type SourceFanoutBranch = {
@@ -2102,7 +2273,19 @@ export function evaluateCollectionSourcesForFanout(
   collection: string,
   sourceIds?: readonly string[],
 ):
-  | { mode: 'homogeneous'; scope: FederatedCollectionScope; owners: FederatedSourceOwner[] }
+  | {
+      mode: 'homogeneous';
+      scope: FederatedCollectionScope;
+      owners: FederatedSourceOwner[];
+      skippedSources: Array<{ sourceId: string; reason: string; message: string }>;
+    }
+  | {
+      mode: 'by_source';
+      scope: FederatedCollectionScope;
+      owners: FederatedSourceOwner[];
+      branches: SourceFanoutBranch[];
+      skippedSources: Array<{ sourceId: string; reason: string; message: string }>;
+    }
   | {
       mode: 'per_source';
       branches: SourceFanoutBranch[];
@@ -2116,7 +2299,7 @@ export function evaluateCollectionSourcesForFanout(
   if (mappedSources.length <= 1) {
     const single = evaluateCatalogForFederation(snapshot, audience, input, meta, collection, mappedSources);
     return single.eligible
-      ? { mode: 'homogeneous', scope: single.scope, owners: single.owners }
+      ? { mode: 'homogeneous', scope: single.scope, owners: single.owners, skippedSources: [] }
       : { mode: 'ineligible', reason: single.reason, message: single.message };
   }
 
@@ -2144,8 +2327,18 @@ export function evaluateCollectionSourcesForFanout(
     return { mode: 'ineligible', reason: first.reason, message: first.message };
   }
 
-  // Fast path: if every source is eligible AND all have identical search_fields (or all unrestricted),
-  // collapse into ONE collection-level federated branch with zero extra subrequests!
+  // Single surviving source -> exact source_id scope, 0 extra requests.
+  if (branches.length === 1) {
+    const only = branches[0]!;
+    return {
+      mode: 'homogeneous',
+      scope: only.scope,
+      owners: [only.owner],
+      skippedSources,
+    };
+  }
+
+  // Fast path: every source is eligible AND all have identical search_fields (or all unrestricted).
   if (skippedSources.length === 0) {
     const firstSf = branches[0]!.scope.search_fields;
     const allUnrestricted = branches.every((b) => b.owner.allowed === null);
@@ -2162,8 +2355,23 @@ export function evaluateCollectionSourcesForFanout(
         mode: 'homogeneous',
         scope: { ...(firstSf ? { search_fields: firstSf } : {}) },
         owners,
+        skippedSources: [],
       };
     }
+  }
+
+  // Heterogeneous or partially-skipped collection: collapse into ONE request via search_fields.by_source
+  // (up to MAX_SEARCH_FIELD_SOURCES=128) to avoid Cloudflare Workers subrequest storms!
+  if (branches.length <= MAX_SEARCH_FIELD_SOURCES) {
+    const bySourceScope = buildBySourceSearchFieldScope(branches, meta);
+    const owners = branches.map((b) => ({ ...b.owner, collectionSearchFields: bySourceScope }));
+    return {
+      mode: 'by_source',
+      scope: { search_fields: bySourceScope },
+      owners,
+      branches,
+      skippedSources,
+    };
   }
 
   return { mode: 'per_source', branches, skippedSources };
@@ -2180,6 +2388,8 @@ export function fuseBranchSearchResults(
       hit: Record<string, unknown>;
       rrf: number;
       bestBranchRank: number;
+      hasTitle: number;
+      bestScoreDom: number;
       bestScore: number;
       dateKey: string;
     }
@@ -2187,6 +2397,16 @@ export function fuseBranchSearchResults(
 
   for (const branch of branches) {
     const weight = Number.isFinite(branch.weight) && branch.weight > 0 ? branch.weight : 1;
+    const numericScores = branch.hits.map((raw) =>
+      typeof raw.score === 'number' && Number.isFinite(raw.score)
+        ? raw.score
+        : typeof raw.score === 'string' && raw.score.trim() && Number.isFinite(Number(raw.score))
+          ? Number(raw.score)
+          : NaN,
+    );
+    const validScores = numericScores.filter((s) => Number.isFinite(s) && s >= 0);
+    const avgScore = validScores.length > 0 ? validScores.reduce((a, b) => a + b, 0) / validScores.length : 0;
+
     for (let idx = 0; idx < branch.hits.length; idx++) {
       const raw = branch.hits[idx]!;
       const col = typeof raw.collection === 'string' ? raw.collection : '';
@@ -2204,12 +2424,9 @@ export function fuseBranchSearchResults(
             ? Number(raw.rrf_score)
             : undefined;
       const contrib = precomputedRrf !== undefined ? precomputedRrf : weight / (k + existingRank);
-      const numScore =
-        typeof raw.score === 'number' && Number.isFinite(raw.score)
-          ? raw.score
-          : typeof raw.score === 'string' && raw.score.trim() && Number.isFinite(Number(raw.score))
-            ? Number(raw.score)
-            : -Infinity;
+      const numScore = Number.isFinite(numericScores[idx]!) ? numericScores[idx]! : -Infinity;
+      const scoreDom = avgScore > 0 && numScore >= 0 ? numScore / avgScore : 0;
+      const hasTitle = typeof raw.title === 'string' && raw.title.trim().length > 0 ? 1 : 0;
       const datesObj = isObject(raw.dates) ? (raw.dates as Record<string, unknown>) : undefined;
       const rawDate =
         (options.dateField && typeof datesObj?.[options.dateField] === 'string'
@@ -2229,6 +2446,8 @@ export function fuseBranchSearchResults(
       if (prev) {
         prev.rrf += contrib;
         if (existingRank < prev.bestBranchRank) prev.bestBranchRank = existingRank;
+        if (hasTitle > prev.hasTitle) prev.hasTitle = hasTitle;
+        if (scoreDom > prev.bestScoreDom) prev.bestScoreDom = scoreDom;
         if (numScore > prev.bestScore) prev.bestScore = numScore;
         if (rawDate > prev.dateKey) prev.dateKey = rawDate;
       } else {
@@ -2236,6 +2455,8 @@ export function fuseBranchSearchResults(
           hit: enriched,
           rrf: contrib,
           bestBranchRank: existingRank,
+          hasTitle,
+          bestScoreDom: scoreDom,
           bestScore: numScore,
           dateKey: rawDate,
         });
@@ -2251,6 +2472,8 @@ export function fuseBranchSearchResults(
     }
     if (b.rrf !== a.rrf) return b.rrf - a.rrf;
     if (a.bestBranchRank !== b.bestBranchRank) return a.bestBranchRank - b.bestBranchRank;
+    if (b.hasTitle !== a.hasTitle) return b.hasTitle - a.hasTitle;
+    if (b.bestScoreDom !== a.bestScoreDom) return b.bestScoreDom - a.bestScoreDom;
     if (b.bestScore !== a.bestScore) return b.bestScore - a.bestScore;
     const aKey = `${String(a.hit.collection ?? '')}\0${String(a.hit.source_id ?? '')}\0${String(a.hit.member_key ?? '')}`;
     const bKey = `${String(b.hit.collection ?? '')}\0${String(b.hit.source_id ?? '')}\0${String(b.hit.member_key ?? '')}`;

@@ -157,7 +157,7 @@ test('a chunk over 512 KiB reads only the pages needed for the window', async ()
   const last = flatPage(2, count, 0, Buffer.from([...varint(count * 2), 1]), Buffer.alloc(count * 4));
   const { window, ranges, telemetry } = fixture([first, last], { flat: true, rows: count + 1 });
   assert.deepEqual(await window(0, 1), [{ value: 42 }]);
-  assert.ok(ranges.every(([, stop]) => stop <= 4 + first.length + 32));
+  assert.ok(ranges.every(([, stop]) => stop <= 4 + first.length + 4096));
   assert.equal(telemetry.pagesScanned, 1);
 });
 

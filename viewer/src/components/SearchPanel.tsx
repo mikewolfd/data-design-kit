@@ -474,7 +474,7 @@ export function SearchPanel({
   const selectedScopeValue = isAllCatalogs ? ALL_CATALOGS_SCOPE : sourceId;
   const hasDistinctCollections = new Set(sources.map(([, , col]) => col)).size > 1;
   const metaSourceId = hasDistinctCollections && !isAllCatalogs && sourceId ? sourceId : '';
-  const [matching, setMatching] = useState<'all' | 'any'>('all');
+  const [matching, setMatching] = useState<'auto' | 'all' | 'any'>('auto');
   const [sort, setSort] = useState('relevance');
   const [meta, setMeta] = useState<ScopedSearchMeta>();
   const digest = snapshot.identity.catalogSha256;
@@ -574,7 +574,7 @@ export function SearchPanel({
           query,
           identifier: showIdentifierInput ? identifier.trim() || null : null,
           must,
-          matching,
+          ...(matching !== 'auto' ? { matching } : {}),
           sort: effectiveSort,
           page: nextPage,
           limit: 25,
@@ -586,7 +586,7 @@ export function SearchPanel({
           query,
           identifier: showIdentifierInput ? identifier.trim() || null : null,
           must,
-          matching,
+          ...(matching !== 'auto' ? { matching } : {}),
           sort: effectiveSort,
           page: nextPage,
           limit: 25,
@@ -737,8 +737,9 @@ export function SearchPanel({
             Term matching
             <select
               value={matching}
-              onChange={(e) => setMatching(e.target.value as 'all' | 'any')}
+              onChange={(e) => setMatching(e.target.value as 'auto' | 'all' | 'any')}
             >
+              <option value="auto">Auto (smart query)</option>
               <option value="all">Match all terms</option>
               <option value="any">Match any term</option>
             </select>

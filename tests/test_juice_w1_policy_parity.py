@@ -22,7 +22,12 @@ from ddk.serenedb_policy import (
     SEARCH_SOURCE_MAP,
     _build_catalog_maps,
     _get_allowed,
+    decode_member_key,
+    fuse_branch_search_results,
+    is_interpreted_response_disclosed,
     parse_search_source_target,
+    sanitize_search_record,
+    search_field_scopes_match,
     validate_search_source_map,
 )
 
@@ -456,7 +461,12 @@ def test_req2_derived_field_sources_validation_sanitization_and_inspect_record(t
         },
         catalog=cat,
     )
-    assert seen_wires[0]["search_fields"] == {"text": ["body"], "include_title": True, "include_identifiers": True}
+    assert seen_wires[0]["search_fields"] == {
+        "text": ["body"],
+        "include_title": True,
+        "include_identifiers": True,
+        "include_cited_reference": True,
+    }
     hit = res["results"][0]
     assert hit["source_url"] == "https://www.congress.gov/bill/118th-congress/house-bill/1"
     assert hit["publication_date"] == "2024-03-01"
@@ -627,18 +637,339 @@ def test_req4_python_single_catalog_multi_source_fanout_preserves_label_and_isol
             })).encode()
         wire = json.loads(body.decode())
         wires.append(wire)
-        hits = []
-        if wire.get("source_id") == "entity_labels":
-            hits = [{"collection": "spicy_entities", "id": "entity_labels:org:boeing", "source_id": "entity_labels", "member_key": "org:boeing", "title": "BOEING CO"}]
-        elif wire.get("source_id") == "organizations":
-            hits = [{"collection": "spicy_entities", "id": "organizations:org:boeing", "source_id": "organizations", "member_key": "org:boeing", "title": "THE BOEING COMPANY"}]
+        hits = [
+            {"collection": "spicy_entities", "id": "organizations:org:boeing", "source_id": "organizations", "member_key": "org:boeing", "title": "THE BOEING COMPANY", "score": "15.0"},
+            {"collection": "spicy_entities", "id": "entity_labels:org:boeing", "source_id": "entity_labels", "member_key": "org:boeing", "title": "BOEING CO", "score": "12.0"},
+        ]
         return 200, {}, json.dumps({"collection": "spicy_entities", "configVersion": cv, "request": wire, "results": hits, "hasMore": False}).encode()
 
     adapter = SereneDbSearchAdapter("https://spicyengine.example.org", http_transport=transport)
     res = adapter.search({"query": "Boeing"}, catalog=se_cat)
     assert len(res["results"]) == 2
-    by_sid = {w["source_id"]: w["search_fields"] for w in wires}
+    assert len(wires) == 1, "heterogeneous spicy_entities must execute in ONE HTTP request via by_source"
+    by_sid = wires[0]["search_fields"]["by_source"]
+    assert "text" not in wires[0]["search_fields"], "wire must omit top-level keys when by_source is sent"
     assert by_sid["entity_labels"] == {"text": ["label"], "include_title": True, "include_identifiers": False}
     assert by_sid["organizations"] == {"text": ["canonical_name"], "include_title": True, "include_identifiers": False}
     assert by_sid["people"] == {"text": ["canonical_name"], "include_title": True, "include_identifiers": False}
     assert all("ein_private" not in sf["text"] for sf in by_sid.values())
+
+
+# --- Phase 3 Blind Audit B Surgical Fixes (B1, B2, B5, W2, W3, W5) ---
+
+
+def test_phase3_b1_b5_w5_python_cited_ref_56_source_by_source_legacy_fallback_and_tie_breaking():
+    cv = "5" * 64
+    # 1) B1: search_field_scopes_match refuses planner widening include_cited_reference
+    assert not search_field_scopes_match(
+        {"text": ["body"], "include_title": True, "include_identifiers": False},
+        {"text": ["body"], "include_title": True, "include_identifiers": False, "include_cited_reference": True},
+    )
+    assert search_field_scopes_match(
+        {"text": ["body"], "include_title": True, "include_identifiers": False, "include_cited_reference": True},
+        {"text": ["body"], "include_title": True, "include_identifiers": False, "include_cited_reference": True},
+    )
+    # B2/W2: planner injecting member_key when pk_disclosed=False or cited_reference when unauthorized MUST fail closed
+    meta_c = wire_metadata({
+        "collection": "c",
+        "configVersion": cv,
+        "filterFields": [{"name": "cited_reference", "column": "cited_reference"}],
+        "preparedFields": {"title": "title", "url": None, "text": ["body"]},
+    })
+    assert not is_interpreted_response_disclosed(
+        {"query": "q", "member_key": "secret-pk", "search_fields": {"text": ["body"], "include_title": True, "include_identifiers": False}},
+        {"title", "body"},
+        {"dataset": "d"},
+        meta_c,
+        {"text": ["body"], "include_title": True, "include_identifiers": False},
+        "s",
+        pk_disclosed=False,
+    )
+    assert not is_interpreted_response_disclosed(
+        {"query": "q", "filters": {"cited_reference": ["usc_section:42:7401"]}, "search_fields": {"text": ["body"], "include_title": True, "include_identifiers": False}},
+        {"title", "body", "cited_reference"},
+        {"dataset": "d"},
+        meta_c,
+        {"text": ["body"], "include_title": True, "include_identifiers": False},
+        "s",
+        pk_disclosed=True,
+    )
+
+    # 2) B5: 56-source heterogeneous collection executes in ONE single HTTP request via by_source
+    datasets56 = [
+        {
+            "alias": f"tbl-{i}",
+            "props": [{"name": "id"}, {"name": "title"}, {"name": "body" if i % 2 == 0 else "summary"}],
+            "disclosed_paths": [[{"field": "id"}], [{"field": "title"}], [{"field": "body" if i % 2 == 0 else "summary"}]],
+            "key_fields": ["id"],
+        }
+        for i in range(56)
+    ]
+    source_map56 = {
+        f"src_{i:02d}": {
+            "dataset": f"tbl-{i}",
+            "keyFields": ["id"],
+            "keyEncoding": "raw",
+            "directTextFields": ["body" if i % 2 == 0 else "summary"],
+        }
+        for i in range(56)
+    }
+    cat56 = make_public_catalog(
+        cat_id="urn:test:accountability",
+        search_collection="accountability_disclosures",
+        datasets=datasets56,
+        source_map=source_map56,
+    )
+    state = {"reject_by_source": False}
+    wires56: list[dict[str, Any]] = []
+
+    def transport56(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        path = urlsplit(url).path
+        if path == "/v1/catalogs":
+            return 200, {}, json.dumps(wire_metadata({
+                "collection": "accountability_disclosures",
+                "configVersion": cv,
+                "preparedFields": {"title": "title", "url": None, "text": ["body", "summary"]},
+            })).encode()
+        w = json.loads(body.decode())
+        wires56.append(w)
+        if state["reject_by_source"] and isinstance(w.get("search_fields"), dict) and "by_source" in w["search_fields"]:
+            return 400, {}, json.dumps({"error": "Unknown search_fields key: by_source"}).encode()
+        return 200, {}, json.dumps({
+            "collection": "accountability_disclosures",
+            "configVersion": cv,
+            "request": w,
+            "results": [
+                {"collection": "accountability_disclosures", "id": "src_00:1", "source_id": "src_00", "member_key": "1", "title": "Row 0", "score": "10.0"},
+                {"collection": "accountability_disclosures", "id": "src_01:2", "source_id": "src_01", "member_key": "2", "title": "Row 1", "score": "9.0"},
+            ],
+            "hasMore": False,
+        }).encode()
+
+    adapter56 = SereneDbSearchAdapter("https://spicyengine.example.org", http_transport=transport56)
+    res56 = adapter56.search({"query": "disclosure"}, catalog=cat56)
+    assert len(wires56) == 1
+    assert len(wires56[0]["search_fields"]["by_source"]) == 56
+    assert len(res56["results"]) == 2
+
+    # Legacy 400 on > 8 sources MUST NOT fan out to 56 requests
+    state["reject_by_source"] = True
+    wires56.clear()
+    with pytest.raises(CatalogError) as exc56:
+        adapter56.search({"query": "disclosure"}, catalog=cat56)
+    assert exc56.value.code == "CATALOG-SEARCH-ARGUMENTS"
+    assert len(wires56) == 1
+
+    # Legacy 400 on <= 8 sources falls back cleanly to per-source requests
+    cat2 = make_public_catalog(
+        cat_id="urn:test:small",
+        search_collection="small_col",
+        datasets=datasets56[:2],
+        source_map={"src_00": source_map56["src_00"], "src_01": source_map56["src_01"]},
+    )
+    wires2: list[dict[str, Any]] = []
+
+    def transport2(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        path = urlsplit(url).path
+        if path == "/v1/catalogs":
+            return 200, {}, json.dumps(wire_metadata({
+                "collection": "small_col",
+                "configVersion": cv,
+                "preparedFields": {"title": "title", "url": None, "text": ["body", "summary"]},
+            })).encode()
+        w = json.loads(body.decode())
+        wires2.append(w)
+        if isinstance(w.get("search_fields"), dict) and "by_source" in w["search_fields"]:
+            return 400, {}, json.dumps({"error": "Unknown search_fields key: by_source"}).encode()
+        sid = w.get("source_id", "src_00")
+        return 200, {}, json.dumps({
+            "collection": "small_col",
+            "configVersion": cv,
+            "request": w,
+            "results": [{"collection": "small_col", "id": f"{sid}:1", "source_id": sid, "member_key": "1", "title": f"Hit {sid}", "score": "8.0"}],
+            "hasMore": False,
+        }).encode()
+
+    adapter2 = SereneDbSearchAdapter("https://spicyengine.example.org", http_transport=transport2)
+    res2 = adapter2.search({"query": "disclosure"}, catalog=cat2)
+    assert len(wires2) == 3  # 1 rejected by_source + 2 per-source legacy fallbacks
+    assert len(res2["results"]) == 2
+
+    # 3) W5: fuse_branch_search_results prefers has_title then branch-normalized score_dom
+    fused, _ = fuse_branch_search_results(
+        [
+            ([{"collection": "a", "source_id": "s1", "member_key": "a1", "score": "100.0"}], 1.0),
+            ([
+                {"collection": "b", "source_id": "s2", "member_key": "b1", "title": "Dominant Titled", "score": "20.0"},
+                {"collection": "b", "source_id": "s2", "member_key": "b2", "title": "Tail", "score": "2.0"},
+            ], 1.0),
+            ([
+                {"collection": "c", "source_id": "s3", "member_key": "c1", "title": "Flat High Raw", "score": "50.0"},
+                {"collection": "c", "source_id": "s3", "member_key": "c2", "title": "Flat High Raw 2", "score": "50.0"},
+            ], 1.0),
+        ],
+        limit=5,
+        page=1,
+        sort="relevance",
+    )
+    assert [r["member_key"] for r in fused[:3]] == ["b1", "c1", "a1"]
+
+
+def test_phase3_w2_w3_publication_composite_atomic_snippet_and_nullable_pk(tmp_path: Path):
+    # W2a: publication.py rejects composite ODCS columns in snippetSourceFields & derivedFieldSources
+    # AND rejects output keys colliding with withheld_columns!
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    parquet_path = data_dir / "docs.parquet"
+    pq.write_table(
+        pa.table({"doc_id": ["d1"], "title_col": ["Hello"], "secret_col": ["classified"]}),
+        parquet_path,
+    )
+    pq_bytes = parquet_path.read_bytes()
+    contract_path = tmp_path / "docs.odcs.json"
+    contract_path.write_text(
+        json.dumps({
+            "apiVersion": "v3.2.0",
+            "kind": "DataContract",
+            "id": "urn:ddk:contract:docs",
+            "version": "1.0.0",
+            "status": "active",
+            "schema": [{
+                "name": "docs",
+                "properties": [
+                    {"name": "doc_id", "logicalType": "string", "required": True, "primaryKey": True, "primaryKeyPosition": 1},
+                    {"name": "title_col", "logicalType": "string", "required": False},
+                    {"name": "secret_col", "logicalType": "string", "required": False},
+                    {"name": "meta_struct", "logicalType": "object", "properties": [{"name": "a", "logicalType": "string"}]},
+                    {"name": "json_blob", "logicalType": "string", "physicalType": "JSONB"},
+                ],
+            }],
+        }),
+        encoding="utf-8",
+    )
+    pub_dest = RemoteDestination(owned_prefix="s3://test-bucket/docs", properties={"public_base_url": "https://data.example.org"})
+    base_desc = {
+        "dataset": "docs_demo",
+        "catalog_id": "urn:ddk:catalog:docs_demo",
+        "project_id": "urn:ddk:project:docs_demo",
+        "version": "1.0.0",
+        "base_url": "https://data.example.org",
+        "tables": [{
+            "table_name": "docs",
+            "contract": str(contract_path),
+            "withheld_columns": ["secret_col"],
+            "members": [{
+                "remote_key": "docs.parquet",
+                "url": "https://data.example.org/docs.parquet",
+                "sha256": hashlib.sha256(pq_bytes).hexdigest(),
+                "byte_size": len(pq_bytes),
+                "row_count": 1,
+            }],
+        }],
+    }
+    # Composite constituent in derivedFieldSources -> CATALOG-PUBLICATION
+    comp_derived = copy.deepcopy(base_desc)
+    comp_derived["extensions"] = {
+        SEARCH_SOURCE_MAP: {"docs": {"dataset": "docs", "keyFields": ["doc_id"], "derivedFieldSources": {"x": ["meta_struct"]}}}
+    }
+    with pytest.raises(CatalogError, match="composite"):
+        build_external_generation_bundle(
+            destination=pub_dest, descriptor=comp_derived, output_dir=tmp_path / "b_comp_d", audience="public", verify_schema_parity=False,
+        )
+    # Composite constituent in snippetSourceFields -> CATALOG-PUBLICATION
+    comp_snip = copy.deepcopy(base_desc)
+    comp_snip["extensions"] = {
+        SEARCH_SOURCE_MAP: {"docs": {"dataset": "docs", "keyFields": ["doc_id"], "snippetSourceFields": {"body": ["json_blob"]}}}
+    }
+    with pytest.raises(CatalogError, match="composite"):
+        build_external_generation_bundle(
+            destination=pub_dest, descriptor=comp_snip, output_dir=tmp_path / "b_comp_s", audience="public", verify_schema_parity=False,
+        )
+    # Output key colliding with withheld_columns -> CATALOG-PUBLICATION
+    collide_desc = copy.deepcopy(base_desc)
+    collide_desc["extensions"] = {
+        SEARCH_SOURCE_MAP: {"docs": {"dataset": "docs", "keyFields": ["doc_id"], "derivedFieldSources": {"secret_col": ["title_col"]}}}
+    }
+    with pytest.raises(CatalogError, match="collides with withheld"):
+        build_external_generation_bundle(
+            destination=pub_dest, descriptor=collide_desc, output_dir=tmp_path / "b_collide", audience="public", verify_schema_parity=False,
+        )
+
+    # W2b: assemble_catalog drops snippetSourceFields[k] ATOMICALLY when ANY constituent is withheld!
+    commerce_root = tmp_path / "commerce_atomic"
+    shutil.copytree(Path(__file__).resolve().parents[1] / "examples" / "commerce", commerce_root)
+    proj_path = commerce_root / "project.ddk.json"
+    proj_doc = json.loads(proj_path.read_text(encoding="utf-8"))
+    proj_doc.setdefault("extensions", {})[SEARCH_SOURCE_MAP] = {
+        "orders_search": {
+            "dataset": "orders",
+            "keyFields": ["order_id", "customer_id"],
+            "keyEncoding": "at",
+            "snippetSourceFields": {
+                "title": ["order_day"],
+                "body": ["order_day", "amount_cents"],  # amount_cents withheld -> entire `body` MUST drop!
+                "amount_cents": ["order_day"],  # output key collides with withheld column -> MUST drop!
+            },
+        },
+    }
+    proj_path.write_text(json.dumps(proj_doc), encoding="utf-8")
+    meta_path = commerce_root / "catalog" / "metadata.example.json"
+    baseline = assemble_catalog(proj_path, metadata=meta_path, metadata_adapter="example")
+    local_cat = baseline.catalog
+    identifiers = {local_cat["id"], local_cat["project"]["id"]}
+    for section in ("datasets", "products", "relationships", "versions", "representations", "recipes"):
+        identifiers.update(row["id"] for row in local_cat.get(section, ()))
+    identifiers.update(row["definition"]["contractId"] for row in local_cat["datasets"])
+    orders_id = next(row["id"] for row in local_cat["datasets"] if row["alias"] == "orders")
+    policy_path = tmp_path / "policy_atomic.json"
+    policy_path.write_text(json.dumps({
+        "identifiers": sorted(identifiers),
+        "descriptions": True,
+        "aliases": ["orders"],
+        "projectExtensions": [{"project": local_cat["project"], "extensions": [SEARCH_SOURCE_MAP]}],
+        "definitionFields": {
+            orders_id: [[{"field": "order_id"}], [{"field": "customer_id"}], [{"field": "order_day"}]],
+        },
+    }), encoding="utf-8")
+    pub = assemble_catalog(proj_path, metadata=meta_path, metadata_adapter="example", disclosure_policy=policy_path)
+    assert pub.catalog is not None, pub.report
+    assert pub.catalog["extensions"][SEARCH_SOURCE_MAP]["orders_search"]["snippetSourceFields"] == {
+        "title": ["order_day"],
+    }
+
+    # W2c: runtime sanitize_search_record blocks withheld output-key collision
+    meta = wire_metadata({"collection": "docs", "preparedFields": {"title": "title", "url": None, "text": ["body"]}})
+    safe = sanitize_search_record(
+        {"source_id": "docs", "id": "docs:1", "member_key": "1", "record": {"doc_id": "1", "secret_col": "LEAK", "ok": "SAFE"}},
+        "docs",
+        "1",
+        {"doc_id"},
+        [[{"field": "doc_id"}]],
+        {"dataset": "docs", "derivedFieldSources": {"secret_col": ["doc_id"], "ok": ["doc_id"]}},
+        True,
+        [],
+        None,
+        meta,
+        withheld={"secret_col"},
+    )
+    assert safe["record"] == {"doc_id": "1", "ok": "SAFE"}
+
+    # W3: sam_entities trailing `@` decodes nullable key part to None ONLY when required is False
+    assert decode_member_key(
+        "ABC123456789@",
+        [("uei", "string"), ("entity_eft_indicator", "string")],
+        "at",
+        nullable_fields={"entity_eft_indicator"},
+    ) == {"uei": "ABC123456789", "entity_eft_indicator": None}
+    assert decode_member_key(
+        "ABC123456789@0001",
+        [("uei", "string"), ("entity_eft_indicator", "string")],
+        "at",
+        nullable_fields={"entity_eft_indicator"},
+    ) == {"uei": "ABC123456789", "entity_eft_indicator": "0001"}
+    assert decode_member_key(
+        "ABC123456789@",
+        [("uei", "string"), ("part", "string")],
+        "at",
+        nullable_fields=set(),
+    ) == {"uei": "ABC123456789", "part": ""}

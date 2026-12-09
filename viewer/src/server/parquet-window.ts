@@ -22,6 +22,7 @@ export const MAX_PAGE_VALUES = 2 * 1024 * 1024;
 export const MAX_INFLATED_BYTES = 96 * 1024 * 1024;
 export const MAX_WINDOW_BYTES = 48 * 1024 * 1024;
 const MAX_HEADER_BYTES = 64 * 1024;
+const INITIAL_HEADER_PROBE = 4096;
 const PARALLEL_LEAVES = 6;
 const LARGE_LEAF_UNCOMPRESSED_BYTES = 4 * 1024 * 1024;
 const SMALL_PAGE_RANGE = 512 * 1024;
@@ -73,10 +74,13 @@ function pageRange(column: ColumnChunk) {
     endByte > first && endByte - first <= SMALL_PAGE_RANGE ? [{ startByte: first, endByte }] : [];
 }
 
-async function readHeader(read: ReadRange, start: number, end: number, initial: Uint8Array) {
-  // Reuse any lookahead from the previous page. Extend only until the
-  // variable-length Thrift header can be parsed.
-  let bytes = initial.length ? initial : await read(start, Math.min(32, end - start));
+async function readHeader(
+  read: ReadRange, start: number, end: number, initial: Uint8Array, initialProbeBytes: number,
+) {
+  // Reuse any lookahead from the previous page. Start at up to 4 KiB (not 32 B)
+  // when fetch budget permits so Thrift page headers with string min/max statistics
+  // complete in 1 Range RTT without overshooting tiny tight-budget chunks.
+  let bytes = initial.length ? initial : await read(start, Math.min(initialProbeBytes, end - start));
   while (true) {
     const cursor = reader(bytes);
     try {
@@ -89,7 +93,9 @@ async function readHeader(read: ReadRange, start: number, end: number, initial: 
       if (!truncated) throw error;
       if (start + bytes.length === end) incomplete('page header is truncated');
       if (bytes.length === MAX_HEADER_BYTES) budget('page header');
-      const next = new Uint8Array(Math.min(bytes.length * 2, MAX_HEADER_BYTES, end - start));
+      const next = new Uint8Array(
+        Math.min(Math.max(bytes.length * 2, initialProbeBytes), MAX_HEADER_BYTES, end - start),
+      );
       next.set(bytes);
       next.set(await read(start + bytes.length, next.length - bytes.length), bytes.length);
       bytes = next;
@@ -180,7 +186,7 @@ function deltaWindow(bytes: Uint8Array, count: number, first: number, last: numb
 
 async function readLeaf(
   read: ReadRange, column: ColumnChunk, decoder: ColumnDecoder, start: number, end: number,
-  limit: ParquetWindowBudget,
+  limit: ParquetWindowBudget, remainingFetchBytes: () => number,
 ): Promise<DecodedArray> {
   const meta = column.meta_data!;
   const dataOffset = Number(meta.data_page_offset);
@@ -211,7 +217,8 @@ async function readLeaf(
 
   let lookahead: Uint8Array = new Uint8Array();
   const readPageAt = async (at: number, boundary: number, initial: Uint8Array = new Uint8Array()) => {
-    const { header, probe, headerBytes } = await readHeader(read, at, boundary, initial);
+    const initialProbeBytes = remainingFetchBytes() < INITIAL_HEADER_PROBE ? 32 : INITIAL_HEADER_PROBE;
+    const { header, probe, headerBytes } = await readHeader(read, at, boundary, initial, initialProbeBytes);
     const size = header.compressed_page_size;
     const rawSize = header.uncompressed_page_size;
     if (!Number.isSafeInteger(size) || size < 0 || at + headerBytes + size > boundary ||
@@ -407,7 +414,7 @@ export async function readParquetWindow(
         const element = schemaPath.at(-1)!.element;
         const values = await readLeaf(readPageRange, column, {
           pathInSchema, element, schemaPath, type, codec, parsers: allParsers, compressors: parquetCompressors, utf8: false,
-        }, start, end, limit);
+        }, start, end, limit, remainingFetchBytes);
         data.set(pathInSchema.join('.'), values);
       }));
       for (const result of batch) {

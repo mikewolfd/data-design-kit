@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { zstdCompressSync } from 'node:zlib';
 import { parquetSchema, type FileMetaData } from 'hyparquet';
@@ -15,9 +16,13 @@ import { MAX_PAGE_BYTES } from '../../src/server/parquet-compressors';
 import { MAX_PAGE_VALUES, ParquetWindowBudget, readParquetWindow } from '../../src/server/parquet-window';
 import {
   buildCatalogMaps,
+  decodeSereneDbMemberKey,
+  fuseBranchSearchResults,
   getAllowed,
+  isInterpretedResponseDisclosed,
   sanitizeSearchRecord,
   scopedCatalogMetadata,
+  searchFieldScopesMatch,
 } from '../../src/server/serenedb-policy';
 import { SereneDbSearchClient } from '../../src/server/serenedb-search';
 
@@ -529,6 +534,7 @@ test('Req 2: derivedFieldSources validation, merge, runtime disclosure across fi
     text: ['body', 'summary'],
     include_title: true,
     include_identifiers: true,
+    include_cited_reference: true,
   });
   const hit = searchRes.results[0];
   assert.equal(hit.source_url, 'https://www.congress.gov/bill/118th-congress/house-bill/1');
@@ -790,40 +796,35 @@ test('Req 4: single-catalog search without dataset fans out cleanly and preserve
       }
       const wire = JSON.parse(String(init?.body ?? '{}'));
       sentWires.push(wire);
-      if (wire.source_id === 'entity_labels') {
-        return Response.json({
-          collection: 'spicy_entities',
-          configVersion: cvSe,
-          request: wire,
-          results: [{ collection: 'spicy_entities', id: 'entity_labels:org:boeing', source_id: 'entity_labels', member_key: 'org:boeing', title: 'BOEING CO', score: '12.0' }],
-          hasMore: false,
-        });
-      }
-      if (wire.source_id === 'organizations') {
-        return Response.json({
-          collection: 'spicy_entities',
-          configVersion: cvSe,
-          request: wire,
-          results: [{ collection: 'spicy_entities', id: 'organizations:org:boeing', source_id: 'organizations', member_key: 'org:boeing', title: 'THE BOEING COMPANY', score: '15.0' }],
-          hasMore: false,
-        });
-      }
-      return Response.json({ collection: 'spicy_entities', configVersion: cvSe, request: wire, results: [], hasMore: false });
+      return Response.json({
+        collections: wire.collections,
+        skippedCollections: [],
+        fusion: { method: 'rrf', k: 60, branchLimit: 100 },
+        configVersion: 'f'.repeat(64),
+        configVersions: wire.configVersions,
+        request: wire,
+        results: [
+          { collection: 'spicy_entities', id: 'organizations:org:boeing', source_id: 'organizations', member_key: 'org:boeing', title: 'THE BOEING COMPANY', score: '15.0' },
+          { collection: 'spicy_entities', id: 'entity_labels:org:boeing', source_id: 'entity_labels', member_key: 'org:boeing', title: 'BOEING CO', score: '12.0' },
+        ],
+        hasMore: false,
+      });
     },
   });
 
-  // Single-catalog search WITHOUT dataset succeeds and preserves `label` on entity_labels!
+  // Single-catalog search WITHOUT dataset collapses heterogeneous spicy_entities into ONE request with search_fields.by_source!
   const singleRes = (await searchEngine.search({ query: 'Boeing' }, { snapshot: seSnap })) as any;
   assert.equal(singleRes.status, 'succeeded');
   assert.equal(singleRes.results.length, 2);
-  const labelWire = sentWires.find((w) => w.source_id === 'entity_labels');
-  const orgWire = sentWires.find((w) => w.source_id === 'organizations');
-  const peopleWire = sentWires.find((w) => w.source_id === 'people');
-  assert.deepEqual(labelWire?.search_fields, { text: ['label'], include_title: true, include_identifiers: false });
-  assert.deepEqual(orgWire?.search_fields, { text: ['canonical_name'], include_title: true, include_identifiers: false });
-  assert.deepEqual(peopleWire?.search_fields, { text: ['canonical_name'], include_title: true, include_identifiers: false });
-  // Never leaks withheld ein_private on ANY branch!
-  assert.ok(sentWires.every((w) => !w.search_fields.text.includes('ein_private')));
+  assert.equal(sentWires.length, 1, 'heterogeneous spicy_entities must use ONE single by_source request');
+  const bySource = sentWires[0].collection_scopes.spicy_entities.search_fields.by_source;
+  assert.deepEqual(bySource.entity_labels, { text: ['label'], include_title: true, include_identifiers: false });
+  assert.deepEqual(bySource.organizations, { text: ['canonical_name'], include_title: true, include_identifiers: false });
+  assert.deepEqual(bySource.people, { text: ['canonical_name'], include_title: true, include_identifiers: false });
+  // Never leaks withheld ein_private on ANY source entry!
+  assert.ok(Object.values(bySource).every((s: any) => !s.text.includes('ein_private')));
+  // Top-level keys omitted when sending by_source so spicyengine validates each source independently!
+  assert.equal(Object.hasOwn(sentWires[0].collection_scopes.spicy_entities.search_fields, 'text'), false);
 
   // Edge MCP catalog_search(catalogId="spicyentities", query="Boeing") WITHOUT dataset succeeds too!
   const mockStore = {
@@ -880,15 +881,23 @@ test('Req 4: single-catalog search without dataset fans out cleanly and preserve
       }
       const w = JSON.parse(String(init?.body ?? '{}'));
       p0Wires.push(w);
-      return Response.json({ collection: 'mixed_col', configVersion: cvSe, request: w, results: [], hasMore: false });
+      return Response.json({
+        collections: w.collections,
+        skippedCollections: [],
+        fusion: { method: 'rrf', k: 60, branchLimit: 100 },
+        configVersion: 'f'.repeat(64),
+        configVersions: w.configVersions,
+        request: w,
+        results: [],
+        hasMore: false,
+      });
     },
   });
   await p0Client.search({ query: 'test' }, { snapshot: prunedSnap });
-  const wireA = p0Wires.find((w) => w.source_id === 'source_a');
-  const wireB = p0Wires.find((w) => w.source_id === 'source_b');
-  assert.ok(wireA && wireB, 'heterogeneous collection must run isolated per-source branches');
-  assert.deepEqual(wireA.search_fields.text, ['col_x', 'common']);
-  assert.deepEqual(wireB.search_fields.text, ['common'], 'source_b must NEVER search pruned/withheld col_x');
+  assert.equal(p0Wires.length, 1, 'pruned heterogeneous collection must run in 1 request via by_source');
+  const p0BySource = p0Wires[0].collection_scopes.mixed_col.search_fields.by_source;
+  assert.deepEqual(p0BySource.source_a.text, ['col_x', 'common']);
+  assert.deepEqual(p0BySource.source_b.text, ['common'], 'source_b must NEVER search pruned/withheld col_x');
 });
 
 // --- Requirement 5: Edge MCP Parquet page budgets, UTF-8/DATE/TIMESTAMP pruning, parallel multi-RG pointLookup, & structured diagnostics ---
@@ -1228,4 +1237,404 @@ test('Req 5c: Edge MCP catalog_read returns structured error diagnostics and tel
   assert.ok(content.readEvidence?.details?.rangeRequests >= 1);
   assert.ok(content.readEvidence?.details?.bytesFetched > 0);
   assert.ok(MAX_PAGE_BYTES === 32 * 1024 * 1024);
+});
+
+// --- Phase 3 Blind Audit B Surgical Fixes (B1, B2, B3, B5, W1, W2, W3, W5) ---
+
+test('Phase 3 B1 + B2 + W2: include_cited_reference gating, federated /v1/search/interpreted promotion, and planner negative controls', async () => {
+  const cvA = 'a'.repeat(64);
+  const cvB = 'b'.repeat(64);
+  const snapWithCite = makeSnapshot({
+    id: 'cat-cited',
+    searchCollection: 'cited_col',
+    datasets: [
+      {
+        alias: 'bills',
+        props: [
+          { name: 'bill_id' },
+          { name: 'title' },
+          { name: 'body' },
+          { name: 'cited_reference', logicalType: 'array' },
+        ],
+        disclosedPaths: [
+          [{ field: 'bill_id' }],
+          [{ field: 'title' }],
+          [{ field: 'body' }],
+          [{ field: 'cited_reference' }],
+          [{ field: 'cited_reference' }, { each: true }],
+        ],
+        keyFields: ['bill_id'],
+      },
+    ],
+    searchSourceMap: {
+      bills: { dataset: 'bills', keyFields: ['bill_id'], keyEncoding: 'raw', directTextFields: ['body'] },
+    },
+  });
+  const snapNoCite = makeSnapshot({
+    id: 'cat-nocite',
+    searchCollection: 'nocite_col',
+    datasets: [
+      {
+        alias: 'orgs',
+        props: [{ name: 'org_id' }, { name: 'title' }, { name: 'body' }, { name: 'cited_reference', logicalType: 'array' }],
+        // cited_reference withheld!
+        disclosedPaths: [[{ field: 'org_id' }], [{ field: 'title' }], [{ field: 'body' }]],
+        keyFields: ['org_id'],
+      },
+    ],
+    searchSourceMap: {
+      orgs: { dataset: 'orgs', keyFields: ['org_id'], keyEncoding: 'raw', directTextFields: ['body'] },
+    },
+  });
+
+  // 1) Unit checks on searchFieldScopesMatch & isInterpretedResponseDisclosed
+  assert.equal(
+    searchFieldScopesMatch(
+      { text: ['body'], include_title: true, include_identifiers: false },
+      { text: ['body'], include_title: true, include_identifiers: false, include_cited_reference: true },
+    ),
+    false,
+    'planner widening include_cited_reference MUST fail closed',
+  );
+  assert.equal(
+    searchFieldScopesMatch(
+      { text: ['body'], include_title: true, include_identifiers: false, include_cited_reference: true },
+      { text: ['body'], include_title: true, include_identifiers: false, include_cited_reference: true },
+    ),
+    true,
+  );
+  // Planner injecting member_key when pkDisclosed === false MUST fail closed (W2)
+  const metaForCheck = makeMeta('cited_col', cvA, {
+    filterFields: [{ name: 'cited_reference', column: 'cited_reference' }],
+    preparedFields: { key: 'member_key', title: 'title', url: null, identifiers: null, text: ['body'], date_default: null },
+  });
+  assert.equal(
+    isInterpretedResponseDisclosed(
+      {
+        query: 'test',
+        member_key: 'secret-pk',
+        search_fields: { text: ['body'], include_title: true, include_identifiers: false },
+      },
+      new Set(['title', 'body']),
+      { dataset: 'bills' },
+      metaForCheck,
+      { text: ['body'], include_title: true, include_identifiers: false },
+      'bills',
+      false,
+    ),
+    false,
+    'planner injecting member_key when pkDisclosed=false MUST fail closed',
+  );
+
+  // 2) Federated /v1/search/interpreted: promotes cited_reference ONLY on authorized collection,
+  //    accepts effective_request, and falls back to /v1/search if planner attacks unauthorized collection!
+  let attackMode: 'ok_effective_request' | 'attack_nocite' | 'attack_widen_cite' = 'ok_effective_request';
+  const calls: Array<{ path: string; body: any }> = [];
+  const client = new SereneDbSearchClient({
+    baseUrl: 'https://spicyengine.example.org',
+    fetchImpl: async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/catalogs') {
+        const col = url.searchParams.get('collection');
+        if (col === 'cited_col') {
+          return Response.json(
+            makeMeta('cited_col', cvA, {
+              queryPlanner: 'spicysearch',
+              filterFields: [{ name: 'cited_reference', column: 'cited_reference' }],
+              preparedFields: { key: 'member_key', title: 'title', url: null, identifiers: null, text: ['body'], date_default: null },
+            }),
+          );
+        }
+        return Response.json(
+          makeMeta('nocite_col', cvB, {
+            queryPlanner: 'spicysearch',
+            filterFields: [{ name: 'cited_reference', column: 'cited_reference' }],
+            preparedFields: { key: 'member_key', title: 'title', url: null, identifiers: null, text: ['body'], date_default: null },
+          }),
+        );
+      }
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      calls.push({ path: url.pathname, body });
+      if (url.pathname === '/v1/search/interpreted') {
+        const scopes = structuredClone(body.collection_scopes);
+        scopes.cited_col.filters = { cited_reference: ['usc_section:42:7401'] };
+        if (attackMode === 'attack_nocite') {
+          scopes.nocite_col.filters = { cited_reference: ['usc_section:42:7401'] };
+        }
+        if (attackMode === 'attack_widen_cite') {
+          scopes.nocite_col.search_fields.include_cited_reference = true;
+        }
+        return Response.json({
+          collections: body.collections,
+          skippedCollections: [],
+          fusion: { method: 'rrf', k: 60, branchLimit: 100 },
+          configVersion: 'f'.repeat(64),
+          configVersions: body.configVersions,
+          effective_request: { ...body, collection_scopes: scopes },
+          interpretation: { planner: 'spicysearch', notes: ['Matched canonical citation usc_section:42:7401.'] },
+          results: [
+            { collection: 'cited_col', id: 'bills:1', source_id: 'bills', member_key: '1', title: 'Interpreted Cited Hit', score: '12.0' },
+          ],
+          hasMore: false,
+        });
+      }
+      return Response.json({
+        collections: body.collections,
+        skippedCollections: [],
+        fusion: { method: 'rrf', k: 60, branchLimit: 100 },
+        configVersion: 'f'.repeat(64),
+        configVersions: body.configVersions,
+        request: body,
+        results: [
+          { collection: 'cited_col', id: 'bills:2', source_id: 'bills', member_key: '2', title: 'Literal Fallback Hit', score: '9.0' },
+        ],
+        hasMore: false,
+      });
+    },
+  });
+
+  const okRes = (await client.searchAll({ query: '42 USC 7401 clean air' }, { snapshots: [snapWithCite, snapNoCite] })) as any;
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.path, '/v1/search/interpreted');
+  assert.equal(Object.hasOwn(calls[0]!.body, 'matching'), false);
+  assert.equal(calls[0]!.body.collection_scopes.cited_col.search_fields.include_cited_reference, true);
+  assert.equal(Object.hasOwn(calls[0]!.body.collection_scopes.nocite_col.search_fields, 'include_cited_reference'), false);
+  assert.equal(okRes.results[0].title, 'Interpreted Cited Hit');
+  assert.ok(okRes.interpretation?.notes?.[0]?.includes('usc_section:42:7401'));
+
+  for (const bad of ['attack_nocite', 'attack_widen_cite'] as const) {
+    attackMode = bad;
+    calls.length = 0;
+    const safeRes = (await client.searchAll({ query: '42 USC 7401 clean air' }, { snapshots: [snapWithCite, snapNoCite] })) as any;
+    assert.deepEqual(calls.map((c) => c.path), ['/v1/search/interpreted', '/v1/search'], `${bad} must fall back`);
+    assert.equal(safeRes.results[0].title, 'Literal Fallback Hit');
+    assert.equal(safeRes.interpretation, undefined);
+  }
+});
+
+test('Phase 3 B5 + W5: 56-source heterogeneous collection uses 1 HTTP request via by_source, legacy 400 fallback capped at 8, and scoreDom/hasTitle fusion', async () => {
+  const cv = '5'.repeat(64);
+  // Build a 56-source heterogeneous collection (like accountability_disclosures)
+  const datasets56 = Array.from({ length: 56 }, (_, i) => ({
+    alias: `tbl-${i}`,
+    props: [{ name: 'id' }, { name: 'title' }, { name: i % 2 === 0 ? 'body' : 'summary' }],
+    disclosedPaths: [[{ field: 'id' }], [{ field: 'title' }], [{ field: i % 2 === 0 ? 'body' : 'summary' }]],
+    keyFields: ['id'],
+  }));
+  const sourceMap56 = Object.fromEntries(
+    datasets56.map((ds, i) => [
+      `src_${String(i).padStart(2, '0')}`,
+      {
+        dataset: ds.alias,
+        keyFields: ['id'],
+        keyEncoding: 'raw',
+        directTextFields: [i % 2 === 0 ? 'body' : 'summary'],
+      },
+    ]),
+  );
+  const snap56 = makeSnapshot({
+    id: 'accountability',
+    searchCollection: 'accountability_disclosures',
+    datasets: datasets56,
+    searchSourceMap: sourceMap56,
+  });
+
+  let rejectBySource400 = false;
+  const searchCalls: any[] = [];
+  const client56 = new SereneDbSearchClient({
+    baseUrl: 'https://spicyengine.example.org',
+    fetchImpl: async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/catalogs') {
+        return Response.json(
+          makeMeta('accountability_disclosures', cv, {
+            preparedFields: { key: 'member_key', title: 'title', url: null, identifiers: null, text: ['body', 'summary'], date_default: null },
+          }),
+        );
+      }
+      const wire = JSON.parse(String(init?.body ?? '{}'));
+      searchCalls.push(wire);
+      if (rejectBySource400 && wire.collection_scopes?.accountability_disclosures?.search_fields?.by_source) {
+        return Response.json({ error: 'Unknown search_fields key: by_source' }, { status: 400 });
+      }
+      return Response.json({
+        collections: wire.collections,
+        skippedCollections: [],
+        fusion: { method: 'rrf', k: 60, branchLimit: 100 },
+        configVersion: 'f'.repeat(64),
+        configVersions: wire.configVersions,
+        request: wire,
+        results: [
+          { collection: 'accountability_disclosures', id: 'src_00:1', source_id: 'src_00', member_key: '1', title: 'Row 0', score: '10.0' },
+          { collection: 'accountability_disclosures', id: 'src_01:2', source_id: 'src_01', member_key: '2', title: 'Row 1', score: '9.0' },
+        ],
+        hasMore: false,
+      });
+    },
+  });
+
+  // 1) 56 heterogeneous sources -> ONE single HTTP request carrying search_fields.by_source!
+  const res56 = (await client56.search({ query: 'disclosure' }, { snapshot: snap56 })) as any;
+  assert.equal(searchCalls.length, 1, '56-source collection MUST execute in 1 HTTP request via by_source');
+  const bySrc56 = searchCalls[0].collection_scopes.accountability_disclosures.search_fields.by_source;
+  assert.equal(Object.keys(bySrc56).length, 56);
+  assert.deepEqual(bySrc56.src_00.text, ['body']);
+  assert.deepEqual(bySrc56.src_01.text, ['summary']);
+  assert.equal(res56.results.length, 2);
+
+  // 2) Legacy 400 on 56 sources (> MAX_LEGACY_PER_SOURCE_FALLBACK = 8) MUST NOT explode into 56 subrequests!
+  rejectBySource400 = true;
+  searchCalls.length = 0;
+  await assert.rejects(
+    () => client56.search({ query: 'disclosure' }, { snapshot: snap56 }),
+    { code: 'invalid_search_request', status: 400 },
+  );
+  assert.equal(searchCalls.length, 1, 'must fail closed with 1 request rather than firing 56 legacy subrequests');
+
+  // 3) Legacy 400 on small heterogeneous collection (<= 8 sources) falls back cleanly to per-source calls!
+  const snap2 = makeSnapshot({
+    id: 'small-hetero',
+    searchCollection: 'small_col',
+    datasets: datasets56.slice(0, 2),
+    searchSourceMap: { src_00: sourceMap56.src_00, src_01: sourceMap56.src_01 },
+  });
+  const legacyCalls: any[] = [];
+  const legacyClient = new SereneDbSearchClient({
+    baseUrl: 'https://spicyengine.example.org',
+    fetchImpl: async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/catalogs') {
+        return Response.json(
+          makeMeta('small_col', cv, {
+            preparedFields: { key: 'member_key', title: 'title', url: null, identifiers: null, text: ['body', 'summary'], date_default: null },
+          }),
+        );
+      }
+      const wire = JSON.parse(String(init?.body ?? '{}'));
+      legacyCalls.push(wire);
+      if (wire.collection_scopes?.small_col?.search_fields?.by_source) {
+        return Response.json({ error: 'Unknown search_fields key: by_source' }, { status: 400 });
+      }
+      return Response.json({
+        collection: 'small_col',
+        configVersion: cv,
+        request: wire,
+        results: [
+          { collection: 'small_col', id: `${wire.source_id}:1`, source_id: wire.source_id, member_key: '1', title: `Hit ${wire.source_id}`, score: '8.0' },
+        ],
+        hasMore: false,
+      });
+    },
+  });
+  const fallbackRes = (await legacyClient.search({ query: 'disclosure' }, { snapshot: snap2 })) as any;
+  assert.equal(legacyCalls.length, 3, '1 rejected by_source + 2 per-source legacy fallback calls');
+  assert.equal(fallbackRes.results.length, 2);
+
+  // 4) W5 fuseBranchSearchResults tie-breaking: prefers hasTitle, then branch-normalized scoreDom over raw score!
+  const fused = fuseBranchSearchResults(
+    [
+      // Branch A: avg score = (10 + 10) / 2 = 10 -> doc A1 has scoreDom = 1.0, no title; doc A2 has title + scoreDom = 1.0
+      {
+        weight: 1,
+        hits: [
+          { collection: 'a', source_id: 's1', member_key: 'a1', score: '100.0' }, // rank 1, no title!
+        ],
+      },
+      // Branch B: avg score = (20 + 2) / 2 = 11 -> doc B1 has scoreDom = 20/11 = 1.82 AND title!
+      {
+        weight: 1,
+        hits: [
+          { collection: 'b', source_id: 's2', member_key: 'b1', title: 'Dominant Titled Hit', score: '20.0' },
+          { collection: 'b', source_id: 's2', member_key: 'b2', title: 'Tail Hit', score: '2.0' },
+        ],
+      },
+      // Branch C: avg score = (50 + 50) / 2 = 50 -> doc C1 has title + scoreDom = 1.0 (higher raw score 50 > 20, lower scoreDom 1.0 < 1.82!)
+      {
+        weight: 1,
+        hits: [
+          { collection: 'c', source_id: 's3', member_key: 'c1', title: 'Flat Raw Score Hit', score: '50.0' },
+          { collection: 'c', source_id: 's3', member_key: 'c2', title: 'Flat Raw Score Hit 2', score: '50.0' },
+        ],
+      },
+    ],
+    { limit: 5, page: 1, sort: 'relevance' },
+  );
+  // All three rank-1 hits tie on RRF (1/61) and bestBranchRank (1):
+  // 1st: b1 (hasTitle=1, scoreDom=1.82) beats c1 (hasTitle=1, scoreDom=1.0) despite lower raw score (20 < 50)!
+  // 3rd: a1 (hasTitle=0) loses to both titled hits despite raw score 100!
+  assert.deepEqual(
+    fused.results.slice(0, 3).map((r) => r.member_key),
+    ['b1', 'c1', 'a1'],
+  );
+});
+
+test('Phase 3 W1 + W2 + W3: SearchPanel defaults matching to auto, withheld output-key collisions fail closed, and nullable compound PKs decode trailing @ as null', () => {
+  // W1: Verify SearchPanel.tsx defaults matching to 'auto' and omits matching on wire when 'auto'
+  const panelSource = readFileSync(resolve(process.cwd(), 'src/components/SearchPanel.tsx'), 'utf8');
+  assert.match(panelSource, /useState<'auto' \| 'all' \| 'any'>\('auto'\)/);
+  assert.match(panelSource, /matching !== 'auto' \? \{ matching \} : \{\}/);
+
+  // W2: Withheld output-key collision guard in sanitizeSearchRecord
+  const meta = makeMeta('col', '6'.repeat(64), {
+    preparedFields: { key: 'member_key', title: 'title', url: 'source_url', identifiers: null, text: ['body'], date_default: null },
+  });
+  const blockedCollision = sanitizeSearchRecord(
+    {
+      source_id: 'docs',
+      id: 'docs:1',
+      member_key: '1',
+      record: { id: '1', secret_col: 'LEAKED_VALUE', ok_derived: 'SAFE' },
+    },
+    'docs',
+    '1',
+    new Set(['id']),
+    [[{ field: 'id' }]],
+    {
+      dataset: 'docs',
+      derivedFieldSources: { secret_col: ['id'], ok_derived: ['id'] },
+    },
+    true,
+    [],
+    undefined,
+    meta,
+    new Set(['secret_col']),
+  ) as any;
+  assert.equal(blockedCollision.record.ok_derived, 'SAFE');
+  assert.equal(Object.hasOwn(blockedCollision.record, 'secret_col'), false, 'withheld output-key collision MUST fail closed');
+
+  // W3: sam_entities nullable compound PK trailing `@` decodes to null ONLY when required === false
+  assert.deepEqual(
+    decodeSereneDbMemberKey(
+      'ABC123456789@',
+      [
+        { name: 'uei', logicalType: 'string', required: true },
+        { name: 'entity_eft_indicator', logicalType: 'string', required: false },
+      ],
+      'at',
+    ),
+    { uei: 'ABC123456789', entity_eft_indicator: null },
+  );
+  assert.deepEqual(
+    decodeSereneDbMemberKey(
+      'ABC123456789@0001',
+      [
+        { name: 'uei', logicalType: 'string', required: true },
+        { name: 'entity_eft_indicator', logicalType: 'string', required: false },
+      ],
+      'at',
+    ),
+    { uei: 'ABC123456789', entity_eft_indicator: '0001' },
+  );
+  // Required / unspecified compound key fields preserve empty string ""
+  assert.deepEqual(
+    decodeSereneDbMemberKey(
+      'ABC123456789@',
+      [
+        { name: 'uei', logicalType: 'string', required: true },
+        { name: 'part', logicalType: 'string', required: true },
+      ],
+      'at',
+    ),
+    { uei: 'ABC123456789', part: '' },
+  );
 });

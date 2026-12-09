@@ -17,6 +17,8 @@ SEARCH_COLLECTION_EXT = "urn:ddk:search:collection"
 CITATION_ROLE_TIERS = ("defining", "value", "amending", "guard")
 _CITATION_ROLE_SET = frozenset(CITATION_ROLE_TIERS)
 _CITATION_TIER_SET = frozenset((*CITATION_ROLE_TIERS, "reference"))
+MAX_SEARCH_FIELD_SOURCES = 128
+MAX_LEGACY_PER_SOURCE_FALLBACK = 8
 
 
 _MISSING = object()
@@ -220,7 +222,12 @@ def unique_serenedb_source_ids(aliases):
     return sources
 
 
-def decode_member_key(member_key: str, pk_fields: list[tuple[str, str | None]], encoding: str | None = None) -> dict[str, Any]:
+def decode_member_key(
+    member_key: str,
+    pk_fields: list[tuple[Any, ...]],
+    encoding: str | None = None,
+    nullable_fields: set[str] | frozenset[str] | None = None,
+) -> dict[str, Any]:
     """Decode a SereneDB ``member_key`` back into a typed DDK primary-key mapping."""
     if not pk_fields:
         return {"member_key": member_key}
@@ -228,7 +235,7 @@ def decode_member_key(member_key: str, pk_fields: list[tuple[str, str | None]], 
         if len(pk_fields) != 1 or not re.fullmatch(r"(?:[0-9a-f]{2})+", member_key):
             return {"member_key": member_key}
         decoded = bytes.fromhex(member_key)
-        field_name, field_type = pk_fields[0]
+        field_name, field_type = pk_fields[0][0], pk_fields[0][1]
         fixed = re.fullmatch(r"fixed\[([0-9]+)\]", field_type or "", re.IGNORECASE)
         if fixed:
             if int(fixed[1]) != len(decoded):
@@ -244,7 +251,14 @@ def decode_member_key(member_key: str, pk_fields: list[tuple[str, str | None]], 
     if len(parts) != len(pk_fields):
         return {"member_key": member_key}
     result: dict[str, Any] = {}
-    for (name, logical_type), raw in zip(pk_fields, parts):
+    for entry, raw in zip(pk_fields, parts):
+        name = entry[0]
+        logical_type = entry[1] if len(entry) > 1 else None
+        required = entry[2] if len(entry) > 2 else None
+        is_nullable = required is False or (nullable_fields is not None and name in nullable_fields)
+        if raw == "" and len(pk_fields) > 1 and encoding != "raw" and is_nullable:
+            result[name] = None
+            continue
         if logical_type == "integer" and re.fullmatch(r"-?[0-9]+", raw):
             digits = raw.removeprefix("-").lstrip("0")
             if len(digits) > 16:
@@ -346,11 +360,14 @@ def is_derived_field_disclosed(
     column: str | None,
     allowed: set[str] | None,
     target: Mapping[str, Any] | None = None,
+    withheld: set[str] | frozenset[str] | None = None,
 ) -> bool:
     if not column:
         return False
     if allowed is None:
         return True
+    if withheld and column in withheld:
+        return False
     derived = (target or {}).get("derivedFieldSources")
     if isinstance(derived, Mapping) and column in derived:
         constituents = derived[column]
@@ -366,6 +383,7 @@ def is_url_disclosed(
     allowed: set[str] | None,
     target: Mapping[str, Any] | None,
     meta: Mapping[str, Any] | None,
+    withheld: set[str] | frozenset[str] | None = None,
 ) -> bool:
     url_col = ((meta or {}).get("preparedFields") or {}).get("url")
     if not url_col:
@@ -374,8 +392,8 @@ def is_url_disclosed(
         return True
     source_url_field = (target or {}).get("sourceUrlField")
     if source_url_field:
-        return source_url_field in allowed
-    return is_derived_field_disclosed(url_col, allowed, target)
+        return (not withheld or source_url_field not in withheld) and source_url_field in allowed
+    return is_derived_field_disclosed(url_col, allowed, target, withheld)
 
 
 def _date_column_allowed(
@@ -558,6 +576,7 @@ def _build_catalog_maps(
             "allowed_paths_by_alias": {},
             "defined_kinds_by_alias": {},
             "explicit_composite_by_alias": {},
+            "nullable_fields_by_alias": {},
             "mapped_source_ids": [],
             "source_targets": {},
         }
@@ -576,6 +595,7 @@ def _build_catalog_maps(
     allowed_paths_by_alias: dict[str, list[list[dict[str, Any]]] | None] = {}
     defined_kinds_by_alias: dict[str, dict[str, str]] = {}
     explicit_composite_by_alias: dict[str, set[str]] = {}
+    nullable_fields_by_alias: dict[str, set[str]] = {}
     mapped_source_ids: dict[str, None] = {}
     source_targets: dict[str, dict[str, Any]] = {}
 
@@ -619,6 +639,7 @@ def _build_catalog_maps(
         allowed_paths_by_alias[alias] = allowed_paths
         defined_kinds_by_alias[alias] = {prop["name"]: defined_column_kind(prop) for prop in props}
         explicit_composite_by_alias[alias] = {prop["name"] for prop in props if _is_explicit_composite_field(prop)}
+        nullable_fields_by_alias[alias] = {prop["name"] for prop in props if prop.get("required") is False}
 
         key_evidence[alias] = (ordered_search_key(catalog, alias, schema), _catalog_key_identities(catalog, alias),
                                prop_types if prop_set else None, withheld)
@@ -638,6 +659,7 @@ def _build_catalog_maps(
         "allowed_paths_by_alias": allowed_paths_by_alias,
         "defined_kinds_by_alias": defined_kinds_by_alias,
         "explicit_composite_by_alias": explicit_composite_by_alias,
+        "nullable_fields_by_alias": nullable_fields_by_alias,
         "mapped_source_ids": list(mapped_source_ids),
         "source_targets": source_targets,
     }
@@ -678,7 +700,7 @@ def _get_allowed(maps, alias, meta=None):
     for column in scalar_cols:
         if column in flexible_cols:
             continue
-        if column_use(paths, column, "scalar") == "whole":
+        if column not in explicit_composite and column_use(paths, column, "scalar") == "whole":
             allowed.add(column)
         else:
             allowed.discard(column)
@@ -919,35 +941,144 @@ def _release_disclosures(catalog: dict[str, Any] | None) -> dict[str, Any]:
         disclosures["availability"] = deepcopy(ext["urn:ddk:availability"])
     return disclosures
 
-def is_snippet_source_disclosed(source, allowed, target, meta):
+def is_snippet_source_disclosed(source, allowed, target, meta, withheld=None):
+    if withheld and source in withheld:
+        return False
     constituents = target.get("snippetSourceFields") or {}
-    return indexed_field_disclosed(source, allowed, target, meta) or (
+    return indexed_field_disclosed(source, allowed, target, meta, withheld=withheld) or (
         (source == "body" or source in allowed)
         and source not in constituents
         and source in target.get("allowSnippetFields", ())
     )
 
 
-def public_search_field_scope(allowed, target, meta):
+def public_search_field_scope(allowed, target, meta, withheld=None):
     if allowed is None or not meta:
         return None
     prepared = meta.get("preparedFields") or {}
-    return {
-        "text": [col for col in prepared.get("text", ()) if is_snippet_source_disclosed(col, allowed, target, meta)],
-        "include_title": bool(prepared.get("title") and indexed_field_disclosed(prepared["title"], allowed, target, meta)),
-        "include_identifiers": bool(prepared.get("identifiers") and is_derived_field_disclosed(prepared["identifiers"], allowed, target)),
+    has_cited_filter = any(
+        isinstance(f, Mapping) and f.get("name") == "cited_reference"
+        for f in (meta.get("filterFields") or ())
+    )
+    include_cited = (
+        has_cited_filter
+        and not (withheld and "cited_reference" in withheld)
+        and _is_single_field_allowed("cited_reference", allowed, "filter", meta, target)
+    )
+    scope: dict[str, Any] = {
+        "text": [
+            col
+            for col in prepared.get("text", ())
+            if not (withheld and col in withheld) and is_snippet_source_disclosed(col, allowed, target, meta, withheld=withheld)
+        ],
+        "include_title": bool(
+            prepared.get("title")
+            and not (withheld and prepared["title"] in withheld)
+            and indexed_field_disclosed(prepared["title"], allowed, target, meta, withheld=withheld)
+        ),
+        "include_identifiers": bool(
+            prepared.get("identifiers")
+            and is_derived_field_disclosed(prepared["identifiers"], allowed, target, withheld=withheld)
+        ),
     }
+    if include_cited:
+        scope["include_cited_reference"] = True
+    return scope
 
 
-def search_field_scopes_match(expected, observed):
-    if not expected or not isinstance(observed, Mapping):
+def serialize_search_field_scope_for_wire(scope: Mapping[str, Any]) -> dict[str, Any]:
+    raw_by_source = scope.get("by_source")
+    if isinstance(raw_by_source, Mapping) and raw_by_source:
+        return {"by_source": deepcopy(dict(raw_by_source))}
+    out: dict[str, Any] = {
+        "text": list(scope["text"]),
+        "include_title": bool(scope["include_title"]),
+        "include_identifiers": bool(scope["include_identifiers"]),
+    }
+    if "include_cited_reference" in scope and scope["include_cited_reference"] is not None:
+        out["include_cited_reference"] = bool(scope["include_cited_reference"])
+    return out
+
+
+def _flat_search_field_scopes_match(expected: Mapping[str, Any], observed: Any) -> bool:
+    if not isinstance(observed, Mapping):
         return False
     return (
         isinstance(observed.get("text"), list)
         and observed.get("text") == expected["text"]
         and observed.get("include_title") is expected["include_title"]
         and observed.get("include_identifiers") is expected["include_identifiers"]
+        and bool(observed.get("include_cited_reference")) is bool(expected.get("include_cited_reference"))
     )
+
+
+def search_field_scopes_match(expected, observed):
+    if not expected or not isinstance(observed, Mapping):
+        return False
+    exp_by = expected.get("by_source") if isinstance(expected, Mapping) else None
+    if isinstance(exp_by, Mapping) and exp_by:
+        obs_by = observed.get("by_source")
+        if not isinstance(obs_by, Mapping) or set(obs_by.keys()) != set(exp_by.keys()):
+            return False
+        for sid, exp_flat in exp_by.items():
+            if not _flat_search_field_scopes_match(exp_flat, obs_by.get(sid)):
+                return False
+        if "text" in observed:
+            return _flat_search_field_scopes_match(expected, observed)
+        if "include_cited_reference" in observed and bool(observed["include_cited_reference"]) is not bool(
+            expected.get("include_cited_reference")
+        ):
+            return False
+        return True
+    if "by_source" in observed and observed["by_source"] is not None:
+        return False
+    return _flat_search_field_scopes_match(expected, observed)
+
+
+def build_by_source_search_field_scope(
+    source_scopes: list[tuple[str, Mapping[str, Any] | None]],
+    meta: Mapping[str, Any],
+) -> dict[str, Any]:
+    prepared = meta.get("preparedFields") or {}
+    text_cols = list(prepared.get("text") or ())
+    has_cited_filter = any(
+        isinstance(f, Mapping) and f.get("name") == "cited_reference"
+        for f in (meta.get("filterFields") or ())
+    )
+    by_source: dict[str, dict[str, Any]] = {}
+    for sid, sf in sorted(source_scopes, key=lambda item: item[0]):
+        if sf is not None:
+            entry: dict[str, Any] = {
+                "text": list(sf["text"]),
+                "include_title": bool(sf["include_title"]),
+                "include_identifiers": bool(sf["include_identifiers"]),
+            }
+            if sf.get("include_cited_reference"):
+                entry["include_cited_reference"] = True
+            by_source[sid] = entry
+        else:
+            entry = {
+                "text": list(text_cols),
+                "include_title": bool(prepared.get("title")),
+                "include_identifiers": bool(prepared.get("identifiers")),
+            }
+            if has_cited_filter:
+                entry["include_cited_reference"] = True
+            by_source[sid] = entry
+    entries = list(by_source.values())
+    union_text = [col for col in text_cols if any(col in e["text"] for e in entries)]
+    union_title = any(e["include_title"] for e in entries)
+    union_identifiers = any(e["include_identifiers"] for e in entries)
+    all_cited = has_cited_filter and bool(entries) and all(e.get("include_cited_reference") is True for e in entries)
+    result: dict[str, Any] = {
+        "text": union_text,
+        "include_title": union_title,
+        "include_identifiers": union_identifiers,
+        "by_source": by_source,
+    }
+    if all_cited:
+        result["include_cited_reference"] = True
+    return result
 
 
 def _normalize_search_request(
@@ -996,7 +1127,7 @@ def _normalize_search_request(
         if optional_key in request and request[optional_key] is not None:
             payload[optional_key] = deepcopy(request[optional_key])
     if search_fields is not None:
-        payload["search_fields"] = deepcopy(search_fields)
+        payload["search_fields"] = serialize_search_field_scope_for_wire(search_fields)
     if request.get("configVersion"):
         payload["configVersion"] = request["configVersion"]
     elif config_version:
@@ -1032,7 +1163,7 @@ def _build_facet_inner_request(
         if optional_key in request and request[optional_key] is not None:
             req[optional_key] = deepcopy(request[optional_key])
     if search_fields is not None:
-        req["search_fields"] = deepcopy(search_fields)
+        req["search_fields"] = serialize_search_field_scope_for_wire(search_fields)
     return req
 
 def _build_single_facet_wire(
@@ -1226,8 +1357,10 @@ def sanitize_search_hit(
         safe_hit["locator"] = locator
     return safe_hit
 
-def indexed_field_disclosed(field, allowed, target, meta):
+def indexed_field_disclosed(field, allowed, target, meta, withheld=None):
     # Prepared values with declared constituents require grants for each source column.
+    if withheld and field in withheld:
+        return False
     constituents = target.get("snippetSourceFields") or {}
     if field in constituents:
         return bool(constituents[field]) and all(column in allowed for column in constituents[field])
@@ -1240,6 +1373,7 @@ def indexed_field_disclosed(field, allowed, target, meta):
 
 def sanitize_search_record(
     raw_data, sid, member_key, allowed, allowed_paths, target, pk_disclosed, withheld_key_fields, locator, meta,
+    withheld=None,
 ):
     if allowed_paths is None:
         out = deepcopy(raw_data)
@@ -1259,13 +1393,13 @@ def sanitize_search_record(
             safe_out[key] = deepcopy(raw_data[key])
     _copy_display_fields(raw_data, safe_out, eff_allowed, target, meta)
     prepared = meta.get("preparedFields") or {}
-    url_disclosed = is_url_disclosed(eff_allowed, target, meta)
+    url_disclosed = is_url_disclosed(eff_allowed, target, meta, withheld=withheld)
     default_date_col = _resolve_date_column(prepared.get("date_default"), meta)
     default_date_allowed = _date_column_allowed(default_date_col, eff_allowed, target)
     raw_rec = raw_data.get("record")
     if isinstance(raw_rec, dict):
         title_col = prepared.get("title")
-        if "title" not in safe_out and title_col and indexed_field_disclosed(title_col, eff_allowed, target, meta):
+        if "title" not in safe_out and title_col and indexed_field_disclosed(title_col, eff_allowed, target, meta, withheld=withheld):
             if "title" in raw_rec:
                 safe_out["title"] = deepcopy(raw_rec["title"])
             elif title_col in raw_rec:
@@ -1300,22 +1434,24 @@ def sanitize_search_record(
             continue
         if field == prepared.get("url") and not url_disclosed:
             continue
-        if field in derived_map and not is_derived_field_disclosed(field, eff_allowed, target):
+        if field in derived_map and not is_derived_field_disclosed(field, eff_allowed, target, withheld=withheld):
             continue
         indexed = (field == prepared.get("title") or field in prepared.get("text", ())
                    or field in snippet_map)
-        if not indexed or indexed_field_disclosed(field, eff_allowed, target, meta):
+        if not indexed or indexed_field_disclosed(field, eff_allowed, target, meta, withheld=withheld):
             record_paths.append(path)
     allowed_path_top_fields = {path[0]["field"] for path in allowed_paths if path and isinstance(path[0].get("field"), str)}
 
     def can_admit_prepared_key(field: str) -> bool:
         if field in allowed_path_top_fields:
             return False
+        if withheld and field in withheld:
+            return False
         if not pk_disclosed and (field == "member_key" or field in withheld_key_fields):
             return False
-        if field in snippet_map and indexed_field_disclosed(field, eff_allowed, target, meta):
+        if field in snippet_map and indexed_field_disclosed(field, eff_allowed, target, meta, withheld=withheld):
             return True
-        if field in derived_map and is_derived_field_disclosed(field, eff_allowed, target):
+        if field in derived_map and is_derived_field_disclosed(field, eff_allowed, target, withheld=withheld):
             return True
         if field == prepared.get("url") and url_disclosed:
             return True
@@ -1357,9 +1493,14 @@ def sanitize_search_results(raw_results, source_id, target_alias, maps, scoped, 
             pk_disclosed, key_fields, _ = resolve_key_disclosure(
                 maps["key_evidence"].get(alias), target, allowed, (meta.get("preparedFields") or {}).get("key"),
             )
+            nullable_fields = (maps.get("nullable_fields_by_alias") or {}).get(alias)
             locator = {
                 "dataset": alias,
-                **({"primaryKey": decode_member_key(mk, key_fields, target.get("keyEncoding"))} if pk_disclosed else {}),
+                **(
+                    {"primaryKey": decode_member_key(mk, key_fields, target.get("keyEncoding"), nullable_fields=nullable_fields)}
+                    if pk_disclosed
+                    else {}
+                ),
                 "versionId": None,
             }
             redacted_hits.append(sanitize_search_hit(
@@ -1417,17 +1558,25 @@ def project_search_record(data, scope, key, meta):
     target = maps["source_targets"].get(sid, {})
     pk_disclosed, key_fields, withheld_key_fields = key
     mk = _returned_record_key(data, sid)
+    nullable_fields = (maps.get("nullable_fields_by_alias") or {}).get(alias) if alias is not None else None
     locator = (
         {
             "dataset": alias,
-            **({"primaryKey": decode_member_key(mk, key_fields, target.get("keyEncoding"))} if pk_disclosed else {}),
+            **(
+                {"primaryKey": decode_member_key(mk, key_fields, target.get("keyEncoding"), nullable_fields=nullable_fields)}
+                if pk_disclosed
+                else {}
+            ),
             "versionId": None,
         }
         if alias is not None
         else None
     )
-
-    return sanitize_search_record(data, sid, mk, allowed, allowed_paths, target, pk_disclosed, withheld_key_fields, locator, meta)
+    evidence = maps["key_evidence"].get(alias) if alias is not None else None
+    withheld = evidence[3] if evidence and len(evidence) >= 4 else None
+    return sanitize_search_record(
+        data, sid, mk, allowed, allowed_paths, target, pk_disclosed, withheld_key_fields, locator, meta, withheld=withheld,
+    )
 
 
 _RAW_BOOLEAN_SYNTAX_RE = re.compile(r"\b(?:AND|OR|NOT)\b")
@@ -1498,6 +1647,7 @@ def is_interpreted_response_disclosed(
     meta: Mapping[str, Any],
     expected_search_fields: Mapping[str, Any] | None,
     expected_source_id: str | None = None,
+    pk_disclosed: bool = True,
 ) -> bool:
     if allowed is None:
         return True
@@ -1508,6 +1658,15 @@ def is_interpreted_response_disclosed(
     ):
         return False
     if expected_source_id and executed_request.get("source_id") != expected_source_id:
+        return False
+    if not pk_disclosed and isinstance(executed_request.get("member_key"), str) and executed_request["member_key"]:
+        return False
+    raw_filters = executed_request.get("filters")
+    raw_filters_all = executed_request.get("filters_all")
+    has_cited = (isinstance(raw_filters, Mapping) and "cited_reference" in raw_filters) or (
+        isinstance(raw_filters_all, Mapping) and "cited_reference" in raw_filters_all
+    )
+    if has_cited and expected_search_fields is not None and not expected_search_fields.get("include_cited_reference"):
         return False
     try:
         normalized = {**dict(executed_request), "sort": normalize_search_sort(executed_request.get("sort"))}
@@ -1529,6 +1688,25 @@ def fuse_branch_search_results(
     by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
     for hits, raw_weight in branches:
         weight = raw_weight if isinstance(raw_weight, (int, float)) and math.isfinite(raw_weight) and raw_weight > 0 else 1.0
+        branch_scores: list[float] = []
+        parsed_scores: list[float] = []
+        for hit in hits:
+            raw_score = hit.get("score")
+            num_score = float("-inf")
+            if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool) and math.isfinite(raw_score):
+                num_score = float(raw_score)
+            elif isinstance(raw_score, str) and raw_score.strip():
+                try:
+                    val = float(raw_score)
+                    if math.isfinite(val):
+                        num_score = val
+                except ValueError:
+                    pass
+            parsed_scores.append(num_score)
+            if math.isfinite(num_score) and num_score >= 0:
+                branch_scores.append(num_score)
+        avg_score = (sum(branch_scores) / len(branch_scores)) if branch_scores else 0.0
+
         for idx, hit in enumerate(hits):
             col = hit.get("collection") if isinstance(hit.get("collection"), str) else ""
             sid = hit.get("source_id") if isinstance(hit.get("source_id"), str) else ""
@@ -1548,17 +1726,9 @@ def fuse_branch_search_results(
                 except ValueError:
                     pass
             contrib = pre_rrf if pre_rrf is not None else weight / (rrf_k + rank)
-            raw_score = hit.get("score")
-            num_score = float("-inf")
-            if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool) and math.isfinite(raw_score):
-                num_score = float(raw_score)
-            elif isinstance(raw_score, str) and raw_score.strip():
-                try:
-                    val = float(raw_score)
-                    if math.isfinite(val):
-                        num_score = val
-                except ValueError:
-                    pass
+            num_score = parsed_scores[idx]
+            score_dom = (num_score / avg_score) if avg_score > 0 and math.isfinite(num_score) and num_score >= 0 else float("-inf")
+            has_title = 1 if isinstance(hit.get("title"), str) and hit["title"].strip() else 0
             dates_obj = hit.get("dates") if isinstance(hit.get("dates"), Mapping) else {}
             raw_date = ""
             if date_field and isinstance(dates_obj.get(date_field), str):
@@ -1579,6 +1749,10 @@ def fuse_branch_search_results(
                 prev["rrf"] += contrib
                 if rank < prev["rank"]:
                     prev["rank"] = rank
+                if has_title > prev["has_title"]:
+                    prev["has_title"] = has_title
+                if score_dom > prev["score_dom"]:
+                    prev["score_dom"] = score_dom
                 if num_score > prev["score"]:
                     prev["score"] = num_score
                 if raw_date > prev["date"]:
@@ -1588,6 +1762,8 @@ def fuse_branch_search_results(
                     "hit": enriched,
                     "rrf": contrib,
                     "rank": rank,
+                    "has_title": has_title,
+                    "score_dom": score_dom,
                     "score": num_score,
                     "date": raw_date,
                     "key": key,
@@ -1598,8 +1774,8 @@ def fuse_branch_search_results(
             has_date = 0 if entry["date"] else 1
             # Invert date via tuple with descending marker using negative code points
             inv_date = tuple(-ord(ch) for ch in entry["date"]) if entry["date"] else ()
-            return (has_date, inv_date, -entry["rrf"], entry["rank"], -entry["score"], entry["key"])
-        return (-entry["rrf"], entry["rank"], -entry["score"], entry["key"])
+            return (has_date, inv_date, -entry["rrf"], entry["rank"], -entry["has_title"], -entry["score_dom"], -entry["score"], entry["key"])
+        return (-entry["rrf"], entry["rank"], -entry["has_title"], -entry["score_dom"], -entry["score"], entry["key"])
 
     ordered = sorted(by_key.values(), key=sort_key)
     start = (page - 1) * limit

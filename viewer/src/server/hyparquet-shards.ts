@@ -1247,10 +1247,10 @@ interface ByteSpan {
 }
 
 const PREFETCH_GAP_BYTES = 65_536;
-const PREFETCH_MAX_SPAN_BYTES = 4 * 1024 * 1024;
+const PREFETCH_MAX_SPAN_BYTES = 8 * 1024 * 1024;
 const PREFETCH_MAX_TOTAL_BYTES = 12 * 1024 * 1024;
 
-function mergeByteSpans(spans: ByteSpan[]): ByteSpan[] {
+function mergeByteSpans(spans: ByteSpan[], maxSpanBytes = PREFETCH_MAX_SPAN_BYTES): ByteSpan[] {
   if (spans.length === 0) return [];
   const sorted = [...spans].sort((a, b) => a.start - b.start || a.end - b.end);
   const merged: ByteSpan[] = [{ ...sorted[0]! }];
@@ -1258,7 +1258,7 @@ function mergeByteSpans(spans: ByteSpan[]): ByteSpan[] {
     const next = sorted[i]!;
     const cur = merged[merged.length - 1]!;
     const newEnd = Math.max(cur.end, next.end);
-    if (next.start - cur.end <= PREFETCH_GAP_BYTES && newEnd - cur.start <= PREFETCH_MAX_SPAN_BYTES) {
+    if (next.start - cur.end <= PREFETCH_GAP_BYTES && newEnd - cur.start <= maxSpanBytes) {
       cur.end = newEnd;
     } else {
       merged.push({ ...next });
@@ -1274,6 +1274,7 @@ async function prefetchRowGroupSpans(
   maxBytesRemaining: number,
   fileSize: number,
   maxDataColBytes?: number,
+  maxUnindexedDataColBytes?: number,
 ): Promise<void> {
   if (fileSize <= 0 || maxBytesRemaining <= 0) return;
   const needed = new Set(neededCols);
@@ -1283,6 +1284,14 @@ async function prefetchRowGroupSpans(
   for (const col of rg.columns ?? []) {
     const rootName = col.meta_data?.path_in_schema?.[0];
     if (!rootName || !needed.has(rootName)) continue;
+    const offStart = Number(col.offset_index_offset ?? 0);
+    const offLen = Number(col.offset_index_length ?? 0);
+    const offEnd = Math.min(fileSize, offStart + offLen);
+    const hasOffsetIndex =
+      Number.isFinite(offStart) && Number.isFinite(offEnd) && offStart > 0 && offLen > 0 && offEnd > offStart;
+    if (hasOffsetIndex) {
+      indexSpans.push({ start: offStart, end: offEnd });
+    }
     const meta = col.meta_data;
     if (meta) {
       const dictOff = Number(meta.dictionary_page_offset ?? 0);
@@ -1291,30 +1300,38 @@ async function prefetchRowGroupSpans(
       const colSize = Number(meta.total_compressed_size ?? 0);
       const colEnd = Math.min(fileSize, colStart + colSize);
       const colLen = colEnd - colStart;
+      // Preserve offset-index page skipping for indexed large columns, while allowing
+      // coalesced chunk prefetch of un-indexed large columns (e.g. uscode_edition_sections.body_text)
+      // on a single matched row group to avoid sequential per-page-header Range RTTs.
+      const colCap = !hasOffsetIndex && maxUnindexedDataColBytes !== undefined
+        ? Math.max(maxDataColBytes ?? 0, maxUnindexedDataColBytes)
+        : maxDataColBytes;
       if (
         Number.isFinite(colStart) &&
         Number.isFinite(colEnd) &&
         colStart >= 0 &&
         colLen > 0 &&
-        (maxDataColBytes === undefined || colLen <= maxDataColBytes)
+        (colCap === undefined || colLen <= colCap)
       ) {
         dataSpans.push({ start: colStart, end: colEnd });
       }
     }
-    const offStart = Number(col.offset_index_offset ?? 0);
-    const offLen = Number(col.offset_index_length ?? 0);
-    const offEnd = Math.min(fileSize, offStart + offLen);
-    if (Number.isFinite(offStart) && Number.isFinite(offEnd) && offStart > 0 && offLen > 0 && offEnd > offStart) {
-      indexSpans.push({ start: offStart, end: offEnd });
-    }
   }
 
   let budget = Math.min(PREFETCH_MAX_TOTAL_BYTES, maxBytesRemaining);
+  const planned: ByteSpan[] = [];
   for (const span of [...mergeByteSpans(indexSpans), ...mergeByteSpans(dataSpans)]) {
     const len = span.end - span.start;
     if (len <= 0 || len > PREFETCH_MAX_SPAN_BYTES || len > budget) continue;
-    await session.readRange(span.start, len);
+    planned.push(span);
     budget -= len;
+  }
+  // Fetch coalesced spans in bounded parallel batches to minimize sequential Range RTTs.
+  const PREFETCH_CONCURRENCY = 6;
+  for (let i = 0; i < planned.length; i += PREFETCH_CONCURRENCY) {
+    await Promise.all(
+      planned.slice(i, i + PREFETCH_CONCURRENCY).map((span) => session.readRange(span.start, span.end - span.start)),
+    );
   }
 }
 
@@ -1648,7 +1665,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
 
         // Scan surviving candidate row groups in bounded parallel batches.
         // For non-pointLookup reads, probe the first RG solo so limit=1 hits in RG 0 incur zero wasted reads.
-        const FILTER_RG_CONCURRENCY = 4;
+        const FILTER_RG_CONCURRENCY = options.pointLookup ? 6 : 4;
         let candIdx = 0;
         let batchIdx = 0;
         while (candIdx < candidates.length && !stopAfterPage) {
@@ -1748,6 +1765,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
                 maxBytes - telemetry.bytesFetched - session.bytesFetched,
                 session.fileSize,
                 256 * 1024,
+                8 * 1024 * 1024,
               );
               let spanStart = 0;
               while (spanStart < kept.length) {

@@ -629,47 +629,6 @@ test('searchAll fuses CT + FR + SpicyEntities in ONE POST /v1/search with fail-c
             { status: 409 },
           );
         }
-        if (body.collection === 'spicy_entities') {
-          if (body.source_id === 'organizations') {
-            return Response.json({
-              collection: 'spicy_entities',
-              request: body,
-              configVersion: cvSe,
-              hasMore: false,
-              pageLimitReached: false,
-              results: [
-                {
-                  collection: 'spicy_entities',
-                  id: 'organizations:org:epa',
-                  source_id: 'organizations',
-                  member_key: 'org:epa',
-                  title: 'Environmental Protection Agency',
-                  score: '9.8',
-                  // citation_rank/tier MUST be stripped on spicy_entities because cited_reference is not disclosed there
-                  citation_rank: 0,
-                  citation_tier: 'defining',
-                  snippet: { text: 'Environmental Protection Agency', field: 'canonical_name', source_column: 'canonical_name', spans: [[0, 13]] },
-                },
-                {
-                  // Unmapped source inside an admitted collection MUST be dropped fail-closed!
-                  collection: 'spicy_entities',
-                  id: 'unmapped_secret_table:row-9',
-                  source_id: 'unmapped_secret_table',
-                  member_key: 'row-9',
-                  title: 'SHOULD BE DROPPED',
-                },
-              ],
-            });
-          }
-          return Response.json({
-            collection: 'spicy_entities',
-            request: body,
-            configVersion: cvSe,
-            hasMore: false,
-            pageLimitReached: false,
-            results: [],
-          });
-        }
         return Response.json({
           collections: body.collections,
           skippedCollections: [],
@@ -709,6 +668,32 @@ test('searchAll fuses CT + FR + SpicyEntities in ONE POST /v1/search with fail-c
               citation_tier: 'amending',
               snippet: { text: 'compliance rule body', field: 'body_text', source_column: 'body_text', spans: [[0, 10]] },
             },
+            ...(body.collections.includes('spicy_entities')
+              ? [
+                  {
+                    collection: 'spicy_entities',
+                    id: 'organizations:org:epa',
+                    source_id: 'organizations',
+                    member_key: 'org:epa',
+                    title: 'Environmental Protection Agency',
+                    score: '9.8',
+                    rrf_score: '0.015873',
+                    branch_rank: 1,
+                    // citation_rank/tier MUST be stripped on spicy_entities because cited_reference is not disclosed there
+                    citation_rank: 0,
+                    citation_tier: 'defining',
+                    snippet: { text: 'Environmental Protection Agency', field: 'canonical_name', source_column: 'canonical_name', spans: [[0, 13]] },
+                  },
+                  {
+                    // Unmapped source inside an admitted collection MUST be dropped fail-closed!
+                    collection: 'spicy_entities',
+                    id: 'unmapped_secret_table:row-9',
+                    source_id: 'unmapped_secret_table',
+                    member_key: 'row-9',
+                    title: 'SHOULD BE DROPPED',
+                  },
+                ]
+              : []),
             {
               // Foreign collection MUST be dropped fail-closed!
               collection: 'internal_admin',
@@ -765,23 +750,23 @@ test('searchAll fuses CT + FR + SpicyEntities in ONE POST /v1/search with fail-c
 
   // Verify selective 409 refresh: initial fetch of all 3, then ONLY federal_register refetched on 409!
   assert.deepEqual(catalogRequests.sort(), ['ct', 'federal_register', 'federal_register', 'spicy_entities']);
-  // Homogeneous collections (ct + federal_register) share ONE federated POST /v1/search (retried once after 409),
-  // while heterogeneous spicy_entities fans out per-source preserving `label` on entity_labels and `canonical_name` on orgs/people!
-  const fedWires = searchPayloads.filter((p) => Array.isArray(p.collections));
-  assert.equal(fedWires.length, 2);
-  const finalWire = fedWires[1];
-  assert.deepEqual(finalWire.collections, ['ct', 'federal_register']);
-  assert.deepEqual(finalWire.configVersions, { ct: cvCt, federal_register: cvFrV2 });
+  // ALL 3 collections (ct + federal_register + heterogeneous spicy_entities via search_fields.by_source)
+  // share ONE single federated POST /v1/search (retried once after 409) — ZERO extra per-source subrequests!
+  assert.equal(searchPayloads.length, 2);
+  const finalWire = searchPayloads[1];
+  assert.deepEqual(finalWire.collections, ['ct', 'federal_register', 'spicy_entities']);
+  assert.deepEqual(finalWire.configVersions, { ct: cvCt, federal_register: cvFrV2, spicy_entities: cvSe });
   assert.equal(finalWire.collection_scopes.ct.source_id, 'archive-documents');
+  assert.equal(finalWire.collection_scopes.ct.search_fields.include_cited_reference, true);
   assert.equal(finalWire.collection_scopes.federal_register.source_id, 'federal_register_bodies');
-
-  const seWires = searchPayloads.filter((p) => p.collection === 'spicy_entities');
-  const orgWire = seWires.find((p) => p.source_id === 'organizations');
-  const labelWire = seWires.find((p) => p.source_id === 'entity_labels');
-  const peopleWire = seWires.find((p) => p.source_id === 'people');
-  assert.deepEqual(orgWire?.search_fields, { text: ['canonical_name'], include_title: true, include_identifiers: false });
-  assert.deepEqual(labelWire?.search_fields, { text: ['label'], include_title: true, include_identifiers: false });
-  assert.deepEqual(peopleWire?.search_fields, { text: ['canonical_name'], include_title: true, include_identifiers: false });
+  assert.equal(finalWire.collection_scopes.federal_register.search_fields.include_cited_reference, true);
+  assert.deepEqual(finalWire.collection_scopes.spicy_entities.search_fields, {
+    by_source: {
+      entity_labels: { text: ['label'], include_title: true, include_identifiers: false },
+      organizations: { text: ['canonical_name'], include_title: true, include_identifiers: false },
+      people: { text: ['canonical_name'], include_title: true, include_identifiers: false },
+    },
+  });
 
   // Verify fail-closed hit sanitization: unmapped/foreign hits dropped, 3 admitted hits fused via RRF
   assert.equal(res.status, 'succeeded');
@@ -982,27 +967,6 @@ test('/api/search (GET & POST) and Edge MCP catalog_search support catalogIds="a
       }
       if (url.pathname === '/v1/search') {
         lastWire = JSON.parse(String(init?.body ?? '{}'));
-        if (lastWire.collection === 'spicy_entities') {
-          return Response.json({
-            collection: 'spicy_entities',
-            request: lastWire,
-            configVersion: cvByCol.spicy_entities,
-            hasMore: false,
-            results:
-              lastWire.source_id === 'organizations'
-                ? [
-                    {
-                      collection: 'spicy_entities',
-                      id: 'organizations:org:1',
-                      source_id: 'organizations',
-                      member_key: 'org:1',
-                      title: 'Clean Grid Org',
-                      score: '9.5',
-                    },
-                  ]
-                : [],
-          });
-        }
         return Response.json({
           collections: lastWire.collections,
           skippedCollections: [],
@@ -1011,7 +975,18 @@ test('/api/search (GET & POST) and Edge MCP catalog_search support catalogIds="a
           configVersion: 'a'.repeat(64),
           configVersions: lastWire.configVersions,
           hasMore: false,
-          results: [],
+          results: Array.isArray(lastWire.collections) && lastWire.collections.includes('spicy_entities')
+            ? [
+                {
+                  collection: 'spicy_entities',
+                  id: 'organizations:org:1',
+                  source_id: 'organizations',
+                  member_key: 'org:1',
+                  title: 'Clean Grid Org',
+                  score: '9.5',
+                },
+              ]
+            : [],
         });
       }
       throw new Error(`Unexpected ${url.pathname}`);
@@ -2153,7 +2128,7 @@ test('ddk-x17g: searchAll fans out one mixed-collection catalog into two collect
   assert.deepEqual(searchWires[1].collection_scopes, {
     ct: {
       source_id: 'archive-documents',
-      search_fields: { text: ['body'], include_title: true, include_identifiers: false },
+      search_fields: { text: ['body'], include_title: true, include_identifiers: false, include_cited_reference: true },
     },
     state_comments: {
       source_id: 'state_comments',

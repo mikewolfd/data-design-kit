@@ -2014,19 +2014,23 @@ def assemble_catalog(project_path, *, metadata=None, metadata_adapter=None, expo
                                 entry.pop("allowPageOffsetColumns", None)
                         if "snippetSourceFields" in entry:
                             kept_snips = {
-                                k: [f for f in cols if f in allowed]
+                                k.strip(): list(dict.fromkeys(f.strip() for f in cols))
                                 for k, cols in entry["snippetSourceFields"].items()
+                                if cols
+                                and all(f.strip() in allowed for f in cols)
+                                and (k.strip() not in all_defined or k.strip() in allowed)
                             }
-                            kept_snips = {k: cols for k, cols in kept_snips.items() if cols}
                             if kept_snips:
                                 entry["snippetSourceFields"] = kept_snips
                             else:
                                 entry.pop("snippetSourceFields", None)
                         if "derivedFieldSources" in entry:
                             kept_derived = {
-                                k.strip(): [f.strip() for f in cols]
+                                k.strip(): list(dict.fromkeys(f.strip() for f in cols))
                                 for k, cols in entry["derivedFieldSources"].items()
-                                if cols and all(f.strip() in allowed for f in cols)
+                                if cols
+                                and all(f.strip() in allowed for f in cols)
+                                and (k.strip() not in all_defined or k.strip() in allowed)
                             }
                             if kept_derived:
                                 entry["derivedFieldSources"] = kept_derived
