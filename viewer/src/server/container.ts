@@ -140,6 +140,10 @@ export function createPlatformContainer(
 
   const registrations = options.registrations ?? parseCloudflareRegistrations(env);
   const audience = env.DDK_VIEWER_AUDIENCE === 'local' ? 'local' : 'public';
+  const isLiveCloudflareEdge =
+    !options.fetchImpl &&
+    !options.objectStore &&
+    (globalThis as any).navigator?.userAgent === 'Cloudflare-Workers';
   const catalogService =
     options.catalogService ??
     new CloudflareEdgeCatalogService(
@@ -148,6 +152,7 @@ export function createPlatformContainer(
       audience,
       searchEngine.isConfigured(),
       options.fetchImpl,
+      isLiveCloudflareEdge ? 30_000 : 0,
     );
 
   return {
