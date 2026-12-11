@@ -22,8 +22,16 @@ export async function withApi(action: () => Promise<Response>): Promise<Response
   try {
     return await action();
   } catch (error) {
-    if (isHttpErrorLike(error))
-      return json({ error: { code: error.code, message: error.message, ...(error.data ? { data: error.data } : {}) } }, error.status);
+    if (isHttpErrorLike(error)) {
+      const response = json(
+        { error: { code: error.code, message: error.message, ...(error.data ? { data: error.data } : {}) } },
+        error.status,
+      );
+      if (error.status === 429 && 'retryAfter' in error && typeof error.retryAfter === 'string') {
+        response.headers.set('Retry-After', error.retryAfter);
+      }
+      return response;
+    }
     if (error instanceof SyntaxError)
       return json(
         {

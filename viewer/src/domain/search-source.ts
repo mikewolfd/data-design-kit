@@ -135,6 +135,7 @@ export class SearchServiceError extends Error {
     public readonly code: string,
     message: string,
     public readonly status: number = 400,
+    public readonly retryAfter?: string,
   ) {
     super(message);
   }

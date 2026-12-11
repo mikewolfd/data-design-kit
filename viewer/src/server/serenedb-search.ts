@@ -240,6 +240,13 @@ export class SereneDbSearchClient implements SearchEnginePort {
         503,
       );
     }
+    if (response.status === 429) {
+      void response.body?.cancel().catch(() => {});
+      throw new SearchServiceError(
+        'rate_limited', 'Too many search requests. Try again shortly.', 429,
+        response.headers.get('Retry-After') ?? undefined,
+      );
+    }
     if (response.status >= 500 && !allowStatuses?.includes(response.status)) {
       throw new SearchServiceError(
         'search_unavailable',

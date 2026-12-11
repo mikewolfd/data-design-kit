@@ -2583,3 +2583,44 @@ test('large multi-collection catalog (135 datasets x 19 collections) uses 1 bulk
   assert.equal(res.results[0].title, 'Fast Scale Hit');
   assert.ok(elapsedMs < 500, `Expected < 500ms for 135 datasets x 19 collections, got ${elapsedMs.toFixed(1)}ms`);
 });
+
+test('/api/search preserves upstream throttling and distinguishes service failures', async () => {
+  const { ctSnap } = buildThreeCatalogFixtures();
+  for (const selection of [{ catalogIds: [ctSnap.id] }, { catalogId: ctSnap.id }]) {
+    for (const [originStatus, delay, expectedStatus] of [
+      [429, '7', 429], [429, null, 429], [500, '7', 503],
+    ] as const) {
+      const searches: string[] = [];
+      const searchEngine = new SereneDbSearchClient({
+        baseUrl: 'https://spicyengine.example.org',
+        fetchImpl: async (input) => {
+          const { pathname } = new URL(String(input));
+          if (pathname === '/v1/catalogs') return Response.json(makeMeta('ct', '1'.repeat(64)));
+          searches.push(pathname);
+          return Response.json({ error: 'upstream error' }, {
+            status: originStatus,
+            headers: delay ? { 'Retry-After': delay } : {},
+          });
+        },
+      });
+      const container = createPlatformContainer({ provider: 'cloudflare', searchEngine });
+      container.catalogService.snapshot = async () => ctSnap;
+      setTestPlatformContainer(container);
+      try {
+        const response = await searchPost({
+          request: new Request('https://viewer.example.org/api/search', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ ...selection, query: 'hearing' }),
+          }),
+          locals: {},
+        } as any);
+        assert.equal(response.status, expectedStatus);
+        assert.equal(response.headers.get('Retry-After'), originStatus === 429 ? delay : null);
+        assert.equal((await response.json()).error.code, originStatus === 429 ? 'rate_limited' : 'search_unavailable');
+        assert.equal(searches.length, 1);
+      } finally {
+        setTestPlatformContainer(undefined);
+      }
+    }
+  }
+});
