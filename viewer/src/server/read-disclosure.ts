@@ -5,6 +5,19 @@ import { ASSEMBLY, fail, type StructuredFilterSpec, type StructuredSortSpec } fr
 
 export { definedColumnKind, type ColumnKind };
 
+export function filterDisclosedFieldPaths(
+  paths: unknown,
+  withheld: ReadonlySet<string>,
+  names?: ReadonlySet<string>,
+): FieldPath[] {
+  if (!Array.isArray(paths)) return [];
+  return paths.filter((path): path is [{ field: string }, ...FieldPath] =>
+    Array.isArray(path) && isObject(path[0]) && typeof path[0].field === 'string' &&
+    !withheld.has(path[0].field) && (!names || names.has(path[0].field)) &&
+    path.every((step) => isObject(step) && Object.keys(step).length === 1 &&
+      (typeof step.field === 'string' || step.each === true)));
+}
+
 export function disclosedDatasetFieldPaths(snapshot: CatalogSnapshot, datasetId: string): FieldPath[] | undefined {
   if (snapshot.audience === 'local') return undefined;
   const dataset = snapshot.catalog.datasets.find((d) => d.id === datasetId || d.alias === datasetId);
@@ -16,22 +29,51 @@ export function disclosedDatasetFieldPaths(snapshot: CatalogSnapshot, datasetId:
   const withheld = withheldDatasetColumns(snapshot, datasetId);
   const properties = snapshot.definitions?.[dataset.alias]?.properties;
   const names = properties && new Set(properties.map(({ name }) => name));
-  return paths.filter((path): path is [{ field: string }, ...FieldPath] =>
-    Array.isArray(path) && isObject(path[0]) && typeof path[0].field === 'string' &&
-    !withheld.has(path[0].field) && (!names || names.has(path[0].field)) &&
-    path.every((step) => isObject(step) && Object.keys(step).length === 1 &&
-      (typeof step.field === 'string' || step.each === true)));
+  return filterDisclosedFieldPaths(paths, withheld, names);
+}
+
+export function indexFieldPathsByColumn(paths: readonly FieldPath[]): Map<string, FieldPath[]> {
+  const byColumn = new Map<string, FieldPath[]>();
+  for (const path of paths) {
+    const step = path[0];
+    if (step && 'field' in step) {
+      let list = byColumn.get(step.field);
+      if (!list) {
+        list = [];
+        byColumn.set(step.field, list);
+      }
+      list.push(path);
+    }
+  }
+  return byColumn;
+}
+
+export function columnUseFromGrants(
+  grants: readonly FieldPath[] | undefined,
+  kind: ColumnKind = 'unknown',
+): 'none' | 'whole' | 'partial' {
+  if (!grants || grants.length === 0) return 'none';
+  let parent = false;
+  let hasChildren = false;
+  let allChildrenScalarList = true;
+  for (const path of grants) {
+    if (path.length === 1) {
+      parent = true;
+    } else {
+      hasChildren = true;
+      if (!(path.length === 2 && 'each' in path[1]!)) {
+        allChildrenScalarList = false;
+      }
+    }
+  }
+  const scalar = kind === 'scalar' && !hasChildren;
+  const scalarList = kind === 'scalar-list' && hasChildren && allChildrenScalarList;
+  return parent && (scalar || scalarList) ? 'whole' : 'partial';
 }
 
 export function columnUse(paths: readonly FieldPath[], column: string, kind: ColumnKind = 'unknown'): 'none' | 'whole' | 'partial' {
   const grants = paths.filter(([step]) => step && 'field' in step && step.field === column);
-  if (grants.length === 0) return 'none';
-  const parent = grants.some((path) => path.length === 1);
-  const children = grants.filter((path) => path.length > 1);
-  const scalar = kind === 'scalar' && children.length === 0;
-  const scalarList = kind === 'scalar-list' && children.length > 0 &&
-    children.every((path) => path.length === 2 && 'each' in path[1]!);
-  return parent && (scalar || scalarList) ? 'whole' : 'partial';
+  return columnUseFromGrants(grants, kind);
 }
 
 export function disclosedDatasetColumns(

@@ -2492,3 +2492,94 @@ test('ddk-x17g P2: scopedCatalogMeta uses "default" instead of internal "__defau
   });
   assert.equal(Object.hasOwn(meta.configVersions, '__default__'), false);
 });
+
+test('large multi-collection catalog (135 datasets x 19 collections) uses 1 bulk GET /v1/catalogs and completes without O(C*D^2) stall', async () => {
+  const numCols = 19;
+  const numDatasets = 135;
+  const collections = Array.from({ length: numCols }, (_, i) => `col_${i}`);
+  const props = Array.from({ length: 24 }, (_, j) => ({
+    name: j === 0 ? 'id' : j === 1 ? 'title' : j === 2 ? 'body' : `field_${j}`,
+    logicalType: 'string',
+  }));
+  const disclosed = props.map((p) => p.name);
+  const datasets = Array.from({ length: numDatasets }, (_, i) => ({
+    alias: `ds_${i}`,
+    id: `urn:spicygov:ds:${i}`,
+    props,
+    disclosed,
+    keyFields: ['id'],
+  }));
+  const searchSourceMap: Record<string, any> = {};
+  for (let i = 0; i < numDatasets; i++) {
+    searchSourceMap[`src_${i}`] = {
+      dataset: `ds_${i}`,
+      searchCollection: collections[i % numCols],
+      keyFields: ['id'],
+      keyEncoding: 'raw',
+      directTextFields: ['body'],
+    };
+  }
+  const bigSnap = makeSnapshot({
+    id: 'spicygov-scale',
+    title: 'SpicyGov Scale Fixture',
+    datasets,
+    searchSourceMap,
+  });
+
+  const bulkCollections: Record<string, any> = {};
+  const expectedCvs: Record<string, string> = {};
+  for (let i = 0; i < numCols; i++) {
+    const col = collections[i]!;
+    const cv = i.toString(16).padStart(2, '0').repeat(32);
+    expectedCvs[col] = cv;
+    bulkCollections[col] = makeMeta(col, cv);
+  }
+
+  const catalogCalls: string[] = [];
+  const client = new SereneDbSearchClient({
+    baseUrl: 'https://spicyengine.example.org',
+    fetchImpl: async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/catalogs') {
+        catalogCalls.push(url.pathname + url.search);
+        return Response.json({ ...bulkCollections[collections[0]!], collections: bulkCollections });
+      }
+      if (url.pathname === '/v1/search') {
+        const wire = JSON.parse(String(init?.body ?? '{}'));
+        return Response.json({
+          collections: wire.collections,
+          skippedCollections: [],
+          fusion: { method: 'rrf', k: 60, branchLimit: 100 },
+          request: wire,
+          configVersion: 'e'.repeat(64),
+          configVersions: expectedCvs,
+          hasMore: false,
+          results: [
+            {
+              collection: 'col_0',
+              id: 'src_0:row1',
+              source_id: 'src_0',
+              member_key: 'row1',
+              title: 'Fast Scale Hit',
+              rrf_score: '0.0163',
+              branch_rank: 1,
+            },
+          ],
+        });
+      }
+      throw new Error(`Unexpected ${url.pathname}`);
+    },
+  });
+
+  const t0 = performance.now();
+  const res = (await client.searchAll(
+    { query: 'cybersecurity', limit: 5 },
+    { snapshots: [bigSnap], explicitCatalogIds: true },
+  )) as any;
+  const elapsedMs = performance.now() - t0;
+
+  assert.deepEqual(catalogCalls, ['/v1/catalogs'], '19 collections must fetch 1 bulk /v1/catalogs');
+  assert.equal(res.results.length, 1);
+  assert.equal(res.results[0].title, 'Fast Scale Hit');
+  assert.ok(elapsedMs < 500, `Expected < 500ms for 135 datasets x 19 collections, got ${elapsedMs.toFixed(1)}ms`);
+});

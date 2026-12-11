@@ -17,7 +17,15 @@ import {
 import type { CatalogAudience, CatalogField, CatalogSnapshot, ExactObject, FieldPath, SearchSourceMapTarget } from '../domain/types';
 import type { SereneDbSearchRequestInput } from './ports';
 import { ASSEMBLY as ASSEMBLY_EXT } from './shared';
-import { type ColumnKind, columnUse, definedColumnKind, disclosedDatasetFieldPaths, projectExactRowByFieldPaths } from './read-disclosure';
+import {
+  type ColumnKind,
+  columnUse,
+  columnUseFromGrants,
+  definedColumnKind,
+  filterDisclosedFieldPaths,
+  indexFieldPathsByColumn,
+  projectExactRowByFieldPaths,
+} from './read-disclosure';
 
 export { COLLECTION_NAME_RE, isValidConfiguredCollectionName, normalizeSereneDbSourceId, SearchServiceError };
 
@@ -144,15 +152,32 @@ type KeyEvidence = {
   withheld: Set<string>;
 };
 
-function catalogKeyIdentities(catalog: CatalogSnapshot['catalog'], alias: string): (string[] | undefined)[] {
-  return (catalog.identities ?? []).filter((item) => item.dataset === alias && item.kind === 'key')
-    .map(({ fields }) => fields?.length && fields.every(({ virtual, path }) =>
-      virtual === false && path?.length === 1 && 'field' in path[0]!)
-      ? fields.map(({ path }) => (path[0] as { field: string }).field) : undefined);
+function mapKeyIdentities(
+  identities: NonNullable<CatalogSnapshot['catalog']['identities']>,
+): Map<string, (string[] | undefined)[]> {
+  const byDataset = new Map<string, (string[] | undefined)[]>();
+  for (const item of identities) {
+    if (item.kind !== 'key') continue;
+    let list = byDataset.get(item.dataset);
+    if (!list) {
+      list = [];
+      byDataset.set(item.dataset, list);
+    }
+    const fields = item.fields;
+    list.push(
+      fields?.length && fields.every(({ virtual, path }) =>
+        virtual === false && path?.length === 1 && 'field' in path[0]!)
+        ? fields.map(({ path }) => (path[0] as { field: string }).field)
+        : undefined,
+    );
+  }
+  return byDataset;
 }
 
-function orderedKeyNames(catalog: CatalogSnapshot['catalog'], alias: string, schema: CatalogField): unknown[] {
-  const identities = catalogKeyIdentities(catalog, alias);
+function orderedKeyNamesFromIdentities(
+  identities: (string[] | undefined)[],
+  schema: CatalogField,
+): unknown[] {
   if (identities.length === 1 && identities[0]) return identities[0];
   const rowIdentities = (Array.isArray(schema.customProperties) ? schema.customProperties : [])
     .filter((item) => item?.vendor === 'ddk' && item.property === 'rowIdentity');
@@ -406,8 +431,9 @@ export function scopedCatalogMetadata(
   audience: CatalogAudience,
   meta: SereneDbCatalogMeta,
   sourceIds?: readonly string[],
+  precomputedMaps?: SearchCatalogMaps,
 ) {
-  const maps = buildCatalogMaps(snapshot, audience);
+  const maps = precomputedMaps ?? buildCatalogMaps(snapshot, audience);
   const { mappedSourceIds, sourceToAlias } = maps;
   const activeSourceIds = sourceIds
     ? [...new Set(sourceIds)].filter((sid) => mappedSourceIds.has(sid))
@@ -540,6 +566,9 @@ export function getAllowed(
   // Composite structs/objects/maps/JSON, nested, partial, and withheld columns stay strictly fail-closed.
   const definedKinds = alias ? maps.definedKindsByAlias.get(alias) : undefined;
   const propsByCol = alias ? maps.keyEvidence.get(alias)?.props : undefined;
+  const pathsByCol = alias ? maps.allowedPathsByColByAlias.get(alias) : undefined;
+  const useOf = (column: string, kind: ColumnKind) =>
+    pathsByCol ? columnUseFromGrants(pathsByCol.get(column), kind) : columnUse(paths, column, kind);
   const scalarCols = new Set<string>();
   const flexibleCols = new Set<string>();
   const { text, title, url, identifiers } = meta.preparedFields;
@@ -561,7 +590,7 @@ export function getAllowed(
   for (const column of scalarCols) {
     if (flexibleCols.has(column)) continue;
     const prop = propsByCol?.get(column);
-    if (!isExplicitCompositeField(prop) && columnUse(paths, column, 'scalar') === 'whole') allowed.add(column);
+    if (!isExplicitCompositeField(prop) && useOf(column, 'scalar') === 'whole') allowed.add(column);
     else allowed.delete(column);
   }
   for (const column of flexibleCols) {
@@ -569,9 +598,9 @@ export function getAllowed(
     const odcsKind = definedKinds?.get(column) ?? 'unknown';
     let whole = false;
     if (!isExplicitCompositeField(prop)) {
-      if (columnUse(paths, column, 'scalar-list') === 'whole') {
+      if (useOf(column, 'scalar-list') === 'whole') {
         whole = true;
-      } else if (odcsKind === 'scalar' && columnUse(paths, column, 'scalar') === 'whole') {
+      } else if (odcsKind === 'scalar' && useOf(column, 'scalar') === 'whole') {
         whole = true;
       }
     }
@@ -711,6 +740,7 @@ export function buildCatalogMaps(snapshot: CatalogSnapshot | undefined, audience
   const keyEvidence = new Map<string, KeyEvidence>();
   const allowedByAlias = new Map<string, Set<string> | null>();
   const allowedPathsByAlias = new Map<string, FieldPath[] | null>();
+  const allowedPathsByColByAlias = new Map<string, Map<string, FieldPath[]>>();
   const definedKindsByAlias = new Map<string, Map<string, ColumnKind>>();
   const sourceTargets = new Map<string, SearchSourceMapTarget>();
 
@@ -723,6 +753,7 @@ export function buildCatalogMaps(snapshot: CatalogSnapshot | undefined, audience
       keyEvidence,
       allowedByAlias,
       allowedPathsByAlias,
+      allowedPathsByColByAlias,
       definedKindsByAlias,
       sourceTargets,
     };
@@ -731,7 +762,6 @@ export function buildCatalogMaps(snapshot: CatalogSnapshot | undefined, audience
   const catalog = snapshot.catalog;
   const ext = (catalog.extensions?.[ASSEMBLY_EXT] ?? {}) as Record<string, unknown>;
   const defs = (snapshot.definitions ?? ext.datasetDefinitions ?? {}) as Record<string, CatalogField>;
-  const grantSnapshot = { ...snapshot, audience: 'public' as const, definitions: defs };
   const disclosedPathsMap =
     ext.disclosedDefinitionPaths &&
     typeof ext.disclosedDefinitionPaths === 'object' &&
@@ -739,6 +769,7 @@ export function buildCatalogMaps(snapshot: CatalogSnapshot | undefined, audience
       ? (ext.disclosedDefinitionPaths as Record<string, unknown>)
       : undefined;
   const hasDisclosedPaths = disclosedPathsMap !== undefined;
+  const keyIdentitiesByDataset = mapKeyIdentities(catalog.identities ?? []);
 
   for (const ds of catalog.datasets ?? []) {
     const alias = String(ds.alias);
@@ -753,29 +784,51 @@ export function buildCatalogMaps(snapshot: CatalogSnapshot | undefined, audience
         }
       }
     }
-    const props = Array.isArray(schema.properties) ? schema.properties.filter((p) => typeof p?.name === 'string') : [];
+    const rawProps = Array.isArray(schema.properties) ? schema.properties : undefined;
+    const props = rawProps ? rawProps.filter((p) => typeof p?.name === 'string') : [];
     const propNames = props
       .map((p) => (p && typeof p.name === 'string' ? String(p.name) : ''))
       .filter((n) => n.length > 0);
     const propSet = propNames.length > 0 ? new Set(propNames) : undefined;
+    // Match disclosedDatasetFieldPaths: use `properties` name set when `schema.properties` exists (even if empty).
+    const defPropNameSet = rawProps !== undefined ? new Set(rawProps.map(({ name }) => name)) : undefined;
 
     const grantedPaths = audience !== 'local' || hasDisclosedPaths
-      ? disclosedDatasetFieldPaths(grantSnapshot, alias) : undefined;
+      ? dsAny.disclosure === 'withheld'
+        ? []
+        : filterDisclosedFieldPaths(disclosedPathsMap?.[alias], withheld, defPropNameSet)
+      : undefined;
     const allowedPaths = dsAny.disclosure === 'withheld' ? []
       : grantedPaths !== undefined ? grantedPaths
       : withheld.size === 0 ? null
       : propNames.filter((name) => !withheld.has(name)).map((field) => [{ field }]);
-    const allowedSet = allowedPaths === null ? null : new Set(props
-      .filter((prop) => columnUse(allowedPaths, prop.name, definedColumnKind(prop)) === 'whole')
-      .map(({ name }) => name));
+    const pathsByCol = allowedPaths === null ? undefined : indexFieldPathsByColumn(allowedPaths);
+    if (pathsByCol) {
+      allowedPathsByColByAlias.set(alias, pathsByCol);
+    }
+    const definedKinds = new Map<string, ColumnKind>();
+    const propMap = propSet ? new Map<string, CatalogField>() : undefined;
+    let allowedSet: Set<string> | null = null;
+    if (allowedPaths !== null) {
+      allowedSet = new Set<string>();
+    }
+    for (const prop of props) {
+      const kind = definedColumnKind(prop);
+      definedKinds.set(prop.name, kind);
+      if (propMap) propMap.set(prop.name, prop);
+      if (allowedSet !== null && columnUseFromGrants(pathsByCol!.get(prop.name), kind) === 'whole') {
+        allowedSet.add(prop.name);
+      }
+    }
     allowedByAlias.set(alias, allowedSet);
     allowedPathsByAlias.set(alias, allowedPaths);
-    definedKindsByAlias.set(alias, new Map(props.map((prop) => [prop.name, definedColumnKind(prop)])));
+    definedKindsByAlias.set(alias, definedKinds);
 
+    const identities = keyIdentitiesByDataset.get(alias) ?? [];
     keyEvidence.set(alias, {
-      ordered: orderedKeyNames(catalog, alias, schema),
-      identities: catalogKeyIdentities(catalog, alias),
-      props: propSet ? new Map(props.map((prop) => [prop.name, prop])) : undefined,
+      ordered: orderedKeyNamesFromIdentities(identities, schema),
+      identities,
+      props: propMap,
       withheld,
     });
   }
@@ -799,6 +852,7 @@ export function buildCatalogMaps(snapshot: CatalogSnapshot | undefined, audience
     keyEvidence,
     allowedByAlias,
     allowedPathsByAlias,
+    allowedPathsByColByAlias,
     definedKindsByAlias,
     sourceTargets,
   };
@@ -1496,6 +1550,7 @@ export function evaluateCatalogForFederation(
   meta: SereneDbCatalogMeta,
   collection: string,
   sourceIds?: readonly string[],
+  precomputedMaps?: SearchCatalogMaps,
 ):
   | {
       eligible: true;
@@ -1514,7 +1569,7 @@ export function evaluateCatalogForFederation(
       message: `Catalog '${snapshot.id}' does not have an active SereneDB search index.`,
     };
   }
-  const maps = buildCatalogMaps(snapshot, audience);
+  const maps = precomputedMaps ?? buildCatalogMaps(snapshot, audience);
   const mappedSources = sourceIds
     ? [...new Set(sourceIds)].filter((sid) => maps.mappedSourceIds.has(sid))
     : [...maps.mappedSourceIds];
@@ -2272,6 +2327,7 @@ export function evaluateCollectionSourcesForFanout(
   meta: SereneDbCatalogMeta,
   collection: string,
   sourceIds?: readonly string[],
+  precomputedMaps?: SearchCatalogMaps,
 ):
   | {
       mode: 'homogeneous';
@@ -2292,12 +2348,12 @@ export function evaluateCollectionSourcesForFanout(
       skippedSources: Array<{ sourceId: string; reason: string; message: string }>;
     }
   | { mode: 'ineligible'; reason: string; message: string } {
-  const maps = buildCatalogMaps(snapshot, audience);
+  const maps = precomputedMaps ?? buildCatalogMaps(snapshot, audience);
   const mappedSources = sourceIds
     ? [...new Set(sourceIds)].filter((sid) => maps.mappedSourceIds.has(sid))
     : [...maps.mappedSourceIds];
   if (mappedSources.length <= 1) {
-    const single = evaluateCatalogForFederation(snapshot, audience, input, meta, collection, mappedSources);
+    const single = evaluateCatalogForFederation(snapshot, audience, input, meta, collection, mappedSources, maps);
     return single.eligible
       ? { mode: 'homogeneous', scope: single.scope, owners: single.owners, skippedSources: [] }
       : { mode: 'ineligible', reason: single.reason, message: single.message };
@@ -2306,7 +2362,7 @@ export function evaluateCollectionSourcesForFanout(
   const branches: SourceFanoutBranch[] = [];
   const skippedSources: Array<{ sourceId: string; reason: string; message: string }> = [];
   for (const sid of mappedSources) {
-    const evalOne = evaluateCatalogForFederation(snapshot, audience, input, meta, collection, [sid]);
+    const evalOne = evaluateCatalogForFederation(snapshot, audience, input, meta, collection, [sid], maps);
     if (evalOne.eligible && evalOne.owners[0]) {
       branches.push({
         sourceId: sid,
