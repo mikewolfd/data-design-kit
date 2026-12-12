@@ -62,6 +62,7 @@ export interface SereneDbSearchRequestInput {
   catalogIds?: string[] | 'all';
   collection?: string;
   collections?: string[] | 'all';
+  resultMode?: 'ranked' | 'by_collection';
   dataset?: string;
   query?: string;
   searchMode?: 'interpreted' | 'literal' | 'identifier';

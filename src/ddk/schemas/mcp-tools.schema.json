@@ -116,7 +116,7 @@
   "search": [
     {
       "name": "catalog_search",
-      "description": "Search full-text and identifier fields via SereneDB (spicyengine), returning BM25/hybrid/RRF ranked hits, safe snippets, DDK primary-key locators, and completeness disclosures.",
+      "description": "Search full-text and identifier fields via SereneDB (spicyengine), returning BM25/hybrid/RRF ranked hits, safe snippets, DDK primary-key locators, and completeness disclosures. Request named collections together, or omit scope for a broad question. Defaults to five results.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -128,6 +128,9 @@
             ],
             "description": "Optional cross-catalog scope ('all' or 1-32 catalog IDs; mutually exclusive with catalogId)."
           },
+          "collection": { "type": "string", "description": "One mounted search collection ID." },
+          "collections": { "oneOf": [{ "const": "all" }, { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 32, "uniqueItems": true }] },
+          "resultMode": { "type": "string", "enum": ["ranked", "by_collection"], "description": "Separate lists only when requested." },
           "query": { "type": "string", "description": "Search query terms or quoted phrases." },
           "dataset": { "type": "string", "description": "Optional dataset alias filter (e.g. 'source/regulations-comments')." },
           "identifier": { "type": ["string", "null"], "description": "Optional exact identifier filter." },

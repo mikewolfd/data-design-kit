@@ -7,6 +7,16 @@ import type { CatalogServicePort, SereneDbSearchRequestInput } from '../../serve
 import { MAX_FEDERATED_COLLECTIONS } from '../../server/serenedb-policy';
 import { fail, isHttpErrorLike } from '../../server/shared';
 
+function readSearchScope(params: URLSearchParams): Partial<SereneDbSearchRequestInput> {
+  const collection = params.get('collection');
+  const collections = params.get('collections');
+  return {
+    ...(collection !== null ? { collection } : {}),
+    ...(collections !== null ? { collections: collections === 'all' ? 'all' : collections.split(',').map(id => id.trim()) } : {}),
+    ...(params.has('resultMode') ? { resultMode: params.get('resultMode') as SereneDbSearchRequestInput['resultMode'] } : {}),
+  };
+}
+
 function parseCatalogIdsInput(raw: unknown): 'all' | string[] {
   if (raw === 'all') return 'all';
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_FEDERATED_COLLECTIONS) {
@@ -157,7 +167,8 @@ export const GET: APIRoute = ({ url, request, locals }) =>
         catalogIds: catalogIdsInput,
         query: url.searchParams.get('q') ?? url.searchParams.get('query') ?? '',
         identifier: url.searchParams.get('identifier')?.trim() || null,
-        limit: url.searchParams.get('limit') ? Number(url.searchParams.get('limit')) : 25,
+        ...readSearchScope(url.searchParams),
+        limit: url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : undefined,
         page: url.searchParams.get('page') ? Number(url.searchParams.get('page')) : 1,
         sort: url.searchParams.get('sort'),
         matching: url.searchParams.get('matching') || undefined,
@@ -209,7 +220,8 @@ export const GET: APIRoute = ({ url, request, locals }) =>
       dataset: url.searchParams.get('dataset')?.trim() || undefined,
       query: url.searchParams.get('q') ?? url.searchParams.get('query') ?? '',
       identifier: url.searchParams.get('identifier')?.trim() || null,
-      limit: url.searchParams.get('limit') ? Number(url.searchParams.get('limit')) : 25,
+      ...readSearchScope(url.searchParams),
+      limit: url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : undefined,
       page: url.searchParams.get('page') ? Number(url.searchParams.get('page')) : 1,
       sort: url.searchParams.get('sort'),
       matching: url.searchParams.get('matching') || undefined,

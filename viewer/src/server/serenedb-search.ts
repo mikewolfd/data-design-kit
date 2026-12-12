@@ -59,6 +59,51 @@ export {
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const HEX_64_RE = /^[0-9a-f]{64}(?![\s\S])/;
 
+function requestedCollections(request: SereneDbSearchRequestInput): string[] | undefined {
+  if (request.resultMode !== undefined && !['ranked', 'by_collection'].includes(request.resultMode)) {
+    throw new SearchServiceError('invalid_search_request', 'Unknown search resultMode.', 400);
+  }
+  if (request.collection !== undefined && request.collections !== undefined) {
+    throw new SearchServiceError('invalid_search_request', 'Specify collection or collections once.', 400);
+  }
+  const names = request.collection !== undefined ? [request.collection] : request.collections;
+  if (names === undefined || names === 'all') return undefined;
+  if (!Array.isArray(names) || !names.length || names.length > MAX_FEDERATED_COLLECTIONS ||
+      names.some(name => !validateCollectionName(name)) || new Set(names).size !== names.length) {
+    throw new SearchServiceError('invalid_search_request', 'Expected a nonempty list of unique collection IDs.', 400);
+  }
+  return names;
+}
+
+// Only a leading, explicit scope instruction can narrow an otherwise unscoped question.
+function scopeInQuestion(query: string | undefined, mounted: Iterable<[string, string]>) {
+  const match = typeof query === 'string' && (
+    /^(?:search|find|look in)\s+(.{1,140}?)\s+(?:for|about)\s+(.+)$/i.exec(query.trim()) ??
+    /^([^:]{1,140}):\s+(.+)$/.exec(query.trim())
+  );
+  if (!match) return;
+  const normalize = (text: string) => text.toLowerCase().replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const lookup = new Map<string, Set<string>>();
+  for (const [collection, dataset] of mounted) {
+    for (const label of [collection, dataset]) {
+      const words = normalize(label).split(' ');
+      for (let i = 0; i === 0 || i < words.length - 1; i++) {
+        const phrase = words.slice(i).join(' ');
+        const ids = lookup.get(phrase) ?? new Set<string>();
+        ids.add(collection);
+        lookup.set(phrase, ids);
+      }
+    }
+  }
+  const names = new Set<string>();
+  for (const label of match[1]!.split(/\s+and\s+|,/i)) {
+    const ids = lookup.get(normalize(label).replace(/^the /, ''));
+    if (ids?.size !== 1) return;
+    names.add([...ids][0]!);
+  }
+  return { names: [...names], query: match[2]!.trim() };
+}
+
 export interface SereneDbClientOptions {
   /** Remote HTTPS origin URL (e.g. DigitalOcean Droplet behind Cloudflare Tunnel or reverse proxy). */
   baseUrl?: string;
@@ -547,9 +592,21 @@ export class SereneDbSearchClient implements SearchEnginePort {
     // Single-catalog multi-source search without dataset/source_id fans out across all
     // disclosed collections/sources of that catalog instead of refusing with HTTP 400.
     const hasSourceIdFilter = isObject(request.filters) && Object.hasOwn(request.filters, 'source_id');
-    if (snapshot && !request.dataset && !hasSourceIdFilter && !request.collection) {
+    const names = requestedCollections(request);
+    if (request.collections !== undefined && (request.dataset || hasSourceIdFilter)) {
+      throw new SearchServiceError('invalid_search_request', 'Use a dataset or source filter independently of collections.', 400);
+    }
+    if (request.resultMode === 'by_collection' && (request.dataset || hasSourceIdFilter)) {
+      throw new SearchServiceError('invalid_search_request', 'Separate collection lists require collection scope.', 400);
+    }
+    if (snapshot && !request.dataset && !hasSourceIdFilter) {
       const probeMaps = buildCatalogMaps(snapshot, audience);
-      if (probeMaps.mappedSourceIds.size > 1) {
+      const singleSource = probeMaps.mappedSourceIds.size === 1;
+      if (singleSource && request.collection) {
+        const target = probeMaps.sourceTargets.get([...probeMaps.mappedSourceIds][0]!);
+        resolveCollection(request, snapshot, target);
+      }
+      if (probeMaps.mappedSourceIds.size > 1 || (names && !request.collection) || request.resultMode === 'by_collection') {
         if (snapshot.capabilities?.search === false) {
           throw new SearchServiceError(
             'search_not_indexed',
@@ -708,6 +765,7 @@ export class SereneDbSearchClient implements SearchEnginePort {
       ...request,
       sort: normalizeSearchSort(request.sort),
     };
+    let names = requestedCollections(request);
     const snapshots = options.snapshots ?? [];
     const explicitCatalogIds = Boolean(options.explicitCatalogIds);
 
@@ -824,6 +882,8 @@ export class SereneDbSearchClient implements SearchEnginePort {
     const staticSkippedCatalogs: Array<{ catalogId: string; collection?: string; reason: string }> = [];
     const allRawCollectionKeys: Array<string | undefined> = [];
 
+    let defaultName: string | undefined;
+    const requiresNames = names !== undefined || request.resultMode === 'by_collection';
     for (const snap of snapshots) {
       if (snap.capabilities?.search === false) {
         if (explicitCatalogIds) {
@@ -851,20 +911,64 @@ export class SereneDbSearchClient implements SearchEnginePort {
         staticSkippedCatalogs.push({ catalogId: snap.id, reason: 'search_not_indexed' });
         continue;
       }
-      const sourceRawCols = mappedSources.map((sourceId) => {
-        const rawCol = resolveTargetCollection(maps.sourceTargets.get(sourceId), snap);
-        allRawCollectionKeys.push(rawCol);
-        return { sourceId, rawCol };
-      });
-      preparedSnapshots.push({ snap, effAudience, maps, sourceRawCols });
+      const sourceRawCols = [];
+      for (const sourceId of mappedSources) {
+        let rawCol = resolveTargetCollection(maps.sourceTargets.get(sourceId), snap);
+        if (requiresNames && (!rawCol || rawCol === 'default')) {
+          defaultName ??= (await this.catalogs(options.signal)).collection;
+          rawCol = defaultName;
+        }
+
+        sourceRawCols.push({ sourceId, rawCol });
+      }
+      if (sourceRawCols.length) preparedSnapshots.push({ snap, effAudience, maps, sourceRawCols });
     }
 
+    if (request.collections === undefined && !names && !request.identifier && !request.dataset &&
+        (!request.searchMode || request.searchMode === 'interpreted')) {
+      const mounted: Array<[string, string]> = [];
+      for (const { maps, sourceRawCols } of preparedSnapshots) {
+        for (const { sourceId, rawCol } of sourceRawCols) {
+          if (rawCol) mounted.push([rawCol, maps.sourceToAlias.get(sourceId) ?? sourceId]);
+        }
+      }
+      const instruction = scopeInQuestion(request.query, mounted);
+      if (instruction) {
+        names = instruction.names;
+        normalizedRequest.query = instruction.query;
+      }
+    }
+    const selectedNames = names && new Set(names);
+    for (const entry of preparedSnapshots) {
+      if (selectedNames) entry.sourceRawCols = entry.sourceRawCols.filter(({ rawCol }) => rawCol && selectedNames.has(rawCol));
+      for (const { rawCol } of entry.sourceRawCols) allRawCollectionKeys.push(rawCol);
+    }
+
+    for (const name of names ?? []) {
+      if (!allRawCollectionKeys.includes(name)) {
+        throw new SearchServiceError('unknown_collection', `Unknown search collection '${name}' in selected catalogs.`, 404);
+      }
+    }
     if (preparedSnapshots.length === 0) {
       throw new SearchServiceError(
         'search_not_indexed',
         'No registered catalog has an active SereneDB search index.',
         400,
       );
+    }
+
+    if (request.resultMode === 'by_collection') {
+      const selected = names ?? [...new Set(allRawCollectionKeys.filter((c): c is string => Boolean(c)))];
+      if (selected.length > MAX_FEDERATED_COLLECTIONS || request.weights !== undefined) {
+        throw new SearchServiceError('invalid_search_request', 'Separate lists require a bounded selection without fusion weights.', 400);
+      }
+      const groups = [];
+      for (const collection of selected) {
+        options.signal?.throwIfAborted();
+        const result = await this.searchAll({ ...normalizedRequest, collection, collections: undefined, resultMode: 'ranked' }, options);
+        groups.push({ collection, result });
+      }
+      return { status: 'succeeded', mode: 'by_collection', groups, skippedCatalogs: staticSkippedCatalogs };
     }
 
     const distinctNamedRawCols = new Set<string>();
@@ -1323,24 +1427,35 @@ export class SereneDbSearchClient implements SearchEnginePort {
         data: any;
         usedInterpreted: boolean;
       }> => {
+        const direct = names?.length === 1 && !hasPerSource ? names[0] : undefined;
+        const sendPage = async (path: string, wire: Record<string, unknown>, allow?: number[]) => {
+          if (!direct) return this.requestJson('POST', path, wire, options.signal, undefined, allow);
+          const { collections, collection_scopes, configVersions, weights, ...common } = wire;
+          const scopes = collection_scopes as Record<string, Record<string, unknown>>;
+          const native = { ...common, ...scopes[direct], collection: direct, configVersion: wireConfigVersions[direct] };
+          const response = await this.requestJson('POST', path, native, options.signal, undefined, allow);
+          if (response.status !== 200) return response;
+          const data = response.data;
+          if (data?.collection !== direct || typeof data.configVersion !== 'string') {
+            throw new SearchServiceError('search_error', 'Single-collection search returned a mismatched scope or missing version.', 502);
+          }
+          const observed = data.request ?? data.effective_request;
+          return { status: 200, data: {
+            ...data, fusion: { method: 'single_collection' }, configVersions: { [direct]: data.configVersion },
+            request: observed && { ...observed, collection: direct, collection_scopes: { [direct]: observed } },
+          } };
+        };
         const fedMetas = collectionsOrder.map((col) => collectionMetas.get(col));
         if (shouldAttemptInterpretedSearch(normalizedRequest, fedMetas)) {
           const interpWire = buildInterpretedWirePayload(pageWire, normalizedRequest);
-          const interpRes = await this.requestJson(
-            'POST',
-            '/v1/search/interpreted',
-            interpWire,
-            options.signal,
-            undefined,
-            [501],
-          );
+          const interpRes = await sendPage('/v1/search/interpreted', interpWire, [501]);
           if (
             interpRes.status === 404 ||
             interpRes.status === 405 ||
             interpRes.status === 501 ||
             interpRes.status === 400
           ) {
-            const lit = await this.requestJson('POST', '/v1/search', pageWire, options.signal);
+            const lit = await sendPage('/v1/search', pageWire);
             return { ...lit, usedInterpreted: false };
           }
           if (interpRes.status === 200) {
@@ -1372,14 +1487,14 @@ export class SereneDbSearchClient implements SearchEnginePort {
                 skipped,
               )
             ) {
-              const lit = await this.requestJson('POST', '/v1/search', pageWire, options.signal);
+              const lit = await sendPage('/v1/search', pageWire);
               return { ...lit, usedInterpreted: false };
             }
             return { status: 200, data: interpRes.data, usedInterpreted: true };
           }
           return { ...interpRes, usedInterpreted: false };
         }
-        const lit = await this.requestJson('POST', '/v1/search', pageWire, options.signal);
+        const lit = await sendPage('/v1/search', pageWire);
         return { ...lit, usedInterpreted: false };
       };
 

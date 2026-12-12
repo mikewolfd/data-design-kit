@@ -35,6 +35,8 @@ const CITATION_TIER_SET = new Set<string>([...CITATION_ROLE_TIERS, 'reference'])
 export const MAX_FEDERATED_COLLECTIONS = 32;
 export const MAX_FEDERATED_WINDOW = 100;
 
+export const DEFAULT_SEARCH_LIMIT = 5;
+
 export function validateCollectionName(value: unknown): string | undefined {
   if (value === undefined || value === null) return undefined;
   if (typeof value !== 'string' || !COLLECTION_NAME_RE.test(value) || value === 'all') {
@@ -1069,7 +1071,7 @@ export function buildWirePayload(
   searchFields?: SearchFieldScope,
   collection?: string,
 ): Record<string, unknown> {
-  const limit = input.limit === undefined ? 25 : exactSafeInteger(input.limit);
+  const limit = input.limit === undefined ? DEFAULT_SEARCH_LIMIT : exactSafeInteger(input.limit);
   if (limit === undefined || limit < 1 || limit > 50) {
     throw new SearchServiceError('invalid_search_request', 'Search limit must be an integer between 1 and 50.', 400);
   }
@@ -1852,7 +1854,7 @@ export function buildFederatedWirePayload(
       400,
     );
   }
-  const limit = input.limit === undefined ? 25 : exactSafeInteger(input.limit);
+  const limit = input.limit === undefined ? DEFAULT_SEARCH_LIMIT : exactSafeInteger(input.limit);
   if (limit === undefined || limit < 1 || limit > 50) {
     throw new SearchServiceError('invalid_search_request', 'Search limit must be an integer between 1 and 50.', 400);
   }
