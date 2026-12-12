@@ -968,6 +968,7 @@ test('ddk-p49f: Viewer SereneDbSearchClient sends public search_fields and resto
           configVersion: 'a'.repeat(64),
           request: {
             query: req.query,
+            source_id: req.source_id,
             ...(opts.echoScope ? { search_fields: req.search_fields } : {}),
           },
           results: [
@@ -1011,9 +1012,12 @@ test('ddk-p49f: Viewer SereneDbSearchClient sends public search_fields and resto
 
   // 2. Unverified scope echo & absent offset provenance fail closed.
   const clientClosed = new SereneDbSearchClient({ baseUrl: 'https://search.example', fetchImpl: makeFetch({ echoScope: false }) });
-  const resClosed = await clientClosed.search({ query: 'Alan Shaw' }, { snapshot, audience: 'public' });
+  await assert.rejects(clientClosed.search({ query: 'Alan Shaw' }, { snapshot, audience: 'public' }),
+    { code: 'search_error', status: 502 });
+  const noOffset = new SereneDbSearchClient({ baseUrl: 'https://search.example', fetchImpl: makeFetch({ echoScope: true }) });
+  const resClosed = await noOffset.search({ query: 'Alan Shaw' }, { snapshot, audience: 'public' });
   const hitClosed = (resClosed.results as Record<string, any>[])[0]!;
-  assert.equal(hitClosed.score, undefined);
+  assert.equal(hitClosed.score, '0.3333');
   assert.equal(hitClosed.snippet.page, undefined);
   assert.equal(hitClosed.snippet.page_url, undefined);
 });
@@ -1035,7 +1039,7 @@ test('ddk-1yg9 Sol 3 & Sol 8: native identifiers require array grant without sca
   snapshot.catalog.extensions!['urn:ddk:search:source-map'] = {
     oira: { dataset: 'oira_reviews', keyFields: ['review_id'], keyEncoding: 'raw' },
   };
-  const fetchImpl = (async (input: string | URL) => {
+  const fetchImpl = (async (input: string | URL, init?: RequestInit) => {
     if (String(input).endsWith('/v1/catalogs')) {
       return Response.json({
         configVersion: 'c'.repeat(64),
@@ -1052,7 +1056,7 @@ test('ddk-1yg9 Sol 3 & Sol 8: native identifiers require array grant without sca
         sources: [{ id: 'oira', label: 'OIRA' }],
       });
     }
-    return Response.json({ configVersion: 'c'.repeat(64), results: [] });
+    return Response.json({ request: JSON.parse(String(init?.body)), configVersion: 'c'.repeat(64), results: [] });
   }) as typeof fetch;
 
   const client = new SereneDbSearchClient({ baseUrl: 'https://search.example', fetchImpl });

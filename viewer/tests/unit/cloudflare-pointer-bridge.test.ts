@@ -364,6 +364,7 @@ test('SereneDbSearchClient searchSourceMap maps virtual sources and allowSnippet
           JSON.stringify({
             configVersion: 'a'.repeat(64),
             hasMore: false,
+            request: capturedWire,
             results: [
               {
                 id: 'archive-documents:0001020304050607',
@@ -389,7 +390,7 @@ test('SereneDbSearchClient searchSourceMap maps virtual sources and allowSnippet
       }
       if (url.endsWith('/v1/facets')) {
         assert.equal(JSON.parse(String(init?.body)).field, 'committee_keys');
-        return Response.json({ configVersion: 'a'.repeat(64), values: [{ value: 'hsap00' }] });
+        return Response.json({ field: 'committee_keys', request: JSON.parse(String(init?.body)).request, configVersion: 'a'.repeat(64), values: [{ value: 'hsap00' }] });
       }
       return new Response('not found', { status: 404 });
     },

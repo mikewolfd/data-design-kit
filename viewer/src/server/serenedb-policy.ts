@@ -1029,7 +1029,7 @@ function flatSearchFieldScopesMatch(expected: SearchFieldScopeFlat, observed: un
     obs.text.every((col, idx) => col === expected.text[idx]) &&
     obs.include_title === expected.include_title &&
     obs.include_identifiers === expected.include_identifiers &&
-    Boolean(obs.include_cited_reference) === Boolean(expected.include_cited_reference)
+    (obs.include_cited_reference === undefined ? false : obs.include_cited_reference) === Boolean(expected.include_cited_reference)
   );
 }
 
@@ -1049,12 +1049,12 @@ export function searchFieldScopesMatch(
       if (!Object.hasOwn(obsBy, sid)) return false;
       if (!flatSearchFieldScopesMatch(expected.by_source[sid]!, obsBy[sid])) return false;
     }
-    if (obs.text !== undefined) {
+    if (obs.text !== undefined || obs.include_title !== undefined || obs.include_identifiers !== undefined) {
       return flatSearchFieldScopesMatch(expected, obs);
     }
     if (
       obs.include_cited_reference !== undefined &&
-      Boolean(obs.include_cited_reference) !== Boolean(expected.include_cited_reference)
+      obs.include_cited_reference !== Boolean(expected.include_cited_reference)
     ) {
       return false;
     }
@@ -2159,7 +2159,7 @@ export function buildInterpretedWirePayload(
   return wire;
 }
 
-export function isInterpretedResponseDisclosed(
+export function isSearchResponseDisclosed(
   executedRequest: unknown,
   allowed: Set<string> | null,
   target: SearchSourceMapTarget | undefined,
@@ -2197,7 +2197,7 @@ export function isInterpretedResponseDisclosed(
   }
 }
 
-export function isInterpretedFederatedResponseDisclosed(
+export function isFederatedSearchResponseDisclosed(
   executedRequest: unknown,
   collectionsOrder: readonly string[],
   collectionScopes: Readonly<Record<string, FederatedCollectionScope>>,
@@ -2213,6 +2213,9 @@ export function isInterpretedFederatedResponseDisclosed(
   const observedScopes = isObject(executedRequest.collection_scopes)
     ? (executedRequest.collection_scopes as Record<string, unknown>)
     : undefined;
+  if (observedScopes && Object.keys(observedScopes).some(col => !Object.hasOwn(collectionScopes, col))) {
+    return false;
+  }
   let normalizedSort: 'relevance' | 'recency';
   try {
     normalizedSort = normalizeSearchSort(executedRequest.sort);

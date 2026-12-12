@@ -1,5 +1,5 @@
 import { isObject, parseMetadata } from '../domain/exact';
-import type { CatalogAudience, CatalogSnapshot } from '../domain/types';
+import type { CatalogAudience, CatalogSnapshot, SearchSourceMapTarget } from '../domain/types';
 import type { CloudflareServiceFetcherLike, SearchEnginePort, SereneDbSearchRequestInput } from './ports';
 import { readBoundedBody } from './shared';
 import {
@@ -15,8 +15,8 @@ import {
   evaluateCollectionSourcesForFanout,
   fuseBranchSearchResults,
   getAllowed,
-  isInterpretedFederatedResponseDisclosed,
-  isInterpretedResponseDisclosed,
+  isFederatedSearchResponseDisclosed,
+  isSearchResponseDisclosed,
   MAX_FEDERATED_COLLECTIONS,
   MAX_FEDERATED_WINDOW,
   MAX_LEGACY_PER_SOURCE_FALLBACK,
@@ -58,6 +58,43 @@ export {
 
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const HEX_64_RE = /^[0-9a-f]{64}(?![\s\S])/;
+
+function scopeError(): SearchServiceError {
+  return new SearchServiceError('search_error', 'Search service did not confirm the requested disclosure scope.', 502);
+}
+
+function matchesCollection(data: any, collection: unknown, meta?: SereneDbCatalogMeta): boolean {
+  const expected = collection && collection !== 'default' ? collection : meta?.collection;
+  return !expected || expected === 'default' || data?.collection === expected;
+}
+
+function executedRequest(data: any) {
+  return data?.effective_request ?? data?.request;
+}
+
+type PageReply = { status: number; data: any };
+
+// Validate each page before combining hits or using pagination. A failed interpretation
+// can retry literally, but a failed literal response provides no usable results.
+async function checkedSearchPage(
+  wire: Record<string, unknown>,
+  request: SereneDbSearchRequestInput,
+  interpret: boolean,
+  send: (path: string, payload: Record<string, unknown>, allow?: number[]) => Promise<PageReply>,
+  check: (data: any) => 'accepted' | 'conflict' | 'mismatch',
+) {
+  for (const interpreted of interpret ? [true, false] : [false]) {
+    const response = interpreted
+      ? await send('/v1/search/interpreted', buildInterpretedWirePayload(wire, request), [501])
+      : await send('/v1/search', wire);
+    if (interpreted && [400, 404, 405, 501].includes(response.status)) continue;
+    if (response.status !== 200) return { ...response, usedInterpreted: false };
+    const decision = check(response.data);
+    if (decision === 'conflict') return { ...response, status: 409, usedInterpreted: false };
+    if (decision === 'accepted') return { ...response, usedInterpreted: interpreted };
+  }
+  throw scopeError();
+}
 
 function requestedCollections(request: SereneDbSearchRequestInput): string[] | undefined {
   if (request.resultMode !== undefined && !['ranked', 'by_collection'].includes(request.resultMode)) {
@@ -574,6 +611,31 @@ export class SereneDbSearchClient implements SearchEnginePort {
     };
   }
 
+  private singleSearchPage(
+    wire: Record<string, unknown>,
+    request: SereneDbSearchRequestInput,
+    meta: SereneDbCatalogMeta | undefined,
+    allowed: Set<string> | null,
+    target: SearchSourceMapTarget | undefined,
+    searchFields: SearchFieldScope | undefined,
+    pkDisclosed: boolean,
+    signal?: AbortSignal,
+  ) {
+    return checkedSearchPage(
+      wire, request, shouldAttemptInterpretedSearch(request, meta),
+      (path, payload, allow) => this.requestJson('POST', path, payload, signal, undefined, allow),
+      (data) => {
+        if (wire.configVersion && (allowed !== null || typeof data?.configVersion === 'string') &&
+            data?.configVersion !== wire.configVersion) return 'conflict';
+        if (allowed === null) return 'accepted';
+        return matchesCollection(data, wire.collection, meta) && isSearchResponseDisclosed(
+          executedRequest(data), allowed, target, meta, searchFields,
+          typeof wire.source_id === 'string' ? wire.source_id : undefined, pkDisclosed,
+        ) ? 'accepted' : 'mismatch';
+      },
+    );
+  }
+
   async search(
     request: SereneDbSearchRequestInput,
     options: { snapshot?: CatalogSnapshot; audience?: CatalogAudience; signal?: AbortSignal } = {},
@@ -658,61 +720,10 @@ export class SereneDbSearchClient implements SearchEnginePort {
           : true;
       const wire = buildWirePayload(request, datasetSourceId, meta?.configVersion, searchFields, collection);
 
-      let status: number;
-      let data: any;
-      let usedInterpreted = false;
-      if (shouldAttemptInterpretedSearch(request, meta)) {
-        const interpretedWire = buildInterpretedWirePayload(wire, request);
-        const interpRes = await this.requestJson(
-          'POST',
-          '/v1/search/interpreted',
-          interpretedWire,
-          options.signal,
-          undefined,
-          [501],
-        );
-        const fallbackStatus =
-          interpRes.status === 404 ||
-          interpRes.status === 405 ||
-          interpRes.status === 501 ||
-          interpRes.status === 400;
-        if (fallbackStatus) {
-          ({ status, data } = await this.requestJson('POST', '/v1/search', wire, options.signal));
-        } else if (
-          interpRes.status === 200 &&
-          wire.configVersion &&
-          (effectiveAllowed !== null || typeof interpRes.data?.configVersion === 'string') &&
-          interpRes.data?.configVersion !== wire.configVersion
-        ) {
-          return { status: 409, data: interpRes.data, wire, meta, searchFields, usedInterpreted: false };
-        } else if (
-          interpRes.status === 200 &&
-          !isInterpretedResponseDisclosed(
-            interpRes.data?.request ?? interpRes.data?.effective_request,
-            allowed,
-            target,
-            meta,
-            searchFields,
-            typeof wire.source_id === 'string' ? wire.source_id : undefined,
-            pkDisclosed,
-          )
-        ) {
-          // Fail closed: planner injected undisclosed predicates or dropped search_fields; fall back to literal /v1/search.
-          ({ status, data } = await this.requestJson('POST', '/v1/search', wire, options.signal));
-        } else {
-          status = interpRes.status;
-          data = interpRes.data;
-          usedInterpreted = status === 200;
-        }
-      } else {
-        ({ status, data } = await this.requestJson('POST', '/v1/search', wire, options.signal));
-      }
-
-      if (status === 200 && wire.configVersion && (effectiveAllowed !== null || typeof data?.configVersion === 'string') &&
-          data?.configVersion !== wire.configVersion) {
-        return { status: 409, data, wire, meta, searchFields, usedInterpreted };
-      }
-      return { status, data, wire, meta, searchFields, usedInterpreted };
+      const response = await this.singleSearchPage(
+        wire, request, meta, allowed, target, searchFields, pkDisclosed, options.signal,
+      );
+      return { ...response, wire, meta, searchFields };
     };
     let { status, data, wire, meta, searchFields, usedInterpreted } = await send(initialMeta);
     if (status === 409) this.clearCatalogMeta(collection, meta);
@@ -733,7 +744,7 @@ export class SereneDbSearchClient implements SearchEnginePort {
     if (status !== 200 || !data || typeof data !== 'object') {
       throw new SearchServiceError('search_error', `SereneDB /v1/search returned HTTP ${status}.`, 502);
     }
-    const responseReq = data.request ?? data.effective_request;
+    const responseReq = executedRequest(data);
     const scoreVerified = Boolean(searchFields && searchFieldScopesMatch(searchFields, responseReq?.search_fields));
     return {
       status: 'succeeded',
@@ -1420,6 +1431,8 @@ export class SereneDbSearchClient implements SearchEnginePort {
         }
       }
 
+      const driftedSet = new Set<string>();
+      const serverSkippedCols = new Set<string>();
       const executeSingleFederatedPage = async (
         pageWire: Record<string, unknown>,
       ): Promise<{
@@ -1439,63 +1452,38 @@ export class SereneDbSearchClient implements SearchEnginePort {
           if (data?.collection !== direct || typeof data.configVersion !== 'string') {
             throw new SearchServiceError('search_error', 'Single-collection search returned a mismatched scope or missing version.', 502);
           }
-          const observed = data.request ?? data.effective_request;
+          const observed = executedRequest(data);
           return { status: 200, data: {
-            ...data, fusion: { method: 'single_collection' }, configVersions: { [direct]: data.configVersion },
+            ...data, effective_request: undefined, fusion: { method: 'single_collection' }, configVersions: { [direct]: data.configVersion },
             request: observed && { ...observed, collection: direct, collection_scopes: { [direct]: observed } },
           } };
         };
         const fedMetas = collectionsOrder.map((col) => collectionMetas.get(col));
-        if (shouldAttemptInterpretedSearch(normalizedRequest, fedMetas)) {
-          const interpWire = buildInterpretedWirePayload(pageWire, normalizedRequest);
-          const interpRes = await sendPage('/v1/search/interpreted', interpWire, [501]);
-          if (
-            interpRes.status === 404 ||
-            interpRes.status === 405 ||
-            interpRes.status === 501 ||
-            interpRes.status === 400
-          ) {
-            const lit = await sendPage('/v1/search', pageWire);
-            return { ...lit, usedInterpreted: false };
-          }
-          if (interpRes.status === 200) {
+        return checkedSearchPage(
+          pageWire, normalizedRequest, shouldAttemptInterpretedSearch(normalizedRequest, fedMetas), sendPage,
+          (data) => {
             const skipped = new Set<string>();
-            if (Array.isArray(interpRes.data?.skippedCollections)) {
-              for (const item of interpRes.data.skippedCollections) {
+            if (Array.isArray(data?.skippedCollections)) {
+              for (const item of data.skippedCollections) {
                 if (isObject(item) && typeof item.collection === 'string') skipped.add(item.collection);
               }
             }
-            // Detect configVersions drift before disclosure verification so stale configs cleanly refresh (409).
-            const respCvs = isObject(interpRes.data?.configVersions)
-              ? (interpRes.data.configVersions as Record<string, unknown>)
-              : undefined;
             for (const col of collectionsOrder) {
               const expected = wireConfigVersions[col];
-              const hasRestrictedOwner = (ownersByCollection.get(col) ?? []).some((o) => o.allowed !== null);
-              const observed = respCvs ? respCvs[col] : undefined;
+              const observed = data?.configVersions?.[col];
               if (skipped.has(col) && observed === undefined) continue;
-              if (expected && (hasRestrictedOwner || typeof observed === 'string') && observed !== expected) {
-                return { status: 409, data: interpRes.data, usedInterpreted: false };
-              }
+              const restricted = (ownersByCollection.get(col) ?? []).some((o) => o.allowed !== null);
+              if (expected && (restricted || typeof observed === 'string') && observed !== expected) driftedSet.add(col);
             }
-            if (
-              !isInterpretedFederatedResponseDisclosed(
-                interpRes.data?.request ?? interpRes.data?.effective_request,
-                collectionsOrder,
-                collectionScopes,
-                ownersByCollection,
-                skipped,
-              )
-            ) {
-              const lit = await sendPage('/v1/search', pageWire);
-              return { ...lit, usedInterpreted: false };
-            }
-            return { status: 200, data: interpRes.data, usedInterpreted: true };
-          }
-          return { ...interpRes, usedInterpreted: false };
-        }
-        const lit = await sendPage('/v1/search', pageWire);
-        return { ...lit, usedInterpreted: false };
+            if (driftedSet.size) return 'conflict';
+            if (!isFederatedSearchResponseDisclosed(
+              executedRequest(data), collectionsOrder, collectionScopes, ownersByCollection, skipped,
+            )) return 'mismatch';
+            // Do not carry skipped branches from a rejected interpretation into its literal retry.
+            for (const col of skipped) serverSkippedCols.add(col);
+            return 'accepted';
+          },
+        );
       };
 
       const executeFederated = async (): Promise<{
@@ -1556,75 +1544,17 @@ export class SereneDbSearchClient implements SearchEnginePort {
             branch.scope.search_fields,
             branch.collection,
           );
-          let resStatus: number;
-          let resData: any;
-          let usedInterp = false;
-          if (shouldAttemptInterpretedSearch(normalizedRequest, branch.owner.meta)) {
-            const interpWire = buildInterpretedWirePayload(wire, normalizedRequest);
-            const interpRes = await this.requestJson(
-              'POST',
-              '/v1/search/interpreted',
-              interpWire,
-              options.signal,
-              undefined,
-              [501],
-            );
-            if (
-              interpRes.status === 404 ||
-              interpRes.status === 405 ||
-              interpRes.status === 501 ||
-              interpRes.status === 400
-            ) {
-              ({ status: resStatus, data: resData } = await this.requestJson('POST', '/v1/search', wire, options.signal));
-            } else if (
-              interpRes.status === 200 &&
-              expectedCv &&
-              (branch.owner.allowed !== null || typeof interpRes.data?.configVersion === 'string') &&
-              interpRes.data?.configVersion !== expectedCv
-            ) {
-              return { branch, status: 409, data: interpRes.data, hits: [], wire, request: undefined, interpretation: undefined, pageLimitReached: false, hasMore: false };
-            } else if (
-              interpRes.status === 200 &&
-              !isInterpretedResponseDisclosed(
-                interpRes.data?.request ?? interpRes.data?.effective_request,
-                branch.owner.allowed,
-                branch.owner.target,
-                branch.owner.meta,
-                branch.scope.search_fields,
-                branch.sourceId,
-                resolveKeyDisclosure(
-                  branch.owner.maps.keyEvidence.get(branch.owner.alias),
-                  branch.owner.target,
-                  branch.owner.allowed,
-                  branch.owner.meta.preparedFields.key,
-                ).pkDisclosed,
-              )
-            ) {
-              ({ status: resStatus, data: resData } = await this.requestJson('POST', '/v1/search', wire, options.signal));
-            } else {
-              resStatus = interpRes.status;
-              resData = interpRes.data;
-              usedInterp = resStatus === 200;
-            }
-          } else {
-            ({ status: resStatus, data: resData } = await this.requestJson('POST', '/v1/search', wire, options.signal));
-          }
-
-          if (resStatus === 409) {
-            return { branch, status: 409, data: resData, hits: [], wire, request: undefined, interpretation: undefined, pageLimitReached: false, hasMore: false };
-          }
-          if (
-            resStatus === 200 &&
-            expectedCv &&
-            (branch.owner.allowed !== null || typeof resData?.configVersion === 'string') &&
-            resData?.configVersion !== expectedCv
-          ) {
-            return { branch, status: 409, data: resData, hits: [], wire, request: undefined, interpretation: undefined, pageLimitReached: false, hasMore: false };
-          }
+          const { owner } = branch;
+          const { status: resStatus, data: resData, usedInterpreted: usedInterp } = await this.singleSearchPage(
+            wire, branchInput, owner.meta, owner.allowed, owner.target, branch.scope.search_fields,
+            resolveKeyDisclosure(
+              owner.maps.keyEvidence.get(owner.alias), owner.target, owner.allowed, owner.meta.preparedFields.key,
+            ).pkDisclosed, options.signal,
+          );
           if (resStatus !== 200 || !resData || typeof resData !== 'object') {
             return { branch, status: resStatus, data: resData, hits: [], wire, request: undefined, interpretation: undefined, pageLimitReached: false, hasMore: false };
           }
-          lastRequest = resData.request ?? resData.effective_request ?? wire;
+          lastRequest = executedRequest(resData) ?? wire;
           if (typeof resData.configVersion === 'string') lastCv = resData.configVersion;
           if (usedInterp && isObject(resData.interpretation)) lastInterp = resData.interpretation;
           if (resData.pageLimitReached) pageLimitReached = true;
@@ -1652,39 +1582,7 @@ export class SereneDbSearchClient implements SearchEnginePort {
         ...perSourceBranches.map((branch) => executePerSourceBranch(branch)),
       ]);
 
-      let status = fedRes.status;
-      const data = fedRes.data;
-
-      // Verify returned configVersions map against sent configVersions to detect silent drift
-      const driftedSet = new Set<string>();
-      const serverSkippedCols = new Set<string>();
-      if (fedWire && status === 200 && data && typeof data === 'object') {
-        if (Array.isArray(data.skippedCollections)) {
-          for (const item of data.skippedCollections) {
-            if (isObject(item) && typeof item.collection === 'string') {
-              serverSkippedCols.add(item.collection);
-            }
-          }
-        }
-        const respCvs = isObject(data.configVersions) ? (data.configVersions as Record<string, unknown>) : undefined;
-        for (const col of collectionsOrder) {
-          const expected = wireConfigVersions[col];
-          const hasRestrictedOwner = (ownersByCollection.get(col) ?? []).some((o) => o.allowed !== null);
-          const observed = respCvs ? respCvs[col] : undefined;
-          // A collection skipped server-side may be omitted from configVersions; never treat
-          // absence of a skipped collection as drift, and strip it from admitted hit owners below.
-          if (serverSkippedCols.has(col) && observed === undefined) {
-            continue;
-          }
-          if (expected && (hasRestrictedOwner || typeof observed === 'string') && observed !== expected) {
-            driftedSet.add(col);
-          }
-        }
-        if (driftedSet.size > 0) {
-          status = 409;
-        }
-      }
-
+      const { status, data } = fedRes;
       for (const br of branchResults) {
         if (br.status === 409) {
           driftedSet.add(br.branch.collection);
@@ -1791,7 +1689,7 @@ export class SereneDbSearchClient implements SearchEnginePort {
       );
       const finalCatalogIds = participatingCatalogIds.filter((cid) => remainingCatalogIds.has(cid));
 
-      const fedRespReq = fedWire ? (data?.request ?? data?.effective_request) : undefined;
+      const fedRespReq = fedWire ? executedRequest(data) : undefined;
       const observedScopes =
         fedWire && isObject(fedRespReq?.collection_scopes)
           ? (fedRespReq.collection_scopes as Record<string, any>)
@@ -1953,7 +1851,6 @@ export class SereneDbSearchClient implements SearchEnginePort {
     const needsMeta = !explicitField || effectiveAllowed !== null || request.sort === 'recency' || request.date_from || request.date_to;
     let meta = this.getCachedCatalogMeta(collection) ?? (needsMeta ? await refresh() : undefined);
 
-    let innerRequest = buildFacetInnerRequest(request, datasetSourceId);
     const BATCH_SIZE = 4;
 
     let facetsMap: Record<string, unknown[]> = {};
@@ -1990,7 +1887,14 @@ export class SereneDbSearchClient implements SearchEnginePort {
       const target = datasetSourceId ? maps.sourceTargets.get(datasetSourceId) : undefined;
       const withheld = targetAlias ? maps.keyEvidence.get(targetAlias)?.withheld : undefined;
       validatePredicatesAgainstAllowed(request, allowed, meta, target);
-      innerRequest = buildFacetInnerRequest(request, datasetSourceId, publicSearchFieldScope(allowed, target, meta, withheld));
+      const fields = publicSearchFieldScope(allowed, target, meta, withheld);
+      const innerRequest = buildFacetInnerRequest(request, datasetSourceId, fields);
+      const checkFacetScope = (data: any) => {
+        if (allowed === null) return;
+        if (!matchesCollection(data, collection, meta) || !isSearchResponseDisclosed(
+          executedRequest(data), allowed, target, meta, fields, datasetSourceId, false,
+        )) throw scopeError();
+      };
       const requestedFields = admittedFacetFields(request, explicitField, allowed, meta, target);
       facetsMap = {};
       missingCounts = {};
@@ -2043,6 +1947,7 @@ export class SereneDbSearchClient implements SearchEnginePort {
           isObject(batchRes.data.facets) &&
           !Array.isArray(batchRes.data.facets)
         ) {
+          checkFacetScope(batchRes.data);
           if (typeof batchRes.data.configVersion === 'string') {
             resolvedConfigVersion = batchRes.data.configVersion;
             currentCv = batchRes.data.configVersion;
@@ -2051,6 +1956,7 @@ export class SereneDbSearchClient implements SearchEnginePort {
           for (const field of requestedFields) {
             const entry = batchFacets[field];
             if (isObject(entry) && !Array.isArray(entry)) {
+              if (allowed !== null && entry.field !== undefined && entry.field !== field) throw scopeError();
               recordFieldFacet(field, entry);
             } else {
               facetsMap[field] = [];
@@ -2118,6 +2024,8 @@ export class SereneDbSearchClient implements SearchEnginePort {
             if (res.status !== 200 || !res.data || typeof res.data !== 'object') {
               throw new SearchServiceError('search_error', `SereneDB /v1/facets returned HTTP ${res.status}.`, 502);
             }
+            checkFacetScope(res.data);
+            if (allowed !== null && res.data.field !== res.field) throw scopeError();
             if (typeof res.data.configVersion === 'string') {
               resolvedConfigVersion = res.data.configVersion;
               currentCv = res.data.configVersion;
