@@ -2233,7 +2233,8 @@ export function isFederatedSearchResponseDisclosed(
     if (expectedScope?.search_fields && !searchFieldScopesMatch(expectedScope.search_fields, observedScope?.search_fields)) {
       return false;
     }
-    if (expectedScope?.source_id && observedScope?.source_id !== expectedScope.source_id) {
+    if (observedScope?.source_id !== expectedScope?.source_id ||
+        (executedRequest.source_id !== undefined && executedRequest.source_id !== expectedScope?.source_id)) {
       return false;
     }
     const mergedFilters: Record<string, string[]> = {
@@ -2282,6 +2283,13 @@ export function buildBySourceSearchFieldScope(
   branches: ReadonlyArray<Pick<SourceFanoutBranch, 'sourceId' | 'scope' | 'owner'>>,
   meta: SereneDbCatalogMeta,
 ): SearchFieldScope {
+  if (branches.length > MAX_SEARCH_FIELD_SOURCES) {
+    throw new SearchServiceError(
+      'invalid_search_request',
+      `Search accepts at most ${MAX_SEARCH_FIELD_SOURCES} sources per collection. Select fewer sources.`,
+      400,
+    );
+  }
   const pf = meta.preparedFields;
   const hasCitedFilter = meta.filterFields.some((f) => f.name === 'cited_reference');
   const sorted = [...branches].sort((a, b) => a.sourceId.localeCompare(b.sourceId));
@@ -2347,11 +2355,6 @@ export function evaluateCollectionSourcesForFanout(
       branches: SourceFanoutBranch[];
       skippedSources: Array<{ sourceId: string; reason: string; message: string }>;
     }
-  | {
-      mode: 'per_source';
-      branches: SourceFanoutBranch[];
-      skippedSources: Array<{ sourceId: string; reason: string; message: string }>;
-    }
   | { mode: 'ineligible'; reason: string; message: string } {
   const maps = precomputedMaps ?? buildCatalogMaps(snapshot, audience);
   const mappedSources = sourceIds
@@ -2399,43 +2402,19 @@ export function evaluateCollectionSourcesForFanout(
     };
   }
 
-  // Fast path: every source is eligible AND all have identical search_fields (or all unrestricted).
-  if (skippedSources.length === 0) {
-    const firstSf = branches[0]!.scope.search_fields;
-    const allUnrestricted = branches.every((b) => b.owner.allowed === null);
-    const allSameSf =
-      allUnrestricted ||
-      branches.every((b) =>
-        firstSf === undefined
-          ? b.scope.search_fields === undefined
-          : searchFieldScopesMatch(firstSf, b.scope.search_fields),
-      );
-    if (allSameSf) {
-      const owners = branches.map((b) => ({ ...b.owner, collectionSearchFields: firstSf }));
-      return {
-        mode: 'homogeneous',
-        scope: { ...(firstSf ? { search_fields: firstSf } : {}) },
-        owners,
-        skippedSources: [],
-      };
-    }
+  // Equal grants say nothing about other sources in the same index. Only an
+  // unrestricted local view may search the entire collection with a flat scope.
+  if (!skippedSources.length && branches.every((b) => b.owner.allowed === null)) {
+    return { mode: 'homogeneous', scope: {}, owners: branches.map((b) => b.owner), skippedSources };
   }
-
-  // Heterogeneous or partially-skipped collection: collapse into ONE request via search_fields.by_source
-  // (up to MAX_SEARCH_FIELD_SOURCES=128) to avoid Cloudflare Workers subrequest storms!
-  if (branches.length <= MAX_SEARCH_FIELD_SOURCES) {
-    const bySourceScope = buildBySourceSearchFieldScope(branches, meta);
-    const owners = branches.map((b) => ({ ...b.owner, collectionSearchFields: bySourceScope }));
-    return {
-      mode: 'by_source',
-      scope: { search_fields: bySourceScope },
-      owners,
-      branches,
-      skippedSources,
-    };
-  }
-
-  return { mode: 'per_source', branches, skippedSources };
+  const searchFields = buildBySourceSearchFieldScope(branches, meta);
+  return {
+    mode: 'by_source',
+    scope: { search_fields: searchFields },
+    owners: branches.map((b) => ({ ...b.owner, collectionSearchFields: searchFields })),
+    branches,
+    skippedSources,
+  };
 }
 
 export function fuseBranchSearchResults(

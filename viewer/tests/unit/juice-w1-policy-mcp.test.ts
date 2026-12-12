@@ -1714,3 +1714,101 @@ test('restricted search and facet counts require the executed source and field s
     for (const run of routes) await assert.rejects(run, { code: 'search_error', status: 502 }, mode);
   }
 });
+
+test('equal field grants still restrict ranking to the listed sources, including joined catalogs', async () => {
+  const collection = 'sites';
+  const cv = 'b'.repeat(64);
+  const fields = { text: [], include_title: true, include_identifiers: false };
+  const makeSites = (id: string, names: string[]) => makeSnapshot({
+    id, searchCollection: collection,
+    datasets: names.map(alias => ({ alias, props: [{ name: 'title' }], disclosedPaths: [[{ field: 'title' }]] })),
+    searchSourceMap: Object.fromEntries(names.map(dataset => [dataset, { dataset }])),
+  });
+  const calls: any[] = [];
+  let mode = 'exact';
+  const client = new SereneDbSearchClient({
+    baseUrl: 'https://search.invalid',
+    fetchImpl: async (input, init) => {
+      if (new URL(String(input)).pathname === '/v1/catalogs') return Response.json(makeMeta(collection, cv));
+      const wire = JSON.parse(String(init?.body));
+      calls.push(wire);
+      const scope = wire.collection_scopes?.sites ?? wire;
+      const unbounded = !scope.source_id && !scope.search_fields?.by_source;
+      if (mode === 'injected') scope.source_id = 'other';
+      const source_id = unbounded ? 'other' : 'first';
+      return Response.json({
+        collection, configVersion: cv, configVersions: wire.configVersions, request: wire,
+        ...(mode === 'extra' ? { collections: [collection, 'another'] } : {}),
+        results: [{ source_id, collection: mode === 'wrong-hit' ? 'another' : collection, title: 'Visible', score: '1.5', branch_rank: 1, rrf_score: '0.016' }],
+        hasMore: unbounded,
+      });
+    },
+  });
+  const pair = makeSites('both', ['first', 'second']);
+  const first = makeSites('one', ['first']);
+  const second = makeSites('two', ['second']);
+  for (const snapshots of [[pair], [first, second]]) {
+    for (const direct of [false, true]) {
+      const result = await client.searchAll({ query: 'site', ...(direct ? { collection } : {}) }, { snapshots });
+      const wire = calls.at(-1);
+      assert.deepEqual((direct ? wire : wire.collection_scopes.sites).search_fields, {
+        by_source: { first: fields, second: fields },
+      });
+      assert.equal(result.hasMore, false);
+      const [hit] = result.results as any[];
+      assert.equal(hit.title, 'Visible');
+      assert.equal(hit.score, '1.5');
+      assert.equal(hit.rrf_score, '0.016');
+      assert.equal(hit.branch_rank, 1);
+    }
+  }
+  for (mode of ['injected', 'extra']) {
+    await assert.rejects(client.searchAll({ query: 'site' }, { snapshots: [pair] }), { code: 'search_error', status: 502 });
+  }
+  mode = 'wrong-hit';
+  await assert.rejects(client.search({ query: 'site' }, { snapshot: first }), { code: 'search_error', status: 502 });
+  await assert.rejects(client.searchAll({ query: 'site', collection }, { snapshots: [pair] }),
+    { code: 'search_error', status: 502 });
+  mode = 'exact';
+  const names = Array.from({ length: 129 }, (_, i) => 'site_' + i);
+  const max = makeSites('max', names.slice(0, 128));
+  calls.length = 0;
+  await client.search({ query: 'site' }, { snapshot: max });
+  assert.equal(calls.length, 1);
+  assert.equal(Object.keys(calls[0].collection_scopes.sites.search_fields.by_source).length, 128);
+  for (const snapshots of [[makeSites('large', names)], [max, first]]) {
+    await assert.rejects(client.searchAll({ query: 'site' }, { snapshots }), { code: 'invalid_search_request', status: 400 });
+  }
+  assert.equal(calls.length, 1);
+  await assert.rejects(client.searchAll({ query: '界'.repeat(22000) }, { snapshots: [pair] }),
+    { code: 'invalid_search_request', status: 400 });
+  assert.equal(calls.length, 1);
+});
+
+test('legacy source fallback preserves skipped collections and verification limits across pages', async () => {
+  const cv = 'd'.repeat(64);
+  const snapshot = (id: string, names: string[]) => makeSnapshot({
+    id, searchCollection: id,
+    datasets: names.map(alias => ({ alias, props: [{ name: 'title' }], disclosedPaths: [[{ field: 'title' }]] })),
+    searchSourceMap: Object.fromEntries(names.map(dataset => [dataset, { dataset }])),
+  });
+  const client = new SereneDbSearchClient({
+    baseUrl: 'https://search.invalid',
+    fetchImpl: async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/catalogs') return Response.json(makeMeta(url.searchParams.get('collection') ?? 'alpha', cv));
+      const wire = JSON.parse(String(init?.body));
+      if (wire.collection_scopes?.sites) return Response.json({ error: 'Unsupported by_source' }, { status: 400 });
+      if (wire.collection) return Response.json({ collection: wire.collection, configVersion: cv, request: wire, results: [] });
+      return Response.json({
+        request: wire, configVersions: wire.configVersions,
+        skippedCollections: wire.page === 1 ? [{ collection: 'alpha', reason: 'branch_timeout' }] : [],
+        results: [], hasMore: wire.page === 1, verificationLimitReached: wire.page === 1,
+      });
+    },
+  });
+  const snapshots = [snapshot('sites', ['one', 'two']), snapshot('alpha', ['a']), snapshot('beta', ['b'])];
+  const result = await client.searchAll({ query: 'site', page: 2, limit: 50 }, { snapshots });
+  assert.deepEqual(result.skippedCatalogs, [{ catalogId: 'alpha', collection: 'alpha', reason: 'branch_timeout' }]);
+  assert.equal(result.verificationLimitReached, true);
+});
