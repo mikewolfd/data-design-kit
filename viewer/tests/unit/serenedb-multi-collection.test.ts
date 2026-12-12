@@ -2624,3 +2624,51 @@ test('/api/search preserves upstream throttling and distinguishes service failur
     }
   }
 });
+
+test('named collections use native or combined ranking; ambiguous text keeps full scope', async () => {
+  const snapshot = buildMixedSpicyRegsSnapshot();
+  const names = ['state_comments', 'fcc_filings'];
+  const metas = Object.fromEntries(names.map((col) => [col, makeMeta(col, 'a'.repeat(64), {
+    preparedFields: { title: 'title', text: [col === 'state_comments' ? 'comment_body' : 'filing_text'] },
+  })]));
+  const wires: Record<string, any>[] = [];
+  const client = new SereneDbSearchClient({
+    baseUrl: 'https://search.example.test',
+    fetchImpl: async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/catalogs') {
+        const col = url.searchParams.get('collection');
+        return Response.json(col ? metas[col] : { ...metas.state_comments, collections: metas });
+      }
+      const wire = JSON.parse(String(init?.body));
+      wires.push(wire);
+      return Response.json({ ...wire, request: wire, results: [] });
+    },
+  });
+  const options = { snapshots: [snapshot] };
+  const direct = await client.searchAll({ query: 'Search state comments for broadband' }, options);
+  assert.deepEqual(direct.fusion, { method: 'single_collection' });
+  assert.equal(wires.length, 1);
+  assert.equal(wires[0]!.query, 'broadband');
+  assert.equal(wires[0]!.source_id, 'state_comments');
+  assert.equal(wires[0]!.collection, 'state_comments');
+  assert.equal(wires[0]!.limit, 5);
+  assert.ok(wires[0]!.search_fields);
+  assert.equal(wires[0]!.collections, undefined);
+
+  await client.searchAll({ collections: names, query: 'broadband', limit: 9, page: 2 }, options);
+  assert.equal(wires.length, 2);
+  assert.deepEqual(new Set(wires[1]!.collections), new Set(names));
+  assert.equal(wires[1]!.limit, 9);
+  assert.equal(wires[1]!.page, 2);
+  await client.searchAll({ query: 'How do state comments influence filings?' }, options);
+  assert.deepEqual(new Set(wires.at(-1)!.collections), new Set(names));
+  const grouped = await client.searchAll({ query: 'broadband', collections: names, resultMode: 'by_collection' }, options);
+  assert.deepEqual((grouped.groups as any[]).map(g => g.collection), names);
+  assert.deepEqual(wires.slice(-2).map(w => w.collection), names);
+  const count = wires.length;
+  for (const collections of [[], ['unknown'], [names[0]!, names[0]!]]) {
+    await assert.rejects(client.searchAll({ query: 'broadband', collections }, options), SearchServiceError);
+  }
+  assert.equal(wires.length, count);
+});

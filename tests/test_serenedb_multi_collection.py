@@ -855,6 +855,17 @@ def test_per_source_search_collection_validation_conflict_and_routing():
     # Matching explicit collection succeeds
     adapter.search({"dataset": "fcc-filings", "collection": "fcc_filings", "query": "x"}, catalog=mixed_cat)
 
+    direct = adapter.search({"collections": ["fcc_filings"], "query": "broadband"}, catalog=mixed_cat)
+    assert set(direct["configVersions"]) == {"fcc_filings"}
+    assert search_wires[-1]["limit"] == 5
+    grouped = adapter.search(
+        {"collections": ["state_comments", "fcc_filings"], "query": "grid", "resultMode": "by_collection"},
+        catalog=mixed_cat,
+    )
+    assert [group["collection"] for group in grouped["groups"]] == ["state_comments", "fcc_filings"]
+    with pytest.raises(CatalogError, match="Unknown search collection"):
+        adapter.search({"collections": ["unmounted"], "query": "grid"}, catalog=mixed_cat)
+
     # Facets route to exact per-source effective collection (batch for fcc_filings, single for state_comments)
     fcc_facets = adapter.facets({"dataset": "fcc-filings", "query": "broadband"}, catalog=mixed_cat)
     sc_facets = adapter.facets({"dataset": "state-comments", "query": "grid"}, catalog=mixed_cat)

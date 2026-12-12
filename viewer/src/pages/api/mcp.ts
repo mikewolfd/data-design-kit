@@ -770,7 +770,7 @@ export const MCP_SEARCH_TOOLS = [
   {
     name: 'catalog_search',
     description:
-      'Execute BM25 / exact-phrase / identifier / hybrid / cross-catalog RRF full-text search via SereneDB (spicyengine), returning ranked snippets and disclosed compound-key record locators.',
+      'Execute BM25 / exact-phrase / identifier / hybrid / cross-catalog RRF full-text search via SereneDB (spicyengine), returning ranked snippets and disclosed compound-key record locators. Make one request per question. Pass the named collection IDs together when the question specifies sources. Leave collections unset for broad or ambiguous questions. Return separate lists only when requested. The first page defaults to five hits.',
     inputSchema: {
       type: 'object' as const,
       properties: {
@@ -786,6 +786,9 @@ export const MCP_SEARCH_TOOLS = [
           ],
           description: `Cross-catalog search scope: "all" or 1 to ${MAX_FEDERATED_COLLECTIONS} catalog IDs (mutually exclusive with catalogId).`,
         },
+        collection: { type: 'string', description: 'One mounted search collection ID.' },
+        collections: { oneOf: [{ const: 'all' }, { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: MAX_FEDERATED_COLLECTIONS, uniqueItems: true }] },
+        resultMode: { type: 'string', enum: ['ranked', 'by_collection'], description: 'Use by_collection only for explicitly requested separate lists.' },
         dataset: { type: 'string' },
         query: { type: 'string' },
         identifier: { type: ['string', 'null'] },

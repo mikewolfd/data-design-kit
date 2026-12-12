@@ -286,6 +286,48 @@ class SereneDbSearchAdapter:
 
         raw_filters = request.get("filters")
         has_source_id_filter = isinstance(raw_filters, Mapping) and "source_id" in raw_filters
+        mode = request.get("resultMode", "ranked")
+        if mode not in ("ranked", "by_collection"):
+            raise CatalogError("CATALOG-SEARCH-ARGUMENTS", "Unknown search resultMode.")
+        if "collection" in request and "collections" in request:
+            raise CatalogError("CATALOG-SEARCH-ARGUMENTS", "Specify collection or collections once.")
+        if "collections" in request or mode == "by_collection" or (
+            catalog and request.get("collection") and not request.get("dataset") and not has_source_id_filter
+        ):
+            if catalog is None or request.get("dataset") or has_source_id_filter or collection:
+                raise CatalogError("CATALOG-SEARCH-ARGUMENTS", "Collection lists require catalog scope.")
+            names = request.get("collections", [request["collection"]] if request.get("collection") else "all")
+            if names != "all" and (
+                not isinstance(names, list) or not 1 <= len(names) <= 32
+                or not all(isinstance(name, str) and validate_collection_name(name) for name in names)
+                or len(set(names)) != len(names)
+            ):
+                raise CatalogError("CATALOG-SEARCH-ARGUMENTS", "Expected a nonempty list of unique collection IDs.")
+            maps = _build_catalog_maps(catalog, audience)
+            by_collection: dict[str, list[str]] = {}
+            default_name = None
+            for sid in maps["mapped_source_ids"]:
+                col = resolve_target_collection(maps["source_targets"][sid], catalog)
+                if not col:
+                    default_name = default_name or self.catalogs().get("collection")
+                    col = default_name
+                by_collection.setdefault(col, []).append(sid)
+            selected = list(by_collection) if names == "all" else names
+            if not selected or any(col not in by_collection for col in selected):
+                raise CatalogError("CATALOG-SEARCH-ARGUMENTS", "Unknown search collection in selected catalog.")
+            base = {k: v for k, v in request.items() if k not in ("collection", "collections", "resultMode")}
+
+            def ranked(scope):
+                source_ids = [sid for col in scope for sid in by_collection[col]]
+                return self._search_multi_source_catalog(
+                    base, catalog=catalog, audience=audience, maps={**maps, "mapped_source_ids": source_ids}
+                )
+
+            if mode == "by_collection":
+                return {"status": "succeeded", "mode": mode, "groups": [
+                    {"collection": col, "result": ranked([col])} for col in selected
+                ]}
+            return ranked(selected)
         if (
             catalog is not None
             and not request.get("dataset")
@@ -428,7 +470,7 @@ class SereneDbSearchAdapter:
         audience: str,
         maps: Mapping[str, Any],
     ) -> dict[str, Any]:
-        raw_limit = request.get("limit", 25)
+        raw_limit = request.get("limit", 5)
         if isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or not (1 <= raw_limit <= 50):
             raise CatalogError("CATALOG-SEARCH-ARGUMENTS", "Search limit must be an integer between 1 and 50.")
         raw_page = request.get("page", 1)

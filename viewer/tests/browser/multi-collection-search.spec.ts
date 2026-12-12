@@ -598,9 +598,11 @@ test('single-URL multi-collection search supports SpicyEntities single search, c
     expect(fedWire).toBeTruthy();
     expect(fedWire.collections).toEqual(['ct', 'federal_register', 'spicy_entities']);
     expect(fedWire.collection_scopes.spicy_entities.search_fields).toEqual({
-      text: [],
-      include_title: true,
-      include_identifiers: false,
+      by_source: {
+        organizations: { text: ['canonical_name'], include_title: true, include_identifiers: false },
+        people: { text: ['canonical_name'], include_title: true, include_identifiers: false },
+        entity_labels: { text: ['label'], include_title: true, include_identifiers: false },
+      },
     });
 
     // Verify mixed CT + FR + SpicyEntities cards with Catalog badges + RRF chips

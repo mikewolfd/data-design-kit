@@ -1089,7 +1089,7 @@ def _normalize_search_request(
     search_fields: dict[str, Any] | None = None,
     collection: str | None = None,
 ) -> dict[str, Any]:
-    raw_limit = request.get("limit", 25)
+    raw_limit = request.get("limit", 5)
     if isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or not (1 <= raw_limit <= 50):
         raise CatalogError("CATALOG-SEARCH-ARGUMENTS", "Search limit must be an integer between 1 and 50.")
     raw_page = request.get("page", 1)
