@@ -9,6 +9,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { CatalogSnapshot } from '../../src/domain/types';
 import { CatalogStore } from '../../src/server/catalog-store';
+import { discoverRecordLinks } from '../../src/server/record-links';
 import {
   CloudflareEdgeCatalogService,
   CloudflareR2ObjectStore,
@@ -1647,12 +1648,47 @@ test('edge follows only the registered public peer with the exact imported lock 
       },
       row: { station_code: 'S1' },
     });
+    // Both fixtures declare the same ID. Select the intended destination explicitly.
+    const station = await service.snapshot('reference');
+    const datasetId = 'urn:ddk-viewer:fixture:watershed:dataset:stations';
+    const relationshipId = 'urn:ddk-viewer:fixture:watershed:relationship:lookup';
+    const discovered = await discoverRecordLinks(service, station, datasetId);
+    const incoming = discovered.links.find(link => link.targetCatalogId === 'source');
+    const reverse = (sha: string) => service.rowAction({
+      catalogId: 'reference', catalogSha256: peer.catalogSha, direction: 'reverse',
+      targetCatalogId: 'source', targetCatalogSha256: sha,
+      action: {
+        id: 'find-observations', label: 'Find observations', kind: 'follow_relationship',
+        relationshipId, context: {
+          datasetId,
+          versionId: 'urn:ddk-viewer:fixture:watershed:stations:v1',
+          representationId: 'urn:ddk-viewer:fixture:watershed:stations:v1:json',
+        },
+      },
+      row: { code: 'S1' },
+    });
+    const back = await reverse(source.catalogSha);
     if (mismatch === 'none') {
       assert.equal(result.status, 'singular', result.refusalReason ?? 'Expected a single result');
       assert.equal(calls[0].catalogId, 'reference');
       assert.equal(calls[0].catalogSha256, peer.catalogSha);
       assert.deepEqual(calls[0].filters, [{ column: 'code', op: 'eq', value: 'S1' }]);
+      assert.equal(incoming?.direction, 'reverse');
+      assert.deepEqual(incoming?.sourceFields, ['code']);
+      assert.equal(back.status, 'singular', back.refusalReason ?? 'Expected reverse match');
+      assert.equal(calls[1].catalogId, 'source');
+      assert.equal(calls[1].catalogSha256, source.catalogSha);
+      assert.deepEqual(calls[1].filters, [{ column: 'station_code', op: 'eq', value: 'S1' }]);
+      assert.equal((await reverse('0'.repeat(64))).status, 'refused');
+      const hidden = structuredClone(station);
+      hidden.catalog.extensions = {};
+      const masked = await discoverRecordLinks(service, hidden, datasetId);
+      assert.deepEqual(masked.links, []);
+      assert.equal((await discoverRecordLinks(service, station, datasetId)).links.length, discovered.links.length);
+      assert.equal(calls.length, 2);
     } else {
+      assert.equal(incoming, undefined);
+      assert.equal(back.status, 'refused');
       assert.equal(result.refusalCode, 'ACTION-RELATIONSHIP-UNAVAILABLE', mismatch);
       assert.equal(calls.length, 0);
     }

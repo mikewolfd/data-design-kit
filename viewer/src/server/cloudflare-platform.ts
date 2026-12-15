@@ -1000,24 +1000,9 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         refusalReason: 'Edge cannot run recipe queries. Use catalog_read with the target dataset and disclosed key filters.',
       });
     }
-    const resolvePeer = async (alias: string): Promise<CatalogSnapshot | undefined> => {
-      const declared = snapshot.catalog.imports?.[alias];
-      if (!declared) return undefined;
-      for (const reg of this.registrations.values()) {
-        // An alias is a routing hint only. A cold pointer may have no configured lock or ID.
-        const knownId = this.verifiedCatalogId(reg.id) ?? reg.catalogId;
-        if (reg.id !== alias && knownId !== declared.id && reg.lockSha256 !== declared.lockSha256) continue;
-        if (this.defaultAudience === 'public' && reg.audience === 'local') continue;
-        const peer = await this.snapshot(reg.id);
-        if (
-          peer.catalog.id === declared.id &&
-          peer.catalog.audience === declared.audience &&
-          peer.identity.lockSha256 === declared.lockSha256
-        ) return peer;
-      }
-      return undefined;
-    };
-    const outcome = await readRowAction(snapshot, prepared, row, (input) => this.read(input), resolvePeer);
+    const outcome = await readRowAction(
+      snapshot, prepared, row, (input) => this.read(input), this, request,
+    );
     return outcome ?? new RowActionOutcome({
       status: 'refused',
       refusalCode: 'ACTION-KIND-UNSUPPORTED',

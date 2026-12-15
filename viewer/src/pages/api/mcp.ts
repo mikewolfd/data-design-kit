@@ -1,3 +1,4 @@
+import { discoverRecordLinks } from '../../server/record-links';
 import { catalogRouteMetadata, withSearchReadFallback } from '../../server/catalog-routes';
 import { findDatasetByAliasOrId, resolveCatalogDatasetBinding } from '../../server/read-binding';
 import { isBinaryField } from '../../domain/exact';
@@ -44,7 +45,7 @@ export const MCP_TOOLS = [
   {
     name: 'catalog_browse',
     description:
-      'List registered catalogs or inspect disclosed datasets (with scope descriptions, limitations, lookup keys, and columns), versions, representations, and recipes for a catalogId. Pass optional dataset (alias/ID) or query to narrow large catalogs and include full usage guidance and starter readPresets.',
+      'List registered catalogs or inspect disclosed datasets (with scope descriptions, limitations, lookup keys, and columns), versions, representations, and recipes for a catalogId. Pass optional dataset (alias/ID) or query to narrow large catalogs and include full usage guidance and starter readPresets. For one dataset, recordLinks lists forward and reverse equality links.',
     inputSchema: {
       type: 'object' as const,
       properties: {
@@ -109,7 +110,7 @@ export const MCP_TOOLS = [
   {
     name: 'catalog_row_action',
     description:
-      'Execute a version-scoped typed compound-key row action (inspect_row, follow_relationship, related_rows recipe, or RowActionDefinition object) on a record, supporting dataset aliases and active release auto-resolution.',
+      'Execute a version-scoped typed compound-key row action (inspect_row, follow_relationship, related_rows recipe, or RowActionDefinition object) on a record, supporting dataset aliases and active release auto-resolution. For follow_relationship, pass the relationshipId, direction, targetCatalogId and targetCatalogSha256 from catalog_browse recordLinks.links, and the starting row.',
     inputSchema: {
       type: 'object' as const,
       required: ['catalogId'],
@@ -128,6 +129,9 @@ export const MCP_TOOLS = [
           ],
         },
         relationshipId: { type: 'string' },
+        direction: { type: 'string', enum: ['forward', 'reverse'] },
+        targetCatalogId: { type: 'string' },
+        targetCatalogSha256: { type: 'string' },
         recipe: { type: 'string' },
         recipeId: { type: 'string' },
         row: { type: 'object' },
@@ -961,6 +965,9 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
             catalogSha256: snapshot.identity.catalogSha256,
             lockSha256: snapshot.identity.lockSha256,
             datasets: selectedDatasets.map(describeDataset),
+            ...(singleDataset && deps.access.rowAction ? {
+              recordLinks: await discoverRecordLinks(deps.store, snapshot, selectedDatasets[0]!.id, undefined, deps.signal),
+            } : {}),
             ...(singleReadPresets.length > 0 ? { readPresets: singleReadPresets } : {}),
             versions: filteredVersions.map((v) => ({
               id: v.id,

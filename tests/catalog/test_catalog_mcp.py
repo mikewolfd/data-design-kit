@@ -352,6 +352,19 @@ def test_backwards_compatible_catalog_mcp_server_json_rpc(layered_mcp_catalog):
     assert obj_act["result"]["structuredContent"]["exactRows"][0]["title"] == "Tax Relief Act"
 
 
+@pytest.mark.parametrize("selection", [
+    {"direction": "reverse"}, {"targetCatalogId": "peer"}, {"targetCatalogSha256": "a" * 64},
+])
+def test_single_catalog_reader_never_ignores_viewer_link_selection(tmp_path, selection):
+    from ddk.catalog_access import CatalogError
+
+    server = CatalogMcpServer(tmp_path, expected_lock_sha256="b" * 64)
+    with pytest.raises(CatalogError, match="multi-catalog viewer"):
+        server.call_tool("catalog_row_action", {
+            "action": "follow_relationship", "relationshipId": "item", **selection,
+        })
+
+
 def test_mcp_tools_schema_file_and_ddk_mcp_cli_parser(tmp_path):
     from ddk.catalog_mcp import MCP_TOOLS, SEARCH_MCP_TOOLS
     from ddk.cli import _parser

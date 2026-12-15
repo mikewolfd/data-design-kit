@@ -1,3 +1,5 @@
+import { fields, recordRoutes } from './record-links';
+import type { CatalogServicePort } from './ports';
 import { exactObjectField, isObject } from '../domain/exact';
 import {
   bindRowActionParameters,
@@ -10,9 +12,9 @@ import {
   StaleContextRefusalError,
   whenClauses,
 } from '../domain/row-actions';
-import type { CatalogSnapshot, ExactObject, ExactValue, FieldPath, ReadResult } from '../domain/types';
+import type { CatalogSnapshot, ExactObject, ExactValue, ReadResult } from '../domain/types';
 import type { ExtendedReadRequest } from './access';
-import { findDatasetByAliasOrId, resolveCatalogDatasetBinding } from './read-binding';
+import { resolveCatalogDatasetBinding } from './read-binding';
 import { checkedReadBinding, fail, isHttpErrorLike, type StructuredFilterSpec } from './shared';
 import { enforceReadDisclosure } from './read-disclosure';
 
@@ -59,16 +61,13 @@ function readOutcome(result: ActionRead) {
   });
 }
 
-function topLevelField(path: FieldPath) {
-  return path.length === 1 && path[0] && 'field' in path[0] ? path[0].field : undefined;
-}
-
 export async function readRowAction(
   snapshot: CatalogSnapshot,
   { action, boundParams }: { action: RowActionDefinition; boundParams: Record<string, unknown> },
   row: ExactObject,
   read: (input: ExtendedReadRequest) => Promise<ActionRead>,
-  resolvePeer?: (alias: string) => Promise<CatalogSnapshot | undefined>,
+  store: Pick<CatalogServicePort, 'list' | 'snapshot'>,
+  selection: { direction?: unknown; targetCatalogId?: unknown; targetCatalogSha256?: unknown } = {},
 ): Promise<RowActionOutcome | undefined> {
   const scope = { catalogId: snapshot.id, catalogSha256: snapshot.identity.catalogSha256 };
   const sourceBinding = {
@@ -82,64 +81,55 @@ export async function readRowAction(
   }
   if (action.kind !== 'follow_relationship') return undefined;
 
-  const rel = snapshot.catalog.relationships.find((item) => item.id === action.relationshipId);
-  if (!rel) return refuse('ACTION-RELATIONSHIP-MISSING', 'Choose a disclosed relationship from catalog_browse.');
-  if (rel.target.external || rel.match !== 'equal' || !rel.target.dataset || !rel.target.paths) {
-    return refuse('ACTION-RELATIONSHIP-UNAVAILABLE', 'Only local or bound-peer equality relationships support structured reads.');
-  }
-  let targetSnapshot = snapshot;
-  let targetScope = scope;
-  let targetReleaseId = sourceBinding.releaseId;
-  if (rel.target.catalog) {
-    const peer = resolvePeer ? await resolvePeer(rel.target.catalog) : undefined;
-    if (!peer) {
-      return refuse(
-        'ACTION-RELATIONSHIP-UNAVAILABLE',
-        `Peer catalog '${rel.target.catalog}' is not registered with a matching lockSha256 in this viewer.`,
-      );
-    }
-    targetSnapshot = peer;
-    targetScope = { catalogId: peer.id, catalogSha256: peer.identity.catalogSha256 };
-    targetReleaseId = undefined;
-  }
-  if (findDatasetByAliasOrId(snapshot, rel.source.dataset)?.id !== sourceBinding.datasetId) {
-    return refuse('ACTION-STALE-CONTEXT', 'The action context does not identify the relationship source dataset.');
-  }
+  if (!action.relationshipId) return refuse('ACTION-RELATIONSHIP-MISSING', 'Choose a relationship from catalog_browse.');
   const { refusal } = checkedReadBinding(snapshot, sourceBinding);
   if (refusal) return readOutcome(refusal);
-
-  const sourceFields = rel.source.paths.map(topLevelField);
-  const targetFields = rel.target.paths.map(topLevelField);
+  const { routes, incomplete } = await recordRoutes(store, snapshot, sourceBinding.datasetId, {
+    direction: selection.direction, relationshipId: action.relationshipId,
+    targetCatalogId: selection.targetCatalogId, targetCatalogSha256: selection.targetCatalogSha256,
+  });
+  if (routes.length > 1 || (incomplete && !selection.targetCatalogId && routes[0]?.direction === 'reverse')) {
+    return refuse('ACTION-RELATIONSHIP-AMBIGUOUS', 'Select a direction and exact destination from catalog_browse.');
+  }
+  const route = routes[0];
+  if (!route) {
+    return refuse('ACTION-RELATIONSHIP-UNAVAILABLE', 'No matching disclosed relationship for this dataset and catalog version.');
+  }
+  const { target: targetSnapshot, from, to } = route;
+  const targetScope = { catalogId: targetSnapshot.id, catalogSha256: targetSnapshot.identity.catalogSha256 };
+  const targetReleaseId = targetSnapshot === snapshot ? sourceBinding.releaseId : undefined;
+  const sourceFields = fields(from);
+  const targetFields = fields(to);
   if (!sourceFields.length || sourceFields.length !== targetFields.length ||
       sourceFields.some((field) => !field) || targetFields.some((field) => !field)) {
     return refuse('ACTION-RELATIONSHIP-UNAVAILABLE', 'Both endpoints must declare matching top-level key fields.');
   }
-  const sourceChecks = [...sourceFields, ...whenClauses(rel.source.when).map((c) => c.field)]
+  const sourceChecks = [...sourceFields, ...whenClauses(from.when).map((c) => c.field)]
     .map((column): StructuredFilterSpec => ({ column: column!, op: 'eq', value: null }));
   if (enforceReadDisclosure(snapshot, sourceBinding.datasetId, undefined, sourceChecks, undefined).emptyRefusal) {
     return refuse('ACTION-READ-REFUSED', 'The relationship source key is not disclosed.');
   }
-  if (rel.source.when && !matchesWhenDiscriminator(row, rel.source.when)) {
+  if (from.when && !matchesWhenDiscriminator(row, from.when)) {
     return new RowActionOutcome({ status: 'missing' });
   }
   const filters: StructuredFilterSpec[] = [];
   for (const [index, field] of sourceFields.entries()) {
     const val = exactObjectField(row, field!);
     if (val === undefined) return refuse('ACTION-COMPOSITE-SCOPE-MISSING', `Supply the relationship key field '${field}'.`);
-    if (val === null && rel.nulls !== 'match') {
-      return rel.nulls === 'reject'
+    if (val === null && route.nulls !== 'match') {
+      return route.nulls === 'reject'
         ? refuse('ACTION-KEY-NULL', 'The relationship does not accept null keys.')
         : new RowActionOutcome({ status: 'missing' });
     }
     filters.push({ column: targetFields[index]!, op: 'eq', value: val });
   }
-  for (const clause of whenClauses(rel.target.when)) {
+  for (const clause of whenClauses(to.when)) {
     filters.push({ column: clause.field, op: 'eq', value: clause.equals });
   }
   let binding;
   try {
     binding = resolveCatalogDatasetBinding(targetSnapshot, {
-      datasetRef: rel.target.dataset,
+      datasetRef: to.dataset,
       releaseId: targetReleaseId,
     });
   } catch (error) {
