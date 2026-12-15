@@ -6,6 +6,7 @@ import { enumLabel } from '../lib/content';
 import {
   filterCrossStackOntology,
   type CrossStackOntology,
+  type ViewerLinkEndpoint,
 } from '../lib/ontology';
 import { Badge, Notice, Section } from './Primitives';
 import { LayerPill } from './datamap/LayerPill';
@@ -100,6 +101,11 @@ export function OntologyExplorer({
 
   const registeredStackMap = new Set(ontology.catalogs.map((c) => c.id));
 
+  function datasetLink({ catalogId, catalogSha256, dataset, title }: ViewerLinkEndpoint) {
+    const params = new URLSearchParams({ catalog: catalogId, dataset, snapshot: catalogSha256, tab: 'Data' });
+    return <a href={`/?${params}`}>{catalogTitleById.get(catalogId) ?? catalogId} · {title}</a>;
+  }
+
   return (
     <div className="ontology-explorer">
       <Section
@@ -182,6 +188,18 @@ export function OntologyExplorer({
               </Badge>
             ))}
           </div>
+        )}
+
+        {!!filtered.viewerLinks?.length && (
+          <details>
+            <summary>Additional record links ({filtered.viewerLinks.length})</summary>
+            <p>Open either dataset, select a record number and expand <strong>Related records</strong>.</p>
+            <ul>
+              {filtered.viewerLinks.map(({ id, source, target }) => (
+                <li key={id}>{datasetLink(source)} ↔ {datasetLink(target)}</li>
+              ))}
+            </ul>
+          </details>
         )}
 
         {filtered.concepts.length === 0 ? (

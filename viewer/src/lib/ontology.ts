@@ -1,3 +1,6 @@
+import { viewerLinks } from '../../deployments/spicygov';
+import { whenClauses } from '../domain/row-actions';
+import { matchesCatalogPin } from './catalog-pin';
 import type { CatalogImport, CatalogSnapshot, FieldPath, FieldStep } from '../domain/types';
 import { pathLabel, titleOf } from './display';
 import { datasetLayer, normalizeDatasetRef, type LayerId } from './dataset-layer';
@@ -42,6 +45,13 @@ export type ImportedCatalogLink = {
   catalogSha256?: string;
 };
 
+export type ViewerLinkEndpoint = {
+  catalogId: string;
+  catalogSha256: string;
+  dataset: string;
+  title: string;
+};
+
 export type CrossStackOntology = {
   catalogs: {
     id: string;
@@ -52,6 +62,7 @@ export type CrossStackOntology = {
     datasetCount: number;
   }[];
   imports: ImportedCatalogLink[];
+  viewerLinks?: { id: string; source: ViewerLinkEndpoint; target: ViewerLinkEndpoint }[];
   concepts: CrossStackConcept[];
   summary: {
     catalogCount: number;
@@ -65,7 +76,7 @@ export type CrossStackOntology = {
 type OntologyDataset = { id: string; alias: string; title: string; layer: LayerId };
 
 export type OntologySnapshotInput = Pick<CatalogSnapshot, 'id' | 'catalogId' | 'title' | 'audience' | 'identity'> & {
-  catalog: Pick<CatalogSnapshot['catalog'], 'id' | 'concepts' | 'imports'> & {
+  catalog: Pick<CatalogSnapshot['catalog'], 'id' | 'audience' | 'concepts' | 'imports'> & {
     datasets: OntologyDataset[];
   };
   disclosedPaths?: Record<string, unknown>;
@@ -127,6 +138,7 @@ export function projectSnapshotForOntology(
     identity: snap.identity,
     catalog: {
       id: snap.catalog.id,
+      audience: snap.catalog.audience,
       imports: snap.catalog.imports,
       concepts: snap.catalog.concepts,
       datasets: snap.catalog.datasets.map((dataset) => {
@@ -221,6 +233,26 @@ export function buildCrossStackOntology(
     return [snap, datasetByRef] as const;
   }));
   const grants = new Map(snapshots.filter((snap) => snap.audience === 'public').map((snap) => [snap, grantedPaths(snap, check)]));
+
+  // A viewer link does not change the publisher's list of catalog imports.
+  function endpoint({ pin, dataset, paths, when }: (typeof viewerLinks)[number]['source']) {
+    const snap = snapshots.find((candidate) => matchesCatalogPin(pin, candidate));
+    if (!snap) return;
+    const ds = datasets.get(snap)?.get(dataset);
+    const allowed = grants.get(snap)?.get(dataset);
+    const keys = [...paths, ...whenClauses(when).map(({ field }) => [{ field }])];
+    if (!ds || !keys.every((path) => allowed?.has(JSON.stringify(path)))) return;
+    return { catalogId: snap.id, catalogSha256: snap.identity.catalogSha256, dataset, title: ds.title };
+  }
+  const links = viewerLinks.flatMap((link) => {
+    check();
+    const source = endpoint(link.source);
+    const target = endpoint(link.target);
+    if (!source || !target) return [];
+    const entry = { id: link.id, source, target };
+    charge(entry);
+    return [entry];
+  });
 
   for (const snap of snapshots) {
     for (const [peerAlias, imp] of Object.entries(snap.catalog.imports ?? {})) {
@@ -389,6 +421,7 @@ export function buildCrossStackOntology(
 
   return {
     catalogs,
+    ...(links.length && { viewerLinks: links }),
     imports: checkedSort(imports,
       (a, b) =>
         a.fromCatalogId.localeCompare(b.fromCatalogId) ||
@@ -454,8 +487,11 @@ export function filterCrossStackOntology(
   });
 
   return {
-    catalogs: ontology.catalogs,
-    imports: ontology.imports,
+    ...ontology,
+    ...(ontology.viewerLinks && targetCatalogIds && {
+      viewerLinks: ontology.viewerLinks.filter(({ source, target }) =>
+        targetCatalogIds.has(source.catalogId) || targetCatalogIds.has(target.catalogId)),
+    }),
     concepts: filtered,
     summary: {
       catalogCount: ontology.catalogs.length,
