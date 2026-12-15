@@ -403,6 +403,7 @@ test('single-URL multi-collection search supports SpicyEntities single search, c
         JSON.stringify({
           collection: wire.collection,
           configVersion: wire.configVersion,
+          request: wire.request,
           facets: {},
         }),
       );
@@ -827,6 +828,7 @@ test('per-source searchCollection routes Scope switching, facets, record inspect
             res.end(
               JSON.stringify({
                 collection: 'fcc_filings',
+                request: body.request,
                 field: body.field,
                 configVersion: cvFcc,
                 values: [{ value: '17-108', count: 12 }],
@@ -839,6 +841,7 @@ test('per-source searchCollection routes Scope switching, facets, record inspect
           res.end(
             JSON.stringify({
               collection: 'state_comments',
+              request: body.request,
               field: body.field,
               configVersion: cvSc,
               values: [{ value: 'CA', count: 7 }],

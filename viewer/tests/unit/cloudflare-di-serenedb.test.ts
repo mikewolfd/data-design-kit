@@ -278,6 +278,7 @@ test('SereneDbSearchClient handles remote Droplet HTTPS + CF-Access headers, 409
           JSON.stringify({
             configVersion: '2'.repeat(64),
             hasMore: false,
+            request: JSON.parse(String(init?.body)),
             results: [
               {
                 id: 'legislative--bills:119:hr-42',
@@ -423,12 +424,13 @@ test('/api/search, /api/iceberg/v1/*, and MCP catalog_search work end-to-end via
         { id: 'watershed', prefix: 'watershed', lockSha256: lockSha, searchSourceMap: { stations: 'stations' } },
       ]),
     },
-    fetchImpl: async (input) => String(input).endsWith('/v1/catalogs')
+    fetchImpl: async (input, init) => String(input).endsWith('/v1/catalogs')
       ? Response.json(wireMetadata({ configVersion: '9'.repeat(64), dateFields: [{ name: 'published', column: 'code' }] }))
       : new Response(
         JSON.stringify({
           configVersion: '9'.repeat(64),
           hasMore: false,
+          request: JSON.parse(String(init?.body)),
           results: [],
         }),
         { status: 200, headers: { 'content-type': 'application/json' } },
@@ -949,6 +951,7 @@ test('Wave 1 & 2 search/facets hardening, identity PK decode, and MCP catalog_on
           JSON.stringify({
             configVersion: capturedSearchWire.configVersion,
             hasMore: false,
+            request: capturedSearchWire,
             results: [
               {
                 source_id: 'archive-documents',
@@ -970,6 +973,7 @@ test('Wave 1 & 2 search/facets hardening, identity PK decode, and MCP catalog_on
         return new Response(
           JSON.stringify({
             field: capturedFacetWire.field,
+            request: capturedFacetWire.request,
             values: [{ value: 'st-42', count: 7 }],
             missingCount: 1,
             hasMore: false,
@@ -1261,6 +1265,7 @@ test('SereneDB disclosure blocks withheld backing columns, redacts passage_url, 
           return new Response(
             JSON.stringify({
               field: 'station_name',
+              request: body.request,
               values: [],
               missingCount: null,
               countsUnavailable: true,
@@ -1273,6 +1278,7 @@ test('SereneDB disclosure blocks withheld backing columns, redacts passage_url, 
         return new Response(
           JSON.stringify({
             field: body.field,
+            request: body.request,
             values: [{ value: 'A1', count: 3 }],
             missingCount: 0,
             hasMore: false,
@@ -1286,6 +1292,7 @@ test('SereneDB disclosure blocks withheld backing columns, redacts passage_url, 
           JSON.stringify({
             configVersion: '2'.repeat(64),
             hasMore: false,
+            request: JSON.parse(String(init?.body)),
             results: [
               {
                 id: 'stations:A1',
@@ -1542,7 +1549,7 @@ test('public SereneDB hits and records disclose mapped roles, exact nested paths
   const calls: string[] = [];
   const client = new SereneDbSearchClient({
     baseUrl: 'https://search.example',
-    fetchImpl: async (input) => {
+    fetchImpl: async (input, init) => {
       const url = new URL(String(input));
       calls.push(url.pathname);
       if (url.pathname === '/v1/catalogs') return Response.json(wireMetadata({
@@ -1557,6 +1564,7 @@ test('public SereneDB hits and records disclose mapped roles, exact nested paths
       }
       return Response.json({
         configVersion: 'a'.repeat(64),
+        request: JSON.parse(String(init?.body)),
         results: ['primary', 'sibling'].map((source_id) => ({
           ...raw, source_id,
           facets: { place_name: ['safe'], hidden_alias: 'hidden' },
@@ -1691,6 +1699,7 @@ test('SereneDB facets prioritize date descriptors, cap fan-out, and spend one ti
         now++;
         return Response.json({
           configVersion,
+          request: parsed.request,
           facets: Object.fromEntries(fields.map((f: string) => [f, { values: [{ value: 'R' }], missingCount: 0, hasMore: false }])),
         });
       }
@@ -1698,7 +1707,7 @@ test('SereneDB facets prioritize date descriptors, cap fan-out, and spend one ti
       now++;
       return catalogs === 1
         ? Response.json({ configVersion: '2'.padStart(64, '0') })
-        : Response.json({ configVersion, values: [{ value: 'R' }] });
+        : Response.json({ field, request: parsed.request, configVersion, values: [{ value: 'R' }] });
     },
   });
   const snapshot = roundThreeSearchSnapshot();
@@ -1741,7 +1750,7 @@ test('public writer output withholds incomplete native keys, IDs, and citation U
       if (pathname === '/v1/catalogs') return Response.json(wireMetadata({ configVersion, preparedFields: { url: 'source_url', text: ['note'] } }));
       if (pathname === '/v1/record') return Response.json({ ...native, configVersion, record: { id: 12, note: 'Public note' } });
       assert.equal(JSON.parse(String(init?.body)).source_id, 'archive_');
-      return Response.json({ configVersion, results: [native, { ...native, source_id: 'sibling' }] });
+      return Response.json({ request: JSON.parse(String(init?.body)), configVersion, results: [native, { ...native, source_id: 'sibling' }] });
     },
   });
   const { results } = await client.search({ dataset: 'observations' }, { snapshot }) as any;
@@ -1786,9 +1795,15 @@ test('native array facet and expansion columns require element grants while scal
   });
   const client = new SereneDbSearchClient({
     baseUrl: 'https://search.example',
-    fetchImpl: async (url) => String(url).endsWith('/v1/catalogs') ? Response.json(metadata)
-      : Response.json({ configVersion: metadata.configVersion, values: [{ value: 'one' }],
-        results: [{ source_id: 'primary', facets: { tag: ['one'], office: ['SENATE'] } }] }),
+    fetchImpl: async (url, init) => {
+      if (String(url).endsWith('/v1/catalogs')) return Response.json(metadata);
+      const wire = JSON.parse(String(init?.body));
+      return Response.json({
+        field: wire.field, request: wire.request ?? wire, configVersion: metadata.configVersion,
+        values: [{ value: 'one' }],
+        results: [{ source_id: 'primary', facets: { tag: ['one'], office: ['SENATE'] } }],
+      });
+    },
   });
   // Array column without {each: true} is stripped, while whole-column disclosed scalar 'office' survives!
   assert.deepEqual((await client.search({ dataset: 'docs' }, { snapshot }) as any).results[0].facets, { office: ['SENATE'] });
@@ -1826,7 +1841,7 @@ test('SereneDB exact wire names, authorized recency and ordered rowIdentity gove
         preparedFields: { date_default: dateDefault, url: 'label', text: ['body'] },
       }));
       posts.push(JSON.parse(String(init?.body)));
-      return Response.json({ configVersion, results: [{
+      return Response.json({ request: posts.at(-1), configVersion, results: [{
         source_id: 'primary', id: 'primary:label:part', member_key: 'label:part',
         source_url: 'https://example.com/file.pdf',
         passage_url: '/passage?id=primary%3Alabel%3Apart',
@@ -1950,8 +1965,8 @@ async function mountWriterCatalog(
       DDK_CATALOG_REGISTRATIONS: JSON.stringify([registration]),
       DDK_SERENEDB_URL: 'https://search.example',
     },
-    fetchImpl: async (url) => String(url).endsWith('/v1/catalogs')
-      ? Response.json(wireMetadata()) : Response.json({ configVersion: 'a'.repeat(64), results: [] }),
+    fetchImpl: async (url, init) => String(url).endsWith('/v1/catalogs')
+      ? Response.json(wireMetadata()) : Response.json({ request: JSON.parse(String(init?.body)), configVersion: 'a'.repeat(64), results: [] }),
   });
   return { bucket, registration, ...container };
 }
@@ -2108,9 +2123,9 @@ test('restricted search keeps granted identity and URL without page metadata', a
     };
     const client = new SereneDbSearchClient({
       baseUrl: 'https://search.example',
-      fetchImpl: async (url) => String(url).endsWith('/v1/catalogs')
+      fetchImpl: async (url, init) => String(url).endsWith('/v1/catalogs')
         ? Response.json(wireMetadata({ preparedFields: { url: 'source_url', text: ['note'] } }))
-        : Response.json({ configVersion: 'a'.repeat(64), results: [raw] }),
+        : Response.json({ request: JSON.parse(String(init?.body)), configVersion: 'a'.repeat(64), results: [raw] }),
     });
     const { results: [hit] } = await client.search({}, { snapshot }) as any;
     assert.equal(hit.snippet.text, 'Public note');
@@ -2118,7 +2133,10 @@ test('restricted search keeps granted identity and URL without page metadata', a
     assert.equal(Object.hasOwn(hit, 'source_url'), urlDisclosed);
     assert.equal(Object.hasOwn(hit, 'listed_on'), false);
     assert.deepEqual(hit.locator.primaryKey, keyDisclosed ? { id: 12, station_code: 'private-station' } : undefined);
-    for (const name of ['score', 'page', 'page_end', 'page_url', 'page_end_url', 'passage_url']) {
+    // The response confirms the restricted search fields, so its score is now verified.
+    assert.equal(hit.score, raw.score);
+    assert.equal(Object.hasOwn(hit.snippet, 'score'), false);
+    for (const name of ['page', 'page_end', 'page_url', 'page_end_url', 'passage_url']) {
       assert.equal(Object.hasOwn(hit, name), false, name);
       assert.equal(Object.hasOwn(hit.snippet, name), false, `snippet.${name}`);
     }
@@ -2141,9 +2159,9 @@ test('restricted corpus snippets and native member keys follow source evidence',
   let key = 'member_key';
   const client = new SereneDbSearchClient({
     baseUrl: 'https://search.example',
-    fetchImpl: async (url) => String(url).endsWith('/v1/catalogs')
+    fetchImpl: async (url, init) => String(url).endsWith('/v1/catalogs')
       ? Response.json(wireMetadata({ preparedFields: { key, url: 'source_url', date_default: null } }))
-      : Response.json({ configVersion: 'a'.repeat(64), results: [raw] }),
+      : Response.json({ request: JSON.parse(String(init?.body)), configVersion: 'a'.repeat(64), results: [raw] }),
   });
   async function hit() {
     const { results: [result] } = await client.search({}, { snapshot }) as any;
@@ -2191,9 +2209,9 @@ test('search date predicates and display require an explicit default-date descri
   const snapshot = roundThreeSearchSnapshot();
   const client = new SereneDbSearchClient({
     baseUrl: 'https://search.example',
-    fetchImpl: async (url) => String(url).endsWith('/v1/catalogs')
+    fetchImpl: async (url, init) => String(url).endsWith('/v1/catalogs')
       ? Response.json(wireMetadata({ dateFields: [{ name: 'publication_date', column: 'shown_date' }] }))
-      : Response.json({ configVersion: 'a'.repeat(64), results: [{ source_id: 'primary', publication_date: '2000-01-01' }] }),
+      : Response.json({ request: JSON.parse(String(init?.body)), configVersion: 'a'.repeat(64), results: [{ source_id: 'primary', publication_date: '2000-01-01' }] }),
   });
   for (const args of [{ date_from: '2000-01-01' }, { date_to: '2000-01-01' }, { sort: 'recency' }]) {
     await assert.rejects(client.search({ dataset: 'docs', ...args }, { snapshot }), { code: 'invalid_search_request' });
@@ -2474,7 +2492,7 @@ test('public record lookup parses large integer values losslessly and admits a n
       }));
       if (path === '/v1/search') {
         assert.equal(JSON.parse(String(init?.body)).date_field, 'document_date');
-        return Response.json({ configVersion: revision, results: [] });
+        return Response.json({ request: JSON.parse(String(init?.body)), configVersion: revision, results: [] });
       }
       assert.equal(new URL(String(url)).searchParams.get('configVersion'), revision);
       return new Response(`{"source_id":"primary","id":"primary:secret","member_key":"secret","configVersion":"${revision}","record":{"id":"business","count":9007199254740993,"body":"indexed private text"}}`);
@@ -2710,7 +2728,7 @@ test('keyEncoding="at" and sourceUrlField validate, merge, decode compound locat
   const revision = 'b'.repeat(64);
   const client = new SereneDbSearchClient({
     baseUrl: 'https://search.example',
-    fetchImpl: async (input) => {
+    fetchImpl: async (input, init) => {
       if (new URL(String(input)).pathname === '/v1/catalogs') {
         return Response.json(wireMetadata({
           configVersion: revision,
@@ -2720,6 +2738,7 @@ test('keyEncoding="at" and sourceUrlField validate, merge, decode compound locat
       }
       return Response.json({
         configVersion: revision,
+        request: JSON.parse(String(init?.body)),
         results: [{
           id: 'federal_register_bodies:2026-24227@2026-11-30',
           source_id: 'federal_register_bodies',

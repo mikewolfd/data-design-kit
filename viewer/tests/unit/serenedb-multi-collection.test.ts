@@ -513,6 +513,7 @@ test('batch POST /v1/facets cuts subrequests to 1 and falls back to single-field
           return Response.json({
             collection: wire.collection,
             configVersion: cv,
+            request: wire.request,
             facets: {
               agency_code: { values: [{ value: 'EPA', count: 12 }], missingCount: 1, hasMore: false, after: null },
               cited_reference: { values: [{ value: 'usc_section:42:1395', count: 5 }], missingCount: 0, hasMore: false, after: null },
@@ -522,6 +523,7 @@ test('batch POST /v1/facets cuts subrequests to 1 and falls back to single-field
         }
         return Response.json({
           collection: wire.collection,
+          request: wire.request,
           field: wire.field,
           configVersion: cv,
           values: wire.field === 'agency_code' ? [{ value: 'EPA', count: 12 }] : [{ value: 'usc_section:42:1395', count: 5 }],
@@ -1751,6 +1753,7 @@ test('ddk-x17g: mixed-collection catalog routes single-catalog search, facets, r
         if (wire.collection === 'fcc_filings') {
           return Response.json({
             collection: 'fcc_filings',
+            request: wire.request,
             field: wire.field,
             configVersion: fccRev,
             values: [{ value: '17-108', count: 12 }],
@@ -1760,6 +1763,7 @@ test('ddk-x17g: mixed-collection catalog routes single-catalog search, facets, r
         }
         return Response.json({
           collection: 'state_comments',
+          request: wire.request,
           field: wire.field,
           configVersion: cvSc,
           values: [{ value: 'CA', count: 7 }],
