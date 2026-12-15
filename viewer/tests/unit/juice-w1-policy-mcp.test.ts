@@ -19,7 +19,7 @@ import {
   decodeSereneDbMemberKey,
   fuseBranchSearchResults,
   getAllowed,
-  isInterpretedResponseDisclosed,
+  isSearchResponseDisclosed,
   sanitizeSearchRecord,
   scopedCatalogMetadata,
   searchFieldScopesMatch,
@@ -308,7 +308,7 @@ test('Req 1: scalar filter/identifier/citation_roles columns survive getAllowed(
   // End-to-end: bill_sections keeps pkDisclosed=true (version_code was NOT deleted!)
   const client = new SereneDbSearchClient({
     baseUrl: 'https://spicyengine.example.org',
-    fetchImpl: async (input) => {
+    fetchImpl: async (input, init) => {
       const url = new URL(String(input));
       if (url.pathname === '/v1/catalogs') {
         const col = url.searchParams.get('collection');
@@ -317,6 +317,7 @@ test('Req 1: scalar filter/identifier/citation_roles columns survive getAllowed(
       return Response.json({
         collection: 'bill_sections',
         configVersion: cv,
+        request: JSON.parse(String(init?.body)),
         results: [
           {
             collection: 'bill_sections',
@@ -482,6 +483,7 @@ test('Req 2: derivedFieldSources validation, merge, runtime disclosure across fi
         return Response.json({
           collection: 'legislation',
           configVersion: cv,
+          request: JSON.parse(String(init?.body)).request,
           facets: {
             document_type: { values: [{ value: 'hr', count: 10 }], missingCount: 0, hasMore: false },
             cited_reference: { values: [{ value: 'usc_section:42-7401', count: 3 }], missingCount: 0, hasMore: false },
@@ -1287,7 +1289,7 @@ test('Phase 3 B1 + B2 + W2: include_cited_reference gating, federated /v1/search
     },
   });
 
-  // 1) Unit checks on searchFieldScopesMatch & isInterpretedResponseDisclosed
+  // 1) Unit checks on searchFieldScopesMatch & isSearchResponseDisclosed
   assert.equal(
     searchFieldScopesMatch(
       { text: ['body'], include_title: true, include_identifiers: false },
@@ -1309,7 +1311,7 @@ test('Phase 3 B1 + B2 + W2: include_cited_reference gating, federated /v1/search
     preparedFields: { key: 'member_key', title: 'title', url: null, identifiers: null, text: ['body'], date_default: null },
   });
   assert.equal(
-    isInterpretedResponseDisclosed(
+    isSearchResponseDisclosed(
       {
         query: 'test',
         member_key: 'secret-pk',
@@ -1439,6 +1441,7 @@ test('Phase 3 B5 + W5: 56-source heterogeneous collection uses 1 HTTP request vi
     searchSourceMap: sourceMap56,
   });
 
+  let widenBySource = false;
   let rejectBySource400 = false;
   const searchCalls: any[] = [];
   const client56 = new SereneDbSearchClient({
@@ -1457,6 +1460,7 @@ test('Phase 3 B5 + W5: 56-source heterogeneous collection uses 1 HTTP request vi
       if (rejectBySource400 && wire.collection_scopes?.accountability_disclosures?.search_fields?.by_source) {
         return Response.json({ error: 'Unknown search_fields key: by_source' }, { status: 400 });
       }
+      if (widenBySource) wire.collection_scopes.accountability_disclosures.search_fields.by_source.src_00.text.push('summary');
       return Response.json({
         collections: wire.collections,
         skippedCollections: [],
@@ -1481,6 +1485,9 @@ test('Phase 3 B5 + W5: 56-source heterogeneous collection uses 1 HTTP request vi
   assert.deepEqual(bySrc56.src_00.text, ['body']);
   assert.deepEqual(bySrc56.src_01.text, ['summary']);
   assert.equal(res56.results.length, 2);
+  widenBySource = true;
+  await assert.rejects(client56.search({ query: 'disclosure' }, { snapshot: snap56 }), { code: 'search_error', status: 502 });
+  widenBySource = false;
 
   // 2) Legacy 400 on 56 sources (> MAX_LEGACY_PER_SOURCE_FALLBACK = 8) MUST NOT explode into 56 subrequests!
   rejectBySource400 = true;
@@ -1498,6 +1505,7 @@ test('Phase 3 B5 + W5: 56-source heterogeneous collection uses 1 HTTP request vi
     datasets: datasets56.slice(0, 2),
     searchSourceMap: { src_00: sourceMap56.src_00, src_01: sourceMap56.src_01 },
   });
+  let dropBranchScope = false;
   const legacyCalls: any[] = [];
   const legacyClient = new SereneDbSearchClient({
     baseUrl: 'https://spicyengine.example.org',
@@ -1515,6 +1523,7 @@ test('Phase 3 B5 + W5: 56-source heterogeneous collection uses 1 HTTP request vi
       if (wire.collection_scopes?.small_col?.search_fields?.by_source) {
         return Response.json({ error: 'Unknown search_fields key: by_source' }, { status: 400 });
       }
+      if (dropBranchScope && wire.source_id === 'src_01') delete wire.search_fields;
       return Response.json({
         collection: 'small_col',
         configVersion: cv,
@@ -1529,6 +1538,8 @@ test('Phase 3 B5 + W5: 56-source heterogeneous collection uses 1 HTTP request vi
   const fallbackRes = (await legacyClient.search({ query: 'disclosure' }, { snapshot: snap2 })) as any;
   assert.equal(legacyCalls.length, 3, '1 rejected by_source + 2 per-source legacy fallback calls');
   assert.equal(fallbackRes.results.length, 2);
+  dropBranchScope = true;
+  await assert.rejects(legacyClient.search({ query: 'disclosure' }, { snapshot: snap2 }), { code: 'search_error', status: 502 });
 
   // 4) W5 fuseBranchSearchResults tie-breaking: prefers hasTitle, then branch-normalized scoreDom over raw score!
   const fused = fuseBranchSearchResults(
@@ -1637,4 +1648,167 @@ test('Phase 3 W1 + W2 + W3: SearchPanel defaults matching to auto, withheld outp
     ),
     { uei: 'ABC123456789', part: '' },
   );
+});
+
+test('restricted search and facet counts require the executed source and field scope on every route', async () => {
+  const collection = 'buildings';
+  const configVersion = 'a'.repeat(64);
+  const snapshot = makeSnapshot({
+    id: 'listings', searchCollection: collection,
+    datasets: [{
+      alias: 'leases', props: ['title', 'city', 'agency', 'zip'].map(name => ({ name })),
+      disclosedPaths: ['title', 'city', 'agency'].map(field => [{ field }]),
+    }],
+    searchSourceMap: { sites: { dataset: 'leases', snippetSourceFields: { body: ['zip'] } } },
+  });
+  const scope = { source_id: 'sites', search_fields: { text: [] as string[], include_title: true, include_identifiers: false } };
+  const meta = makeMeta(collection, configVersion, {
+    queryPlanner: 'spicysearch', filterFields: ['agency', 'city'].map(name => ({ name, column: name })),
+  });
+  const calls: string[] = [];
+  let mode = 'exact';
+  const client = new SereneDbSearchClient({
+    baseUrl: 'https://search.invalid',
+    fetchImpl: async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/v1/catalogs') return Response.json(meta);
+      calls.push(path);
+      const wire = JSON.parse(String(init?.body));
+      const sent = wire.request ?? wire.collection_scopes?.buildings ?? wire;
+      assert.deepEqual(sent.search_fields, scope.search_fields);
+      assert.equal(sent.source_id, scope.source_id);
+      const observed = structuredClone(scope);
+      if (mode === 'widen' || path.endsWith('/interpreted')) observed.search_fields.text = ['body'];
+      if (mode === 'swap') observed.source_id = 'other';
+      const reported = wire.collection_scopes ? { collection_scopes: { buildings: observed } } : observed;
+      const base = {
+        configVersion, collection, hasMore: true,
+        ...(mode === 'missing' ? {} : { request: reported }),
+        ...(mode === 'effective' ? { effective_request: {} } : {}),
+      };
+      if (wire.collection_scopes) return Response.json({ ...base, configVersions: { buildings: configVersion }, results: [] });
+      const values = [{ value: 'Example', count: 7 }];
+      if (wire.fields) return Response.json({ ...base, facets: { agency: { field: 'agency', values }, city: { field: 'city', values } } });
+      if (wire.field) return Response.json({ ...base, field: wire.field, values });
+      return Response.json({ ...base, results: [{ collection, source_id: 'sites', member_key: '1', title: 'Example' }] });
+    },
+  });
+  const query = '00123';
+  const literal = { query, searchMode: 'literal' as const };
+  const routes = [
+    () => client.search(literal, { snapshot }),
+    () => client.search({ query }, { snapshot }),
+    () => client.searchAll(literal, { snapshots: [snapshot] }),
+    () => client.searchAll({ ...literal, collection }, { snapshots: [snapshot] }),
+    () => client.facets({ query, field: 'agency' }, { snapshot }),
+    () => client.facets({ query }, { snapshot }),
+  ];
+  const [direct, fallback, , , single, batch] = await Promise.all(routes.map(run => run()));
+  assert.deepEqual((direct!.results as any[]).map(hit => hit.title), ['Example']);
+  assert.deepEqual(fallback!.results, direct!.results);
+  assert.equal(calls.filter(path => path.endsWith('/interpreted')).length, 1);
+  assert.equal(calls.filter(path => path.endsWith('/search')).length, 4);
+  assert.deepEqual(single!.values, [{ value: 'Example', count: 7 }]);
+  assert.deepEqual((batch!.facets as any).agency, single!.values);
+  for (mode of ['widen', 'missing', 'swap', 'effective']) {
+    for (const run of routes) await assert.rejects(run, { code: 'search_error', status: 502 }, mode);
+  }
+});
+
+test('equal field grants still restrict ranking to the listed sources, including joined catalogs', async () => {
+  const collection = 'sites';
+  const cv = 'b'.repeat(64);
+  const fields = { text: [], include_title: true, include_identifiers: false };
+  const makeSites = (id: string, names: string[]) => makeSnapshot({
+    id, searchCollection: collection,
+    datasets: names.map(alias => ({ alias, props: [{ name: 'title' }], disclosedPaths: [[{ field: 'title' }]] })),
+    searchSourceMap: Object.fromEntries(names.map(dataset => [dataset, { dataset }])),
+  });
+  const calls: any[] = [];
+  let mode = 'exact';
+  const client = new SereneDbSearchClient({
+    baseUrl: 'https://search.invalid',
+    fetchImpl: async (input, init) => {
+      if (new URL(String(input)).pathname === '/v1/catalogs') return Response.json(makeMeta(collection, cv));
+      const wire = JSON.parse(String(init?.body));
+      calls.push(wire);
+      const scope = wire.collection_scopes?.sites ?? wire;
+      const unbounded = !scope.source_id && !scope.search_fields?.by_source;
+      if (mode === 'injected') scope.source_id = 'other';
+      const source_id = unbounded ? 'other' : 'first';
+      return Response.json({
+        collection, configVersion: cv, configVersions: wire.configVersions, request: wire,
+        ...(mode === 'extra' ? { collections: [collection, 'another'] } : {}),
+        results: [{ source_id, collection: mode === 'wrong-hit' ? 'another' : collection, title: 'Visible', score: '1.5', branch_rank: 1, rrf_score: '0.016' }],
+        hasMore: unbounded,
+      });
+    },
+  });
+  const pair = makeSites('both', ['first', 'second']);
+  const first = makeSites('one', ['first']);
+  const second = makeSites('two', ['second']);
+  for (const snapshots of [[pair], [first, second]]) {
+    for (const direct of [false, true]) {
+      const result = await client.searchAll({ query: 'site', ...(direct ? { collection } : {}) }, { snapshots });
+      const wire = calls.at(-1);
+      assert.deepEqual((direct ? wire : wire.collection_scopes.sites).search_fields, {
+        by_source: { first: fields, second: fields },
+      });
+      assert.equal(result.hasMore, false);
+      const [hit] = result.results as any[];
+      assert.equal(hit.title, 'Visible');
+      assert.equal(hit.score, '1.5');
+      assert.equal(hit.rrf_score, '0.016');
+      assert.equal(hit.branch_rank, 1);
+    }
+  }
+  for (mode of ['injected', 'extra']) {
+    await assert.rejects(client.searchAll({ query: 'site' }, { snapshots: [pair] }), { code: 'search_error', status: 502 });
+  }
+  mode = 'wrong-hit';
+  await assert.rejects(client.search({ query: 'site' }, { snapshot: first }), { code: 'search_error', status: 502 });
+  await assert.rejects(client.searchAll({ query: 'site', collection }, { snapshots: [pair] }),
+    { code: 'search_error', status: 502 });
+  mode = 'exact';
+  const names = Array.from({ length: 129 }, (_, i) => 'site_' + i);
+  const max = makeSites('max', names.slice(0, 128));
+  calls.length = 0;
+  await client.search({ query: 'site' }, { snapshot: max });
+  assert.equal(calls.length, 1);
+  assert.equal(Object.keys(calls[0].collection_scopes.sites.search_fields.by_source).length, 128);
+  for (const snapshots of [[makeSites('large', names)], [max, first]]) {
+    await assert.rejects(client.searchAll({ query: 'site' }, { snapshots }), { code: 'invalid_search_request', status: 400 });
+  }
+  assert.equal(calls.length, 1);
+  await assert.rejects(client.searchAll({ query: '界'.repeat(22000) }, { snapshots: [pair] }),
+    { code: 'invalid_search_request', status: 400 });
+  assert.equal(calls.length, 1);
+});
+
+test('legacy source fallback preserves skipped collections and verification limits across pages', async () => {
+  const cv = 'd'.repeat(64);
+  const snapshot = (id: string, names: string[]) => makeSnapshot({
+    id, searchCollection: id,
+    datasets: names.map(alias => ({ alias, props: [{ name: 'title' }], disclosedPaths: [[{ field: 'title' }]] })),
+    searchSourceMap: Object.fromEntries(names.map(dataset => [dataset, { dataset }])),
+  });
+  const client = new SereneDbSearchClient({
+    baseUrl: 'https://search.invalid',
+    fetchImpl: async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/catalogs') return Response.json(makeMeta(url.searchParams.get('collection') ?? 'alpha', cv));
+      const wire = JSON.parse(String(init?.body));
+      if (wire.collection_scopes?.sites) return Response.json({ error: 'Unsupported by_source' }, { status: 400 });
+      if (wire.collection) return Response.json({ collection: wire.collection, configVersion: cv, request: wire, results: [] });
+      return Response.json({
+        request: wire, configVersions: wire.configVersions,
+        skippedCollections: wire.page === 1 ? [{ collection: 'alpha', reason: 'branch_timeout' }] : [],
+        results: [], hasMore: wire.page === 1, verificationLimitReached: wire.page === 1,
+      });
+    },
+  });
+  const snapshots = [snapshot('sites', ['one', 'two']), snapshot('alpha', ['a']), snapshot('beta', ['b'])];
+  const result = await client.searchAll({ query: 'site', page: 2, limit: 50 }, { snapshots });
+  assert.deepEqual(result.skippedCatalogs, [{ catalogId: 'alpha', collection: 'alpha', reason: 'branch_timeout' }]);
+  assert.equal(result.verificationLimitReached, true);
 });

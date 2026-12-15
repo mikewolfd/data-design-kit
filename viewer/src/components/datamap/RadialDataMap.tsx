@@ -646,7 +646,7 @@ export function RadialDataMap({
               type="button"
               className={cls}
               aria-pressed={isCenter}
-              aria-label={`${node.title}, ${meta.shortLabel}, ${node.fieldCount} columns`}
+              aria-description={`${meta.shortLabel}, ${node.fieldCount} columns`}
               style={{
                 left: `${p.x.toFixed(1)}px`,
                 top: `${p.y.toFixed(1)}px`,
