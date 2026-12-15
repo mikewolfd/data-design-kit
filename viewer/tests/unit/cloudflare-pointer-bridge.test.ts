@@ -41,6 +41,7 @@ async function buildPointerBundleFixtures(
   title: string,
   catalogIdSuffix: string,
   reportPadding = 0,
+  configure?: (catalog: any) => void,
 ): Promise<PointerBundleFixtures> {
   const wsDir = resolve(VIEWER_ROOT, 'fixtures/watershed');
   const catalogDoc = JSON.parse(readFileSync(resolve(wsDir, 'catalog.ddk.json'), 'utf8'));
@@ -49,6 +50,7 @@ async function buildPointerBundleFixtures(
 
   catalogDoc.id = `${catalogDoc.id}:${catalogIdSuffix}`;
   catalogDoc.project = { ...(catalogDoc.project ?? {}), id: title };
+  configure?.(catalogDoc);
   const catalogBytes = utf8.encode(JSON.stringify(catalogDoc));
   const reportBytes = utf8.encode(JSON.stringify(reportDoc) + ' '.repeat(reportPadding));
   const catalogSha = await sha256HexWeb(catalogBytes);
@@ -1595,5 +1597,63 @@ test('workerd Snappy shim and throwing Astro v7 locals.runtime.env getter work s
     else process.env.DDK_CATALOG_REGISTRATIONS = prevRegs;
     if (prevTheme === undefined) delete process.env.DDK_VIEWER_THEME_JSON;
     else process.env.DDK_VIEWER_THEME_JSON = prevTheme;
+  }
+});
+
+test('edge follows only the registered public peer with the exact imported lock and identity', async () => {
+  const peer = await buildPointerBundleFixtures('peer', 'Reference data', 'peer');
+  for (const mismatch of ['none', 'lockSha256', 'id', 'audience']) {
+    const source = await buildPointerBundleFixtures('source', 'Observations', 'source', 0, (catalog) => {
+      catalog.imports = {
+        reference: {
+          id: 'urn:ddk-viewer:fixture:watershed:catalog:peer',
+          audience: 'public',
+          lockSha256: peer.lockSha,
+          ...(mismatch === 'none' ? {} : { [mismatch]: mismatch === 'audience' ? 'local' : '0'.repeat(64) }),
+        },
+      };
+      catalog.relationships[0].scope = 'version_pair';
+      catalog.relationships[0].target.catalog = 'reference';
+    });
+    const files = new Map([...source.files, ...peer.files]);
+    const store = new CloudflareR2ObjectStore({
+      publicBaseUrl: 'https://edge-r2.example.org',
+      fetchImpl: async (input) => {
+        const bytes = files.get(new URL(String(input)).pathname.slice(1));
+        return bytes ? new Response(bytes as unknown as BodyInit) : new Response(null, { status: 404 });
+      },
+    });
+    const service = new CloudflareEdgeCatalogService(store, [
+      { id: 'source', prefix: 'source/catalog', lockSha256: source.lockSha },
+      { id: 'reference', prefix: 'peer/catalog', lockSha256: peer.lockSha },
+    ]);
+    const calls: any[] = [];
+    service.read = async (req) => {
+      calls.push(req);
+      return { status: 'ok', rows: [{ code: 'S1' }], columns: ['code'], returned: 1 } as any;
+    };
+    const context = {
+      datasetId: 'urn:ddk-viewer:fixture:watershed:dataset:observations',
+      versionId: 'urn:ddk-viewer:fixture:watershed:observations:v1',
+      representationId: 'urn:ddk-viewer:fixture:watershed:observations:v1:json',
+    };
+    const result = await service.rowAction({
+      catalogId: 'source',
+      catalogSha256: source.catalogSha,
+      action: {
+        id: 'find-station', label: 'Find station', kind: 'follow_relationship', context,
+        relationshipId: 'urn:ddk-viewer:fixture:watershed:relationship:lookup',
+      },
+      row: { station_code: 'S1' },
+    });
+    if (mismatch === 'none') {
+      assert.equal(result.status, 'singular', result.refusalReason ?? 'Expected a single result');
+      assert.equal(calls[0].catalogId, 'reference');
+      assert.equal(calls[0].catalogSha256, peer.catalogSha);
+      assert.deepEqual(calls[0].filters, [{ column: 'code', op: 'eq', value: 'S1' }]);
+    } else {
+      assert.equal(result.refusalCode, 'ACTION-RELATIONSHIP-UNAVAILABLE', mismatch);
+      assert.equal(calls.length, 0);
+    }
   }
 });

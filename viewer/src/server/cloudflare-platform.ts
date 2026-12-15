@@ -987,6 +987,9 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     }
     const pin = typeof request.catalogSha256 === 'string' ? request.catalogSha256 : undefined;
     const { snapshot } = await this.loadBundle(request.catalogId, pin);
+    if (pin && pin !== snapshot.identity.catalogSha256) {
+      throw new EdgeViewerError('catalog_mismatch', 'Catalog SHA-256 mismatch.', 409);
+    }
     const row = request.row as ExactObject;
     const prepared = prepareRowAction({ action: request.action, row, context: request.context });
     if (prepared instanceof RowActionOutcome) return prepared;
@@ -997,7 +1000,24 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         refusalReason: 'Edge cannot run recipe queries. Use catalog_read with the target dataset and disclosed key filters.',
       });
     }
-    const outcome = await readRowAction(snapshot, prepared, row, (input) => this.read(input));
+    const resolvePeer = async (alias: string): Promise<CatalogSnapshot | undefined> => {
+      const declared = snapshot.catalog.imports?.[alias];
+      if (!declared) return undefined;
+      for (const reg of this.registrations.values()) {
+        // An alias is a routing hint only. A cold pointer may have no configured lock or ID.
+        const knownId = this.verifiedCatalogId(reg.id) ?? reg.catalogId;
+        if (reg.id !== alias && knownId !== declared.id && reg.lockSha256 !== declared.lockSha256) continue;
+        if (this.defaultAudience === 'public' && reg.audience === 'local') continue;
+        const peer = await this.snapshot(reg.id);
+        if (
+          peer.catalog.id === declared.id &&
+          peer.catalog.audience === declared.audience &&
+          peer.identity.lockSha256 === declared.lockSha256
+        ) return peer;
+      }
+      return undefined;
+    };
+    const outcome = await readRowAction(snapshot, prepared, row, (input) => this.read(input), resolvePeer);
     return outcome ?? new RowActionOutcome({
       status: 'refused',
       refusalCode: 'ACTION-KIND-UNSUPPORTED',
