@@ -18,6 +18,21 @@ metadata only. Following a link checks the current versions and grants again.
 Links with unavailable data, ambiguous versions or unsupported key paths may
 be absent. A working link can still have no matches for a given key.
 
+The SpicyGov deployment also declares [viewer links](deployments/spicygov.ts)
+for public catalogs released independently. Under **Ontology**, expand
+**Additional record links** and choose either dataset. For example, open
+SpicyRegs agency stats and follow an agency code to SpicyGov agency totals or
+to SpicyEntities. Congressional Tech members use Bioguide IDs. Identifier
+lookups check the entity kind and source system in both directions.
+
+Each declaration pins both registrations, catalog IDs, audiences and lock
+checksums. A changed lock disables the affected links. Before updating a pin,
+check both published schemas and the identifier namespaces, then follow a
+known record both ways. Verify that stale and wrong-namespace lookups return
+no records. The viewer lists these connections separately in
+`/api/ontology` under `viewerLinks`. The original catalog imports, offline
+exports and single-catalog reader stay unchanged.
+
 For MCP clients, call `catalog_browse` with a catalog and dataset. Pass the
 chosen `recordLinks.links` entry's `relationshipId`, `direction`,
 `targetCatalogId` and `targetCatalogSha256` to `catalog_row_action` with

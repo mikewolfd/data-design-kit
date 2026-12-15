@@ -1,3 +1,5 @@
+import { viewerLinks } from '../../deployments/spicygov';
+import { matchesCatalogPin } from '../lib/catalog-pin';
 import { titleOf } from '../lib/display';
 import { whenClauses } from '../domain/row-actions';
 import type { CatalogRelationship, CatalogSnapshot, RecordLink } from '../domain/types';
@@ -22,18 +24,6 @@ type Route = {
   target: CatalogSnapshot;
   nulls: string;
 };
-
-function bound(owner: CatalogSnapshot, alias: string, imported: CatalogSnapshot) {
-  const pin = owner.catalog.imports?.[alias];
-  return (
-    pin &&
-    pin.id === imported.catalog.id &&
-    pin.audience === imported.catalog.audience &&
-    pin.lockSha256 === imported.identity.lockSha256 &&
-    imported.audience === pin.audience &&
-    (owner.audience !== 'public' || pin.audience === 'public')
-  );
-}
 
 export function fields(endpoint: Endpoint) {
   return endpoint.paths.map((path) =>
@@ -74,30 +64,46 @@ export async function recordRoutes(
     const way = reverse ? 'reverse' : 'forward';
     const target = reverse ? owner : other;
     if ((direction !== undefined && direction !== way) || !accepts(target)) return;
+    function add(id: string, source: Endpoint, destination: Endpoint, nulls: string) {
+      const from = reverse ? destination : source;
+      const to = reverse ? source : destination;
+      if (!here(from) || !dataset(target, to.dataset)) return;
+      if (reverse && !direction && relationshipId && owner === other && here(source)) return;
+      routes.push({ relationshipId: id, direction: way, from, to, target, nulls });
+    }
     for (const r of owner.catalog.relationships) {
       if (!eligible(r) || !r.target.dataset || !r.target.paths) continue;
       if (owner !== other) {
-        if (
-          r.scope !== 'version_pair' ||
-          !r.target.catalog ||
-          !bound(owner, r.target.catalog, other)
-        )
-          continue;
+        const pin = r.target.catalog && owner.catalog.imports?.[r.target.catalog];
+        if (r.scope !== 'version_pair' || !pin || !matchesCatalogPin(pin, other)) continue;
+        if (owner.audience === 'public' && pin.audience !== 'public') continue;
       } else if (r.target.catalog) continue;
-      const from = reverse ? r.target : r.source;
-      const to = reverse ? r.source : r.target;
-      if (!here(from) || !dataset(target, to.dataset)) continue;
-      if (reverse && !direction && relationshipId && owner === other && here(r.source)) continue;
-      routes.push({ relationshipId: r.id, direction: way, from, to, target, nulls: r.nulls });
+      add(r.id, r.source, r.target, r.nulls);
+    }
+    if (owner === other) return;
+    for (const link of viewerLinks) {
+      if (relationshipId && link.id !== relationshipId) continue;
+      if (matchesCatalogPin(link.source.pin, owner) && matchesCatalogPin(link.target.pin, other))
+        add(link.id, link.source, link.target, 'skip');
     }
   }
 
   collect(current, current, false);
   collect(current, current, true);
   const local = current.catalog.relationships.find((r) => r.id === relationshipId);
+  const viewer =
+    relationshipId &&
+    viewerLinks.find(
+      (link) =>
+        link.id === relationshipId &&
+        matchesCatalogPin(link.source.pin, current) &&
+        here(link.source),
+    );
   const forward =
-    direction !== 'reverse' && (!relationshipId || (local?.target.catalog && here(local.source)));
-  const reverse = direction !== 'forward' && (!relationshipId || !local || direction === 'reverse');
+    direction !== 'reverse' &&
+    (!relationshipId || viewer || (local?.target.catalog && here(local.source)));
+  const reverse =
+    direction !== 'forward' && (!relationshipId || (!local && !viewer) || direction === 'reverse');
   if ((!forward && !reverse) || targetCatalogId === current.id)
     return { routes, incomplete: false };
 
@@ -106,9 +112,11 @@ export async function recordRoutes(
   const deadline = AbortSignal.timeout(LIMITS.deadlineMs);
   const bounded = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const listed = await store.list(bounded);
-  const forwardPin = local?.target.catalog
-    ? current.catalog.imports?.[local.target.catalog]
-    : undefined;
+  const forwardPin = viewer
+    ? viewer.target.pin
+    : local?.target.catalog
+      ? current.catalog.imports?.[local.target.catalog]
+      : undefined;
   const peers = listed.catalogs.filter(
     (entry) =>
       entry.id !== current.id &&
