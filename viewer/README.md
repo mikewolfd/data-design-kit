@@ -4,6 +4,27 @@ A data catalog for finding datasets, understanding their fields and limits, and 
 
 **November 13, 2026 generic viewer validation:** 124 unit tests and 74 browser tests passed with zero skips; type checking and build passed. [SpicyGov slice scope and evidence](../docs/verification.md#november-13-2026-spicygov-generic-viewer-slice) distinguish fresh native/HTTP checks from historical Commerce replay. The [earlier installed and viewer milestone](../docs/verification.md#november-13-2026-zero-skip-installed-and-viewer-checks) retains its original source and native identities. Work is tracked in the repository-root [.tickets](../.tickets/) store and [prioritized backlog](../docs/work-backlog.md); `tk` finds that store from this directory. Historical owner-guide details are being reconciled through the [current portable handoff](../.tickets/ddk-c7v1.md).
 
+## Follow a record in either direction
+
+In **Data**, select a record number and expand **Related records**. Choose a
+link to read matches inline. **Reverse** finds records that refer to the
+current row. Use the back button in the inspector to return to your starting
+record. Shared concepts alone do not create record links.
+
+DDK uses the original equality declaration and the ordered keys and conditions
+on both endpoints. Cross-catalog links require a registered peer with the
+declared catalog ID, audience and lock checksum. Discovery reads catalog
+metadata only. Following a link checks the current versions and grants again.
+Links with unavailable data, ambiguous versions or unsupported key paths may
+be absent. A working link can still have no matches for a given key.
+
+For MCP clients, call `catalog_browse` with a catalog and dataset. Pass the
+chosen `recordLinks.links` entry's `relationshipId`, `direction`,
+`targetCatalogId` and `targetCatalogSha256` to `catalog_row_action` with
+`action: "follow_relationship"`, the starting catalog and dataset, and
+the starting row. Use the returned records and the link's destination binding
+for the next step. The viewer shows up to 25 matches per lookup.
+
 ## Run locally
 
 ```sh

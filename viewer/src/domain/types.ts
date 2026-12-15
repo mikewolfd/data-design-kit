@@ -549,3 +549,17 @@ export type EvidenceResult = {
 export * from './source-gaps';
 export * from './row-actions';
 
+
+/** A navigable view of a declared equality relationship, never persisted. */
+export type RecordLink = {
+  relationshipId: string;
+  direction: 'forward' | 'reverse';
+  targetCatalogId: string;
+  targetCatalogSha256: string;
+  catalogTitle: string;
+  datasetTitle: string;
+  binding: ExactBinding;
+  sourceFields: string[];
+  targetFields: string[];
+  when?: RelationshipWhenDiscriminator;
+};

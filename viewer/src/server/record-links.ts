@@ -1,0 +1,202 @@
+import { titleOf } from '../lib/display';
+import { whenClauses } from '../domain/row-actions';
+import type { CatalogRelationship, CatalogSnapshot, RecordLink } from '../domain/types';
+import type { CatalogServicePort } from './ports';
+import { resolveCatalogDatasetBinding } from './read-binding';
+import { enforceReadDisclosure } from './read-disclosure';
+import { checkedReadBinding, fail, isHttpErrorLike, LIMITS } from './shared';
+
+type Store = Pick<CatalogServicePort, 'list' | 'snapshot'>;
+type Endpoint = CatalogRelationship['source'];
+type Selection = {
+  relationshipId?: string;
+  direction?: unknown;
+  targetCatalogId?: unknown;
+  targetCatalogSha256?: unknown;
+};
+type Route = {
+  relationshipId: string;
+  direction: 'forward' | 'reverse';
+  from: Endpoint;
+  to: Endpoint;
+  target: CatalogSnapshot;
+  nulls: string;
+};
+
+function bound(owner: CatalogSnapshot, alias: string, imported: CatalogSnapshot) {
+  const pin = owner.catalog.imports?.[alias];
+  return (
+    pin &&
+    pin.id === imported.catalog.id &&
+    pin.audience === imported.catalog.audience &&
+    pin.lockSha256 === imported.identity.lockSha256 &&
+    imported.audience === pin.audience &&
+    (owner.audience !== 'public' || pin.audience === 'public')
+  );
+}
+
+export function fields(endpoint: Endpoint) {
+  return endpoint.paths.map((path) =>
+    path.length === 1 && 'field' in path[0] ? path[0].field : undefined,
+  );
+}
+
+function dataset(snapshot: CatalogSnapshot, ref: string) {
+  return snapshot.catalog.datasets.find((d) => d.id === ref || d.alias === ref);
+}
+
+// Derive both directions from one declaration. Never add synthetic imports to
+// either published catalog, and never infer a join from a shared concept or name.
+export async function recordRoutes(
+  store: Store,
+  current: CatalogSnapshot,
+  datasetId: string,
+  select: Selection = {},
+  signal?: AbortSignal,
+) {
+  const routes: Route[] = [];
+  const { relationshipId, direction, targetCatalogId, targetCatalogSha256 } = select;
+  const accepts = (target: CatalogSnapshot) =>
+    (targetCatalogId === undefined || target.id === targetCatalogId) &&
+    (targetCatalogSha256 === undefined || target.identity.catalogSha256 === targetCatalogSha256);
+  const start = dataset(current, datasetId);
+  if (!start) fail('invalid_request', 'Choose a dataset in this catalog.');
+  const here = (endpoint: Endpoint) =>
+    start.id === endpoint.dataset || start.alias === endpoint.dataset;
+  const eligible = (r: CatalogRelationship) =>
+    (!relationshipId || r.id === relationshipId) &&
+    r.match === 'equal' &&
+    ['match', 'reject', 'skip'].includes(r.nulls) &&
+    !r.target.external &&
+    r.target.paths?.length &&
+    r.target.paths.length === r.source.paths.length;
+  function collect(owner: CatalogSnapshot, other: CatalogSnapshot, reverse: boolean) {
+    const way = reverse ? 'reverse' : 'forward';
+    const target = reverse ? owner : other;
+    if ((direction !== undefined && direction !== way) || !accepts(target)) return;
+    for (const r of owner.catalog.relationships) {
+      if (!eligible(r) || !r.target.dataset || !r.target.paths) continue;
+      if (owner !== other) {
+        if (
+          r.scope !== 'version_pair' ||
+          !r.target.catalog ||
+          !bound(owner, r.target.catalog, other)
+        )
+          continue;
+      } else if (r.target.catalog) continue;
+      const from = reverse ? r.target : r.source;
+      const to = reverse ? r.source : r.target;
+      if (!here(from) || !dataset(target, to.dataset)) continue;
+      if (reverse && !direction && relationshipId && owner === other && here(r.source)) continue;
+      routes.push({ relationshipId: r.id, direction: way, from, to, target, nulls: r.nulls });
+    }
+  }
+
+  collect(current, current, false);
+  collect(current, current, true);
+  const local = current.catalog.relationships.find((r) => r.id === relationshipId);
+  const forward =
+    direction !== 'reverse' && (!relationshipId || (local?.target.catalog && here(local.source)));
+  const reverse = direction !== 'forward' && (!relationshipId || !local || direction === 'reverse');
+  if ((!forward && !reverse) || targetCatalogId === current.id)
+    return { routes, incomplete: false };
+
+  // Loading all registrations is only necessary for discovery and unqualified
+  // reverse calls. A link chosen in the viewer already names its destination.
+  const deadline = AbortSignal.timeout(LIMITS.deadlineMs);
+  const bounded = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  const listed = await store.list(bounded);
+  const forwardPin = local?.target.catalog
+    ? current.catalog.imports?.[local.target.catalog]
+    : undefined;
+  const peers = listed.catalogs.filter(
+    (entry) =>
+      entry.id !== current.id &&
+      (reverse || !forwardPin || !entry.catalogId || entry.catalogId === forwardPin.id) &&
+      (current.audience !== 'public' || entry.audience !== 'local') &&
+      (targetCatalogId === undefined || entry.id === targetCatalogId),
+  );
+  let incomplete = peers.length > LIMITS.catalogs || (listed.unavailable?.length ?? 0) > 0;
+  for (const entry of peers.slice(0, LIMITS.catalogs)) {
+    signal?.throwIfAborted();
+    if (bounded.aborted) {
+      incomplete = true;
+      break;
+    }
+    let peer: CatalogSnapshot;
+    try {
+      peer = await store.snapshot(entry.id, bounded);
+    } catch {
+      signal?.throwIfAborted();
+      incomplete = true;
+      continue;
+    }
+    if (peer.id !== entry.id || (current.audience === 'public' && peer.audience !== 'public'))
+      continue;
+    if (forward) collect(current, peer, false);
+    if (reverse) collect(peer, current, true);
+  }
+  return { routes, incomplete };
+}
+
+function disclosed(snapshot: CatalogSnapshot, endpoint: Endpoint, keys: string[]) {
+  const columns = [...keys, ...whenClauses(endpoint.when).map((c) => c.field)];
+  return !enforceReadDisclosure(
+    snapshot,
+    dataset(snapshot, endpoint.dataset)!.id,
+    undefined,
+    columns.map((column) => ({ column, op: 'eq', value: null })),
+    undefined,
+  ).emptyRefusal;
+}
+
+export async function discoverRecordLinks(
+  store: Store,
+  snapshot: CatalogSnapshot,
+  datasetId: string,
+  releaseId?: string,
+  signal?: AbortSignal,
+) {
+  const { routes, incomplete } = await recordRoutes(store, snapshot, datasetId, {}, signal);
+  const links: RecordLink[] = [];
+  for (const route of routes) {
+    const { from, to, target } = route;
+    const sourceFields = fields(from);
+    const targetFields = fields(to);
+    if (
+      !sourceFields.every((k): k is string => !!k) ||
+      !targetFields.every((k): k is string => !!k)
+    )
+      continue;
+    const destination = dataset(target, to.dataset)!;
+    try {
+      if (!disclosed(snapshot, from, sourceFields) || !disclosed(target, to, targetFields))
+        continue;
+      const binding = resolveCatalogDatasetBinding(target, {
+        datasetRef: destination.id,
+        releaseId: target === snapshot ? releaseId : undefined,
+      });
+      if (checkedReadBinding(target, binding).refusal) continue;
+      links.push({
+        relationshipId: route.relationshipId,
+        direction: route.direction,
+        targetCatalogId: target.id,
+        targetCatalogSha256: target.identity.catalogSha256,
+        catalogTitle: target.title,
+        datasetTitle: titleOf(destination),
+        binding,
+        sourceFields,
+        targetFields,
+        when: from.when,
+      });
+    } catch (error) {
+      // An undisclosed field or an ambiguous version cannot be offered as a link.
+      if (!isHttpErrorLike(error) || error.status >= 500) throw error;
+    }
+  }
+  // Put peer links first so a long list of local joins cannot bury the return path.
+  links.sort(
+    (a, b) => Number(a.targetCatalogId === snapshot.id) - Number(b.targetCatalogId === snapshot.id),
+  );
+  return { links, incomplete };
+}

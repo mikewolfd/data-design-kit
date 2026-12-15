@@ -139,6 +139,13 @@ class CatalogMcpServer:
                 kind = "inspect_row"
 
         if kind == "follow_relationship":
+            if args.get("direction", "forward") != "forward" or any(
+                key in args for key in ("targetCatalogId", "targetCatalogSha256")
+            ):
+                raise CatalogError(
+                    "CATALOG-MCP-ARGUMENTS",
+                    "Reverse and destination-pinned lookups require the multi-catalog viewer.",
+                )
             if not rel_id:
                 raise CatalogError("CATALOG-MCP-ARGUMENTS", "follow_relationship requires relationshipId")
             res = follow_catalog_relationship(

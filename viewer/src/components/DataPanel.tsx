@@ -33,6 +33,7 @@ import { AvailabilityPanel } from './AvailabilityPanel';
 
 export { ResultTable } from './ResultTable';
 import { ResultTable } from './ResultTable';
+import { RelatedRecords } from './RelatedRecords';
 import { RecordPresentation } from './WorkflowQuery';
 
 function scalarDisplayText(value: unknown): string | undefined {
@@ -977,12 +978,21 @@ export function DataPanel({
                           columns={visibleColumns ?? result.columns}
                           positions={filteredLoadedRows.positions}
                           renderRecord={(row) => (
-                            <RecordPresentation
-                              snapshot={snapshot}
-                              binding={received!.request}
-                              row={row}
-                              active={active}
-                            />
+                            <>
+                              {snapshot.capabilities.rowAction && active && (
+                                <RelatedRecords start={{
+                                  catalogId: snapshot.id, catalogSha256: snapshot.identity.catalogSha256,
+                                  title: dataset.title ?? dataset.alias, binding: received!.request,
+                                  records: [row], index: 0,
+                                }} />
+                              )}
+                              <RecordPresentation
+                                snapshot={snapshot}
+                                binding={received!.request}
+                                row={row}
+                                active={active}
+                              />
+                            </>
                           )}
                         />
                       ) : (
