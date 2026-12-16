@@ -174,6 +174,21 @@ function page(i: number, ...records: ExactObject[]): RecordPage {
 }
 const origin = page(0, source);
 
+test('a route must allow both adjacent conditions on the same intermediate record', async () => {
+  const other = structuredClone(graph);
+  other.edges[0]!.target.when = { field: 'kind', equals: 'person' };
+  other.edges[1]!.target.when = {
+    all: [
+      { field: 'kind', equals: 'organization' },
+      { field: 'listed', equals: true },
+    ],
+  };
+  assert.deepEqual(await suggestPaths(other, origin, walk), []);
+  assert.deepEqual(await suggestPaths(other, page(2, { person: 'Ada' }), walk), []);
+  other.edges[0]!.target.when = { field: 'kind', equals: 'organization' };
+  assert.equal((await suggestPaths(other, origin, walk)).length, 1);
+});
+
 test('record traversal deduplicates reads, not matching rows, and checks the return route anew', async () => {
   const [steps] = await suggestPaths(graph, origin, walk);
   const middle = page(

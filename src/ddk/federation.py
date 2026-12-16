@@ -4,7 +4,7 @@ from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 from .catalog_access import CatalogError
 from .catalog_delivery import load_catalog_artifacts
@@ -41,6 +41,42 @@ def _release(catalog):
     return releases[0]
 
 
+def _files(rep, value, grants):
+    """A partition inventory digest is not a file hash. Preserve the ordered public members."""
+    live = value.get("sourceMode") == "live_external"
+    size = "observedByteSize" if live else "byteSize"
+    result = {"sourceMode": "live_external"} if live else {}
+    if "byteSize" in rep:
+        result[size] = rep["byteSize"]
+    if not rep.get("members"):
+        result["location"] = _https(rep["location"])
+        _require(urlsplit(result["location"]).path not in ("", "/"), "Missing Parquet file path")
+        if not live:
+            result["sha256"] = value["sha256"]
+        return result
+
+    files, seen, hive = [], set(), {}
+    for member in rep["members"]:
+        path = _https(member["path"])
+        parts = urlsplit(path).path.split("/")
+        _require(parts[-1] and path not in seen, "Invalid or repeated Parquet member")
+        seen.add(path)
+        item = {"path": path}
+        if "byteSize" in member:
+            item[size] = member["byteSize"]
+        if not live:
+            item["sha256"] = member["sha256"]
+        files.append(item)
+        # Hive partition keys may be virtual (absent from the Parquet columns).
+        for field, label in member.get("partitionValues", {}).items():
+            if field in grants and any(unquote(part) == f"{field}={label}" for part in parts[:-1]):
+                hive[field] = "BIGINT" if grants[field] == "integer" else "VARCHAR"
+    result["members"] = files
+    if hive:
+        result["hiveTypes"] = hive
+    return result
+
+
 def _datasets(name, member, catalog, release):
     """Only expose a unique public Parquet binding with top-level column grants."""
     definitions = catalog.get("extensions", {}).get("urn:ddk:catalog:assembly", {}).get("datasetDefinitions", {})
@@ -74,19 +110,25 @@ def _datasets(name, member, catalog, release):
             continue
         node = {
             "catalogId": name, "catalogSha256": member["catalogSha256"], "catalogTitle": member["title"],
-            "alias": alias, "datasetTitle": dataset.get("title", alias), "location": _https(rep["location"]),
+            "alias": alias, "datasetTitle": dataset.get("title", alias),
             "binding": {"datasetId": dataset["id"], "versionId": version["id"],
                         "representationId": rep["id"], "releaseId": release["id"]},
         }
-        if "byteSize" in rep:
-            node["byteSize"] = rep["byteSize"]
-        if "sha256" in value:
-            node["sha256"] = value["sha256"]
-        else:
-            node["sourceMode"] = "live_external"
         fields = definitions.get(alias, {}).get("properties", ())
-        yield node, {f["name"]: f["logicalType"] for f in fields
-                     if f["name"] in columns and f.get("logicalType") and defined_column_kind(f) == "scalar"}
+        grants = {f["name"]: f["logicalType"] for f in fields
+                  if f["name"] in columns and f.get("logicalType") and defined_column_kind(f) == "scalar"}
+        node.update(_files(rep, value, grants))
+        yield node, grants
+
+
+def _compatible(value, kind):
+    if kind == "boolean":
+        return type(value) is bool
+    if kind == "integer":
+        return type(value) is int
+    if kind == "number":
+        return type(value) in (int, Decimal)
+    return isinstance(value, str)
 
 
 def _clauses(when):
@@ -110,7 +152,7 @@ def _endpoint(index, owner, endpoint):
         for clause in clauses:
             if (not isinstance(clause, dict) or set(clause) != {"field", "equals"}
                     or not isinstance(clause["field"], str) or clause["field"] not in grants
-                    or not isinstance(clause["equals"], (str, int, Decimal))):
+                    or not _compatible(clause["equals"], grants[clause["field"]])):
                 return None
         result["when"] = when
     return node, result, [grants[f] for f in fields]
@@ -174,7 +216,8 @@ def _graph(catalogs, members, index, links):
                  f"Unresolved or undisclosed federation keys for {link['id']}")
         add(link["id"], source, target, "federation", "skip")
     return {"schema_version": "ddk-record-graph-v1", "nodes": nodes, "edges": edges,
-            "usage": "Each endpoint.node is a zero-based index into nodes. Read location as Parquet. "
+            "usage": "Each endpoint.node is a zero-based index into nodes. Read location or the ordered members[].path list as Parquet. "
+                     "Use hiveTypes for virtual partition keys. observedByteSize is historical for live files. "
                      "Join corresponding fields in order. Apply the when equality or every when.all equality on its own endpoint. "
                      "Reverse by swapping entire endpoints. Skip nulls for skip, reject null keys for reject, "
                      "use IS NOT DISTINCT FROM for match. A path describes possible joins, not guaranteed rows."}
@@ -185,12 +228,23 @@ def _literal(value):
     return "'" + value.replace("'", "''") + "'"
 
 
+def _parquet(node):
+    if "members" not in node:
+        return "read_parquet(" + _literal(_https(node["location"])) + ")"
+    paths = ", ".join(_literal(_https(item["path"])) for item in node["members"])
+    hive = node.get("hiveTypes", {})
+    _require(all(v in ("VARCHAR", "BIGINT") for v in hive.values()), "Unsupported Hive key type")
+    types = ", ".join(_literal(k) + ": " + v for k, v in sorted(hive.items()))
+    options = ", hive_partitioning=true, hive_types={" + types + "}" if types else ", hive_partitioning=false"
+    return "read_parquet([" + paths + "]" + options + ")"
+
+
 def _query(graph, steps, seed, label):
     def column(i, name):
         return f't{i}."' + name.replace('"', '""') + '"'
 
     def table(i, endpoint):
-        return f"read_parquet({_literal(graph['nodes'][endpoint['node']]['location'])}) AS t{i}"
+        return f"{_parquet(graph['nodes'][endpoint['node']])} AS t{i}"
 
     first = steps[0][0]
     joins, columns = [], [f"{_literal(label)} AS direction"]
@@ -211,14 +265,13 @@ def _query(graph, steps, seed, label):
                 on.append(f"{column(n, test['field'])} = {literal}")
         joins.append(f"JOIN {table(i+1, right)} ON " + " AND ".join(on))
         previous = right
-    return "\n".join(["SELECT DISTINCT " + ",\n       ".join(columns), "FROM " + table(0, first),
-                       *joins, "WHERE " + " AND ".join(where), "LIMIT 25;"])
+    columns.append("count(*) AS matching_rows")
+    return "\n".join(["SELECT " + ",\n       ".join(columns), "FROM " + table(0, first),
+                       *joins, "WHERE " + " AND ".join(where), "GROUP BY ALL ORDER BY ALL LIMIT 25;"])
 
 
 def traversal_sql(graph, path, *, start, end):
     """Render two DuckDB queries from a verified graph and ordered {id, direction} hops."""
-    for node in graph["nodes"]:
-        _https(node["location"])
     lookup = {e["id"]: e for e in graph["edges"]}
     steps = []
     for hop in path:
@@ -252,16 +305,31 @@ WITH RECURSIVE
 graph AS MATERIALIZED (
   SELECT * FROM read_json({_literal(ref['url'])}, format = 'unstructured',
     columns = {{nodes: 'STRUCT(catalogId VARCHAR, alias VARCHAR)[]',
-               edges: 'STRUCT(id VARCHAR, source STRUCT(node INTEGER), target STRUCT(node INTEGER))[]'}})
+               edges: 'STRUCT(id VARCHAR, nulls VARCHAR, source STRUCT(node INTEGER, "when" JSON),
+                              target STRUCT(node INTEGER, "when" JSON))[]'}})
 ),
 datasets AS (
   SELECT unnest(nodes) AS ds, generate_subscripts(nodes, 1) - 1 AS n FROM graph
 ),
 links AS (SELECT unnest(edges) AS e FROM graph),
+-- Only propose null policies that the example SQL generator can execute.
 arcs AS (
-  SELECT e.source.node AS src, e.target.node AS dst, e.id AS id, 'forward' AS direction FROM links
+  SELECT e.source.node AS src, e.target.node AS dst, e.id AS id, 'forward' AS direction,
+         e.source."when" AS departure, e.target."when" AS arrival FROM links WHERE e.nulls <> 'reject'
   UNION ALL
-  SELECT e.target.node, e.source.node, e.id, 'reverse' FROM links
+  SELECT e.target.node, e.source.node, e.id, 'reverse', e.target."when", e.source."when"
+  FROM links WHERE e.nulls <> 'reject'
+),
+-- An arrival and a departure must be possible on the same intermediate row.
+conditions AS (
+  SELECT src, arcs.id, direction, c.value->>'field' AS field_name, c.value->'equals' AS expected
+  FROM arcs, json_each(coalesce(departure->'all', json_array(departure))) c
+  WHERE departure IS NOT NULL
+),
+conflicts AS (
+  SELECT l.id AS prior_id, l.direction AS opposite, r.id AS next_id, r.direction AS next_direction
+  FROM conditions l JOIN conditions r USING (src, field_name)
+  WHERE l.expected <> r.expected
 ),
 walk(n, depth, route) AS (
   SELECT n, 0, []::STRUCT(id VARCHAR, direction VARCHAR)[] FROM datasets
@@ -269,8 +337,10 @@ walk(n, depth, route) AS (
   UNION ALL
   SELECT a.dst, w.depth + 1, list_append(w.route, struct_pack(id := a.id, direction := a.direction))
   FROM walk w JOIN arcs a ON a.src = w.n
+  ANTI JOIN conflicts c ON w.route[-1].id = c.prior_id AND w.route[-1].direction <> c.opposite
+      AND a.id = c.next_id AND a.direction = c.next_direction
   WHERE w.depth < {len(example['path'])}
-  QUALIFY row_number() OVER (PARTITION BY a.dst ORDER BY w.n, a.id) = 1
+  QUALIFY row_number() OVER (PARTITION BY a.dst, a.arrival ORDER BY w.n, a.id, w.route) = 1
 )
 SELECT depth, route FROM walk JOIN datasets USING (n)
 WHERE ds.catalogId = {_literal(last['catalogId'])} AND ds.alias = {_literal(last['alias'])}
@@ -351,7 +421,8 @@ def _build(profile, peers):
                  "The graph indexes disclosed top-level equality joins over public Parquet in those releases. "
                  "Nodes marked live_external have mutable bytes. Run DuckDB locally with httpfs. "
                  "Where provided, example.routes finds candidate paths with a recursive CTE and example.duckdb "
-                 "queries records along the stated example.path. Review SQL before running it.",
+                 "queries records along example.path. matching_rows counts joined combinations per key tuple. "
+                 "Review SQL before running it.",
     }
     if "example" in profile:
         example = profile["example"]
