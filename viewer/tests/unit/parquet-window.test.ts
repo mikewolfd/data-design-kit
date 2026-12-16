@@ -95,9 +95,9 @@ function fixture(pages: Buffer[], {
     ranges.push([start, start + length]);
     return file.subarray(start, start + length);
   };
-  const window = (start: number, end: number) => readParquetWindow(
+  const window = (start: number, end: number, only?: Set<number>) => readParquetWindow(
     read, group, parquetSchema(metadata), [path[0]!], start, end, {}, new ParquetWindowBudget(telemetry),
-    () => remaining,
+    () => remaining, only,
   );
   const reference = (rowStart: number, rowEnd: number) => parquetReadObjects({
     file: { byteLength: file.length, slice: (start, end) => Uint8Array.from(file.subarray(start, end)).buffer },
@@ -128,6 +128,16 @@ for (const version of [1, 2] as const) {
   });
 }
 
+test('sparse matches keep complete lists across pages and skip unselected continuations', async () => {
+  const first = page(1, [0, 0, 0, 1], [0, 1, 2, 2], [10, 11]);
+  const second = page(1, [1, 0, 0, 0], [2, 2, 1, 2], [12, 20, 30]);
+  const { window, telemetry } = fixture([first, second]);
+  assert.deepEqual(await window(0, 6, new Set([0, 2, 4, 5])),
+    [{ items: null }, { items: [10, 11, 12] }, { items: [] }, { items: [30] }]);
+  assert.equal(telemetry.pagesScanned, 2);
+  assert.deepEqual(await window(1, 4, new Set([1, 3])), [{ items: [] }, { items: [20] }]);
+});
+
 test('a small indexless chunk with many pages uses one range read', async () => {
   const pages = Array.from({ length: 40 }, (_, i) => page(1, [0], [2], [i]));
   const { window, ranges, telemetry } = fixture(pages, { rows: pages.length });
@@ -149,6 +159,13 @@ test('an offset index skips leading data pages for a nonzero nested window', asy
   assert.deepEqual(await window(4, 6), [{ items: [] }, { items: [30] }]);
   assert.ok(ranges.every(([start]) => start >= 4 + p1.length));
   assert.equal(telemetry.pagesScanned, 1);
+
+  const gap = page(2, [0], [2], [99]);
+  const three = Buffer.from([0x19, 0x3c, ...location(4, p1.length, 0),
+    ...location(4 + p1.length, gap.length, 3), ...location(4 + p1.length + gap.length, p2.length, 4), 0]);
+  const sparse = fixture([p1, gap, p2], { index: three, rows: 7 });
+  assert.deepEqual(await sparse.window(2, 7, new Set([2, 6])), [{ items: [10] }, { items: [30] }]);
+  assert.equal(sparse.telemetry.pagesScanned, 2);
 });
 
 test('a chunk over 512 KiB reads only the pages needed for the window', async () => {
@@ -183,6 +200,8 @@ for (const version of [1, 2] as const) {
     const actual = await window(1, 7);
     assert.deepEqual(actual, expected);
     assert.deepEqual(actual, await reference(1, 7));
+    assert.deepEqual(await window(1, 7, new Set([1, 2, 5, 6])),
+      [200, null, 400, null].map((value) => ({ value })));
   });
 }
 

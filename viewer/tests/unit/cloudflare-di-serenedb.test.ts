@@ -538,7 +538,7 @@ function testPython(): string {
   return pythonBin;
 }
 
-function buildMultiRowGroupInt64Parquet(rowCount = 30, rowGroupSize = 10): Uint8Array {
+function buildMultiRowGroupInt64Parquet(rowCount = 30, rowGroupSize = 10, indexed = false): Uint8Array {
   const pythonBin = testPython();
   const tmpDir = mkdtempSync(join(tmpdir(), 'ddk-cf-parquet-'));
   try {
@@ -549,13 +549,14 @@ function buildMultiRowGroupInt64Parquet(rowCount = 30, rowGroupSize = 10): Uint8
         '-c',
         `import sys, pyarrow as pa, pyarrow.parquet as pq
 rows = int(sys.argv[2])
+indexed = sys.argv[4] == "true"
 tbl = pa.table({
   'big_id': pa.array([9007199254740993 + i for i in range(rows)], type=pa.int64()),
-  'score': pa.array([1000 - i for i in range(rows)], type=pa.int64()),
+  'score': pa.array([i % 3 if indexed else 1000 - i for i in range(rows)], type=pa.int64()),
   'secret_note': pa.array([f'internal-{i}' for i in range(rows)], type=pa.string()),
 })
-pq.write_table(tbl, sys.argv[1], row_group_size=int(sys.argv[3]))`,
-        outPath, String(rowCount), String(rowGroupSize),
+pq.write_table(tbl, sys.argv[1], row_group_size=int(sys.argv[3]), write_page_index=indexed)`,
+        outPath, String(rowCount), String(rowGroupSize), String(indexed),
       ],
       { stdio: 'pipe' },
     );
@@ -564,6 +565,25 @@ pq.write_table(tbl, sys.argv[1], row_group_size=int(sys.argv[3]))`,
     rmSync(tmpDir, { recursive: true, force: true });
   }
 }
+
+test('a sparse filter reads indexes for the page being served and keeps exact physical rows', async () => {
+  const bucket = new MockR2Bucket();
+  const key = 'sparse/groups.parquet';
+  const bytes = buildMultiRowGroupInt64Parquet(20_000, 100, true);
+  bucket.put(key, bytes, '"sparse"');
+  const result = await queryRemoteParquetShards({
+    shards: [{ url: 'r2://' + key, objectKey: key, byteSize: bytes.length }],
+    objectStore: new CloudflareR2ObjectStore({ bucket }),
+    columns: ['big_id', 'secret_note'],
+    filters: [{ column: 'score', op: 'eq', value: 1 }],
+    offset: 31, limit: 4, maxRequests: 48, deadline: Date.now() + 15_000,
+  });
+  assert.equal(result.outcome, 'more', result.reason ?? 'Expected another page');
+  assert.deepEqual(result.rows, [94, 97, 100, 103].map((i) => ({
+    big_id: { $number: String(9007199254740993n + BigInt(i)) }, secret_note: 'internal-' + i,
+  })));
+  assert.equal(result.nextOffset, 35);
+});
 
 test('CloudflareEdgeCatalogService executes standard ReadRequest->ReadResult with BigInt exact encoding, disclosure, single-op getBytes, isolate reuse, and row-group skip + top-K sort', async () => {
   const parquetBytes = buildMultiRowGroupInt64Parquet();

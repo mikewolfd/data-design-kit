@@ -20,7 +20,7 @@ import {
 import { canSkipRowGroup } from 'hyparquet/src/filter.js';
 import { prefetchBloomFilters, prefetchPageIndexes } from 'hyparquet/src/plan.js';
 import { getPhysicalColumns } from 'hyparquet/src/schema.js';
-import type { BloomFilter, PageRanges } from 'hyparquet/src/types.js';
+import type { PageRanges } from 'hyparquet/src/types.js';
 import { parquetCompressors } from './parquet-compressors';
 import type { ExactObject, ExactValue } from '../domain/types';
 import type { CatalogReadOptions, ObjectByteStorePort } from './ports';
@@ -1593,13 +1593,12 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
 
       if (lateMaterialize) {
         type CandidateRg = {
-          rgIdx: number;
           rg: FileMetaData['row_groups'][number];
           rgRowStart: number;
           rgRows: number;
           pageRanges?: PageRanges;
         };
-        let candidates: CandidateRg[] = [];
+        const candidates: CandidateRg[] = [];
         let cursorRow = 0;
         for (let rgIdx = 0; rgIdx < metadata.row_groups.length; rgIdx++) {
           const rg = metadata.row_groups[rgIdx]!;
@@ -1611,88 +1610,10 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
             telemetry.rowGroupsPruned++;
             continue;
           }
-          candidates.push({ rgIdx, rg, rgRowStart, rgRows });
+          candidates.push({ rg, rgRowStart, rgRows });
         }
 
-        // Optional Bloom-filter & ColumnIndex/OffsetIndex pruning (zero extra Range calls when absent).
-        if (candidates.length > 0 && pushdownFilter) {
-          const filterColSetLocal = new Set(physicalFilterCols);
-          const hasAnyBloom = candidates.some(({ rg }) =>
-            rg.columns.some(
-              (c) =>
-                c.meta_data?.path_in_schema?.length === 1 &&
-                filterColSetLocal.has(c.meta_data.path_in_schema[0]!) &&
-                Boolean(c.meta_data.bloom_filter_offset && c.meta_data.bloom_filter_length),
-            ),
-          );
-          let bloomFiltersByGroup: Record<string, BloomFilter>[] | undefined;
-          if (hasAnyBloom) {
-            bloomFiltersByGroup = await prefetchBloomFilters({
-              file: asyncBuf,
-              metadata: rawMetadata,
-              filter: pushdownFilter,
-            });
-            const physicalColumns = getPhysicalColumns(rawSchemaTree);
-            const nextCandidates: CandidateRg[] = [];
-            for (const cand of candidates) {
-              if (
-                canSkipRowGroup({
-                  rowGroup: cand.rg,
-                  physicalColumns,
-                  filter: pushdownFilter,
-                  bloomFilters: bloomFiltersByGroup[cand.rgIdx],
-                })
-              ) {
-                telemetry.rowGroupsPruned++;
-              } else {
-                nextCandidates.push(cand);
-              }
-            }
-            candidates = nextCandidates;
-          }
-
-          const hasAnyPageIndex = candidates.some(({ rg }) =>
-            rg.columns.some(
-              (c) =>
-                c.meta_data?.path_in_schema?.length === 1 &&
-                filterColSetLocal.has(c.meta_data.path_in_schema[0]!) &&
-                Boolean(c.column_index_offset && c.column_index_length && c.offset_index_offset && c.offset_index_length),
-            ),
-          );
-          if (candidates.length > 0 && hasAnyPageIndex) {
-            const { pageRangesByGroup, pageLocationsByGroup } = await prefetchPageIndexes({
-              file: asyncBuf,
-              metadata: rawMetadata,
-              filter: pushdownFilter,
-              columns: physicalFilterCols,
-              bloomFiltersByGroup,
-              parsers: EXACT_PARQUET_PARSERS,
-            });
-            const nextCandidates: CandidateRg[] = [];
-            for (const cand of candidates) {
-              const ranges = pageRangesByGroup[cand.rgIdx];
-              const pageLocs = pageLocationsByGroup[cand.rgIdx] ?? {};
-              const totalIndexedPages = Object.values(pageLocs).reduce((sum, locs) => sum + locs.length, 0);
-              if (ranges && ranges.length === 0) {
-                telemetry.rowGroupsPruned++;
-                telemetry.pagesPruned += totalIndexedPages;
-                continue;
-              }
-              if (ranges && totalIndexedPages > 0) {
-                // Approximate pruned pages for telemetry from covered vs total indexed rows.
-                const coveredRows = ranges.reduce((s, [a, b]) => s + Math.max(0, b - a), 0);
-                if (coveredRows < cand.rgRows) {
-                  const keptRatio = coveredRows / cand.rgRows;
-                  telemetry.pagesPruned += Math.max(1, Math.floor(totalIndexedPages * (1 - keptRatio)));
-                }
-              }
-              nextCandidates.push(ranges ? { ...cand, pageRanges: ranges } : cand);
-            }
-            candidates = nextCandidates;
-          }
-        }
-
-        // Scan surviving candidate row groups in bounded parallel batches.
+        // Scan candidate row groups in bounded parallel batches.
         // For non-pointLookup reads, probe the first RG solo so limit=1 hits in RG 0 incur zero wasted reads.
         const FILTER_RG_CONCURRENCY = options.pointLookup ? 6 : 4;
         let candIdx = 0;
@@ -1700,9 +1621,59 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
         while (candIdx < candidates.length && !stopAfterPage) {
           const batchSize =
             options.pointLookup || batchIdx > 0 ? FILTER_RG_CONCURRENCY : 1;
-          const batch = candidates.slice(candIdx, candIdx + batchSize);
+          let batch = candidates.slice(candIdx, candIdx + batchSize);
           candIdx += batch.length;
           batchIdx++;
+
+          // Indexes describe one row group at a time. Fetch only this batch, keeping
+          // absolute file offsets for the reads and batch-local indexes for pruning.
+          if (pushdownFilter) {
+            const groups = batch.map(({ rg }) => rg);
+            const columns = groups.flatMap((group) => group.columns).filter((c) =>
+              c.meta_data?.path_in_schema.length === 1 && filterColSet.has(c.meta_data.path_in_schema[0]!));
+            const hasBloom = columns.some((c) => c.meta_data?.bloom_filter_offset && c.meta_data.bloom_filter_length);
+            const hasIndex = columns.some((c) =>
+              c.column_index_offset && c.column_index_length && c.offset_index_offset && c.offset_index_length);
+            const indexOptions = {
+              file: asyncBuf,
+              metadata: { ...rawMetadata, row_groups: groups },
+              filter: pushdownFilter,
+            };
+            const blooms = hasBloom ? await prefetchBloomFilters(indexOptions) : undefined;
+            const pages = hasIndex ? await prefetchPageIndexes({
+              ...indexOptions,
+              columns: physicalFilterCols,
+              bloomFiltersByGroup: blooms,
+              parsers: EXACT_PARQUET_PARSERS,
+            }) : undefined;
+            if (blooms || pages) {
+              const physicalColumns = getPhysicalColumns(rawSchemaTree);
+              batch = batch.filter((cand, i) => {
+                if (blooms && canSkipRowGroup({
+                  rowGroup: cand.rg, physicalColumns, filter: pushdownFilter, bloomFilters: blooms[i],
+                })) {
+                  telemetry.rowGroupsPruned++;
+                  return false;
+                }
+                const ranges = pages?.pageRangesByGroup[i];
+                if (!ranges) return true;
+                const locations = pages?.pageLocationsByGroup[i] ?? {};
+                const pageCount = Object.values(locations).reduce((n, locs) => n + locs.length, 0);
+                if (ranges.length === 0) {
+                  telemetry.rowGroupsPruned++;
+                  telemetry.pagesPruned += pageCount;
+                  return false;
+                }
+                // Estimate pruned pages from the proportion of rows covered.
+                const coveredRows = ranges.reduce((n, [a, b]) => n + Math.max(0, b - a), 0);
+                if (pageCount && coveredRows < cand.rgRows) {
+                  telemetry.pagesPruned += Math.max(1, Math.floor(pageCount * (1 - coveredRows / cand.rgRows)));
+                }
+                cand.pageRanges = ranges;
+                return true;
+              });
+            }
+          }
 
           const scannedBatch = await Promise.all(
             batch.map(async (cand) => {
@@ -1796,32 +1767,26 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
                 256 * 1024,
                 8 * 1024 * 1024,
               );
-              let spanStart = 0;
-              while (spanStart < kept.length) {
-                let spanEnd = spanStart + 1;
-                while (spanEnd < kept.length && kept[spanEnd]!.localIdx === kept[spanEnd - 1]!.localIdx + 1) {
-                  spanEnd++;
+              // Read each column once for all matching rows, even when matches are far apart.
+              const localStart = kept[0]!.localIdx;
+              const localEnd = kept[kept.length - 1]!.localIdx + 1;
+              const extraRows = await readParquetWindow(
+                (start, length) => readWindowRange(session, tailBuf, start, length),
+                cand.rg, rawSchemaTree, physicalExtraCols, localStart, localEnd,
+                EXACT_PARQUET_PARSERS, windowBudget,
+                () => maxBytes - telemetry.bytesFetched - session.bytesFetched,
+                localEnd - localStart === kept.length ? undefined : new Set(kept.map((hit) => hit.localIdx)),
+              );
+              for (let k = 0; k < kept.length; k++) {
+                const entry = kept[k]!;
+                const merged: Record<string, unknown> = { ...entry.filterRow, ...(extraRows[k] ?? {}) };
+                const projected: ExactObject = {};
+                for (const pCol of projCols) {
+                  const node = colByName.get(pCol);
+                  const rawVal = node ? merged[pCol] : partitionMap.get(pCol);
+                  projected[pCol] = toExactAndComparable(rawVal, node).exact;
                 }
-                const localStart = kept[spanStart]!.localIdx;
-                const localEnd = kept[spanEnd - 1]!.localIdx + 1;
-                const extraRows = await readParquetWindow(
-                  (start, length) => readWindowRange(session, tailBuf, start, length),
-                  cand.rg, rawSchemaTree, physicalExtraCols, localStart, localEnd,
-                  EXACT_PARQUET_PARSERS, windowBudget,
-                  () => maxBytes - telemetry.bytesFetched - session.bytesFetched,
-                );
-                for (let k = spanStart; k < spanEnd; k++) {
-                  const entry = kept[k]!;
-                  const merged: Record<string, unknown> = { ...entry.filterRow, ...(extraRows[k - spanStart] ?? {}) };
-                  const projected: ExactObject = {};
-                  for (const pCol of projCols) {
-                    const node = colByName.get(pCol);
-                    const rawVal = node ? merged[pCol] : partitionMap.get(pCol);
-                    projected[pCol] = toExactAndComparable(rawVal, node).exact;
-                  }
-                  matched.push({ shardIdx, rowIdx: entry.physicalRowIdx, projected, sortComps: [] });
-                }
-                spanStart = spanEnd;
+                matched.push({ shardIdx, rowIdx: entry.physicalRowIdx, projected, sortComps: [] });
               }
             }
             if (stopAfterPage) break;
