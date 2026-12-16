@@ -97,6 +97,7 @@ def _parser():
     ext_cmd.add_argument("--owned-prefix", help="Target remote S3/R2 owned prefix (s3://bucket/prefix)")
     ext_cmd.add_argument("--public-base-url", help="Public HTTPS/HTTP base URL for anonymous consumer readback")
     ext_cmd.add_argument("--release-prefix", help="Remote release prefix under owned_prefix (default: releases)")
+    ext_cmd.add_argument("--federation-url", help="Public federation current.json to advertise on the catalog pointer")
     ext_cmd.add_argument("--pointer-key", help="Remote live pointer key (default: current.json)")
     ext_cmd.add_argument("--key-template", help="Optional key template for normalizing descriptor entries")
     ext_cmd.add_argument("--storage-root", help="Local directory root for LocalFilesystemStorageAdapter")
@@ -139,6 +140,12 @@ def _parser():
     ext_cmd.add_argument("--allow-insecure-http", action="store_true")
     ext_cmd.add_argument("--format", choices=("json", "human"), default="json")
     ext_cmd.add_argument("--severity", choices=("error", "warning", "info"), action="append")
+    federation = commands.add_parser("federation", help="Build a static public federation from pinned catalogs")
+    federation.add_argument("profile")
+    federation.add_argument("--peer-catalog", action="append", required=True, metavar="ALIAS=DIR")
+    federation.add_argument("--output", required=True)
+    federation.add_argument("--format", choices=("json", "human"), default="human")
+    federation.set_defaults(severity=())
     return parser
 
 
@@ -435,6 +442,7 @@ def _run_publish_external_cli(args):
             storage=storage,
             base_url=props.get("public_base_url"),
             key_template=args.key_template,
+            federation_url=args.federation_url,
             peer_catalogs=_peer_catalogs(args) or None,
             allow_insecure_http=args.allow_insecure_http,
         )
@@ -516,7 +524,15 @@ def main(argv=None):
             return _run_mcp_cli(args)
         if getattr(args, "progress", False):
             print(f"DDK {args.command} started", file=sys.stderr)
-        if args.command == "publish-external":
+        if args.command == "federation":
+            from .federation import build_federation, write_federation
+            files = build_federation(read_json(args.profile).value, _peer_catalogs(args))
+            write_federation(files, args.output)
+            builder = ReportBuilder("urn:ddk:command:federation", required_groups=("catalog.federation",))
+            builder.add("DDK-CATALOG-015", "catalog.federation", "federation", "passed")
+            builder.metadata["federation"] = {"output": args.output, "files": list(files)}
+            report = builder.build()
+        elif args.command == "publish-external":
             report = _run_publish_external_cli(args)
         else:
             report = _execute(args)
