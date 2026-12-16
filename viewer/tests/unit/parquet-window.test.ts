@@ -52,11 +52,11 @@ function page(version: 1 | 2, reps: number[], defs: number[], values: number[], 
 
 function flatPage(
   version: 1 | 2, count: number, nulls: number, definitions: Buffer, values: Buffer,
-  { zstd = false, dictionary = false } = {},
+  { zstd = false, dictionary = false, definitionLength = definitions.length } = {},
 ) {
   const encoding = dictionary ? 16 : 0; // Zigzag-encoded RLE_DICTIONARY or PLAIN
   if (version === 1) {
-    const raw = Buffer.concat([i32(definitions.length), definitions, values]);
+    const raw = Buffer.concat([i32(definitionLength), definitions, values]);
     return pageBytes(0, raw.length, zstd ? zstdCompressSync(raw) : raw,
       [0x2c, 0x15, ...varint(2 * count), 0x15, encoding, 0x15, 6, 0x15, 6]);
   }
@@ -271,6 +271,51 @@ test('wide text rejects invalid definition levels before assigning values to row
   const invalid = wideTextFixture(3, [2, 2, 4, 1], title);
   await assert.rejects(invalid.window(0, 2), { code: 'remote_incomplete', status: 409 });
   assert.equal(invalid.telemetry.pagesScanned, 0);
+});
+
+test('wide text rejects a definition section that swallows the first value', async () => {
+  const body = Buffer.alloc(MAX_PAGE_BYTES + 20, 97);
+  body.set(Buffer.concat([i32(4), Buffer.from('okay'), i32(4), Buffer.from('next'), i32(MAX_PAGE_BYTES)]));
+  const read = (definitionLength: number) => {
+    const page = flatPage(1, 3, 0, Buffer.from([6, 1]), body, { zstd: true, definitionLength });
+    return fixture([page], { flat: true, text: true, zstd: true, rows: 3 });
+  };
+  assert.deepEqual(await read(2).window(0, 1), [{ value: 'okay' }]);
+  const shifted = read(10);
+  await assert.rejects(shifted.window(0, 1), { code: 'remote_incomplete', status: 409 });
+  assert.equal(shifted.telemetry.pagesScanned, 0);
+});
+
+test('wide text bounds runs to the declared rows and allows a padded final packed block', async () => {
+  const text = Buffer.from('okay');
+  for (const definitions of [[3, 3], [65, 3, ...Array(31).fill(255)]]) {
+    const { window } = wideTextFixture(2, definitions, text);
+    assert.deepEqual(await window(0, 1), [{ value: 'okay' }]);
+  }
+  for (const definitions of [[6, 1], [4, 1, 2, 3], [4, 1, 0], [5, 3, 0], [3], [0, 0, 4, 1]]) {
+    const { window, telemetry } = wideTextFixture(2, definitions, text);
+    await assert.rejects(window(0, 1), { code: 'remote_incomplete', status: 409 });
+    assert.equal(telemetry.pagesScanned, 0);
+  }
+});
+
+test('selected UTF-8 text rejects malformed bytes and preserves the leading BOM', async () => {
+  const malformed = Buffer.from([0xc3, 0x41]);
+  const invalid = wideTextFixture(2, [4, 1], malformed);
+  await assert.rejects(invalid.window(0, 1), { code: 'remote_incomplete', status: 409 });
+  assert.equal(invalid.telemetry.pagesScanned, 0);
+  const text = '\uFEFFVirginia';
+  const valid = wideTextFixture(2, [4, 1], Buffer.from(text));
+  assert.deepEqual(await valid.window(0, 1), [{ value: text }]);
+
+  // The regular reader uses the same parser, only on the requested values.
+  const body = Buffer.concat([i32(2), malformed, i32(Buffer.byteLength(text)), Buffer.from(text)]);
+  for (const version of [1, 2] as const) {
+    const page = flatPage(version, 2, 0, Buffer.from([4, 1]), body);
+    const { window } = fixture([page], { flat: true, text: true, rows: 2 });
+    await assert.rejects(window(0, 1), { code: 'remote_incomplete', status: 409 });
+    assert.deepEqual(await window(1, 2), [{ value: text }]);
+  }
 });
 
 test('wide text rejects trailing bytes after the last declared value, including all-null pages', async () => {

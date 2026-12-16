@@ -7,6 +7,7 @@ import { readRleBitPackedHybrid } from 'hyparquet/src/encoding.js';
 import { readOffsetIndex } from 'hyparquet/src/indexes.js';
 import { coalesceByteRanges } from 'hyparquet/src/plan.js';
 import { getMaxDefinitionLevel, getMaxRepetitionLevel, getTreePath } from 'hyparquet/src/schema.js';
+import { readVarInt } from 'hyparquet/src/thrift.js';
 import type {
   ColumnChunk, ColumnDecoder, DataReader, DecodedArray, PageHeader, ParquetParsers, SchemaTree,
 } from 'hyparquet/src/types.js';
@@ -33,6 +34,16 @@ function budget(unit: string): never {
 
 function incomplete(message: string): never {
   throw new ViewerError('remote_incomplete', `Parquet ${message}.`, 409);
+}
+
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+function stringFromBytes(bytes: Uint8Array) {
+  if (!bytes) incomplete('text value is missing');
+  try {
+    return utf8.decode(bytes);
+  } catch {
+    incomplete('text value is not valid UTF-8');
+  }
 }
 
 export class ParquetWindowBudget {
@@ -110,8 +121,40 @@ async function readHeader(
 type LevelArray = Uint8Array | Uint32Array;
 const EMPTY_LEVELS = new Uint8Array(0);
 
+// Hyparquet advances to the declared end after filling the output. Verify
+// that the runs actually occupy those bytes before using it as a value offset.
+function checkOneBitRuns(bytes: Uint8Array, remaining: number) {
+  const runs = reader(bytes);
+  while (remaining > 0 && runs.offset < bytes.length) {
+    const start = runs.offset;
+    const header = readVarInt(runs);
+    // Even the largest allowed page count needs at most four varint bytes.
+    if (header < 2 || runs.offset - start > 4 || runs.offset >= bytes.length) incomplete('level run is invalid');
+    const size = header >>> 1;
+    if (header & 1) {
+      // Packed groups hold eight markers. DuckDB pads its final block to
+      // 32 groups, including when the unused bits are nonzero.
+      if (size > Math.ceil(remaining / 8) && size !== 32) incomplete('packed level run is too long');
+      remaining -= size * 8;
+      runs.offset += size;
+    } else {
+      if (size > remaining || bytes[runs.offset++]! > 1) incomplete('repeated level run is invalid');
+      remaining -= size;
+    }
+  }
+  if (remaining > 0 || runs.offset !== bytes.length) incomplete('level section length is invalid');
+}
+
 function readLevel(cursor: DataReader, max: number, count: number, length?: number): LevelArray {
   if (!max) return EMPTY_LEVELS;
+  if (length === undefined) {
+    length = cursor.view.getUint32(cursor.offset, true);
+    cursor.offset += 4;
+  }
+  if (cursor.offset + length > cursor.view.byteLength) incomplete('level section is truncated');
+  if (max === 1) {
+    checkOneBitRuns(new Uint8Array(cursor.view.buffer, cursor.view.byteOffset + cursor.offset, length), count);
+  }
   // Compact typed array prevents corrupt RLE runs from growing the buffer and
   // avoids boxing up to 2M level entries into JS arrays on high-row pages.
   const levels: LevelArray = max <= 255 ? new Uint8Array(count) : new Uint32Array(count);
@@ -365,8 +408,8 @@ async function readLeaf(
       const { from, to, done } = selectEntries(EMPTY_LEVELS, count, nextRow, start, end);
       limit.retain((to - from) * (24 + 8 * decoder.schemaPath.length));
       const prefix = plainTextWindow(await page.body(), header.uncompressed_page_size, count, maxDef, from, to, limit);
-      limit.scanPage();
       const decoded = convert(prefix.values, decoder);
+      limit.scanPage();
       let index = 0;
       for (let i = from; i < to; i++) {
         output.push(maxDef && prefix.definitions[i] !== maxDef ? null : decoded[index++]);
@@ -472,7 +515,7 @@ export async function readParquetWindow(
 ): Promise<Record<string, unknown>[]> {
   try {
     const requested = new Set(columns);
-    const allParsers = { ...DEFAULT_PARSERS, ...parsers };
+    const allParsers = { ...DEFAULT_PARSERS, stringFromBytes, ...parsers };
     const leaves = group.columns.filter((column) => {
       const root = column.meta_data?.path_in_schema[0];
       return root !== undefined && requested.has(root);
