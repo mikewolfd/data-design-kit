@@ -1632,8 +1632,13 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
             const columns = groups.flatMap((group) => group.columns).filter((c) =>
               c.meta_data?.path_in_schema.length === 1 && filterColSet.has(c.meta_data.path_in_schema[0]!));
             const hasBloom = columns.some((c) => c.meta_data?.bloom_filter_offset && c.meta_data.bloom_filter_length);
-            const hasIndex = columns.some((c) =>
-              c.column_index_offset && c.column_index_length && c.offset_index_offset && c.offset_index_length);
+            // An index cannot narrow a surviving single-page chunk any further.
+            const hasIndex = columns.some((c) => {
+              const pages = c.meta_data?.encoding_stats?.filter((entry) =>
+                entry.page_type === 'DATA_PAGE' || entry.page_type === 'DATA_PAGE_V2');
+              return c.column_index_offset && c.column_index_length && c.offset_index_offset && c.offset_index_length &&
+                !(pages?.length === 1 && pages[0]!.count === 1);
+            });
             const indexOptions = {
               file: asyncBuf,
               metadata: { ...rawMetadata, row_groups: groups },
@@ -1679,7 +1684,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
             batch.map(async (cand) => {
               const ranges: PageRanges = cand.pageRanges ?? [[0, cand.rgRows]];
               // Coalesce multi-column filter chunks (e.g. compound PKs) into fewer Range requests.
-              if (!cand.pageRanges) {
+              if (!cand.pageRanges && physicalFilterCols.length > 1) {
                 await prefetchRowGroupSpans(
                   session,
                   cand.rg,
@@ -1701,9 +1706,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
                   columns: physicalFilterCols,
                   rowStart: cand.rgRowStart + rangeStart,
                   rowEnd: cand.rgRowStart + rangeEnd,
-                  useOffsetIndex: true,
-                  usePageIndex: true,
-                  useBloomFilters: true,
+                  useOffsetIndex: rangeStart > 0 || rangeEnd < cand.rgRows,
                   onPage: () => {
                     rgPagesScanned++;
                   },

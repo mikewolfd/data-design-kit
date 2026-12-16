@@ -571,18 +571,24 @@ test('a sparse filter reads indexes for the page being served and keeps exact ph
   const key = 'sparse/groups.parquet';
   const bytes = buildMultiRowGroupInt64Parquet(20_000, 100, true);
   bucket.put(key, bytes, '"sparse"');
-  const result = await queryRemoteParquetShards({
+  const read = (offset: number, maxRequests: number) => queryRemoteParquetShards({
     shards: [{ url: 'r2://' + key, objectKey: key, byteSize: bytes.length }],
     objectStore: new CloudflareR2ObjectStore({ bucket }),
     columns: ['big_id', 'secret_note'],
     filters: [{ column: 'score', op: 'eq', value: 1 }],
-    offset: 31, limit: 4, maxRequests: 48, deadline: Date.now() + 15_000,
+    offset, limit: 4, maxRequests, deadline: Date.now() + 15_000,
   });
+  const result = await read(31, 48);
   assert.equal(result.outcome, 'more', result.reason ?? 'Expected another page');
   assert.deepEqual(result.rows, [94, 97, 100, 103].map((i) => ({
     big_id: { $number: String(9007199254740993n + BigInt(i)) }, secret_note: 'internal-' + i,
   })));
   assert.equal(result.nextOffset, 35);
+
+  // The last page must check every group, including groups with only one data page.
+  const last = await read(6665, 256);
+  assert.equal(last.outcome, 'complete', last.reason ?? 'Expected the final page');
+  assert.deepEqual(last.rows.map((r) => r.secret_note), ['internal-19996', 'internal-19999']);
 });
 
 test('CloudflareEdgeCatalogService executes standard ReadRequest->ReadResult with BigInt exact encoding, disclosure, single-op getBytes, isolate reuse, and row-group skip + top-K sort', async () => {
