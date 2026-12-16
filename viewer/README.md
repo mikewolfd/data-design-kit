@@ -57,8 +57,8 @@ worker uses recursive SQL to find routes in the metadata from
 required keys, conditions and binding information to `POST /api/relationships`.
 The existing reader checks each hop. DuckDB walks an in-memory index of those
 matches to assemble the verified paths. SQL uses only local numeric indices.
-Closing the path finder releases the worker. Direct links and search run
-independently.
+Closing the path finder releases the worker and its index. The page keeps
+the compressed engine for reuse. Direct links and search run independently.
 
 Suggestions cover two through six steps without repeating a dataset, with up
 to eight alternatives per destination and depth. One traversal makes at most

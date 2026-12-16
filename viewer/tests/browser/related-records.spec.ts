@@ -66,6 +66,10 @@ test('path finder loads on demand and verifies the return trip instead of replay
   await box.getByRole('button', { name: 'Find a path' }).click();
   const panel = box.getByRole('region', { name: 'Record paths' });
   await panel.getByLabel('Destination catalog').selectOption({ label: 'Synthetic network' });
+  await box.getByRole('button', { name: 'Close path finder' }).click();
+  await expect(panel).toHaveCount(0);
+  await box.getByRole('button', { name: 'Find a path' }).click();
+  await panel.getByLabel('Destination catalog').selectOption({ label: 'Synthetic network' });
   expect(engineRequests).toBe(1);
   expect(calls).toEqual([]);
   await panel.getByRole('button', { name: 'Follow path' }).click();
