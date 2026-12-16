@@ -35,6 +35,12 @@ Data Design Kit (DDK) generates an evidence-bound catalog from maintained ODCS a
 
 The first product release requires ODPS product definitions, ODCS dataset definitions, DCAT 3 discovery, OpenLineage job and run events, and a qualified Substrait execution path through DocSpec. It also includes SQL and fixture tests, supported ODCS output checks, and change analysis. Native systems supply the records of capture, computation, retention, and publication.
 
+## Follow records across catalogs
+
+Start with the [SpicyGov federation pointer](https://data.spicygov.ai/ddk-catalogs/federation/current.json).
+It links to release pins, a downloadable relationship index and DuckDB examples for finding paths and joining records in both directions.
+Use [`ddk federation`](docs/federation.md) to publish the same discovery files for another set of public catalogs.
+
 ## Read the design
 
 - [Engineering specification](docs/specification.md): normative requirements, formats, algorithms, profiles, and conformance.

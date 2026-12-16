@@ -18,7 +18,7 @@ metadata only. Following a link checks the current versions and grants again.
 Links with unavailable data, ambiguous versions or unsupported key paths may
 be absent. A working link can still have no matches for a given key.
 
-The SpicyGov deployment also declares [viewer links](deployments/spicygov.ts)
+The [SpicyGov federation](../deploy/spicygov/federation.json) declares additional record links
 for public catalogs released independently. Under **Ontology**, expand
 **Additional record links** and choose either dataset. For example, open
 SpicyRegs agency stats and follow an agency code to SpicyGov agency totals or
@@ -39,6 +39,11 @@ chosen `recordLinks.links` entry's `relationshipId`, `direction`,
 `action: "follow_relationship"`, the starting catalog and dataset, and
 the starting row. Use the returned records and the link's destination binding
 for the next step. The viewer shows up to 25 matches per lookup.
+
+**Ontology** links to the [public federation index](https://data.spicygov.ai/ddk-catalogs/federation/current.json).
+`GET /api/catalogs` and MCP `catalog_browse` advertise `federation.url` for this deployment.
+A single-catalog response includes the link only when the public catalog identity and lock match.
+See [offline discovery and DuckDB queries](../docs/federation.md) for use outside the viewer.
 
 ## Find a path through several records
 
@@ -70,7 +75,7 @@ catalogs and partial results. Missing records and failed reads are distinct.
 Register the catalog with a working row reader. Declare an equality relationship
 using disclosed, ordered top-level keys on both datasets. Use a pinned
 `version_pair` import for a cross-catalog relationship or a
-[viewer link](deployments/spicygov.ts) when the publishers release independently.
+[federation relationship](../deploy/spicygov/federation.json) when the publishers release independently.
 Include conditions that distinguish identifier systems. The viewer discovers
 both directions from that declaration. No browser catalog list or separate
 graph export is required. Check a known record in each direction and confirm

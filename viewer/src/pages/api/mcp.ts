@@ -1,3 +1,4 @@
+import { federationForList, federationForSnapshot } from '../../../deployments/spicygov';
 import { discoverRecordLinks } from '../../server/record-links';
 import { catalogRouteMetadata, withSearchReadFallback } from '../../server/catalog-routes';
 import { findDatasetByAliasOrId, resolveCatalogDatasetBinding } from '../../server/read-binding';
@@ -45,7 +46,7 @@ export const MCP_TOOLS = [
   {
     name: 'catalog_browse',
     description:
-      'List registered catalogs or inspect disclosed datasets (with scope descriptions, limitations, lookup keys, and columns), versions, representations, and recipes for a catalogId. Pass optional dataset (alias/ID) or query to narrow large catalogs and include full usage guidance and starter readPresets. For one dataset, recordLinks lists forward and reverse equality links.',
+      'List registered catalogs or inspect disclosed datasets (with scope descriptions, limitations, lookup keys, and columns), versions, representations, and recipes for a catalogId. Pass optional dataset (alias/ID) or query to narrow large catalogs and include full usage guidance and starter readPresets. For one dataset, recordLinks lists forward and reverse equality links. Follow federation.url when present for pinned catalogs, a downloadable record graph and DuckDB examples.',
     inputSchema: {
       type: 'object' as const,
       properties: {
@@ -958,6 +959,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
             : [];
           toolOutput = {
             catalogId: snapshot.id,
+            federation: federationForSnapshot(snapshot),
             audience: catalog.audience,
             ...catalogRouteMetadata(snapshot),
             releases: catalog.releases ?? [],
@@ -1010,7 +1012,8 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               {},
           };
         } else {
-          toolOutput = { catalogs: await deps.store.list() };
+          const catalogs = await deps.store.list();
+          toolOutput = { catalogs, federation: federationForList(catalogs.catalogs) };
         }
       } else if (toolName === 'catalog_read') {
         const readReq = await resolveReadArguments(args, deps);

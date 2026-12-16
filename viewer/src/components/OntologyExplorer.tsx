@@ -1,3 +1,4 @@
+import { federationForList } from '../../deployments/spicygov';
 import { useEffect, useMemo, useState } from 'react';
 import type { CatalogSummary } from '../domain/types';
 import { request } from '../lib/client';
@@ -25,6 +26,7 @@ export function OntologyExplorer({
   onNavigateCatalog: (catalogId: string, datasetId: string, tab?: 'Overview', digest?: string) => void;
   initialConcept?: string;
 }) {
+  const federation = federationForList(catalogs ?? []);
   const [ontology, setOntology] = useState<OntologyApiResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -188,6 +190,13 @@ export function OntologyExplorer({
               </Badge>
             ))}
           </div>
+        )}
+
+        {federation && (
+          <p>
+            <a href={federation.url}>Download the federation index</a> for pinned catalogs,
+            record links and a DuckDB example that runs in both directions.
+          </p>
         )}
 
         {!!filtered.viewerLinks?.length && (
