@@ -2,7 +2,12 @@ import { viewerLinks } from '../../deployments/spicygov';
 import { matchesCatalogPin } from '../lib/catalog-pin';
 import { titleOf } from '../lib/display';
 import { whenClauses } from '../domain/row-actions';
-import type { CatalogRelationship, CatalogSnapshot, RecordLink } from '../domain/types';
+import type {
+  CatalogImport,
+  CatalogRelationship,
+  CatalogSnapshot,
+  RecordLink,
+} from '../domain/types';
 import type { CatalogServicePort } from './ports';
 import { resolveCatalogDatasetBinding } from './read-binding';
 import { enforceReadDisclosure } from './read-disclosure';
@@ -35,6 +40,55 @@ function dataset(snapshot: CatalogSnapshot, ref: string) {
   return snapshot.catalog.datasets.find((d) => d.id === ref || d.alias === ref);
 }
 
+type Declaration = {
+  id: string;
+  source: Endpoint;
+  target: Endpoint;
+  nulls: string;
+  pin?: CatalogImport & { registration?: string };
+};
+
+// Both path discovery and single-record reads start with these same rules.
+export function* declarations(
+  owner: CatalogSnapshot,
+  relationshipId?: string,
+): Generator<Declaration> {
+  for (const r of owner.catalog.relationships) {
+    if (
+      (relationshipId && r.id !== relationshipId) ||
+      r.match !== 'equal' ||
+      !['match', 'reject', 'skip'].includes(r.nulls) ||
+      r.target.external ||
+      !r.target.dataset ||
+      !r.target.paths?.length ||
+      r.target.paths.length !== r.source.paths.length
+    )
+      continue;
+    const pin = r.target.catalog ? owner.catalog.imports?.[r.target.catalog] : undefined;
+    if (
+      r.target.catalog &&
+      (r.scope !== 'version_pair' ||
+        !pin ||
+        (owner.audience === 'public' && pin.audience !== 'public'))
+    )
+      continue;
+    yield { id: r.id, source: r.source, target: r.target, nulls: r.nulls, pin };
+  }
+  for (const link of viewerLinks) {
+    if (
+      (!relationshipId || link.id === relationshipId) &&
+      matchesCatalogPin(link.source.pin, owner)
+    )
+      yield {
+        id: link.id,
+        source: link.source,
+        target: link.target,
+        nulls: 'skip',
+        pin: link.target.pin,
+      };
+  }
+}
+
 // Derive both directions from one declaration. Never add synthetic imports to
 // either published catalog, and never infer a join from a shared concept or name.
 export async function recordRoutes(
@@ -53,13 +107,6 @@ export async function recordRoutes(
   if (!start) fail('invalid_request', 'Choose a dataset in this catalog.');
   const here = (endpoint: Endpoint) =>
     start.id === endpoint.dataset || start.alias === endpoint.dataset;
-  const eligible = (r: CatalogRelationship) =>
-    (!relationshipId || r.id === relationshipId) &&
-    r.match === 'equal' &&
-    ['match', 'reject', 'skip'].includes(r.nulls) &&
-    !r.target.external &&
-    r.target.paths?.length &&
-    r.target.paths.length === r.source.paths.length;
   function collect(owner: CatalogSnapshot, other: CatalogSnapshot, reverse: boolean) {
     const way = reverse ? 'reverse' : 'forward';
     const target = reverse ? owner : other;
@@ -71,20 +118,9 @@ export async function recordRoutes(
       if (reverse && !direction && relationshipId && owner === other && here(source)) return;
       routes.push({ relationshipId: id, direction: way, from, to, target, nulls });
     }
-    for (const r of owner.catalog.relationships) {
-      if (!eligible(r) || !r.target.dataset || !r.target.paths) continue;
-      if (owner !== other) {
-        const pin = r.target.catalog && owner.catalog.imports?.[r.target.catalog];
-        if (r.scope !== 'version_pair' || !pin || !matchesCatalogPin(pin, other)) continue;
-        if (owner.audience === 'public' && pin.audience !== 'public') continue;
-      } else if (r.target.catalog) continue;
-      add(r.id, r.source, r.target, r.nulls);
-    }
-    if (owner === other) return;
-    for (const link of viewerLinks) {
-      if (relationshipId && link.id !== relationshipId) continue;
-      if (matchesCatalogPin(link.source.pin, owner) && matchesCatalogPin(link.target.pin, other))
-        add(link.id, link.source, link.target, 'skip');
+    for (const link of declarations(owner, relationshipId)) {
+      if (link.pin ? owner !== other && matchesCatalogPin(link.pin, other) : owner === other)
+        add(link.id, link.source, link.target, link.nulls);
     }
   }
 
