@@ -188,3 +188,25 @@ def test_cache_without_block_digests_is_rebuilt(tmp_path, files):
     (tmp_path / "current.json").write_text(json.dumps(previous))
     assert build(tmp_path) == (doc, True)
     assert build(tmp_path) == (doc, False)
+
+
+def test_filing_locations_are_local_to_each_partition(tmp_path, files, monkeypatch):
+    sources = {}
+    for name, data in list(files.data.items()):
+        table = pq.read_table(pa.BufferReader(data))
+        parts = []
+        for i, rows in enumerate((table.slice(0, 1), table.slice(1))):
+            url = f"{name}/part-{i}"
+            raw = pa.BufferOutputStream()
+            pq.write_table(rows, raw)
+            files.data[url] = raw.getvalue().to_pybytes()
+            parts.append(files.sources()[url])
+        sources[name] = dict(members=parts)
+    monkeypatch.setattr(view, "_sources", lambda *_: sources)
+    doc, _ = build(tmp_path)
+    assert doc["index"]["rows"] == 6 and files.opened == 8
+    rows = view.read_index(tmp_path, doc, "00-1")["rows"]
+    assert [(r["id_submission"], r["spicygov_member"], r["spicygov_row"],
+             r["spicyregs_member"], r["spicyregs_row"]) for r in rows] == [
+        ("009", 1, 0, None, None), ("010", 0, 0, 0, 0), ("011", None, None, 1, 0),
+    ]

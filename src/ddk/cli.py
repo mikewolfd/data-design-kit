@@ -153,7 +153,7 @@ def _parser():
     selector.add_argument("--relationship", metavar="ID", help="Join a declared pair of public tables")
     selector.add_argument("--all", action="store_true", help="Prepare all relationships declared in this profile")
     indexed.add_argument("--peer-catalog", action="append", required=True, metavar="ALIAS=DIR")
-    indexed.add_argument("--output", required=True, help="Local index directory for this view")
+    indexed.add_argument("--output", required=True, help="Local directory for the generated indexes")
     lookup = indexed.add_mutually_exclusive_group()
     lookup.add_argument("--key", help="One string key. Omit to prepare the index only.")
     lookup.add_argument("--values", help="JSON array of typed key values in declaration order")

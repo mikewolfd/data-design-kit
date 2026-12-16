@@ -4,6 +4,7 @@ Indexing is explicit data access, separate from offline federation discovery.
 Adapters own row semantics. This module owns snapshots, ordering, cache and paging.
 """
 from collections import Counter
+from copy import deepcopy
 import fcntl
 import hashlib
 from itertools import islice
@@ -243,9 +244,9 @@ def prepare_index(profile, peers, adapter, output, *, files=None, max_bytes=_MAX
             _require(digests.keys() == pinned.keys(), "Incomplete input scan")
             index.update(view=adapter.name, recipe=adapter.recipe, sources=pinned, digests=digests)
             if join:
-                index["join"] = join
+                index["join"] = deepcopy(join)
             doc = dict(schema_version=_FORMAT, version=_sha(_bytes(index)), index=index)
-            _require(len(json_dumps(doc)) + 1 <= _MAX_DIRECTORY, "Index directory exceeds the manifest budget")
+            _require(len(json_dumps(doc).encode()) + 1 <= _MAX_DIRECTORY, "Index directory exceeds the manifest budget")
             _require(_pin(sources, files, max_bytes) == pinned, "Source changed while building the index")
             target = folder / (index["sha256"] + ".parquet")
             os.replace(candidate, target)

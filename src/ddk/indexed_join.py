@@ -2,16 +2,17 @@
 from base64 import b64encode
 from bisect import bisect_left
 from contextlib import closing
-from datetime import date, time
-from decimal import Decimal
+from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
+import re
 import sqlite3
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 
 from .documents import json_dumps, parse_json
-from .federation import _catalog_index, _clauses, _graph, _require
+from .federation import _catalog_index, _clauses, _compatible, _graph, _require
 from .indexed_view import _footer_ok, _sha, _validate, source_files
 
 _SIDES = ("source", "target")
@@ -19,6 +20,34 @@ _SIDES = ("source", "target")
 
 def _json(value):
     return json_dumps(value, compact=True)
+
+
+def _timestamp(value):
+    """Compare instants, preserving even the sub-microsecond part of a timestamp."""
+    match = re.fullmatch(r"(\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d)(\.\d{1,9})?(Z|[+-]\d\d:\d\d)?", value)
+    _require(match, "Expected an ISO timestamp")
+    whole, fraction, zone = match.groups()
+    instant = datetime.fromisoformat(whole + (zone or "+00:00")).astimezone(timezone.utc)
+    return instant.replace(tzinfo=None).isoformat() + (fraction or "").rstrip("0").rstrip(".") + "Z"
+
+
+def _column(array):
+    # Python datetime/time can lose nanoseconds. Read Arrow ticks before conversion.
+    dtype = array.type
+    if not (pa.types.is_timestamp(dtype) or pa.types.is_time(dtype)):
+        return array.to_pylist()
+
+    def iso(ticks):
+        if ticks is None:
+            return None
+        second, nanos = divmod(ticks * {"s": 10**9, "ms": 10**6, "us": 1000, "ns": 1}[dtype.unit], 10**9)
+        instant = datetime(1970, 1, 1) + timedelta(seconds=second)
+        fraction = f".{nanos:09d}".rstrip("0").rstrip(".")
+        if pa.types.is_time(dtype):
+            return instant.time().isoformat() + fraction
+        return instant.isoformat() + fraction + "Z"
+
+    return [iso(v) for v in array.cast(pa.int32() if dtype.bit_width == 32 else pa.int64()).to_pylist()]
 
 
 def _value(raw, kind):
@@ -31,17 +60,18 @@ def _value(raw, kind):
         raw = b64encode(raw).decode("ascii")
     if isinstance(raw, float):
         raw = Decimal(str(raw))
-    valid = {"integer": type(raw) is int, "boolean": type(raw) is bool,
-             "number": type(raw) in (int, Decimal)}.get(kind, isinstance(raw, str))
-    _require(valid, f"Expected a scalar {kind}, got {type(raw).__name__}")
-    return raw
+    _require(_compatible(raw, kind), f"Expected a scalar {kind}, got {type(raw).__name__}")
+    return _timestamp(raw) if kind == "timestamp" else raw
 
 
 def _partition(label, kind):
     if kind == "integer":
         return int(label)
     if kind == "number":
-        return Decimal(label)
+        try:
+            return Decimal(label)
+        except InvalidOperation as exc:
+            raise ValueError("Invalid numeric partition") from exc
     if kind == "boolean":
         _require(label in ("true", "false"), "Invalid boolean partition")
         return label == "true"
@@ -51,7 +81,7 @@ def _partition(label, kind):
 def _records(parts, columns):
     """One pass per file. Partition values may supply columns omitted from the file."""
     for member, path, labels in parts:
-        virtual = {k: _partition(v, columns[k]) for k, v in labels.items() if k in columns}
+        virtual = {k: _value(_partition(v, columns[k]), columns[k]) for k, v in labels.items() if k in columns}
         with pq.ParquetFile(path) as reader:
             names = reader.schema_arrow.names
             _require(all(names.count(c) == 1 or (c not in names and c in virtual) for c in columns),
@@ -59,7 +89,7 @@ def _records(parts, columns):
             physical = [c for c in columns if c in names]
             position = 0
             for batch in reader.iter_batches(1024, columns=physical, use_threads=False):
-                data = batch.to_pydict()
+                data = {k: _column(v) for k, v in zip(batch.schema.names, batch.columns)}
                 _require(set(data) == set(physical), "Unexpected projected columns")
                 for i in range(batch.num_rows):
                     row = {c: _value(data[c][i] if c in data else virtual[c], kind)
@@ -70,15 +100,16 @@ def _records(parts, columns):
             _require(position == reader.metadata.num_rows, f"Incomplete scan of member {member}")
 
 
-def _key(values, endpoint):
+def _key(values, endpoint, nulls):
     fields = endpoint["fields"]
     _require(isinstance(values, list) and len(values) == len(fields), "Expected one value per join field")
+    _require(nulls != "reject" or None not in values, "Null key is not allowed")
     typed = [_value(v, endpoint["columns"][f]) for f, v in zip(fields, values)]
     return _sha(_json(typed).encode())
 
 
 class EqualityJoin:
-    recipe = "equality-v1"
+    recipe = "equality-v2"
     sparse = True
     schema = pa.schema([
         ("key", pa.string()), ("source_count", pa.int64()), ("target_count", pa.int64()),
@@ -94,7 +125,10 @@ class EqualityJoin:
             node = nodes[ref["node"]]
             catalog, alias = node["catalogId"], node["alias"]
             _, grants = tables[catalog, alias]
-            when = [[c["field"], _json(c["equals"])] for c in _clauses(ref["when"])] if "when" in ref else []
+            when = []
+            for clause in _clauses(ref.get("when", {"all": []})):
+                field = clause["field"]
+                when.append([field, _json(_value(clause["equals"], grants[field]))])
             selected = ref.get("select", sorted(grants))
             fields = [*ref["fields"], *(k for k, _ in when), *selected]
             columns = {k: grants[k] for k in fields}
@@ -103,7 +137,7 @@ class EqualityJoin:
             self.sources[side] = source_files(node, catalogs[catalog], columns)
 
     def validate(self, values):
-        _key(values, self.join["source"])
+        _key(values, self.join["source"], self.join["nulls"])
 
     def rows(self, files, scratch, counts):
         # Keep the linear set of occurrences on disk. Only the requested page
@@ -128,7 +162,7 @@ class EqualityJoin:
                             counts[side + "_skipped_null"] += 1
                             continue
                     db.execute("INSERT INTO hits VALUES (?, ?, ?, ?, ?)",
-                               (_key(values, endpoint), side, member, pos, _json(row)))
+                               (_key(values, endpoint, self.join["nulls"]), side, member, pos, _json(row)))
             previous = None
             for hit in db.execute("""
                 WITH matched AS (
@@ -149,10 +183,16 @@ class EqualityJoin:
 def resolve_joins(profile, peers, relationship=None):
     """Resolve an existing relationship by ID or prepare all supplemental declarations."""
     _require(isinstance(profile, dict) and isinstance(profile.get("catalogs"), dict), "Expected a federation profile")
-    links = [link for link in profile.get("relationships", ()) if not relationship or link["id"] == relationship]
-    catalogs, members, tables = _catalog_index(profile["catalogs"], peers)
-    graph = _graph(catalogs, members, tables, links)
-    edges = [e for e in graph["edges"] if (e["id"] == relationship if relationship else e["origin"] == "federation")]
+    try:
+        links = [link for link in profile.get("relationships", ()) if not relationship or link["id"] == relationship]
+        catalogs, members, tables = _catalog_index(profile["catalogs"], peers)
+        graph = _graph(catalogs, members, tables, links)
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ValueError("Invalid federation profile or catalog") from exc
+    if relationship:
+        edges = [e for e in graph["edges"] if e["id"] == relationship]
+    else:
+        edges = [e for e in graph["edges"] if e["origin"] == "federation"]
     _require(edges, "No matching public scalar equality relationship")
     return [EqualityJoin(e, graph["nodes"], tables, catalogs) for e in edges]
 
@@ -173,10 +213,11 @@ def _locate(reader, index, key):
 def read_pairs(output, doc, values, *, offset=0, limit=10, version=None):
     """Return an inner join page ordered by source position then target position."""
     _validate(doc)
-    _require(type(offset) is int and offset >= 0 and type(limit) is int and 1 <= limit <= 100, "Invalid join page")
+    _require(_compatible(offset, "integer") and offset >= 0
+             and _compatible(limit, "integer") and 1 <= limit <= 100, "Invalid join page")
     _require((not offset and version is None) or doc["version"] == version, "Index changed. Restart at page one.")
     index = doc["index"]
-    key = _key(values, index["join"]["source"])
+    key = _key(values, index["join"]["source"], index["join"]["nulls"])
     path = Path(output) / (index["sha256"] + ".parquet")
     _footer_ok(path, index)
     with pq.ParquetFile(path, page_checksum_verification=True) as reader:
