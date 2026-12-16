@@ -97,6 +97,7 @@ def _parser():
     ext_cmd.add_argument("--owned-prefix", help="Target remote S3/R2 owned prefix (s3://bucket/prefix)")
     ext_cmd.add_argument("--public-base-url", help="Public HTTPS/HTTP base URL for anonymous consumer readback")
     ext_cmd.add_argument("--release-prefix", help="Remote release prefix under owned_prefix (default: releases)")
+    ext_cmd.add_argument("--federation-url", help="Public federation current.json to advertise on the catalog pointer")
     ext_cmd.add_argument("--pointer-key", help="Remote live pointer key (default: current.json)")
     ext_cmd.add_argument("--key-template", help="Optional key template for normalizing descriptor entries")
     ext_cmd.add_argument("--storage-root", help="Local directory root for LocalFilesystemStorageAdapter")
@@ -139,6 +140,28 @@ def _parser():
     ext_cmd.add_argument("--allow-insecure-http", action="store_true")
     ext_cmd.add_argument("--format", choices=("json", "human"), default="json")
     ext_cmd.add_argument("--severity", choices=("error", "warning", "info"), action="append")
+    federation = commands.add_parser("federation", help="Build a static public federation from pinned catalogs")
+    federation.add_argument("profile")
+    federation.add_argument("--peer-catalog", action="append", required=True, metavar="ALIAS=DIR")
+    federation.add_argument("--output", required=True)
+    federation.add_argument("--format", choices=("json", "human"), default="human")
+    federation.set_defaults(severity=())
+    indexed = commands.add_parser("indexed-read", help="Build or reuse a range index from public Parquet sources")
+    indexed.add_argument("profile")
+    selector = indexed.add_mutually_exclusive_group(required=True)
+    selector.add_argument("--view", choices=("fcc-filings",))
+    selector.add_argument("--relationship", metavar="ID", help="Join a declared pair of public tables")
+    selector.add_argument("--all", action="store_true", help="Prepare all relationships declared in this profile")
+    indexed.add_argument("--peer-catalog", action="append", required=True, metavar="ALIAS=DIR")
+    indexed.add_argument("--output", required=True, help="Local directory for the generated indexes")
+    lookup = indexed.add_mutually_exclusive_group()
+    lookup.add_argument("--key", help="One string key. Omit to prepare the index only.")
+    lookup.add_argument("--values", help="JSON array of typed key values in declaration order")
+    indexed.add_argument("--max-file-bytes", type=int, default=256 << 20, help="Limit per input file")
+    indexed.add_argument("--offset", type=int, default=0)
+    indexed.add_argument("--limit", type=int, default=10)
+    indexed.add_argument("--version", help="Index version from the first page. Required for a nonzero offset.")
+    indexed.set_defaults(severity=())
     return parser
 
 
@@ -435,6 +458,7 @@ def _run_publish_external_cli(args):
             storage=storage,
             base_url=props.get("public_base_url"),
             key_template=args.key_template,
+            federation_url=args.federation_url,
             peer_catalogs=_peer_catalogs(args) or None,
             allow_insecure_http=args.allow_insecure_http,
         )
@@ -504,6 +528,45 @@ def _run_publish_external_cli(args):
         return builder.build()
 
 
+def _indexed_read(args):
+    from .documents import parse_json
+    from .indexed_view import prepare_index, read_index
+    from .indexed_join import read_pairs, resolve_joins
+
+    if not 1 <= args.limit <= 100 or args.offset < 0 or args.max_file_bytes <= 0:
+        raise UsageError("Expected a nonnegative offset, positive file limit and page size from 1 to 100")
+    if args.relationship == "" or (args.values is not None and not args.relationship):
+        raise UsageError("--values requires a relationship ID")
+    query = args.key is not None or args.values is not None
+    if (args.offset and not args.version) or (args.version is not None and not query) or (args.all and query):
+        raise UsageError("Continue one keyed lookup with the same --version")
+    profile, peers = read_json(args.profile).value, _peer_catalogs(args)
+    page = dict(offset=args.offset, limit=args.limit, version=args.version)
+    if args.view:
+        from . import fcc_filings
+        if args.key == "":
+            raise UsageError("Expected a nonempty proceeding name")
+        doc, rebuilt = prepare_index(profile, peers, fcc_filings, args.output, max_bytes=args.max_file_bytes)
+        result = {"version": doc["version"], "rebuilt": rebuilt, "indexedRows": doc["index"]["rows"]}
+        if query:
+            result.update(read_index(args.output, doc, args.key, **page))
+        return result
+
+    values = parse_json(args.values.encode()) if args.values is not None else [args.key]
+    results = []
+    for join in resolve_joins(profile, peers, args.relationship):
+        if query:
+            join.validate(values)
+        output = Path(args.output) / join.name
+        doc, rebuilt = prepare_index(profile, peers, join, output, max_bytes=args.max_file_bytes)
+        result = {"relationship": join.join["id"], "output": str(output), "rebuilt": rebuilt,
+                  "version": doc["version"], "counts": doc["index"]["counts"]}
+        if query:
+            result.update(read_pairs(output, doc, values, **page))
+        results.append(result)
+    return results if args.all else results[0]
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     code = None
@@ -516,7 +579,19 @@ def main(argv=None):
             return _run_mcp_cli(args)
         if getattr(args, "progress", False):
             print(f"DDK {args.command} started", file=sys.stderr)
-        if args.command == "publish-external":
+        if args.command == "indexed-read":
+            json_output = True
+            print(json_dumps(_indexed_read(args)))
+            return 0
+        if args.command == "federation":
+            from .federation import build_federation, write_federation
+            files = build_federation(read_json(args.profile).value, _peer_catalogs(args))
+            write_federation(files, args.output)
+            builder = ReportBuilder("urn:ddk:command:federation", required_groups=("catalog.federation",))
+            builder.add("DDK-CATALOG-015", "catalog.federation", "federation", "passed")
+            builder.metadata["federation"] = {"output": args.output, "files": list(files)}
+            report = builder.build()
+        elif args.command == "publish-external":
             report = _run_publish_external_cli(args)
         else:
             report = _execute(args)

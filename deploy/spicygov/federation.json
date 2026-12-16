@@ -1,0 +1,416 @@
+{
+  "id": "https://data.spicygov.ai/ddk-catalogs/federation/",
+  "title": "SpicyGov public catalog federation",
+  "catalogs": {
+    "congressional-tech": {
+      "id": "urn:congressional-tech:catalog:archive",
+      "title": "Congressional Tech",
+      "lockSha256": "7793a2acf8689d469402489ce16ab4aa6fd2376ce97f2ef11cd17b517d051b43",
+      "url": "https://congressional-data.spicygov.ai/ddk-catalogs/congressional-tech/releases/837c0e56296ff5cc48209cb771156704159060c3af38f51353ccb07b7d992f00/catalog/catalog.ddk.json",
+      "current": "https://congressional-data.spicygov.ai/ddk-catalogs/congressional-tech/current.json"
+    },
+    "spicygov": {
+      "id": "urn:spicy-regs:catalog:public",
+      "title": "SpicyGov",
+      "lockSha256": "d204555bcd2f93a56d54df8d5c9858244ddb0389ab1bc7a232d2635d5f8ae138",
+      "url": "https://data.spicygov.ai/ddk-catalogs/spicy-regs/releases/62dc4e8998309c191e52de84147478439fb7eee33b8e4d5e5b3716e02dabcb36/catalog/catalog.ddk.json",
+      "current": "https://data.spicygov.ai/ddk-catalogs/spicy-regs/current.json"
+    },
+    "spicyregs": {
+      "id": "urn:ddk:catalog:civictechdc-spicy-regs",
+      "title": "SpicyRegs",
+      "lockSha256": "27f08d1c815e69e7729fe0d0d7d37d420ffd3ce4b6b062a56cc3010fd6de0197",
+      "url": "https://civictechdc-data.spicygov.ai/ddk-catalogs/civictechdc-spicy-regs/releases/89f6fa67d8f0658c46661819239aa1c86261c79dc6b0e5ccea1db0228386a1f5/catalog/catalog.ddk.json",
+      "current": "https://civictechdc-data.spicygov.ai/ddk-catalogs/civictechdc-spicy-regs/current.json"
+    },
+    "spicyentities": {
+      "id": "urn:spicyentities:catalog:public",
+      "title": "SpicyEntities",
+      "lockSha256": "c7bb664149759e1762c28381bf4d3ccdad52311c4994cd0c333deb8bb84c5acb",
+      "url": "https://data.spicygov.ai/ddk-catalogs/spicyentities/releases/04c8a5397efd54781776db2289867595946d80a64ac583fb7b7adb85c69f9b16/catalog/catalog.ddk.json",
+      "current": "https://data.spicygov.ai/ddk-catalogs/spicyentities/current.json"
+    },
+    "refspec": {
+      "id": "urn:refspec:catalog:public",
+      "title": "RefSpec",
+      "lockSha256": "eacb6d89f5ca6f6526409dbf031761ba342910c14d2ba43dfd4beeed19871fe6",
+      "url": "https://data.spicygov.ai/ddk-catalogs/refspec/releases/2fbaa451dee33f2a755d256e6f1ebe1a8a153cc2e57b504dca225f45c1441c56/catalog/catalog.ddk.json",
+      "current": "https://data.spicygov.ai/ddk-catalogs/refspec/current.json"
+    }
+  },
+  "relationships": [
+    {
+      "id": "urn:ddk:viewer:spicygov:agency-totals",
+      "source": {
+        "catalog": "spicyregs",
+        "dataset": "agency-stats",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "agency-stats",
+        "fields": [
+          "agency_code"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:dockets",
+      "source": {
+        "catalog": "spicyregs",
+        "dataset": "dockets",
+        "fields": [
+          "docket_id"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "dockets",
+        "fields": [
+          "docket_id"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:bills",
+      "source": {
+        "catalog": "spicyregs",
+        "dataset": "congress-bills",
+        "fields": [
+          "bill_id"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "congress-bills",
+        "fields": [
+          "bill_id"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:committees",
+      "source": {
+        "catalog": "spicyregs",
+        "dataset": "fec-committees",
+        "fields": [
+          "committee_id"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "fec-committees",
+        "fields": [
+          "committee_id"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:registrants",
+      "source": {
+        "catalog": "spicyregs",
+        "dataset": "sam-entities",
+        "fields": [
+          "uei"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "sam-entities",
+        "fields": [
+          "uei"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:agency-id",
+      "source": {
+        "catalog": "spicyregs",
+        "dataset": "agency-stats",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "spicyentities",
+        "dataset": "entity-identifiers",
+        "fields": [
+          "source_identifier"
+        ],
+        "when": {
+          "all": [
+            {
+              "field": "entity_kind",
+              "equals": "organization"
+            },
+            {
+              "field": "source_system",
+              "equals": "regulations_gov_agency"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:agency-crosswalk",
+      "source": {
+        "catalog": "spicyregs",
+        "dataset": "agency-stats",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "spicyentities",
+        "dataset": "organization-crosswalk",
+        "fields": [
+          "agency_code"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:committee-id",
+      "source": {
+        "catalog": "spicyregs",
+        "dataset": "fec-committees",
+        "fields": [
+          "committee_id"
+        ]
+      },
+      "target": {
+        "catalog": "spicyentities",
+        "dataset": "entity-identifiers",
+        "fields": [
+          "source_identifier"
+        ],
+        "when": {
+          "all": [
+            {
+              "field": "entity_kind",
+              "equals": "organization"
+            },
+            {
+              "field": "source_system",
+              "equals": "fec_committee"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:registrant-id",
+      "source": {
+        "catalog": "spicyregs",
+        "dataset": "sam-entities",
+        "fields": [
+          "uei"
+        ]
+      },
+      "target": {
+        "catalog": "spicyentities",
+        "dataset": "entity-identifiers",
+        "fields": [
+          "source_identifier"
+        ],
+        "when": {
+          "all": [
+            {
+              "field": "entity_kind",
+              "equals": "organization"
+            },
+            {
+              "field": "source_system",
+              "equals": "sam"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:archive-bills",
+      "source": {
+        "catalog": "spicyregs",
+        "dataset": "congress-bills",
+        "fields": [
+          "bill_id"
+        ]
+      },
+      "target": {
+        "catalog": "congressional-tech",
+        "dataset": "bills",
+        "fields": [
+          "bill_id"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:member-id",
+      "source": {
+        "catalog": "congressional-tech",
+        "dataset": "members",
+        "fields": [
+          "bioguide_id"
+        ]
+      },
+      "target": {
+        "catalog": "spicyentities",
+        "dataset": "entity-identifiers",
+        "fields": [
+          "source_identifier"
+        ],
+        "when": {
+          "all": [
+            {
+              "field": "entity_kind",
+              "equals": "person"
+            },
+            {
+              "field": "source_system",
+              "equals": "bioguide"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:member-crosswalk",
+      "source": {
+        "catalog": "congressional-tech",
+        "dataset": "members",
+        "fields": [
+          "bioguide_id"
+        ]
+      },
+      "target": {
+        "catalog": "spicyentities",
+        "dataset": "person-crosswalk",
+        "fields": [
+          "bioguide_id"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:bill-sponsor",
+      "source": {
+        "catalog": "congressional-tech",
+        "dataset": "bills",
+        "fields": [
+          "sponsor_bioguide_id"
+        ]
+      },
+      "target": {
+        "catalog": "spicyentities",
+        "dataset": "entity-identifiers",
+        "fields": [
+          "source_identifier"
+        ],
+        "when": {
+          "all": [
+            {
+              "field": "entity_kind",
+              "equals": "person"
+            },
+            {
+              "field": "source_system",
+              "equals": "bioguide"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:fcc-submission",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "fcc-filings",
+        "fields": [
+          "id_submission"
+        ],
+        "select": [
+          "date_received",
+          "submission_type",
+          "filing_status"
+        ]
+      },
+      "target": {
+        "catalog": "spicyregs",
+        "dataset": "fcc-filings",
+        "fields": [
+          "id_submission"
+        ],
+        "select": [
+          "date_received",
+          "submission_type",
+          "filing_status",
+          "filing_url"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:senate-summary-page-values",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "senate-financial-summary-pages",
+        "fields": [
+          "source_file_id",
+          "source_page"
+        ],
+        "select": [
+          "source_url",
+          "printed_page",
+          "report_year",
+          "report_start_month"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "senate-financial-summary-values",
+        "fields": [
+          "source_file_id",
+          "source_page"
+        ],
+        "select": [
+          "organization",
+          "label",
+          "value_name",
+          "raw_value",
+          "value_unit",
+          "value_status"
+        ]
+      }
+    }
+  ],
+  "example": {
+    "description": "Trace the Environmental Protection Agency from its organization crosswalk to congressional witness organizations, then query back from the Federal Register anchor.",
+    "start": "EPA",
+    "end": "fr_agency:145",
+    "path": [
+      {
+        "id": "urn:ddk:viewer:spicygov:agency-crosswalk",
+        "direction": "reverse"
+      },
+      {
+        "id": "urn:ddk:viewer:spicygov:agency-totals",
+        "direction": "forward"
+      },
+      {
+        "id": "urn:refspec:rel:agency-projection:source_value:spicygov:agency-stats",
+        "direction": "reverse"
+      },
+      {
+        "id": "urn:refspec:rel:agency-projection:org:local:agency-registry-organizations",
+        "direction": "forward"
+      },
+      {
+        "id": "urn:refspec:rel:agency-registry-organizations:resource_iri:local:agency-anchors",
+        "direction": "forward"
+      },
+      {
+        "id": "urn:refspec:rel:agency-anchors:anchor:congressional-tech:organizations",
+        "direction": "forward"
+      }
+    ]
+  }
+}

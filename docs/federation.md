@@ -1,0 +1,197 @@
+# Follow records across DDK catalogs
+
+Start with the [public federation pointer](https://data.spicygov.ai/ddk-catalogs/federation/current.json).
+A participating catalog may also advertise this address as `federation.url` on its own
+`ddk-remote-pointer-v1` document. Read the `schema_version` at each step.
+
+1. From `ddk-federation-pointer-v1`, fetch `federation.url`. Verify the byte size and SHA-256 against the pointer.
+2. In `ddk-federation-v1`, inspect `catalogs`. Each registration has a release ID, catalog URL and lock URL with separate hashes. Use the pinned files for reproducible metadata. A member's `current` can advance independently.
+3. Fetch `graph.url` and check its hash. Each edge in `ddk-record-graph-v1` represents an equality join. Each endpoint's `node` indexes the zero-based `nodes` array. Read the single `location` or pass the ordered `members[].path` list to `read_parquet`. For partitioned files with `hiveTypes`, enable `hive_partitioning` and pass that map as `hive_types` to preserve virtual keys. Check pinned file hashes individually. Keep the version and representation IDs with the result. A `live_external` file can change independently of the lock. Its `observedByteSize` records an earlier observation. Save the identity of the bytes read if you need to replay a result.
+4. Review the optional SQL examples, checking size and SHA-256 first. Run them in DuckDB with `httpfs`. Use a descriptive user agent for public reads. No graph service or DDK installation is needed.
+
+## Two different questions
+
+**Which paths exist?** Run `example.routes.url` to find a short candidate with a recursive common table expression (CTE). Edit the two dataset selectors and the hop limit to explore another pair. This query reads only the graph. It skips relationships that require explicit rejection of null keys and rules out contradictory equality tests on the same intermediate row. The shortest route can differ from the example path.
+
+**Which records actually match?** Run both statements in `example.duckdb.url`. Each starts with its own key. In SpicyGov the longer example connects the EPA crosswalk to the congressional witness organization anchor through the regulatory statistics and RefSpec registry. The result shows up to 25 ordered key sequences and the number of joined row combinations for each (`matching_rows`). A successful return trip need not produce a unique row.
+
+To use another route, keep each edge ID and direction returned by the CTE. With DDK installed, `ddk.federation.traversal_sql(graph, path, start="…", end="…")` returns the two SQL statements for a verified graph and path. Seeds filter the first join column at each end. The example generator accepts `skip` and `match` null handling. Handle `reject` explicitly in a consumer that reports invalid record keys.
+
+When constructing joins yourself, swap the **entire** source and target for a reverse step. Compare every field pair in order. Apply a single `when` or every clause in `when.all` to its own dataset, including when walking backwards. Skip null keys for `skip`, reject them for `reject`, and use `IS NOT DISTINCT FROM` for `match`. Never infer identity from matching column names alone.
+
+## Build and publish a federation
+
+The [SpicyGov profile](../deploy/spicygov/federation.json) supplies the public base URL, exact registrations, supplemental relationships and an optional worked path. Run from the repository root with each locked public catalog output under its registration name.
+
+```sh
+ddk federation deploy/spicygov/federation.json --output out/federation \
+  --peer-catalog congressional-tech=inputs/congressional-tech \
+  --peer-catalog refspec=inputs/refspec \
+  --peer-catalog spicyentities=inputs/spicyentities \
+  --peer-catalog spicygov=inputs/spicygov \
+  --peer-catalog spicyregs=inputs/spicyregs
+```
+
+The build works offline and writes to a new directory. To add a catalog, register its public ID, title, lock hash, release catalog URL and current pointer. Supply its directory and rebuild. Prefer publisher-declared imports. For independently released catalogs, declare a supplemental link once with the ordered keys and identifier conditions on each endpoint. The index and viewer derive both directions. Test real records after changing a lock or adding a join.
+
+Use `ddk.federation_publish.publish_federation(profile, peers, storage=store, expected_pointer=expected, read_public=fetch)` to publish. The storage port addresses keys relative to the public host root. Provide an anonymous HTTPS reader returning bytes and an explicit `ExpectedPointer.absent()` for first publication or `ExpectedPointer.present(etag, sha256, size)` for replacement. The publisher verifies member metadata, creates immutable objects, checks their public bytes, then conditionally updates and reads back the pointer. If a post-write readback fails, inspect the live pointer before retrying.
+
+Use `ddk publish-external --federation-url <URL>` on future compact member publications. For an existing release, `link_member(current_url, federation_url, storage=store, expected_pointer=expected, read_public=fetch)` requires the exact prior pointer and verifies the selected catalog and lock against the federation before adding the discovery link. Release selection stays with each publisher. Refreshing federation pins, rebuilding and publishing are explicit release steps.
+
+When refreshing, first compare each member’s active release and lock with the profile. Recheck any imports that name a changed lock. Review the staged graph, then replace the federation pointer using the previous object’s ETag, digest and size. If interrupted, compare the stored and public bytes with the staged pointer before retrying. If both match, continue with verification. If the stored pointer matches and the public copy lags, wait for delivery. Stop on an unexpected selection. Compare the viewer’s active lock hashes and record graph with the published graph before announcing the refresh.
+
+## Declare a join once
+
+A Senate financial report page can contain several amounts. To find all
+the amounts on one page, match both the PDF identifier and the page number.
+Either table can span many Parquet files. The two tables can use different
+partitions or even come from different catalogs.
+
+Add one entry to `relationships` in the [federation profile](../deploy/spicygov/federation.json).
+The profile already includes this example.
+
+```json
+{
+  "id": "urn:ddk:viewer:spicygov:senate-summary-page-values",
+  "source": {
+    "catalog": "spicygov",
+    "dataset": "senate-financial-summary-pages",
+    "fields": ["source_file_id", "source_page"],
+    "select": ["source_url", "printed_page", "report_year", "report_start_month"]
+  },
+  "target": {
+    "catalog": "spicygov",
+    "dataset": "senate-financial-summary-values",
+    "fields": ["source_file_id", "source_page"],
+    "select": ["organization", "label", "value_name", "raw_value", "value_unit", "value_status"]
+  }
+}
+```
+
+DDK compares the first field on each side, then the second, and so on.
+Names can differ. Each pair must have the same logical type and refer to
+public, top-level scalar fields. `select` lists extra fields to return.
+Omit it to keep all disclosed scalar fields, or use `[]` for just the keys
+and any fields used in a `when` condition. Profile links skip null keys.
+
+### Read a page
+
+```sh
+ddk indexed-read deploy/spicygov/federation.json \
+  --peer-catalog spicygov=inputs/spicygov \
+  --output out/ddk-indexes \
+  --relationship urn:ddk:viewer:spicygov:senate-summary-page-values \
+  --values '["senate-2008-04-01-pdf-part-1",20]'
+```
+
+The first read builds one index for both directions. DDK reads the files
+listed in each catalog in order. It uses declared partition values for
+columns omitted from a file and rejects conflicts. Each result gives the
+two matching records and their zero-based file (`member`) and `row` positions.
+If two rows match three rows, the lookup can return six pairs. The index
+stores the five original rows once each. Only the requested page expands
+the pairs. Unmatched rows produce no pairs.
+
+Use `--key` for one string or `--values` for a JSON array in key order.
+Keep numeric identifiers that are strings in quotes. Timestamps compare
+in UTC at nanosecond precision. A timestamp without an offset uses UTC.
+For another page, repeat the lookup with `--offset` set to `nextOffset` and
+`--version` set to the first response's `version`. Stop at `nextOffset: null`.
+
+To compare the same FCC filing in two catalogs, supply both directories
+and use `--relationship urn:ddk:viewer:spicygov:fcc-submission --key 26110086417`.
+An existing catalog equality relationship also works by ID and keeps its own
+null policy. The separate proceeding lookup below handles nested lists.
+
+### Prepare indexes for the viewer
+
+Omit the key to prepare a single index. To prepare every entry in the
+profile's `relationships` list, run `ddk indexed-read` with `--all` instead
+of `--relationship`, supplying all the peer directories from the federation
+example. The offline `ddk federation` command still reads only metadata.
+
+- The builder reads public files over HTTPS and writes to a local directory
+  with POSIX file locking. Each input file defaults to a 256 MiB limit.
+  Adjust it with `--max-file-bytes`. Each index directory file (`current.json`)
+  and Parquet footer must fit in 4 MiB.
+- Each relationship has a separate index. A cold build can read the same file
+  for different relationships. Later runs reuse unchanged indexes without
+  fetching source bodies. They check the size and strong HTTP entity tag of
+  each live file. A changed declaration, catalog selection or file version
+  rebuilds that relationship in full. A failed build leaves its previous
+  selection intact.
+- To publish an index, keep the `join-<hash>` directory printed in `output`
+  under `ddk-indexes/` in the viewer's object store. Upload and verify the
+  named Parquet file first, then replace `current.json`. Keep the old file
+  available for readers finishing a page. Deploy the same declarations
+  with the viewer.
+
+**Related records** uses a published index automatically from either table.
+It reads the matching ranges and pages through the records on the other side.
+Without an index it uses the ordinary relationship reader. If a selected
+file changes, the viewer asks for a rebuild. It never starts a build in a
+web request.
+
+## Look up FCC filings by proceeding
+
+A filing can name several proceedings. SpicyGov stores them as nested records.
+SpicyRegs stores the names in a JSON string. To list the filings for one
+proceeding, DDK reads those lists once and groups the results by proceeding
+name. It records where each group starts in a local Parquet file and how
+many rows belong to it.
+
+Use the two locked catalog directories from the federation example above.
+This command reads public data over HTTPS and writes only to the local output
+directory. It needs a local filesystem with POSIX file locking.
+
+```sh
+ddk indexed-read deploy/spicygov/federation.json --view fcc-filings \
+  --peer-catalog spicygov=inputs/spicygov \
+  --peer-catalog spicyregs=inputs/spicyregs \
+  --output out/ddk-indexes/fcc-filings --key 26-131
+```
+
+The first lookup builds the index. Later lookups check the catalog selections,
+the index recipe and the live file versions before opening any source data.
+If a file version changes or the index is missing, DDK builds a replacement.
+Omit `--key` to prepare the index without returning a page.
+
+The result gives the total for that proceeding, the first ten filings and
+the index version. To continue, repeat the command with the same key and
+pass `nextOffset` as `--offset` and `version` as `--version`. A null
+`nextOffset` ends the list. If the version changes, start with the first page
+again. A failed check returns an error. A successful lookup with zero rows
+means neither source listed that exact name.
+
+### How the two sources fit together
+
+- The key is the exact proceeding name and submission ID. Different names
+  sometimes share a proceeding ID. DDK keeps the IDs from both directories
+  and flags disagreements. It preserves leading zeros.
+- Each filing appears once per proceeding. Each source keeps its own count
+  of mentions and zero-based file and row numbers. A null row means
+  that source did not list the filing for this proceeding. The file hashes in
+  `current.json` identify the inputs those positions refer to.
+- Filings appear newest first, then by submission ID. When both sources list
+  the same pair, the summary uses SpicyGov's date and type. A note identifies
+  conflicting summaries or different lists of proceedings. The index keeps
+  disputed associations. It excludes filings without a proceeding and counts
+  them separately.
+- Each table can use one file or an ordered list of files.
+  DDK verifies the SpicyGov file hashes. For live SpicyRegs files it checks
+  the size and strong HTTP entity tag, requests that exact version, and
+  checks again before switching the local index. Missing field permissions,
+  malformed lists and duplicate submission IDs within one source stop the build.
+
+### Use the viewer
+
+The viewer offers **Related records → FCC filings** on a proceeding in
+either selected public catalog when the index is available. It checks both
+catalogs and live source versions, then reads only the required parts of the
+index. A filing link opens the original submission on the FCC website.
+
+Publication is a separate release step. In the viewer's object store, place
+the generated `<sha256>.parquet` under `ddk-indexes/fcc-filings/`, verify
+its SHA-256, then select the matching `current.json` in that directory.
+Keep earlier files available for in-flight reads. If a live file changes,
+prepare and publish a fresh index. The web request never runs a build.

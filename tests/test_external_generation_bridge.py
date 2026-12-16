@@ -1065,6 +1065,9 @@ def test_e2e_generation_family_layout_cas_guardrails_and_viewer(tmp_path: Path) 
             viewer_mount = tmp_path / "viewer_mount"
             shutil.copytree(viewer_dir / "src", viewer_mount / "src")
             shutil.copytree(viewer_dir / "deployments", viewer_mount / "deployments")
+            profile = Path("deploy/spicygov/federation.json")
+            (tmp_path / profile.parent).mkdir(parents=True, exist_ok=True)
+            shutil.copy2(repo_root / profile, tmp_path / profile)
             if (viewer_dir / "tsconfig.json").exists():
                 shutil.copy2(viewer_dir / "tsconfig.json", viewer_mount / "tsconfig.json")
             os.symlink(node_modules, viewer_mount / "node_modules")
