@@ -8,7 +8,7 @@ import { readOffsetIndex } from 'hyparquet/src/indexes.js';
 import { coalesceByteRanges } from 'hyparquet/src/plan.js';
 import { getMaxDefinitionLevel, getMaxRepetitionLevel, getTreePath } from 'hyparquet/src/schema.js';
 import type {
-  ColumnChunk, ColumnDecoder, DataReader, DecodedArray, PageHeader, ParquetParsers, SchemaTree,
+  ColumnChunk, ColumnDecoder, DataReader, DecodedArray, PageHeader, PageLocation, ParquetParsers, SchemaTree,
 } from 'hyparquet/src/types.js';
 import type { FileMetaData } from 'hyparquet';
 import { MAX_PAGE_BYTES, parquetCompressors } from './parquet-compressors';
@@ -135,21 +135,39 @@ function selectEntries(repetitions: LevelArray, count: number, firstRow: number,
   return { from, to: count, nextRow, done: false };
 }
 
-function selectValues(definitions: LevelArray, max: number, from: number, to: number, count: number) {
-  if (!definitions.length) return { first: from, last: to, values: count };
+// Repeated entries can cross a page boundary. A nonzero first repetition
+// continues the preceding row, even when that row was skipped.
+function sparseEntries(repetitions: LevelArray, nextRow: number, from: number, to: number, rows: ReadonlySet<number>) {
+  const keep = new Uint8Array(to - from);
+  let row = nextRow - 1;
+  let retained = 0;
+  for (let i = 0; i < to; i++) {
+    if (!repetitions[i]) row++;
+    if (i >= from && rows.has(row)) {
+      keep[i - from] = 1;
+      retained++;
+    }
+  }
+  return { keep, retained };
+}
+
+function selectValues(definitions: LevelArray, max: number, from: number, to: number, count: number, keep?: Uint8Array) {
+  if (!definitions.length && !keep) return { first: from, last: to, values: count };
   let values = 0;
   let first = 0;
   let last = 0;
+  const positions: number[] | undefined = keep ? [] : undefined;
   for (let i = 0; i < count; i++) {
-    if (definitions[i] !== max) continue;
+    if (definitions.length && definitions[i] !== max) continue;
+    if (positions && keep?.[i - from]) positions.push(values);
     values++;
     if (i < from) first++;
     if (i < to) last++;
   }
-  return { first, last, values };
+  return { first, last, values, positions };
 }
 
-function deltaWindow(bytes: Uint8Array, count: number, first: number, last: number, limit: ParquetWindowBudget) {
+function deltaWindow(bytes: Uint8Array, count: number, first: number, last: number, limit: ParquetWindowBudget, positions?: number[]) {
   // Delta prefixes refer to the previous value. Walk the skipped prefix with
   // one reusable buffer, and copy only the values that belong to the window.
   const cursor = reader(bytes);
@@ -176,7 +194,7 @@ function deltaWindow(bytes: Uint8Array, count: number, first: number, last: numb
     previous.set(bytes.subarray(cursor.offset, cursor.offset + suffix), prefix);
     previousLength = length;
     cursor.offset += suffix;
-    if (i >= first) {
+    if (positions ? i === positions[output.length] : i >= first) {
       limit.retain(length * 2);
       output.push(previous.slice(0, length));
     }
@@ -186,7 +204,7 @@ function deltaWindow(bytes: Uint8Array, count: number, first: number, last: numb
 
 async function readLeaf(
   read: ReadRange, column: ColumnChunk, decoder: ColumnDecoder, start: number, end: number,
-  limit: ParquetWindowBudget, remainingFetchBytes: () => number,
+  limit: ParquetWindowBudget, remainingFetchBytes: () => number, only?: ReadonlySet<number>,
 ): Promise<DecodedArray> {
   const meta = column.meta_data!;
   const dataOffset = Number(meta.data_page_offset);
@@ -195,15 +213,26 @@ async function readLeaf(
   let offset = dataOffset;
   let nextRow = 0;
 
-  if (start > 0 && column.offset_index_offset && column.offset_index_length) {
+  const hasMatch = (first: number, stop: number) => {
+    if (!only) return true;
+    for (const row of only) if (row >= first && row < stop) return true;
+    return false;
+  };
+  let indexed: Iterator<PageLocation> | undefined;
+  if ((start > 0 || only) && column.offset_index_offset && column.offset_index_length) {
     if (column.offset_index_length > MAX_PAGE_BYTES) budget('offset index');
     const index = await read(Number(column.offset_index_offset), column.offset_index_length);
     // An offset index guarantees each page starts at a row boundary.
     const locations = readOffsetIndex(reader(index)).page_locations;
-    const page = locations.findLast((p) => Number(p.first_row_index) <= start);
-    if (page) {
-      offset = Number(page.offset);
-      nextRow = Number(page.first_row_index);
+    if (only) {
+      indexed = locations.filter((p, i) =>
+        hasMatch(Number(p.first_row_index), Number(locations[i + 1]?.first_row_index ?? end))).values();
+    } else {
+      const page = locations.findLast((p) => Number(p.first_row_index) <= start);
+      if (page) {
+        offset = Number(page.offset);
+        nextRow = Number(page.first_row_index);
+      }
     }
   }
 
@@ -254,6 +283,13 @@ async function readLeaf(
 
   let dictionaryPage: Awaited<ReturnType<typeof readPageAt>> | undefined;
   while (offset < chunkEnd) {
+    if (indexed) {
+      const location = indexed.next();
+      if (location.done) break;
+      offset = Number(location.value.offset);
+      nextRow = Number(location.value.first_row_index);
+      lookahead = new Uint8Array();
+    }
     const page = await readPageAt(offset, chunkEnd, lookahead);
     offset = page.next;
     lookahead = page.lookahead;
@@ -268,7 +304,7 @@ async function readLeaf(
     const data = v1 ?? v2;
     if (!data || !Number.isSafeInteger(data.num_values) || data.num_values < 0) incomplete('data page header is invalid');
     const count = data.num_values;
-    if (!maxRep && nextRow + count <= start) {
+    if (!maxRep && (nextRow + count <= start || !hasMatch(nextRow, nextRow + count))) {
       nextRow += count;
       continue;
     }
@@ -294,14 +330,18 @@ async function readLeaf(
     const repetitions = readLevel(levels, maxRep, count, v2?.repetition_levels_byte_length);
     if (v2) levels.offset = v2.repetition_levels_byte_length;
     const selected = selectEntries(repetitions, count, nextRow, start, end);
+    const { from, to } = selected;
+    const { keep, retained } = only && from < to
+      ? sparseEntries(repetitions, nextRow, from, to, only)
+      : { keep: undefined, retained: Math.max(0, to - from) };
     nextRow = selected.nextRow;
-    if (selected.from < selected.to) {
+    if (retained) {
       const definitions = readLevel(levels, maxDef, count, v2?.definition_levels_byte_length);
-      const { first, last, values: numValues } = selectValues(definitions, maxDef, selected.from, selected.to, count);
-      limit.retain((selected.to - selected.from) * (24 + 8 * decoder.schemaPath.length));
+      limit.retain(retained * (24 + 8 * decoder.schemaPath.length));
+      const { first, last, values: numValues, positions } = selectValues(definitions, maxDef, from, to, count, keep);
 
       let decoded: DecodedArray = [];
-      if (last > first) {
+      if (positions ? positions.length : last > first) {
         if (v2) {
           limit.inflate(header.uncompressed_page_size);
           const valuesOffset = v2.repetition_levels_byte_length + v2.definition_levels_byte_length;
@@ -315,7 +355,7 @@ async function readLeaf(
 
         const encoding = data.encoding;
         if (encoding === 'DELTA_BYTE_ARRAY') {
-          decoded = deltaWindow(values, numValues, first, last, limit);
+          decoded = deltaWindow(values, numValues, first, last, limit, positions);
         } else {
           const pageData = v1
             ? readDataPage(values, { ...v1, num_values: numValues }, valueDecoder)
@@ -325,7 +365,7 @@ async function readLeaf(
                   repetition_levels_byte_length: 0, definition_levels_byte_length: 0,
                 },
               }, valueDecoder);
-          decoded = pageData.dataPage.slice(first, last);
+          decoded = positions ? positions.map((i) => pageData.dataPage[i]) : pageData.dataPage.slice(first, last);
           if (encoding.endsWith('_DICTIONARY')) {
             if (!dictionary) {
               const dict = dictionaryPage ?? await readPageAt(chunkStart, dataOffset > chunkStart ? dataOffset : chunkEnd);
@@ -346,10 +386,12 @@ async function readLeaf(
         decoded = convert(decoded, decoder);
       }
 
-      const defSlice = definitions.length ? Array.from(definitions.subarray(selected.from, selected.to)) : [];
-      const repSlice = repetitions.length ? Array.from(repetitions.subarray(selected.from, selected.to)) : [];
+      const levelsForRows = (levels: LevelArray) => {
+        const span = levels.subarray(from, to);
+        return Array.from(keep ? span.filter((_, i) => keep[i]) : span);
+      };
       const assembled = assembleLists(
-        output, defSlice, repSlice,
+        output, levelsForRows(definitions), levelsForRows(repetitions),
         decoded, decoder.schemaPath,
       );
       if (assembled !== output) {
@@ -359,7 +401,7 @@ async function readLeaf(
     if (selected.done) break;
   }
 
-  if (output.length !== end - start) incomplete('column does not cover the requested rows');
+  if (output.length !== (only?.size ?? end - start)) incomplete('column does not cover the requested rows');
   return output;
 }
 
@@ -367,6 +409,7 @@ export async function readParquetWindow(
   read: ReadRange, group: FileMetaData['row_groups'][number], tree: SchemaTree,
   columns: readonly string[], start: number, end: number, parsers: Partial<ParquetParsers>,
   limit: ParquetWindowBudget, remainingFetchBytes: () => number = () => Infinity,
+  only?: ReadonlySet<number>,
 ): Promise<Record<string, unknown>[]> {
   try {
     const requested = new Set(columns);
@@ -414,7 +457,7 @@ export async function readParquetWindow(
         const element = schemaPath.at(-1)!.element;
         const values = await readLeaf(readPageRange, column, {
           pathInSchema, element, schemaPath, type, codec, parsers: allParsers, compressors: parquetCompressors, utf8: false,
-        }, start, end, limit, remainingFetchBytes);
+        }, start, end, limit, remainingFetchBytes, only);
         data.set(pathInSchema.join('.'), values);
       }));
       for (const result of batch) {
@@ -422,7 +465,7 @@ export async function readParquetWindow(
       }
     }
 
-    const rows: Record<string, unknown>[] = Array.from({ length: end - start }, () => ({}));
+    const rows: Record<string, unknown>[] = Array.from({ length: only?.size ?? end - start }, () => ({}));
     for (const node of tree.children) {
       const name = node.element.name;
       if (!requested.has(name)) continue;
