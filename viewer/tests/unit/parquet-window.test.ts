@@ -5,7 +5,7 @@ import { Decompress } from 'fzstd';
 import { parquetReadObjects, parquetSchema, type FileMetaData } from 'hyparquet';
 import { compressors } from 'hyparquet-compressors';
 import { MAX_PAGE_BYTES, parquetCompressors } from '../../src/server/parquet-compressors';
-import { ParquetWindowBudget, readParquetWindow } from '../../src/server/parquet-window';
+import { MAX_INFLATED_BYTES, ParquetWindowBudget, readParquetWindow } from '../../src/server/parquet-window';
 import { ViewerError } from '../../src/server/shared';
 
 const flatSchema: FileMetaData['schema'] = [
@@ -249,7 +249,51 @@ test('a bounded prefix of a large V1 ZSTD plain text page preserves nulls, empty
   const rows = await window(1, 4);
   assert.deepEqual(rows.map(({ value }) => value), [null, 'Virginia – notice', '']);
   assert.ok(telemetry.uncompressedPageBytes > 0 && telemetry.uncompressedPageBytes <= 512 * 1024);
+  assert.deepEqual((await window(0, 4)).map(({ value }) => value), [skipped.toString(), null, 'Virginia – notice', '']);
   await assert.rejects(window(4, 5), { code: 'remote_budget', status: 413 });
+});
+
+function wideTextFixture(rows: number, definitions: number[], first: Buffer) {
+  // Two length-prefixed values, with a 32 MiB second value beyond the prefix.
+  const body = Buffer.alloc(8 + first.length + MAX_PAGE_BYTES, 97);
+  body.writeInt32LE(first.length);
+  body.set(first, 4);
+  body.writeInt32LE(MAX_PAGE_BYTES, 4 + first.length);
+  const page = flatPage(1, rows, 0, Buffer.from(definitions), body, { zstd: true });
+  return fixture([page], { flat: true, text: true, zstd: true, rows });
+}
+
+test('wide text rejects invalid definition levels before assigning values to rows', async () => {
+  const title = Buffer.from('title');
+  const valid = wideTextFixture(3, [2, 0, 4, 1], title);
+  assert.deepEqual(await valid.window(0, 1), [{ value: null }]);
+  assert.deepEqual(await valid.window(0, 2), [{ value: null }, { value: 'title' }]);
+  const invalid = wideTextFixture(3, [2, 2, 4, 1], title);
+  await assert.rejects(invalid.window(0, 2), { code: 'remote_incomplete', status: 409 });
+  assert.equal(invalid.telemetry.pagesScanned, 0);
+});
+
+test('wide text rejects trailing bytes after the last declared value, including all-null pages', async () => {
+  for (const level of [1, 0]) {
+    const { window, telemetry } = wideTextFixture(1, [2, level], Buffer.from('one row'));
+    await assert.rejects(window(0, 1), { code: 'remote_incomplete', status: 409 });
+    assert.ok(telemetry.uncompressedPageBytes <= 128 * 1024);
+  }
+});
+
+test('wide text checks retention once at the length prefix, before buffering a split value', async () => {
+  const large = wideTextFixture(2, [4, 1], Buffer.alloc(24 * 1024 * 1024, 97));
+  await assert.rejects(large.window(0, 1), { code: 'remote_budget', status: 413 });
+  assert.ok(large.telemetry.uncompressedPageBytes <= 128 * 1024,
+    `inflated ${large.telemetry.uncompressedPageBytes} bytes before refusing`);
+
+  // Recharging the same value at each block would exhaust the 48 MiB window.
+  const text = Buffer.alloc(2 * 1024 * 1024, 98);
+  const split = wideTextFixture(2, [4, 1], text);
+  assert.deepEqual(await split.window(0, 1), [{ value: text.toString() }]);
+  split.telemetry.uncompressedPageBytes = MAX_INFLATED_BYTES - 256 * 1024;
+  await assert.rejects(split.window(0, 1), { code: 'remote_budget', status: 413 });
+  assert.equal(split.telemetry.uncompressedPageBytes, MAX_INFLATED_BYTES - 128 * 1024);
 });
 
 test('large text prefix reads reject unverified ZSTD sizes, windows and truncated blocks before decoding', async (t) => {

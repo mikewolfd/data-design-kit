@@ -40,10 +40,14 @@ export class ParquetWindowBudget {
 
   constructor(private readonly telemetry: { pagesScanned: number; uncompressedPageBytes?: number }) {}
 
-  inflate(bytes: number) {
+  checkInflation(bytes: number) {
     const total = (this.telemetry.uncompressedPageBytes ?? 0) + bytes;
     if (bytes > MAX_PAGE_BYTES || total > MAX_INFLATED_BYTES) budget('uncompressed page data');
-    this.telemetry.uncompressedPageBytes = total;
+    return total;
+  }
+
+  inflate(bytes: number) {
+    this.telemetry.uncompressedPageBytes = this.checkInflation(bytes);
   }
 
   scanPage() { this.telemetry.pagesScanned++; }
@@ -141,6 +145,7 @@ function selectValues(definitions: LevelArray, max: number, from: number, to: nu
   let first = 0;
   let last = 0;
   for (let i = 0; i < count; i++) {
+    if (definitions[i]! > max) incomplete('definition level is invalid');
     if (definitions[i] !== max) continue;
     values++;
     if (i < from) first++;
@@ -191,18 +196,28 @@ function plainTextWindow(
   limit: ParquetWindowBudget,
 ) {
   let definitions: LevelArray | undefined;
-  let first = 0, last = 0, index = 0;
+  let first = 0, last = 0, total = 0, index = 0;
   const values: Uint8Array[] = [];
   let buffer = new Uint8Array(0);
   let used = 0;
   let consumed = 0;
-  let skip = 0;
+  let remaining = 0;
+  let partial: Uint8Array | undefined;
+  // Every remaining value needs a length prefix. After the last value there
+  // must be no other bytes, even when all rows are null.
+  function checkOffset(offset: number, left: number) {
+    if (offset + 4 * left > rawSize || (!left && offset !== rawSize)) incomplete('plain text length is invalid');
+  }
   readZstdPrefix(input, rawSize, (chunk) => {
     limit.inflate(chunk.length);
-    if (skip) {
-      const skipped = Math.min(skip, chunk.length);
-      skip -= skipped;
-      chunk = chunk.subarray(skipped);
+    if (remaining) {
+      const take = Math.min(remaining, chunk.length);
+      partial?.set(chunk.subarray(0, take), partial.length - remaining);
+      remaining -= take;
+      if (remaining) return false;
+      partial = undefined;
+      if (index === last) return true;
+      chunk = chunk.subarray(take);
       if (!chunk.length) return false;
     }
     if (used + chunk.length > buffer.length) {
@@ -221,25 +236,30 @@ function plainTextWindow(
       if (levelsEnd > used) return false;
       definitions = readLevel(reader(buffer.subarray(0, levelsEnd)), maxDef, count);
       cursor.offset = levelsEnd;
-      ({ first, last } = selectValues(definitions, maxDef, from, to, count));
+      ({ first, last, values: total } = selectValues(definitions, maxDef, from, to, count));
+      checkOffset(levelsEnd, total);
       if (first === last) return true;
     }
     while (index < last && cursor.offset + 4 <= used) {
       const start = cursor.offset + 4;
       const end = start + cursor.view.getUint32(cursor.offset, true);
-      if (consumed + end > rawSize) incomplete('plain text length is invalid');
+      checkOffset(consumed + end, total - index - 1);
       if (consumed + end > MAX_PAGE_BYTES) budget('uncompressed page data');
       if (index >= first) {
-        if (end > used) break;
+        // Reserve once at the length prefix. Fill a split value directly
+        // instead of growing and then copying a second page-sized buffer.
+        if (end > used) limit.checkInflation(end - used);
         limit.retain((end - start) * 2);
-        values.push(buffer.slice(start, end));
+        const value = new Uint8Array(end - start);
+        value.set(buffer.subarray(start, Math.min(end, used)));
+        if (end > used) partial = value;
+        values.push(value);
       }
       index++;
       cursor.offset = end;
     }
-    if (index === last) return true;
-    // A skipped value can span blocks. Discard its tail without buffering it.
-    skip = Math.max(0, cursor.offset - used);
+    remaining = Math.max(0, cursor.offset - used);
+    if (index === last && !remaining) return true;
     buffer.copyWithin(0, cursor.offset, used);
     consumed += cursor.offset;
     used = Math.max(0, used - cursor.offset);
@@ -349,7 +369,7 @@ async function readLeaf(
       const decoded = convert(prefix.values, decoder);
       let index = 0;
       for (let i = from; i < to; i++) {
-        output.push(maxDef && !prefix.definitions[i] ? null : decoded[index++]);
+        output.push(maxDef && prefix.definitions[i] !== maxDef ? null : decoded[index++]);
       }
       if (done) break;
       nextRow += count;
