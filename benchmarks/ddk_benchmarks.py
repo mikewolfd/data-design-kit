@@ -356,6 +356,7 @@ class RangeHttpServerState:
 def start_range_server(files: dict[str, bytes]):
     """Start an in-process threaded HTTP Range server for S3-style byte-range serving."""
     state = RangeHttpServerState(files)
+    tags = {path: f'"{sha256(data).hexdigest()}"' for path, data in files.items()}
 
     class RangeHandler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -363,35 +364,44 @@ def start_range_server(files: dict[str, bytes]):
         def log_message(self, format, *args):
             return
 
-        def do_HEAD(self):
-            with state.lock:
-                state.head_requests += 1
+        def _file(self):
             path = urllib.parse.unquote(self.path.lstrip("/"))
             payload = state.files.get(path)
             if payload is None:
-                self.send_response(404)
-                self.end_headers()
+                self.send_error(404)
+                return None
+            tag = tags[path]
+            if self.headers.get("If-Match", "*") not in ("*", tag):
+                self.send_error(412)
+                return None
+            return payload, tag
+
+        def do_HEAD(self):
+            with state.lock:
+                state.head_requests += 1
+            entry = self._file()
+            if entry is None:
                 return
+            payload, tag = entry
             self.send_response(200)
+            self.send_header("ETag", tag)
             self.send_header("Content-Length", str(len(payload)))
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Content-Type", "application/vnd.apache.parquet")
             self.end_headers()
 
         def do_GET(self):
-            path = urllib.parse.unquote(self.path.lstrip("/"))
-            payload = state.files.get(path)
-            if payload is None:
-                self.send_response(404)
-                self.end_headers()
+            entry = self._file()
+            if entry is None:
                 return
-
+            payload, tag = entry
             rng = self.headers.get("Range")
             if not rng or not rng.startswith("bytes="):
                 with state.lock:
                     state.range_requests += 1
                     state.bytes_sent += len(payload)
                 self.send_response(200)
+                self.send_header("ETag", tag)
                 self.send_header("Content-Length", str(len(payload)))
                 self.send_header("Content-Type", "application/vnd.apache.parquet")
                 self.end_headers()
@@ -409,6 +419,7 @@ def start_range_server(files: dict[str, bytes]):
                 state.bytes_sent += len(chunk)
 
             self.send_response(206)
+            self.send_header("ETag", tag)
             self.send_header("Content-Range", f"bytes {start}-{end}/{len(payload)}")
             self.send_header("Content-Length", str(len(chunk)))
             self.send_header("Content-Type", "application/vnd.apache.parquet")

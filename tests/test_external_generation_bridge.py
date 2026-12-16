@@ -56,9 +56,9 @@ from ddk.publication import (
 from ddk.serenedb import default_serenedb_http_transport
 
 
-def _parquet_bytes_and_stats(table: pa.Table, *, row_group_size: int | None = None) -> dict[str, Any]:
+def _parquet_bytes_and_stats(table: pa.Table, **write_options: Any) -> dict[str, Any]:
     buf = io.BytesIO()
-    pq.write_table(table, buf, row_group_size=row_group_size)
+    pq.write_table(table, buf, **write_options)
     raw = buf.getvalue()
     footer_len = int.from_bytes(raw[-8:-4], "little")
     footer_start = len(raw) - 8 - footer_len
@@ -111,6 +111,7 @@ class _MockS3HttpServer:
         self.redirect_head_keys: dict[str, str] = {}
         self.override_head_content_length: dict[str, int] = {}
         self.override_head_etag: dict[str, str] = {}
+        self.override_get_etag: dict[str, str] = {}
         self.before_put_hook = None
         server_ref = self
 
@@ -196,7 +197,7 @@ class _MockS3HttpServer:
                 raw, ctype = item
                 if not has_auth and key in server_ref.corrupt_anonymous_get_keys:
                     raw = b'{"corrupted":true}'
-                etag = f'"{hashlib.sha256(raw).hexdigest()}"'
+                etag = server_ref.override_get_etag.get(key, f'"{hashlib.sha256(raw).hexdigest()}"')
                 rng = self.headers.get("Range")
                 if rng:
                     m = re.fullmatch(r"bytes=(\d+)-(\d*)", rng.strip())
@@ -289,6 +290,176 @@ class _MockS3HttpServer:
     def __exit__(self, *args: Any) -> None:
         self._httpd.shutdown()
         self._httpd.server_close()
+
+
+def _parquet_keys(count: int) -> dict[str, Any]:
+    # With no statistics or dictionary, changing a key leaves the exact footer intact.
+    return _parquet_bytes_and_stats(
+        pa.table({"key": [f"key{i:05d}" for i in range(count)]}), row_group_size=500,
+        compression=None, use_dictionary=False, write_statistics=False,
+    )
+
+
+def _pin_test_bundle(tmp_path, srv, info, *tags, **kwargs):
+    columns = [{"name": "key", "logicalType": "string", "physicalType": "string"}]
+    if len(tags) > 1:
+        columns.append({"name": "part", "logicalType": "string", "physicalType": "string"})
+    contract = _odcs_contract(contract_id="urn:test:contract:keys", table_name="keys", columns=columns)
+    return build_external_generation_bundle(
+        tables=[ExternalTableSpec(
+            table_name="keys", contract=contract, partition_keys=("part",) if len(tags) > 1 else (),
+            members=tuple(
+                ExternalParquetObjectSpec(
+                    table_name="keys", remote_key=f"part-{i}.parquet", etag=tag,
+                    partition_values={"part": str(i)} if len(tags) > 1 else {},
+                    size=info["size"], rows=info["rows"], sha256=info["sha256"],
+                    footer_sha256=info["footer_sha256"],
+                )
+                for i, tag in enumerate(tags)
+            ),
+        )],
+        destination=RemoteDestination(
+            owned_prefix="s3://pin-test/ddk", properties={"public_base_url": srv.base_url},
+            release_prefix="ddk/releases", pointer_key="ddk/current.json",
+        ),
+        dataset="pin-test", output_dir=tmp_path / "catalog", allow_insecure_http=True, **kwargs,
+    )
+
+
+def test_pinned_range_rejects_consistent_replacement_under_original_lock(tmp_path):
+    info = _parquet_keys(10000)
+    key = "part-0.parquet"
+    with _MockS3HttpServer() as srv:
+        srv.seed(key, info["bytes"])
+        srv.override_head_etag[key] = srv.override_get_etag[key] = '"revision-1"'
+        bundle = _pin_test_bundle(tmp_path, srv, info, '"revision-1"')
+        args = dict(expected_lock_sha256=bundle.lock_sha256, dataset="keys", limit=1)
+        good = serve_catalog_read(bundle.catalog_dir, **args)
+        assert good["rows"] == [{"key": "key00000"}]
+        assert good["telemetry"]["bytesFetched"] < info["size"]
+
+        srv.seed(key, info["bytes"].replace(b"key00000", b"OLD00000", 1))
+        srv.override_head_etag[key] = srv.override_get_etag[key] = '"revision-2"'
+        srv.clear_requests()
+        refused = serve_catalog_read(bundle.catalog_dir, **args)
+        assert refused["status"] == "incomplete" and refused["rows"] == [], refused
+        assert "ETag" in refused["reason"]
+        assert [r["method"] for r in srv.requests] == ["HEAD"]
+        assert refused["telemetry"]["rangeRequests"] == 1
+        assert refused["telemetry"]["bytesFetched"] == 0
+        manifest = json.loads(bundle.plan.manifest_bytes)
+        assert manifest["logical_tables"][0]["members"][0]["etag"] == '"revision-1"'
+        with pytest.raises(CatalogError, match="ETag"):
+            _pin_test_bundle(tmp_path / "changed", srv, info, '"revision-1"')
+
+
+def test_pinned_member_readback_compares_the_published_version(tmp_path):
+    info = _parquet_keys(50)
+    key = "part-0.parquet"
+    with _MockS3HttpServer() as srv:
+        srv.seed(key, info["bytes"])
+        srv.override_head_etag[key] = srv.override_get_etag[key] = '"original"'
+        adapter = CloudflareR2StorageAdapter(bucket="pin-test", public_base_url=srv.base_url)
+        bundle = _pin_test_bundle(tmp_path, srv, info, '"original"', storage=adapter)
+        publish_and_verify_remote_publication(bundle, storage=adapter, allow_insecure_http=True)
+        fetch = _build_anonymous_http_fetcher(srv.base_url, allow_insecure_http=True)
+        srv.override_get_etag[key] = '"replaced"'
+        with pytest.raises(CatalogError, match="ETag"):
+            dry_run_remote_publication(
+                bundle, storage=adapter, expected_prior_release_id=bundle.release_id, allow_insecure_http=True,
+            )
+        with pytest.raises(CatalogError, match="ETag"):
+            verify_http_consumer_readback(fetch, bundle.destination, verify_member_bytes=True, allow_insecure_http=True)
+        srv.override_head_etag[key] = '"replaced"'
+        with pytest.raises(CatalogError, match="ETag"):
+            verify_http_consumer_readback(
+                fetch, bundle.destination, declared_schemas={"keys": bundle.tables[0].contract},
+                schema_readback_mode="range", allow_insecure_http=True,
+            )
+
+
+def test_pinned_member_scratch_check_uses_verified_local_bytes(tmp_path):
+    info = _parquet_keys(50)
+    local = tmp_path / "part.parquet"
+    local.write_bytes(info["bytes"])
+    with _MockS3HttpServer() as srv:
+        bundle = _pin_test_bundle(
+            tmp_path, srv, info, '"published"', local_parquet_paths={"part-0.parquet": local},
+        )
+        result = dry_run_remote_publication(
+            bundle, destination=bundle.destination, member_paths={"keys": local}, allow_insecure_http=True,
+        )
+        assert result["status"] == "dry_run_accepted"
+        assert not srv.requests
+
+
+def test_pinned_range_checks_footer_without_published_etag(tmp_path):
+    info = _parquet_keys(10000)
+    with _MockS3HttpServer() as srv:
+        srv.seed("part-0.parquet", info["bytes"])
+        bundle = _pin_test_bundle(
+            tmp_path, srv, {**info, "footer_sha256": "0" * 64}, None, verify_schema_parity=False,
+        )
+        result = serve_catalog_read(
+            bundle.catalog_dir, expected_lock_sha256=bundle.lock_sha256, dataset="keys", limit=1,
+        )
+        assert result["status"] == "incomplete" and result["rows"] == [], result
+        assert "footer" in result["reason"]
+        assert 0 < result["telemetry"]["bytesFetched"] < info["size"]
+
+
+def test_pinned_range_checks_digest_when_cache_becomes_complete():
+    info = _parquet_keys(10000)
+    key = "part-0.parquet"
+    with _MockS3HttpServer() as srv:
+        srv.seed(key, info["bytes"].replace(b"key00000", b"OLD00000", 1))
+        reader = _HttpRangeParquetFile(f"{srv.base_url}/{key}", expected_sha256=info["sha256"])
+        with pytest.raises(CatalogError, match="SHA-256"):
+            reader.read()
+        assert reader.bytes_fetched == info["size"]
+        assert reader.range_requests == 3
+        with pytest.raises(CatalogError, match="SHA-256"):
+            reader.read()
+
+
+@pytest.mark.parametrize("via_storage", [False, True])
+def test_pinned_bundle_rejects_changed_small_member_at_schema_check(tmp_path, via_storage):
+    info = _parquet_keys(50)
+    key = "part-0.parquet"
+    with _MockS3HttpServer() as srv:
+        srv.seed(key, info["bytes"].replace(b"key00000", b"OLD00000", 1))
+        srv.override_head_etag[key] = srv.override_get_etag[key] = '"revision-1"'
+        storage = CloudflareR2StorageAdapter(bucket="pin-test", public_base_url=srv.base_url) if via_storage else None
+        with pytest.raises(CatalogError, match="SHA-256"):
+            _pin_test_bundle(tmp_path, srv, info, '"revision-1"', storage=storage)
+
+
+def test_pinned_member_versions_and_shared_request_budget(tmp_path):
+    info = _parquet_keys(50)
+    with _MockS3HttpServer() as srv:
+        for i in range(2):
+            key = f"part-{i}.parquet"
+            srv.seed(key, info["bytes"])
+            srv.override_head_etag[key] = srv.override_get_etag[key] = f'"tag-{i}"'
+        bundle = _pin_test_bundle(tmp_path, srv, info, "tag-0", '"tag-1"')
+        args = dict(expected_lock_sha256=bundle.lock_sha256, dataset="keys", limit=100)
+        assert serve_catalog_read(bundle.catalog_dir, **args)["returned"] == 100
+        for cap in (2, 0, 1, 3):
+            srv.clear_requests()
+            result = serve_catalog_read(bundle.catalog_dir, max_requests=cap, **args)
+            assert result["status"] == "incomplete" and result["rows"] == []
+            assert len(srv.requests) == result["telemetry"]["rangeRequests"] == cap
+            assert result["telemetry"]["bytesFetched"] == (cap // 2) * info["size"]
+            assert result["telemetry"]["shardsRead"] == cap // 2
+        result = serve_catalog_read(bundle.catalog_dir, max_bytes_fetched=2 * info["size"] - 1, **args)
+        assert result["status"] == "incomplete" and result["rows"] == []
+        assert result["telemetry"]["bytesFetched"] == info["size"]
+        # Identical bytes, only the second member's opaque version changed.
+        srv.override_head_etag["part-1.parquet"] = srv.override_get_etag["part-1.parquet"] = '"tag-2"'
+        result = serve_catalog_read(bundle.catalog_dir, **args)
+        assert result["status"] == "incomplete" and result["rows"] == []
+        assert "ETag" in result["reason"]
+        assert result["telemetry"]["rangeRequests"] == 3
 
 
 def test_verify_parquet_schema_parity_unit_and_range_reads() -> None:
@@ -2068,7 +2239,6 @@ def test_pr0_user_agent_header_sent_across_all_http_helpers(tmp_path: Path) -> N
         rf_custom = _HttpRangeParquetFile(
             pq_url,
             expected_byte_size=pq_info["size"],
-            verify_head_size=True,
             allow_insecure_http=True,
             user_agent="custom-range/3.4",
         )

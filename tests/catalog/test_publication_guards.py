@@ -1172,8 +1172,11 @@ def test_concurrent_external_bundle_and_readback_deterministic_and_fail_closed(t
                 allow_insecure_http=True,
                 max_workers=8,
             )
-        assert bundle_err.value.code == "CATALOG-SCHEMA-PARITY"
-        assert "footer SHA-256" in str(bundle_err.value)
+        # The corrupted response has a different ETag. Reject it before the
+        # schema comparison, even when a later shard fails sooner.
+        assert bundle_err.value.code == "CATALOG-REMOTE-INTEGRITY"
+        assert early_key in str(bundle_err.value)
+        assert "ETag changed mid-read" in str(bundle_err.value)
         corrupt_footer_keys.clear()
         fail_get_keys.clear()
 
@@ -1443,6 +1446,7 @@ def test_live_external_guardrails_etag_flip_verify_bytes_and_pinned_size_drift(t
     state_lock = threading.RLock()
     objects: dict[str, tuple[bytes, str, str]] = {}
     flip_range_etag_for: set[str] = set()
+    range_conditions: list[tuple[str, str | None]] = []
 
     class _GuardHttpHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -1479,6 +1483,8 @@ def test_live_external_guardrails_etag_flip_verify_bytes_and_pinned_size_drift(t
             with state_lock:
                 item = objects.get(key)
                 should_flip = key in flip_range_etag_for
+                if self.headers.get("Range"):
+                    range_conditions.append((key, self.headers.get("If-Match")))
             if item is None:
                 self._send(404, b"not found")
                 return
@@ -1633,7 +1639,6 @@ def test_live_external_guardrails_etag_flip_verify_bytes_and_pinned_size_drift(t
                     f"{base_url}/{live_key}",
                     expected_byte_size=None,
                     allow_insecure_http=True,
-                    enforce_etag=True,
                 )
             assert direct_flip.value.code == "CATALOG-REMOTE-INTEGRITY"
             assert "ETag" in str(direct_flip.value)
@@ -1662,7 +1667,6 @@ def test_live_external_guardrails_etag_flip_verify_bytes_and_pinned_size_drift(t
             expected_byte_size=None,
             tail_preload_bytes=32,
             allow_insecure_http=True,
-            enforce_etag=True,
         )
         with state_lock:
             flip_range_etag_for.add(live_key)
@@ -1674,6 +1678,36 @@ def test_live_external_guardrails_etag_flip_verify_bytes_and_pinned_size_drift(t
         finally:
             with state_lock:
                 flip_range_etag_for.clear()
+
+        # A cached GET can disagree with HEAD even when size and schema are unchanged.
+        with state_lock:
+            range_conditions.clear()
+            flip_range_etag_for.add(pinned_key)
+        with pytest.raises(CatalogError, match="ETag"):
+            verify_http_consumer_readback(
+                fetcher, pinned_dest, declared_schemas={"items": odcs_contract},
+                schema_readback_mode="range", allow_insecure_http=True,
+            )
+        result = serve_catalog_read(
+            pinned_bundle.catalog_dir, expected_lock_sha256=pinned_bundle.lock_sha256,
+            dataset="items", allow_insecure_http=True,
+        )
+        assert result["status"] == "incomplete" and result["rows"] == []
+        with state_lock:
+            assert range_conditions == [(pinned_key, '"pinned-v1"')] * 2
+            flip_range_etag_for.clear()
+
+        # A small file fits in a single range. Even a reused tag cannot hide
+        # a changed byte in a data page when the catalog pins the full digest.
+        corrupted = v1_bytes[:8] + bytes([v1_bytes[8] ^ 1]) + v1_bytes[9:]
+        with state_lock:
+            objects[pinned_key] = (corrupted, "application/vnd.apache.parquet", '"pinned-v1"')
+        result = serve_catalog_read(
+            pinned_bundle.catalog_dir, expected_lock_sha256=pinned_bundle.lock_sha256,
+            dataset="items", allow_insecure_http=True,
+        )
+        assert result["status"] == "incomplete" and result["rows"] == []
+        assert "SHA-256" in result["reason"]
 
         # 4. "pinned" STILL fails closed on upstream size drift
         with state_lock:

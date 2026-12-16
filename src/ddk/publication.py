@@ -42,7 +42,8 @@ from .adapters.docspec_publication import (
     validate_remote_publication_receipt,
 )
 from .catalog_access import (
-    DEFAULT_HTTP_USER_AGENT, CatalogError, field_at, field_type, row_identity_names,
+    DEFAULT_HTTP_USER_AGENT, CatalogError, _cache_parquet_span, _norm_etag, _strong_etags_match,
+    field_at, field_type, row_identity_names,
 )
 from .catalog_delivery import CatalogArtifacts, FrozenCatalogRelease, export_frozen_catalog_release
 from .catalog_managed_jobs import managed_job_publication_inputs
@@ -998,6 +999,7 @@ def build_remote_publication_plan(
                     "partition_values": dict(member.partition_values),
                     "rel_key": rel_key,
                     **({"sha256": out["sha256"]} if out.get("sha256") is not None else {}),
+                    **({"etag": out["etag"]} if not is_live and out.get("etag") is not None else {}),
                 })
             id_basis.append({
                 "table_name": table.table_name,
@@ -1074,6 +1076,7 @@ def build_remote_publication_plan(
                 external_member_keys.append(remote_key)
             obj_ref = out.get("completion")
             blake3_digest = obj_ref["digest"] if isinstance(obj_ref, Mapping) else out.get("blake3")
+            pinned_tag = out.get("etag") if is_external and not is_live else None
             if isinstance(obj_ref, Mapping) and not is_external:
                 cmd_members.append({
                     "output_name": member.output_name,
@@ -1094,6 +1097,7 @@ def build_remote_publication_plan(
                     "remote_key": remote_key,
                     **({"url": member.external_url} if member.external_url else {}),
                     "external": True,
+                    **({"etag": pinned_tag} if pinned_tag is not None else {}),
                     **({"sha256": out["sha256"]} if out.get("sha256") is not None else {}),
                     **({"blake3": blake3_digest} if blake3_digest else {}),
                     **({"md5": out["md5"]} if out.get("md5") else {}),
@@ -1108,6 +1112,7 @@ def build_remote_publication_plan(
                 "remote_key": remote_key,
                 **({"url": member.external_url} if member.external_url else {}),
                 **({"external": True} if is_external else {}),
+                **({"etag": pinned_tag} if pinned_tag is not None else {}),
                 **({"sha256": out["sha256"]} if out.get("sha256") is not None else {}),
                 **({"blake3": blake3_digest} if blake3_digest else {}),
                 **({"md5": out["md5"]} if out.get("md5") else {}),
@@ -1387,34 +1392,6 @@ class RemotePublisher:
         )
 
 
-def _norm_etag(etag: str | None) -> str | None:
-    """Normalize a strong HTTP ETag by stripping whitespace and at most one outer quote pair.
-
-    Returns ``None`` for missing, empty, weak (``W/...`` / ``w/...``), or malformed quote-wrapped ETags.
-    """
-    if etag is None or not isinstance(etag, str):
-        return None
-    s = etag.strip()
-    if not s:
-        return None
-    if len(s) >= 2 and s[0] in ("W", "w") and s[1] == "/":
-        return None
-    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
-        s = s[1:-1]
-    elif '"' in (s[:1], s[-1:]):
-        return None
-    if not s or '"' in s:
-        return None
-    return s
-
-
-def _strong_etags_match(observed: str | None, expected: str | None) -> bool:
-    """Return True iff both values are valid strong ETags with equal normalized tokens."""
-    norm_obs = _norm_etag(observed)
-    norm_exp = _norm_etag(expected)
-    return norm_obs is not None and norm_exp is not None and norm_obs == norm_exp
-
-
 def _validate_max_workers(max_workers: int) -> int:
     if not isinstance(max_workers, int) or isinstance(max_workers, bool) or max_workers < 1:
         raise ValueError(f"max_workers must be a positive integer >= 1, got {max_workers!r}")
@@ -1468,11 +1445,11 @@ def _probe_http_range_parquet_member(
     reader = _HttpRangeParquetFile(
         member_url,
         expected_byte_size=None if is_live else member["size"],
-        verify_head_size=False if is_live else True,
+        expected_sha256=None if is_live else member.get("sha256"),
+        expected_etag=None if is_live else member.get("etag"),
         timeout=timeout,
         allow_insecure_http=allow_insecure_http,
         user_agent=user_agent,
-        enforce_etag=is_live,
     )
     footer_sha = compute_footer_fn(reader, reader.size)
     if not is_live and member.get("footer_sha256") is not None and footer_sha != member["footer_sha256"]:
@@ -1503,7 +1480,7 @@ def _probe_http_range_parquet_member(
             **({"rows": member["rows"]} if member.get("rows") is not None else {}),
             "verification": "range",
             **({"source_mode": "live_external"} if is_live else {}),
-            **({"etag": reader.head_etag} if is_live and getattr(reader, "head_etag", None) is not None else {}),
+            **({"etag": reader.head_etag} if is_live or member.get("etag") is not None else {}),
         }
     return arrow_schema, reader.bytes_fetched, verified_entry
 
@@ -1716,16 +1693,19 @@ def verify_http_consumer_readback(
         def _verify_bytes_task(task: tuple[str, Mapping[str, Any], str, str, bool]) -> tuple[str, bytes | None, int, dict[str, Any]]:
             table_name, member, mode, target, _ = task
             if mode == "fetch_key":
-                raw, _ = fetch_object(target)
+                raw, etag = fetch_object(target)
             elif mode == "fetch_url":
-                raw, _ = fetch_url_fn(target)
+                raw, etag = fetch_url_fn(target)
             else:
-                raw, _ = _no_redirect_http_get(
+                raw, etag = _no_redirect_http_get(
                     target,
                     allow_insecure_http=allow_insecure_http,
                     timeout=timeout,
                     user_agent=eff_user_agent,
                 )
+            if member.get("etag") is not None and not _strong_etags_match(etag, member["etag"]):
+                raise CatalogError("CATALOG-REMOTE-INTEGRITY",
+                                   f"Remote Parquet member {member['remote_key']} GET ETag differs from pinned ETag")
             if (len(raw) != member["size"]
                     or sha256(raw).hexdigest() != member["sha256"]
                     or (member.get("blake3") is not None and blake3(raw).hexdigest() != member["blake3"])
@@ -2302,18 +2282,27 @@ def synthesize_iceberg_v2_snapshot(
 class _ObjectStorageRangeFile(io.RawIOBase):
     """Seekable range-reader over an ``ObjectStoragePort`` for zero-copy Parquet footer reads."""
 
-    def __init__(self, storage: Any, remote_key: str, *, expected_size: int | None = None):
+    def __init__(self, storage: Any, remote_key: str, *, expected_size: int | None = None,
+                 expected_sha256: str | None = None, expected_etag: str | None = None):
         self.storage = storage
         self.remote_key = remote_key
-        if expected_size is not None:
+        self.expected_sha256 = expected_sha256
+        self._conditions = {}
+        if expected_size is not None and expected_etag is None:
             _need(isinstance(expected_size, int) and not isinstance(expected_size, bool) and expected_size >= 12,
                   f"Invalid Parquet byte size for {remote_key!r}: {expected_size!r}")
             self.size = expected_size
         else:
             head = storage.head_object(remote_key)
+            if expected_etag is not None:
+                if not _strong_etags_match(head.get("etag"), expected_etag):
+                    raise CatalogError("CATALOG-REMOTE-INTEGRITY",
+                                       f"Remote Parquet object {remote_key!r} HEAD ETag differs from pinned ETag")
+                self._conditions["if_match"] = head["etag"]
             size = head.get("size")
             _need(isinstance(size, int) and not isinstance(size, bool) and size >= 12,
                   f"Remote Parquet object {remote_key!r} missing valid byte size in HEAD response")
+            _need(expected_size is None or expected_size == size, f"Remote Parquet size changed for {remote_key!r}")
             self.size = size
         self.pos = 0
         self._spans: list[tuple[int, int, bytes]] = []
@@ -2342,8 +2331,11 @@ class _ObjectStorageRangeFile(io.RawIOBase):
         return self.pos
 
     def _fetch_span(self, start: int, end_inclusive: int) -> bytes:
-        data = self.storage.get_bytes(self.remote_key, byte_range=(start, end_inclusive))
-        self._spans.append((start, start + len(data), data))
+        data = self.storage.get_bytes(self.remote_key, byte_range=(start, end_inclusive), **self._conditions)
+        if len(data) != end_inclusive - start + 1:
+            raise CatalogError("CATALOG-REMOTE-INTEGRITY", f"Unexpected range length for {self.remote_key!r}")
+        _cache_parquet_span(self._spans, start, data, size=self.size,
+                            expected_sha256=self.expected_sha256, source=self.remote_key)
         return data
 
     def _read_interval(self, start: int, end_excl: int) -> bytes:
@@ -2826,6 +2818,7 @@ def verify_parquet_schema_parity(
     expected_size: int | None = None,
     expected_sha256: str | None = None,
     expected_footer_sha256: str | None = None,
+    expected_etag: str | None = None,
     allow_insecure_http: bool = False,
     timeout: float = 15.0,
     user_agent: str | None = None,
@@ -2856,6 +2849,7 @@ def verify_parquet_schema_parity(
         and expected_size is None
         and expected_sha256 is None
         and expected_footer_sha256 is None
+        and expected_etag is None
     ):
         if partition_keys:
             raise _schema_error("Use partition_keys_by_table instead of partition_keys for batch schema parity")
@@ -2891,7 +2885,7 @@ def verify_parquet_schema_parity(
         isinstance(parquet_source, str) and not parquet_source.startswith(("http://", "https://"))
     )):
         key = remote_key if remote_key is not None else str(parquet_source)
-        reader = _ObjectStorageRangeFile(storage, key, expected_size=None)
+        reader = _ObjectStorageRangeFile(storage, key, expected_sha256=expected_sha256, expected_etag=expected_etag)
         observed_size = reader.size
         if expected_size is not None and observed_size != expected_size:
             raise CatalogError(
@@ -2913,7 +2907,8 @@ def verify_parquet_schema_parity(
             timeout=timeout,
             allow_insecure_http=allow_insecure_http,
             user_agent=user_agent,
-            enforce_etag=(expected_footer_sha256 is None),
+            expected_sha256=expected_sha256,
+            expected_etag=expected_etag,
         )
         observed_size = reader.size
         if expected_size is not None and observed_size != expected_size:
@@ -3626,6 +3621,8 @@ class ExternalTableSpec:
             _need(m.table_name == self.table_name,
                   f"External member table_name {m.table_name!r} disagrees with {self.table_name!r}")
             if self.source_mode == "pinned":
+                _need(m.etag is None or _norm_etag(m.etag) is not None,
+                      f"Pinned external Parquet object {m.remote_key!r} requires a strong ETag when supplied")
                 _need(isinstance(m.sha256, str) and bool(_HEX64.fullmatch(m.sha256)),
                       f"Pinned external Parquet object {m.remote_key!r} on table {self.table_name!r} requires 64-hex lowercase sha256")
                 _need(isinstance(m.size, int) and not isinstance(m.size, bool) and m.size > 0,
@@ -4257,6 +4254,8 @@ def build_external_generation_bundle(
                 storage=r_storage,
                 remote_key=r_key,
                 expected_size=None if is_live else m.size,
+                expected_sha256=None if is_live else m.sha256,
+                expected_etag=None if is_live else m.etag,
                 expected_footer_sha256=None if is_live else m.footer_sha256,
                 allow_insecure_http=allow_insecure_http,
                 user_agent=user_agent,
@@ -4500,6 +4499,7 @@ def build_external_generation_bundle(
                     **({"blake3": m.blake3} if m.blake3 else {}),
                     **({"md5": m.md5} if m.md5 else {}),
                     **({"footer_sha256": m.footer_sha256} if m.footer_sha256 else {}),
+                    **({"etag": m.etag} if t.source_mode == "pinned" and m.etag is not None else {}),
                     "partition_values": dict(m.partition_values),
                     "output_name": m.output_name,
                     "content_type": m.content_type,
@@ -4885,6 +4885,7 @@ def build_external_generation_bundle(
                         "sha256": m0.sha256,
                         "remoteKey": m0.remote_key,
                         **({"footerSha256": m0.footer_sha256} if m0.footer_sha256 else {}),
+                        **({"etag": m0.etag} if m0.etag is not None else {}),
                     }
             else:
                 # Multi-shard external table: bind manifest digest of shard inventory
@@ -4900,6 +4901,15 @@ def build_external_generation_bundle(
                     ver_digest = sha256(_canonical_json_bytes(shard_inv)).hexdigest()
                     loc = eff_public_base or destination.owned_prefix
                     ref_val = {"location": loc, "sha256": ver_digest}
+                    # Bind each optional validator to its own location, independent of shard order.
+                    member_etags = {
+                        resolved_member_urls[(t.table_name, m.remote_key)]: m.etag
+                        for m in t.members if m.etag is not None
+                    }
+                    if member_etags:
+                        _need(len(member_etags) == sum(m.etag is not None for m in t.members),
+                              f"Duplicate pinned member URL in {t.table_name!r}")
+                        ref_val["memberEtags"] = member_etags
 
             granted_locations.append(loc)
             ver_id = f"urn:ddk:version:external:{alias}:{ver_digest[:16]}"
@@ -5098,6 +5108,7 @@ def build_external_generation_bundle(
             out_name = m.output_name or (t.table_name if len(t.members) == 1 else f"{t.table_name}__{idx}")
             _need(out_name not in completed_outputs, f"Duplicate external output_name {out_name!r}")
             completed_outputs[out_name] = {
+                **({"etag": m.etag} if not is_live and m.etag is not None else {}),
                 **({"sha256": m.sha256} if m.sha256 is not None else {}),
                 **({"size": m.size} if m.size is not None else {}),
                 **({"rows": m.rows} if m.rows is not None else {}),
@@ -5405,6 +5416,8 @@ def _verify_bundle_tables_schema_parity(
             storage=None if use_http else storage,
             remote_key=None if use_http else m.remote_key,
             expected_size=None if is_live else m.size,
+            expected_sha256=None if is_live else m.sha256,
+            expected_etag=None if is_live else m.etag,
             expected_footer_sha256=None if is_live else m.footer_sha256,
             allow_insecure_http=allow_insecure_http,
             user_agent=user_agent,
@@ -5435,7 +5448,7 @@ def _verify_external_storage_members_head(
     """Verify pre-existing external Parquet objects exist in storage or live external HTTP URLs."""
     external_set = set(plan.external_member_keys)
     pub_base = ((plan.publish_command.get("destination") or {}).get("properties") or {}).get("public_base_url") or ""
-    tasks: list[tuple[str, int | None, bool, str | None]] = []
+    tasks: list[tuple[Mapping[str, Any], bool, str | None]] = []
     for table in plan.publish_command["logical_tables"]:
         is_live = table.get("source_mode") == "live_external"
         for member in table["members"]:
@@ -5443,13 +5456,16 @@ def _verify_external_storage_members_head(
             _need(rkey in external_set, f"{non_external_msg_prefix} {rkey!r}")
             m_url = member.get("url")
             use_http = _member_uses_external_http_origin(m_url, is_live=is_live, pub_base=pub_base)
-            tasks.append((rkey, None if is_live else member["size"], is_live, m_url if use_http else None))
+            tasks.append((member, is_live, m_url if use_http else None))
 
-    all_direct_http = all(ext_url is not None for _, _, _, ext_url in tasks)
+    all_direct_http = all(ext_url is not None for _, _, ext_url in tasks)
     eff_workers = max_workers if (all_direct_http or _callable_is_thread_safe(storage)) else 1
 
-    def _head_member(task: tuple[str, int | None, bool, str | None]) -> str:
-        rkey, expected_size, is_live, ext_url = task
+    def _head_member(task: tuple[Mapping[str, Any], bool, str | None]) -> str:
+        member, is_live, ext_url = task
+        rkey = member["remote_key"]
+        expected_size = None if is_live else member["size"]
+        expected_etag = None if is_live else member.get("etag")
         if ext_url is not None:
             head = _no_redirect_http_head(
                 ext_url,
@@ -5459,6 +5475,8 @@ def _verify_external_storage_members_head(
         else:
             head = storage.head_object(rkey)
         obs_size = head.get("size")
+        if expected_etag is not None and not _strong_etags_match(head.get("etag"), expected_etag):
+            raise CatalogError("CATALOG-REMOTE-INTEGRITY", f"Remote Parquet object {rkey!r} HEAD ETag differs from pinned ETag")
         if is_live:
             if not isinstance(obs_size, int) or isinstance(obs_size, bool) or obs_size < 12:
                 raise CatalogError(
@@ -5578,6 +5596,7 @@ class DryRunObjectStore:
         source_path: Path | str,
         *,
         sha256_hex: str | None = None,
+        etag: str | None = None,
         content_type: str = "application/octet-stream",
         cache_control: str | None = None,
         if_none_match: bool = False,
@@ -5603,7 +5622,7 @@ class DryRunObjectStore:
         digest = sha256_hex if sha256_hex is not None else _file_sha256(src)
         path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, path)
-        etag = self._next_etag()
+        etag = etag or self._next_etag()
         meta = {
             "remote_key": remote_key,
             "path": path,
@@ -6005,6 +6024,8 @@ def dry_run_remote_publication(
                 member_cmd["remote_key"],
                 member_path,
                 sha256_hex=member_cmd["sha256"],
+                # Simulate the publisher's validator only after checking the local file's digest.
+                etag=member_cmd.get("etag"),
                 content_type=member_cmd.get("content_type", PARQUET_CONTENT_TYPE),
                 cache_control="public, max-age=31536000, immutable",
             )

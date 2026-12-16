@@ -18,7 +18,7 @@ import urllib.error
 from urllib.parse import quote, urlsplit
 import urllib.request
 
-from .catalog_access import CatalogError
+from .catalog_access import CatalogError, _strong_etags_match
 from .documents import json_dumps, parse_json
 from .publication import IcebergTableSnapshotSpec, inspect_iceberg_table_metadata
 from .serenedb import HttpTransport, SereneDbConfig, SereneDbSearchAdapter, default_serenedb_http_transport
@@ -183,13 +183,15 @@ class CloudflareR2StorageAdapter:
             extra["Range"] = f"bytes={start}-{end_inclusive}"
         if if_match:
             extra["If-Match"] = if_match
-        status, _, body = self._transport("GET", self._url_for(key), self._headers(extra), None, self._timeout)
+        status, headers, body = self._transport("GET", self._url_for(key), self._headers(extra), None, self._timeout)
         if status == 412:
             raise CatalogError("CATALOG-UPSTREAM-MUTATED", f"R2 object {key!r} ETag precondition failed (HTTP 412).")
         if status == 404:
             raise CatalogError("CATALOG-OBJECT-MISSING", f"R2 object {key!r} not found (HTTP 404).")
         if status not in {200, 206}:
             raise CatalogError("CATALOG-STORAGE-IO", f"Cloudflare R2 GET {key!r} failed with HTTP {status}.")
+        if if_match and not _strong_etags_match(headers.get("etag"), if_match):
+            raise CatalogError("CATALOG-REMOTE-INTEGRITY", f"R2 object {key!r} GET ETag differs from If-Match")
         return body
 
     def head_object(self, key: str) -> dict[str, Any]:

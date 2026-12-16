@@ -2,10 +2,8 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import http.server
 import json
-import socketserver
-import threading
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +11,12 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+# The benchmark HTTP fixture lives outside the installed package.
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from benchmarks.ddk_benchmarks import start_range_server
 from ddk.catalog_access import CatalogError, is_binary_field, serve_catalog_browse, serve_catalog_read
 from ddk.catalog_query import defined_column_kind
 from ddk.publication import (
@@ -117,20 +121,9 @@ def test_ddk_s0qv_and_erdu_external_descriptor_extensions_carried_and_validated(
     (tmp_path / "oira.odcs.json").write_text(json.dumps(oira_contract), encoding="utf-8")
     (tmp_path / "detail.odcs.json").write_text(json.dumps(detail_contract), encoding="utf-8")
 
-    class _QuietHandler(http.server.SimpleHTTPRequestHandler):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, directory=str(data_dir), **kwargs)
-
-        def log_message(self, format, *args):  # noqa: A002
-            pass
-
-    class _ReuseTCPServer(socketserver.TCPServer):
-        allow_reuse_address = True
-
-    with _ReuseTCPServer(("127.0.0.1", 0), _QuietHandler) as httpd:
-        port = httpd.server_address[1]
-        server_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-        server_thread.start()
+    files = {path.name: path.read_bytes() for path in data_dir.glob("*.parquet")}
+    httpd, port, _ = start_range_server(files)
+    with httpd:
         try:
             base_url = f"http://127.0.0.1:{port}"
             descriptor = {
@@ -426,20 +419,9 @@ def test_b1_variable_length_binary_hex_and_w1_numeric_parity(tmp_path: Path):
     )
     (tmp_path / "varbin.odcs.json").write_text(json.dumps(var_contract), encoding="utf-8")
 
-    class _QuietHandler(http.server.SimpleHTTPRequestHandler):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, directory=str(data_dir), **kwargs)
-
-        def log_message(self, format, *args):  # noqa: A002
-            pass
-
-    class _ReuseTCPServer(socketserver.TCPServer):
-        allow_reuse_address = True
-
-    with _ReuseTCPServer(("127.0.0.1", 0), _QuietHandler) as httpd:
-        port = httpd.server_address[1]
-        server_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-        server_thread.start()
+    files = {path.name: path.read_bytes() for path in data_dir.glob("*.parquet")}
+    httpd, port, _ = start_range_server(files)
+    with httpd:
         try:
             base_url = f"http://127.0.0.1:{port}"
             descriptor = {
