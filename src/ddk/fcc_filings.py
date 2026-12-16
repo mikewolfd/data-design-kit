@@ -1,6 +1,7 @@
 """FCC proceeding → submissions. Keep source membership even when directories disagree."""
 from collections import defaultdict
 from contextlib import closing
+from datetime import datetime
 import json
 import re
 import sqlite3
@@ -76,6 +77,10 @@ def _stage(db, files, src, counts):
         date, kind = row["date_received"], row["submission_type"]
         _require(isinstance(date, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", date),
                  "Expected FCC UTC date_received with milliseconds")
+        try:
+            datetime.fromisoformat(date)
+        except ValueError as exc:
+            raise ValueError("Invalid FCC date_received") from exc
         _require(kind is None or isinstance(kind, str), "Invalid FCC submission_type")
         refs = _references(src, row)
         counts[f"{src}_filings"] += 1

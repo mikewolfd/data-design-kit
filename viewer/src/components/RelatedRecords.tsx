@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { RecordLink } from '../domain/types';
 import { available as canFollow, lookup, type RecordPage as Page } from '../lib/record-navigation';
+import { exactObjectField } from '../domain/exact';
+import { IndexedFilings } from './IndexedFilings';
 import { RecordPaths } from './RecordPaths';
 import { request } from '../lib/client';
 import { Value } from './Primitives';
@@ -8,7 +10,7 @@ import { Value } from './Primitives';
 // Bound retained result pages even when a visitor follows a cycle repeatedly.
 const HISTORY_LIMIT = 16;
 
-type Links = { links: RecordLink[]; incomplete: boolean };
+type Links = { links: RecordLink[]; incomplete: boolean; indexedFilings?: boolean };
 
 export function RelatedRecords({ start }: { start: Page }) {
   const [open, setOpen] = useState(false);
@@ -68,6 +70,8 @@ export function RelatedRecords({ start }: { start: Page }) {
   }
 
   const available = options?.links.filter((link) => canFollow(row, link));
+  const name = exactObjectField(row, 'name');
+  const filings = options?.indexedFilings && typeof name === 'string' && name;
   function move(offset: number) {
     navigate([...trail.slice(0, -1), { ...current, index: index + offset }]);
   }
@@ -104,11 +108,18 @@ export function RelatedRecords({ start }: { start: Page }) {
                 ? 'Looking up records…'
                 : !options
                   ? 'Finding relationships…'
-                  : !available?.length
+                  : !available?.length && !filings
                     ? 'No available links for this record.'
                     : '')}
             {options?.incomplete && <p>Some catalogs could not be checked.</p>}
           </div>
+          {filings && (
+            <IndexedFilings
+              key={JSON.stringify([catalogSha256, binding, name])}
+              start={current}
+              proceeding={filings}
+            />
+          )}
           <button aria-expanded={paths} disabled={pending} onClick={() => setPaths(!paths)}>
             {paths ? 'Close path finder' : 'Find a path'}
           </button>

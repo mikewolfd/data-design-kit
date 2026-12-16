@@ -15,7 +15,7 @@ import urllib.request
 
 from .catalog_delivery import load_catalog_artifacts
 from .catalog_query import disclosed_dataset_columns, disclosed_dataset_field_paths
-from .documents import parse_json
+from .documents import json_dumps, parse_json
 from .federation import _bytes, _datasets, _release, _require
 from .locks import write_json_atomic
 from .publication import _NoRedirectHttpHandler, _no_redirect_http_head
@@ -142,12 +142,16 @@ def _write(path, adapter, files, scratch):
             writer.write_table(table, row_group_size=_GROUP)
     _require(pq.read_metadata(path).num_rows == total, "Incomplete index write")
     with path.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        digest = hashlib.sha256()
+        blocks = []
+        while chunk := stream.read(65536):
+            digest.update(chunk)
+            blocks.append(_sha(chunk))
         stream.seek(-8, 2)
         size = int.from_bytes(stream.read(4), "little")
         stream.seek(-8-size, 2)
         footer = _sha(stream.read(size))
-    return dict(sha256=digest, byteSize=path.stat().st_size, footerSha256=footer,
+    return dict(sha256=digest.hexdigest(), blocks=blocks, byteSize=path.stat().st_size, footerSha256=footer,
                 rows=total, ranges=ranges, counts=dict(counts))
 
 
@@ -174,6 +178,7 @@ def _footer_ok(path, index):
     with path.open("rb") as stream:
         stream.seek(-8, 2)
         size = int.from_bytes(stream.read(4), "little")
+        _require(stream.read(4) == b"PAR1", "Invalid Parquet trailer")
         _require(0 < size <= min(index["byteSize"] - 8, _MAX_DIRECTORY), "Invalid index footer size")
         stream.seek(-8-size, 2)
         _require(_sha(stream.read(size)) == index["footerSha256"], "Index footer mismatch")
@@ -205,7 +210,7 @@ def prepare_index(profile, peers, adapter, output, *, files=None):
             index = _write(candidate, adapter, inputs, work)
             index.update(view=adapter.name, recipe=adapter.recipe, sources=pinned, digests=digests)
             doc = dict(schema_version=_FORMAT, version=_sha(_bytes(index)), index=index)
-            _require(len(_bytes(doc)) <= _MAX_DIRECTORY // 2, "Index directory exceeds the manifest budget")
+            _require(len(json_dumps(doc)) + 1 <= _MAX_DIRECTORY, "Index directory exceeds the manifest budget")
             _require(_pin(sources, files) == pinned, "Source changed while building the index")
             target = folder / (index["sha256"] + ".parquet")
             os.replace(candidate, target)
@@ -239,4 +244,3 @@ def read_index(output, doc, key, *, offset=0, limit=10, version=None):
             rows = table.to_pylist()
     return dict(version=doc["version"], key=key, total=count, rows=rows,
                 nextOffset=stop-start if stop < start + count else None)
-

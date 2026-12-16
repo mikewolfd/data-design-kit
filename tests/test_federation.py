@@ -226,3 +226,20 @@ def test_routes_consider_both_conditions_before_ranking(tmp_path):
         graph["edges"].pop(2)
         path.write_text(json.dumps(graph))
         assert db.execute(query).fetchall() == []
+
+
+def test_index_sources_require_pins_and_exact_grants(federation):
+    from types import SimpleNamespace
+    from ddk.indexed_view import _sources
+
+    profile, peers, _ = federation
+    view = SimpleNamespace(inputs={"authors": {"authors": ("code",)}})
+    source = _sources(profile, peers, view)["authors/authors"]
+    assert source["location"] == BASE + "authors/data.parquet"
+    assert source["binding"]["releaseId"] and source["sha256"]
+    view.inputs["authors"]["authors"] = (("code", "name"),)
+    with pytest.raises(ValueError, match="Undisclosed field"):
+        _sources(profile, peers, view)
+    profile["catalogs"]["authors"]["lockSha256"] = "0" * 64
+    with pytest.raises(CatalogError):
+        _sources(profile, peers, view)
