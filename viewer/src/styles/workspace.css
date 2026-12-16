@@ -2441,6 +2441,9 @@ a.button {
 .record-links[open] summary, .record-links h4 {
   margin: 0 0 .65rem;
 }
+.filing-navigation {
+  flex-wrap: wrap;
+}
 .filing-list {
   max-height: 20rem;
   overflow-y: auto;

@@ -96,6 +96,25 @@ function checkSource(
   return rep.location;
 }
 
+async function verifyLiveFile(
+  url: string,
+  src: IndexedSource,
+  fetchHead: typeof fetch,
+  signal: AbortSignal,
+) {
+  const head = await fetchHead(url, {
+    method: 'HEAD',
+    redirect: 'error',
+    headers: { 'User-Agent': 'ddk-viewer/0.1' },
+    signal: AbortSignal.any([signal, AbortSignal.timeout(LIMITS.deadlineMs)]),
+  }).catch(() => undefined);
+  const etag = head?.headers.get('etag');
+  const size = head?.headers.get('content-length');
+  if (head?.status !== 200 || !etag || etag.startsWith('W/') || !size || !/^\d+$/.test(size))
+    fail('index_unavailable', 'Could not check the current FCC files. Try again shortly.', 503);
+  if (etag !== src.etag || size !== String(src.byteSize)) stale();
+}
+
 export async function readFilings(
   service: Pick<CatalogServicePort, 'snapshot'>,
   store: ObjectByteStorePort,
@@ -136,20 +155,7 @@ export async function readFilings(
           // Only contact a registered live URL after verifying both the lock and exact binding.
           const url = checkSource(snapshot, alias, src, digests[name]);
           if (id === 'spicygov') return;
-          const head = await fetchHead(url, {
-            method: 'HEAD',
-            redirect: 'error',
-            headers: { 'User-Agent': 'ddk-viewer/0.1' },
-            signal: AbortSignal.any([signal, AbortSignal.timeout(LIMITS.deadlineMs)]),
-          });
-          if (
-            head.status !== 200 ||
-            !src.etag ||
-            src.etag.startsWith('W/') ||
-            head.headers.get('etag') !== src.etag ||
-            head.headers.get('content-length') !== String(src.byteSize)
-          )
-            stale();
+          await verifyLiveFile(url, src, fetchHead, signal);
         }),
       );
     }),

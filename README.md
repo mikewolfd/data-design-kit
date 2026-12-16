@@ -41,6 +41,10 @@ Start with the [SpicyGov federation pointer](https://data.spicygov.ai/ddk-catalo
 It links to release pins, a downloadable relationship index and DuckDB examples for finding paths and joining records in both directions.
 Use [`ddk federation`](docs/federation.md) to publish the same discovery files for another set of public catalogs.
 
+For [FCC filings by proceeding](docs/federation.md#look-up-fcc-filings-by-proceeding),
+`ddk indexed-read` builds a local index on the first lookup and reuses it while the inputs match.
+The viewer can read a published copy from either catalog's proceeding page.
+
 ## Read the design
 
 - [Engineering specification](docs/specification.md): normative requirements, formats, algorithms, profiles, and conformance.

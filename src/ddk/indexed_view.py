@@ -22,6 +22,7 @@ from .publication import _NoRedirectHttpHandler, _no_redirect_http_head
 
 _FORMAT = "ddk-range-index-v1"
 _GROUP = 4096
+_BLOCK = 65536
 _MAX_DIRECTORY = 4 << 20
 _MAX_SOURCE = 256 << 20
 _AGENT = "data-design-kit/indexed-view"
@@ -32,7 +33,7 @@ def _sha(data):
 
 
 def _sources(profile, peers, adapter):
-    """Use the same lock, public selection and single-file rules as the federation."""
+    """Select one file per table using the public federation locks and grants."""
     result = {}
     _require(isinstance(profile, dict) and isinstance(profile.get("catalogs"), dict), "Expected a federation profile")
     for name, required in adapter.inputs.items():
@@ -50,6 +51,8 @@ def _sources(profile, peers, adapter):
             alias = node["alias"]
             if alias not in required:
                 continue
+            _require("location" in node and not node.get("members"),
+                     f"Indexed reads require a single Parquet file for {name}/{alias}")
             dataset = datasets[alias]
             columns = disclosed_dataset_columns(catalog, dataset)
             paths = disclosed_dataset_field_paths(catalog, dataset)
@@ -67,9 +70,7 @@ def _sources(profile, peers, adapter):
                 _require(re.fullmatch("[a-f0-9]{64}", node["sha256"]), "Invalid immutable digest")
                 result[key]["sha256"] = node["sha256"]
             else:
-                ref = next(v["reference"] for v in catalog["versions"]
-                           if v["id"] == node["binding"]["versionId"])
-                _require(ref["value"].get("sourceMode") == "live_external", "Unversioned index source")
+                _require(node.get("sourceMode") == "live_external", "Unversioned index source")
     _require(set(result) == {f"{n}/{a}" for n, tables in adapter.inputs.items() for a in tables},
              "Missing, withheld or ambiguous table in selected federation releases")
     return result
@@ -144,7 +145,7 @@ def _write(path, adapter, files, scratch):
     with path.open("rb") as stream:
         digest = hashlib.sha256()
         blocks = []
-        while chunk := stream.read(65536):
+        while chunk := stream.read(_BLOCK):
             digest.update(chunk)
             blocks.append(_sha(chunk))
         stream.seek(-8, 2)
@@ -173,6 +174,12 @@ def _validate(doc):
              and re.fullmatch("[a-f0-9]{64}", doc["index"]["sha256"]), "Invalid index manifest")
 
 
+def _has_blocks(index):
+    blocks = index.get("blocks")
+    return (isinstance(blocks, list) and len(blocks) == (index["byteSize"] + _BLOCK - 1) // _BLOCK
+            and all(isinstance(b, str) and re.fullmatch("[a-f0-9]{64}", b) for b in blocks))
+
+
 def _footer_ok(path, index):
     _require(path.stat().st_size == index["byteSize"], "Index size changed")
     with path.open("rb") as stream:
@@ -199,7 +206,8 @@ def prepare_index(profile, peers, adapter, output, *, files=None):
             index = previous["index"]
             _require(index["view"] == adapter.name, "Output belongs to another indexed view")
             target = folder / (index["sha256"] + ".parquet")
-            if index["recipe"] == adapter.recipe and index["sources"] == pinned and target.exists():
+            if (index["recipe"] == adapter.recipe and index["sources"] == pinned
+                    and _has_blocks(index) and target.exists()):
                 _footer_ok(target, index)
                 return previous, False
         with TemporaryDirectory(dir=folder, prefix=".ddk-index-") as stage:

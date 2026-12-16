@@ -39,3 +39,67 @@ Use `ddk.federation_publish.publish_federation(profile, peers, storage=store, ex
 Use `ddk publish-external --federation-url <URL>` on future compact member publications. For an existing release, `link_member(current_url, federation_url, storage=store, expected_pointer=expected, read_public=fetch)` requires the exact prior pointer and verifies the selected catalog and lock against the federation before adding the discovery link. Release selection stays with each publisher. Refreshing federation pins, rebuilding and publishing are explicit release steps.
 
 When refreshing, first compare each member’s active release and lock with the profile. Recheck any imports that name a changed lock. Review the staged graph, then replace the federation pointer using the previous object’s ETag, digest and size. If interrupted, compare the stored and public bytes with the staged pointer before retrying. If both match, continue with verification. If the stored pointer matches and the public copy lags, wait for delivery. Stop on an unexpected selection. Compare the viewer’s active lock hashes and record graph with the published graph before announcing the refresh.
+
+## Look up FCC filings by proceeding
+
+A filing can name several proceedings. SpicyGov stores them as nested records.
+SpicyRegs stores the names in a JSON string. To list the filings for one
+proceeding, DDK reads those lists once and groups the results by proceeding
+name. It records where each group starts in a local Parquet file and how
+many rows belong to it.
+
+Use the two locked catalog directories from the federation example above.
+This command reads public data over HTTPS and writes only to the local output
+directory. It needs a local filesystem with POSIX file locking.
+
+```sh
+ddk indexed-read deploy/spicygov/federation.json --view fcc-filings \
+  --peer-catalog spicygov=inputs/spicygov \
+  --peer-catalog spicyregs=inputs/spicyregs \
+  --output out/ddk-indexes/fcc-filings --key 26-131
+```
+
+The first lookup builds the index. Later lookups check the catalog selections,
+the index recipe and the live file versions before opening any source data.
+If a file version changes or the index is missing, DDK builds a replacement.
+Omit `--key` to prepare the index without returning a page.
+
+The result gives the total for that proceeding, the first ten filings and
+the index version. To continue, repeat the command with the same key and
+pass `nextOffset` as `--offset` and `version` as `--version`. A null
+`nextOffset` ends the list. If the version changes, start with the first page
+again. A failed check returns an error. A successful lookup with zero rows
+means neither file listed that exact name.
+
+### How the two sources fit together
+
+- The key is the exact proceeding name and submission ID. Different names
+  sometimes share a proceeding ID. DDK keeps the IDs from both directories
+  and flags disagreements. It preserves leading zeros.
+- Each filing appears once per proceeding. Each source keeps its own count
+  of mentions and zero-based row number in the input file. A null row means
+  that source did not list the filing for this proceeding. The file hashes in
+  `current.json` identify the inputs those positions refer to.
+- Filings appear newest first, then by submission ID. When both files list
+  the same pair, the summary uses SpicyGov's date and type. A note identifies
+  conflicting summaries or different lists of proceedings. The index keeps
+  disputed associations. It excludes filings without a proceeding and counts
+  them separately.
+- This view accepts one public Parquet file per table, up to 256 MiB each.
+  DDK verifies the SpicyGov file hashes. For live SpicyRegs files it checks
+  the size and strong HTTP entity tag, requests that exact version, and
+  checks again before switching the local index. Missing field permissions,
+  malformed lists and duplicate submission IDs within one file stop the build.
+
+### Use the viewer
+
+The viewer offers **Related records → FCC filings** on a proceeding in
+either selected public catalog when the index is available. It checks both
+catalogs and live source versions, then reads only the required parts of the
+index. A filing link opens the original submission on the FCC website.
+
+Publication is a separate release step. In the viewer's object store, place
+the generated `<sha256>.parquet` under `ddk-indexes/fcc-filings/`, verify
+its SHA-256, then select the matching `current.json` in that directory.
+Keep earlier files available for in-flight reads. If a live file changes,
+prepare and publish a fresh index. The web request never runs a build.

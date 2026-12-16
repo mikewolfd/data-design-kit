@@ -74,22 +74,34 @@ function FilingList({ start, proceeding }: { start: RecordPage; proceeding: stri
   if (!page) return <p role="status">Loading filings…</p>;
   if (!page.total) return <p role="status">Neither catalog lists filings for this proceeding.</p>;
   const busy = position.offset !== page.offset;
+  const startNumber = (page.offset + 1).toLocaleString('en-US');
+  const endNumber = (page.offset + page.rows.length).toLocaleString('en-US');
+  const range = page.rows.length === 1 ? startNumber : startNumber + '–' + endNumber;
+  const lastPage = Math.floor((page.total - 1) / 10) * 10;
   const move = (offset: number) => setPosition({ offset, version: page.version });
   return (
     <>
       <p>Newest filings first. A filing listed by both catalogs appears once.</p>
-      <div className="record-navigation">
+      <div className="record-navigation filing-navigation">
+        {lastPage > 10 && (
+          <button disabled={busy || !page.offset} onClick={() => move(0)}>
+            First
+          </button>
+        )}
         <button disabled={busy || !page.offset} onClick={() => move(Math.max(0, page.offset - 10))}>
           Previous
         </button>
         <span role="status">
-          {busy
-            ? 'Loading…'
-            : `${page.offset + 1}–${page.offset + page.rows.length} of ${page.total.toLocaleString('en-US')}`}
+          {busy ? 'Loading…' : `${range} of ${page.total.toLocaleString('en-US')}`}
         </span>
         <button disabled={busy || page.nextOffset === null} onClick={() => move(page.nextOffset!)}>
           Next
         </button>
+        {lastPage > 10 && (
+          <button disabled={busy || page.nextOffset === null} onClick={() => move(lastPage)}>
+            Last
+          </button>
+        )}
       </div>
       <ol className="filing-list" key={page.offset} start={page.offset + 1}>
         {page.rows.map((row) => (

@@ -243,3 +243,15 @@ def test_index_sources_require_pins_and_exact_grants(federation):
     profile["catalogs"]["authors"]["lockSha256"] = "0" * 64
     with pytest.raises(CatalogError):
         _sources(profile, peers, view)
+
+
+def test_index_refuses_a_partition_inventory(federation, monkeypatch):
+    from types import SimpleNamespace
+    from ddk import indexed_view
+
+    profile, peers, _ = federation
+    view = SimpleNamespace(inputs={"authors": {"authors": ("code",)}})
+    node = {"alias": "authors", "members": [{"path": BASE + "authors/part.parquet"}]}
+    monkeypatch.setattr(indexed_view, "_datasets", lambda *_: [(node, {})])
+    with pytest.raises(ValueError, match="single Parquet file"):
+        indexed_view._sources(profile, peers, view)

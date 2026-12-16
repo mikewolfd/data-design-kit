@@ -178,3 +178,13 @@ def test_impossible_calendar_date_is_refused(tmp_path, files):
         submission_type=["COMMENT"], proceeding_names_json=['["00-1"]'])
     with pytest.raises(ValueError, match="Invalid FCC date_received"):
         build(tmp_path)
+
+
+def test_cache_without_block_digests_is_rebuilt(tmp_path, files):
+    doc, _ = build(tmp_path)
+    old = dict(doc["index"])
+    old.pop("blocks")
+    previous = dict(doc, index=old, version=hashlib.sha256(view._bytes(old)).hexdigest())
+    (tmp_path / "current.json").write_text(json.dumps(previous))
+    assert build(tmp_path) == (doc, True)
+    assert build(tmp_path) == (doc, False)
