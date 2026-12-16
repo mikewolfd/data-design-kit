@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { CatalogSnapshot } from '../../src/domain/types';
+import { GET as referenceGet } from '../../src/pages/api/catalogs/spicyregs/reference';
 import { CatalogStore } from '../../src/server/catalog-store';
 import { discoverRecordLinks } from '../../src/server/record-links';
 import {
@@ -17,7 +18,7 @@ import {
   parseCloudflareRegistrations,
   sha256HexWeb,
 } from '../../src/server/cloudflare-platform';
-import { createPlatformContainer, resolveRequestContainer } from '../../src/server/container';
+import { createPlatformContainer, resolveRequestContainer, setTestPlatformContainer } from '../../src/server/container';
 import {
   clearParquetFooterCache,
   getParquetFooterCacheSize,
@@ -550,6 +551,185 @@ function buildWideParquetFixture(numCols = 12, numRows = 20): Uint8Array {
   }
   return buildParquetFromColumns(cols);
 }
+
+const referenceOrigin = 'https://spicygov.ai';
+const referenceQuery = 'datasetId=urn%3Addk%3Adataset%3Aagency-stats';
+
+async function referenceRequest(query: string, origin = referenceOrigin, signal?: AbortSignal) {
+  const url = new URL('https://ddk.example/api/catalogs/spicyregs/reference?' + query);
+  const request = new Request(url, { headers: origin ? { origin } : {}, signal });
+  const response = await referenceGet({ url, request } as Parameters<typeof referenceGet>[0]);
+  assert.equal(response.headers.get('vary'), 'Origin');
+  assert.equal(response.headers.get('access-control-allow-origin'), origin === referenceOrigin ? origin : null);
+  assert.equal(response.headers.get('access-control-allow-credentials'), null);
+  return { status: response.status, body: await response.json() };
+}
+
+test('SpicyRegs reference rejects other origins, extra inputs and incomplete page pins before reading', async () => {
+  const pins = '&catalogSha256=' + 'a'.repeat(64) + '&fileVersion=' + 'b'.repeat(64);
+  for (const origin of ['https://spicygov.ai.example', 'http://spicygov.ai', 'null'])
+    assert.equal((await referenceRequest(referenceQuery, origin)).status, 403);
+  for (const query of [
+    '', 'datasetId=agency-stats', 'datasetId=urn:ddk:dataset:comments',
+    referenceQuery + '&' + referenceQuery, referenceQuery + '&limit=1',
+    referenceQuery + '&url=https://other.example', referenceQuery + '&catalogId=spicygov',
+    referenceQuery + '&cursor=abc', referenceQuery + '&catalogSha256=' + 'a'.repeat(64),
+    referenceQuery + '&cursor=abc&catalogSha256=bad',
+    referenceQuery + '&cursor=abc&catalogSha256=' + 'a'.repeat(64),
+    referenceQuery + '&fileVersion=' + 'a'.repeat(64),
+    referenceQuery + '&cursor=abc&cursor=abc' + pins,
+    referenceQuery + pins + '&fileVersion=' + 'b'.repeat(64),
+    referenceQuery + pins.slice(0, -1), referenceQuery + pins + '&cursor=',
+  ]) assert.equal((await referenceRequest(query)).status, 400, query);
+});
+
+test('SpicyRegs reference reads only the reviewed public file in the selected release and pins each page', async (t) => {
+  const datasetId = 'urn:ddk:dataset:agency-stats';
+  const location = 'https://data.spicy-regs.dev/agency_stats.parquet';
+  const fixture = await buildPointerBundleFixtures('test', 'SpicyRegs', 'reference', 0, (catalog) => {
+    catalog.id = 'urn:ddk:catalog:civictechdc-spicy-regs';
+    catalog.datasets[0].id = datasetId;
+    catalog.datasets[1].id = 'urn:ddk:dataset:discovery-signals';
+    const assembly = catalog.extensions['urn:ddk:catalog:assembly'];
+    assembly.datasetDefinitions.observations.properties = [{ name: 'c0', logicalType: 'integer' }];
+    assembly.disclosedDefinitionPaths.observations = [[{ field: 'c0' }]];
+    // The earlier release retains its original, unreadable representation.
+    Object.assign(catalog.representations[1], {
+      location, sourceMode: 'live_external', mediaType: 'application/vnd.apache.parquet',
+      byteSize: 42, rowCount: 1, // The publisher has already refreshed the file.
+    });
+    Object.assign(catalog.representations[3], {
+      location: 'https://data.spicy-regs.dev/discovery_signals.parquet',
+      sourceMode: 'live_external', mediaType: 'application/vnd.apache.parquet',
+    });
+  });
+  const container = createPlatformContainer({
+    registrations: [{ id: 'spicyregs', prefix: 'test/catalog', lockSha256: fixture.lockSha }],
+    objectStore: {
+      head: async () => assert.fail('Unexpected object lookup'),
+      getBytes: async (key) => fixture.files.get(key)!,
+    },
+  });
+  setTestPlatformContainer(container);
+  t.after(() => setTestPlatformContainer(undefined));
+  const bytes = buildWideParquetFixture(2, 12);
+  const tag = '"test"';
+  const head = (etag: string | null = tag, size = bytes.length) =>
+    new Response(null, {
+      headers: { 'content-length': String(size), ...(etag ? { etag } : {}) },
+    });
+  let rangeTag: string | null = tag;
+  let rangeSize = bytes.length;
+  const remote = t.mock.method(globalThis, 'fetch', async (input: string, init: RequestInit) => {
+    assert.equal(String(input), location);
+    if (init.method === 'HEAD') return head();
+    assert.equal(new Headers(init.headers).get('range'), `bytes=0-${bytes.length - 1}`);
+    return new Response(new Uint8Array(bytes), {
+      status: 206,
+      headers: {
+        ...(rangeTag ? { etag: rangeTag } : {}),
+        'content-range': `bytes 0-${bytes.length - 1}/${rangeSize}`,
+      },
+    });
+  });
+  const { body: first } = await referenceRequest(referenceQuery);
+  assert.equal(first.status, 'ok');
+  assert.equal(first.catalogId, 'spicyregs');
+  assert.equal(first.catalogSha256, fixture.catalogSha);
+  assert.equal(first.binding.datasetId, datasetId);
+  assert.equal(first.binding.releaseId, 'urn:ddk-viewer:fixture:watershed:release:2');
+  assert.equal(first.sourceMode, 'live_external');
+  assert.equal(first.returned, 10);
+  assert.deepEqual(first.columns, ['c0']);
+  assert.match(first.fileVersion, /^[a-f0-9]{64}$/);
+  const pinned = referenceQuery + '&fileVersion=' + first.fileVersion;
+  const next = pinned + '&cursor=' + first.nextCursor + '&catalogSha256=';
+  const { body: second } = await referenceRequest(next + fixture.catalogSha, '');
+  assert.deepEqual(second.binding, first.binding);
+  assert.equal(second.fileVersion, first.fileVersion);
+  assert.deepEqual(second.rows, [{ c0: { $number: '10' } }, { c0: { $number: '11' } }]);
+  assert.equal(second.hasMore, false);
+  const back = await referenceRequest(pinned + '&catalogSha256=' + fixture.catalogSha);
+  assert.deepEqual(back.body.rows, first.rows);
+  assert.equal(back.body.nextCursor, first.nextCursor);
+  assert.deepEqual(
+    remote.mock.calls.map(({ arguments: [, init] }) =>
+      [init?.method, new Headers(init?.headers).get('if-match')]),
+    [['HEAD', null], ['GET', tag], ['HEAD', null], ['GET', tag], ['HEAD', null], ['GET', tag]],
+  );
+
+  // A new validator or size between pages must stop the read before the next range GET.
+  for (const replaced of [head('"changed"'), head(tag, bytes.length + 1)]) {
+    const before = remote.mock.callCount();
+    remote.mock.mockImplementationOnce(async () => replaced);
+    const changed = await referenceRequest(next + fixture.catalogSha);
+    assert.equal(changed.status, 409);
+    assert.equal(changed.body.error.code, 'file_version_mismatch');
+    assert.equal(remote.mock.callCount(), before + 1);
+  }
+  for (const weak of [null, 'W/"test"']) {
+    remote.mock.mockImplementationOnce(async () => head(weak));
+    assert.equal((await referenceRequest(referenceQuery)).body.error.code, 'file_version_unavailable');
+    rangeTag = weak;
+    assert.equal((await referenceRequest(referenceQuery)).body.error.code, 'file_version_unavailable');
+  }
+  rangeTag = '"changed"';
+  assert.equal((await referenceRequest(referenceQuery)).body.error.code, 'file_version_mismatch');
+  rangeTag = tag;
+  rangeSize++;
+  assert.equal((await referenceRequest(referenceQuery)).body.error.code, 'file_version_mismatch');
+  rangeSize--;
+
+  const stop = new AbortController();
+  const beforeAbort = remote.mock.callCount();
+  remote.mock.mockImplementationOnce(async () => {
+    stop.abort();
+    return head();
+  });
+  const aborted = await referenceRequest(referenceQuery, referenceOrigin, stop.signal);
+  assert.equal(aborted.body.outcome, 'interrupted');
+  assert.deepEqual(aborted.body.rows, []);
+  assert.equal(remote.mock.callCount(), beforeAbort + 1);
+  assert.equal(remote.mock.calls[beforeAbort]?.arguments[1]?.signal?.aborted, true);
+
+  // Options are internal. A generic /api/read body cannot opt in or reuse a scoped cursor.
+  const ordinary = {
+    catalogId: 'spicyregs', catalogSha256: fixture.catalogSha, ...first.binding, limit: 10,
+    liveFile: { expectedVersion: '0'.repeat(64) }, fileVersion: first.fileVersion,
+  };
+  const plain = await container.catalogService.read(ordinary) as Record<string, unknown>;
+  assert.equal(plain.status, 'ok');
+  assert.equal(plain.fileVersion, undefined);
+  assert.notEqual(plain.nextCursor, first.nextCursor);
+  assert.equal(new Headers(remote.mock.calls.at(-1)?.arguments[1]?.headers).has('if-match'), false);
+  await assert.rejects(container.catalogService.read({ ...ordinary, cursor: first.nextCursor }),
+    { code: 'cursor_mismatch' });
+  const reads = remote.mock.callCount();
+  assert.equal((await referenceRequest(next + '0'.repeat(64))).body.error.code, 'catalog_mismatch');
+  const changedPin = await referenceRequest(next.replace(first.fileVersion, '0'.repeat(64)) + fixture.catalogSha);
+  assert.equal(changedPin.body.error.code, 'cursor_mismatch');
+  const invalid = await referenceRequest(next.replace(first.nextCursor, 'abc') + fixture.catalogSha);
+  assert.equal(invalid.body.error.code, 'invalid_cursor');
+  const swapped = await referenceRequest(next.replace('agency-stats', 'discovery-signals') + fixture.catalogSha);
+  assert.equal(swapped.body.error.code, 'cursor_mismatch');
+
+  const snapshot = await container.catalogService.snapshot('spicyregs');
+  const selected = snapshot.catalog.representations[1]!;
+  for (const [target, change] of [
+    [snapshot, { mode: 'fixture' }], [snapshot, { audience: 'local' }],
+    [snapshot.catalog, { audience: 'local' }], [snapshot.catalog, { id: 'urn:other' }],
+    [snapshot.catalog, { currentSelection: undefined }], [selected, { sourceMode: 'pinned' }],
+    [selected, { location: 'file:///private' }], [selected, { members: [{ path: 'private' }] }],
+  ] as const) {
+    const original = { ...target };
+    Object.assign(target, change);
+    assert.ok((await referenceRequest(referenceQuery)).status >= 400);
+    Object.assign(target, original);
+  }
+  setTestPlatformContainer({ ...container, provider: 'node-local' });
+  assert.equal((await referenceRequest(referenceQuery)).status, 404);
+  assert.equal(remote.mock.callCount(), reads);
+});
 
 test('queryRemoteParquetShards coalesces unfiltered multi-column reads and narrows row windows', async () => {
   const parquetBytes = buildWideParquetFixture(12, 20);

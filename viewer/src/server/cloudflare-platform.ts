@@ -29,6 +29,7 @@ import {
   type RemoteParquetShardInput,
 } from './hyparquet-shards';
 import type {
+  CatalogReadOptions,
   CatalogServicePort,
   CloudflareR2BucketLike,
   CloudflareWorkerEnv,
@@ -765,13 +766,13 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
   }
 
   /** Unified edge Parquet reader delegating to Web-Standard `queryRemoteParquetShards()`. */
-  async read(body: unknown): Promise<ReadResult & { outcome?: string }> {
+  async read(body: unknown, options?: CatalogReadOptions): Promise<ReadResult & { fileVersion?: string }> {
     if (!isObject(body) || typeof body.catalogId !== 'string') {
       throw new EdgeViewerError('invalid_request', 'Read request requires catalogId.', 400);
     }
     const req = body as Record<string, any>;
     const pinnedCatalogSha = typeof req.catalogSha256 === 'string' ? req.catalogSha256 : undefined;
-    const bundle = await this.loadBundle(body.catalogId, pinnedCatalogSha);
+    const bundle = await this.loadBundle(body.catalogId, pinnedCatalogSha, options?.signal);
     const snapshot = bundle.snapshot;
     const reg = this.registrations.get(body.catalogId)!;
     const store = this.storeFor(reg);
@@ -838,13 +839,16 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       sort: reqSort ?? null,
       pointLookup: isPointLookup,
     };
-    const scopeDigest = (await sha256HexWeb(new TextEncoder().encode(JSON.stringify(scopeObj)))).slice(0, 32);
+    const cursorScope = async (fileVersion?: string) =>
+      (await sha256HexWeb(new TextEncoder().encode(JSON.stringify({ ...scopeObj, fileVersion })))).slice(0, 32);
+    let scopeDigest: string | undefined;
 
     let offset = 0;
     if (req.cursor !== undefined) {
       if (req.offset !== undefined) {
         throw new EdgeViewerError('invalid_request', 'Supply either cursor or offset, not both.', 400);
       }
+      scopeDigest = await cursorScope(options?.liveFile?.expectedVersion);
       offset = this.decodeCursor(req.cursor, scopeDigest);
     } else if (req.offset !== undefined) {
       if (typeof req.offset !== 'number' || !Number.isSafeInteger(req.offset) || req.offset < 0) {
@@ -929,6 +933,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       );
     }
 
+    const timeout = edgeReadDeadlineMs();
     const out = await queryRemoteParquetShards({
       shards,
       objectStore: store,
@@ -940,7 +945,9 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       limit,
       offset,
       pointLookup: isPointLookup,
-      deadline: Date.now() + edgeReadDeadlineMs(),
+      deadline: Date.now() + timeout,
+      signal: options?.signal && AbortSignal.any([options.signal, AbortSignal.timeout(timeout)]),
+      liveFile: options?.liveFile,
       allowInsecureHttp: reg.allowInsecureRemoteHttp === true,
     });
 
@@ -1001,7 +1008,9 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     const nextOffset = offset + finalRows.length;
     const canContinue = out.hasMore && (!reqSort?.length || nextOffset + limit <= LIMITS.rows);
     const continuation = out.hasMore ? 'more' as const : 'complete' as const;
-    const nextCursor = canContinue ? this.encodeCursor(scopeDigest, nextOffset) : undefined;
+    const nextCursor = canContinue
+      ? this.encodeCursor(scopeDigest ?? await cursorScope(out.fileVersion), nextOffset)
+      : undefined;
     return resultBudget({
       status: 'ok' as const,
       outcome: out.outcome,
@@ -1013,6 +1022,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       returned: finalRows.length,
       ...(!out.hasMore || out.totalMatched > offset + finalRows.length ? { total: out.totalMatched } : {}),
       hasMore: out.hasMore,
+      ...(out.fileVersion ? { fileVersion: out.fileVersion } : {}),
       ...(nextCursor ? { nextCursor } : {}),
       continuation,
       transport: TRANSPORT,
