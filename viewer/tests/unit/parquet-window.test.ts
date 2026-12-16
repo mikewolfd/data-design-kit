@@ -67,8 +67,8 @@ function flatPage(
 }
 
 function fixture(pages: Buffer[], {
-  index, dictionary, flat = false, zstd = false, rows = 6, remaining = Infinity,
-}: { index?: Buffer; dictionary?: Buffer; flat?: boolean; zstd?: boolean; rows?: number; remaining?: number } = {}) {
+  index, dictionary, flat = false, text = false, zstd = false, rows = 6, remaining = Infinity,
+}: { index?: Buffer; dictionary?: Buffer; flat?: boolean; text?: boolean; zstd?: boolean; rows?: number; remaining?: number } = {}) {
   const data = Buffer.concat([Buffer.from('PAR1'), ...(dictionary ? [dictionary] : []), ...pages]);
   const file = index ? Buffer.concat([data, index]) : data;
   const path = flat ? ['value'] : ['items', 'list', 'element'];
@@ -78,7 +78,7 @@ function fixture(pages: Buffer[], {
       file_offset: 4n,
       ...(index ? { offset_index_offset: BigInt(data.length), offset_index_length: index.length } : {}),
       meta_data: {
-        path_in_schema: path, type: 'INT32', codec: zstd ? 'ZSTD' : 'UNCOMPRESSED',
+        path_in_schema: path, type: text ? 'BYTE_ARRAY' : 'INT32', codec: zstd ? 'ZSTD' : 'UNCOMPRESSED',
         encodings: dictionary ? ['PLAIN', 'RLE', 'RLE_DICTIONARY'] : ['PLAIN', 'RLE'],
         ...(dictionary ? { dictionary_page_offset: 4n } : {}),
         data_page_offset: BigInt(4 + (dictionary?.length ?? 0)), num_values: BigInt(flat ? rows : 8),
@@ -87,7 +87,9 @@ function fixture(pages: Buffer[], {
     }],
   };
   const metadata: FileMetaData = {
-    version: 2, schema: flat ? flatSchema : listSchema, num_rows: group.num_rows, row_groups: [group], metadata_length: 0,
+    version: 2, num_rows: group.num_rows, row_groups: [group], metadata_length: 0,
+    schema: text ? [flatSchema[0]!, { ...flatSchema[1]!, type: 'BYTE_ARRAY', converted_type: 'UTF8' }]
+      : flat ? flatSchema : listSchema,
   };
   const ranges: [number, number][] = [];
   const telemetry = { pagesScanned: 0, uncompressedPageBytes: 0 };
@@ -233,4 +235,42 @@ test('an unexpected value decode failure is a typed incomplete read', async () =
   const { window } = fixture([malformed], { flat: true, rows: 1 });
   await assert.rejects(window(0, 1), (error) => error instanceof ViewerError &&
     error.code === 'remote_incomplete' && error.status === 409);
+});
+
+test('a bounded prefix of a large V1 ZSTD plain text page preserves nulls, empty and split values', async () => {
+  // The next length prefix straddles the 128 KiB block boundary. The final
+  // record exceeds the original page budget and must still refuse on demand.
+  const skipped = Buffer.alloc(3 * 128 * 1024 - 12, 97);
+  const title = Buffer.from('Virginia – notice');
+  const large = Buffer.alloc(MAX_PAGE_BYTES, 120);
+  const body = Buffer.concat([i32(skipped.length), skipped, i32(title.length), title, i32(0), i32(large.length), large]);
+  const page = flatPage(1, 5, 1, Buffer.from([3, 0b11101]), body, { zstd: true });
+  const { window, telemetry } = fixture([page], { flat: true, text: true, zstd: true, rows: 5 });
+  const rows = await window(1, 4);
+  assert.deepEqual(rows.map(({ value }) => value), [null, 'Virginia – notice', '']);
+  assert.ok(telemetry.uncompressedPageBytes > 0 && telemetry.uncompressedPageBytes <= 512 * 1024);
+  await assert.rejects(window(4, 5), { code: 'remote_budget', status: 413 });
+});
+
+test('large text prefix reads reject unverified ZSTD sizes, windows and truncated blocks before decoding', async (t) => {
+  const size = MAX_PAGE_BYTES + 8192;
+  const prefix = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
+  const raw = Buffer.concat([i32(2), Buffer.from([2, 1]), i32(1), Buffer.from('A')]);
+  const frame = zstdCompressSync(raw);
+  const push = t.mock.method(Decompress.prototype, 'push');
+  for (const [body, code] of [
+    [frame, 'remote_incomplete'],
+    // A false large content size on one raw block must not make its first row look valid.
+    [Buffer.concat([prefix, Buffer.from([0x80, 0x58]), i32(size), Buffer.from([raw.length * 8 + 1, 0, 0]), raw]),
+      'remote_incomplete'],
+    [Buffer.concat([prefix, Buffer.from([0xa0]), i32(size), Buffer.from([1, 0, 0])]), 'remote_budget'],
+    [Buffer.concat([frame, frame]), 'remote_budget'],
+    [frame.subarray(0, -1), 'remote_incomplete'],
+  ] as const) {
+    const page = pageBytes(0, size, body, [0x2c, 0x15, 2, 0x15, 0, 0x15, 6, 0x15, 6]);
+    const { window, telemetry } = fixture([page], { flat: true, text: true, zstd: true, rows: 1 });
+    await assert.rejects(window(0, 1), { code });
+    assert.equal(telemetry.pagesScanned, 0);
+  }
+  assert.equal(push.mock.callCount(), 0);
 });
