@@ -109,6 +109,11 @@ export async function readRowAction(
   if (enforceReadDisclosure(snapshot, sourceBinding.datasetId, undefined, sourceChecks, undefined).emptyRefusal) {
     return refuse('ACTION-READ-REFUSED', 'The relationship source key is not disclosed.');
   }
+  for (const { field } of whenClauses(from.when)) {
+    if (exactObjectField(row, field) === undefined) {
+      return refuse('ACTION-COMPOSITE-SCOPE-MISSING', `Supply the relationship condition field '${field}'.`);
+    }
+  }
   if (from.when && !matchesWhenDiscriminator(row, from.when)) {
     return new RowActionOutcome({ status: 'missing' });
   }

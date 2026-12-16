@@ -102,6 +102,7 @@ def test_federation_cli_and_bidirectional_example(federation, tmp_path):
                                "target": {"node": 1, "fields": ["code"]}}]
     sql = follow(doc["example"]["duckdb"]).decode()
     assert 't0."kind" = \'person\'' in sql and 't1."kind" = \'person\'' in sql
+    assert sql.count("count(*) AS matching_rows") == 2
     assert "WITH RECURSIVE" in follow(doc["example"]["routes"]).decode()
     assert build_federation(profile, peers)["current.json"] == (out / "current.json").read_bytes()
 
@@ -113,6 +114,10 @@ def test_bad_pins_fields_and_disconnected_examples_fail_closed(federation):
         build_federation(profile, peers)
     profile["example"]["path"].pop()
     source = profile["relationships"][0]["source"]
+    source["when"]["equals"] = 1
+    with pytest.raises(ValueError, match="undisclosed"):
+        build_federation(profile, peers)
+    source["when"]["equals"] = "person"
     source["when"]["field"] = "private"
     with pytest.raises(ValueError, match="undisclosed"):
         build_federation(profile, peers)
@@ -169,3 +174,55 @@ def test_selected_partial_release_cannot_fall_back_to_historical_data():
     catalog["selections"].append({"release": "old"})
     with pytest.raises(ValueError, match="complete selected release"):
         _release(catalog)
+
+
+def test_file_list_preserves_hashes_and_virtual_keys(tmp_path):
+    from ddk.federation import _files, _parquet
+
+    members = []
+    for code in ("001", "002"):
+        relative = f"agency_code={code}/part.parquet"
+        path = tmp_path / relative
+        path.parent.mkdir()
+        pq.write_table(pa.table({"id": [1]}), path)
+        members.append({"path": BASE + relative, "partitionValues": {"agency_code": code},
+                        "byteSize": path.stat().st_size, "sha256": sha256(path.read_bytes()).hexdigest()})
+    rep = {"location": BASE, "members": members, "byteSize": sum(m["byteSize"] for m in members)}
+    grants = {"agency_code": "string"}
+    pinned = _files(rep, {"sha256": "0" * 64}, grants)
+    assert "location" not in pinned and "sha256" not in pinned
+    assert pinned["members"] == [{k: m[k] for k in ("path", "byteSize", "sha256")} for m in members]
+    assert pinned["hiveTypes"] == {"agency_code": "VARCHAR"}
+    live = _files(rep, {"sourceMode": "live_external"}, grants)
+    assert live["observedByteSize"] == rep["byteSize"] and "byteSize" not in live
+    assert live["members"] == [{"path": m["path"], "observedByteSize": m["byteSize"]} for m in members]
+    with pytest.raises(ValueError, match="repeated"):
+        _files({"members": members * 2}, {}, grants)
+    with pytest.raises(ValueError, match="file path"):
+        _files({"location": BASE}, {}, grants)
+
+    duckdb = pytest.importorskip("duckdb")
+    query = _parquet(pinned).replace(BASE, tmp_path.as_posix() + "/")
+    with duckdb.connect() as db:
+        assert db.execute(f"SELECT agency_code FROM {query} ORDER BY 1").fetchall() == [("001",), ("002",)]
+
+
+def test_routes_consider_both_conditions_before_ranking(tmp_path):
+    from ddk.federation import _routes
+
+    duckdb = pytest.importorskip("duckdb")
+    graph = {"nodes": [{"catalogId": "demo", "alias": x} for x in ("a", "b", "c")], "edges": []}
+    for name, kind, policy in [("bad", "person", "skip"), ("reject", "firm", "reject"), ("valid", "firm", "skip")]:
+        graph["edges"].append({"id": name, "nulls": policy, "source": {"node": 0},
+                               "target": {"node": 1, "when": {"field": "kind", "equals": kind}}})
+    graph["edges"].append({"id": "end", "nulls": "skip", "source": {"node": 2},
+                           "target": {"node": 1, "when": {"all": [{"field": "kind", "equals": "firm"}]}}})
+    path = tmp_path / "graph.json"
+    path.write_text(json.dumps(graph))
+    example = {"path": [{"id": "valid", "direction": "forward"}, {"id": "end", "direction": "reverse"}]}
+    query = _routes(graph, {"url": str(path)}, example).decode()
+    with duckdb.connect() as db:
+        assert db.execute(query).fetchall() == [(2, example["path"])]
+        graph["edges"].pop(2)
+        path.write_text(json.dumps(graph))
+        assert db.execute(query).fetchall() == []

@@ -1,4 +1,5 @@
 import { exactObjectField } from '../domain/exact';
+import { matchesWhenDiscriminator, whenClauses } from '../domain/row-actions';
 import type { GraphEdge, RecordGraph } from '../domain/record-graph';
 import type { RecordLink } from '../domain/types';
 import { available, linkKey, lookup, type RecordPage } from './record-navigation';
@@ -97,7 +98,20 @@ export async function suggestPaths(graph: RecordGraph, start: RecordPage, walk: 
     seed,
     MAX_HOPS,
   );
-  return routes.filter((route) => route.length > 1).map((route) => route.map((i) => steps[i]!));
+  return routes
+    .filter((route) => route.length > 1)
+    .map((route) => route.map((i) => steps[i]!))
+    .filter((path) =>
+      path.every((step, i) => {
+        const arrival = whenClauses(path[i - 1]?.target.when);
+        return whenClauses(step.source.when).every((clause) =>
+          arrival.every(
+            ({ field, equals }) =>
+              field !== clause.field || matchesWhenDiscriminator({ [field]: equals }, clause),
+          ),
+        );
+      }),
+    );
 }
 
 export async function followPath(
@@ -127,6 +141,9 @@ export async function followPath(
       if (!usable(page, link, step.nulls)) {
         // A missing column or a rejected null does not prove that no match exists.
         if (
+          whenClauses(link.when).some(
+            ({ field }) => exactObjectField(page.records[page.index]!, field) === undefined,
+          ) ||
           link.sourceFields.some((field) => {
             const value = exactObjectField(page.records[page.index]!, field);
             return value === undefined || (step.nulls === 'reject' && value === null);

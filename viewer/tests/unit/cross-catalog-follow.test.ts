@@ -279,6 +279,8 @@ test('reverse lookup honors endpoint conditions, full keys, nulls and unique own
     );
   assert.equal((await run())?.status, 'multiple');
   assert.equal((await run({ listed: false }))?.status, 'missing');
+  assert.equal((await run({ listed: undefined }))?.refusalCode, 'ACTION-COMPOSITE-SCOPE-MISSING');
+  assert.equal((await run({ type: undefined, listed: false }))?.refusalCode, 'ACTION-COMPOSITE-SCOPE-MISSING');
   assert.equal((await run({ zone: undefined }))?.refusalCode, 'ACTION-COMPOSITE-SCOPE-MISSING');
   assert.equal((await run({ code: null }))?.refusalCode, 'ACTION-KEY-NULL');
   assert.equal((await run({}, { direction: 'forward' }))?.status, 'refused');
