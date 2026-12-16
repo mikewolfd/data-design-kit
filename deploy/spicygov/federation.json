@@ -12,8 +12,8 @@
     "spicygov": {
       "id": "urn:spicy-regs:catalog:public",
       "title": "SpicyGov",
-      "lockSha256": "30dded09fa47d99aa300cf84a9859ca4e0602a85d76e11cd2d0b209e4e0a2779",
-      "url": "https://data.spicygov.ai/ddk-catalogs/spicy-regs/releases/ba99414018838a6fae6db481439500b3c8b5f1fa19caa5e746b489b75f8a96a3/catalog/catalog.ddk.json",
+      "lockSha256": "f08220fd8c8c84623a7f513a329ba728ee883d305d91f087b744d71f8c92fac5",
+      "url": "https://data.spicygov.ai/ddk-catalogs/spicy-regs/releases/62dc4e8998309c191e52de84147478439fb7eee33b8e4d5e5b3716e02dabcb36/catalog/catalog.ddk.json",
       "current": "https://data.spicygov.ai/ddk-catalogs/spicy-regs/current.json"
     },
     "spicyregs": {
@@ -33,8 +33,8 @@
     "refspec": {
       "id": "urn:refspec:catalog:public",
       "title": "RefSpec",
-      "lockSha256": "ce180877c7690fef61ce62a70f9dfda523bbce7d234cc768c1707710c9b191bb",
-      "url": "https://data.spicygov.ai/ddk-catalogs/refspec/releases/224543cdfa020533fc8d80080c0f87fc0385126bca71fe9e31598958c774d764/catalog/catalog.ddk.json",
+      "lockSha256": "92929ef7783fb6a7a84a8689367e5271f8ed8f9425aede84c1268e7ea4ff6eef",
+      "url": "https://data.spicygov.ai/ddk-catalogs/refspec/releases/c256b07ac7124d821b9220eb314e74f9ca9cf7d510f82b7dccd772358c11edfd/catalog/catalog.ddk.json",
       "current": "https://data.spicygov.ai/ddk-catalogs/refspec/current.json"
     }
   },
