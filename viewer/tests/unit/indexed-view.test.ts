@@ -8,7 +8,7 @@ import { openIndex, type IndexedSource } from '../../src/server/indexed-view';
 import type { ObjectByteStorePort } from '../../src/server/ports';
 import { prepareRowAction, readRowAction } from '../../src/server/row-action-read';
 import { RowActionOutcome } from '../../src/domain/row-actions';
-import { ASSEMBLY } from '../../src/server/shared';
+import { ASSEMBLY, ViewerError } from '../../src/server/shared';
 
 const digest = 'a'.repeat(64);
 const signal = new AbortController().signal;
@@ -340,6 +340,16 @@ with tempfile.TemporaryDirectory() as tmp:
   await assert.rejects(run('reverse', key, { token: first.indexPage.token, offset: 10 }), {
     code: 'cursor_mismatch',
   });
+  const get = store.getBytes;
+  store.getBytes = async () => {
+    throw new ViewerError('object_missing', 'No published index', 404);
+  };
+  // The ordinary reader is available only on a first request.
+  await assert.rejects(run('forward'), /unexpected scan/);
+  await assert.rejects(run('forward', key, { token: first.indexPage.token, offset: 10 }), {
+    code: 'index_stale',
+  });
+  store.getBytes = get;
   catalog.representations[1].members[1].sha256 = 'b'.repeat(64);
   await assert.rejects(run('forward'), { code: 'index_stale' });
 });

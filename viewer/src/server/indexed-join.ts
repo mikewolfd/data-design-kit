@@ -160,6 +160,20 @@ export async function indexedMatches(
   page: unknown,
   fetchHead?: typeof fetch,
 ) {
+  // The builder only accepts public HTTPS Parquet bindings. Other storage
+  // schemes use their own relationship reader without probing the index store.
+  function eligible(catalog: CatalogSnapshot, binding: ExactBinding) {
+    return (
+      catalog.mode === 'application' &&
+      catalog.catalog.representations.some(
+        (r) =>
+          r.id === binding.representationId &&
+          r.mediaType === 'application/vnd.apache.parquet' &&
+          r.location?.startsWith('https://'),
+      )
+    );
+  }
+  if (!eligible(snapshot, fromBinding) || !eligible(route.target, toBinding)) return;
   const signal = AbortSignal.timeout(LIMITS.deadlineMs);
   const view = 'join-' + (await hash(route.relationshipId));
   let opened: OpenIndex;
