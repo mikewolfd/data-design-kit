@@ -1012,6 +1012,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     }
     const outcome = await readRowAction(
       snapshot, prepared, row, (input) => this.read(input), this, request,
+      { store: this.store, fetchHead: this.fetchImpl },
     );
     return outcome ?? new RowActionOutcome({
       status: 'refused',

@@ -1,28 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
+import type { RecordLink } from '../domain/types';
+import { available as canFollow, lookup, type RecordPage as Page } from '../lib/record-navigation';
 import { exactObjectField } from '../domain/exact';
-import { matchesWhenDiscriminator, whenClauses } from '../domain/row-actions';
-import type { ExactBinding, ExactObject, RecordLink } from '../domain/types';
+import { IndexedFilings } from './IndexedFilings';
+import { RecordPaths } from './RecordPaths';
 import { request } from '../lib/client';
 import { Value } from './Primitives';
 
 // Bound retained result pages even when a visitor follows a cycle repeatedly.
 const HISTORY_LIMIT = 16;
 
-type Page = {
-  catalogId: string;
-  catalogSha256: string;
-  title: string;
-  binding: ExactBinding;
-  records: ExactObject[];
-  index: number;
-  more?: boolean;
-};
-
-type Lookup = { status: string; records: ExactObject[]; refusalReason?: string; cursor?: unknown };
-type Links = { links: RecordLink[]; incomplete: boolean };
+type Links = { links: RecordLink[]; incomplete: boolean; indexedFilings?: boolean };
 
 export function RelatedRecords({ start }: { start: Page }) {
   const [open, setOpen] = useState(false);
+  const [paths, setPaths] = useState(false);
   const [trail, setTrail] = useState<Page[]>([]);
   const [options, setOptions] = useState<Links>();
   const [message, setMessage] = useState('');
@@ -31,7 +23,7 @@ export function RelatedRecords({ start }: { start: Page }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const current = trail.at(-1) ?? start;
   const { catalogId, catalogSha256, binding, records, index } = current;
-  const { datasetId, versionId, representationId, releaseId } = binding;
+  const { datasetId, releaseId } = binding;
   const row = records[index]!;
 
   useEffect(() => {
@@ -54,45 +46,30 @@ export function RelatedRecords({ start }: { start: Page }) {
   }, [open, catalogId, catalogSha256, datasetId, releaseId]);
 
   function navigate(next: Page[]) {
-    setTrail(next);
+    setPaths(false);
+    setTrail(next.slice(-HISTORY_LIMIT));
     setMessage('');
     requestAnimationFrame(() => heading.current?.focus());
   }
 
-  async function follow(link: RecordLink) {
+  async function follow(
+    link: RecordLink,
+    page?: { source: Page; token: string; offset: number; index: number },
+  ) {
     const signal = controller.current!.signal;
-    const { direction, targetCatalogId, targetCatalogSha256, relationshipId } = link;
-    const keys = [...link.sourceFields, ...whenClauses(link.when).map((c) => c.field)];
     setPending(true);
     setMessage('');
     try {
-      const result = await request<Lookup>('/api/relationships', signal, {
-        catalogId,
-        catalogSha256,
-        binding: { datasetId, versionId, representationId, releaseId },
-        direction,
-        targetCatalogId,
-        targetCatalogSha256,
-        relationshipId,
-        row: Object.fromEntries(keys.map((key) => [key, exactObjectField(row, key)])),
-      });
+      const next = await lookup(
+        page?.source ?? current,
+        link,
+        signal,
+        page && { token: page.token, offset: page.offset },
+      );
       if (signal.aborted) return;
-      if (result.status === 'missing') setMessage('No matching record for this key.');
-      else if (!['singular', 'multiple'].includes(result.status) || !result.records.length)
-        setMessage(result.refusalReason ?? 'The viewer could not verify a match.');
-      else
-        navigate([
-          ...trail.slice(1 - HISTORY_LIMIT),
-          {
-            catalogId: targetCatalogId,
-            catalogSha256: targetCatalogSha256,
-            binding: link.binding,
-            title: link.catalogTitle + ' · ' + link.datasetTitle,
-            records: result.records,
-            index: 0,
-            more: result.cursor !== undefined,
-          },
-        ]);
+      if (!next) setMessage('No matching record for this key.');
+      else if (page) navigate([...trail.slice(0, -1), { ...next, index: page.index }]);
+      else navigate([...trail, next]);
     } catch (error) {
       if (!signal.aborted)
         setMessage(error instanceof Error ? error.message : 'Could not open the record.');
@@ -101,12 +78,23 @@ export function RelatedRecords({ start }: { start: Page }) {
     }
   }
 
-  const available = options?.links.filter(
-    (link) =>
-      matchesWhenDiscriminator(row, link.when) &&
-      link.sourceFields.every((field) => exactObjectField(row, field) !== undefined),
-  );
+  const available = options?.links.filter((link) => canFollow(row, link));
+  const name = exactObjectField(row, 'name');
+  const filings = options?.indexedFilings && typeof name === 'string' && name;
+  const page = current.indexed;
+  const position = (page?.offset ?? 0) + index;
+  const total = page?.total ?? records.length;
   function move(offset: number) {
+    if (page && (index + offset < 0 || index + offset >= records.length)) {
+      const next = position + offset;
+      void follow(page.link, {
+        source: page.origin,
+        token: page.token,
+        offset: next - (next % 10),
+        index: next % 10,
+      });
+      return;
+    }
     navigate([...trail.slice(0, -1), { ...current, index: index + offset }]);
   }
   return (
@@ -122,16 +110,16 @@ export function RelatedRecords({ start }: { start: Page }) {
           <h4 tabIndex={-1} ref={heading}>
             {current.title}
           </h4>
-          {records.length > 1 && (
+          {total > 1 && (
             <div className="record-navigation">
-              <button disabled={pending || !index} onClick={() => move(-1)}>
+              <button disabled={pending || !position} onClick={() => move(-1)}>
                 Previous match
               </button>
               <span>
-                {index + 1} of {records.length}
+                {position + 1} of {total}
                 {current.more ? ' shown · more available' : ''}
               </span>
-              <button disabled={pending || index === records.length - 1} onClick={() => move(1)}>
+              <button disabled={pending || position === total - 1} onClick={() => move(1)}>
                 Next match
               </button>
             </div>
@@ -142,11 +130,24 @@ export function RelatedRecords({ start }: { start: Page }) {
                 ? 'Looking up records…'
                 : !options
                   ? 'Finding relationships…'
-                  : !available?.length
+                  : !available?.length && !filings
                     ? 'No available links for this record.'
                     : '')}
             {options?.incomplete && <p>Some catalogs could not be checked.</p>}
           </div>
+          {filings && (
+            <IndexedFilings
+              key={JSON.stringify([catalogSha256, binding, name])}
+              start={current}
+              proceeding={filings}
+            />
+          )}
+          <button aria-expanded={paths} disabled={pending} onClick={() => setPaths(!paths)}>
+            {paths ? 'Close path finder' : 'Find a path'}
+          </button>
+          {paths && (
+            <RecordPaths start={current} onOpen={(pages) => navigate([...trail, ...pages])} />
+          )}
           <div className="record-link-options">
             {available?.map((link) => (
               <button

@@ -1,5 +1,6 @@
 import { fields, recordRoutes } from './record-links';
-import type { CatalogServicePort } from './ports';
+import { indexedMatches } from './indexed-join';
+import type { CatalogServicePort, ObjectByteStorePort } from './ports';
 import { exactObjectField, isObject } from '../domain/exact';
 import {
   bindRowActionParameters,
@@ -67,7 +68,8 @@ export async function readRowAction(
   row: ExactObject,
   read: (input: ExtendedReadRequest) => Promise<ActionRead>,
   store: Pick<CatalogServicePort, 'list' | 'snapshot'>,
-  selection: { direction?: unknown; targetCatalogId?: unknown; targetCatalogSha256?: unknown } = {},
+  selection: { direction?: unknown; targetCatalogId?: unknown; targetCatalogSha256?: unknown; indexPage?: unknown } = {},
+  indexes?: { store: ObjectByteStorePort; fetchHead?: typeof fetch },
 ): Promise<RowActionOutcome | undefined> {
   const scope = { catalogId: snapshot.id, catalogSha256: snapshot.identity.catalogSha256 };
   const sourceBinding = {
@@ -109,6 +111,11 @@ export async function readRowAction(
   if (enforceReadDisclosure(snapshot, sourceBinding.datasetId, undefined, sourceChecks, undefined).emptyRefusal) {
     return refuse('ACTION-READ-REFUSED', 'The relationship source key is not disclosed.');
   }
+  for (const { field } of whenClauses(from.when)) {
+    if (exactObjectField(row, field) === undefined) {
+      return refuse('ACTION-COMPOSITE-SCOPE-MISSING', `Supply the relationship condition field '${field}'.`);
+    }
+  }
   if (from.when && !matchesWhenDiscriminator(row, from.when)) {
     return new RowActionOutcome({ status: 'missing' });
   }
@@ -144,5 +151,12 @@ export async function readRowAction(
     }
     throw error;
   }
+  if (indexes && snapshot.audience === 'public' && targetSnapshot.audience === 'public') {
+    const page = await indexedMatches(
+      indexes.store, snapshot, route, row, sourceBinding, binding, selection.indexPage, indexes.fetchHead,
+    );
+    if (page) return page;
+  }
+  if (selection.indexPage !== undefined) fail('cursor_mismatch', 'The index is no longer available.', 409);
   return readOutcome(await read({ ...targetScope, ...binding, filters, limit: 25 }));
 }

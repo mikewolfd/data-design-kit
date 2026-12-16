@@ -1,27 +1,27 @@
-import type { CatalogImport, CatalogRelationship } from '../src/domain/types';
+import profile from '../../deploy/spicygov/federation.json' with { type: 'json' };
+import type {
+  CatalogImport,
+  CatalogRelationship,
+  CatalogSnapshot,
+  CatalogSummary,
+} from '../src/domain/types';
+import { matchesCatalogPin } from '../src/lib/catalog-pin';
 
-// These are viewer declarations between independent public releases. Recheck
-// the keys and both directions before updating a lock. Never edit a publisher's
-// catalog or infer an edge just because two columns have the same name.
 type Pin = CatalogImport & { registration: string };
-type Endpoint = CatalogRelationship['source'] & { pin: Pin };
-
-function pin(registration: string, id: string, lockSha256: string): Pin {
-  return { registration, id, audience: 'public', lockSha256 };
-}
-
-const regs = pin(
-  'spicyregs',
-  'urn:ddk:catalog:civictechdc-spicy-regs',
-  '27f08d1c815e69e7729fe0d0d7d37d420ffd3ce4b6b062a56cc3010fd6de0197',
+type Endpoint = CatalogRelationship['source'] & { pin: Pin; select?: string[] };
+const pins = new Map<string, Pin>(
+  Object.entries(profile.catalogs).map(([registration, { id, lockSha256 }]) => [
+    registration,
+    { registration, id, lockSha256, audience: 'public' },
+  ]),
 );
 
 // These reads follow the selected public release. Check the published location
 // against the reviewed file for each table before allowing cross-origin access.
 export const spicyRegsReference = {
   origin: 'https://spicygov.ai',
-  registration: regs.registration,
-  catalogId: regs.id,
+  registration: 'spicyregs',
+  catalogId: profile.catalogs.spicyregs.id,
   files: new Map([
     [
       'urn:ddk:dataset:agency-monthly-volume',
@@ -32,61 +32,49 @@ export const spicyRegsReference = {
   ]),
 };
 
-const gov = pin(
-  'spicygov',
-  'urn:spicy-regs:catalog:public',
-  '30dded09fa47d99aa300cf84a9859ca4e0602a85d76e11cd2d0b209e4e0a2779',
-);
-const congress = pin(
-  'congressional-tech',
-  'urn:congressional-tech:catalog:archive',
-  '7793a2acf8689d469402489ce16ab4aa6fd2376ce97f2ef11cd17b517d051b43',
-);
-const entities = pin(
-  'spicyentities',
-  'urn:spicyentities:catalog:public',
-  'c7bb664149759e1762c28381bf4d3ccdad52311c4994cd0c333deb8bb84c5acb',
-);
-
-function key(pin: Pin, dataset: string, field: string): Endpoint {
-  return { pin, dataset, paths: [[{ field }]] };
-}
-
-function identifier(kind: 'organization' | 'person', system: string): Endpoint {
+function endpoint(side: {
+  catalog: string;
+  dataset: string;
+  fields: string[];
+  select?: string[];
+  when?: Endpoint['when'];
+}): Endpoint {
+  const pin = pins.get(side.catalog);
+  if (!pin) throw new Error('Unregistered federation catalog ' + side.catalog);
   return {
-    ...key(entities, 'entity-identifiers', 'source_identifier'),
-    when: {
-      all: [
-        { field: 'entity_kind', equals: kind },
-        { field: 'source_system', equals: system },
-      ],
-    },
+    pin,
+    dataset: side.dataset,
+    paths: side.fields.map((field) => [{ field }]),
+    ...(side.select && { select: side.select }),
+    ...(side.when && { when: side.when }),
   };
 }
 
-function link(name: string, source: Endpoint, target: Endpoint) {
-  return { id: 'urn:ddk:viewer:spicygov:' + name, source, target };
+export const viewerLinks = profile.relationships.map(({ id, source, target }) => ({
+  id,
+  source: endpoint(source),
+  target: endpoint(target),
+}));
+
+// A list advertises the public entry point. Only a loaded snapshot can establish a matching lock.
+export const federation = { title: profile.title, url: profile.id + 'current.json' };
+
+export function federationForList(
+  catalogs: readonly Pick<CatalogSummary, 'id' | 'catalogId' | 'audience'>[],
+) {
+  return [...pins.values()].every((pin) =>
+    catalogs.some(
+      (c) =>
+        c.id === pin.registration &&
+        c.audience === 'public' &&
+        (!c.catalogId || c.catalogId === pin.id),
+    ),
+  )
+    ? federation
+    : undefined;
 }
 
-const agencies = key(regs, 'agency-stats', 'agency_code');
-const bills = key(regs, 'congress-bills', 'bill_id');
-const committees = key(regs, 'fec-committees', 'committee_id');
-const registrants = key(regs, 'sam-entities', 'uei');
-const members = key(congress, 'members', 'bioguide_id');
-const bioguide = identifier('person', 'bioguide');
-
-export const viewerLinks = [
-  link('agency-totals', agencies, key(gov, 'agency-stats', 'agency_code')),
-  link('dockets', key(regs, 'dockets', 'docket_id'), key(gov, 'dockets', 'docket_id')),
-  link('bills', bills, key(gov, 'congress-bills', 'bill_id')),
-  link('committees', committees, key(gov, 'fec-committees', 'committee_id')),
-  link('registrants', registrants, key(gov, 'sam-entities', 'uei')),
-  link('agency-id', agencies, identifier('organization', 'regulations_gov_agency')),
-  link('agency-crosswalk', agencies, key(entities, 'organization-crosswalk', 'agency_code')),
-  link('committee-id', committees, identifier('organization', 'fec_committee')),
-  link('registrant-id', registrants, identifier('organization', 'sam')),
-  link('archive-bills', bills, key(congress, 'bills', 'bill_id')),
-  link('member-id', members, bioguide),
-  link('member-crosswalk', members, key(entities, 'person-crosswalk', 'bioguide_id')),
-  link('bill-sponsor', key(congress, 'bills', 'sponsor_bioguide_id'), bioguide),
-];
+export function federationForSnapshot(snapshot: CatalogSnapshot) {
+  const pin = pins.get(snapshot.id);
+  return pin && matchesCatalogPin(pin, snapshot) ? federation : undefined;
+}

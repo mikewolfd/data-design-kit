@@ -822,6 +822,17 @@ def _resolve_plan_member_schema_source(
     )
 
 
+def federation_link(url):
+    """A discovery link only. Catalog selection is always pinned by release_manifest."""
+    _need(isinstance(url, str) and url == url.strip() and not any(ord(c) < 32 for c in url)
+          and not any(c in url for c in ("*", "[", "]", "%", "\\")), "Expected literal federation URL")
+    url = _validate_external_http_url(url)
+    _need(url.endswith("/current.json") and all(part not in ("", ".", "..")
+          for part in urlsplit(url).path[1:].split("/")), "Expected federation current.json URL")
+    return {"url": url, "type": "ddk-federation-pointer-v1",
+            "description": "Follow for related catalogs, bidirectional record joins and DuckDB examples."}
+
+
 def build_remote_publication_plan(
     *,
     job_inputs,
@@ -837,6 +848,7 @@ def build_remote_publication_plan(
     artifact_staging_dir=None,
     release_id=None,
     compact_pointer=True,
+    federation_url=None,
     pointer_cache_control=DEFAULT_POINTER_CACHE_CONTROL,
     authority=None,
     witness_reader=None,
@@ -1181,6 +1193,8 @@ def build_remote_publication_plan(
     _need(manifest_remote_key not in used_remote_keys,
           "Frozen catalog artifacts cannot already contain release.manifest.json")
 
+    if federation_url is not None:
+        _need(compact_pointer, "Federation links require a compact catalog pointer")
     if compact_pointer:
         used_remote_keys.add(manifest_remote_key)
         all_remote_keys.append(manifest_remote_key)
@@ -1197,6 +1211,7 @@ def build_remote_publication_plan(
         ))
         pointer_doc = {
             "schema_version": POINTER_SCHEMA_VERSION,
+            **({"federation": federation_link(federation_url)} if federation_url is not None else {}),
             "release_id": release_id,
             "dataset": job_inputs["dataset"],
             "operation": operation,
@@ -4061,6 +4076,7 @@ def build_external_generation_bundle(
     allow_insecure_http: bool = False,
     user_agent: str | None = None,
     compact_pointer: bool = True,
+    federation_url: str | None = None,
     epoch: int = 1,
     selection_revision: int = 1,
     max_workers: int = 8,
@@ -5131,6 +5147,7 @@ def build_external_generation_bundle(
         expected_pointer=expected_pointer,
         release_id=seed_hex,
         compact_pointer=compact_pointer,
+        federation_url=federation_url,
     )
 
     if bundle_dir is not None:

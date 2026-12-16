@@ -35,6 +35,17 @@ Data Design Kit (DDK) generates an evidence-bound catalog from maintained ODCS a
 
 The first product release requires ODPS product definitions, ODCS dataset definitions, DCAT 3 discovery, OpenLineage job and run events, and a qualified Substrait execution path through DocSpec. It also includes SQL and fixture tests, supported ODCS output checks, and change analysis. Native systems supply the records of capture, computation, retention, and publication.
 
+## Follow records across catalogs
+
+Start with the [SpicyGov federation pointer](https://data.spicygov.ai/ddk-catalogs/federation/current.json).
+It links to release pins, a downloadable relationship index and DuckDB examples for finding paths and joining records in both directions.
+Use [`ddk federation`](docs/federation.md) to publish the same discovery files for another set of public catalogs.
+
+[Declare a join](docs/federation.md#declare-a-join-once) between public Parquet tables in one or more catalogs.
+`ddk indexed-read` builds an index on the first lookup, including when both tables span multiple files.
+Use `--all` to prepare every join in the profile. The viewer follows published indexes in either direction.
+For [FCC filings by proceeding](docs/federation.md#look-up-fcc-filings-by-proceeding), DDK also reads the lists of proceedings inside each filing.
+
 ## Read the design
 
 - [Engineering specification](docs/specification.md): normative requirements, formats, algorithms, profiles, and conformance.
@@ -61,7 +72,7 @@ This repository contains specifications, format schemas, independently authored 
 
 The integrated architecture separates domain rules, application use cases, and adapters. Native references preserve their original identity schemes. Check outcomes remain separate from uncertain runtime outcomes. The local demonstrations execute saved Substrait and exercise one typed managed quality gate; each claim remains bound to its tested dependency tuple. DocSpec is team-owned and unreleased; its API may change to support the design.
 
-[`viewer/`](viewer/README.md) holds a React/Astro catalog viewer that reads any DDK catalog. Its [publisher profile](viewer/docs/publisher-extension.md) defines guides, exact text-key workflows, version-scoped row actions and readable fields. The shared UI and maintained owner readers enforce those explicit bindings. It is a separate application with its own pinned Node toolchain, not part of the Python package.
+[`viewer/`](viewer/README.md) holds a React/Astro catalog viewer that reads any DDK catalog. Its [publisher profile](viewer/docs/publisher-extension.md) defines guides, exact text-key workflows, version-scoped row actions and readable fields. The shared UI and maintained owner readers enforce those explicit bindings. Its [path finder](viewer/README.md#find-a-path-through-several-records) uses DuckDB in the browser to follow declared links across registered catalogs and verify each record in either direction. It is a separate application with its own pinned Node toolchain, not part of the Python package.
 
 The repository pins the ODCS schema correction and retains its published comparison snapshot. It also vendors the released ODPS and OpenLineage schemas used by the examples. Exact revisions, licenses, and digests are recorded in [PROVENANCE.md](PROVENANCE.md).
 
