@@ -34,6 +34,7 @@ The generic startup-pinned `DocSpecCatalogOwner` (`src/server/docspec-owner.ts` 
 | --- | --- |
 | `GET /api/catalogs` | Configured catalog choices and scoped unavailable-source diagnostics |
 | `GET /api/catalogs/:id` | One exact admitted snapshot with definitions, report, lock and explicit reader capabilities |
+| `GET /api/catalogs/spicyregs/reference?datasetId=urn:ddk:dataset:agency-stats` | Up to ten disclosed records from a reviewed live Civic Tech DC table in the selected public release |
 | `POST /api/read` | Bounded page for exact catalog/dataset/version/representation and optional release/filter/cursor |
 | `POST /api/query` | Explicit recipe, exact execution inputs, parameter values and optional complete release |
 | `POST /api/sql` | Authored read-only SQL and exact catalog input bindings, only when the local owner exposes SQL capability |
@@ -44,6 +45,20 @@ The generic startup-pinned `DocSpecCatalogOwner` (`src/server/docspec-owner.ts` 
 POST input/output types are exported from `src/domain/types.ts`. Numeric parameter values use exact numeric tags or the declared string type. The recipe form supports either one complete release or explicit exact versions, and asks for a representation when more than one is available. Unsupported required external/declared relationship resolution remains unknown before owner execution. `parameterOrder` determines presentation order; never infer positional order from `required`. `contextualRelationships` remain explanatory and never add unread endpoints to `bindings`.
 
 Selection records are not sorted by time to choose “latest.” Only one applicable authority/purpose selection and one dataset version permit an automatic default. Explicit historical versions retain their original release context. Same-release relationships and queries resolve complete exact membership before use. Disjoint selections under one selector are valid; competing selections for the same dataset are ambiguous.
+
+## SpicyGov reference tables
+
+The Cloudflare viewer serves the [reviewed SpicyRegs files](../deployments/spicygov.ts)
+to `https://spicygov.ai` through a credential-free GET. Send only the exact
+`datasetId` on the first request. The response includes `catalogId` and
+`catalogSha256` alongside the usual `ReadResult`. Display rows only when
+`status` is `ok`. Keep `refused` and `unknown` distinct from an empty result.
+
+When `hasMore` is true, repeat the dataset ID and send `nextCursor` as
+`cursor` with the same `catalogSha256`. A changed catalog or mismatched
+cursor returns HTTP 409. Start again from the first page. The cursor binds
+the catalog release and representation. The publisher can refresh the
+`live_external` file between requests without changing the catalog.
 
 ## Local SQL and originals
 

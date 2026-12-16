@@ -15,6 +15,23 @@ const regs = pin(
   'urn:ddk:catalog:civictechdc-spicy-regs',
   '27f08d1c815e69e7729fe0d0d7d37d420ffd3ce4b6b062a56cc3010fd6de0197',
 );
+
+// These reads follow the selected public release. Check the published location
+// against the reviewed file for each table before allowing cross-origin access.
+export const spicyRegsReference = {
+  origin: 'https://spicygov.ai',
+  registration: regs.registration,
+  catalogId: regs.id,
+  files: new Map([
+    [
+      'urn:ddk:dataset:agency-monthly-volume',
+      'https://data.spicy-regs.dev/agency_monthly_volume.parquet',
+    ],
+    ['urn:ddk:dataset:agency-stats', 'https://data.spicy-regs.dev/agency_stats.parquet'],
+    ['urn:ddk:dataset:discovery-signals', 'https://data.spicy-regs.dev/discovery_signals.parquet'],
+  ]),
+};
+
 const gov = pin(
   'spicygov',
   'urn:spicy-regs:catalog:public',
