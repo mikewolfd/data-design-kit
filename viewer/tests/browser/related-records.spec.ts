@@ -82,3 +82,43 @@ test('path finder loads on demand and verifies the return trip instead of replay
   await expect(box.getByRole('button', { name: /Back to .*station/i })).toBeVisible();
   await expect(panel).toHaveCount(0);
 });
+
+test('next and previous match cross an index page with the original key', async ({ page }) => {
+  const offsets: number[] = [];
+  let original: unknown;
+  await page.route('**/api/relationships', async (route) => {
+    const { row, indexPage } = route.request().postDataJSON();
+    if (!offsets.length) original = row;
+    else {
+      expect(row).toEqual(original);
+      expect(indexPage.token).toBe('verified');
+    }
+    const offset = indexPage?.offset ?? 0;
+    offsets.push(offset);
+    const records = Array.from({ length: Math.min(10, 11 - offset) }, (_, i) => ({
+      code: row.station_code,
+      label: 'site-' + (offset + i),
+    }));
+    await route.fulfill({
+      json: {
+        status: 'multiple',
+        records,
+        indexPage: { token: 'verified', total: 11, offset, positions: [] },
+      },
+    });
+  });
+  await page.goto('/?catalog=watershed&dataset=observations&tab=Data');
+  await page.getByRole('button', { name: 'Inspect record 01', exact: true }).click();
+  const links = page.locator('details.record-links');
+  await links.getByText('Related records', { exact: true }).click();
+  await links.getByRole('button', { name: /Forward · station_code/ }).click();
+  const next = links.getByRole('button', { name: 'Next match' });
+  for (let i = 0; i < 10; i++) await next.click();
+  await expect(links).toContainText('11 of 11');
+  await expect(links).toContainText('site-10');
+  await expect(next).toBeDisabled();
+  await links.getByRole('button', { name: 'Previous match' }).click();
+  await expect(links).toContainText('10 of 11');
+  await expect(links).toContainText('site-9');
+  expect(offsets).toEqual([0, 10, 0]);
+});

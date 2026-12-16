@@ -4,20 +4,35 @@ import { queryRemoteParquetShards } from './hyparquet-shards';
 import type { ObjectByteStorePort } from './ports';
 import { fail, LIMITS, sha256HexWeb } from './shared';
 
-export type IndexedSource = {
-  binding: ExactBinding;
-  catalogSha256: string;
+export type IndexedFile = {
   location: string;
   sha256?: string;
   byteSize?: number;
   etag?: string;
+  partitionValues?: Record<string, string>;
+};
+export type IndexedSource = Partial<IndexedFile> & {
+  binding: ExactBinding;
+  catalogSha256: string;
+  members?: IndexedFile[];
+};
+export type JoinSide = {
+  catalog: string;
+  dataset: string;
+  fields: string[];
+  when: [string, string][];
+  columns: Record<string, string>;
+  select: string[] | null;
 };
 
 type Index = {
   view: string;
   recipe: string;
   sources: Record<string, IndexedSource>;
-  digests: Record<string, string>;
+  digests: Record<string, string | string[]>;
+  join?: { id: string; nulls: string; source: JoinSide; target: JoinSide };
+  ends?: string[];
+  group?: number;
   byteSize: number;
   sha256: string;
   footerSha256: string;
@@ -68,6 +83,7 @@ export async function openIndex(
     index.byteSize < 12 ||
     !Array.isArray(index.blocks) ||
     index.blocks.length !== Math.ceil(index.byteSize / BLOCK) ||
+    typeof index.sha256 !== 'string' ||
     !sha.test(index.sha256) ||
     !sha.test(index.footerSha256) ||
     (await sha256HexWeb(new TextEncoder().encode(compact(index) + '\n'))) !== doc.version
@@ -144,30 +160,52 @@ export async function rangePage(
   if (start < 0 || total < 0 || start + total > index.rows) return invalid();
   if (offset && offset >= total) fail('invalid_cursor', 'The offset is outside this proceeding.');
   const limit = Math.min(10, total - offset);
-  const { etag, size } = await objectStore.head(objectKey);
-  if (!etag || size !== index.byteSize) return invalid();
-  if (!limit) return { version, total, offset, rows: [], nextOffset: null };
-  const { byteSize, footerSha256 } = index;
-  const result = await queryRemoteParquetShards({
-    shards: [{ objectKey, url: objectKey, byteSize, footerSha256, etag }],
-    objectStore: checkedBlocks(objectStore, objectKey, index, etag, signal),
-    offset: start + offset,
-    limit,
-    deadline: Date.now() + LIMITS.deadlineMs,
-    signal,
-  });
-  if (
-    !['complete', 'more'].includes(result.outcome) ||
-    result.rows.length !== limit ||
-    result.rows.some((row) => row[keyColumn] !== key)
-  )
-    fail('index_incomplete', 'The indexed page could not be read in full.', 409);
+  const read = await indexReader(objectStore, { index, version, objectKey }, signal);
+  const rows = await read(start + offset, limit);
+  if (rows.some((row) => row[keyColumn] !== key)) return invalid();
   // The Parquet reader's hasMore covers the entire file, including the next key.
   return {
     version,
     total,
     offset,
-    rows: result.rows,
+    rows,
     nextOffset: offset + limit < total ? offset + limit : null,
+  };
+}
+
+export type OpenIndex = Awaited<ReturnType<typeof openIndex>>;
+
+export async function indexReader(
+  store: ObjectByteStorePort,
+  { index, objectKey }: OpenIndex,
+  signal: AbortSignal,
+) {
+  const { etag, size } = await store.head(objectKey);
+  if (!etag || size !== index.byteSize) return invalid();
+  const { byteSize, footerSha256 } = index;
+  const objectStore = checkedBlocks(store, objectKey, index, etag, signal);
+  const deadline = Date.now() + LIMITS.deadlineMs;
+  return async (offset: number, limit: number, columns?: string[]) => {
+    if (
+      !Number.isSafeInteger(offset) ||
+      !Number.isSafeInteger(limit) ||
+      offset < 0 ||
+      limit < 0 ||
+      offset + limit > index.rows
+    )
+      return invalid();
+    if (!limit) return [];
+    const result = await queryRemoteParquetShards({
+      shards: [{ objectKey, url: objectKey, byteSize, footerSha256, etag }],
+      objectStore,
+      offset,
+      limit,
+      columns,
+      deadline,
+      signal,
+    });
+    if (!['complete', 'more'].includes(result.outcome) || result.rows.length !== limit)
+      fail('index_incomplete', 'The indexed page could not be read in full.', 409);
+    return result.rows;
   };
 }

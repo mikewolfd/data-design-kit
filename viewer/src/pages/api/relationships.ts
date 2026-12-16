@@ -61,6 +61,7 @@ export const POST: APIRoute = ({ request, locals }) =>
           targetCatalogId,
           targetCatalogSha256,
           row,
+          ...(input.indexPage !== undefined && { indexPage: input.indexPage }),
           action: {
             id: 'record-link',
             kind: 'follow_relationship',

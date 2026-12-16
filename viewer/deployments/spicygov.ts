@@ -8,7 +8,7 @@ import type {
 import { matchesCatalogPin } from '../src/lib/catalog-pin';
 
 type Pin = CatalogImport & { registration: string };
-type Endpoint = CatalogRelationship['source'] & { pin: Pin };
+type Endpoint = CatalogRelationship['source'] & { pin: Pin; select?: string[] };
 const pins = new Map<string, Pin>(
   Object.entries(profile.catalogs).map(([registration, { id, lockSha256 }]) => [
     registration,
@@ -20,6 +20,7 @@ function endpoint(side: {
   catalog: string;
   dataset: string;
   fields: string[];
+  select?: string[];
   when?: Endpoint['when'];
 }): Endpoint {
   const pin = pins.get(side.catalog);
@@ -28,6 +29,7 @@ function endpoint(side: {
     pin,
     dataset: side.dataset,
     paths: side.fields.map((field) => [{ field }]),
+    ...(side.select && { select: side.select }),
     ...(side.when && { when: side.when }),
   };
 }
