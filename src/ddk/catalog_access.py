@@ -563,17 +563,61 @@ def _validate_remote_parquet_url(url: str, *, allow_insecure_http: bool = False)
     return parts
 
 
+def _norm_etag(etag: str | None) -> str | None:
+    """Normalize a strong HTTP ETag by stripping whitespace and at most one outer quote pair.
+
+    Returns ``None`` for missing, empty, weak (``W/...`` / ``w/...``), or malformed quote-wrapped ETags.
+    """
+    if not isinstance(etag, str):
+        return None
+    s = etag.strip(" \t")
+    if s.startswith(("W/", "w/")) or s == "*":
+        return None
+    if s.startswith('"') and s.endswith('"'):
+        s = s[1:-1]
+    if not re.fullmatch(r'[\x21\x23-\x7e\x80-\xff]+', s):
+        return None
+    return s
+
+
+def _strong_etags_match(observed: str | None, expected: str | None) -> bool:
+    """Return True iff both values are valid strong ETags with equal normalized tokens."""
+    token = _norm_etag(observed)
+    return token is not None and token == _norm_etag(expected)
+
+
+def _cache_parquet_span(spans, start, data, *, size, expected_sha256, source):
+    """Check the pinned digest as soon as cached ranges cover the file, without another download."""
+    spans.append((start, start + len(data), data))
+    if expected_sha256 is None or sum(len(buf) for _, _, buf in spans) < size:
+        return
+    digest = sha256()
+    cursor = 0
+    for left, right, buf in sorted(spans, key=lambda span: (span[0], -span[1])):
+        if left > cursor:
+            return  # Overlapping requests left an uncached gap.
+        if right > cursor:
+            digest.update(memoryview(buf)[cursor - left:])
+            cursor = right
+    if cursor == size and digest.hexdigest() != expected_sha256:
+        spans.clear()
+        raise CatalogError("CATALOG-REMOTE-INTEGRITY", f"Remote Parquet SHA-256 mismatch for {source}",
+                           status="incomplete")
+
+
 class _HttpRangeParquetFile(io.RawIOBase):
     """Seekable, bounded HTTP Range reader for Parquet footer + row-group pruning."""
 
     def __init__(self, url: str, *, expected_byte_size: int | None = None, timeout: float = 15.0,
                  max_requests: int = 64, max_bytes_fetched: int = 16 << 20,
                  tail_preload_bytes: int = 65536, allow_insecure_http: bool = False,
-                 user_agent: str | None = None, expected_sha256: str | None = None):
+                 user_agent: str | None = None, expected_sha256: str | None = None,
+                 expected_etag: str | None = None, telemetry: dict[str, int] | None = None):
         self.url = url
         self.parts = _validate_remote_parquet_url(url, allow_insecure_http=allow_insecure_http)
         self.expected_byte_size = expected_byte_size
         self.expected_sha256 = expected_sha256
+        self.expected_etag = expected_etag
         self.timeout = timeout
         self.max_requests = max_requests
         self.max_bytes_fetched = max_bytes_fetched
@@ -582,11 +626,19 @@ class _HttpRangeParquetFile(io.RawIOBase):
         self.pos = 0
         self.size = 0
         self.head_etag: str | None = None
-        self.range_requests = 0
-        self.bytes_fetched = 0
+        # Charge the read's shared counters immediately, including failed HEADs and range reads.
+        self._usage = telemetry if telemetry is not None else {"rangeRequests": 0, "bytesFetched": 0}
         self.ranges_log: list[tuple[int, int]] = []
         self._spans: list[tuple[int, int, bytes]] = []
         self._initialize_size_and_tail()
+
+    @property
+    def range_requests(self) -> int:
+        return self._usage["rangeRequests"]
+
+    @property
+    def bytes_fetched(self) -> int:
+        return self._usage["bytesFetched"]
 
     def _connect(self):
         port = self.parts.port or (443 if self.parts.scheme == "https" else 80)
@@ -605,7 +657,7 @@ class _HttpRangeParquetFile(io.RawIOBase):
             raise CatalogError("CATALOG-REMOTE-BUDGET", "Remote Parquet request budget exceeded", status="incomplete")
         if self.bytes_fetched + requested_len > self.max_bytes_fetched:
             raise CatalogError("CATALOG-REMOTE-BUDGET", "Remote Parquet byte budget exceeded", status="incomplete")
-        self.range_requests += 1
+        self._usage["rangeRequests"] += 1
         self.ranges_log.append((start, end))
         conn = self._connect()
         try:
@@ -621,7 +673,14 @@ class _HttpRangeParquetFile(io.RawIOBase):
             if resp.status == 412:
                 raise CatalogError("CATALOG-REMOTE-INTEGRITY", "Remote Parquet ETag precondition failed",
                                    status="incomplete")
-            body = resp.read(self.max_bytes_fetched - self.bytes_fetched + 1)
+            if resp.status != 206 and not (resp.status == 200 and start == 0 and requested_len == self.size):
+                raise CatalogError("CATALOG-REMOTE-INCOMPLETE", f"Remote Parquet Range request failed with HTTP {resp.status}",
+                                   status="incomplete")
+            if resp.length is not None and resp.length > requested_len:
+                raise CatalogError("CATALOG-REMOTE-INCOMPLETE", "Remote server returned more bytes than requested",
+                                   status="incomplete")
+            body = resp.read(requested_len)
+            self._usage["bytesFetched"] += len(body)
         except CatalogError:
             raise
         except (TimeoutError, OSError, http.client.HTTPException) as exc:
@@ -630,35 +689,17 @@ class _HttpRangeParquetFile(io.RawIOBase):
         finally:
             conn.close()
 
-        if len(body) > requested_len and resp.status == 206:
-            raise CatalogError("CATALOG-REMOTE-INCOMPLETE", "Remote server returned more bytes than requested",
-                               status="incomplete")
-        total_size = None
+        if len(body) != requested_len:
+            raise CatalogError("CATALOG-READ-INTERRUPTED", "Truncated HTTP Range response", status="interrupted")
+        total_size = len(body)
         if resp.status == 206:
             cr = resp.getheader("Content-Range") or ""
             m = re.fullmatch(r"bytes\s+(\d+)-(\d+)/(\d+)", cr.strip())
-            if not m or int(m.group(1)) != start or int(m.group(2)) != start + len(body) - 1:
+            if not m or int(m.group(1)) != start or int(m.group(2)) != end:
                 raise CatalogError("CATALOG-REMOTE-INCOMPLETE", f"Invalid Content-Range header: {cr!r}",
                                    status="incomplete")
             total_size = int(m.group(3))
-            if len(body) != requested_len:
-                raise CatalogError("CATALOG-READ-INTERRUPTED", "Truncated HTTP Range response", status="interrupted")
-        elif resp.status == 200 and start == 0:
-            cl = resp.getheader("Content-Length")
-            if cl and cl.isdigit():
-                total_size = int(cl)
-            else:
-                total_size = len(body)
-            if len(body) > self.max_bytes_fetched:
-                raise CatalogError("CATALOG-REMOTE-BUDGET", "Remote Parquet response exceeded byte budget",
-                                   status="incomplete")
-            body_end = min(end, len(body) - 1)
-            body = body[: body_end + 1]
-        else:
-            raise CatalogError("CATALOG-REMOTE-INCOMPLETE", f"Remote Parquet Range request failed with HTTP {resp.status}",
-                               status="incomplete")
 
-        self.bytes_fetched += len(body)
         etag_values = resp.headers.get_all("ETag") or []
         if len(etag_values) > 1:
             raise CatalogError(
@@ -666,7 +707,7 @@ class _HttpRangeParquetFile(io.RawIOBase):
                 f"Remote Parquet Range returned duplicate ETag headers for {self.url}",
                 status="incomplete",
             )
-        range_etag = etag_values[0].strip() if etag_values and etag_values[0].strip() else None
+        range_etag = etag_values[0].strip(" \t") if etag_values else None
         # Some caches ignore If-Match. Check the response before caching any bytes.
         if range_etag != self.head_etag:
             raise CatalogError(
@@ -675,12 +716,6 @@ class _HttpRangeParquetFile(io.RawIOBase):
                 f"(expected {self.head_etag!r}, got {range_etag!r})",
                 status="incomplete",
             )
-        # The initial range can cover a small file. Check its pinned digest without
-        # downloading any extra bytes or assuming the provider's ETag is a hash.
-        if start == 0 and len(body) == self.size and self.expected_sha256 is not None:
-            if sha256(body).hexdigest() != self.expected_sha256:
-                raise CatalogError("CATALOG-REMOTE-INTEGRITY", f"Remote Parquet SHA-256 mismatch for {self.url}",
-                                   status="incomplete")
         if self.expected_byte_size is not None and total_size != self.expected_byte_size:
             raise CatalogError("CATALOG-REMOTE-INTEGRITY",
                                f"Remote Parquet size ({total_size}) differs from pinned byteSize ({self.expected_byte_size})",
@@ -691,13 +726,14 @@ class _HttpRangeParquetFile(io.RawIOBase):
                 f"Remote Parquet size ({total_size}) changed mid-read (HEAD was {self.size}) for {self.url}",
                 status="incomplete",
             )
-        self._spans.append((start, start + len(body), body))
+        _cache_parquet_span(self._spans, start, body, size=self.size,
+                            expected_sha256=self.expected_sha256, source=self.url)
         return body, total_size
 
     def _head_size(self) -> int:
         if self.range_requests >= self.max_requests:
             raise CatalogError("CATALOG-REMOTE-BUDGET", "Remote Parquet request budget exceeded", status="incomplete")
-        self.range_requests += 1
+        self._usage["rangeRequests"] += 1
         conn = self._connect()
         try:
             conn.request("HEAD", self._target_path(), headers={
@@ -735,8 +771,11 @@ class _HttpRangeParquetFile(io.RawIOBase):
                 status="incomplete",
             )
         etag = etag_values[0].strip(" \t") if etag_values else ""
-        if not re.fullmatch(r'"[\x21\x23-\x7e\x80-\xff]+"', etag):
+        if not etag.startswith('"') or _norm_etag(etag) is None:
             raise CatalogError("CATALOG-REMOTE-INTEGRITY", "Remote Parquet HEAD requires a strong ETag",
+                               status="incomplete")
+        if self.expected_etag is not None and not _strong_etags_match(etag, self.expected_etag):
+            raise CatalogError("CATALOG-REMOTE-INTEGRITY", f"Remote Parquet HEAD ETag differs from pinned ETag for {self.url}",
                                status="incomplete")
         self.head_etag = etag
         return int(cl)
@@ -1325,7 +1364,12 @@ def _resolve_representation_sources(directory, captured, dataset_id, version_id,
             (base_parts.hostname or "").lower(),
             base_parts.port or (443 if base_parts.scheme == "https" else 80),
         )
+        pinned_etag = None if is_live_external else ref_val.get("etag")
         if members:
+            member_etags = {} if is_live_external else ref_val.get("memberEtags", {})
+            if not isinstance(member_etags, dict) or (member_etags and not member_etags.keys() <= {m["path"] for m in members}):
+                raise CatalogError("CATALOG-REMOTE-INTEGRITY", "Invalid remote Parquet member ETag bindings",
+                                   status="incomplete")
             base = location.rstrip("/")
             for m in members:
                 raw_member_path = m.get("path")
@@ -1361,6 +1405,7 @@ def _resolve_representation_sources(directory, captured, dataset_id, version_id,
                     "sourceMode": source_mode,
                     "byteSize": None if is_live_external else m.get("byteSize"),
                     "sha256": None if is_live_external else m.get("sha256"),
+                    "etag": pinned_etag if len(members) == 1 else member_etags.get(raw_member_path),
                     "footerSha256": None if is_live_external else m.get("footerSha256"),
                     "icebergSnapshot": iceberg_snap,
                     **({"partitionValues": pv} if pv else {}),
@@ -1372,6 +1417,7 @@ def _resolve_representation_sources(directory, captured, dataset_id, version_id,
                 "sourceMode": source_mode,
                 "byteSize": None if is_live_external else (rep.get("byteSize") or ref_val.get("byteSize")),
                 "sha256": None if is_live_external else ref_val.get("sha256"),
+                "etag": pinned_etag,
                 "footerSha256": None if is_live_external else (rep.get("footerSha256") or ref_val.get("footerSha256")),
                 "icebergSnapshot": iceberg_snap,
             })
@@ -1458,14 +1504,16 @@ def _read_row_group_with_partitions(pf, rg_idx, cols_to_read, *, physical_set, p
 def _read_parquet_representation(sources, *, requested_cols, norm_filters, norm_sort,
                                  effective_offset, limit, point_lookup,
                                  timeout, max_requests, max_bytes_fetched, allow_insecure_http,
-                                 allowed_paths=None):
+                                 allowed_paths=None, telemetry=None):
     """Stream-bounded PyArrow Parquet reader with metadata RG offset-skip, O(limit) filter windowing, and top-K sort."""
-    from .catalog_query import _verify_and_read_schema
+    from .catalog_query import _verify_and_read_schema, compute_parquet_footer_sha256
     import pyarrow as pa
     import pyarrow.compute as pc
     import pyarrow.parquet as pq
 
-    telemetry = {
+    if telemetry is None:
+        telemetry = {}
+    telemetry.update({
         "rangeRequests": 0,
         "bytesFetched": 0,
         "fileBytes": 0,
@@ -1473,7 +1521,7 @@ def _read_parquet_representation(sources, *, requested_cols, norm_filters, norm_
         "rowGroupsScanned": 0,
         "rowGroupsPruned": 0,
         "shardsRead": 0,
-    }
+    })
     shard_tables: list[pa.Table] = []
     matched_count = 0
     schema_cols: list[str] | None = None
@@ -1500,16 +1548,25 @@ def _read_parquet_representation(sources, *, requested_cols, norm_filters, norm_
                 src["url"],
                 expected_byte_size=None if is_live else src.get("byteSize"),
                 timeout=timeout,
-                max_requests=max(1, max_requests - telemetry["rangeRequests"]),
-                max_bytes_fetched=max(1, max_bytes_fetched - telemetry["bytesFetched"]),
+                max_requests=max_requests,
+                max_bytes_fetched=max_bytes_fetched,
+                telemetry=telemetry,
+                expected_etag=None if is_live else src.get("etag"),
                 allow_insecure_http=allow_insecure_http,
                 expected_sha256=None if is_live else src.get("sha256"),
             )
             try:
+                if not is_live and src.get("footerSha256") is not None:
+                    if compute_parquet_footer_sha256(reader, reader.size) != src["footerSha256"]:
+                        raise CatalogError("CATALOG-REMOTE-INTEGRITY", "Remote Parquet footer SHA-256 mismatch",
+                                           status="incomplete")
+                    reader.seek(0)
                 pf = pq.ParquetFile(reader)
                 arrow_schema = pf.schema_arrow
                 telemetry["fileBytes"] += reader.size
-            except CatalogError:
+            except CatalogError as exc:
+                if exc.code == "CATALOG-LOCAL-QUERY":
+                    raise CatalogError("CATALOG-REMOTE-INCOMPLETE", str(exc), status="incomplete") from exc
                 raise
             except Exception as exc:
                 raise CatalogError("CATALOG-REMOTE-INCOMPLETE", f"Invalid remote Parquet metadata: {exc}",
@@ -1580,8 +1637,6 @@ def _read_parquet_representation(sources, *, requested_cols, norm_filters, norm_
             partition_expr = _build_arrow_filter_expression(effective_schema, partition_filters, pa, pc)
             if partition_row.filter(partition_expr).num_rows == 0:
                 if reader is not None:
-                    telemetry["rangeRequests"] += reader.range_requests
-                    telemetry["bytesFetched"] += reader.bytes_fetched
                     reader.close()
                 continue
         physical_filters = [f for f in norm_filters if f["column"] in physical_set]
@@ -1703,8 +1758,7 @@ def _read_parquet_representation(sources, *, requested_cols, norm_filters, norm_
                     row_base += rg_rows
 
         if reader is not None:
-            telemetry["rangeRequests"] += reader.range_requests
-            telemetry["bytesFetched"] += reader.bytes_fetched
+            reader.close()
         if early_exited:
             break
 
@@ -1814,9 +1868,11 @@ def serve_catalog_read(directory, *, expected_lock_sha256, dataset_id=None, data
         **({"sourceMode": rep["sourceMode"]} if "sourceMode" in rep else {}),
     }
 
+    telemetry = {}
     try:
         read_status, page_rows, proj_cols, total_matched, telemetry = _read_parquet_representation(
             sources,
+            telemetry=telemetry,
             requested_cols=requested_cols,
             norm_filters=norm_filters,
             norm_sort=norm_sort,
@@ -1841,10 +1897,7 @@ def serve_catalog_read(directory, *, expected_lock_sha256, dataset_id=None, data
                 "returned": 0,
                 "hasMore": False,
                 "nextCursor": None,
-                "telemetry": {
-                    "rangeRequests": 0, "bytesFetched": 0, "fileBytes": 0,
-                    "rowGroupsTotal": 0, "rowGroupsScanned": 0, "rowGroupsPruned": 0, "shardsRead": 0,
-                },
+                "telemetry": telemetry,
                 "consumed": consumed,
             }
         raise
