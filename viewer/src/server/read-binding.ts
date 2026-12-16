@@ -210,7 +210,7 @@ export function resolveCatalogDatasetBinding(
     datasetId: ds.id,
     versionId,
     representationId,
-    ...(input.releaseId ? { releaseId: input.releaseId } : {}),
+    ...(inferredReleaseId ? { releaseId: inferredReleaseId } : {}),
   };
 }
 

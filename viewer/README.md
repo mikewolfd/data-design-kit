@@ -40,6 +40,42 @@ chosen `recordLinks.links` entry's `relationshipId`, `direction`,
 the starting row. Use the returned records and the link's destination binding
 for the next step. The viewer shows up to 25 matches per lookup.
 
+## Find a path through several records
+
+In **Related records**, choose **Find a path**. Pick a destination catalog,
+dataset and suggested route. **Follow path** checks the keys on each record.
+For example, start in SpicyGov **Legislators** and follow a member's Bioguide ID
+through the SpicyEntities identifier index to Congressional Tech **Current and
+historical members**. **Reverse path** runs fresh lookups from the result.
+A key may match several records on the way back. **Open record** brings the
+selected result into the inspector. Use **Back** to inspect its intermediate
+records.
+
+The viewer loads DuckDB WebAssembly from its own origin on demand. A browser
+worker uses recursive SQL to find routes in the metadata from
+`GET /api/record-graph`. For the selected route, the browser sends only the
+required keys, conditions and binding information to `POST /api/relationships`.
+The existing reader checks each hop. DuckDB walks an in-memory index of those
+matches to assemble the verified paths. SQL uses only local numeric indices.
+Closing the path finder releases the worker and its index. The page keeps
+the compressed engine for reuse. Direct links and search run independently.
+
+Suggestions cover two through six steps without repeating a dataset, with up
+to eight alternatives per destination and depth. One traversal makes at most
+20 lookups and expands up to 25 records per step. The viewer flags unavailable
+catalogs and partial results. Missing records and failed reads are distinct.
+
+### Connect another catalog
+
+Register the catalog with a working row reader. Declare an equality relationship
+using disclosed, ordered top-level keys on both datasets. Use a pinned
+`version_pair` import for a cross-catalog relationship or a
+[viewer link](deployments/spicygov.ts) when the publishers release independently.
+Include conditions that distinguish identifier systems. The viewer discovers
+both directions from that declaration. No browser catalog list or separate
+graph export is required. Check a known record in each direction and confirm
+that changing a lock or withholding a key removes the affected path.
+
 ## Run locally
 
 ```sh
