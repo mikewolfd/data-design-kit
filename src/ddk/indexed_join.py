@@ -186,7 +186,9 @@ def resolve_joins(profile, peers, relationship=None):
     try:
         links = [link for link in profile.get("relationships", ()) if not relationship or link["id"] == relationship]
         catalogs, members, tables = _catalog_index(profile["catalogs"], peers)
-        graph = _graph(catalogs, members, tables, links)
+        reviews = {owner: {peer: ids for peer, ids in targets.items() if peer in peers}
+                   for owner, targets in profile.get("federatedImports", {}).items() if owner in peers}
+        graph = _graph(catalogs, members, tables, links, reviews)
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError("Invalid federation profile or catalog") from exc
     if relationship:

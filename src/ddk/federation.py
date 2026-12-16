@@ -169,7 +169,18 @@ def _flat(endpoint):
     return {**endpoint, "fields": fields}
 
 
-def _graph(catalogs, members, index, links):
+def _graph(catalogs, members, index, links, federated_imports=None):
+    # A reviewed federation join borrows the exact declaration, never the
+    # publisher's authority to resolve its import against a different lock.
+    reviewed = set()
+    for owner, peers in (federated_imports or {}).items():
+        for peer, ids in peers.items():
+            _require(owner in members and peer in members and owner != peer
+                     and isinstance(ids, list) and ids, "Invalid federated import pair")
+            for iri in ids:
+                key = owner, peer, iri
+                _require(key not in reviewed, f"Duplicate federated import {iri}")
+                reviewed.add(key)
     nodes, edges, positions, seen = [], [], {}, set()
     registrations = {v["id"]: k for k, v in members.items()}
 
@@ -193,7 +204,7 @@ def _graph(catalogs, members, index, links):
             if (rel["match"] != "equal" or rel["nulls"] not in ("skip", "match", "reject")
                     or target.get("external") or rel["scope"] not in ("version_pair", "same_release")):
                 continue
-            peer = name
+            peer, origin = name, "catalog"
             if "catalog" in target:
                 pin = catalog.get("imports", {}).get(target["catalog"])
                 if not pin or rel["scope"] != "version_pair":
@@ -201,13 +212,20 @@ def _graph(catalogs, members, index, links):
                 peer = registrations.get(pin["id"])
                 if not peer:
                     continue
+                key = name, peer, rel["id"]
                 _require(peer != name and pin["audience"] == "public"
-                         and pin["lockSha256"] == members[peer]["lockSha256"],
+                         and (key in reviewed or pin["lockSha256"] == members[peer]["lockSha256"]),
                          f"Import pin mismatch for {name} -> {peer}")
+                if key in reviewed:
+                    _require(rel["nulls"] == "skip", f"Unexpected null handling for {rel['id']}")
+                    origin = "federation"
             left = _endpoint(index, name, _flat(rel["source"]))
             right = _endpoint(index, peer, _flat(target))
             if left and right and left[2] == right[2]:
-                add(rel["id"], left, right, "catalog", rel["nulls"])
+                add(rel["id"], left, right, origin, rel["nulls"])
+                reviewed.discard((name, peer, rel["id"]))
+
+    _require(not reviewed, f"Missing or unusable federated imports: {sorted(reviewed)}")
 
     for link in links:
         _require(set(link) == {"id", "source", "target"}, "Invalid federation relationship")
@@ -232,10 +250,10 @@ def _literal(value):
     return "'" + value.replace("'", "''") + "'"
 
 
-def _parquet(node):
+def _parquet(node, location=_https):
     if "members" not in node:
-        return "read_parquet(" + _literal(_https(node["location"])) + ")"
-    paths = ", ".join(_literal(_https(item["path"])) for item in node["members"])
+        return "read_parquet(" + _literal(location(node["location"])) + ")"
+    paths = ", ".join(_literal(location(item["path"])) for item in node["members"])
     hive = node.get("hiveTypes", {})
     _require(all(v in ("VARCHAR", "BIGINT") for v in hive.values()), "Unsupported Hive key type")
     types = ", ".join(_literal(k) + ": " + v for k, v in sorted(hive.items()))
@@ -243,16 +261,17 @@ def _parquet(node):
     return "read_parquet([" + paths + "]" + options + ")"
 
 
-def _query(graph, steps, seed, label):
+def _query(graph, steps, seed, label, *, tables=None, bind_key=False):
     def column(i, name):
         return f't{i}."' + name.replace('"', '""') + '"'
 
     def table(i, endpoint):
-        return f"{_parquet(graph['nodes'][endpoint['node']])} AS t{i}"
+        index = endpoint["node"]
+        source = _parquet(graph["nodes"][index]) if tables is None else tables[index]
+        return f"{source} AS t{i}"
 
     first = steps[0][0]
     joins, columns = [], [f"{_literal(label)} AS direction"]
-    where = [f"{column(0, first['fields'][0])} = {_literal(seed)}"]
     previous = first
     for i, (left, right, nulls) in enumerate(steps):
         _require(previous["node"] == left["node"], "Disconnected example path")
@@ -269,6 +288,10 @@ def _query(graph, steps, seed, label):
                 on.append(f"{column(n, test['field'])} = {literal}")
         joins.append(f"JOIN {table(i+1, right)} ON " + " AND ".join(on))
         previous = right
+    if tables is not None and seed is None:
+        where = " WHERE " + " AND ".join(f"{column(0, f)} = ?" for f in first["fields"]) if bind_key else ""
+        return "SELECT " + ", ".join(columns) + " FROM " + table(0, first) + " " + " ".join(joins) + where + " LIMIT 1"
+    where = [f"{column(0, first['fields'][0])} = {_literal(seed)}"]
     columns.append("count(*) AS matching_rows")
     return "\n".join(["SELECT " + ",\n       ".join(columns), "FROM " + table(0, first),
                        *joins, "WHERE " + " AND ".join(where), "GROUP BY ALL ORDER BY ALL LIMIT 25;"])
@@ -415,7 +438,7 @@ def _build(profile, peers):
     specs = profile["catalogs"]
     _require(peers and set(specs) == set(peers), "Supply exactly the federation's catalog registrations")
     catalogs, members, index = _catalog_index(specs, peers)
-    graph = _graph(catalogs, members, index, profile.get("relationships", ()))
+    graph = _graph(catalogs, members, index, profile.get("relationships", ()), profile.get("federatedImports"))
     files = {}
 
     def asset(name, data, directory="objects"):

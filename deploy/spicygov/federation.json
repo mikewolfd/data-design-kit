@@ -412,5 +412,46 @@
         "direction": "forward"
       }
     ]
-  }
+  },
+  "federatedImports": {
+    "refspec": {
+      "spicyentities": [
+        "urn:refspec:rel:agency-registry-organizations:slug:spicyentities:organization-crosswalk"
+      ],
+      "spicygov": [
+        "urn:refspec:rel:agency-projection:source_value:spicygov:agency-stats"
+      ],
+      "spicyregs": [
+        "urn:refspec:rel:agency-projection:source_value:spicyregs:agency-stats"
+      ],
+      "congressional-tech": [
+        "urn:refspec:rel:agency-anchors:anchor:congressional-tech:organizations"
+      ]
+    },
+    "spicygov": {
+      "spicyentities": [
+        "urn:spicy-regs:rel:amendments:sponsor_bioguide_id:to:spicyentities:entity-identifiers:source_identifier",
+        "urn:spicy-regs:rel:congress_bills:sponsor_bioguide_id:to:spicyentities:entity-identifiers:source_identifier",
+        "urn:spicy-regs:rel:court_courts:court_id:to:spicyentities:entity-identifiers:source_identifier",
+        "urn:spicy-regs:rel:dockets:agency_code:to:spicyentities:entity-identifiers:source_identifier",
+        "urn:spicy-regs:rel:fec_committees:committee_id:to:spicyentities:entity-identifiers:source_identifier",
+        "urn:spicy-regs:rel:members:bioguide_id:to:spicyentities:entity-identifiers:source_identifier",
+        "urn:spicy-regs:rel:sam_entities:uei:to:spicyentities:entity-identifiers:source_identifier",
+        "urn:spicy-regs:rel:sam_exclusion_observations:uei:to:spicyentities:entity-identifiers:source_identifier",
+        "urn:spicy-regs:rel:unified_agenda:agency_code:to:spicyentities:entity-identifiers:source_identifier",
+        "urn:spicy-regs:rel:usaspending_recipients:uei:to:spicyentities:entity-identifiers:source_identifier"
+      ],
+      "congressional-tech": [
+        "urn:spicy-regs:rel:committees:system_code:to:congressional-tech:committees:system_code",
+        "urn:spicy-regs:rel:congress_bills:bill_id:to:congressional-tech:bills:bill_id",
+        "urn:spicy-regs:rel:members:bioguide_id:to:congressional-tech:members:bioguide_id"
+      ]
+    }
+  },
+  "requiredDiscovery": [
+    "spicygov"
+  ],
+  "parquetOrigins": [
+    "https://data.spicy-regs.dev"
+  ]
 }

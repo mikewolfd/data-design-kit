@@ -1,14 +1,12 @@
 import profile from '../../deploy/spicygov/federation.json' with { type: 'json' };
 import type {
-  CatalogImport,
-  CatalogRelationship,
+  FederationEndpoint as Endpoint,
+  FederationPin as Pin,
   CatalogSnapshot,
   CatalogSummary,
 } from '../src/domain/types';
 import { matchesCatalogPin } from '../src/lib/catalog-pin';
 
-type Pin = CatalogImport & { registration: string };
-type Endpoint = CatalogRelationship['source'] & { pin: Pin; select?: string[] };
 const pins = new Map<string, Pin>(
   Object.entries(profile.catalogs).map(([registration, { id, lockSha256 }]) => [
     registration,
@@ -41,6 +39,7 @@ export const viewerLinks = profile.relationships.map(({ id, source, target }) =>
 }));
 
 // A list advertises the public entry point. Only a loaded snapshot can establish a matching lock.
+export const registrations = profile.catalogs;
 export const federation = { title: profile.title, url: profile.id + 'current.json' };
 
 export function federationForList(
@@ -59,6 +58,6 @@ export function federationForList(
 }
 
 export function federationForSnapshot(snapshot: CatalogSnapshot) {
-  const pin = pins.get(snapshot.id);
+  const pin = snapshot.federation?.pin ?? pins.get(snapshot.id);
   return pin && matchesCatalogPin(pin, snapshot) ? federation : undefined;
 }

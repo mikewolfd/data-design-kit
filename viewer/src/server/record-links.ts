@@ -53,9 +53,11 @@ export function* declarations(
   owner: CatalogSnapshot,
   relationshipId?: string,
 ): Generator<Declaration> {
+  const links = owner.federation?.links ?? viewerLinks;
   for (const r of owner.catalog.relationships) {
     if (
       (relationshipId && r.id !== relationshipId) ||
+      (r.target.catalog && owner.federation?.links.some((l) => l.id === r.id && l.source.pin.registration === owner.id)) ||
       r.match !== 'equal' ||
       !['match', 'reject', 'skip'].includes(r.nulls) ||
       r.target.external ||
@@ -74,7 +76,7 @@ export function* declarations(
       continue;
     yield { id: r.id, source: r.source, target: r.target, nulls: r.nulls, pin };
   }
-  for (const link of viewerLinks) {
+  for (const link of links) {
     if (
       (!relationshipId || link.id === relationshipId) &&
       matchesCatalogPin(link.source.pin, owner)
@@ -129,7 +131,7 @@ export async function recordRoutes(
   const local = current.catalog.relationships.find((r) => r.id === relationshipId);
   const viewer =
     relationshipId &&
-    viewerLinks.find(
+    (current.federation?.links ?? viewerLinks).find(
       (link) =>
         link.id === relationshipId &&
         matchesCatalogPin(link.source.pin, current) &&

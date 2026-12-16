@@ -30,23 +30,29 @@ def _select(storage, key, data, etag):
 
 def publish_federation(profile, peers, *, storage: ObjectStoragePort, expected_pointer: ExpectedPointer, read_public):
     """Publish immutable objects first. read_public(url) returns anonymous HTTPS response bytes."""
+    return _publish_files(profile["id"], build_federation(profile, peers), storage=storage,
+                          expected_pointer=expected_pointer, read_public=read_public)
+
+
+def _publish_files(base, files, *, storage, expected_pointer, read_public, before_select=None):
+    """Use the same candidate bytes that passed the record checks."""
     _require(isinstance(expected_pointer, ExpectedPointer) and expected_pointer.kind in ("absent", "present"),
              "An explicit pointer precondition is required")
-    files = build_federation(profile, peers)
-    base = profile["id"]
     key = _key(base + "current.json")
     prior, etag = _check_live_pointer_cas(storage, key, expected_pointer=expected_pointer)
     if prior:
         old = parse_json(prior)
         _require(old.get("schema_version") == "ddk-federation-pointer-v1" and old.get("id") == base,
                  "Refusing to replace another publisher's pointer")
-    pointer = files.pop("current.json")
+    pointer = files["current.json"]
     selected = parse_json(pointer)
     federation = parse_json(files[selected["federation"]["url"].removeprefix(base)])
     for member in federation["catalogs"].values():
         _verify(read_public(member["lockUrl"]), member["lockSha256"])
         _verify(read_public(member["url"]), member["catalogSha256"])
     for path, data in files.items():
+        if path == "current.json":
+            continue
         url = base + path
         content_type = "application/json" if path.endswith(".json") else "text/plain; charset=utf-8"
         try:
@@ -56,6 +62,8 @@ def publish_federation(profile, peers, *, storage: ObjectStoragePort, expected_p
                 raise
         _require(storage.get_bytes(_key(url)) == data and read_public(url) == data,
                  f"Immutable object readback failed for {path}")
+    if before_select:
+        before_select()
     if prior != pointer:
         _select(storage, key, pointer, etag)
     _require(read_public(base + "current.json") == pointer, "Public federation pointer readback failed")

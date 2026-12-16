@@ -25,13 +25,16 @@ SpicyRegs agency stats and follow an agency code to SpicyGov agency totals or
 to SpicyEntities. Congressional Tech members use Bioguide IDs. Identifier
 lookups check the entity kind and source system in both directions.
 
-Each declaration pins both registrations, catalog IDs, audiences and lock
-checksums. A changed lock disables the affected links. Before updating a pin,
-check both published schemas and the identifier namespaces, then follow a
-known record both ways. Verify that stale and wrong-namespace lookups return
-no records. The viewer lists these connections separately in
-`/api/ontology` under `viewerLinks`. The original catalog imports, offline
-exports and single-catalog reader stay unchanged.
+The public SpicyGov viewer loads the [selected federation](../docs/federation.md#refresh-an-existing-federation)
+at runtime. It checks the manifest and graph digests, registered locations, catalog identities and locks.
+Every read in one request uses the same selection. A warm Worker checks the pointer again after
+30 seconds. If verification fails, it retains its last verified selection. A cold Worker requires a
+verified selection before serving these catalogs. Routine publications need no viewer deployment.
+
+The viewer lists federation connections under `viewerLinks` in `/api/ontology`.
+Original imports retain their publisher pins. Independent deployments and local snapshots
+keep their own selection rules. After a join changes, check a known record both ways and
+confirm that wrong-namespace lookups return no records.
 
 For MCP clients, call `catalog_browse` with a catalog and dataset. Pass the
 chosen `recordLinks.links` entry's `relationshipId`, `direction`,

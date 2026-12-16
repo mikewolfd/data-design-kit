@@ -1,3 +1,6 @@
+import { federation } from '../../deployments/spicygov';
+import { activeCatalogReleaseId } from './read-binding';
+import { selectFederation, usesFederation, type Selection } from './selected-federation';
 import { prepareRowAction, readRowAction } from './row-action-read';
 import { RowActionOutcome } from '../domain/row-actions';
 import { catalogRouteMetadata } from './catalog-routes';
@@ -289,6 +292,7 @@ interface CachedCloudflareBundle {
 }
 
 export class CloudflareEdgeCatalogService implements CatalogServicePort {
+  private active?: { service: CloudflareEdgeCatalogService; checked: number };
   private readonly registrations = new Map<string, CloudflareCatalogRegistrationConfig>();
   private readonly perOriginStores = new Map<string, ObjectByteStorePort>();
   private readonly cache = new Map<string, CachedCloudflareBundle>();
@@ -302,12 +306,37 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     private readonly searchConfigured: boolean = false,
     private readonly fetchImpl?: typeof fetch,
     private readonly pointerTtlMs: number = 0,
+    private readonly selection?: Selection,
   ) {
     if (registrations.length > LIMITS.files)
       throw new EdgeViewerError('invalid_config', 'Catalog registrations exceed the discovery budget.', 500);
     for (const rawReg of registrations) {
       const reg = validateRegistrationConfig(rawReg);
       this.registrations.set(reg.id, reg);
+    }
+  }
+
+  // Keep a single verified release for the lifetime of a request, including
+  // nested row actions. A new selection gets a separate parsed catalog cache.
+  async forRequest(): Promise<CloudflareEdgeCatalogService> {
+    if (this.selection || this.defaultAudience !== 'public' || !usesFederation(this.registrations))
+      return this;
+    const last = this.active;
+    if (last && Date.now() - last.checked < this.pointerTtlMs) return last.service;
+    const store = new CloudflareR2ObjectStore({
+      publicBaseUrl: new URL(federation.url).origin, fetchImpl: this.fetchImpl,
+    });
+    try {
+      const selected = await selectFederation(store, last?.service.selection);
+      const service = last?.service.selection === selected ? last.service :
+        new CloudflareEdgeCatalogService(this.store, [...this.registrations.values()],
+          this.defaultAudience, this.searchConfigured, this.fetchImpl, this.pointerTtlMs, selected);
+      if (this.active === last) this.active = { service, checked: Date.now() };
+      return service;
+    } catch (error) {
+      if (!last) throw error;
+      console.warn('DDK federation refresh failed, retaining verified release', last.service.selection?.digest);
+      return last.service;
     }
   }
 
@@ -438,7 +467,16 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     const manifestArtifacts = new Map<string, { remoteKey: string; sha256: string }>();
 
     let pointerCheckedAt: number | undefined;
-    if (reg.pointerKey) {
+    const member = this.selection?.members.get(id);
+    if (member) {
+      if (existing) return existing;
+      resolvedPrefix = member.prefix;
+      lockKey = this.resolveKey(resolvedPrefix, 'catalog.lock.json');
+      effectiveLockSha = member.pin.lockSha256;
+      manifestArtifacts.set('catalog.ddk.json', {
+        remoteKey: this.resolveKey(resolvedPrefix, 'catalog.ddk.json'), sha256: member.catalogSha256,
+      });
+    } else if (reg.pointerKey) {
       if (
         this.pointerTtlMs > 0 &&
         existing &&
@@ -632,6 +670,13 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       ...(availabilitySummaries ? { availabilitySummaries } : {}),
     };
 
+    if (member && this.selection) {
+      if (member.pin.id !== catalog.id || member.releaseId !== activeCatalogReleaseId(snapshot))
+        throw new EdgeViewerError('catalog_mismatch', 'The selected federation member differs from its catalog.', 409);
+      snapshot.federation = {
+        digest: this.selection.digest, pin: member.pin, links: this.selection.links,
+      };
+    }
     const bundle: CachedCloudflareBundle = {
       sourceBytes: lockBytes + catalogBytes + reportBytes,
       snapshot,
