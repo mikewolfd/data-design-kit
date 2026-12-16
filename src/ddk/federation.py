@@ -144,6 +144,11 @@ def _endpoint(index, owner, endpoint):
     if not isinstance(fields, list) or not fields or not all(isinstance(f, str) and f in grants for f in fields):
         return None
     result = {"fields": fields}
+    if "select" in endpoint:
+        selected = endpoint["select"]
+        if not isinstance(selected, list) or not all(isinstance(f, str) and f in grants for f in selected):
+            return None
+        result["select"] = selected
     if "when" in endpoint:
         when = endpoint["when"]
         clauses = _clauses(when)
@@ -208,11 +213,10 @@ def _graph(catalogs, members, index, links):
         _require(set(link) == {"id", "source", "target"}, "Invalid federation relationship")
         left, right = link["source"], link["target"]
         for side in (left, right):
-            _require(set(side) <= {"catalog", "dataset", "fields", "when"}, "Unexpected endpoint field")
+            _require(set(side) <= {"catalog", "dataset", "fields", "when", "select"}, "Unexpected endpoint field")
         source = _endpoint(index, left["catalog"], left)
         target = _endpoint(index, right["catalog"], right)
-        _require(source and target and left["catalog"] != right["catalog"]
-                 and source[2] == target[2],
+        _require(source and target and source[2] == target[2],
                  f"Unresolved or undisclosed federation keys for {link['id']}")
         add(link["id"], source, target, "federation", "skip")
     return {"schema_version": "ddk-record-graph-v1", "nodes": nodes, "edges": edges,
@@ -381,11 +385,9 @@ def build_federation(profile, peers):
         raise ValueError(f"Invalid federation profile or catalog: {exc}") from exc
 
 
-def _build(profile, peers):
-    base = _https(profile["id"])
-    _require(base.endswith("/") and isinstance(profile["title"], str) and profile["title"], "Need title and base URL ending in /")
-    specs = profile["catalogs"]
-    _require(peers and set(specs) == set(peers), "Supply exactly the federation's catalog registrations")
+def _catalog_index(specs, peers):
+    """Resolve the selected public bindings once for discovery or an explicit indexed read."""
+    _require(peers and set(peers) <= set(specs), "Unknown or missing federation registration")
     catalogs, members, index = {}, {}, {}
     for name in sorted(peers):
         spec = specs[name]
@@ -404,6 +406,15 @@ def _build(profile, peers):
             for key in {node["alias"], node["binding"]["datasetId"]}:
                 _require((name, key) not in index, f"Ambiguous dataset {key}")
                 index[name, key] = node, columns
+    return catalogs, members, index
+
+
+def _build(profile, peers):
+    base = _https(profile["id"])
+    _require(base.endswith("/") and isinstance(profile["title"], str) and profile["title"], "Need title and base URL ending in /")
+    specs = profile["catalogs"]
+    _require(peers and set(specs) == set(peers), "Supply exactly the federation's catalog registrations")
+    catalogs, members, index = _catalog_index(specs, peers)
     graph = _graph(catalogs, members, index, profile.get("relationships", ()))
     files = {}
 

@@ -710,7 +710,15 @@ export class RowActionDefinition {
   }
 }
 
+export type IndexPage = {
+  token: string;
+  total: number;
+  offset: number;
+  positions: { member: number; row: number }[];
+};
+
 export interface RowActionOutcomeInit {
+  indexPage?: IndexPage;
   status: OutcomeStatus;
   records?: ExactObject[];
   cursor?: string | number;
@@ -721,6 +729,7 @@ export interface RowActionOutcomeInit {
 }
 
 export class RowActionOutcome {
+  readonly indexPage?: IndexPage;
   readonly status: OutcomeStatus;
   readonly records: readonly ExactObject[];
   readonly cursor?: string | number;
@@ -744,7 +753,9 @@ export class RowActionOutcome {
         `status='singular' requires exactly 1 record, got ${records.length}.`,
       );
     }
-    if (init.status === 'multiple' && records.length <= 1) {
+    // The last page of a multi-record lookup may contain one remaining match.
+    const singleOnPage = records.length === 1 && init.indexPage && init.indexPage.total > 1;
+    if (init.status === 'multiple' && records.length <= 1 && !singleOnPage) {
       throw new RowActionError(
         'ACTION-OUTCOME-MULTIPLE-COUNT',
         `status='multiple' requires >1 matching records, got ${records.length}.`,
@@ -773,6 +784,7 @@ export class RowActionOutcome {
 
     this.status = init.status;
     this.records = [...records];
+    this.indexPage = init.indexPage;
     this.cursor = init.cursor;
     this.refusalCode = init.refusalCode;
     this.refusalReason = init.refusalReason;
@@ -784,6 +796,7 @@ export class RowActionOutcome {
     return {
       status: this.status,
       records: this.records,
+      ...(this.indexPage && { indexPage: this.indexPage }),
       ...(this.cursor !== undefined ? { cursor: this.cursor } : {}),
       ...(this.refusalCode ? { refusalCode: this.refusalCode } : {}),
       ...(this.refusalReason ? { refusalReason: this.refusalReason } : {}),

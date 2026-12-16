@@ -2,12 +2,13 @@ import type { APIRoute } from 'astro';
 import { isObject } from '../../domain/exact';
 import { resolveRequestContainer } from '../../server/container';
 import { body, json, withApi } from '../../server/http';
+import { offersFilings } from '../../server/fcc-filings';
 import { discoverRecordLinks } from '../../server/record-links';
 import { boundedText, fail, resultBudget } from '../../server/shared';
 
 export const GET: APIRoute = ({ url, request, locals }) =>
   withApi(async () => {
-    const { catalogService } = await resolveRequestContainer(locals);
+    const { catalogService, objectStore } = await resolveRequestContainer(locals);
     const catalogId = url.searchParams.get('catalogId');
     const datasetId = url.searchParams.get('datasetId');
     boundedText(catalogId, 'catalogId');
@@ -16,11 +17,11 @@ export const GET: APIRoute = ({ url, request, locals }) =>
     if (snapshot.identity.catalogSha256 !== url.searchParams.get('catalogSha256'))
       fail('catalog_mismatch', 'Reopen this catalog before following links.', 409);
     const releaseId = url.searchParams.get('releaseId') ?? undefined;
-    return json(
-      resultBudget(
-        await discoverRecordLinks(catalogService, snapshot, datasetId, releaseId, request.signal),
-      ),
-    );
+    const [result, indexedFilings] = await Promise.all([
+      discoverRecordLinks(catalogService, snapshot, datasetId, releaseId, request.signal),
+      offersFilings(objectStore, snapshot, datasetId),
+    ]);
+    return json(resultBudget(indexedFilings ? { ...result, indexedFilings } : result));
   });
 
 // Only the identity of the link and the starting key are supplied by the
@@ -60,6 +61,7 @@ export const POST: APIRoute = ({ request, locals }) =>
           targetCatalogId,
           targetCatalogSha256,
           row,
+          ...(input.indexPage !== undefined && { indexPage: input.indexPage }),
           action: {
             id: 'record-link',
             kind: 'follow_relationship',

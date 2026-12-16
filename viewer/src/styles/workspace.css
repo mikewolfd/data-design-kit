@@ -2441,6 +2441,20 @@ a.button {
 .record-links[open] summary, .record-links h4 {
   margin: 0 0 .65rem;
 }
+.filing-navigation {
+  flex-wrap: wrap;
+}
+.filing-list {
+  max-height: 20rem;
+  overflow-y: auto;
+  padding-inline-start: 3.75rem;
+}
+.filing-list li {
+  margin-block: .65rem;
+}
+.filing-list small {
+  display: block;
+}
 .record-link-options {
   display: grid;
   max-height: 16rem;

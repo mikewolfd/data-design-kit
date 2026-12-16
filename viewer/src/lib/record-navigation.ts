@@ -1,5 +1,5 @@
 import { exactObjectField } from '../domain/exact';
-import { matchesWhenDiscriminator, whenClauses } from '../domain/row-actions';
+import { matchesWhenDiscriminator, whenClauses, type IndexPage } from '../domain/row-actions';
 import type { ExactBinding, ExactObject, RecordLink } from '../domain/types';
 import { request } from './client';
 
@@ -11,6 +11,7 @@ export type RecordPage = {
   records: ExactObject[];
   index: number;
   more?: boolean;
+  indexed?: IndexPage & { link: RecordLink; origin: RecordPage };
 };
 
 export type Lookup = {
@@ -18,6 +19,7 @@ export type Lookup = {
   records: ExactObject[];
   refusalReason?: string;
   cursor?: unknown;
+  indexPage?: IndexPage;
 };
 
 export function available(row: ExactObject, link: RecordLink) {
@@ -38,10 +40,12 @@ export async function lookup(
   source: RecordPage,
   link: RecordLink,
   signal: AbortSignal,
+  indexPage?: Pick<IndexPage, 'offset' | 'token'>,
 ): Promise<RecordPage | undefined> {
   const { catalogId, catalogSha256, binding, records, index } = source;
   const { datasetId, versionId, representationId, releaseId } = binding;
   const { direction, targetCatalogId, targetCatalogSha256, relationshipId } = link;
+  const row = linkKey(records[index]!, link);
   const result = await request<Lookup>('/api/relationships', signal, {
     catalogId,
     catalogSha256,
@@ -50,7 +54,8 @@ export async function lookup(
     targetCatalogId,
     targetCatalogSha256,
     relationshipId,
-    row: linkKey(records[index]!, link),
+    row,
+    indexPage,
   });
   if (result.status === 'missing') return;
   if (!['singular', 'multiple'].includes(result.status) || !result.records?.length)
@@ -63,5 +68,19 @@ export async function lookup(
     records: result.records,
     index: 0,
     more: result.cursor !== undefined,
+    ...(result.indexPage && {
+      indexed: {
+        ...result.indexPage,
+        link,
+        origin: {
+          catalogId,
+          catalogSha256,
+          title: source.title,
+          binding,
+          records: [row],
+          index: 0,
+        },
+      },
+    }),
   };
 }

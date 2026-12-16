@@ -319,6 +319,67 @@
           ]
         }
       }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:fcc-submission",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "fcc-filings",
+        "fields": [
+          "id_submission"
+        ],
+        "select": [
+          "date_received",
+          "submission_type",
+          "filing_status"
+        ]
+      },
+      "target": {
+        "catalog": "spicyregs",
+        "dataset": "fcc-filings",
+        "fields": [
+          "id_submission"
+        ],
+        "select": [
+          "date_received",
+          "submission_type",
+          "filing_status",
+          "filing_url"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:senate-summary-page-values",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "senate-financial-summary-pages",
+        "fields": [
+          "source_file_id",
+          "source_page"
+        ],
+        "select": [
+          "source_url",
+          "printed_page",
+          "report_year",
+          "report_start_month"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "senate-financial-summary-values",
+        "fields": [
+          "source_file_id",
+          "source_page"
+        ],
+        "select": [
+          "organization",
+          "label",
+          "value_name",
+          "raw_value",
+          "value_unit",
+          "value_status"
+        ]
+      }
     }
   ],
   "example": {

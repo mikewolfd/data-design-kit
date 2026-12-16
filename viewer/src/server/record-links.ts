@@ -14,14 +14,14 @@ import { enforceReadDisclosure } from './read-disclosure';
 import { checkedReadBinding, fail, isHttpErrorLike, LIMITS } from './shared';
 
 type Store = Pick<CatalogServicePort, 'list' | 'snapshot'>;
-type Endpoint = CatalogRelationship['source'];
+type Endpoint = CatalogRelationship['source'] & { select?: string[] };
 type Selection = {
   relationshipId?: string;
   direction?: unknown;
   targetCatalogId?: unknown;
   targetCatalogSha256?: unknown;
 };
-type Route = {
+export type RecordRoute = {
   relationshipId: string;
   direction: 'forward' | 'reverse';
   from: Endpoint;
@@ -84,7 +84,7 @@ export function* declarations(
         source: link.source,
         target: link.target,
         nulls: 'skip',
-        pin: link.target.pin,
+        pin: link.target.pin.registration === owner.id ? undefined : link.target.pin,
       };
   }
 }
@@ -98,7 +98,7 @@ export async function recordRoutes(
   select: Selection = {},
   signal?: AbortSignal,
 ) {
-  const routes: Route[] = [];
+  const routes: RecordRoute[] = [];
   const { relationshipId, direction, targetCatalogId, targetCatalogSha256 } = select;
   const accepts = (target: CatalogSnapshot) =>
     (targetCatalogId === undefined || target.id === targetCatalogId) &&
