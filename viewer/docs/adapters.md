@@ -50,15 +50,22 @@ Selection records are not sorted by time to choose “latest.” Only one applic
 
 The Cloudflare viewer serves the [reviewed SpicyRegs files](../deployments/spicygov.ts)
 to `https://spicygov.ai` through a credential-free GET. Send only the exact
-`datasetId` on the first request. The response includes `catalogId` and
-`catalogSha256` alongside the usual `ReadResult`. Display rows only when
+`datasetId` on the first request. Successful pages include `catalogId`,
+`catalogSha256` and `fileVersion` alongside the usual `ReadResult`. Display rows only when
 `status` is `ok`. Keep `refused` and `unknown` distinct from an empty result.
 
-When `hasMore` is true, repeat the dataset ID and send `nextCursor` as
-`cursor` with the same `catalogSha256`. A changed catalog or mismatched
-cursor returns HTTP 409. Start again from the first page. The cursor binds
-the catalog release and representation. The publisher can refresh the
-`live_external` file between requests without changing the catalog.
+Keep `datasetId`, `catalogSha256` and `fileVersion` together for all further
+requests. When `hasMore` is true, send `nextCursor` as `cursor` for the next
+page. Omit the cursor to revisit page one of the same file.
+
+The publisher can replace a live file between requests. The viewer derives
+the opaque `fileVersion` from the approved URL, strong HTTP ETag and current
+file size. It sends `If-Match` on every byte range and verifies the returned
+tag and size. A changed file (`file_version_mismatch`), changed catalog
+(`catalog_mismatch`) or mismatched cursor (`cursor_mismatch`) returns HTTP 409.
+Clear the saved pages and request the first page again with only `datasetId`.
+If the publisher cannot provide a strong tag, the viewer returns
+`file_version_unavailable` without rows.
 
 ## Local SQL and originals
 

@@ -9,12 +9,17 @@ import {
 } from '../../../../server/read-binding';
 import { boundedText, fail, LIMITS, resultBudget } from '../../../../server/shared';
 
+const digest = /^[a-f0-9]{64}$/;
+
 function referencePage(url: URL) {
   if (url.search.length > LIMITS.requestBytes)
     fail('request_budget', 'The request exceeds the supported byte budget.', 413);
   const params = url.searchParams;
   for (const key of params.keys()) {
-    if (!['datasetId', 'cursor', 'catalogSha256'].includes(key) || params.getAll(key).length !== 1)
+    if (
+      !['datasetId', 'cursor', 'catalogSha256', 'fileVersion'].includes(key) ||
+      params.getAll(key).length !== 1
+    )
       fail('invalid_request', 'Unsupported or repeated reference parameter.');
   }
   const datasetId = params.get('datasetId') ?? '';
@@ -22,10 +27,13 @@ function referencePage(url: URL) {
   if (!location) fail('invalid_request', 'Choose an available SpicyRegs reference table.');
   const cursor = params.get('cursor');
   const pin = params.get('catalogSha256');
-  if ((cursor === null) !== (pin === null) || (pin !== null && !/^[a-f0-9]{64}$/.test(pin)))
-    fail('invalid_request', 'Supply the page cursor and catalog SHA-256 together.');
+  const fileVersion = params.get('fileVersion');
+  if (cursor !== null || pin !== null || fileVersion !== null) {
+    if (!pin || !digest.test(pin) || !fileVersion || !digest.test(fileVersion))
+      fail('invalid_request', 'Supply both the catalog SHA-256 and file version when paging.');
+  }
   if (cursor !== null) boundedText(cursor, 'cursor');
-  return { datasetId, location, cursor, pin };
+  return { datasetId, location, cursor, pin, fileVersion };
 }
 
 export const GET: APIRoute = async ({ url, request, locals }) => {
@@ -33,7 +41,7 @@ export const GET: APIRoute = async ({ url, request, locals }) => {
   const response = await withApi(async () => {
     if (origin !== null && origin !== reference.origin)
       fail('origin_refused', 'This origin cannot read the reference tables.', 403);
-    const { datasetId, location, cursor, pin } = referencePage(url);
+    const { datasetId, location, cursor, pin, fileVersion } = referencePage(url);
     const { provider, catalogService } = await resolveRequestContainer(locals);
     if (provider !== 'cloudflare')
       fail('reference_unavailable', 'Public reference tables are unavailable here.', 404);
@@ -78,17 +86,18 @@ export const GET: APIRoute = async ({ url, request, locals }) => {
     )
       fail('reference_unavailable', 'The reviewed live SpicyRegs file is unavailable.', 403);
 
-    const result = await catalogService.read({
-      catalogId,
-      catalogSha256,
-      ...binding,
-      limit: 10,
-      ...(cursor !== null ? { cursor } : {}),
-    });
+    const result = await catalogService.read(
+      { catalogId, catalogSha256, ...binding, limit: 10, ...(cursor !== null ? { cursor } : {}) },
+      { signal: request.signal, liveFile: { expectedVersion: fileVersion ?? undefined } },
+    );
     if (
       !isObject(result) ||
       Object.entries(binding).some(([key, value]) => result.binding?.[key] !== value) ||
-      (result.status === 'ok' && result.sourceMode !== 'live_external')
+      (result.status === 'ok' &&
+        (result.sourceMode !== 'live_external' ||
+          typeof result.fileVersion !== 'string' ||
+          !digest.test(result.fileVersion) ||
+          (fileVersion !== null && result.fileVersion !== fileVersion)))
     )
       fail('binding_mismatch', 'The reader did not return the requested live table.', 409);
     return json(resultBudget({ ...result, catalogId, catalogSha256 }));

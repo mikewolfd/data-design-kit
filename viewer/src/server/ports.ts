@@ -124,12 +124,19 @@ export interface SearchEnginePort {
   ): Promise<Record<string, unknown>>;
 }
 
+/** Internal options. HTTP request bodies cannot enable a live file pin. */
+export interface CatalogReadOptions {
+  signal?: AbortSignal;
+  /** Observe one live HTTP file, optionally requiring a previously observed version. */
+  liveFile?: { expectedVersion?: string };
+}
+
 export interface CatalogServicePort {
   verifiedCatalogId?(id: string): string | undefined;
   list(signal?: AbortSignal): Promise<{ catalogs: any[]; unavailable: any[] }>;
   snapshot(id: string, signal?: AbortSignal): Promise<CatalogSnapshot>;
   companion(id: string, catalogSha256: string, path: string): Promise<Uint8Array>;
-  read(body: unknown): Promise<unknown>;
+  read(body: unknown, options?: CatalogReadOptions): Promise<unknown>;
   query(body: unknown): Promise<unknown>;
   sql(body: unknown): Promise<unknown>;
   evidence(body: unknown): Promise<unknown>;

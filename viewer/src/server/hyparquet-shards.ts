@@ -23,7 +23,7 @@ import { getPhysicalColumns } from 'hyparquet/src/schema.js';
 import type { BloomFilter, PageRanges } from 'hyparquet/src/types.js';
 import { parquetCompressors } from './parquet-compressors';
 import type { ExactObject, ExactValue } from '../domain/types';
-import type { ObjectByteStorePort } from './ports';
+import type { CatalogReadOptions, ObjectByteStorePort } from './ports';
 import { ParquetWindowBudget, readParquetWindow } from './parquet-window';
 import { columnUse, markExactScalar, type ColumnKind } from './read-disclosure';
 import { fail, sha256HexWeb, ViewerError } from './shared';
@@ -80,7 +80,7 @@ export interface RemoteReadTelemetry {
   shardsRead: number;
 }
 
-export interface RemoteReadOptions {
+export interface RemoteReadOptions extends CatalogReadOptions {
   shards: readonly RemoteParquetShardInput[];
   objectStore?: ObjectByteStorePort;
   columns?: readonly string[];
@@ -92,13 +92,13 @@ export interface RemoteReadOptions {
   offset?: number;
   pointLookup?: boolean;
   deadline: number;
-  signal?: AbortSignal;
   maxRequests?: number;
   maxBytesFetched?: number;
   allowInsecureHttp?: boolean;
 }
 
 export interface RemoteReadOutput {
+  fileVersion?: string;
   outcome: 'complete' | 'more' | 'exhausted_empty' | 'ambiguous' | 'incomplete' | 'interrupted';
   rows: ExactObject[];
   columns: string[];
@@ -766,6 +766,7 @@ function buildHyparquetFilter(
 // --- Bounded HTTP Range Client with ETag / If-Match & Span Caching ---
 
 interface RangeReaderSession {
+  fileVersion?: string;
   rangeRequests: number;
   bytesFetched: number;
   fileSize: number;
@@ -790,6 +791,10 @@ async function readWindowRange(
   return bytes;
 }
 
+function fileVersionMismatch(): never {
+  fail('file_version_mismatch', 'The live file changed. Reopen the table from the first page.', 409);
+}
+
 class HttpRangeSession implements RangeReaderSession {
   private spans: { start: number; endExcl: number; buf: Uint8Array }[] = [];
   rangeRequests = 0;
@@ -798,7 +803,8 @@ class HttpRangeSession implements RangeReaderSession {
   fileSize = 0;
   etag = '';
   private readonly pinnedEtagNorm: string | undefined;
-  private readonly ifMatchHeader: string | undefined;
+  fileVersion?: string;
+  private ifMatchHeader: string | undefined;
 
   constructor(
     private readonly url: string,
@@ -809,6 +815,7 @@ class HttpRangeSession implements RangeReaderSession {
     private readonly deadline: number,
     private readonly signal?: AbortSignal,
     allowInsecureHttp = false,
+    private readonly liveFile?: CatalogReadOptions['liveFile'],
   ) {
     validateRemoteParquetUrl(url, allowInsecureHttp);
     if (expectedEtag && expectedEtag.trim()) {
@@ -834,6 +841,16 @@ class HttpRangeSession implements RangeReaderSession {
   }
 
   private verifyResponseEtag(resp: Response) {
+    const etagHdr = resp.headers.get('etag');
+    if (this.liveFile) {
+      if (resp.status === 412) fileVersionMismatch();
+      if (!resp.ok) return;
+      // If-Match needs a strong validator. Do not normalize a weak tag into one.
+      if (!etagHdr || !/^"[\x21\x23-\x7e\x80-\xff]+"$/.test(etagHdr))
+        fail('file_version_unavailable', 'The live file lacks a strong ETag.', 409);
+      if (this.ifMatchHeader && etagHdr !== this.ifMatchHeader) fileVersionMismatch();
+      this.ifMatchHeader = etagHdr;
+    }
     if (resp.status === 412) {
       throw new ViewerError(
         'upstream_mutated',
@@ -841,7 +858,6 @@ class HttpRangeSession implements RangeReaderSession {
         412,
       );
     }
-    const etagHdr = resp.headers.get('etag');
     if (etagHdr) {
       const observed = normalizeEtag(etagHdr);
       if (this.pinnedEtagNorm && observed !== this.pinnedEtagNorm) {
@@ -882,8 +898,6 @@ class HttpRangeSession implements RangeReaderSession {
       () => ctrl.abort(new ViewerError('read_interrupted', 'Remote HTTP Range timed out.', 408)),
       remaining,
     );
-    const onAbort = () => ctrl.abort(this.signal?.reason);
-    this.signal?.addEventListener('abort', onAbort, { once: true });
     const headers: Record<string, string> = {
       Range: `bytes=${start}-${endIncl}`,
       'Accept-Encoding': 'identity',
@@ -897,16 +911,14 @@ class HttpRangeSession implements RangeReaderSession {
         method: 'GET',
         headers,
         redirect: 'manual',
-        signal: ctrl.signal,
+        signal: this.signal ? AbortSignal.any([this.signal, ctrl.signal]) : ctrl.signal,
       });
     } catch (err: any) {
       clearTimeout(timer);
-      this.signal?.removeEventListener('abort', onAbort);
       if (err instanceof ViewerError) throw err;
       throw new ViewerError('read_interrupted', `Remote Range request failed: ${err?.message ?? err}`, 502);
     }
     clearTimeout(timer);
-    this.signal?.removeEventListener('abort', onAbort);
 
     if (resp.status >= 300 && resp.status < 400) {
       throw new ViewerError('remote_url', 'Remote Parquet redirects are refused.', 403);
@@ -941,6 +953,7 @@ class HttpRangeSession implements RangeReaderSession {
       throw new ViewerError('remote_incomplete', `Remote Parquet server returned HTTP ${resp.status}.`, 409);
     }
 
+    if (this.liveFile && totalSize !== this.fileSize) fileVersionMismatch();
     if (this.expectedByteSize !== undefined && totalSize !== this.expectedByteSize) {
       throw new ViewerError('integrity_mismatch', 'Remote Parquet byte size disagrees with catalog pin.', 409);
     }
@@ -956,6 +969,7 @@ class HttpRangeSession implements RangeReaderSession {
       let resp: Response;
       const headHeaders: Record<string, string> = {
         'User-Agent': DDK_VIEWER_USER_AGENT,
+        ...(this.liveFile ? { 'Accept-Encoding': 'identity' } : {}),
       };
       if (this.ifMatchHeader) headHeaders['If-Match'] = this.ifMatchHeader;
       try {
@@ -980,6 +994,15 @@ class HttpRangeSession implements RangeReaderSession {
         throw new ViewerError('remote_incomplete', 'Remote Parquet lacks a valid Content-Length.', 409);
       }
       total = Number(cl);
+      if (this.liveFile) {
+        if (!Number.isSafeInteger(total))
+          fail('file_version_unavailable', 'The live file lacks an exact byte size.', 409);
+        this.fileVersion = await sha256HexWeb(
+          utf8Encoder.encode(JSON.stringify([this.url, this.ifMatchHeader, total])),
+        );
+        if (this.liveFile.expectedVersion !== undefined && this.fileVersion !== this.liveFile.expectedVersion)
+          fileVersionMismatch();
+      }
     }
     if (total < 12) {
       throw new ViewerError('remote_incomplete', 'Remote Parquet is too small.', 409);
@@ -1336,6 +1359,10 @@ async function prefetchRowGroupSpans(
 }
 
 export async function queryRemoteParquetShards(options: RemoteReadOptions): Promise<RemoteReadOutput> {
+  if (options.liveFile &&
+      (options.shards.length !== 1 || !options.shards[0]?.liveExternal || options.shards[0].objectKey))
+    fail('invalid_request', 'A file version requires one live HTTP file.');
+  let fileVersion: string | undefined;
   const telemetry: RemoteReadTelemetry = {
     rangeRequests: 0,
     bytesFetched: 0,
@@ -1420,6 +1447,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
               options.deadline,
               options.signal,
               options.allowInsecureHttp ?? false,
+              options.liveFile,
             );
       activeSession = session;
 
@@ -1429,6 +1457,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
       if (isLiveExternal) {
         // Run live HEAD (+ tail range) first so upstream edits invalidate stale cached footers.
         ({ tailBuf } = await session.initTail());
+        fileVersion = session.fileVersion;
         cachedFooter = session.etag
           ? getCachedParquetFooter(cacheLookupKey, session.etag, session.fileSize)
           : undefined;
@@ -1984,6 +2013,8 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
       activeSession = undefined;
       if (stopAfterPage) break;
     }
+    if (options.signal?.aborted)
+      throw new ViewerError('read_interrupted', 'Remote read aborted by caller.', 408);
   } catch (err: any) {
     if (activeSession) {
       telemetry.rangeRequests += activeSession.rangeRequests;
@@ -2039,6 +2070,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
   const outcome = rows.length === 0 ? 'exhausted_empty' : hasMore ? 'more' : 'complete';
   return {
     outcome,
+    ...(fileVersion ? { fileVersion } : {}),
     rows,
     columns: outputColumns ?? [],
     totalMatched: totalMatchedSoFar,
