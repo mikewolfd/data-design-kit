@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import profile from '../../../deploy/spicygov/federation.json';
+import profile from '../../../deploy/spicygov/federation.json' with { type: 'json' };
 import { federationForList, federationForSnapshot, viewerLinks } from '../../deployments/spicygov';
 import type { CatalogSnapshot } from '../../src/domain/types';
 

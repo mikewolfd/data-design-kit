@@ -1,4 +1,4 @@
-import profile from '../../deploy/spicygov/federation.json';
+import profile from '../../deploy/spicygov/federation.json' with { type: 'json' };
 import type {
   CatalogImport,
   CatalogRelationship,
