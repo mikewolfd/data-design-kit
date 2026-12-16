@@ -893,6 +893,7 @@ def test_e2e_generation_family_layout_cas_guardrails_and_viewer(tmp_path: Path) 
 
             viewer_mount = tmp_path / "viewer_mount"
             shutil.copytree(viewer_dir / "src", viewer_mount / "src")
+            shutil.copytree(viewer_dir / "deployments", viewer_mount / "deployments")
             if (viewer_dir / "tsconfig.json").exists():
                 shutil.copy2(viewer_dir / "tsconfig.json", viewer_mount / "tsconfig.json")
             os.symlink(node_modules, viewer_mount / "node_modules")
@@ -2064,7 +2065,6 @@ def test_pr0_user_agent_header_sent_across_all_http_helpers(tmp_path: Path) -> N
         rf_custom = _HttpRangeParquetFile(
             pq_url,
             expected_byte_size=pq_info["size"],
-            verify_head_size=True,
             allow_insecure_http=True,
             user_agent="custom-range/3.4",
         )

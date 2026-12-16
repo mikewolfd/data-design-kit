@@ -569,13 +569,11 @@ class _HttpRangeParquetFile(io.RawIOBase):
     def __init__(self, url: str, *, expected_byte_size: int | None = None, timeout: float = 15.0,
                  max_requests: int = 64, max_bytes_fetched: int = 16 << 20,
                  tail_preload_bytes: int = 65536, allow_insecure_http: bool = False,
-                 user_agent: str | None = None, verify_head_size: bool = False,
-                 enforce_etag: bool | None = None):
+                 user_agent: str | None = None, expected_sha256: str | None = None):
         self.url = url
         self.parts = _validate_remote_parquet_url(url, allow_insecure_http=allow_insecure_http)
         self.expected_byte_size = expected_byte_size
-        self.verify_head_size = verify_head_size
-        self.enforce_etag = (expected_byte_size is None) if enforce_etag is None else enforce_etag
+        self.expected_sha256 = expected_sha256
         self.timeout = timeout
         self.max_requests = max_requests
         self.max_bytes_fetched = max_bytes_fetched
@@ -584,7 +582,6 @@ class _HttpRangeParquetFile(io.RawIOBase):
         self.pos = 0
         self.size = 0
         self.head_etag: str | None = None
-        self._session_etag: str | None = None
         self.range_requests = 0
         self.bytes_fetched = 0
         self.ranges_log: list[tuple[int, int]] = []
@@ -614,12 +611,16 @@ class _HttpRangeParquetFile(io.RawIOBase):
         try:
             conn.request("GET", self._target_path(), headers={
                 "Range": f"bytes={start}-{end}",
+                "If-Match": self.head_etag,
                 "Accept-Encoding": "identity",
                 "User-Agent": self.user_agent,
             })
             resp = conn.getresponse()
             if resp.status in (301, 302, 303, 307, 308):
                 raise CatalogError("CATALOG-REMOTE-REDIRECT", "Remote Parquet redirects are refused", status="incomplete")
+            if resp.status == 412:
+                raise CatalogError("CATALOG-REMOTE-INTEGRITY", "Remote Parquet ETag precondition failed",
+                                   status="incomplete")
             body = resp.read(self.max_bytes_fetched - self.bytes_fetched + 1)
         except CatalogError:
             raise
@@ -666,17 +667,20 @@ class _HttpRangeParquetFile(io.RawIOBase):
                 status="incomplete",
             )
         range_etag = etag_values[0].strip() if etag_values and etag_values[0].strip() else None
-        if self.enforce_etag:
-            if self._session_etag is not None:
-                if range_etag is None or range_etag != self._session_etag:
-                    raise CatalogError(
-                        "CATALOG-REMOTE-INTEGRITY",
-                        f"Remote Parquet ETag changed mid-read for {self.url} "
-                        f"(expected {self._session_etag!r}, got {range_etag!r})",
-                        status="incomplete",
-                    )
-            elif range_etag is not None:
-                self._session_etag = range_etag
+        # Some caches ignore If-Match. Check the response before caching any bytes.
+        if range_etag != self.head_etag:
+            raise CatalogError(
+                "CATALOG-REMOTE-INTEGRITY",
+                f"Remote Parquet ETag changed mid-read for {self.url} "
+                f"(expected {self.head_etag!r}, got {range_etag!r})",
+                status="incomplete",
+            )
+        # The initial range can cover a small file. Check its pinned digest without
+        # downloading any extra bytes or assuming the provider's ETag is a hash.
+        if start == 0 and len(body) == self.size and self.expected_sha256 is not None:
+            if sha256(body).hexdigest() != self.expected_sha256:
+                raise CatalogError("CATALOG-REMOTE-INTEGRITY", f"Remote Parquet SHA-256 mismatch for {self.url}",
+                                   status="incomplete")
         if self.expected_byte_size is not None and total_size != self.expected_byte_size:
             raise CatalogError("CATALOG-REMOTE-INTEGRITY",
                                f"Remote Parquet size ({total_size}) differs from pinned byteSize ({self.expected_byte_size})",
@@ -730,29 +734,25 @@ class _HttpRangeParquetFile(io.RawIOBase):
                 f"Remote Parquet HEAD returned duplicate ETag headers for {self.url}",
                 status="incomplete",
             )
-        if etag_values:
-            raw_etag = etag_values[0].strip()
-            if raw_etag:
-                self.head_etag = raw_etag
-                if self._session_etag is None:
-                    self._session_etag = raw_etag
+        etag = etag_values[0].strip(" \t") if etag_values else ""
+        if not re.fullmatch(r'"[\x21\x23-\x7e\x80-\xff]+"', etag):
+            raise CatalogError("CATALOG-REMOTE-INTEGRITY", "Remote Parquet HEAD requires a strong ETag",
+                               status="incomplete")
+        self.head_etag = etag
         return int(cl)
 
     def _initialize_size_and_tail(self):
-        if self.expected_byte_size is not None:
-            if type(self.expected_byte_size) is not int or self.expected_byte_size < 12:
-                raise CatalogError("CATALOG-REMOTE-INTEGRITY", "Invalid pinned byteSize for remote Parquet")
-            if self.verify_head_size:
-                head_total = self._head_size()
-                if head_total != self.expected_byte_size:
-                    raise CatalogError(
-                        "CATALOG-REMOTE-INTEGRITY",
-                        f"Remote Parquet HEAD Content-Length ({head_total}) differs from pinned byteSize ({self.expected_byte_size})",
-                        status="incomplete",
-                    )
-            total = self.expected_byte_size
-        else:
-            total = self._head_size()
+        expected = self.expected_byte_size
+        if expected is not None and (type(expected) is not int or expected < 12):
+            raise CatalogError("CATALOG-REMOTE-INTEGRITY", "Invalid pinned byteSize for remote Parquet")
+        # A pinned byte count or footer cannot identify the data pages of this response.
+        total = self._head_size()
+        if expected is not None and total != expected:
+            raise CatalogError(
+                "CATALOG-REMOTE-INTEGRITY",
+                f"Remote Parquet HEAD Content-Length ({total}) differs from pinned byteSize ({expected})",
+                status="incomplete",
+            )
         self.size = total
         tail_len = min(self.tail_preload_bytes, total)
         start = total - tail_len
@@ -1503,7 +1503,7 @@ def _read_parquet_representation(sources, *, requested_cols, norm_filters, norm_
                 max_requests=max(1, max_requests - telemetry["rangeRequests"]),
                 max_bytes_fetched=max(1, max_bytes_fetched - telemetry["bytesFetched"]),
                 allow_insecure_http=allow_insecure_http,
-                enforce_etag=is_live,
+                expected_sha256=None if is_live else src.get("sha256"),
             )
             try:
                 pf = pq.ParquetFile(reader)

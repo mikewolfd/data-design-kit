@@ -1453,11 +1453,10 @@ def _probe_http_range_parquet_member(
     reader = _HttpRangeParquetFile(
         member_url,
         expected_byte_size=None if is_live else member["size"],
-        verify_head_size=False if is_live else True,
+        expected_sha256=None if is_live else member.get("sha256"),
         timeout=timeout,
         allow_insecure_http=allow_insecure_http,
         user_agent=user_agent,
-        enforce_etag=is_live,
     )
     footer_sha = compute_footer_fn(reader, reader.size)
     if not is_live and member.get("footer_sha256") is not None and footer_sha != member["footer_sha256"]:
@@ -2898,7 +2897,7 @@ def verify_parquet_schema_parity(
             timeout=timeout,
             allow_insecure_http=allow_insecure_http,
             user_agent=user_agent,
-            enforce_etag=(expected_footer_sha256 is None),
+            expected_sha256=expected_sha256,
         )
         observed_size = reader.size
         if expected_size is not None and observed_size != expected_size:

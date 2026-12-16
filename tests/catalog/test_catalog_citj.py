@@ -63,6 +63,8 @@ class _RangeHttpState:
         self.mode = mode
         self.range_requests = 0
         self.head_requests = 0
+        self.etag = '"revision-1"'
+        self.conditions = []
         self.bytes_sent = 0
 
 
@@ -78,10 +80,18 @@ def _start_range_server(state: _RangeHttpState):
             self.send_response(200)
             self.send_header("Content-Length", str(len(state.payload)))
             self.send_header("Accept-Ranges", "bytes")
+            if state.mode != "missing":
+                self.send_header("ETag", state.etag)
             self.end_headers()
 
         def do_GET(self):
             state.range_requests += 1
+            state.conditions.append(self.headers.get("If-Match"))
+            if state.mode == "expired":
+                self.send_response(412)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             if state.mode == "reset":
                 self.connection.close()
                 return
@@ -119,6 +129,8 @@ def _start_range_server(state: _RangeHttpState):
                 return
             state.bytes_sent += len(chunk)
             self.send_response(206)
+            if state.mode != "dropped":
+                self.send_header("ETag", state.etag if state.mode != "changed" else '"revision-2"')
             self.send_header("Content-Range", f"bytes {start}-{end}/{len(state.payload)}")
             self.send_header("Content-Length", str(len(chunk)))
             self.end_headers()
@@ -580,7 +592,19 @@ def test_remote_parquet_range_lookup_pruning_and_fault_outcomes(tmp_path):
         assert res["telemetry"]["rowGroupsTotal"] == 4
         assert res["telemetry"]["rowGroupsPruned"] >= 3
         assert res["telemetry"]["bytesFetched"] < len(raw_bytes)
-        assert state.range_requests == res["telemetry"]["rangeRequests"] and state.range_requests >= 1
+        assert state.head_requests == 1 and state.range_requests > 1
+        assert state.head_requests + state.range_requests == res["telemetry"]["rangeRequests"]
+        assert state.conditions == [state.etag] * state.range_requests
+
+        # A pinned size does not establish which revision answered the range request.
+        for state.mode in ("changed", "expired", "dropped", "missing"):
+            failed = serve_catalog_read(out_dir, expected_lock_sha256=lock_sha, dataset_id="urn:test:dataset:remote")
+            assert failed["status"] == "incomplete" and failed["rows"] == [], state.mode
+        state.mode = "ok"
+        state.etag = 'W/"revision-1"'
+        weak = serve_catalog_read(out_dir, expected_lock_sha256=lock_sha, dataset_id="urn:test:dataset:remote")
+        assert weak["status"] == "incomplete" and weak["rows"] == []
+        state.etag = '"revision-1"'
 
         # Incomplete on invalid Content-Range or tight byte budget
         state.mode = "bad-cr"
