@@ -12,7 +12,7 @@ import pyarrow.parquet as pq
 from .federation import _require
 
 name = "fcc-filings"
-recipe = "fcc-filings-v1"
+recipe = "fcc-filings-v2"
 _DIRECTORY = ("name", "id_proceeding")
 _SUMMARY = ("id_submission", "date_received", "submission_type")
 inputs = {
@@ -24,6 +24,7 @@ schema = pa.schema([
     ("proceeding", pa.string()), ("id_submission", pa.string()),
     ("date_received", pa.string()), ("submission_type", pa.string()),
     ("spicygov_row", pa.int64()), ("spicyregs_row", pa.int64()),
+    ("spicygov_member", pa.int32()), ("spicyregs_member", pa.int32()),
     ("spicygov_occurrences", pa.int32()), ("spicyregs_occurrences", pa.int32()),
     ("spicygov_proceeding_id", pa.string()), ("spicyregs_proceeding_id", pa.string()),
     ("inline_ids_json", pa.string()), ("note", pa.string()),
@@ -37,6 +38,12 @@ def _records(path, fields):
         _require(set(columns) <= available, f"Missing FCC columns {sorted(set(columns) - available)}")
         for batch in reader.iter_batches(2048, columns=columns, use_threads=False):
             yield from batch.to_pylist()
+
+
+def _table(parts, fields):
+    for member, path, _ in parts:
+        for pos, row in enumerate(_records(path, fields)):
+            yield member, pos, row
 
 
 def _key(value):
@@ -66,13 +73,13 @@ def _references(src, row):
 
 def _stage(db, files, src, counts):
     directory = {}
-    for row in _records(files[f"{src}/fcc-proceedings"], _DIRECTORY):
+    for _, _, row in _table(files[f"{src}/fcc-proceedings"], _DIRECTORY):
         docket = _key(row["name"])
         _require(docket not in directory, f"Duplicate proceeding name in {src}")
         directory[docket] = _key(row["id_proceeding"])
 
-    filings = _records(files[f"{src}/fcc-filings"], inputs[src]["fcc-filings"])
-    for pos, row in enumerate(filings):
+    filings = _table(files[f"{src}/fcc-filings"], inputs[src]["fcc-filings"])
+    for member, pos, row in filings:
         ident = _key(row["id_submission"])
         date, kind = row["date_received"], row["submission_type"]
         _require(isinstance(date, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", date),
@@ -85,8 +92,8 @@ def _stage(db, files, src, counts):
         refs = _references(src, row)
         counts[f"{src}_filings"] += 1
         counts[f"{src}_unlinked"] += int(not refs)
-        db.execute("INSERT INTO filings VALUES (?, ?, ?, ?, ?, ?)",
-                   (ident, src, pos, date, kind, json.dumps(sorted(refs))))
+        db.execute("INSERT INTO filings VALUES (?, ?, ?, ?, ?, ?, ?)",
+                   (ident, src, member, pos, date, kind, json.dumps(sorted(refs))))
         for docket, ids in refs.items():
             counts[f"{src}_occurrences"] += len(ids)
             db.execute("INSERT INTO mentions VALUES (?, ?, ?, ?, ?)",
@@ -108,6 +115,7 @@ SELECT p.docket, p.id,
        CASE WHEN gov THEN g.received ELSE r.received END AS received_at,
        CASE WHEN gov THEN g.kind ELSE r.kind END,
        CASE WHEN gov THEN g.pos END, CASE WHEN regs THEN r.pos END,
+       CASE WHEN gov THEN g.member END, CASE WHEN regs THEN r.member END,
        gov, regs, ids, g.names <> r.names,
        g.received <> r.received OR g.kind IS NOT r.kind
 FROM pairs p
@@ -122,7 +130,7 @@ def rows(files, scratch, counts):
     with closing(sqlite3.connect(scratch / "join.sqlite")) as db:
         db.executescript("""
             PRAGMA temp_store = FILE;
-            CREATE TABLE filings(id TEXT, src TEXT, pos INTEGER, received TEXT, kind TEXT, names TEXT,
+            CREATE TABLE filings(id TEXT, src TEXT, member INTEGER, pos INTEGER, received TEXT, kind TEXT, names TEXT,
                                  PRIMARY KEY(id, src)) WITHOUT ROWID;
             CREATE TABLE mentions(docket TEXT, id TEXT, src TEXT, n INTEGER, inline_ids TEXT,
                                   PRIMARY KEY(docket, id, src)) WITHOUT ROWID;
@@ -143,7 +151,7 @@ def rows(files, scratch, counts):
                 notes.append("Filing and directory IDs differ")
             if membership:
                 notes.append("Sources list different proceedings")
-            if summary[6] and summary[7]:
+            if summary[-2] and summary[-1]:
                 counts["shared_pairs"] += 1
                 if details:
                     notes.append("Filing details differ")

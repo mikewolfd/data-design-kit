@@ -13,10 +13,9 @@ import re
 from tempfile import TemporaryDirectory
 import urllib.request
 
-from .catalog_delivery import load_catalog_artifacts
 from .catalog_query import disclosed_dataset_columns, disclosed_dataset_field_paths
 from .documents import json_dumps, parse_json
-from .federation import _bytes, _datasets, _release, _require
+from .federation import _bytes, _catalog_index, _require
 from .locks import write_json_atomic
 from .publication import _NoRedirectHttpHandler, _no_redirect_http_head
 
@@ -32,47 +31,49 @@ def _sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def source_files(node, catalog, fields):
+    """Keep catalog member order. A partition inventory digest never identifies a data file."""
+    src = {k: node[k] for k in ("catalogSha256", "binding")}
+    if "members" in node:
+        rep = next(r for r in catalog["representations"] if r["id"] == node["binding"]["representationId"])
+        members = []
+        for entry, declared in zip(node["members"], rep["members"], strict=True):
+            _require(entry["path"] == declared["path"], "Inconsistent partition order")
+            values = {k: v for k, v in declared.get("partitionValues", {}).items() if k in fields}
+            members.append(dict(location=entry["path"], partitionValues=values,
+                                **{k: entry[k] for k in ("sha256", "byteSize") if k in entry}))
+        src["members"] = members
+    else:
+        src.update({k: node[k] for k in ("location", "sha256", "byteSize") if k in node})
+    for part in src.get("members", [src]):
+        if node.get("sourceMode") != "live_external":
+            _require(isinstance(part.get("sha256"), str) and re.fullmatch("[a-f0-9]{64}", part["sha256"]),
+                     "Missing immutable file digest")
+    return src
+
+
 def _sources(profile, peers, adapter):
-    """Select one file per table using the public federation locks and grants."""
+    """Check each field used by a custom view, including its nested paths."""
+    _require(set(adapter.inputs) <= peers.keys(), "Missing peer catalog for indexed view")
+    catalogs, _, tables = _catalog_index(profile["catalogs"], {k: peers[k] for k in adapter.inputs})
     result = {}
-    _require(isinstance(profile, dict) and isinstance(profile.get("catalogs"), dict), "Expected a federation profile")
     for name, required in adapter.inputs.items():
-        _require(name in peers and isinstance(profile["catalogs"].get(name), dict),
-                 f"Missing peer catalog or profile member for {name}")
-        spec = profile["catalogs"][name]
-        _require(set(spec) >= {"lockSha256", "id", "title"} and isinstance(spec["lockSha256"], str)
-                 and re.fullmatch("[a-f0-9]{64}", spec["lockSha256"]), "Expected a pinned public catalog")
-        parts = load_catalog_artifacts(peers[name], expected_lock_sha256=spec["lockSha256"], audience="public")
-        catalog = parts.catalog
-        _require(catalog["id"] == spec["id"], f"Catalog identity mismatch for {name}")
-        member = {"catalogSha256": _sha(parts.artifacts["catalog.ddk.json"]), "title": spec["title"]}
+        catalog = catalogs[name]
         datasets = {d["alias"]: d for d in catalog["datasets"]}
-        for node, _ in _datasets(name, member, catalog, _release(catalog)):
-            alias = node["alias"]
-            if alias not in required:
-                continue
-            _require("location" in node and not node.get("members"),
-                     f"Indexed reads require a single Parquet file for {name}/{alias}")
+        for alias, fields in required.items():
+            _require((name, alias) in tables, f"Missing public table {name}/{alias}")
+            node, _ = tables[name, alias]
             dataset = datasets[alias]
             columns = disclosed_dataset_columns(catalog, dataset)
             paths = disclosed_dataset_field_paths(catalog, dataset)
-            for field in required[alias]:
+            for field in fields:
                 if isinstance(field, tuple):
                     root, child = field
                     allowed = [{"field": root}, {"each": True}, {"field": child}] in paths
                 else:
                     allowed = field in columns
                 _require(allowed, f"Undisclosed field {name}/{alias}/{field}")
-            key = f"{name}/{alias}"
-            _require(key not in result, f"Ambiguous source {key}")
-            result[key] = {k: node[k] for k in ("catalogSha256", "binding", "location")}
-            if "sha256" in node:
-                _require(re.fullmatch("[a-f0-9]{64}", node["sha256"]), "Invalid immutable digest")
-                result[key]["sha256"] = node["sha256"]
-            else:
-                _require(node.get("sourceMode") == "live_external", "Unversioned index source")
-    _require(set(result) == {f"{n}/{a}" for n, tables in adapter.inputs.items() for a in tables},
-             "Missing, withheld or ambiguous table in selected federation releases")
+            result[f"{name}/{alias}"] = source_files(node, catalog, fields)
     return result
 
 
@@ -90,35 +91,50 @@ class PublicFiles:
         return urllib.request.build_opener(_NoRedirectHttpHandler()).open(request, timeout=30)
 
 
-def _pin(sources, files):
-    pinned = {}
-    for key, src in sources.items():
+def _pin(sources, files, max_bytes):
+    def pin(src):
+        if "members" in src:
+            return dict(src, members=[pin(part) for part in src["members"]])
         if "sha256" in src:
-            pinned[key] = src
-            continue
+            _require(src.get("byteSize", 0) <= max_bytes, "Index source exceeds the per-file limit")
+            return src
         head = files.head(src["location"])
-        tag, size = head["etag"], head["size"]
+        tag, size = head.get("etag"), head.get("size")
         _require(isinstance(tag, str) and re.fullmatch(r'"[!#-\x7e]+"', tag)
-                 and 0 < size <= _MAX_SOURCE, f"Missing strong file version or invalid size for {key}")
-        pinned[key] = dict(src, etag=tag, byteSize=size)
-    return pinned
+                 and type(size) is int and 0 < size <= max_bytes, "Missing strong file version or invalid size")
+        return dict(src, etag=tag, byteSize=size)
+
+    return {key: pin(src) for key, src in sources.items()}
 
 
-def _capture(files, source, target):
+def _capture(files, source, target, max_bytes=_MAX_SOURCE):
     digest = hashlib.sha256()
     with files.open(source) as response, target.open("xb") as out:
         _require(response.status == 200, "Expected a complete Parquet response")
         if "etag" in source:
             _require(response.headers.get("ETag") == source["etag"], "Live Parquet version changed")
         while block := response.read(1 << 20):
-            _require(out.tell() + len(block) <= _MAX_SOURCE, "Index source exceeded the file size limit")
+            _require(out.tell() + len(block) <= max_bytes, "Index source exceeded the file size limit")
             out.write(block)
             digest.update(block)
-        if "etag" in source:
-            _require(out.tell() == source["byteSize"], "Incomplete live Parquet response")
-        else:
+        if "byteSize" in source:
+            _require(out.tell() == source["byteSize"], "Incomplete Parquet response")
+        if "sha256" in source:
             _require(digest.hexdigest() == source["sha256"], "Selected Parquet digest mismatch")
     return digest.hexdigest()
+
+
+def _parts(files, src, scratch, digests, key, max_bytes):
+    """Release each local input before fetching the next one."""
+    hashes = []
+    path = scratch / "member.parquet"
+    for ordinal, part in enumerate(src.get("members", [src])):
+        hashes.append(_capture(files, part, path, max_bytes))
+        try:
+            yield ordinal, path, part.get("partitionValues", {})
+        finally:
+            path.unlink(missing_ok=True)
+    digests[key] = hashes if "members" in src else hashes[0]
 
 
 def _write(path, adapter, files, scratch):
@@ -126,6 +142,8 @@ def _write(path, adapter, files, scratch):
     import pyarrow.parquet as pq
 
     ranges, counts = {}, Counter()
+    sparse = getattr(adapter, "sparse", False)
+    ends = []
     rows = iter(adapter.rows(files, scratch, counts))
     total = 0
     previous = None
@@ -136,9 +154,12 @@ def _write(path, adapter, files, scratch):
                 key = row[0]
                 _require(isinstance(key, str) and key and (previous is None or previous <= key),
                          "Index keys must be ordered, nonempty strings")
-                ranges.setdefault(key, [total, 0])[1] += 1
+                if not sparse:
+                    ranges.setdefault(key, [total, 0])[1] += 1
                 total += 1
                 previous = key
+            if sparse:
+                ends.append(previous)
             table = pa.Table.from_arrays(list(zip(*batch)), schema=adapter.schema)
             writer.write_table(table, row_group_size=_GROUP)
     _require(pq.read_metadata(path).num_rows == total, "Incomplete index write")
@@ -153,7 +174,8 @@ def _write(path, adapter, files, scratch):
         stream.seek(-8-size, 2)
         footer = _sha(stream.read(size))
     return dict(sha256=digest.hexdigest(), blocks=blocks, byteSize=path.stat().st_size, footerSha256=footer,
-                rows=total, ranges=ranges, counts=dict(counts))
+                rows=total, ranges=ranges, counts=dict(counts),
+                **({"ends": ends, "group": _GROUP} if sparse else {}))
 
 
 def _manifest(folder):
@@ -191,35 +213,40 @@ def _footer_ok(path, index):
         _require(_sha(stream.read(size)) == index["footerSha256"], "Index footer mismatch")
 
 
-def prepare_index(profile, peers, adapter, output, *, files=None):
+def prepare_index(profile, peers, adapter, output, *, files=None, max_bytes=_MAX_SOURCE):
     """Return (manifest, rebuilt). Resolve a hit before opening any source body."""
     files = files or PublicFiles()
-    sources = _sources(profile, peers, adapter)
+    sources = adapter.sources if hasattr(adapter, "sources") else _sources(profile, peers, adapter)
+    _require(type(max_bytes) is int and max_bytes > 0, "Expected a positive per-file limit")
+    join = getattr(adapter, "join", None)
     folder = Path(output)
     folder.mkdir(exist_ok=True, parents=True)
     fd = os.open(folder, os.O_RDONLY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         previous = _manifest(folder)
-        pinned = _pin(sources, files)
+        pinned = _pin(sources, files, max_bytes)
         if previous:
             index = previous["index"]
             _require(index["view"] == adapter.name, "Output belongs to another indexed view")
             target = folder / (index["sha256"] + ".parquet")
             if (index["recipe"] == adapter.recipe and index["sources"] == pinned
-                    and _has_blocks(index) and target.exists()):
+                    and index.get("join") == join and _has_blocks(index) and target.exists()):
                 _footer_ok(target, index)
                 return previous, False
         with TemporaryDirectory(dir=folder, prefix=".ddk-index-") as stage:
             work = Path(stage)
-            inputs = {key: work / f"{i}.parquet" for i, key in enumerate(pinned)}
-            digests = {k: _capture(files, src, inputs[k]) for k, src in pinned.items()}
+            digests = {}
+            inputs = {k: _parts(files, src, work, digests, k, max_bytes) for k, src in pinned.items()}
             candidate = work / "index.parquet"
             index = _write(candidate, adapter, inputs, work)
+            _require(digests.keys() == pinned.keys(), "Incomplete input scan")
             index.update(view=adapter.name, recipe=adapter.recipe, sources=pinned, digests=digests)
+            if join:
+                index["join"] = join
             doc = dict(schema_version=_FORMAT, version=_sha(_bytes(index)), index=index)
             _require(len(json_dumps(doc)) + 1 <= _MAX_DIRECTORY, "Index directory exceeds the manifest budget")
-            _require(_pin(sources, files) == pinned, "Source changed while building the index")
+            _require(_pin(sources, files, max_bytes) == pinned, "Source changed while building the index")
             target = folder / (index["sha256"] + ".parquet")
             os.replace(candidate, target)
             write_json_atomic(folder / "current.json", doc)

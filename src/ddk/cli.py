@@ -148,10 +148,16 @@ def _parser():
     federation.set_defaults(severity=())
     indexed = commands.add_parser("indexed-read", help="Build or reuse a range index from public Parquet sources")
     indexed.add_argument("profile")
-    indexed.add_argument("--view", choices=("fcc-filings",), required=True)
+    selector = indexed.add_mutually_exclusive_group(required=True)
+    selector.add_argument("--view", choices=("fcc-filings",))
+    selector.add_argument("--relationship", metavar="ID", help="Join a declared pair of public tables")
+    selector.add_argument("--all", action="store_true", help="Prepare all relationships declared in this profile")
     indexed.add_argument("--peer-catalog", action="append", required=True, metavar="ALIAS=DIR")
     indexed.add_argument("--output", required=True, help="Local index directory for this view")
-    indexed.add_argument("--key", help="Exact proceeding name. Omit to prepare the index only.")
+    lookup = indexed.add_mutually_exclusive_group()
+    lookup.add_argument("--key", help="One string key. Omit to prepare the index only.")
+    lookup.add_argument("--values", help="JSON array of typed key values in declaration order")
+    indexed.add_argument("--max-file-bytes", type=int, default=256 << 20, help="Limit per input file")
     indexed.add_argument("--offset", type=int, default=0)
     indexed.add_argument("--limit", type=int, default=10)
     indexed.add_argument("--version", help="Index version from the first page. Required for a nonzero offset.")
@@ -522,6 +528,45 @@ def _run_publish_external_cli(args):
         return builder.build()
 
 
+def _indexed_read(args):
+    from .documents import parse_json
+    from .indexed_view import prepare_index, read_index
+    from .indexed_join import read_pairs, resolve_joins
+
+    if not 1 <= args.limit <= 100 or args.offset < 0 or args.max_file_bytes <= 0:
+        raise UsageError("Expected a nonnegative offset, positive file limit and page size from 1 to 100")
+    if args.relationship == "" or (args.values is not None and not args.relationship):
+        raise UsageError("--values requires a relationship ID")
+    query = args.key is not None or args.values is not None
+    if (args.offset and not args.version) or (args.version is not None and not query) or (args.all and query):
+        raise UsageError("Continue one keyed lookup with the same --version")
+    profile, peers = read_json(args.profile).value, _peer_catalogs(args)
+    page = dict(offset=args.offset, limit=args.limit, version=args.version)
+    if args.view:
+        from . import fcc_filings
+        if args.key == "":
+            raise UsageError("Expected a nonempty proceeding name")
+        doc, rebuilt = prepare_index(profile, peers, fcc_filings, args.output, max_bytes=args.max_file_bytes)
+        result = {"version": doc["version"], "rebuilt": rebuilt, "indexedRows": doc["index"]["rows"]}
+        if query:
+            result.update(read_index(args.output, doc, args.key, **page))
+        return result
+
+    values = parse_json(args.values.encode()) if args.values is not None else [args.key]
+    results = []
+    for join in resolve_joins(profile, peers, args.relationship):
+        if query:
+            join.validate(values)
+        output = Path(args.output) / join.name
+        doc, rebuilt = prepare_index(profile, peers, join, output, max_bytes=args.max_file_bytes)
+        result = {"relationship": join.join["id"], "output": str(output), "rebuilt": rebuilt,
+                  "version": doc["version"], "counts": doc["index"]["counts"]}
+        if query:
+            result.update(read_pairs(output, doc, values, **page))
+        results.append(result)
+    return results if args.all else results[0]
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     code = None
@@ -536,19 +581,7 @@ def main(argv=None):
             print(f"DDK {args.command} started", file=sys.stderr)
         if args.command == "indexed-read":
             json_output = True
-            from . import fcc_filings
-            from .indexed_view import prepare_index, read_index
-            if not 1 <= args.limit <= 100 or args.offset < 0 or args.key == "":
-                raise UsageError("Expected a nonempty key, nonnegative offset and limit from 1 to 100")
-            if (args.offset and not args.version) or (args.version and not args.key):
-                raise UsageError("Continue with the same --key and --version")
-            adapter = {fcc_filings.name: fcc_filings}[args.view]
-            doc, rebuilt = prepare_index(read_json(args.profile).value, _peer_catalogs(args), adapter, args.output)
-            result = {"version": doc["version"], "rebuilt": rebuilt, "indexedRows": doc["index"]["rows"]}
-            if args.key is not None:
-                result.update(read_index(args.output, doc, args.key, offset=args.offset, limit=args.limit,
-                                         version=args.version))
-            print(json_dumps(result))
+            print(json_dumps(_indexed_read(args)))
             return 0
         if args.command == "federation":
             from .federation import build_federation, write_federation
