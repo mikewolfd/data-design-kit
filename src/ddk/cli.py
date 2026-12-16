@@ -146,6 +146,16 @@ def _parser():
     federation.add_argument("--output", required=True)
     federation.add_argument("--format", choices=("json", "human"), default="human")
     federation.set_defaults(severity=())
+    indexed = commands.add_parser("indexed-read", help="Build or reuse a range index from public Parquet sources")
+    indexed.add_argument("profile")
+    indexed.add_argument("--view", choices=("fcc-filings",), required=True)
+    indexed.add_argument("--peer-catalog", action="append", required=True, metavar="ALIAS=DIR")
+    indexed.add_argument("--output", required=True, help="Local index directory for this view")
+    indexed.add_argument("--key", help="Exact proceeding name. Omit to prepare the index only.")
+    indexed.add_argument("--offset", type=int, default=0)
+    indexed.add_argument("--limit", type=int, default=10)
+    indexed.add_argument("--version", help="Index version from the first page. Required for a nonzero offset.")
+    indexed.set_defaults(severity=())
     return parser
 
 
@@ -524,6 +534,22 @@ def main(argv=None):
             return _run_mcp_cli(args)
         if getattr(args, "progress", False):
             print(f"DDK {args.command} started", file=sys.stderr)
+        if args.command == "indexed-read":
+            json_output = True
+            from . import fcc_filings
+            from .indexed_view import prepare_index, read_index
+            if not 1 <= args.limit <= 100 or args.offset < 0 or args.key == "":
+                raise UsageError("Expected a nonempty key, nonnegative offset and limit from 1 to 100")
+            if (args.offset and not args.version) or (args.version and not args.key):
+                raise UsageError("Continue with the same --key and --version")
+            adapter = {fcc_filings.name: fcc_filings}[args.view]
+            doc, rebuilt = prepare_index(read_json(args.profile).value, _peer_catalogs(args), adapter, args.output)
+            result = {"version": doc["version"], "rebuilt": rebuilt, "indexedRows": doc["index"]["rows"]}
+            if args.key is not None:
+                result.update(read_index(args.output, doc, args.key, offset=args.offset, limit=args.limit,
+                                         version=args.version))
+            print(json_dumps(result))
+            return 0
         if args.command == "federation":
             from .federation import build_federation, write_federation
             files = build_federation(read_json(args.profile).value, _peer_catalogs(args))
