@@ -1,6 +1,7 @@
 """Offline conformance for DDK-CATALOG-015 static discovery and conditional publication."""
 
 from hashlib import sha256
+from io import BytesIO
 import json
 from pathlib import Path
 
@@ -11,7 +12,8 @@ from rdflib import Graph, URIRef
 
 from ddk.catalog_access import CatalogError
 from ddk.cli import main
-from ddk.federation import _release, build_federation
+from ddk.federation import _graph, _release, build_federation
+from ddk.federation_refresh import refresh_federation as _refresh_federation
 from ddk.federation_publish import link_member, publish_federation
 from ddk.platform import LocalFilesystemStorageAdapter
 from ddk.publication import (ExpectedPointer, ExternalParquetObjectSpec, ExternalTableSpec, RemoteDestination,
@@ -46,6 +48,7 @@ def federation(tmp_path):
         bundle = build_external_generation_bundle(
             tables=[ExternalTableSpec(table_name=name, contract=contract, members=(file,))],
             destination=RemoteDestination(owned_prefix="s3://bucket/" + name,
+                                          release_prefix=name + "/releases", pointer_key=name + "/current.json",
                                           properties={"public_base_url": BASE.rstrip("/")}),
             catalog_id="urn:test:catalog:" + name, output_dir=peers[name], storage=store,
             federation_url=URL if name == "works" else None,
@@ -54,7 +57,7 @@ def federation(tmp_path):
         store.put_bytes(name + "/current.json", bundle.plan.pointer_bytes)
         store.put_bytes(pointer["release_manifest"]["remote_key"], bundle.plan.manifest_bytes)
         for item in json.loads(bundle.plan.manifest_bytes)["catalog_artifacts"]:
-            if item["name"] not in ("catalog.ddk.json", "catalog.lock.json"):
+            if item["name"].startswith("iceberg/"):
                 continue
             store.put_bytes(item["remote_key"], Path(peers[name], item["name"]).read_bytes())
             if item["name"] == "catalog.ddk.json":
@@ -243,3 +246,113 @@ def test_index_sources_require_pins_and_exact_grants(federation):
     profile["catalogs"]["authors"]["lockSha256"] = "0" * 64
     with pytest.raises(CatalogError):
         _sources(profile, peers, view)
+
+
+def refresh_federation(profile, output, *, fetch, storage=None):
+    class Files:
+        def open(self, source):
+            response = BytesIO(fetch(source["location"]))
+            response.status = 200
+            return response
+    return _refresh_federation(profile, output, fetch=fetch, storage=storage, public_files=Files())
+
+
+def _published(federation):
+    profile, peers, store = federation
+
+    def fetch(url):
+        assert url.startswith(BASE)
+        return store.get_bytes(url.removeprefix(BASE))
+
+    publish_federation(profile, peers, storage=store, expected_pointer=ExpectedPointer.absent(), read_public=fetch)
+    return profile, store, fetch
+
+
+def test_refresh_resolves_actual_pins_runs_both_directions_then_skips_unchanged(federation, tmp_path):
+    profile, store, fetch = _published(federation)
+    before = fetch(URL)
+    lock = profile["catalogs"]["authors"].pop("lockSha256")
+    del profile["catalogs"]["authors"]["url"]
+    profile["title"] = "Updated title"
+    checked = refresh_federation(profile, tmp_path / "dry", fetch=fetch)
+    assert checked["status"] == "checked" and checked["records"]["bidirectional"] == ["urn:test:wrote"]
+    assert checked["records"]["exampleHops"] == 1
+    assert json.loads((tmp_path / "dry/resolved.json").read_bytes())["catalogs"]["authors"]["lockSha256"] == lock
+    assert fetch(URL) == before
+    published = refresh_federation(profile, tmp_path / "new", fetch=fetch, storage=store)
+    assert published["status"] == "published"
+    assert json.loads(fetch(URL))["release_id"] == checked["release"] == published["release"]
+
+    def no_data(url):
+        assert not url.endswith(".parquet")
+        return fetch(url)
+    again = refresh_federation(profile, tmp_path / "again", fetch=no_data, storage=store)
+    assert again["status"] == "unchanged" and again["records"] is None
+
+
+def test_refresh_keeps_predecessor_if_member_moves_during_immutable_readback(federation, tmp_path):
+    profile, store, fetch = _published(federation)
+    prior = fetch(URL)
+    profile["title"] = "Another release"
+    old = json.loads(prior)["federation"]["url"]
+    moved = False
+
+    def changing(url):
+        nonlocal moved
+        if url.endswith("/federation.json") and url != old:
+            moved = True
+        if moved and url.endswith("/authors/current.json"):
+            return fetch(url) + b"\n"
+        return fetch(url)
+
+    with pytest.raises(ValueError, match="Member selection changed"):
+        refresh_federation(profile, tmp_path / "raced", fetch=changing, storage=store)
+    assert moved and fetch(URL) == prior
+
+
+def test_refresh_rejects_redirected_manifest_bad_file_and_changed_join(federation, tmp_path):
+    profile, store, fetch = _published(federation)
+    prior = fetch(URL)
+    pointer = profile["catalogs"]["authors"]["current"]
+    doc = json.loads(fetch(pointer))
+    doc["release_manifest"]["remote_key"] = "other/release.manifest.json"
+    with pytest.raises(ValueError, match="escaped"):
+        refresh_federation(profile, tmp_path / "bad", storage=store,
+                           fetch=lambda u: json.dumps(doc).encode() if u == pointer else fetch(u))
+    profile["title"] = "Candidate"
+    with pytest.raises(ValueError, match="Parquet digest"):
+        refresh_federation(profile, tmp_path / "bad", storage=store,
+                           fetch=lambda u: bytes(len(fetch(u))) if u.endswith(".parquet") else fetch(u))
+    profile["relationships"][0]["source"]["when"]["equals"] = "firm"
+    with pytest.raises(ValueError, match="changed joins"):
+        refresh_federation(profile, tmp_path / "bad", storage=store, fetch=fetch)
+    assert fetch(URL) == prior
+
+
+def test_refresh_requires_records_from_both_example_seeds(federation, tmp_path):
+    profile, store, fetch = _published(federation)
+    prior = fetch(URL)
+    profile["example"]["end"] = "absent"
+    with pytest.raises(ValueError, match="No example records from end"):
+        refresh_federation(profile, tmp_path / "empty", storage=store, fetch=fetch)
+    assert fetch(URL) == prior
+
+
+def test_only_reviewed_joins_link_independent_releases():
+    pin = {"id": "urn:peer", "lockSha256": "old", "audience": "public"}
+    members = {"a": {"id": "urn:owner"}, "b": {**pin, "lockSha256": "new"}}
+    side = {"dataset": "data", "paths": [[{"field": "key"}]]}
+    rel = {"id": "urn:link", "match": "equal", "scope": "version_pair", "nulls": "skip",
+           "source": side, "target": {**side, "catalog": "other", "when": {"field": "kind", "equals": "firm"}}}
+    catalogs = {"a": {"relationships": [rel], "imports": {"other": pin}}}
+    index = {(k, "data"): ({"catalogId": k, "alias": "data"}, {"key": "string", "kind": "string"})
+             for k in members}
+    with pytest.raises(ValueError, match="pin mismatch"):
+        _graph(catalogs, members, index, [])
+    review = {"a": {"b": ["urn:link"]}}
+    edge, = _graph(catalogs, members, index, [], review)["edges"]
+    assert edge["origin"] == "federation" and edge["target"]["when"] == {"field": "kind", "equals": "firm"}
+    assert pin["lockSha256"] == "old"
+    del index["b", "data"][1]["kind"]
+    with pytest.raises(ValueError, match="unusable"):
+        _graph(catalogs, members, index, [], review)

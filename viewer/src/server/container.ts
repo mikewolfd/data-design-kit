@@ -196,6 +196,13 @@ export function readLegacyLocalsEnv(locals?: unknown): CloudflareWorkerEnv | und
   }
 }
 
+async function forRequest(container: ViewerPlatformContainer) {
+  const service = container.catalogService;
+  if (!(service instanceof CloudflareEdgeCatalogService)) return container;
+  const catalogService = await service.forRequest();
+  return catalogService === service ? container : { ...container, catalogService };
+}
+
 export async function resolveRequestContainer(locals?: unknown): Promise<ViewerPlatformContainer> {
   if (testContainerOverride) return testContainerOverride;
 
@@ -228,7 +235,7 @@ export async function resolveRequestContainer(locals?: unknown): Promise<ViewerP
     if (cached) {
       pool.delete(key);
       pool.set(key, cached);
-      return cached;
+      return forRequest(cached);
     }
     const created = createPlatformContainer({ provider: 'cloudflare', env: mergedEnv });
     if (pool.size >= MAX_ISOLATE_CONTAINERS) {
@@ -236,7 +243,7 @@ export async function resolveRequestContainer(locals?: unknown): Promise<ViewerP
       if (oldest !== undefined) pool.delete(oldest);
     }
     pool.set(key, created);
-    return created;
+    return forRequest(created);
   }
 
   cachedNodeContainer ??= (async () => {

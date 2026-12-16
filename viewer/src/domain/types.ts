@@ -431,7 +431,11 @@ export type SearchSourceMapTarget = {
   snippetSourceFields?: Record<string, string[]>;
   derivedFieldSources?: Record<string, string[]>;
 };
+export type FederationPin = CatalogImport & { registration: string };
+export type FederationEndpoint = CatalogRelationship['source'] & { pin: FederationPin; select?: string[] };
+export type FederationLink = { id: string; source: FederationEndpoint; target: FederationEndpoint };
 export type CatalogSnapshot = CatalogSummary & {
+  federation?: { digest: string; pin: FederationPin; links: FederationLink[] };
   catalog: Catalog;
   report: CatalogReport;
   lock: CatalogLock;

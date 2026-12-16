@@ -39,7 +39,8 @@ The first product release requires ODPS product definitions, ODCS dataset defini
 
 Start with the [SpicyGov federation pointer](https://data.spicygov.ai/ddk-catalogs/federation/current.json).
 It links to release pins, a downloadable relationship index and DuckDB examples for finding paths and joining records in both directions.
-Use [`ddk federation`](docs/federation.md) to publish the same discovery files for another set of public catalogs.
+Use [`ddk federation`](docs/federation.md) to build discovery files offline.
+[`ddk federation refresh`](docs/federation.md#refresh-an-existing-federation) checks a candidate against the actual public releases and runs the joins in DuckDB before publication.
 
 [Declare a join](docs/federation.md#declare-a-join-once) between public Parquet tables in one or more catalogs.
 `ddk indexed-read` builds an index on the first lookup, including when both tables span multiple files.

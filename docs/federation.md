@@ -36,9 +36,28 @@ The build works offline and writes to a new directory. To add a catalog, registe
 
 Use `ddk.federation_publish.publish_federation(profile, peers, storage=store, expected_pointer=expected, read_public=fetch)` to publish. The storage port addresses keys relative to the public host root. Provide an anonymous HTTPS reader returning bytes and an explicit `ExpectedPointer.absent()` for first publication or `ExpectedPointer.present(etag, sha256, size)` for replacement. The publisher verifies member metadata, creates immutable objects, checks their public bytes, then conditionally updates and reads back the pointer. If a post-write readback fails, inspect the live pointer before retrying.
 
-Use `ddk publish-external --federation-url <URL>` on future compact member publications. For an existing release, `link_member(current_url, federation_url, storage=store, expected_pointer=expected, read_public=fetch)` requires the exact prior pointer and verifies the selected catalog and lock against the federation before adding the discovery link. Release selection stays with each publisher. Refreshing federation pins, rebuilding and publishing are explicit release steps.
+Use `ddk publish-external --federation-url <URL>` on future compact member publications. For an existing release, `link_member(current_url, federation_url, storage=store, expected_pointer=expected, read_public=fetch)` requires the exact prior pointer and verifies the selected catalog and lock against the federation before adding the discovery link. Release selection stays with each publisher.
 
-When refreshing, first compare each member’s active release and lock with the profile. Recheck any imports that name a changed lock. Review the staged graph, then replace the federation pointer using the previous object’s ETag, digest and size. If interrupted, compare the stored and public bytes with the staged pointer before retrying. If both match, continue with verification. If the stored pointer matches and the public copy lags, wait for delivery. Stop on an unexpected selection. Compare the viewer’s active lock hashes and record graph with the published graph before announcing the refresh.
+For a manual replacement, first compare each member’s active release and lock with the profile. Recheck any imports that name a changed lock. Review the staged graph, then replace the federation pointer using the previous object’s ETag, digest and size. If interrupted, compare the stored and public bytes with the staged pointer before retrying. If both match, continue with verification. If the stored pointer matches and the public copy lags, wait for delivery. Stop on an unexpected selection. Compare the viewer’s active lock hashes and record graph with the published graph before announcing the refresh.
+
+## Refresh an existing federation
+
+Run a dry check against the public pointers from the [SpicyGov profile](../deploy/spicygov/federation.json).
+Install the `federation` extra for DuckDB. The command reads public metadata and, for a changed candidate,
+downloads the Parquet files needed to check joins. It makes no remote writes.
+
+```sh
+ddk federation refresh deploy/spicygov/federation.json --output out/candidate --format json
+```
+
+1. The refresh follows each registered `current` URL to the release manifest and verifies its location, size and SHA-256. It checks the catalog lock and every file in the lock inventory. The public bytes determine the new pins. The profile's example `url` and `lockSha256` remain available for the offline build.
+2. The builder checks each selected catalog ID, public audience, disclosed key, condition and field type. To share a publisher's keys between independent releases, list the reviewed relationship ID under `federatedImports` by source and target registration. The graph labels that join `federation` and binds it to the selected pair. A direct catalog query still requires the original `version_pair` pin. Use `relationships` for joins with no publisher declaration.
+3. An unchanged graph and manifest skip record scans. Otherwise DuckDB follows each federation join and cross-catalog link, follows the same key back, then runs the example from each seed. One match establishes navigation for that path. It does not establish equal coverage or identical docket counts.
+4. The refresh rechecks member pointers and the versions of mutable files. `resolved.json` records the selected profile. `checks.json` records the checked candidate, release IDs and evidence. Keep these files with the run. Only the discovery files belong on the public host.
+
+The publisher calls `ddk.federation_refresh.refresh_federation(profile, output, storage=store)` to select a checked candidate. It reads back immutable uploads before the final input checks and conditional pointer write. A changed predecessor, missing key, lost link or changed join stops automatic selection. Use the explicit reviewed build process above for intentional removals or changes. After a failed final readback, inspect the public pointer before retrying.
+
+Register a new publisher by stable ID, title and `current` URL. Configure its trusted viewer registration. Declare any additional HTTPS Parquet origins in `parquetOrigins` and list publishers that must advertise discovery in `requiredDiscovery`. Review a new relationship once. Routine member updates need no new viewer build or repinning of other publishers.
 
 ## Declare a join once
 

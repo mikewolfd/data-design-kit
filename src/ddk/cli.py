@@ -142,7 +142,8 @@ def _parser():
     ext_cmd.add_argument("--severity", choices=("error", "warning", "info"), action="append")
     federation = commands.add_parser("federation", help="Build a static public federation from pinned catalogs")
     federation.add_argument("profile")
-    federation.add_argument("--peer-catalog", action="append", required=True, metavar="ALIAS=DIR")
+    federation.add_argument("refresh_profile", nargs="?", help="Use 'federation refresh PROFILE' for a public dry run")
+    federation.add_argument("--peer-catalog", action="append", default=[], metavar="ALIAS=DIR")
     federation.add_argument("--output", required=True)
     federation.add_argument("--format", choices=("json", "human"), default="human")
     federation.set_defaults(severity=())
@@ -585,11 +586,20 @@ def main(argv=None):
             return 0
         if args.command == "federation":
             from .federation import build_federation, write_federation
-            files = build_federation(read_json(args.profile).value, _peer_catalogs(args))
-            write_federation(files, args.output)
+            if args.profile == "refresh":
+                if not args.refresh_profile or args.peer_catalog:
+                    raise UsageError("Use federation refresh PROFILE --output DIR without --peer-catalog")
+                from .federation_refresh import refresh_federation
+                metadata = refresh_federation(read_json(args.refresh_profile).value, args.output)
+            else:
+                if args.refresh_profile or not args.peer_catalog:
+                    raise UsageError("Use federation PROFILE --peer-catalog ALIAS=DIR --output DIR")
+                files = build_federation(read_json(args.profile).value, _peer_catalogs(args))
+                write_federation(files, args.output)
+                metadata = {"files": list(files)}
             builder = ReportBuilder("urn:ddk:command:federation", required_groups=("catalog.federation",))
             builder.add("DDK-CATALOG-015", "catalog.federation", "federation", "passed")
-            builder.metadata["federation"] = {"output": args.output, "files": list(files)}
+            builder.metadata["federation"] = {"output": args.output, **metadata}
             report = builder.build()
         elif args.command == "publish-external":
             report = _run_publish_external_cli(args)

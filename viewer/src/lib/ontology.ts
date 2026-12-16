@@ -75,7 +75,7 @@ export type CrossStackOntology = {
 
 type OntologyDataset = { id: string; alias: string; title: string; layer: LayerId };
 
-export type OntologySnapshotInput = Pick<CatalogSnapshot, 'id' | 'catalogId' | 'title' | 'audience' | 'identity'> & {
+export type OntologySnapshotInput = Pick<CatalogSnapshot, 'id' | 'catalogId' | 'title' | 'audience' | 'identity' | 'federation'> & {
   catalog: Pick<CatalogSnapshot['catalog'], 'id' | 'audience' | 'concepts' | 'imports'> & {
     datasets: OntologyDataset[];
   };
@@ -136,6 +136,7 @@ export function projectSnapshotForOntology(
     audience: snap.audience,
     title: snap.title,
     identity: snap.identity,
+    ...(snap.federation && { federation: snap.federation }),
     catalog: {
       id: snap.catalog.id,
       audience: snap.catalog.audience,
@@ -244,7 +245,8 @@ export function buildCrossStackOntology(
     if (!ds || !keys.every((path) => allowed?.has(JSON.stringify(path)))) return;
     return { catalogId: snap.id, catalogSha256: snap.identity.catalogSha256, dataset, title: ds.title };
   }
-  const links = viewerLinks.flatMap((link) => {
+  const selected = snapshots.find((s) => s.federation)?.federation;
+  const links = (selected?.links ?? viewerLinks).flatMap((link) => {
     check();
     const source = endpoint(link.source);
     const target = endpoint(link.target);
