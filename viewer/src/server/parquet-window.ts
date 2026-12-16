@@ -7,11 +7,12 @@ import { readRleBitPackedHybrid } from 'hyparquet/src/encoding.js';
 import { readOffsetIndex } from 'hyparquet/src/indexes.js';
 import { coalesceByteRanges } from 'hyparquet/src/plan.js';
 import { getMaxDefinitionLevel, getMaxRepetitionLevel, getTreePath } from 'hyparquet/src/schema.js';
+import { readVarInt } from 'hyparquet/src/thrift.js';
 import type {
   ColumnChunk, ColumnDecoder, DataReader, DecodedArray, PageHeader, ParquetParsers, SchemaTree,
 } from 'hyparquet/src/types.js';
 import type { FileMetaData } from 'hyparquet';
-import { MAX_PAGE_BYTES, parquetCompressors } from './parquet-compressors';
+import { MAX_PAGE_BYTES, parquetCompressors, readZstdPrefix } from './parquet-compressors';
 import { ViewerError } from './shared';
 
 type ReadRange = (start: number, length: number) => Promise<Uint8Array>;
@@ -35,15 +36,29 @@ function incomplete(message: string): never {
   throw new ViewerError('remote_incomplete', `Parquet ${message}.`, 409);
 }
 
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+function stringFromBytes(bytes: Uint8Array) {
+  if (!bytes) incomplete('text value is missing');
+  try {
+    return utf8.decode(bytes);
+  } catch {
+    incomplete('text value is not valid UTF-8');
+  }
+}
+
 export class ParquetWindowBudget {
   private retainedBytes = 0;
 
   constructor(private readonly telemetry: { pagesScanned: number; uncompressedPageBytes?: number }) {}
 
-  inflate(bytes: number) {
+  checkInflation(bytes: number) {
     const total = (this.telemetry.uncompressedPageBytes ?? 0) + bytes;
     if (bytes > MAX_PAGE_BYTES || total > MAX_INFLATED_BYTES) budget('uncompressed page data');
-    this.telemetry.uncompressedPageBytes = total;
+    return total;
+  }
+
+  inflate(bytes: number) {
+    this.telemetry.uncompressedPageBytes = this.checkInflation(bytes);
   }
 
   scanPage() { this.telemetry.pagesScanned++; }
@@ -106,8 +121,40 @@ async function readHeader(
 type LevelArray = Uint8Array | Uint32Array;
 const EMPTY_LEVELS = new Uint8Array(0);
 
+// Hyparquet advances to the declared end after filling the output. Verify
+// that the runs actually occupy those bytes before using it as a value offset.
+function checkOneBitRuns(bytes: Uint8Array, remaining: number) {
+  const runs = reader(bytes);
+  while (remaining > 0 && runs.offset < bytes.length) {
+    const start = runs.offset;
+    const header = readVarInt(runs);
+    // Even the largest allowed page count needs at most four varint bytes.
+    if (header < 2 || runs.offset - start > 4 || runs.offset >= bytes.length) incomplete('level run is invalid');
+    const size = header >>> 1;
+    if (header & 1) {
+      // Packed groups hold eight markers. DuckDB pads its final block to
+      // 32 groups, including when the unused bits are nonzero.
+      if (size > Math.ceil(remaining / 8) && size !== 32) incomplete('packed level run is too long');
+      remaining -= size * 8;
+      runs.offset += size;
+    } else {
+      if (size > remaining || bytes[runs.offset++]! > 1) incomplete('repeated level run is invalid');
+      remaining -= size;
+    }
+  }
+  if (remaining > 0 || runs.offset !== bytes.length) incomplete('level section length is invalid');
+}
+
 function readLevel(cursor: DataReader, max: number, count: number, length?: number): LevelArray {
   if (!max) return EMPTY_LEVELS;
+  if (length === undefined) {
+    length = cursor.view.getUint32(cursor.offset, true);
+    cursor.offset += 4;
+  }
+  if (cursor.offset + length > cursor.view.byteLength) incomplete('level section is truncated');
+  if (max === 1) {
+    checkOneBitRuns(new Uint8Array(cursor.view.buffer, cursor.view.byteOffset + cursor.offset, length), count);
+  }
   // Compact typed array prevents corrupt RLE runs from growing the buffer and
   // avoids boxing up to 2M level entries into JS arrays on high-row pages.
   const levels: LevelArray = max <= 255 ? new Uint8Array(count) : new Uint32Array(count);
@@ -141,6 +188,7 @@ function selectValues(definitions: LevelArray, max: number, from: number, to: nu
   let first = 0;
   let last = 0;
   for (let i = 0; i < count; i++) {
+    if (definitions[i]! > max) incomplete('definition level is invalid');
     if (definitions[i] !== max) continue;
     values++;
     if (i < from) first++;
@@ -182,6 +230,85 @@ function deltaWindow(bytes: Uint8Array, count: number, first: number, last: numb
     }
   }
   return output;
+}
+
+// Wide flat text pages may exceed the inflation limit while the requested
+// prefix fits easily. Keep only a partial length/value across ZSTD blocks.
+function plainTextWindow(
+  input: Uint8Array, rawSize: number, count: number, maxDef: number, from: number, to: number,
+  limit: ParquetWindowBudget,
+) {
+  let definitions: LevelArray | undefined;
+  let first = 0, last = 0, total = 0, index = 0;
+  const values: Uint8Array[] = [];
+  let buffer = new Uint8Array(0);
+  let used = 0;
+  let consumed = 0;
+  let remaining = 0;
+  let partial: Uint8Array | undefined;
+  // Every remaining value needs a length prefix. After the last value there
+  // must be no other bytes, even when all rows are null.
+  function checkOffset(offset: number, left: number) {
+    if (offset + 4 * left > rawSize || (!left && offset !== rawSize)) incomplete('plain text length is invalid');
+  }
+  readZstdPrefix(input, rawSize, (chunk) => {
+    limit.inflate(chunk.length);
+    if (remaining) {
+      const take = Math.min(remaining, chunk.length);
+      partial?.set(chunk.subarray(0, take), partial.length - remaining);
+      remaining -= take;
+      if (remaining) return false;
+      partial = undefined;
+      if (index === last) return true;
+      chunk = chunk.subarray(take);
+      if (!chunk.length) return false;
+    }
+    if (used + chunk.length > buffer.length) {
+      const grown = new Uint8Array(Math.min(MAX_PAGE_BYTES, Math.max(used + chunk.length, buffer.length * 2)));
+      grown.set(buffer.subarray(0, used));
+      buffer = grown;
+    }
+    buffer.set(chunk, used);
+    used += chunk.length;
+    const cursor = reader(buffer.subarray(0, used));
+    if (!definitions) {
+      if (maxDef && used < 4) return false;
+      const levelsEnd = maxDef ? cursor.view.getUint32(0, true) + 4 : 0;
+      if (levelsEnd > rawSize) incomplete('definition level length is invalid');
+      if (levelsEnd > MAX_PAGE_BYTES) budget('definition levels');
+      if (levelsEnd > used) return false;
+      definitions = readLevel(reader(buffer.subarray(0, levelsEnd)), maxDef, count);
+      cursor.offset = levelsEnd;
+      ({ first, last, values: total } = selectValues(definitions, maxDef, from, to, count));
+      checkOffset(levelsEnd, total);
+      if (first === last) return true;
+    }
+    while (index < last && cursor.offset + 4 <= used) {
+      const start = cursor.offset + 4;
+      const end = start + cursor.view.getUint32(cursor.offset, true);
+      checkOffset(consumed + end, total - index - 1);
+      if (consumed + end > MAX_PAGE_BYTES) budget('uncompressed page data');
+      if (index >= first) {
+        // Reserve once at the length prefix. Fill a split value directly
+        // instead of growing and then copying a second page-sized buffer.
+        if (end > used) limit.checkInflation(end - used);
+        limit.retain((end - start) * 2);
+        const value = new Uint8Array(end - start);
+        value.set(buffer.subarray(start, Math.min(end, used)));
+        if (end > used) partial = value;
+        values.push(value);
+      }
+      index++;
+      cursor.offset = end;
+    }
+    remaining = Math.max(0, cursor.offset - used);
+    if (index === last && !remaining) return true;
+    buffer.copyWithin(0, cursor.offset, used);
+    consumed += cursor.offset;
+    used = Math.max(0, used - cursor.offset);
+    return false;
+  });
+  return { definitions: definitions!, values };
 }
 
 async function readLeaf(
@@ -273,6 +400,24 @@ async function readLeaf(
       continue;
     }
     if (count > MAX_PAGE_VALUES) budget('page value count');
+
+    if (header.uncompressed_page_size > MAX_PAGE_BYTES && header.uncompressed_page_size <= MAX_INFLATED_BYTES &&
+        v1?.encoding === 'PLAIN' && v1.definition_level_encoding === 'RLE' && decoder.codec === 'ZSTD' &&
+        decoder.type === 'BYTE_ARRAY' && decoder.pathInSchema.length === 1 && !maxRep &&
+        (decoder.element.converted_type === 'UTF8' || decoder.element.logical_type?.type === 'STRING')) {
+      const { from, to, done } = selectEntries(EMPTY_LEVELS, count, nextRow, start, end);
+      limit.retain((to - from) * (24 + 8 * decoder.schemaPath.length));
+      const prefix = plainTextWindow(await page.body(), header.uncompressed_page_size, count, maxDef, from, to, limit);
+      const decoded = convert(prefix.values, decoder);
+      limit.scanPage();
+      let index = 0;
+      for (let i = from; i < to; i++) {
+        output.push(maxDef && prefix.definitions[i] !== maxDef ? null : decoded[index++]);
+      }
+      if (done) break;
+      nextRow += count;
+      continue;
+    }
 
     let values: Uint8Array | undefined;
     let levels: DataReader;
@@ -370,7 +515,7 @@ export async function readParquetWindow(
 ): Promise<Record<string, unknown>[]> {
   try {
     const requested = new Set(columns);
-    const allParsers = { ...DEFAULT_PARSERS, ...parsers };
+    const allParsers = { ...DEFAULT_PARSERS, stringFromBytes, ...parsers };
     const leaves = group.columns.filter((column) => {
       const root = column.meta_data?.path_in_schema[0];
       return root !== undefined && requested.has(root);
