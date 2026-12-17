@@ -597,7 +597,7 @@ wheels = [
 
 [[package]]
 name = "data-design-kit"
-version = "0.2.0"
+version = "0.2.1"
 source = { editable = "." }
 dependencies = [
     { name = "blake3" },
@@ -617,6 +617,9 @@ conformance = [
 dev = [
     { name = "pytest" },
 ]
+federation = [
+    { name = "duckdb" },
+]
 quality-cli = [
     { name = "datacontract-cli" },
     { name = "duckdb" },
@@ -631,6 +634,7 @@ requires-dist = [
     { name = "blake3", specifier = ">=0.4" },
     { name = "datacontract-cli", marker = "extra == 'quality-cli'", specifier = ">=1.2.9" },
     { name = "duckdb", marker = "extra == 'conformance'", specifier = ">=1.1" },
+    { name = "duckdb", marker = "extra == 'federation'", specifier = ">=1.1" },
     { name = "duckdb", marker = "extra == 'quality-cli'", specifier = ">=1.1" },
     { name = "ibis-framework", marker = "extra == 'quality-cli'", specifier = ">=9.0" },
     { name = "jsonschema", specifier = ">=4.23" },
@@ -645,7 +649,7 @@ requires-dist = [
     { name = "sqlglot", marker = "extra == 'conformance'", specifier = ">=25.0" },
     { name = "sqlglot", marker = "extra == 'quality-cli'", specifier = ">=25.0" },
 ]
-provides-extras = ["quality-cli", "dev", "conformance"]
+provides-extras = ["federation", "quality-cli", "dev", "conformance"]
 
 [[package]]
 name = "datacontract-cli"
