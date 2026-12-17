@@ -3686,6 +3686,7 @@ def _format_key_template(template: str, ctx: Mapping[str, Any]) -> str:
 
 
 LOOKUP_KEYS_EXT = "urn:ddk:catalog:lookup-keys"
+PUBLISHER_DISCOVERY_EXT = "urn:ddk:publisher:discovery"
 _VALID_LOOKUP_KEY_CARDINALITIES = frozenset({"one-to-many", "partial", "many-to-many"})
 
 
@@ -3745,6 +3746,16 @@ def _external_search_extensions(raw, overrides=None):
                 selected[LOOKUP_KEYS_EXT] = validated_lookup
             else:
                 selected.pop(LOOKUP_KEYS_EXT, None)
+        if PUBLISHER_DISCOVERY_EXT in extensions:
+            raw_disc = extensions[PUBLISHER_DISCOVERY_EXT]
+            if raw_disc is None:
+                selected.pop(PUBLISHER_DISCOVERY_EXT, None)
+            else:
+                _need(
+                    isinstance(raw_disc, Mapping) and raw_disc.get("schemaVersion") == 1,
+                    f"{PUBLISHER_DISCOVERY_EXT} must be an object with schemaVersion=1",
+                )
+                selected[PUBLISHER_DISCOVERY_EXT] = deepcopy(dict(raw_disc))
     return selected
 
 
