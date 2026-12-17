@@ -4,6 +4,7 @@ import { catalogRouteMetadata, withSearchReadFallback } from '../../server/catal
 import { findDatasetByAliasOrId, resolveCatalogDatasetBinding } from '../../server/read-binding';
 import { isBinaryField } from '../../domain/exact';
 import { datasetBriefSummary, excerptText, extractLookupKeys, extractReadPresets } from '../../domain/read-presets';
+import { publisherMetadata } from '../../features/publisher-metadata';
 export { resolveCatalogDatasetBinding } from '../../server/read-binding';
 import type { APIRoute } from 'astro';
 import { Server } from '@modelcontextprotocol/sdk/server';
@@ -942,6 +943,19 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               cardinality: k.cardinality,
               ...(k.meaning ? { meaning: singleDataset ? k.meaning : excerptText(k.meaning, 140) } : {}),
             }));
+            const pubMeta =
+              snapshot.catalog.project && snapshot.catalog.extensions
+                ? publisherMetadata(snapshot).datasets.get(d.id)
+                : undefined;
+            const publishers = pubMeta?.publishers?.length ? pubMeta.publishers : undefined;
+            const terms = pubMeta?.terms?.length ? pubMeta.terms : undefined;
+            const cautions = pubMeta?.cautions?.length
+              ? pubMeta.cautions.map((c) => ({
+                  summary: c.summary,
+                  ...(singleDataset && c.details ? { details: c.details } : {}),
+                }))
+              : undefined;
+            const citation = singleDataset ? pubMeta?.citation : undefined;
             return {
               id: d.id,
               alias: d.alias,
@@ -950,6 +964,10 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               ...(singleDataset && intro.usage ? { usage: intro.usage } : {}),
               ...(limitations ? { limitations } : {}),
               ...(singleDataset && intro.rowMeaning ? { rowMeaning: intro.rowMeaning } : {}),
+              ...(publishers ? { publishers } : {}),
+              ...(terms ? { terms } : {}),
+              ...(cautions ? { cautions } : {}),
+              ...(citation ? { citation } : {}),
               ...(lookupKeys.length > 0 ? { lookupKeys } : {}),
               disclosedColumns: [...(disclosedDatasetColumns(snapshot, d.id) ?? [])],
             };
