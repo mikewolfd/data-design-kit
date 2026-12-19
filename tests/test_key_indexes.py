@@ -106,6 +106,7 @@ REFUSALS = {
     "loopback": (indexes(entry(url="https://localhost/index.parquet")),),
     "private address": (indexes(entry(url="https://10.0.0.1/index.parquet")),),
     "credentials": (indexes(entry(url="https://user:secret@data.example.org/index.parquet")),),
+    "credentials in the path": (indexes(entry(url="https://data.example.org/https://user:secret@x/index.parquet")),),
     "query": (indexes(entry(url="https://data.example.org/index.parquet?token=1")),),
     "fragment": (indexes(entry(url="https://data.example.org/index.parquet#x")),),
     "outer space": (indexes(entry(url=" https://data.example.org/index.parquet")),),

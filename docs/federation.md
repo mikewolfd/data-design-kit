@@ -59,7 +59,7 @@ The publisher calls `ddk.federation_refresh.refresh_federation(profile, output, 
 
 ### What a record check verifies
 
-The check fetches only the key and condition columns, by HTTP range, so a link can reach a table of any size. It gives up one guarantee: the SHA-256 of a whole file cannot be computed from part of it.
+The check fetches only the key and condition columns, by HTTP range, so a link can reach a table much larger than the check could download. DuckDB counts keys within a 512 MB memory limit. Single-column keys of 11 million distinct values fit. A two-column key of 78 million distinct pairs does not, and a link that runs out of memory fails the refresh. Reading by range gives up one guarantee: the SHA-256 of a whole file cannot be computed from part of it.
 
 - A catalog must pin both the SHA-256 and the byte size of every file that it does not declare live, and the file must have that size. Every file must return one strong HTTP entity tag (ETag) for the whole read. Redirects, wrong sizes and changed tags fail the refresh.
 - A server error or a cut response restarts that file's read once, and the second read must return the ETag already seen. `checks.json` counts these under `repeatedFiles`.

@@ -4522,7 +4522,7 @@ def build_external_generation_bundle(
                 for idx, entry in enumerate(raw_lookup_keys)
             ]}
         if raw_key_indexes:
-            from .catalog import LOCAL_LEAK_SUBSTRINGS
+            from .catalog import LOCAL_LEAK_SUBSTRINGS, URL_CREDENTIAL_PATTERN
 
             table_by_alias = {alias_by_table[t.table_name]: t for t in resolved_tables}
             normalized_indexes: dict[tuple, dict[str, Any]] = {}
@@ -4537,8 +4537,9 @@ def build_external_generation_bundle(
                     # Row positions only mean something against the exact files this release pins.
                     _need(table.source_mode == "pinned" and entry["rows"] == sum(m.rows for m in table.members),
                           f"{label} does not cover the rows this release pins for {target_alias!r}")
-                    _need(audience != "public" or not any(part in entry["url"] for part in LOCAL_LEAK_SUBSTRINGS),
-                          f"{label}.url looks like a local or private storage path")
+                    _need(audience != "public" or not (any(part in entry["url"] for part in LOCAL_LEAK_SUBSTRINGS)
+                                                       or URL_CREDENTIAL_PATTERN.search(entry["url"])),
+                          f"{label}.url looks like a private storage path or holds credentials")
                     key = target_alias, tuple(entry["columns"])
                     _need(key not in normalized_indexes, f"{label} repeats an index on {target_alias!r}")
                     normalized_indexes[key] = {**entry, "dataset": target_alias}
