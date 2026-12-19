@@ -110,7 +110,7 @@ export function RelatedRecords({ start }: { start: Page }) {
           <h4 tabIndex={-1} ref={heading}>
             {current.title}
           </h4>
-          {total > 1 && (
+          {(total > 1 || current.more) && (
             <div className="record-navigation">
               <button disabled={pending || !position} onClick={() => move(-1)}>
                 Previous match

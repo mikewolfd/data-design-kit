@@ -122,3 +122,15 @@ test('next and previous match cross an index page with the original key', async 
   await expect(links).toContainText('site-9');
   expect(offsets).toEqual([0, 10, 0]);
 });
+
+test('a page cut to one large match says that more are available', async ({ page }) => {
+  await page.route('**/api/relationships', (route) =>
+    route.fulfill({ json: { status: 'multiple', records: [{ code: 'large' }], cursor: 'next' } }),
+  );
+  await page.goto('/?catalog=watershed&dataset=observations&tab=Data');
+  await page.getByRole('button', { name: 'Inspect record 01', exact: true }).click();
+  const links = page.locator('details.record-links');
+  await links.getByText('Related records', { exact: true }).click();
+  await links.getByRole('button', { name: /Forward · station_code → code/ }).click();
+  await expect(links.getByText('1 of 1 shown · more available')).toBeVisible();
+});
