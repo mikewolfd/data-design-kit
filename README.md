@@ -54,6 +54,7 @@ Use [`ddk federation`](docs/federation.md) to build discovery files offline.
 [Declare a join](docs/federation.md#declare-a-join-once) between public Parquet tables in one or more catalogs.
 `ddk indexed-read` builds an index on the first lookup, including when both tables span multiple files.
 Use `--all` to prepare every join in the profile. The viewer follows published indexes in either direction.
+An external catalog release can also [name its sorted key files](docs/specification.md#DDK-CATALOG-006), so a reader can find rows in a large table without scanning it. DDK checks those references; it does not build or read the files.
 For [FCC filings by proceeding](docs/federation.md#look-up-fcc-filings-by-proceeding), DDK also reads the lists of proceedings inside each filing.
 
 ## Read the design

@@ -13,6 +13,7 @@ One product-agnostic publication layer for any DDK catalog and DocSpec managed j
 import base64
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timezone
@@ -3686,6 +3687,8 @@ def _format_key_template(template: str, ctx: Mapping[str, Any]) -> str:
 
 
 LOOKUP_KEYS_EXT = "urn:ddk:catalog:lookup-keys"
+KEY_INDEXES_EXT = "urn:ddk:catalog:key-indexes"
+KEY_INDEX_REFUSED = "CATALOG-KEY-INDEX"
 PUBLISHER_DISCOVERY_EXT = "urn:ddk:publisher:discovery"
 _VALID_LOOKUP_KEY_CARDINALITIES = frozenset({"one-to-many", "partial", "many-to-many"})
 
@@ -3730,6 +3733,45 @@ def _validate_lookup_keys(raw: Any) -> list[dict[str, Any]]:
     return out
 
 
+@contextmanager
+def _key_index_refusal():
+    """Give every refusal of this optional extension one code, so that a publisher can publish without it."""
+    try:
+        yield
+    except ValueError as exc:
+        message = str(exc) if KEY_INDEXES_EXT in str(exc) else f"{KEY_INDEXES_EXT}: {exc}"
+        raise CatalogError(KEY_INDEX_REFUSED, message) from exc
+
+
+@_key_index_refusal()
+def _validate_key_indexes(raw: Any) -> dict[str, Any] | None:
+    """Check the exact shape of the index references. An empty list omits the extension."""
+    _need(isinstance(raw, Mapping) and set(raw) == {"schemaVersion", "indexes"}
+          and type(raw["schemaVersion"]) is int and raw["schemaVersion"] == 1,
+          f"{KEY_INDEXES_EXT} must hold only schemaVersion=1 and indexes")
+    _need(isinstance(raw["indexes"], (list, tuple)), f"{KEY_INDEXES_EXT}.indexes must be a list")
+    out: list[dict[str, Any]] = []
+    for idx, entry in enumerate(raw["indexes"]):
+        label = f"{KEY_INDEXES_EXT}[{idx}]"
+        _need(isinstance(entry, Mapping)
+              and set(entry) == {"dataset", "columns", "url", "sha256", "byteSize", "rows", "unique"},
+              f"{label} must hold exactly dataset, columns, url, sha256, byteSize, rows and unique")
+        _need(isinstance(entry["dataset"], str) and bool(entry["dataset"].strip()),
+              f"{label}.dataset must be a non-empty string")
+        columns = entry["columns"]
+        _need(isinstance(columns, (list, tuple)) and 1 <= len(columns) <= 8
+              and all(isinstance(c, str) and c for c in columns) and len(set(columns)) == len(columns),
+              f"{label}.columns must list 1 to 8 distinct column names in index order")
+        _need(_validate_external_http_url(entry["url"]) == entry["url"], f"{label}.url must be an exact HTTPS URL")
+        _need(isinstance(entry["sha256"], str) and bool(_HEX64.fullmatch(entry["sha256"])),
+              f"{label}.sha256 must be 64-character lowercase hex")
+        _need(type(entry["byteSize"]) is int and entry["byteSize"] > 0, f"{label}.byteSize must be a positive integer")
+        _need(type(entry["rows"]) is int and entry["rows"] >= 0, f"{label}.rows must be a non-negative integer")
+        _need(type(entry["unique"]) is bool, f"{label}.unique must be true or false")
+        out.append({**entry, "dataset": entry["dataset"].strip(), "columns": list(columns)})
+    return {"schemaVersion": 1, "indexes": out} if out else None
+
+
 def _external_search_extensions(raw, overrides=None):
     from .serenedb_policy import SEARCH_SOURCE_MAP, validate_search_source_map
 
@@ -3746,6 +3788,12 @@ def _external_search_extensions(raw, overrides=None):
                 selected[LOOKUP_KEYS_EXT] = validated_lookup
             else:
                 selected.pop(LOOKUP_KEYS_EXT, None)
+        if KEY_INDEXES_EXT in extensions:
+            validated_indexes = _validate_key_indexes(extensions[KEY_INDEXES_EXT])
+            if validated_indexes:
+                selected[KEY_INDEXES_EXT] = validated_indexes
+            else:
+                selected.pop(KEY_INDEXES_EXT, None)
         if PUBLISHER_DISCOVERY_EXT in extensions:
             raw_disc = extensions[PUBLISHER_DISCOVERY_EXT]
             if raw_disc is None:
@@ -4317,7 +4365,8 @@ def build_external_generation_bundle(
         policy_bytes = policy_document.data
 
     raw_lookup_keys = search_extensions.get(LOOKUP_KEYS_EXT)
-    if eff_read_presets or eff_derivations or raw_lookup_keys:
+    raw_key_indexes = search_extensions.get(KEY_INDEXES_EXT)
+    if eff_read_presets or eff_derivations or raw_lookup_keys or raw_key_indexes:
         from .catalog_query import defined_column_kind
         bundle_table_by_ref: dict[str, tuple[str, set[str], set[str]]] = {}
         for t in resolved_tables:
@@ -4454,24 +4503,47 @@ def build_external_generation_bundle(
                 raise CatalogError(code, f"Derivation references an unknown or undisclosed dataset ({up_ref!r} -> {down_ref!r}).")
             eff_derivations[index] = {**drv, "upstream": upstream[0], "downstream": downstream[0]}
 
+        def _disclosed_alias(label: str, ds_ref: str, columns: Sequence[str]) -> str:
+            """Resolve one dataset and refuse any column that this catalog does not disclose."""
+            code = "CATALOG-DISCLOSURE" if audience == "public" else "CATALOG-PUBLICATION"
+            target_info = bundle_table_by_ref.get(ds_ref)
+            if target_info is None:
+                raise CatalogError(code, f"{label} references unknown or undisclosed dataset {ds_ref!r}.")
+            target_alias, disclosed_top_cols, _ = target_info
+            for col_name in columns:
+                if col_name not in disclosed_top_cols:
+                    raise CatalogError(
+                        code, f"{label} references unknown or withheld column {col_name!r} on {target_alias!r}.")
+            return target_alias
+
         if raw_lookup_keys:
-            normalized_lookup_keys: list[dict[str, Any]] = []
-            for idx, entry in enumerate(raw_lookup_keys):
-                ds_ref = entry["dataset"]
-                target_info = bundle_table_by_ref.get(ds_ref)
-                if target_info is None:
-                    code = "CATALOG-DISCLOSURE" if audience == "public" else "CATALOG-PUBLICATION"
-                    raise CatalogError(code, f"{LOOKUP_KEYS_EXT}[{idx}] references unknown or undisclosed dataset {ds_ref!r}.")
-                target_alias, disclosed_top_cols, _ = target_info
-                for col_name in entry["fields"]:
-                    if col_name not in disclosed_top_cols:
-                        code = "CATALOG-DISCLOSURE" if audience == "public" else "CATALOG-PUBLICATION"
-                        raise CatalogError(
-                            code,
-                            f"{LOOKUP_KEYS_EXT}[{idx}] references unknown or withheld column {col_name!r} on {target_alias!r}.",
-                        )
-                normalized_lookup_keys.append({**entry, "dataset": target_alias})
-            search_extensions = {**search_extensions, LOOKUP_KEYS_EXT: normalized_lookup_keys}
+            search_extensions = {**search_extensions, LOOKUP_KEYS_EXT: [
+                {**entry, "dataset": _disclosed_alias(f"{LOOKUP_KEYS_EXT}[{idx}]", entry["dataset"], entry["fields"])}
+                for idx, entry in enumerate(raw_lookup_keys)
+            ]}
+        if raw_key_indexes:
+            from .catalog import LOCAL_LEAK_SUBSTRINGS
+
+            table_by_alias = {alias_by_table[t.table_name]: t for t in resolved_tables}
+            normalized_indexes: dict[tuple, dict[str, Any]] = {}
+            with _key_index_refusal():
+                for idx, entry in enumerate(raw_key_indexes["indexes"]):
+                    label = f"{KEY_INDEXES_EXT}[{idx}]"
+                    target_alias = _disclosed_alias(label, entry["dataset"], entry["columns"])
+                    table = table_by_alias[target_alias]
+                    kinds = {p["name"]: defined_column_kind(p) for p in schema_objs[table.table_name][0]["properties"]}
+                    for col_name in entry["columns"]:
+                        _need(kinds[col_name] == "scalar", f"{label} requires scalar columns, got {col_name!r}")
+                    # Row positions only mean something against the exact files this release pins.
+                    _need(table.source_mode == "pinned" and entry["rows"] == sum(m.rows for m in table.members),
+                          f"{label} does not cover the rows this release pins for {target_alias!r}")
+                    _need(audience != "public" or not any(part in entry["url"] for part in LOCAL_LEAK_SUBSTRINGS),
+                          f"{label}.url looks like a local or private storage path")
+                    key = target_alias, tuple(entry["columns"])
+                    _need(key not in normalized_indexes, f"{label} repeats an index on {target_alias!r}")
+                    normalized_indexes[key] = {**entry, "dataset": target_alias}
+            search_extensions = {**search_extensions, KEY_INDEXES_EXT: {
+                "schemaVersion": 1, "indexes": list(normalized_indexes.values())}}
 
     # Compute deterministic generation seed before assembling Iceberg metadata + catalog.
     # Commit to every release-shaping input so release_id=seed_hex avoids hash cycles while
@@ -5098,10 +5170,12 @@ def build_external_generation_bundle(
             permitted_roots=(stage, *((policy_path.parent,) if policy_path is not None else ()), *peer_roots),
             peer_catalogs=peer_catalogs,
         )
-        _need(
-            assembled.report.get("decision") == "passed",
-            f"External-generation catalog assembly failed: {json_dumps(assembled.report)}",
-        )
+        if assembled.report.get("decision") != "passed":
+            codes = {item["code"] for check in assembled.report["checks"] for item in check["diagnostics"]
+                     if check["status"] != "passed"}
+            code, cause = ((KEY_INDEX_REFUSED, f" because of {KEY_INDEXES_EXT}") if codes == {KEY_INDEX_REFUSED}
+                           else ("CATALOG-PUBLICATION", ""))
+            raise CatalogError(code, f"External-generation catalog assembly failed{cause}: {json_dumps(assembled.report)}")
 
     if iceberg_specs:
         orig_lock_bytes = (cat_dir / "catalog.lock.json").read_bytes()

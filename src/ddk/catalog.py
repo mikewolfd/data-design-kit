@@ -1903,6 +1903,8 @@ def assemble_catalog(project_path, *, metadata=None, metadata_adapter=None, expo
         # Only the root project's admitted extensions control search routing and top-level lookup-key hints.
         from .serenedb_policy import SEARCH_SOURCE_MAP, parse_search_source_target
         _LOOKUP_KEYS_EXT = "urn:ddk:catalog:lookup-keys"
+        _KEY_INDEXES_EXT = "urn:ddk:catalog:key-indexes"
+        _ROOT_EXTENSIONS = (SEARCH_SOURCE_MAP, _LOOKUP_KEYS_EXT, _KEY_INDEXES_EXT)
 
         def _public_dataset_disclosure(view):
             details = view["extensions"][DETAILS]
@@ -1978,6 +1980,20 @@ def assemble_catalog(project_path, *, metadata=None, metadata_adapter=None, expo
                         continue
                     cleaned.append({**deepcopy(entry), "dataset": pub_alias})
                 return cleaned or None
+            if top_ext == _KEY_INDEXES_EXT:
+                from .publication import _validate_key_indexes
+                # An index file holds every value of its columns, so keep only those this view discloses
+                # in full, on a dataset whose own files it also discloses.
+                references = {v["id"]: v["dataset"] for v in view["versions"] if "reference" in v}
+                readable = {references[r["version"]] for r in view["representations"]
+                            if "location" in r and r["version"] in references}
+                cleaned = [
+                    {**entry, "dataset": ref_to_pub[entry["dataset"]]}
+                    for entry in (_validate_key_indexes(raw_value) or {"indexes": ()})["indexes"]
+                    if ref_to_pub.get(entry["dataset"]) in readable
+                    and set(entry["columns"]) <= (disclosed_fields[ref_to_pub[entry["dataset"]]] or set())
+                ]
+                return {"schemaVersion": 1, "indexes": cleaned} if cleaned else None
             if top_ext == SEARCH_SOURCE_MAP:
                 if not isinstance(raw_value, dict):
                     return None
@@ -2060,14 +2076,14 @@ def assemble_catalog(project_path, *, metadata=None, metadata_adapter=None, expo
         if local_admitted is not assembly.catalog:
             for row in local_admitted["extensions"][DETAILS].get("projectExtensions", ()):
                 if row["namespace"] == "":
-                    for top_ext in (SEARCH_SOURCE_MAP, _LOOKUP_KEYS_EXT):
+                    for top_ext in _ROOT_EXTENSIONS:
                         if top_ext in row["extensions"]:
                             local_admitted["extensions"][top_ext] = deepcopy(row["extensions"][top_ext])
 
         is_public_view = assembly.policy is not None or assembly.catalog["audience"] == "public"
         for row in assembly.catalog["extensions"][DETAILS].get("projectExtensions", ()):
             if row["namespace"] == "":
-                for top_ext in (SEARCH_SOURCE_MAP, _LOOKUP_KEYS_EXT):
+                for top_ext in _ROOT_EXTENSIONS:
                     if top_ext in row["extensions"]:
                         if is_public_view:
                             sanitized = _sanitize_public_ext(assembly.catalog, top_ext, row["extensions"][top_ext])
@@ -2078,6 +2094,9 @@ def assemble_catalog(project_path, *, metadata=None, metadata_adapter=None, expo
                                 row["extensions"].pop(top_ext, None)
                         else:
                             assembly.catalog["extensions"][top_ext] = deepcopy(row["extensions"][top_ext])
+            elif is_public_view:
+                # An imported project's indexes are never used here, and their columns were not checked.
+                row["extensions"].pop(_KEY_INDEXES_EXT, None)
         assembly.output_documents()
         assembly.catalog["files"] = [{"path": name, "role": role, "sha256": sha256(data).hexdigest()}
                                      for name, (role, data) in sorted(assembly.files.items())]

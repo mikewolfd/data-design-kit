@@ -212,6 +212,23 @@ def test_public_extension_naming_a_withheld_namespace_is_refused(layered, tmp_pa
     assert extension["extensions"] == {"urn:example:layered:map-notes": {"layer": "capture", "reviewed": True}}
 
 
+def test_public_view_never_repeats_an_imported_projects_key_indexes(layered, tmp_path):
+    """The root view cannot check an imported project's columns, so a grant does not carry its index files."""
+    name, url = "urn:ddk:catalog:key-indexes", "https://data.example.org/secret-index.parquet"
+    _edit(layered / "capture/project.ddk.json", lambda project: project["extensions"].update({name: {
+        "schemaVersion": 1, "indexes": [{"dataset": "stations", "columns": ["secret_column"], "url": url,
+                                         "sha256": "b" * 64, "byteSize": 1, "rows": 1, "unique": True}]}}))
+    result = _public(layered, tmp_path, aliases=["capture", "stations"], projectExtensions=[{
+        "project": {"id": "urn:example:layered:capture", "version": "1.0.0"},
+        "extensions": [name, "urn:example:layered:map-notes"]}], identifiers=[
+            "urn:example:layered:catalog", "urn:example:layered:map", *PRODUCTS, *DATASETS, *DATASETS.values(),
+            "urn:example:layered:capture"])
+    assert result.report["decision"] == "passed", result.local_report
+    extension, = result.catalog["extensions"][DETAILS]["projectExtensions"]
+    assert set(extension["extensions"]) == {"urn:example:layered:map-notes"}
+    assert url.encode() not in b"".join(result.artifacts.values())
+
+
 @pytest.mark.parametrize(("value", "decision"), [
     ("see capture/station-files", "failed"),
     ("parsed from station_files", "failed"),
