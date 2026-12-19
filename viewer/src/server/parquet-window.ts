@@ -22,7 +22,7 @@ export const MAX_PAGE_VALUES = 2 * 1024 * 1024;
 export const MAX_INFLATED_BYTES = 96 * 1024 * 1024;
 export const MAX_WINDOW_BYTES = 48 * 1024 * 1024;
 const MAX_HEADER_BYTES = 64 * 1024;
-const INITIAL_HEADER_PROBE = 4096;
+export const INITIAL_HEADER_PROBE = 4096;
 const PARALLEL_LEAVES = 6;
 const LARGE_LEAF_UNCOMPRESSED_BYTES = 4 * 1024 * 1024;
 const SMALL_PAGE_RANGE = 512 * 1024;
@@ -54,7 +54,7 @@ export class ParquetWindowBudget {
   }
 }
 
-function reader(bytes: Uint8Array): DataReader {
+export function reader(bytes: Uint8Array): DataReader {
   return { view: new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), offset: 0 };
 }
 

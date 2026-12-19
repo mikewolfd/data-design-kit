@@ -60,11 +60,15 @@ export interface RemoteParquetShardInput {
   url: string;
   objectKey?: string;
   byteSize?: number;
+  /** Rows the catalog pins for this file. Lets a read pass over files without opening them. */
+  rowCount?: number;
   sha256?: string;
   footerSha256?: string;
   etag?: string;
   partitionValues?: Record<string, string>;
   liveExternal?: boolean;
+  /** Require one strong ETag across every request for this file. */
+  strongEtag?: boolean;
 }
 
 export interface RemoteReadTelemetry {
@@ -78,6 +82,11 @@ export interface RemoteReadTelemetry {
   pagesPruned: number;
   uncompressedPageBytes?: number;
   shardsRead: number;
+  /** Files passed over by their cataloged row counts. */
+  shardsSkipped?: number;
+  /** How matching rows were found. `keyIndex.notUsed` says why a fitting index was passed over. */
+  accessPath?: 'key-index' | 'scan';
+  keyIndex?: { columns: string[]; rangeRequests: number; bytesFetched: number; notUsed?: string };
 }
 
 export interface RemoteReadOptions extends CatalogReadOptions {
@@ -215,7 +224,7 @@ class ExactTimestampValue {
   ) {}
 }
 
-const EXACT_PARQUET_PARSERS: Partial<ParquetParsers> = {
+export const EXACT_PARQUET_PARSERS: Partial<ParquetParsers> = {
   dateFromDays: (days: number) => new ExactDateDays(days),
   timestampFromMilliseconds: (millis: bigint) => new ExactTimestampValue('ms', BigInt(millis)),
   timestampFromMicroseconds: (micros: bigint) => new ExactTimestampValue('us', BigInt(micros)),
@@ -328,7 +337,7 @@ function buildLosslessReadMetadata(meta: FileMetaData): FileMetaData {
 
 type ComparableValue = bigint | number | string | boolean | Uint8Array | null;
 
-function toExactAndComparable(
+export function toExactAndComparable(
   raw: unknown,
   node: SchemaTree | undefined,
   depth = 0,
@@ -520,7 +529,7 @@ function compareValues(
   return sa < sb ? -1 : sa > sb ? 1 : 0;
 }
 
-function scalarMatchesFilter(
+export function scalarMatchesFilter(
   node: SchemaTree | undefined,
   comp: ComparableValue,
   filter: RemoteFilterSpec,
@@ -623,7 +632,7 @@ function extractStatsComparable(
   return comp === null ? null : comp;
 }
 
-function rowGroupMatchesStats(
+export function rowGroupMatchesStats(
   rg: FileMetaData['row_groups'][number],
   colByName: ReadonlyMap<string, SchemaTree>,
   filters: readonly RemoteFilterSpec[],
@@ -765,7 +774,7 @@ function buildHyparquetFilter(
 
 // --- Bounded HTTP Range Client with ETag / If-Match & Span Caching ---
 
-interface RangeReaderSession {
+export interface RangeReaderSession {
   fileVersion?: string;
   rangeRequests: number;
   bytesFetched: number;
@@ -777,7 +786,7 @@ interface RangeReaderSession {
   asAsyncBuffer(): AsyncBuffer;
 }
 
-async function readWindowRange(
+export async function readWindowRange(
   session: RangeReaderSession, tail: Uint8Array | undefined, start: number, length: number,
 ): Promise<Uint8Array> {
   const bytesBeforeTail = session.fileSize - (tail?.length ?? 0) - start;
@@ -1169,6 +1178,7 @@ export interface CachedParquetFooter {
   metadata: FileMetaData;
   rawMetadata: FileMetaData;
   schemaTree: SchemaTree;
+  rawSchemaTree: SchemaTree;
   footerStart: number;
   footerLen: number;
   footerSha256: string;
@@ -1264,7 +1274,7 @@ function compareMatchedRows(
   return a.rowIdx - b.rowIdx;
 }
 
-interface ByteSpan {
+export interface ByteSpan {
   start: number;
   end: number;
 }
@@ -1273,7 +1283,7 @@ const PREFETCH_GAP_BYTES = 65_536;
 const PREFETCH_MAX_SPAN_BYTES = 8 * 1024 * 1024;
 const PREFETCH_MAX_TOTAL_BYTES = 12 * 1024 * 1024;
 
-function mergeByteSpans(spans: ByteSpan[], maxSpanBytes = PREFETCH_MAX_SPAN_BYTES): ByteSpan[] {
+export function mergeByteSpans(spans: ByteSpan[], maxSpanBytes = PREFETCH_MAX_SPAN_BYTES): ByteSpan[] {
   if (spans.length === 0) return [];
   const sorted = [...spans].sort((a, b) => a.start - b.start || a.end - b.end);
   const merged: ByteSpan[] = [{ ...sorted[0]! }];
@@ -1290,7 +1300,7 @@ function mergeByteSpans(spans: ByteSpan[], maxSpanBytes = PREFETCH_MAX_SPAN_BYTE
   return merged;
 }
 
-async function prefetchRowGroupSpans(
+export async function prefetchRowGroupSpans(
   session: RangeReaderSession,
   rg: FileMetaData['row_groups'][number],
   neededCols: readonly string[],
@@ -1358,12 +1368,8 @@ async function prefetchRowGroupSpans(
   }
 }
 
-export async function queryRemoteParquetShards(options: RemoteReadOptions): Promise<RemoteReadOutput> {
-  if (options.liveFile &&
-      (options.shards.length !== 1 || !options.shards[0]?.liveExternal || options.shards[0].objectKey))
-    fail('invalid_request', 'A file version requires one live HTTP file.');
-  let fileVersion: string | undefined;
-  const telemetry: RemoteReadTelemetry = {
+export function newReadTelemetry(): RemoteReadTelemetry {
+  return {
     rangeRequests: 0,
     bytesFetched: 0,
     fileBytes: 0,
@@ -1374,27 +1380,220 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
     pagesPruned: 0,
     shardsRead: 0,
   };
-  const filters = options.filters ?? [];
-  const sort = options.sort ?? [];
-  const disclosedSet = options.disclosedColumns ? new Set(options.disclosedColumns) : null;
-  const offset = options.offset ?? 0;
+}
 
+/** Report a bounded or interrupted read. Anything else is a real error and is rethrown. */
+export function unfinishedRead(err: unknown, columns: string[], telemetry: RemoteReadTelemetry): RemoteReadOutput {
+  if (!(err instanceof ViewerError) || !['read_interrupted', 'remote_incomplete', 'remote_budget'].includes(err.code))
+    throw err;
+  return {
+    outcome: err.code === 'read_interrupted' ? 'interrupted' : 'incomplete',
+    rows: [],
+    columns,
+    totalMatched: 0,
+    hasMore: false,
+    telemetry,
+    reason: err.message,
+    errorCode: err.code,
+  };
+}
+
+export function ambiguousRead(columns: string[], totalMatched: number, telemetry: RemoteReadTelemetry): RemoteReadOutput {
+  return {
+    outcome: 'ambiguous',
+    rows: [],
+    columns,
+    totalMatched,
+    hasMore: false,
+    telemetry,
+    reason: 'Compound-key point lookup matched multiple rows.',
+  };
+}
+
+export function readBudget(options: RemoteReadOptions): { maxReq: number; maxBytes: number } {
+  const plainSlice = !options.filters?.length && !options.sort?.length;
+  return {
+    maxReq: options.maxRequests ?? (plainSlice || options.pointLookup ? 512 : 256),
+    maxBytes: options.maxBytesFetched ?? (options.pointLookup ? 48 * 1024 * 1024 : 32 * 1024 * 1024),
+  };
+}
+
+export function checkRequestedColumns(options: RemoteReadOptions): void {
+  const disclosedSet = options.disclosedColumns ? new Set(options.disclosedColumns) : null;
   if (options.columns) {
     if (options.columns.length === 0) fail('invalid_request', 'columns cannot be empty.');
     if (disclosedSet && options.columns.some((c) => !disclosedSet.has(c))) {
       fail('disclosure_withheld', 'Requested projection includes undisclosed columns.', 403);
     }
   }
-  for (const f of filters) {
+  for (const f of options.filters ?? []) {
     if (disclosedSet && !disclosedSet.has(f.column)) {
       fail('disclosure_withheld', `Filter column ${f.column} is withheld.`, 403);
     }
   }
-  for (const s of sort) {
+  for (const s of options.sort ?? []) {
     if (disclosedSet && !disclosedSet.has(s.column)) {
       fail('disclosure_withheld', `Sort column ${s.column} is withheld.`, 403);
     }
   }
+}
+
+/** Start one file's session with what is left of the whole read's budget. */
+export function shardSession(
+  shard: RemoteParquetShardInput,
+  options: Pick<RemoteReadOptions, 'objectStore' | 'deadline' | 'signal' | 'allowInsecureHttp' | 'liveFile'>,
+  requestsLeft: number,
+  bytesLeft: number,
+): RangeReaderSession {
+  const byteSize = shard.liveExternal ? undefined : shard.byteSize;
+  const etag = shard.liveExternal ? undefined : shard.etag;
+  const maxRequests = Math.max(1, requestsLeft);
+  const maxBytes = Math.max(1, bytesLeft);
+  return shard.objectKey && options.objectStore
+    ? new ObjectStoreRangeSession(
+        options.objectStore, shard.objectKey, byteSize, etag, maxRequests, maxBytes, options.deadline, options.signal,
+      )
+    : new HttpRangeSession(
+        shard.url, byteSize, etag, maxRequests, maxBytes, options.deadline, options.signal,
+        options.allowInsecureHttp ?? false,
+        // The live-file rule is the one needed here: a strong ETag, then If-Match on every later range.
+        options.liveFile ?? (shard.strongEtag ? {} : undefined),
+      );
+}
+
+/** Read and verify one file's footer, or reuse the cached one for the same pinned version. */
+export async function openShard(
+  session: RangeReaderSession,
+  shard: RemoteParquetShardInput,
+  telemetry: RemoteReadTelemetry,
+): Promise<{ footer: CachedParquetFooter; tailBuf?: Uint8Array }> {
+  const expectedFooterSha256 = shard.liveExternal ? undefined : shard.footerSha256;
+  const cacheLookupKey = shard.objectKey ? `r2:${shard.objectKey}` : shard.url;
+  let tailBuf: Uint8Array | undefined;
+  let footer: CachedParquetFooter | undefined;
+  if (shard.liveExternal) {
+    // Run live HEAD (+ tail range) first so upstream edits invalidate stale cached footers.
+    ({ tailBuf } = await session.initTail());
+    footer = session.etag ? getCachedParquetFooter(cacheLookupKey, session.etag, session.fileSize) : undefined;
+  } else {
+    const latest = latestEtagByUrl.get(cacheLookupKey);
+    const byteSize = shard.byteSize ?? latest?.byteSize;
+    footer = byteSize === undefined ? undefined
+      : getCachedParquetFooter(cacheLookupKey, shard.etag ? normalizeEtag(shard.etag) : latest?.etag ?? '', byteSize);
+  }
+
+  if (footer) {
+    verifyFooterPin(expectedFooterSha256, footer.footerSha256, footer.footerTrailerSha256);
+    session.fileSize = footer.fileSize;
+    if (shard.liveExternal || !shard.etag) session.etag = footer.etag;
+    telemetry.shardsRead++;
+    telemetry.fileBytes += footer.fileSize;
+    telemetry.rowGroupsTotal += footer.metadata.row_groups.length;
+    return { footer, tailBuf };
+  }
+  if (!tailBuf) {
+    ({ tailBuf } = await session.initTail());
+  }
+  telemetry.fileBytes += session.fileSize;
+  if (asciiDecoder.decode(tailBuf.subarray(tailBuf.length - 4)) !== 'PAR1') {
+    throw new ViewerError('remote_incomplete', 'Remote file is missing Parquet PAR1 trailer.', 409);
+  }
+  const footerLen = readUint32LE(tailBuf, tailBuf.length - 8);
+  const footerStart = session.fileSize - 8 - footerLen;
+  if (footerLen <= 0 || footerStart < 4) {
+    throw new ViewerError('remote_incomplete', 'Remote Parquet footer length is invalid.', 409);
+  }
+  const footerBytes = footerLen + 8;
+  let footerAndTrailer = tailBuf.subarray(Math.max(0, tailBuf.length - footerBytes));
+  if (footerBytes > tailBuf.length) {
+    const prefix = await session.readRange(footerStart, footerBytes - tailBuf.length, false);
+    footerAndTrailer = new Uint8Array(footerBytes);
+    footerAndTrailer.set(prefix);
+    footerAndTrailer.set(tailBuf, prefix.length);
+  }
+  const footerOnlySha = await sha256HexWeb(footerAndTrailer.subarray(0, footerLen));
+  const footerTrailerSha = await sha256HexWeb(footerAndTrailer);
+  verifyFooterPin(expectedFooterSha256, footerOnlySha, footerTrailerSha);
+
+  const metadata = parquetMetadata(footerAndTrailer, { parsers: EXACT_PARQUET_PARSERS });
+  const rawMetadata = buildLosslessReadMetadata(metadata);
+  const schemaTree = parquetSchema(metadata);
+  telemetry.shardsRead++;
+  telemetry.rowGroupsTotal += metadata.row_groups.length;
+  footer = {
+    metadata,
+    rawMetadata,
+    schemaTree,
+    rawSchemaTree: rawMetadata === metadata ? schemaTree : parquetSchema(rawMetadata),
+    footerStart,
+    footerLen,
+    footerSha256: footerOnlySha,
+    footerTrailerSha256: footerTrailerSha,
+    fileSize: session.fileSize,
+    etag: session.etag,
+  };
+  if (!shard.liveExternal || session.etag) {
+    setCachedParquetFooter(cacheLookupKey, session.etag, session.fileSize, footer);
+  }
+  return { footer, tailBuf };
+}
+
+/** Resolve one file's physical and partition columns, refusing unknown or undisclosed predicates. */
+export function shardColumns(
+  { schemaTree }: CachedParquetFooter,
+  shard: RemoteParquetShardInput,
+  options: Pick<RemoteReadOptions, 'columns' | 'disclosedColumns' | 'allowedPaths' | 'filters' | 'sort'>,
+): { colByName: Map<string, SchemaTree>; partitionMap: Map<string, string>; projCols: string[] } {
+  const { filters = [], sort = [] } = options;
+  const topChildren = schemaTree.children;
+  const colByName = new Map<string, SchemaTree>(
+    topChildren.map((child) => [child.element.name, child]),
+  );
+  const partitionEntries = shard.partitionValues
+    ? Object.entries(shard.partitionValues).filter(([, v]) => typeof v === 'string')
+    : [];
+  const partitionMap = new Map<string, string>(partitionEntries);
+  const physicalCols = topChildren.map((child) => child.element.name);
+  const partitionOnlyCols = [...partitionMap.keys()].filter((col) => !colByName.has(col));
+  const allCols = [...physicalCols, ...partitionOnlyCols];
+  const hasColumn = (col: string) => colByName.has(col) || partitionMap.has(col);
+  const projCols = options.columns
+    ? [...new Set(options.columns)]
+    : options.disclosedColumns
+      ? [...options.disclosedColumns]
+      : allCols;
+
+  for (const c of projCols) {
+    if (!hasColumn(c)) fail('unknown_column', `Unknown Parquet column ${c}.`, 400);
+  }
+  for (const f of filters) {
+    if (!hasColumn(f.column)) fail('unknown_column', `Unknown filter column ${f.column}.`, 400);
+  }
+  for (const s of sort) {
+    if (!hasColumn(s.column)) fail('unknown_column', `Unknown sort column ${s.column}.`, 400);
+  }
+  for (const { column } of [...filters, ...sort]) {
+    const node = colByName.get(column);
+    const kind = node ? parquetColumnKind(node) : 'scalar'; // Catalog partition values are strings.
+    if (options.allowedPaths && columnUse(options.allowedPaths, column, kind) !== 'whole') {
+      fail('disclosure_refused', 'Filter and sort columns require a fully disclosed value.', 403);
+    }
+    if (kind !== 'scalar') fail('invalid_filter', 'Filter and sort columns must be scalar.', 400);
+  }
+  return { colByName, partitionMap, projCols };
+}
+
+export async function queryRemoteParquetShards(options: RemoteReadOptions): Promise<RemoteReadOutput> {
+  if (options.liveFile &&
+      (options.shards.length !== 1 || !options.shards[0]?.liveExternal || options.shards[0].objectKey))
+    fail('invalid_request', 'A file version requires one live HTTP file.');
+  let fileVersion: string | undefined;
+  const telemetry = newReadTelemetry();
+  const filters = options.filters ?? [];
+  const sort = options.sort ?? [];
+  const offset = options.offset ?? 0;
+
+  checkRequestedColumns(options);
 
   const matched: MatchedShardRow[] = [];
   let outputColumns: string[] | undefined;
@@ -1414,158 +1613,26 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
     }
   };
 
-  const maxReq = options.maxRequests ?? (unfilteredSliceMode || options.pointLookup ? 512 : 256);
-  const maxBytes = options.maxBytesFetched ?? (options.pointLookup ? 48 * 1024 * 1024 : 32 * 1024 * 1024);
+  const { maxReq, maxBytes } = readBudget(options);
   let activeSession: RangeReaderSession | undefined;
 
   try {
     for (let shardIdx = 0; shardIdx < options.shards.length; shardIdx++) {
       const shard = options.shards[shardIdx]!;
-      const isLiveExternal = shard.liveExternal === true;
-      const expectedByteSize = isLiveExternal ? undefined : shard.byteSize;
-      const expectedEtag = isLiveExternal ? undefined : shard.etag;
-      const expectedFooterSha256 = isLiveExternal ? undefined : shard.footerSha256;
-
-      const session: RangeReaderSession =
-        shard.objectKey && options.objectStore
-          ? new ObjectStoreRangeSession(
-              options.objectStore,
-              shard.objectKey,
-              expectedByteSize,
-              expectedEtag,
-              Math.max(1, maxReq - telemetry.rangeRequests),
-              Math.max(1, maxBytes - telemetry.bytesFetched),
-              options.deadline,
-              options.signal,
-            )
-          : new HttpRangeSession(
-              shard.url,
-              expectedByteSize,
-              expectedEtag,
-              Math.max(1, maxReq - telemetry.rangeRequests),
-              Math.max(1, maxBytes - telemetry.bytesFetched),
-              options.deadline,
-              options.signal,
-              options.allowInsecureHttp ?? false,
-              options.liveFile,
-            );
+      if (unfilteredSliceMode && shard.rowCount !== undefined && shardIdx + 1 < options.shards.length &&
+          skippedBeforeWindow + shard.rowCount <= offset) {
+        skippedBeforeWindow += shard.rowCount;
+        totalMatchedSoFar += shard.rowCount;
+        telemetry.shardsSkipped = (telemetry.shardsSkipped ?? 0) + 1;
+        continue;
+      }
+      const session = shardSession(shard, options, maxReq - telemetry.rangeRequests, maxBytes - telemetry.bytesFetched);
       activeSession = session;
-
-      const cacheLookupKey = shard.objectKey ? `r2:${shard.objectKey}` : shard.url;
-      let tailBuf: Uint8Array | undefined;
-      let cachedFooter: CachedParquetFooter | undefined;
-      if (isLiveExternal) {
-        // Run live HEAD (+ tail range) first so upstream edits invalidate stale cached footers.
-        ({ tailBuf } = await session.initTail());
-        fileVersion = session.fileVersion;
-        cachedFooter = session.etag
-          ? getCachedParquetFooter(cacheLookupKey, session.etag, session.fileSize)
-          : undefined;
-      } else {
-        const candidateEtag = shard.etag
-          ? normalizeEtag(shard.etag)
-          : latestEtagByUrl.get(cacheLookupKey)?.etag ?? '';
-        const candidateByteSize = shard.byteSize ?? latestEtagByUrl.get(cacheLookupKey)?.byteSize;
-        cachedFooter =
-          candidateByteSize !== undefined
-            ? getCachedParquetFooter(cacheLookupKey, candidateEtag, candidateByteSize)
-            : undefined;
-      }
-
-      if (cachedFooter) {
-        verifyFooterPin(
-          expectedFooterSha256,
-          cachedFooter.footerSha256,
-          cachedFooter.footerTrailerSha256,
-        );
-        session.fileSize = cachedFooter.fileSize;
-        if (!expectedEtag) session.etag = cachedFooter.etag;
-        telemetry.fileBytes += cachedFooter.fileSize;
-        telemetry.shardsRead++;
-        telemetry.rowGroupsTotal += cachedFooter.metadata.row_groups.length;
-      } else {
-        if (!tailBuf) {
-          ({ tailBuf } = await session.initTail());
-        }
-        telemetry.fileBytes += session.fileSize;
-        if (asciiDecoder.decode(tailBuf.subarray(tailBuf.length - 4)) !== 'PAR1') {
-          throw new ViewerError('remote_incomplete', 'Remote file is missing Parquet PAR1 trailer.', 409);
-        }
-        const footerLen = readUint32LE(tailBuf, tailBuf.length - 8);
-        const footerStart = session.fileSize - 8 - footerLen;
-        if (footerLen <= 0 || footerStart < 4) {
-          throw new ViewerError('remote_incomplete', 'Remote Parquet footer length is invalid.', 409);
-        }
-        const footerBytes = footerLen + 8;
-        let footerAndTrailer = tailBuf.subarray(Math.max(0, tailBuf.length - footerBytes));
-        if (footerBytes > tailBuf.length) {
-          const prefix = await session.readRange(footerStart, footerBytes - tailBuf.length, false);
-          footerAndTrailer = new Uint8Array(footerBytes);
-          footerAndTrailer.set(prefix);
-          footerAndTrailer.set(tailBuf, prefix.length);
-        }
-        const footerOnlySha = await sha256HexWeb(footerAndTrailer.subarray(0, footerLen));
-        const footerTrailerSha = await sha256HexWeb(footerAndTrailer);
-        verifyFooterPin(expectedFooterSha256, footerOnlySha, footerTrailerSha);
-
-        const metadata = parquetMetadata(footerAndTrailer, { parsers: EXACT_PARQUET_PARSERS });
-        const rawMetadata = buildLosslessReadMetadata(metadata);
-        const schemaTree = parquetSchema(metadata);
-        telemetry.shardsRead++;
-        telemetry.rowGroupsTotal += metadata.row_groups.length;
-
-        cachedFooter = {
-          metadata,
-          rawMetadata,
-          schemaTree,
-          footerStart,
-          footerLen,
-          footerSha256: footerOnlySha,
-          footerTrailerSha256: footerTrailerSha,
-          fileSize: session.fileSize,
-          etag: session.etag,
-        };
-        if (!isLiveExternal || session.etag) {
-          setCachedParquetFooter(cacheLookupKey, session.etag, session.fileSize, cachedFooter);
-        }
-      }
-
-      const { metadata, rawMetadata, schemaTree } = cachedFooter;
-      const topChildren = schemaTree.children;
-      const colByName = new Map<string, SchemaTree>(
-        topChildren.map((child) => [child.element.name, child]),
-      );
-      const partitionEntries = shard.partitionValues
-        ? Object.entries(shard.partitionValues).filter(([, v]) => typeof v === 'string')
-        : [];
-      const partitionMap = new Map<string, string>(partitionEntries);
-      const physicalCols = topChildren.map((child) => child.element.name);
-      const partitionOnlyCols = [...partitionMap.keys()].filter((col) => !colByName.has(col));
-      const allCols = [...physicalCols, ...partitionOnlyCols];
-      const hasColumn = (col: string) => colByName.has(col) || partitionMap.has(col);
-      const projCols = options.columns
-        ? [...new Set(options.columns)]
-        : options.disclosedColumns
-          ? [...options.disclosedColumns]
-          : allCols;
-
-      for (const c of projCols) {
-        if (!hasColumn(c)) fail('unknown_column', `Unknown Parquet column ${c}.`, 400);
-      }
-      for (const f of filters) {
-        if (!hasColumn(f.column)) fail('unknown_column', `Unknown filter column ${f.column}.`, 400);
-      }
-      for (const s of sort) {
-        if (!hasColumn(s.column)) fail('unknown_column', `Unknown sort column ${s.column}.`, 400);
-      }
-      for (const { column } of [...filters, ...sort]) {
-        const node = colByName.get(column);
-        const kind = node ? parquetColumnKind(node) : 'scalar'; // Catalog partition values are strings.
-        if (options.allowedPaths && columnUse(options.allowedPaths, column, kind) !== 'whole') {
-          fail('disclosure_refused', 'Filter and sort columns require a fully disclosed value.', 403);
-        }
-        if (kind !== 'scalar') fail('invalid_filter', 'Filter and sort columns must be scalar.', 400);
-      }
+      const opened = await openShard(session, shard, telemetry);
+      if (shard.liveExternal) fileVersion = session.fileVersion;
+      const { footer: cachedFooter, tailBuf } = opened;
+      const { metadata, rawMetadata, rawSchemaTree } = cachedFooter;
+      const { colByName, partitionMap, projCols } = shardColumns(cachedFooter, shard, options);
       if (!outputColumns) outputColumns = projCols;
 
       // Partition labels are usable only when the footer confirms there is no physical column.
@@ -1589,7 +1656,6 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
         !unfilteredSliceMode && !sortedMode && filters.length > 0 && physicalFilterCols.length > 0 && physicalExtraCols.length > 0;
       const pushdownFilter = buildHyparquetFilter(filters, colByName);
       const asyncBuf = session.asAsyncBuffer();
-      const rawSchemaTree = rawMetadata === metadata ? schemaTree : parquetSchema(rawMetadata);
 
       if (lateMaterialize) {
         type CandidateRg = {
@@ -1859,7 +1925,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
         } else if (unfilteredSliceMode) {
           rawRows = await readParquetWindow(
             (start, length) => readWindowRange(session, tailBuf, start, length),
-            rg, rawMetadata === metadata ? schemaTree : parquetSchema(rawMetadata),
+            rg, rawSchemaTree,
             physicalNeededCols, startLocalIdx, effectiveRowEnd - rgRowStart,
             EXACT_PARQUET_PARSERS, windowBudget,
             () => maxBytes - telemetry.bytesFetched - session.bytesFetched,
@@ -1989,38 +2055,11 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
       telemetry.bytesFetched += activeSession.bytesFetched;
       activeSession = undefined;
     }
-    if (
-      err instanceof ViewerError &&
-      (err.code === 'read_interrupted' ||
-        err.code === 'remote_incomplete' ||
-        err.code === 'remote_budget')
-    ) {
-      const outcome = err.code === 'read_interrupted' ? 'interrupted' : 'incomplete';
-      return {
-        outcome,
-        rows: [],
-        columns: outputColumns ?? [...(options.columns ?? [])],
-        totalMatched: 0,
-        hasMore: false,
-        telemetry,
-        reason: err.message,
-        errorCode: err.code,
-      };
-    }
-    throw err;
+    return unfinishedRead(err, outputColumns ?? [...(options.columns ?? [])], telemetry);
   }
 
-  if (options.pointLookup && totalMatchedSoFar > 1) {
-    return {
-      outcome: 'ambiguous',
-      rows: [],
-      columns: outputColumns ?? [],
-      totalMatched: totalMatchedSoFar,
-      hasMore: false,
-      telemetry,
-      reason: 'Compound-key point lookup matched multiple rows.',
-    };
-  }
+  if (options.pointLookup && totalMatchedSoFar > 1)
+    return ambiguousRead(outputColumns ?? [], totalMatchedSoFar, telemetry);
 
   let rows: ExactObject[];
   let hasMore: boolean;
