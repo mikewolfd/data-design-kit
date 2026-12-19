@@ -1,7 +1,7 @@
 import type { APIRoute } from 'astro';
 import { resolveRequestContainer } from '../../server/container';
 import { json, withApi } from '../../server/http';
-import { fail, loadCrossStackOntologyData, resultBudget } from '../../server/shared';
+import { fail, loadCrossStackOntologyData, ontologyResultBudget } from '../../server/shared';
 
 export const GET: APIRoute = ({ url, locals, request }) =>
   withApi(async () => {
@@ -31,7 +31,7 @@ export const GET: APIRoute = ({ url, locals, request }) =>
 
     if (allFailed) {
       return json(
-        resultBudget({
+        ontologyResultBudget({
           error: {
             code: 'ontology_unavailable',
             message: 'All catalog snapshots failed to load for ontology aggregation.',
@@ -42,5 +42,5 @@ export const GET: APIRoute = ({ url, locals, request }) =>
       );
     }
 
-    return json(resultBudget({ status: 'ok', ...result, unavailable }));
+    return json(ontologyResultBudget({ status: 'ok', ...result, unavailable }));
   });
