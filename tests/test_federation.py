@@ -1,7 +1,6 @@
 """Offline conformance for DDK-CATALOG-015 static discovery and conditional publication."""
 
 from hashlib import sha256
-from io import BytesIO
 import json
 from pathlib import Path
 
@@ -18,6 +17,7 @@ from ddk.federation_publish import link_member, publish_federation
 from ddk.platform import LocalFilesystemStorageAdapter
 from ddk.publication import (ExpectedPointer, ExternalParquetObjectSpec, ExternalTableSpec, RemoteDestination,
                              build_external_generation_bundle)
+from range_fixture import RangeFiles, serve
 
 
 BASE = "https://data.example.org/"
@@ -25,8 +25,8 @@ URL = BASE + "federation/current.json"
 
 
 @pytest.fixture
-def federation(tmp_path):
-    """Two real public catalogs, each with a tiny Parquet file and a distinct identity."""
+def federation(tmp_path, request):
+    """Two real public catalogs, each with a tiny Parquet file and a distinct identity. A parameter names live ones."""
     store = LocalFilesystemStorageAdapter(tmp_path / "store")
     members, peers = {}, {}
     for name in ("authors", "works"):
@@ -43,10 +43,12 @@ def federation(tmp_path):
                         "properties": [{"name": f, "logicalType": "string", "physicalType": "string",
                                         "required": True} for f in ("code", "kind")]}],
         }
-        file = ExternalParquetObjectSpec(table_name=name, remote_key=key, sha256=sha256(data).hexdigest(),
-                                         size=len(data), rows=2)
+        live = name in getattr(request, "param", ())
+        pins = {} if live else {"sha256": sha256(data).hexdigest(), "size": len(data), "rows": 2}
+        file = ExternalParquetObjectSpec(table_name=name, remote_key=key, **pins)
         bundle = build_external_generation_bundle(
-            tables=[ExternalTableSpec(table_name=name, contract=contract, members=(file,))],
+            tables=[ExternalTableSpec(table_name=name, contract=contract, members=(file,),
+                                      source_mode="live_external" if live else "pinned")],
             destination=RemoteDestination(owned_prefix="s3://bucket/" + name,
                                           release_prefix=name + "/releases", pointer_key=name + "/current.json",
                                           properties={"public_base_url": BASE.rstrip("/")}),
@@ -199,6 +201,16 @@ def test_file_list_preserves_hashes_and_virtual_keys(tmp_path):
     live = _files(rep, {"sourceMode": "live_external"}, grants)
     assert live["observedByteSize"] == rep["byteSize"] and "byteSize" not in live
     assert live["members"] == [{"path": m["path"], "observedByteSize": m["byteSize"]} for m in members]
+    # A reader of selected columns cannot hash the file, so keep the pins that it can compare.
+    footed = {**rep, "members": [{**m, "footerSha256": "f" * 64} for m in members]}
+    tags = {"sha256": "0" * 64, "memberEtags": {members[1]["path"]: "tag"}}
+    first, second = _files(footed, tags, grants)["members"]
+    assert first == {**pinned["members"][0], "footerSha256": "f" * 64}
+    assert second == {**pinned["members"][1], "footerSha256": "f" * 64, "etag": "tag"}
+    single = {"location": BASE + "one.parquet", "byteSize": 9, "footerSha256": "f" * 64}
+    assert _files(single, {"sha256": "0" * 64, "etag": "tag"}, grants) == {**single, "sha256": "0" * 64, "etag": "tag"}
+    assert _files(single, {"sourceMode": "live_external", "etag": "tag"}, grants) == {
+        "sourceMode": "live_external", "observedByteSize": 9, "location": BASE + "one.parquet"}
     with pytest.raises(ValueError, match="repeated"):
         _files({"members": members * 2}, {}, grants)
     with pytest.raises(ValueError, match="file path"):
@@ -249,12 +261,8 @@ def test_index_sources_require_pins_and_exact_grants(federation):
 
 
 def refresh_federation(profile, output, *, fetch, storage=None):
-    class Files:
-        def open(self, source):
-            response = BytesIO(fetch(source["location"]))
-            response.status = 200
-            return response
-    return _refresh_federation(profile, output, fetch=fetch, storage=storage, public_files=Files())
+    with serve(fetch) as files:
+        return _refresh_federation(profile, output, fetch=fetch, storage=storage, public_files=files)
 
 
 def _published(federation):
@@ -277,6 +285,9 @@ def test_refresh_resolves_actual_pins_runs_both_directions_then_skips_unchanged(
     checked = refresh_federation(profile, tmp_path / "dry", fetch=fetch)
     assert checked["status"] == "checked" and checked["records"]["bidirectional"] == ["urn:test:wrote"]
     assert checked["records"]["exampleHops"] == 1
+    assert checked["records"]["links"] == {"urn:test:wrote": {
+        "sourceKeys": 1, "targetKeys": 1, "sharedKeys": 1, "maxSourceRowsPerKey": 1, "maxTargetRowsPerKey": 2}}
+    assert "not a digest check" in checked["records"]["integrity"]
     assert json.loads((tmp_path / "dry/resolved.json").read_bytes())["catalogs"]["authors"]["lockSha256"] == lock
     assert fetch(URL) == before
     published = refresh_federation(profile, tmp_path / "new", fetch=fetch, storage=store)
@@ -320,12 +331,31 @@ def test_refresh_rejects_redirected_manifest_bad_file_and_changed_join(federatio
         refresh_federation(profile, tmp_path / "bad", storage=store,
                            fetch=lambda u: json.dumps(doc).encode() if u == pointer else fetch(u))
     profile["title"] = "Candidate"
-    with pytest.raises(ValueError, match="Parquet digest"):
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
         refresh_federation(profile, tmp_path / "bad", storage=store,
                            fetch=lambda u: bytes(len(fetch(u))) if u.endswith(".parquet") else fetch(u))
     profile["relationships"][0]["source"]["when"]["equals"] = "firm"
     with pytest.raises(ValueError, match="changed joins"):
         refresh_federation(profile, tmp_path / "bad", storage=store, fetch=fetch)
+    assert fetch(URL) == prior
+
+
+@pytest.mark.parametrize("federation", [("works",)], indirect=True)
+def test_refresh_rejects_a_live_file_replaced_after_its_columns_were_read(federation, tmp_path, monkeypatch):
+    profile, store, fetch = _published(federation)
+    prior, key = fetch(URL), "works/data.parquet"
+    profile["title"] = "Candidate"
+    checked = refresh_federation(profile, tmp_path / "steady", fetch=fetch)
+    assert list(checked["records"]["liveObservations"]) == [BASE + key]
+    original, newer = RangeFiles.head, pa.BufferOutputStream()
+    pq.write_table(pa.table({"code": ["A"], "kind": ["person"]}), newer)
+
+    def replaced(files, url):
+        store.put_bytes(key, newer.getvalue().to_pybytes())
+        return original(files, url)
+    monkeypatch.setattr(RangeFiles, "head", replaced)
+    with pytest.raises(ValueError, match="Live file changed for " + BASE + key):
+        refresh_federation(profile, tmp_path / "raced", storage=store, fetch=fetch)
     assert fetch(URL) == prior
 
 

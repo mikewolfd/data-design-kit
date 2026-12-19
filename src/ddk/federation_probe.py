@@ -1,50 +1,168 @@
 """Run the federation's joins against only approved public Parquet files."""
 
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Lock
+import time
 from urllib.parse import urlsplit
 
-from .federation import _https, _parquet, _query, _require
-from .indexed_view import _capture, _pin
+from .catalog_access import TransientReadError, _strong_etags_match
+from .catalog_query import compute_parquet_footer_sha256
+from .federation import _clauses, _https, _name, _parquet, _query, _require, _value
 from .publication import _safe_rel_path
+
+INTEGRITY = (
+    "Record checks read only the key and condition columns. Each pinned file had its pinned byte size, and every file "
+    "kept one strong ETag for the whole read. This is not a digest check: the SHA-256 of a whole file cannot be "
+    "computed from part of it, so different bytes of the same size at the same URL would go unnoticed. 'checked' lists "
+    "the catalog pins compared for each file. It includes sha256 only where the file was small enough to read in full."
+)
+_MAX_KEY_BYTES = 1 << 30
+_MAX_REQUESTS = 8192
+_BATCH_ROWS = 1 << 18
+_RETRY_SECONDS = 1
+_PINS = {"byteSize", "sha256", "footerSha256", "etag"}
 
 
 def _origin(url):
     return urlsplit(_https(url)).netloc
 
 
-def _tables(graph, indices, profile, files, root):
+def _sources(graph, sides, profile):
+    """List each file once, with every pin any catalog gives it and the columns to fetch."""
     allowed = {_origin(v["current"]) for v in profile["catalogs"].values()}
     allowed.update(_origin(url) for url in profile.get("parquetOrigins", []))
-    sources = {}
-    for i in indices:
-        node = graph["nodes"][i]
+    sources, columns = {}, {}
+    for side in sides:
+        node = graph["nodes"][side["node"]]
+        fields = {*side["fields"], *(test["field"] for test in _clauses(side.get("when", {"all": []})))}
         for obj in node.get("members", [node]):
             url = obj.get("path") or obj["location"]
             _require(_origin(url) in allowed, f"Unregistered Parquet origin for {url}")
-            source = {"location": url, **{k: obj[k] for k in ("byteSize", "sha256") if k in obj}}
-            _require("sha256" in source or node.get("sourceMode") == "live_external", f"Missing file digest for {url}")
-            _require(sources.setdefault(url, source) == source, f"Inconsistent file pins for {url}")
-    _require(len(sources) <= 4096, "Too many record probe files")
-    pinned = _pin(sources, files, 128 << 20)
-    _require(sum(s.get("byteSize", 128 << 20) for s in pinned.values()) <= 2 << 30,
-             "Record probes exceeded their byte budget")
+            live = node.get("sourceMode") == "live_external"
+            _require(live or ("sha256" in obj and type(obj.get("byteSize")) is int),
+                     f"Missing file digest or size for {url}")
+            pins = sources.setdefault(url, {"location": url, "live": False})
+            pins["live"] |= live  # One catalog can pin a file that another declares live.
+            for pin in _PINS & obj.keys():
+                known = pins.setdefault(pin, obj[pin])
+                _require(known == obj[pin] or (pin == "etag" and _strong_etags_match(known, obj[pin])),
+                         f"Inconsistent {pin} for {url}")
+            # A partition column that exists only in the path needs no bytes.
+            columns.setdefault(url, set()).update(fields - node.get("hiveTypes", {}).keys())
+    return sources, columns
+
+
+def _project(files, source, columns, path, plan, limits):
+    """Copy only these columns into a small local file, and report which pins the read compared."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    url = source["location"]
+    with files.ranges(source, **limits) as reader:
+        # The first read covers a small file completely, so the reader has already compared its digest.
+        whole = reader.size <= reader.tail_preload_bytes
+        if "footerSha256" in source:
+            _require(compute_parquet_footer_sha256(reader, reader.size) == source["footerSha256"],
+                     f"Parquet footer digest mismatch for {url}")
+            reader.seek(0)
+        parquet = pq.ParquetFile(reader, page_checksum_verification=True)
+        meta = parquet.metadata
+        schema = pa.schema([field for field in parquet.schema_arrow if field.name in columns])
+        _require(set(schema.names) == columns, f"Missing key columns {sorted(columns - set(schema.names))} in {url}")
+        positions = [i for i in range(meta.num_columns) if meta.schema.column(i).path.split(".")[0] in columns]
+        plan(url, [meta.row_group(g).column(i).total_compressed_size
+                   for g in range(meta.num_row_groups) for i in positions])
+        if columns:
+            with pq.ParquetWriter(path, schema) as writer:
+                for group in range(meta.num_row_groups):  # One iterator for all groups would hold every byte read.
+                    for batch in parquet.iter_batches(_BATCH_ROWS, row_groups=[group], columns=schema.names):
+                        writer.write_batch(batch)
+                    reader.forget()
+        else:  # Every column comes from the path. Keep the row count.
+            pq.write_table(pa.table({"rows": pa.nulls(meta.num_rows, pa.int8())}), path)
+        checked = sorted(pin for pin in _PINS & source.keys() if pin != "sha256" or whole)
+        return {"etag": reader.head_etag, "byteSize": reader.size, "checked": checked}
+
+
+def _tables(graph, sides, profile, files, root):
+    sources, columns = _sources(graph, sides, profile)
     # Keep the Hive partition directories while isolating every file.
-    paths = {url: root / str(i) / _safe_rel_path(urlsplit(url).path[1:]) for i, url in enumerate(pinned)}
+    paths = {url: root / str(i) / _safe_rel_path(urlsplit(url).path[1:]) for i, url in enumerate(sources)}
+    plans, reads, lock = {}, Counter(files=len(sources), repeatedFiles=0), Lock()
 
-    def capture(url):
-        path = paths[url]
-        path.parent.mkdir(parents=True, exist_ok=True)
-        return _capture(files, pinned[url], path, 128 << 20)
+    def plan(url, sizes):
+        """Charge each file once for its HEAD, its footer and its column ranges, even if its read is repeated."""
+        charge = Counter(keyColumnBytes=sum(sizes), plannedRequests=2 + len(sizes))
+        with lock:
+            reads.subtract(plans.get(url, {}))
+            reads.update(charge)
+            plans[url] = charge
+            _require(reads["keyColumnBytes"] <= _MAX_KEY_BYTES and reads["plannedRequests"] <= _MAX_REQUESTS,
+                     "Record probes exceeded their key column budget")
 
+    def project(url):
+        usage = {"rangeRequests": 0, "bytesFetched": 0}
+        limits = dict(max_requests=_MAX_REQUESTS, max_bytes_fetched=_MAX_KEY_BYTES, telemetry=usage)
+        paths[url].parent.mkdir(parents=True, exist_ok=True)
+        source, repeated = sources[url], 0
+        try:
+            result = _project(files, source, columns[url], paths[url], plan, limits)
+        except TransientReadError as exc:
+            # Start again once. The version already seen still holds, so a replaced file cannot pass.
+            repeated = 1
+            time.sleep(_RETRY_SECONDS)
+            held = {**source, "etag": exc.etag} if exc.etag else source
+            result = _project(files, held, columns[url], paths[url], plan, limits)
+            result["checked"] = [pin for pin in result["checked"] if pin in source]
+        with lock:
+            reads.update(repeatedFiles=repeated, requests=usage["rangeRequests"], bytesFetched=usage["bytesFetched"])
+        return result
+
+    for url in sources:
+        plan(url, [])
     with ThreadPoolExecutor(max_workers=4) as pool:
-        live = {url: {"etag": pinned[url]["etag"], "sha256": digest}
-                for url, digest in zip(pinned, pool.map(capture, pinned)) if "etag" in pinned[url]}
+        seen = dict(zip(sources, pool.map(project, sources)))
+    del reads["plannedRequests"]
+    tables = {side["node"]: _parquet(graph["nodes"][side["node"]], lambda url: str(paths[url])) for side in sides}
+    return tables, {
+        "integrity": INTEGRITY, "reads": dict(reads),
+        "liveObservations": {url: item for url, item in seen.items() if sources[url]["live"]},
+        "pinnedObservations": {url: item for url, item in seen.items() if not sources[url]["live"]},
+    }
 
-    def local(url):
-        return str(paths[url])
-    return {i: _parquet(graph["nodes"][i], local) for i in indices}, live
+
+def _key_rows(tables, side):
+    """Select the keys k0, k1... from the rows that can join: no null key, and every condition met."""
+    fields = [_name(field) for field in side["fields"]]
+    tests = [f"{field} IS NOT NULL" for field in fields]
+    tests += [f"{_name(t['field'])} = {_value(t['equals'])}" for t in _clauses(side.get("when", {"all": []}))]
+    keys = ", ".join(f"{field} AS k{i}" for i, field in enumerate(fields))
+    return f"SELECT {keys} FROM {tables[side['node']]} WHERE {' AND '.join(tests)}"
+
+
+def _key_counts(db, rows):
+    """Count distinct keys and the most rows that hold one."""
+    keys = ", ".join(db.sql(rows).columns)
+    return db.execute(f"SELECT count(*), coalesce(max(n), 0) FROM "
+                      f"(SELECT count(*) AS n FROM ({rows}) GROUP BY {keys})").fetchone()
+
+
+def _overlap(db, counts, source, target, iri):
+    """Compare the two sides of one link by distinct key."""
+    sides = [db.sql(rows) for rows in (source, target)]
+    # DuckDB would silently cast '007' to 7 and report a match that the text does not support.
+    text = [[kind.id == "varchar" for kind in side.types] for side in sides]
+    _require(text[0] == text[1], f"Text and numeric keys cannot be joined for {iri}")
+    (source_keys, source_rows), (target_keys, target_rows) = counts(source), counts(target)
+    fewer, more = (source, target) if source_keys <= target_keys else (target, source)
+    shared, = db.execute(f"SELECT count(*) FROM (SELECT DISTINCT * FROM ({fewer})) a "
+                         f"SEMI JOIN ({more}) b USING ({', '.join(sides[0].columns)})").fetchone()
+    return {"sourceKeys": source_keys, "targetKeys": target_keys, "sharedKeys": shared,
+            "maxSourceRowsPerKey": source_rows, "maxTargetRowsPerKey": target_rows}
 
 
 def probe_records(graph, profile, files):
@@ -68,27 +186,31 @@ def probe_records(graph, profile, files):
         edge = edges[hop["id"]]
         a, b = edge["source"], edge["target"]
         steps.append((a, b, edge["nulls"]) if hop["direction"] == "forward" else (b, a, edge["nulls"]))
-    indices = sorted({side["node"] for a, b, _ in [*checks.values(), *steps] for side in (a, b)})
-    config = {"threads": 2, "memory_limit": "512MB", "autoload_known_extensions": False,
-              "autoinstall_known_extensions": False}
-    with TemporaryDirectory() as tmp, duckdb.connect(config=config) as db:
-        tables, live = _tables(graph, indices, profile, files, Path(tmp))
+    sides = [side for a, b, _ in [*checks.values(), *steps] for side in (a, b)]
+    links = {}
+    with TemporaryDirectory() as tmp:
+        config = {"threads": 2, "memory_limit": "512MB", "autoload_known_extensions": False,
+                  "autoinstall_known_extensions": False, "temp_directory": str(Path(tmp, "spill"))}
+        tables, evidence = _tables(graph, sides, profile, files, Path(tmp))
         try:
-            for iri, (a, b, nulls) in checks.items():
-                _require(nulls == "skip", f"Unsupported cross-catalog null policy for {iri}")
-                forward = _query(graph, [(a, b, nulls)], None, iri, tables=tables)
-                row = db.execute(forward).fetchone()
-                _require(row, f"No matching records for {iri}")
-                # Each result starts with the label, then alternating source and target keys.
-                back = _query(graph, [(b, a, nulls)], None, iri, tables=tables, bind_key=True)
-                returned = db.execute(back, row[2::2]).fetchone()
-                _require(returned and returned[2::2] == row[1::2], f"No return path for {iri}")
-            if steps:
-                reverse = [(b, a, nulls) for a, b, nulls in reversed(steps)]
-                for path, seed in ((steps, "start"), (reverse, "end")):
-                    sql = _query(graph, path, example[seed], seed, tables=tables)
-                    _require(db.execute(sql).fetchone(), f"No example records from {seed}")
+            with duckdb.connect(config=config) as db:
+                counts = cache(lambda rows: _key_counts(db, rows))  # Many links share a table and key.
+                for iri, (a, b, nulls) in checks.items():
+                    _require(nulls == "skip", f"Unsupported cross-catalog null policy for {iri}")
+                    links[iri] = _overlap(db, counts, _key_rows(tables, a), _key_rows(tables, b), iri)
+                    forward = _query(graph, [(a, b, nulls)], None, iri, tables=tables)
+                    row = db.execute(forward).fetchone()
+                    _require(row, f"No matching records for {iri}")
+                    # Each result starts with the label, then alternating source and target keys.
+                    back = _query(graph, [(b, a, nulls)], None, iri, tables=tables, bind_key=True)
+                    returned = db.execute(back, row[2::2]).fetchone()
+                    _require(returned and returned[2::2] == row[1::2], f"No return path for {iri}")
+                if steps:
+                    reverse = [(b, a, nulls) for a, b, nulls in reversed(steps)]
+                    for path, seed in ((steps, "start"), (reverse, "end")):
+                        sql = _query(graph, path, example[seed], seed, tables=tables)
+                        _require(db.execute(sql).fetchone(), f"No example records from {seed}")
         except duckdb.Error as exc:
             raise ValueError(f"DuckDB record check failed: {exc}") from exc
-    return {"duckdb": duckdb.__version__, "bidirectional": sorted(checks),
-            "exampleHops": len(steps), "liveObservations": live}
+    return {"duckdb": duckdb.__version__, "bidirectional": sorted(checks), "links": links,
+            "exampleHops": len(steps), **evidence}

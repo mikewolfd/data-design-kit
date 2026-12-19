@@ -41,6 +41,12 @@ def _release(catalog):
     return releases[0]
 
 
+def _partial_pins(entry, value):
+    """Pins that a consumer can check without reading the whole file."""
+    pins = {"footerSha256": entry.get("footerSha256"), "etag": value.get("etag")}
+    return {k: v for k, v in pins.items() if v}
+
+
 def _files(rep, value, grants):
     """A partition inventory digest is not a file hash. Preserve the ordered public members."""
     live = value.get("sourceMode") == "live_external"
@@ -53,6 +59,7 @@ def _files(rep, value, grants):
         _require(urlsplit(result["location"]).path not in ("", "/"), "Missing Parquet file path")
         if not live:
             result["sha256"] = value["sha256"]
+            result.update(_partial_pins(rep, value))
         return result
 
     files, seen, hive = [], set(), {}
@@ -66,6 +73,7 @@ def _files(rep, value, grants):
             item[size] = member["byteSize"]
         if not live:
             item["sha256"] = member["sha256"]
+            item.update(_partial_pins(member, {"etag": value.get("memberEtags", {}).get(path)}))
         files.append(item)
         # Hive partition keys may be virtual (absent from the Parquet columns).
         for field, label in member.get("partitionValues", {}).items():
@@ -250,6 +258,14 @@ def _literal(value):
     return "'" + value.replace("'", "''") + "'"
 
 
+def _value(value):
+    return _literal(value) if isinstance(value, str) else json_dumps(value)
+
+
+def _name(name):
+    return '"' + name.replace('"', '""') + '"'
+
+
 def _parquet(node, location=_https):
     if "members" not in node:
         return "read_parquet(" + _literal(location(node["location"])) + ")"
@@ -263,7 +279,7 @@ def _parquet(node, location=_https):
 
 def _query(graph, steps, seed, label, *, tables=None, bind_key=False):
     def column(i, name):
-        return f't{i}."' + name.replace('"', '""') + '"'
+        return f"t{i}.{_name(name)}"
 
     def table(i, endpoint):
         index = endpoint["node"]
@@ -283,9 +299,7 @@ def _query(graph, steps, seed, label, *, tables=None, bind_key=False):
             columns.extend([f"{x} AS from_{i+1}_{j+1}", f"{y} AS to_{i+1}_{j+1}"])
         for n, side in ((i, left), (i + 1, right)):
             for test in _clauses(side.get("when", {"all": []})):
-                value = test["equals"]
-                literal = _literal(value) if isinstance(value, str) else json_dumps(value)
-                on.append(f"{column(n, test['field'])} = {literal}")
+                on.append(f"{column(n, test['field'])} = {_value(test['equals'])}")
         joins.append(f"JOIN {table(i+1, right)} ON " + " AND ".join(on))
         previous = right
     if tables is not None and seed is None:

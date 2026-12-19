@@ -49,11 +49,11 @@ The base `data-design-kit` package installs offline contract/project checks, cat
 Start with the [SpicyGov federation pointer](https://data.spicygov.ai/ddk-catalogs/federation/current.json).
 It links to release pins, a downloadable relationship index and DuckDB examples for finding paths and joining records in both directions.
 Use [`ddk federation`](docs/federation.md) to build discovery files offline.
-[`ddk federation refresh`](docs/federation.md#refresh-an-existing-federation) checks a candidate against the actual public releases and runs the joins in DuckDB before publication.
+[`ddk federation refresh`](docs/federation.md#refresh-an-existing-federation) checks a candidate against the actual public releases and runs the joins in DuckDB before publication. It reads only the key columns, so it [does not verify whole-file digests](docs/federation.md#what-a-record-check-verifies).
 
 [Declare a join](docs/federation.md#declare-a-join-once) between public Parquet tables in one or more catalogs.
 `ddk indexed-read` builds an index on the first lookup, including when both tables span multiple files.
-Use `--all` to prepare every join in the profile. The viewer follows published indexes in either direction.
+Use `--all` to prepare the profile's joins in order. It stops at the first one that reads a file above the [size limit](docs/federation.md#prepare-indexes-for-the-viewer). The viewer follows published indexes in either direction.
 An external catalog release can also [name its sorted key files](docs/specification.md#DDK-CATALOG-006), so a reader can find rows in a large table without scanning it. DDK checks those references; it does not build or read the files.
 For [FCC filings by proceeding](docs/federation.md#look-up-fcc-filings-by-proceeding), DDK also reads the lists of proceedings inside each filing.
 

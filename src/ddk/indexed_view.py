@@ -14,6 +14,7 @@ import re
 from tempfile import TemporaryDirectory
 import urllib.request
 
+from .catalog_access import _HttpRangeParquetFile
 from .catalog_query import disclosed_dataset_columns, disclosed_dataset_field_paths
 from .documents import json_dumps, parse_json
 from .federation import _bytes, _catalog_index, _require
@@ -90,6 +91,12 @@ class PublicFiles:
             headers["If-Match"] = source["etag"]
         request = urllib.request.Request(source["location"], headers=headers)
         return urllib.request.build_opener(_NoRedirectHttpHandler()).open(request, timeout=30)
+
+    def ranges(self, source, **limits):
+        """Read parts of one file. Every range must carry the same strong ETag, and the pinned one if there is one."""
+        return _HttpRangeParquetFile(source["location"], expected_byte_size=source.get("byteSize"),
+                                     expected_sha256=source.get("sha256"), expected_etag=source.get("etag"),
+                                     user_agent=_AGENT, timeout=30, **limits)
 
 
 def _pin(sources, files, max_bytes):
