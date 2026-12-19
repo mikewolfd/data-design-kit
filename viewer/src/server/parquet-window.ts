@@ -103,6 +103,27 @@ async function readHeader(
   }
 }
 
+/** Find a flat column's pages from their headers, through the one that holds `lastRow`. */
+export async function walkPages(read: ReadRange, column: ColumnChunk, lastRow: number): Promise<PageLocation[]> {
+  const meta = column.meta_data!;
+  const end = Number(meta.dictionary_page_offset || meta.data_page_offset) + Number(meta.total_compressed_size);
+  const pages: PageLocation[] = [];
+  let offset = Number(meta.data_page_offset);
+  let row = 0;
+  while (offset < end && row <= lastRow) {
+    const { header, headerBytes } = await readHeader(read, offset, end, new Uint8Array(), INITIAL_HEADER_PROBE);
+    const size = headerBytes + header.compressed_page_size;
+    if (!Number.isSafeInteger(size) || size < headerBytes) incomplete('page size is invalid');
+    const rows = (header.data_page_header ?? header.data_page_header_v2)?.num_values;
+    if (rows !== undefined) {
+      pages.push({ offset: BigInt(offset), compressed_page_size: size, first_row_index: BigInt(row) });
+      row += rows;
+    }
+    offset += size;
+  }
+  return pages;
+}
+
 type LevelArray = Uint8Array | Uint32Array;
 const EMPTY_LEVELS = new Uint8Array(0);
 

@@ -21,9 +21,14 @@ export const KEY_INDEX_EXT = 'urn:ddk:catalog:key-indexes';
 const FOOTER_KEY = 'spicy_regs.key_index.v1';
 const ROW_POSITION = '__row_pos';
 const SHA256_HEX = /^[a-f0-9]{64}$/;
-// Finding a key costs a footer and a few pages. Give up early enough to leave the scan its turn.
+// Finding a key costs a footer and a few pages.
 const LOOKUP_BUDGET = { maxRequests: 64, maxBytesFetched: 16 * 1024 * 1024 };
-const LOOKUP_TIME_SHARE = 1 / 3;
+// Shares of the read's own time limit, which a scan alone still gets in full. Finding the key and
+// filling a page each stop early enough that the index and then a scan end within the last share.
+const FIND_TIME = 1 / 3;
+const PAGE_TIME = 1 / 3;
+const INDEX_TIME = 1 / 2;
+const TOTAL_TIME = 4 / 3;
 // Candidates that still need sorting or filtering are held in memory at once.
 const MAX_CANDIDATES = 10_000;
 
@@ -130,7 +135,7 @@ async function locate({ index, answered }: Choice, options: RemoteReadOptions, t
   return {
     positions,
     matched: complete ? found.totalMatched : undefined,
-    keyTypes: new Map(footer.metadata.schema.map(({ name, type }) => [name, type])),
+    keySchema: footer.metadata.schema,
   };
 }
 
@@ -145,43 +150,57 @@ type RemoteRowsOptions = Omit<RemoteReadOptions, 'deadline'> & {
  * wrong, scans as if there were no index.
  */
 export async function queryRemoteRows(options: RemoteRowsOptions): Promise<RemoteReadOutput> {
+  const started = Date.now();
   const timeoutMs = Math.max(1, options.timeoutMs);
-  const within = (ms: number): RemoteReadOptions => ({
-    ...options,
-    // A point lookup reads two rows at most, to tell one match from several.
-    ...(options.pointLookup ? { offset: 0, limit: 2 } : {}),
-    deadline: Date.now() + ms,
-    signal: options.signal && AbortSignal.any([options.signal, AbortSignal.timeout(Math.ceil(ms))]),
-  });
+  /** Run until a share of the time limit has passed since the request began. */
+  const until = (share: number): RemoteReadOptions => {
+    const deadline = started + timeoutMs * share;
+    const timeout = AbortSignal.timeout(Math.max(1, Math.ceil(deadline - Date.now())));
+    return {
+      ...options,
+      // A point lookup reads two rows at most, to tell one match from several.
+      ...(options.pointLookup ? { offset: 0, limit: 2 } : {}),
+      deadline,
+      signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
+    };
+  };
   const scan = async () => {
-    const out = await queryRemoteParquetShards(within(timeoutMs));
+    const used = (Date.now() - started) / timeoutMs;
+    const out = await queryRemoteParquetShards(until(Math.min(used + 1, TOTAL_TIME)));
     out.telemetry.accessPath = 'scan';
     return out;
   };
   const choice = chooseIndex(options.keyIndexes, options);
   if (!choice) return scan();
 
+  const canceled = () => options.signal?.aborted;
+  const { dataset, columns } = choice.index;
   const lookup = newReadTelemetry();
   const reading = newReadTelemetry();
   let notUsed: string | undefined;
   let out: RemoteReadOutput | undefined;
-  const located = await locate(choice, within(timeoutMs * LOOKUP_TIME_SHARE), lookup).catch((error) => {
+  const located = await locate(choice, until(FIND_TIME), lookup).catch((error) => {
     notUsed = isHttpErrorLike(error) ? error.code : error instanceof Error ? error.message : String(error);
   });
   if (located) {
-    out = await readRowsAt({ ...within(timeoutMs), ...located, answered: choice.answered }, reading);
-    // A row that cannot be read within budget gets the scan's own attempt, as it would without an index.
-    if (!out) notUsed = 'the index points to rows that do not match';
-    else if (out.outcome === 'incomplete') notUsed = out.reason;
+    out = await readRowsAt({
+      ...until(INDEX_TIME), ...located, answered: choice.answered, pageUntil: started + timeoutMs * PAGE_TIME,
+    }, reading);
+    if (!out) notUsed = 'the index does not match the data';
+    else if (!canceled() && (out.outcome === 'incomplete' || out.outcome === 'interrupted')) notUsed = out.reason;
   }
-  if (!out || notUsed) out = await scan();
+  if (!out || notUsed) {
+    // Never log the key: filters can hold personal identifiers.
+    if (!canceled()) console.warn('DDK key index not used, scanning', { dataset, columns, reason: notUsed });
+    out = await scan();
+  }
   for (const { rangeRequests, bytesFetched } of notUsed ? [lookup, reading] : [lookup]) {
     out.telemetry.rangeRequests += rangeRequests;
     out.telemetry.bytesFetched += bytesFetched;
   }
   if (!notUsed) out.telemetry.accessPath = 'key-index';
   out.telemetry.keyIndex = {
-    columns: choice.index.columns,
+    columns,
     rangeRequests: lookup.rangeRequests,
     bytesFetched: lookup.bytesFetched,
     ...(notUsed ? { notUsed } : {}),
