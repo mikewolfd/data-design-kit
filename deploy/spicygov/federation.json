@@ -585,6 +585,93 @@
           "ein"
         ]
       }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:dad-purcell-cited-opinion",
+      "source": {
+        "catalog": "eavs-clc",
+        "dataset": "courtlistener-purcell-citations",
+        "fields": [
+          "cited_opinion_id"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "court-opinions",
+        "fields": [
+          "opinion_id"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:dad-purcell-citing-opinion",
+      "source": {
+        "catalog": "eavs-clc",
+        "dataset": "courtlistener-purcell-citations",
+        "fields": [
+          "citing_opinion_id"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "court-opinions",
+        "fields": [
+          "opinion_id"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:dad-purcell-cited-cluster",
+      "source": {
+        "catalog": "eavs-clc",
+        "dataset": "courtlistener-purcell-citations",
+        "fields": [
+          "cited_cluster_id"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "court-opinion-clusters",
+        "fields": [
+          "cluster_id"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:dad-purcell-citing-cluster",
+      "source": {
+        "catalog": "eavs-clc",
+        "dataset": "courtlistener-purcell-citations",
+        "fields": [
+          "citing_cluster_id"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "court-opinion-clusters",
+        "fields": [
+          "cluster_id"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:dad-purcell-parenthetical",
+      "source": {
+        "catalog": "eavs-clc",
+        "dataset": "courtlistener-purcell-citations",
+        "fields": [
+          "citing_opinion_id",
+          "cited_opinion_id"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "court-parentheticals",
+        "fields": [
+          "describing_opinion_id",
+          "described_opinion_id"
+        ]
+      }
     }
   ],
   "example": {
