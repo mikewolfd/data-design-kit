@@ -36,6 +36,13 @@
       "lockSha256": "eacb6d89f5ca6f6526409dbf031761ba342910c14d2ba43dfd4beeed19871fe6",
       "url": "https://data.spicygov.ai/ddk-catalogs/refspec/releases/2fbaa451dee33f2a755d256e6f1ebe1a8a153cc2e57b504dca225f45c1441c56/catalog/catalog.ddk.json",
       "current": "https://data.spicygov.ai/ddk-catalogs/refspec/current.json"
+    },
+    "eavs-clc": {
+      "id": "urn:eavs-clc:catalog",
+      "title": "Data & Democracy",
+      "lockSha256": "df86e95a380c0c181c741dca071547e7c66c777293ad8e16e1ccf5457e83acee",
+      "url": "https://dad.spicygov.ai/ddk-catalogs/eavs-clc/releases/cb696fd9fdc7043ba44c355049db9b8ca8dc473dad9de7e64be035b7e2f6d1cf/catalog/catalog.ddk.json",
+      "current": "https://dad.spicygov.ai/ddk-catalogs/eavs-clc/current.json"
     }
   },
   "relationships": [
@@ -378,6 +385,204 @@
           "raw_value",
           "value_unit",
           "value_status"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:dad-purcell-courts",
+      "source": {
+        "catalog": "eavs-clc",
+        "dataset": "courtlistener-purcell-citations",
+        "fields": [
+          "court_id"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "court-courts",
+        "fields": [
+          "court_id"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:dad-purcell-court-entities",
+      "source": {
+        "catalog": "eavs-clc",
+        "dataset": "courtlistener-purcell-citations",
+        "fields": [
+          "court_id"
+        ]
+      },
+      "target": {
+        "catalog": "spicyentities",
+        "dataset": "entity-identifiers",
+        "fields": [
+          "source_identifier"
+        ],
+        "when": {
+          "all": [
+            {
+              "field": "entity_kind",
+              "equals": "organization"
+            },
+            {
+              "field": "source_system",
+              "equals": "courtlistener_court"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:dad-990-funder-bmf",
+      "source": {
+        "catalog": "eavs-clc",
+        "dataset": "irs-990-election-grants-2021-2025",
+        "fields": [
+          "funder_ein"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "irs-eo-bmf",
+        "fields": [
+          "ein"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:dad-990-recipient-entities",
+      "source": {
+        "catalog": "eavs-clc",
+        "dataset": "irs-990-election-grants-2021-2025",
+        "fields": [
+          "recipient_ein"
+        ]
+      },
+      "target": {
+        "catalog": "spicyentities",
+        "dataset": "entity-identifiers",
+        "fields": [
+          "source_identifier"
+        ],
+        "when": {
+          "all": [
+            {
+              "field": "entity_kind",
+              "equals": "organization"
+            },
+            {
+              "field": "source_system",
+              "equals": "ein"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:dad-state-member-terms",
+      "source": {
+        "catalog": "eavs-clc",
+        "dataset": "dim-state",
+        "fields": [
+          "State_Abbr"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "member-terms",
+        "fields": [
+          "term_state"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:dad-state-program-approvals",
+      "source": {
+        "catalog": "eavs-clc",
+        "dataset": "dim-state",
+        "fields": [
+          "State_Abbr"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "state-program-approvals",
+        "fields": [
+          "jurisdiction"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:dad-county-acs",
+      "source": {
+        "catalog": "eavs-clc",
+        "dataset": "dim-county-2022",
+        "fields": [
+          "county_fips_2022"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "census-acs-county-observations",
+        "fields": [
+          "county_geoid"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:dad-cd119-acs",
+      "source": {
+        "catalog": "eavs-clc",
+        "dataset": "dim-cd-119",
+        "fields": [
+          "cd_geoid_119"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "census-acs-congressional-district-observations",
+        "fields": [
+          "district_geoid"
+        ],
+        "when": {
+          "field": "congress_session_code",
+          "equals": "19"
+        }
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:dad-990-funder-filings",
+      "source": {
+        "catalog": "eavs-clc",
+        "dataset": "irs-990-funder-filings-summary",
+        "fields": [
+          "funder_ein"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "irs990-filings",
+        "fields": [
+          "ein"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:dad-990-funder-grants",
+      "source": {
+        "catalog": "eavs-clc",
+        "dataset": "irs-990-election-grants-2021-2025",
+        "fields": [
+          "funder_ein"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "irs990-grants",
+        "fields": [
+          "ein"
         ]
       }
     }
