@@ -351,7 +351,14 @@ def _run_mcp_cli(args) -> int:
         return 0
 
     import asyncio
-    from mcp.server.stdio import stdio_server
+    try:
+        from mcp.server.stdio import stdio_server
+    except ImportError as exc:
+        raise ImportError(
+            "Running `ddk mcp` over stdio requires the optional 'mcp' extra (`mcp`) "
+            "(or pass `--jsonl` for newline-delimited JSON-RPC 2.0). "
+            "Install it with: pip install 'data-design-kit[mcp]'"
+        ) from exc
 
     server = create_mcp_server(
         args.catalog_dir,

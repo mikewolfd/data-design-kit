@@ -66,22 +66,30 @@ def current_versions(catalog, version_datasets):
     return result
 
 
+def _require_rdflib(purpose: str):
+    try:
+        import rdflib
+    except ImportError as exc:
+        raise ImportError(
+            f"{purpose} requires the optional 'rdf' extra (`rdflib`). "
+            "Install it with: pip install 'data-design-kit[rdf]'"
+        ) from exc
+    return rdflib
+
+
 def dcat_document(catalog):
     """The DCAT 3 document, checked by an independent JSON-LD reader."""
-    try:
-        from rdflib import Graph
-    except ImportError as exc:
-        raise CatalogError("ADAPTER-CAPABILITY-MISSING", "DCAT validation requires an independent JSON-LD reader.",
-                           status="not_run") from exc
+    rdflib = _require_rdflib("DCAT validation (independent JSON-LD reader)")
     document = dcat_graph(catalog)
-    if not dcat_resolves(Graph().parse(data=json_dumps(document), format="json-ld"), catalog):
+    if not dcat_resolves(rdflib.Graph().parse(data=json_dumps(document), format="json-ld"), catalog):
         raise CatalogError("CATALOG-DCAT-VALIDATION", "The JSON-LD reader could not resolve the expected DCAT resources.")
     return document
 
 
 def dcat_resolves(parsed, catalog):
     """Whether a parsed graph holds the catalog and exactly its logical datasets."""
-    from rdflib import RDF, URIRef
+    rdflib = _require_rdflib("DCAT graph resolution")
+    RDF, URIRef = rdflib.RDF, rdflib.URIRef
 
     catalog_uri = URIRef(catalog["id"])
     return ((catalog_uri, RDF.type, URIRef(CONTEXT["dcat"] + "Catalog")) in parsed

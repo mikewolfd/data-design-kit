@@ -602,23 +602,33 @@ source = { editable = "." }
 dependencies = [
     { name = "blake3" },
     { name = "jsonschema" },
-    { name = "mcp" },
     { name = "pyarrow" },
-    { name = "rdflib" },
     { name = "referencing" },
 ]
 
 [package.optional-dependencies]
+all = [
+    { name = "duckdb" },
+    { name = "mcp" },
+    { name = "rdflib" },
+]
 conformance = [
     { name = "duckdb" },
+    { name = "mcp" },
     { name = "pytest" },
+    { name = "rdflib" },
     { name = "sqlglot" },
 ]
 dev = [
+    { name = "mcp" },
     { name = "pytest" },
+    { name = "rdflib" },
 ]
 federation = [
     { name = "duckdb" },
+]
+mcp = [
+    { name = "mcp" },
 ]
 quality-cli = [
     { name = "datacontract-cli" },
@@ -628,28 +638,38 @@ quality-cli = [
     { name = "pandas" },
     { name = "sqlglot" },
 ]
+rdf = [
+    { name = "rdflib" },
+]
 
 [package.metadata]
 requires-dist = [
     { name = "blake3", specifier = ">=0.4" },
     { name = "datacontract-cli", marker = "extra == 'quality-cli'", specifier = ">=1.2.9" },
+    { name = "duckdb", marker = "extra == 'all'", specifier = ">=1.1" },
     { name = "duckdb", marker = "extra == 'conformance'", specifier = ">=1.1" },
     { name = "duckdb", marker = "extra == 'federation'", specifier = ">=1.1" },
     { name = "duckdb", marker = "extra == 'quality-cli'", specifier = ">=1.1" },
     { name = "ibis-framework", marker = "extra == 'quality-cli'", specifier = ">=9.0" },
     { name = "jsonschema", specifier = ">=4.23" },
-    { name = "mcp", specifier = ">=1.2" },
+    { name = "mcp", marker = "extra == 'all'", specifier = ">=1.2" },
+    { name = "mcp", marker = "extra == 'conformance'", specifier = ">=1.2" },
+    { name = "mcp", marker = "extra == 'dev'", specifier = ">=1.2" },
+    { name = "mcp", marker = "extra == 'mcp'", specifier = ">=1.2" },
     { name = "open-data-contract-standard", marker = "extra == 'quality-cli'", specifier = ">=3.2.0" },
     { name = "pandas", marker = "extra == 'quality-cli'", specifier = ">=2.2" },
     { name = "pyarrow", specifier = ">=18.0" },
     { name = "pytest", marker = "extra == 'conformance'", specifier = ">=8.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
-    { name = "rdflib", specifier = ">=7.1" },
+    { name = "rdflib", marker = "extra == 'all'", specifier = ">=7.1" },
+    { name = "rdflib", marker = "extra == 'conformance'", specifier = ">=7.1" },
+    { name = "rdflib", marker = "extra == 'dev'", specifier = ">=7.1" },
+    { name = "rdflib", marker = "extra == 'rdf'", specifier = ">=7.1" },
     { name = "referencing", specifier = ">=0.35" },
     { name = "sqlglot", marker = "extra == 'conformance'", specifier = ">=25.0" },
     { name = "sqlglot", marker = "extra == 'quality-cli'", specifier = ">=25.0" },
 ]
-provides-extras = ["federation", "quality-cli", "dev", "conformance"]
+provides-extras = ["mcp", "rdf", "federation", "all", "quality-cli", "dev", "conformance"]
 
 [[package]]
 name = "datacontract-cli"
