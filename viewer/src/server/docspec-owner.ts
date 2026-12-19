@@ -41,8 +41,8 @@ import {
   isParquetDocument,
   parquetColumnKind,
   parquetListItem,
-  queryRemoteParquetShards,
 } from './hyparquet-shards';
+import { datasetKeyIndexes, queryRemoteRows } from './key-index';
 import {
   decodeArrowIpcQueryResult,
   decodeArrowIpcRows,
@@ -778,7 +778,8 @@ export async function createDocSpecCatalogOwner(
             });
             if (resolved.kind === 'remote') {
               const disclosedCols = disclosedDatasetColumns(snapshot, binding.datasetId);
-              const remoteOut = await queryRemoteParquetShards({
+              const remoteOut = await queryRemoteRows({
+                keyIndexes: datasetKeyIndexes(snapshot.catalog, binding.datasetId),
                 shards: resolved.remoteShards,
                 columns,
                 disclosedColumns: disclosedCols && [...disclosedCols],
@@ -788,7 +789,7 @@ export async function createDocSpecCatalogOwner(
                 limit,
                 offset,
                 pointLookup,
-                deadline,
+                timeoutMs: deadline - Date.now(),
                 signal,
                 allowInsecureHttp: config.allowInsecureRemoteHttp,
               });

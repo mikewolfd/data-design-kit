@@ -1,7 +1,7 @@
 import { isObject } from '../domain/exact';
 import type { CatalogSnapshot } from '../domain/types';
 import type { IndexedFile, IndexedSource } from './indexed-view';
-import { activeCatalogReleaseId, resolveCatalogDatasetBinding } from './read-binding';
+import { activeCatalogReleaseId, representationFiles, resolveCatalogDatasetBinding } from './read-binding';
 import { enforceReadDisclosure } from './read-disclosure';
 import { checkedReadBinding, fail, LIMITS } from './shared';
 
@@ -67,9 +67,7 @@ export async function checkSource(
   if (live !== (rep.sourceMode === 'live_external')) stale();
   const split = !!rep.members?.length;
   if (split !== Array.isArray(source.members) || split !== Array.isArray(digest)) stale();
-  const members = split
-    ? rep.members!
-    : [{ path: rep.location, sha256: ref.sha256, partitionValues: undefined }];
+  const members = representationFiles(snapshot, rep);
   const files = source.members ?? [source];
   const hashes = Array.isArray(digest) ? digest : [digest];
   if (members.length !== files.length || hashes.length !== files.length) stale();

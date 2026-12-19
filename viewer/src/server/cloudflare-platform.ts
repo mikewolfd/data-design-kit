@@ -1,5 +1,5 @@
 import { federation } from '../../deployments/spicygov';
-import { activeCatalogReleaseId } from './read-binding';
+import { activeCatalogReleaseId, representationFiles } from './read-binding';
 import { selectFederation, usesFederation, type Selection } from './selected-federation';
 import { prepareRowAction, readRowAction } from './row-action-read';
 import { RowActionOutcome } from '../domain/row-actions';
@@ -18,16 +18,15 @@ import type {
   CatalogField,
   CatalogLock,
   CatalogReport,
+  CatalogRepresentationMember,
   CatalogSnapshot,
   ExactBinding,
   ExactObject,
   ReadResult,
   SearchSourceMapTarget,
 } from '../domain/types';
-import {
-  queryRemoteParquetShards,
-  type RemoteParquetShardInput,
-} from './hyparquet-shards';
+import type { RemoteParquetShardInput } from './hyparquet-shards';
+import { datasetKeyIndexes, queryRemoteRows } from './key-index';
 import type {
   CatalogReadOptions,
   CatalogServicePort,
@@ -765,7 +764,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     return parsed.o;
   }
 
-  /** Unified edge Parquet reader delegating to Web-Standard `queryRemoteParquetShards()`. */
+  /** Unified edge Parquet reader delegating to Web-Standard `queryRemoteRows()`. */
   async read(body: unknown, options?: CatalogReadOptions): Promise<ReadResult & { fileVersion?: string }> {
     if (!isObject(body) || typeof body.catalogId !== 'string') {
       throw new EdgeViewerError('invalid_request', 'Read request requires catalogId.', 400);
@@ -881,51 +880,29 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       };
     }
 
-    const toShard = (
-      loc: string,
-      byteSize?: number,
-      sha256?: string,
-      partitionValues?: Record<string, string>,
-    ): RemoteParquetShardInput => {
-      const effectiveByteSize = isLiveExternal ? undefined : byteSize;
-      const effectiveSha256 = isLiveExternal ? undefined : sha256;
-      const base: RemoteParquetShardInput =
-        loc.startsWith('https://') || loc.startsWith('http://')
-          ? {
-              url: loc,
-              byteSize: effectiveByteSize,
-              footerSha256: undefined,
-              ...(isLiveExternal ? { etag: undefined, liveExternal: true } : {}),
-              sha256: effectiveSha256,
-            }
-          : (() => {
-              const objectKey = this.resolveObjectKey(bundle.resolvedPrefix, loc);
-              return {
-                url: `r2://${objectKey}`,
-                objectKey,
-                byteSize: effectiveByteSize,
-                ...(isLiveExternal ? { footerSha256: undefined, etag: undefined, liveExternal: true } : {}),
-                sha256: effectiveSha256,
-              };
-            })();
-      return partitionValues ? { ...base, partitionValues } : base;
+    const toShard = (file: CatalogRepresentationMember): RemoteParquetShardInput => {
+      const { path, byteSize, rowCount, sha256, partitionValues } = file;
+      const remote = path.startsWith('https://') || path.startsWith('http://');
+      const objectKey = remote ? undefined : this.resolveObjectKey(bundle.resolvedPrefix, path);
+      return {
+        url: remote ? path : `r2://${objectKey}`,
+        objectKey,
+        partitionValues,
+        ...(isLiveExternal ? { liveExternal: true } : { byteSize, rowCount, sha256 }),
+      };
     };
 
-    const shards: RemoteParquetShardInput[] = [];
-    if (Array.isArray(rep.members) && rep.members.length > 0) {
-      for (const m of rep.members) {
-        if (!isLiveExternal && (typeof m.sha256 !== 'string' || !SHA256_HEX_RE.test(m.sha256))) {
-          throw new EdgeViewerError(
-            'invalid_catalog',
-            `Pinned representation member '${m.path}' is missing a valid SHA-256 digest.`,
-            409,
-          );
-        }
-        shards.push(toShard(m.path, m.byteSize, m.sha256, m.partitionValues));
+    const shards = representationFiles(snapshot, rep).map((m) => {
+      if (rep.members?.length && !isLiveExternal && (typeof m.sha256 !== 'string' || !SHA256_HEX_RE.test(m.sha256))) {
+        throw new EdgeViewerError(
+          'invalid_catalog',
+          `Pinned representation member '${m.path}' is missing a valid SHA-256 digest.`,
+          409,
+        );
       }
-    } else if (rep.location) {
-      shards.push(toShard(rep.location, rep.byteSize));
-    } else {
+      return toShard(m);
+    });
+    if (!shards.length) {
       throw new EdgeViewerError(
         'edge_representation_required',
         'Selected representation has no readable R2 or HTTPS Parquet location.',
@@ -933,8 +910,8 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       );
     }
 
-    const timeout = edgeReadDeadlineMs();
-    const out = await queryRemoteParquetShards({
+    const out = await queryRemoteRows({
+      keyIndexes: datasetKeyIndexes(snapshot.catalog, binding.datasetId),
       shards,
       objectStore: store,
       columns: reqColumns,
@@ -945,8 +922,8 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       limit,
       offset,
       pointLookup: isPointLookup,
-      deadline: Date.now() + timeout,
-      signal: options?.signal && AbortSignal.any([options.signal, AbortSignal.timeout(timeout)]),
+      timeoutMs: edgeReadDeadlineMs(),
+      signal: options?.signal,
       liveFile: options?.liveFile,
       allowInsecureHttp: reg.allowInsecureRemoteHttp === true,
     });

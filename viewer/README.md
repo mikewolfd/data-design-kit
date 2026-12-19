@@ -43,6 +43,14 @@ chosen `recordLinks.links` entry's `relationshipId`, `direction`,
 the starting row. Use the returned records and the link's destination binding
 for the next step. The viewer shows up to 25 matches per lookup.
 
+When the destination catalog names a key index for the lookup's columns
+(`urn:ddk:catalog:key-indexes`), the viewer reads the matching rows directly
+instead of scanning. It uses an index only if the files it was built from match
+the files the catalog pins, and checks every row against the filters. Otherwise
+it logs a warning and scans. Both return the same rows in the same order. Large rows can fill a
+page early; `nextCursor` continues from there. `readEvidence.details.accessPath`
+says which way a page was read.
+
 **Ontology** links to the [public federation index](https://data.spicygov.ai/ddk-catalogs/federation/current.json).
 `GET /api/catalogs` and MCP `catalog_browse` advertise `federation.url` for this deployment.
 A single-catalog response includes the link only when the public catalog identity and lock match.

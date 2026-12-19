@@ -6,6 +6,7 @@ import { exactObjectField, isObject } from '../domain/exact';
 import type { CatalogSnapshot, ExactBinding } from '../domain/types';
 import { fail, LIMITS, sha256, ViewerError } from './catalog-store';
 import { isHttpUrl, type RemoteParquetShardInput } from './hyparquet-shards';
+import { representationFiles } from './read-binding';
 
 export interface PinnedParquetShard {
   path: string;
@@ -287,6 +288,8 @@ export async function resolveVersionInputCached(options: {
             typeof exactObjectField(version.reference.value, 'etag') === 'string'
           ? (exactObjectField(version.reference.value, 'etag') as string)
           : undefined;
+    // A live file can outgrow its cataloged row count.
+    const pinned = representation.sourceMode !== 'live_external';
     const remoteShards: RemoteParquetShardInput[] =
       rawMembers.length > 0
         ? rawMembers.map((m) => {
@@ -295,6 +298,7 @@ export async function resolveVersionInputCached(options: {
             return {
               url: u,
               ...(typeof m.byteSize === 'number' ? { byteSize: m.byteSize } : {}),
+              ...(pinned && typeof m.rowCount === 'number' ? { rowCount: m.rowCount } : {}),
               ...(typeof m.sha256 === 'string' ? { sha256: m.sha256 } : {}),
               ...(typeof m.footerSha256 === 'string' ? { footerSha256: m.footerSha256 } : {}),
               ...(typeof m.etag === 'string' ? { etag: m.etag } : {}),
@@ -304,6 +308,7 @@ export async function resolveVersionInputCached(options: {
             {
               url: String(rawLoc),
               ...(typeof representation.byteSize === 'number' ? { byteSize: representation.byteSize } : {}),
+              ...(pinned ? { rowCount: representation.rowCount, sha256: representationFiles(snapshot, representation)[0]?.sha256 } : {}),
               ...(repFooterSha ? { footerSha256: repFooterSha } : {}),
               ...(repEtag ? { etag: repEtag } : {}),
             },

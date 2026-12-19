@@ -45,6 +45,8 @@ export const LIMITS = Object.freeze({
   rows: 10_000,
   pageRows: 100,
   resultBytes: 512 * 1024,
+  // Leaves room in a result for column names, positions and read evidence.
+  rowBytes: 448 * 1024,
   requestBytes: READ_REQUEST_BYTES,
   deadlineMs: 5000,
 });

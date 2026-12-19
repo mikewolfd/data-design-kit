@@ -753,8 +753,9 @@ export class RowActionOutcome {
         `status='singular' requires exactly 1 record, got ${records.length}.`,
       );
     }
-    // The last page of a multi-record lookup may contain one remaining match.
-    const singleOnPage = records.length === 1 && init.indexPage && init.indexPage.total > 1;
+    // One page of a multi-record lookup may hold a single match: the last one, or a large one.
+    const singleOnPage = records.length === 1 &&
+      ((init.indexPage && init.indexPage.total > 1) || init.cursor !== undefined);
     if (init.status === 'multiple' && records.length <= 1 && !singleOnPage) {
       throw new RowActionError(
         'ACTION-OUTCOME-MULTIPLE-COUNT',
