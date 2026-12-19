@@ -660,6 +660,19 @@ class CatalogMcpServer:
             }
 
 
+def _require_mcp(purpose: str):
+    try:
+        import mcp
+        from mcp import types
+        from mcp.server import Server
+    except ImportError as exc:
+        raise ImportError(
+            f"{purpose} requires the optional 'mcp' extra (`mcp`). "
+            "Install it with: pip install 'data-design-kit[mcp]'"
+        ) from exc
+    return mcp, types, Server
+
+
 def create_mcp_server(
     catalog_dir,
     *,
@@ -674,9 +687,7 @@ def create_mcp_server(
     server_name: str = "ddk-catalog-mcp",
 ):
     """Create an official ``mcp.server.Server`` bound to an admitted DDK catalog directory."""
-    import mcp
-    from mcp import types
-    from mcp.server import Server
+    mcp, types, Server = _require_mcp("Creating an official MCP SDK server")
 
     dispatcher = CatalogMcpServer(
         catalog_dir,

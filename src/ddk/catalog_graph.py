@@ -13,7 +13,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 from .catalog_access import CatalogError
 from .catalog_descriptions import method_origins, origin_gap
-from .catalog_exports import CONTEXT, current_versions, dcat_graph, dcat_resolves
+from .catalog_exports import CONTEXT, _require_rdflib, current_versions, dcat_graph, dcat_resolves
 from .catalog_metadata import check_report, stable_id
 from .definitions import STATUS_DEFINITIONS
 from .documents import json_dumps
@@ -188,11 +188,8 @@ def graph_document(catalog):
     Returns the JSON-LD document and the graph the reader parsed from it, so Turtle reuses that parse. The one
     parse also checks the DCAT part, which is why the DCAT document is built here without its own.
     """
-    try:
-        from rdflib import Graph, Literal, RDF, URIRef
-    except ImportError as exc:
-        raise CatalogError("ADAPTER-CAPABILITY-MISSING", "The graph export requires an independent JSON-LD reader.",
-                           status="not_run") from exc
+    rdflib = _require_rdflib("The knowledge-graph export (independent JSON-LD reader)")
+    Graph, Literal, RDF, URIRef = rdflib.Graph, rdflib.Literal, rdflib.RDF, rdflib.URIRef
     nodes = _Nodes(dcat_graph(catalog)["@graph"])
     root = nodes.node(catalog["id"])
     aliases = {item["alias"]: item["id"] for item in catalog["datasets"]}

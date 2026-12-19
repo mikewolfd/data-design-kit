@@ -5,7 +5,7 @@ from collections import defaultdict
 from copy import deepcopy
 import fcntl
 from hashlib import file_digest, sha256
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 import os
 from pathlib import Path
 import re
@@ -638,7 +638,10 @@ def _lock(inventory, catalog, exports, metadata_adapter, generated):
     tools = {item["id"]: {key: value for key, value in item.items() if key != "id"}
              for item in catalog["adapters"]}
     if {"catalog.dcat", "catalog.graph"} & set(exports):
-        tools["rdflib"] = {"version": version("rdflib")}
+        try:
+            tools["rdflib"] = {"version": version("rdflib")}
+        except PackageNotFoundError:
+            pass
     roles = {"metadata": "metadata", "policy": "disclosure-policy", "recipe": "recipe", "implementation": "implementation"}
     extra = [{"path": item["uri"], "role": roles[item["role"]], "sha256": item["sha256"]}
              for item in catalog["sourceInventory"] if item["role"] in roles]

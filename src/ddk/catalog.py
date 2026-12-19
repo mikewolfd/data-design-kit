@@ -1,5 +1,6 @@
 """Assemble a local product catalog from loaded definitions and admitted metadata."""
 
+import importlib.util
 import json
 import os
 from collections import defaultdict
@@ -1664,6 +1665,11 @@ class Assembly:
                 self.add_file("discovery.dcat.json", "dcat", _bytes(dcat_document(self.catalog)))
                 self.check("catalog.dcat", "export")
                 self.report.completed_profiles.add("catalog.dcat")
+            except ImportError as exc:
+                self.report.available_capabilities.discard("catalog.dcat")
+                self.report.missing_capabilities.add("catalog.dcat")
+                self.check("catalog.dcat", "export",
+                           CatalogError("ADAPTER-CAPABILITY-MISSING", str(exc), status="not_run"))
             except CatalogError as error:
                 self.check("catalog.dcat", "export", error)
         if "catalog.graph" in self.exports:
@@ -1674,6 +1680,11 @@ class Assembly:
                     self.add_file("discovery.graph.ttl", "graph", turtle_bytes(parsed))
                 self.check("catalog.graph", "export")
                 self.report.completed_profiles.add("catalog.graph")
+            except ImportError as exc:
+                self.report.available_capabilities.discard("catalog.graph")
+                self.report.missing_capabilities.add("catalog.graph")
+                self.check("catalog.graph", "export",
+                           CatalogError("ADAPTER-CAPABILITY-MISSING", str(exc), status="not_run"))
             except CatalogError as error:
                 self.check("catalog.graph", "export", error)
         if "catalog.rml" in self.exports:
@@ -1742,8 +1753,14 @@ def assemble_catalog(project_path, *, metadata=None, metadata_adapter=None, expo
     assembly.graph_turtle = "graph.ttl" in exports  # the JSON-LD graph, also written as Turtle on request
     report = inventory.report
     has_jobs = any(artifact.kind == "job" for artifact in inventory.artifacts.values())
+    try:
+        has_rdflib = importlib.util.find_spec("rdflib") is not None
+    except (ImportError, ValueError):
+        has_rdflib = False
+    rdf_exports = {"catalog.dcat", "catalog.graph"}
+    available_exports = tuple(name for name in EXPORTS.values() if name not in rdf_exports or has_rdflib)
     report.available_capabilities.update((
-        *GROUPS, *EXPORTS.values(),
+        *GROUPS, *available_exports,
         *((RECIPE_GROUP,) if docspec is not None else ()),
         *((JOB_GROUP,) if docspec is not None or has_jobs else ()),
     ))

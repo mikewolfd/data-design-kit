@@ -35,6 +35,15 @@ Data Design Kit (DDK) generates an evidence-bound catalog from maintained ODCS a
 
 The first product release requires ODPS product definitions, ODCS dataset definitions, DCAT 3 discovery, OpenLineage job and run events, and a qualified Substrait execution path through DocSpec. It also includes SQL and fixture tests, supported ODCS output checks, and change analysis. Native systems supply the records of capture, computation, retention, and publication.
 
+## Installation
+
+The base `data-design-kit` package installs offline contract/project checks, catalog assembly, and Arrow/BLAKE3 runtime helpers (`jsonschema`, `referencing`, `blake3`, `pyarrow`). Optional capabilities use extras:
+
+- `data-design-kit[rdf]`: DCAT 3 and knowledge-graph JSON-LD/Turtle validation and export (`rdflib`).
+- `data-design-kit[mcp]`: Official Python MCP SDK stdio server (`mcp`); `CatalogMcpServer` and `ddk mcp --jsonl` work with the base install.
+- `data-design-kit[federation]`: DuckDB federation join probing (`duckdb`).
+- `data-design-kit[all]`: Installs `rdf`, `mcp`, and `federation`.
+
 ## Follow records across catalogs
 
 Start with the [SpicyGov federation pointer](https://data.spicygov.ai/ddk-catalogs/federation/current.json).

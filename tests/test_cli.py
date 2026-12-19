@@ -72,7 +72,7 @@ def test_offline_core_does_not_import_native_adapters():
 import importlib.abc, sys
 class Deny(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path, target=None):
-        if fullname.split('.')[0] in {'duckdb','pyarrow','datacontract','dlt','frictionless'} or fullname.startswith('ddk.adapters'):
+        if fullname.split('.')[0] in {'duckdb','pyarrow','datacontract','dlt','frictionless','mcp','rdflib'} or fullname.startswith('ddk.adapters'):
             raise RuntimeError('Optional native import: '+fullname)
 sys.meta_path.insert(0,Deny())
 from ddk.cli import main
