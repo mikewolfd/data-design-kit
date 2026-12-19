@@ -347,6 +347,14 @@ export function resultBudget<T>(result: T): T {
 
 export const ONTOLOGY_LOAD_DEADLINE_MS = 15_000;
 const ONTOLOGY_WORK_BYTES = 8 * LIMITS.resultBytes;
+
+// The ontology is catalog metadata aggregated once and cached, not a page of rows,
+// so its response shares the bound already applied to building it.
+export function ontologyResultBudget<T>(result: T): T {
+  if (Buffer.byteLength(JSON.stringify(result) ?? '') > ONTOLOGY_WORK_BYTES)
+    fail('result_budget', 'The ontology exceeds its response byte budget. Filter by catalog or concept.', 413);
+  return result;
+}
 const ONTOLOGY_WORK_STEPS = 1_000_000;
 const ontologyBuildCache = new WeakMap<object, { key: string; ontology: CrossStackOntology }>();
 
@@ -473,7 +481,7 @@ export async function loadCrossStackOntologyData(
       ontologyBuildCache.set(store, { key: digestKey, ontology });
     }
 
-    const result = resultBudget(filterCrossStackOntology(ontology, filters, checkWork));
+    const result = ontologyResultBudget(filterCrossStackOntology(ontology, filters, checkWork));
     checkDeadline();
     return { allFailed, result, unavailable };
   } finally {
