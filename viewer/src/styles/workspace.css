@@ -2473,6 +2473,10 @@ a.button {
 .record-link-options small {
   font-weight: normal;
 }
+.record-link-filter {
+  display: grid;
+  gap: .35rem;
+}
 
 .record-paths {
   display: grid;

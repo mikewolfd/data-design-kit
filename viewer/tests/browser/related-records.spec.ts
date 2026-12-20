@@ -1,5 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
+import type { RecordLink } from '../../src/domain/types';
 
 test('a measurement opens its station and matching measurements in the same release', async ({
   page,
@@ -195,4 +196,82 @@ test('a page that cannot be continued says so and keeps the match on screen', as
   await links.getByRole('button', { name: 'Next match' }).click();
   await expect(links.getByText(/next matches are unavailable/)).toBeVisible();
   await expect(links).toContainText('Match 1 · more available');
+});
+
+/** Open the first measurement with one link out, `incoming` local links in and one from a peer. */
+async function openLinks(page: Page, incoming: number) {
+  await page.route('**/api/relationships?*', async (route) => {
+    const response = await route.fetch();
+    const answer = await response.json();
+    const [out] = answer.links.filter((link: RecordLink) => link.direction === 'forward');
+    if (!out) return route.fulfill({ response, json: answer });
+    const into = { ...out, direction: 'reverse', targetFields: ['station'] };
+    // The server puts links to other catalogs first, whichever way they point.
+    const peer = { ...into, targetCatalogId: 'peer', catalogTitle: 'Peer', datasetTitle: 'Visits' };
+    const local = Array.from({ length: incoming }, (_, i) => ({
+      ...into,
+      relationshipId: 'in-' + i,
+      datasetTitle: i % 2 ? `precinct_2024__state_${i}` : `County table ${i}`,
+    }));
+    await route.fulfill({ response, json: { ...answer, links: [peer, out, ...local] } });
+  });
+  await page.goto('/?catalog=watershed&dataset=observations&tab=Data');
+  await page.getByRole('button', { name: 'Inspect record 01', exact: true }).click();
+  const links = page.locator('details.record-links');
+  await links.getByText('Related records', { exact: true }).click();
+  await expect(links.getByRole('button', { name: /Forward · station_code/ })).toBeVisible();
+  return links;
+}
+
+test('many links to a record stay closed, filter by table and keep the keyboard in place', async ({
+  page,
+}) => {
+  const links = await openLinks(page, 12);
+  const summary = links.getByText(
+    'Links from other tables to this record (13, 1 from other catalogs)',
+  );
+  const incoming = links.getByRole('button', { name: /Reverse · / });
+  await expect(incoming).toHaveCount(0);
+
+  // The group follows the links out, and opens from the keyboard.
+  await links.getByRole('button', { name: /Forward · station_code/ }).focus();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Enter');
+  await expect(summary).toBeVisible();
+  await expect(incoming).toHaveCount(13);
+  await expect(incoming.first()).toContainText('Peer · Visits');
+  await page.keyboard.press('Tab');
+  const filter = links.getByRole('searchbox', { name: 'Find a table' });
+  await expect(filter).toBeFocused();
+  await expect(filter).toHaveAccessibleDescription('13 of 13 links');
+  await page.keyboard.type('Precinct 2024 state_1');
+  await expect(incoming).toHaveText([/state_1Reverse/, /state_11Reverse/]);
+  await expect(filter).toHaveAccessibleDescription('2 of 13 links');
+  const audit = await new AxeBuilder({ page }).include('.record-links').analyze();
+  expect(audit.violations).toEqual([]);
+
+  // A link that leads nowhere leaves the focus on it, to carry on from there.
+  let found = false;
+  await page.route('**/api/relationships', (route) =>
+    route.fulfill({
+      json: found ? { status: 'singular', records: [{ code: 'S' }] } : { status: 'missing' },
+    }),
+  );
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Enter');
+  await expect(links.getByText('No matching record for this key.')).toBeVisible();
+  await expect(incoming.first()).toBeFocused();
+  found = true;
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Enter');
+  await expect(links.getByRole('heading', { level: 4 })).toBeFocused();
+  await links.getByRole('button', { name: /Back to/ }).click();
+  await expect(summary).toBeVisible();
+  await expect(incoming).toHaveCount(0);
+});
+
+test('up to ten links to a record are listed without a filter', async ({ page }) => {
+  const links = await openLinks(page, 9);
+  await expect(links.getByRole('button', { name: /Reverse · / })).toHaveCount(10);
+  await expect(links.getByRole('searchbox')).toHaveCount(0);
 });

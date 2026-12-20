@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { RecordLink } from '../domain/types';
 import {
   available as canFollow,
@@ -14,8 +14,78 @@ import { Value } from './Primitives';
 
 // Bound retained result pages even when a visitor follows a cycle repeatedly.
 const HISTORY_LIMIT = 16;
+// The list shows about five links at a time, so ten is one scroll away. Only tables that many
+// others refer to, such as states or bills, have more.
+const LONG_LIST = 10;
 
 type Links = { links: RecordLink[]; incomplete: boolean; indexedFilings?: boolean };
+type ListProps = { links: RecordLink[]; pending: boolean; follow: (link: RecordLink) => void };
+
+function LinkList({ links, pending, follow }: ListProps) {
+  const count = useId();
+  const [filter, setFilter] = useState('');
+  const long = links.length > LONG_LIST;
+  const title = (link: RecordLink) => `${link.catalogTitle} · ${link.datasetTitle}`;
+  const words = long ? filter.toLowerCase().split(/\s+/) : [];
+  const shown = links.filter((link) =>
+    words.every((word) => title(link).toLowerCase().includes(word)),
+  );
+  return (
+    <>
+      {long && (
+        <div className="record-link-filter">
+          <label className="stack-label">
+            Find a table
+            <input
+              type="search"
+              placeholder="Filter tables…"
+              value={filter}
+              aria-describedby={count}
+              onChange={(event) => setFilter(event.target.value)}
+            />
+          </label>
+          <span id={count} className="muted" role="status">
+            {shown.length} of {links.length} links
+          </span>
+        </div>
+      )}
+      <div className="record-link-options">
+        {shown.map((link) => (
+          <button
+            key={JSON.stringify([link.direction, link.targetCatalogId, link.relationshipId])}
+            aria-disabled={pending}
+            onClick={() => follow(link)}
+          >
+            {title(link)}
+            <small>
+              {link.direction === 'reverse' ? 'Reverse' : 'Forward'} ·{' '}
+              {link.sourceFields.join(', ')} → {link.targetFields.join(', ')}
+            </small>
+          </button>
+        ))}
+      </div>
+    </>
+  );
+}
+
+function LinksToRecord({ catalogId, ...list }: ListProps & { catalogId: string }) {
+  const { length } = list.links;
+  const [open, setOpen] = useState(length <= LONG_LIST);
+  const peers = list.links.filter((link) => link.targetCatalogId !== catalogId).length;
+  return (
+    <details
+      className="record-link-group"
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary>
+        Links from other tables to this record ({length}
+        {peers > 0 && `, ${peers} from other catalogs`})
+      </summary>
+      <LinkList {...list} />
+    </details>
+  );
+}
 
 export function RelatedRecords({ start }: { start: Page }) {
   const [open, setOpen] = useState(false);
@@ -78,15 +148,19 @@ export function RelatedRecords({ start }: { start: Page }) {
     show();
   }
 
-  const follow = (link: RecordLink) =>
-    load(async (signal) => {
+  function follow(link: RecordLink) {
+    if (pending) return;
+    void load(async (signal) => {
       const next = await lookup(current, link, signal);
       return next
         ? () => navigate([...trail, next])
         : () => setMessage('No matching record for this key.');
     });
+  }
 
   const available = options?.links.filter((link) => canFollow(row, link));
+  const outgoing = available?.filter((link) => link.direction === 'forward') ?? [];
+  const incoming = available?.filter((link) => link.direction === 'reverse') ?? [];
   const name = exactObjectField(row, 'name');
   const filings = options?.indexedFilings && typeof name === 'string' && name;
   const page = current.indexed;
@@ -163,21 +237,15 @@ export function RelatedRecords({ start }: { start: Page }) {
           {paths && (
             <RecordPaths start={current} onOpen={(pages) => navigate([...trail, ...pages])} />
           )}
-          <div className="record-link-options">
-            {available?.map((link) => (
-              <button
-                key={JSON.stringify([link.direction, link.targetCatalogId, link.relationshipId])}
-                disabled={pending}
-                onClick={() => follow(link)}
-              >
-                {link.catalogTitle} · {link.datasetTitle}
-                <small>
-                  {link.direction === 'reverse' ? 'Reverse' : 'Forward'} ·{' '}
-                  {link.sourceFields.join(', ')} → {link.targetFields.join(', ')}
-                </small>
-              </button>
-            ))}
-          </div>
+          {outgoing.length > 0 && <LinkList links={outgoing} pending={pending} follow={follow} />}
+          {incoming.length > 0 && (
+            <LinksToRecord
+              links={incoming}
+              pending={pending}
+              follow={follow}
+              catalogId={catalogId}
+            />
+          )}
           {trail.length > 0 && <Value value={row} full />}
         </>
       )}
