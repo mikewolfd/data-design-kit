@@ -24,6 +24,8 @@ type Selection = {
 export type RecordRoute = {
   relationshipId: string;
   direction: 'forward' | 'reverse';
+  origin: 'catalog' | 'federation' | 'derived';
+  concept?: string;
   from: Endpoint;
   to: Endpoint;
   target: CatalogSnapshot;
@@ -42,6 +44,8 @@ function dataset(snapshot: CatalogSnapshot, ref: string) {
 
 type Declaration = {
   id: string;
+  origin: 'catalog' | 'federation' | 'derived';
+  concept?: string;
   source: Endpoint;
   target: Endpoint;
   nulls: string;
@@ -74,20 +78,29 @@ export function* declarations(
         (owner.audience === 'public' && pin.audience !== 'public'))
     )
       continue;
-    yield { id: r.id, source: r.source, target: r.target, nulls: r.nulls, pin };
+    yield { id: r.id, origin: 'catalog', source: r.source, target: r.target, nulls: r.nulls, pin };
   }
   for (const link of links) {
     if (
       (!relationshipId || link.id === relationshipId) &&
       matchesCatalogPin(link.source.pin, owner)
-    )
+    ) {
+      const origin: 'federation' | 'derived' =
+        'origin' in link && link.origin === 'derived' ? 'derived' : 'federation';
+      const concept =
+        'concept' in link && typeof link.concept === 'string' && link.concept.length > 0
+          ? link.concept
+          : undefined;
       yield {
         id: link.id,
+        origin,
+        ...(concept ? { concept } : {}),
         source: link.source,
         target: link.target,
         nulls: 'skip',
         pin: link.target.pin.registration === owner.id ? undefined : link.target.pin,
       };
+    }
   }
 }
 
@@ -113,16 +126,32 @@ export async function recordRoutes(
     const way = reverse ? 'reverse' : 'forward';
     const target = reverse ? owner : other;
     if ((direction !== undefined && direction !== way) || !accepts(target)) return;
-    function add(id: string, source: Endpoint, destination: Endpoint, nulls: string) {
+    function add(
+      id: string,
+      origin: Declaration['origin'],
+      concept: string | undefined,
+      source: Endpoint,
+      destination: Endpoint,
+      nulls: string,
+    ) {
       const from = reverse ? destination : source;
       const to = reverse ? source : destination;
       if (!here(from) || !dataset(target, to.dataset)) return;
       if (reverse && !direction && relationshipId && owner === other && here(source)) return;
-      routes.push({ relationshipId: id, direction: way, from, to, target, nulls });
+      routes.push({
+        relationshipId: id,
+        direction: way,
+        origin,
+        ...(concept ? { concept } : {}),
+        from,
+        to,
+        target,
+        nulls,
+      });
     }
     for (const link of declarations(owner, relationshipId)) {
       if (link.pin ? owner !== other && matchesCatalogPin(link.pin, other) : owner === other)
-        add(link.id, link.source, link.target, link.nulls);
+        add(link.id, link.origin, link.concept, link.source, link.target, link.nulls);
     }
   }
 
@@ -226,6 +255,8 @@ export async function discoverRecordLinks(
       links.push({
         relationshipId: route.relationshipId,
         direction: route.direction,
+        origin: route.origin,
+        ...(route.concept ? { concept: route.concept } : {}),
         targetCatalogId: target.id,
         targetCatalogSha256: target.identity.catalogSha256,
         catalogTitle: target.title,

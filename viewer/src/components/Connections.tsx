@@ -780,12 +780,23 @@ export function Connections({
   const recipes = snapIdx.recipesForDataset(dataset);
   const assembly = objectOf(snapshot.catalog.extensions?.['urn:ddk:catalog:assembly']);
   const assessmentScope = objectOf(assembly.relationshipAssessmentScope);
+  const conceptUris = [...new Set(concepts.map((c) => c.concept.trim()).filter(Boolean))].sort();
+  const conceptUrisKey = conceptUris.join('\0');
+  const hasImports = Object.keys(snapshot.catalog.imports ?? {}).length > 0;
   const [crossOntology, setCrossOntology] = useState<CrossStackOntology>();
   useEffect(() => {
     setCrossOntology(undefined);
-    if (!active || (!concepts.length && !Object.keys(snapshot.catalog.imports ?? {}).length)) return;
+    if (!active || (!conceptUris.length && !hasImports)) return;
     const abort = new AbortController();
-    request<CrossStackOntology>('/api/ontology', abort.signal)
+    let url = '/api/ontology';
+    if (conceptUris.length === 0) {
+      url = '/api/ontology?view=index';
+    } else if (conceptUris.length <= 64) {
+      const params = new URLSearchParams();
+      for (const uri of conceptUris) params.append('concepts', uri);
+      url = `/api/ontology?${params}`;
+    }
+    request<CrossStackOntology>(url, abort.signal)
       .then((res) => {
         if (!abort.signal.aborted) setCrossOntology(res);
       })
@@ -793,7 +804,7 @@ export function Connections({
         // Best-effort cross-stack enrichment; local concept card still renders cleanly.
       });
     return () => abort.abort();
-  }, [snapshot.id, snapshot.identity.catalogSha256, concepts.length, active]);
+  }, [snapshot.id, snapshot.identity.catalogSha256, conceptUrisKey, hasImports, active]);
   return (
     <>
       <Section

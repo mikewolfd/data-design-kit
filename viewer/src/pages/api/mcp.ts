@@ -22,7 +22,7 @@ import { disclosedDatasetColumns } from '../../server/read-disclosure';
 import type { CatalogStore } from '../../server/catalog-store';
 import { resolveRequestContainer } from '../../server/container';
 import { body, json, withApi } from '../../server/http';
-import type { SearchEnginePort, SereneDbSearchRequestInput } from '../../server/ports';
+import type { CatalogServicePort, SearchEnginePort, SereneDbSearchRequestInput } from '../../server/ports';
 import { MAX_FEDERATED_COLLECTIONS } from '../../server/serenedb-policy';
 import {
   ViewerError,
@@ -38,7 +38,8 @@ export interface McpDeps {
     sourceGaps?: CatalogAccess['sourceGaps'];
     availabilitySummary?: CatalogAccess['availabilitySummary'];
   };
-  store: Pick<CatalogStore, 'list' | 'snapshot'> & Partial<Pick<CatalogStore, 'verifiedCatalogId'>>;
+  store: Pick<CatalogStore, 'list' | 'snapshot'> &
+    Partial<Pick<CatalogServicePort, 'verifiedCatalogId' | 'ontologySlices'>>;
   searchEngine?: SearchEnginePort;
   signal?: AbortSignal;
   requestUrl?: string;
@@ -159,9 +160,11 @@ export const MCP_TOOLS = [
       type: 'object' as const,
       properties: {
         concept: { type: 'string' },
+        concepts: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 64 },
         catalogId: { type: 'string' },
         kind: { type: 'string', enum: ['identifier', 'attribute'] },
         sharedOnly: { type: 'boolean' },
+        view: { type: 'string', enum: ['index'] },
       },
       additionalProperties: false,
     },
@@ -1059,13 +1062,17 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         const actionReq = await resolveRowActionArguments(args, deps);
         toolOutput = await deps.access.rowAction(actionReq);
       } else if (toolName === 'catalog_ontology') {
-        if (args.concept !== undefined && typeof args.concept !== 'string') {
-          throw new ViewerError('invalid_request', "catalog_ontology 'concept' must be a string.", 400);
-        }
-        if (args.catalogId !== undefined && typeof args.catalogId !== 'string') {
+        if (args.concept !== undefined && (typeof args.concept !== 'string' || args.concept.length > 2048)) {
           throw new ViewerError(
             'invalid_request',
-            "catalog_ontology 'catalogId' must be a string.",
+            "catalog_ontology 'concept' must be a string of at most 2048 characters.",
+            400,
+          );
+        }
+        if (args.catalogId !== undefined && (typeof args.catalogId !== 'string' || args.catalogId.length > 2048)) {
+          throw new ViewerError(
+            'invalid_request',
+            "catalog_ontology 'catalogId' must be a string of at most 2048 characters.",
             400,
           );
         }
@@ -1087,6 +1094,31 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
             400,
           );
         }
+        if (args.view !== undefined && args.view !== 'index') {
+          throw new ViewerError(
+            'invalid_request',
+            "catalog_ontology 'view' must be 'index'.",
+            400,
+          );
+        }
+        let conceptsArg: string[] | undefined;
+        if (args.concepts !== undefined) {
+          if (
+            !Array.isArray(args.concepts) ||
+            args.concepts.length < 1 ||
+            args.concepts.length > 64 ||
+            !args.concepts.every(
+              (u) => typeof u === 'string' && u.trim().length > 0 && u.trim().length <= 2048,
+            )
+          ) {
+            throw new ViewerError(
+              'invalid_request',
+              "catalog_ontology 'concepts' must be an array of 1 to 64 non-empty concept URIs (<= 2048 chars each).",
+              400,
+            );
+          }
+          conceptsArg = [...new Set(args.concepts.map((u) => u.trim()))];
+        }
         const conceptArg =
           typeof args.concept === 'string' ? args.concept.trim() || undefined : undefined;
         const catalogArg =
@@ -1094,12 +1126,15 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         const kindArg =
           args.kind === 'identifier' || args.kind === 'attribute' ? args.kind : undefined;
         const sharedOnly = args.sharedOnly === true;
+        const viewArg = args.view === 'index' ? ('index' as const) : undefined;
 
         const { allFailed, result, unavailable } = await loadCrossStackOntologyData(deps.store, {
           concept: conceptArg,
+          concepts: conceptsArg,
           catalogId: catalogArg,
           kind: kindArg,
           sharedOnly,
+          view: viewArg,
         }, { signal: deps.signal });
         const structuredContent = { status: allFailed ? 'unavailable' : 'ok', ...result, unavailable };
         const response = {
@@ -1110,12 +1145,23 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
 
         const query = new URLSearchParams();
         if (conceptArg) query.set('concept', conceptArg);
+        if (conceptsArg) {
+          for (const uri of conceptsArg) query.append('concepts', uri);
+        }
         if (catalogArg) query.set('catalogId', catalogArg);
         if (kindArg) query.set('kind', kindArg);
         if (args.sharedOnly !== undefined) query.set('sharedOnly', String(sharedOnly));
+        if (viewArg) query.set('view', viewArg);
         const path = '/api/ontology' + (query.size ? '?' + query : '');
         const link = deps.requestUrl ? new URL(path, deps.requestUrl).href : path;
         response.content[0]!.text = `Full ontology in structuredContent. Text clients can use:\n${link}`;
+        if (Buffer.byteLength(JSON.stringify(response)) > LIMITS.resultBytes) {
+          throw new ViewerError(
+            'result_budget',
+            'The ontology response exceeds the MCP result byte budget. Pass view: "index" or narrow with concepts: [...], catalogId, or concept.',
+            413,
+          );
+        }
         return resultBudget(response);
       } else if (toolName === 'catalog_search') {
         if (!deps.searchEngine?.isConfigured()) {

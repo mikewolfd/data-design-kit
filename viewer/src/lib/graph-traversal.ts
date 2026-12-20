@@ -52,6 +52,8 @@ function linkFor(graph: RecordGraph, step: Step): RecordLink {
   return {
     direction: step.direction,
     relationshipId: step.id,
+    ...(step.origin ? { origin: step.origin } : {}),
+    ...(step.concept ? { concept: step.concept } : {}),
     targetCatalogId: target.catalogId,
     targetCatalogSha256: target.catalogSha256,
     catalogTitle: target.catalogTitle,

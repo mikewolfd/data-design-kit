@@ -16,9 +16,11 @@ import {
   buildCrossStackOntology,
   filterCrossStackOntology,
   projectSnapshotForOntology,
+  type CrossStackConcept,
   type CrossStackOntology,
   type OntologySnapshotInput,
 } from '../lib/ontology';
+import type { FederationOntologyLoader } from './selected-federation';
 
 export const ASSEMBLY = 'urn:ddk:catalog:assembly';
 export const OUTPUT_SET = 'urn:ddk:catalog:output-set';
@@ -368,7 +370,14 @@ export function ontologyResultBudget<T>(result: T): T {
   return result;
 }
 const ONTOLOGY_WORK_STEPS = 1_000_000;
+const ONTOLOGY_SHARD_CONCURRENCY = 4;
+export const MAX_ONTOLOGY_SHARDS_PER_REQUEST = 32;
 const ontologyBuildCache = new WeakMap<object, { key: string; ontology: CrossStackOntology }>();
+const slicedFullOntologyCache = new WeakMap<FederationOntologyLoader, CrossStackOntology>();
+
+function stringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
 
 export async function loadCrossStackOntologyData(
   store: {
@@ -377,12 +386,15 @@ export async function loadCrossStackOntologyData(
       unavailable?: Array<{ id: string; reason: string }>;
     }>;
     snapshot(id: string, signal?: AbortSignal): Promise<CatalogSnapshot>;
+    ontologySlices?(): FederationOntologyLoader | undefined;
   },
   filters: {
     concept?: string;
+    concepts?: readonly string[];
     catalogId?: string;
     kind?: 'identifier' | 'attribute';
     sharedOnly?: boolean;
+    view?: 'index';
   } = {},
   options: { deadlineMs?: number; maxCatalogs?: number; signal?: AbortSignal } = {},
 ): Promise<{
@@ -429,6 +441,132 @@ export async function loadCrossStackOntologyData(
   }
 
   try {
+    const loader = store.ontologySlices?.();
+    if (loader) {
+      const index = await beforeDeadline(() => loader.loadIndex(signal));
+      const baseCatalogs = index.catalogs;
+      const indexOntology: CrossStackOntology = {
+        catalogs: baseCatalogs,
+        imports: index.imports,
+        ...(index.viewerLinks && index.viewerLinks.length > 0 ? { viewerLinks: index.viewerLinks } : {}),
+        concepts: index.concepts.map(({ shard: _shard, ...concept }) => ({
+          ...concept,
+          occurrences: [],
+        })),
+        summary: index.summary,
+        sliced: true,
+      };
+      if (filters.view === 'index') {
+        const result = ontologyResultBudget(filterCrossStackOntology(indexOntology, filters, checkWork));
+        checkDeadline();
+        return { allFailed: false, result, unavailable: [] };
+      }
+
+      const isUnfiltered =
+        !filters.concept?.trim() &&
+        !(filters.concepts && filters.concepts.length > 0) &&
+        !filters.catalogId?.trim() &&
+        !filters.kind &&
+        !filters.sharedOnly;
+
+      if (isUnfiltered) {
+        const cachedFull = slicedFullOntologyCache.get(loader);
+        if (cachedFull) {
+          const result = ontologyResultBudget(cachedFull);
+          checkDeadline();
+          return { allFailed: false, result, unavailable: [] };
+        }
+      }
+
+      const preFiltered = filterCrossStackOntology(indexOntology, filters, checkWork);
+      const indexByUri = new Map(index.concepts.map((c) => [c.concept, c]));
+      const neededShardSet = new Set<string>();
+      for (const c of preFiltered.concepts) {
+        checkWork();
+        const entry = indexByUri.get(c.concept);
+        if (!entry) fail('invalid_federation', 'The ontology index is inconsistent.', 409);
+        neededShardSet.add(entry.shard);
+      }
+      const neededShardIds = [...neededShardSet];
+      if (neededShardIds.length > MAX_ONTOLOGY_SHARDS_PER_REQUEST) {
+        fail(
+          'result_budget',
+          `Ontology query requires ${neededShardIds.length} shards (limit ${MAX_ONTOLOGY_SHARDS_PER_REQUEST}). Filter by catalog or concept.`,
+          413,
+        );
+      }
+      let plannedShardBytes = 0;
+      for (const shardId of neededShardIds) {
+        const ref = index.shards[shardId];
+        if (!ref) fail('invalid_federation', 'The ontology index references an unknown shard.', 409);
+        plannedShardBytes += ref.size;
+        if (plannedShardBytes > ONTOLOGY_WORK_BYTES) {
+          fail(
+            'result_budget',
+            'Ontology shards exceed their cumulative byte budget. Filter by catalog or concept.',
+            413,
+          );
+        }
+      }
+
+      const hydratedByUri = new Map<string, { concept: CrossStackConcept; shardId: string }>();
+      for (let i = 0; i < neededShardIds.length; i += ONTOLOGY_SHARD_CONCURRENCY) {
+        const batch = neededShardIds.slice(i, i + ONTOLOGY_SHARD_CONCURRENCY);
+        const slices = await beforeDeadline(() =>
+          Promise.all(batch.map((shardId) => loader.loadShard(shardId, signal))),
+        );
+        for (let b = 0; b < slices.length; b++) {
+          const shardId = batch[b]!;
+          const slice = slices[b]!;
+          for (const concept of slice.concepts) {
+            checkWork();
+            if (hydratedByUri.has(concept.concept)) {
+              fail('invalid_federation', 'Duplicate concept URI across ontology shards.', 409);
+            }
+            hydratedByUri.set(concept.concept, { concept, shardId });
+          }
+        }
+      }
+
+      const fullConcepts: CrossStackConcept[] = [];
+      for (const c of preFiltered.concepts) {
+        checkWork();
+        const hydrated = hydratedByUri.get(c.concept);
+        const indexEntry = indexByUri.get(c.concept)!;
+        if (
+          !hydrated ||
+          hydrated.shardId !== indexEntry.shard ||
+          hydrated.concept.occurrences.length !== indexEntry.occurrenceCount ||
+          hydrated.concept.sharedAcrossCatalogs !== indexEntry.sharedAcrossCatalogs ||
+          hydrated.concept.conceptKind !== indexEntry.conceptKind ||
+          !stringArraysEqual(hydrated.concept.catalogIds, indexEntry.catalogIds) ||
+          !stringArraysEqual(hydrated.concept.exactMatch, indexEntry.exactMatch)
+        ) {
+          fail('invalid_federation', 'Ontology shard contents disagree with the verified index.', 409);
+        }
+        fullConcepts.push(hydrated.concept);
+      }
+      const assembled: CrossStackOntology = {
+        catalogs: baseCatalogs,
+        imports: index.imports,
+        ...(index.viewerLinks && index.viewerLinks.length > 0 ? { viewerLinks: index.viewerLinks } : {}),
+        concepts: fullConcepts,
+        summary: {
+          catalogCount: baseCatalogs.length,
+          totalConcepts: fullConcepts.length,
+          sharedConceptCount: fullConcepts.filter((c) => c.sharedAcrossCatalogs).length,
+          occurrenceCount: fullConcepts.reduce((acc, c) => acc + c.occurrences.length, 0),
+          importCount: index.imports.length,
+        },
+      };
+      const result = ontologyResultBudget(filterCrossStackOntology(assembled, filters, checkWork));
+      if (isUnfiltered) {
+        slicedFullOntologyCache.set(loader, result);
+      }
+      checkDeadline();
+      return { allFailed: false, result, unavailable: [] };
+    }
+
     const listed = await beforeDeadline(() => store.list(signal));
     if (listed.catalogs.length + (listed.unavailable?.length ?? 0) > LIMITS.files)
       fail('result_budget', 'Ontology discovery exceeds its registration budget.', 413);
@@ -493,7 +631,27 @@ export async function loadCrossStackOntologyData(
       ontologyBuildCache.set(store, { key: digestKey, ontology });
     }
 
-    const result = ontologyResultBudget(filterCrossStackOntology(ontology, filters, checkWork));
+    const filtered = filterCrossStackOntology(ontology, filters, checkWork);
+    const projected: CrossStackOntology =
+      filters.view === 'index'
+        ? {
+            ...filtered,
+            sliced: true,
+            concepts: filtered.concepts.map((c) => ({
+              ...c,
+              occurrenceCount: c.occurrences.length,
+              registrationIds: [
+                ...new Set(
+                  c.occurrences
+                    .filter((o) => o.resolved && o.registrationId)
+                    .map((o) => o.registrationId!),
+                ),
+              ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
+              occurrences: [],
+            })),
+          }
+        : filtered;
+    const result = ontologyResultBudget(projected);
     checkDeadline();
     return { allFailed, result, unavailable };
   } finally {

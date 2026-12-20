@@ -433,7 +433,13 @@ export type SearchSourceMapTarget = {
 };
 export type FederationPin = CatalogImport & { registration: string };
 export type FederationEndpoint = CatalogRelationship['source'] & { pin: FederationPin; select?: string[] };
-export type FederationLink = { id: string; source: FederationEndpoint; target: FederationEndpoint };
+export type FederationLink = {
+  id: string;
+  source: FederationEndpoint;
+  target: FederationEndpoint;
+  origin?: 'federation' | 'derived';
+  concept?: string;
+};
 export type CatalogSnapshot = CatalogSummary & {
   federation?: { digest: string; pin: FederationPin; links: FederationLink[] };
   catalog: Catalog;
@@ -558,6 +564,8 @@ export * from './row-actions';
 export type RecordLink = {
   relationshipId: string;
   direction: 'forward' | 'reverse';
+  origin?: 'catalog' | 'federation' | 'derived';
+  concept?: string;
   targetCatalogId: string;
   targetCatalogSha256: string;
   catalogTitle: string;

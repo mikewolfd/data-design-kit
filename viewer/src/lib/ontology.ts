@@ -33,6 +33,8 @@ export type CrossStackConcept = {
   catalogIds: string[];
   sharedAcrossCatalogs: boolean;
   occurrences: CrossStackConceptOccurrence[];
+  occurrenceCount?: number;
+  registrationIds?: string[];
 };
 
 export type ImportedCatalogLink = {
@@ -50,6 +52,15 @@ export type ViewerLinkEndpoint = {
   catalogSha256: string;
   dataset: string;
   title: string;
+  fields?: string[];
+};
+
+export type CrossStackViewerLink = {
+  id: string;
+  origin?: 'federation' | 'derived';
+  concept?: string;
+  source: ViewerLinkEndpoint;
+  target: ViewerLinkEndpoint;
 };
 
 export type CrossStackOntology = {
@@ -62,7 +73,7 @@ export type CrossStackOntology = {
     datasetCount: number;
   }[];
   imports: ImportedCatalogLink[];
-  viewerLinks?: { id: string; source: ViewerLinkEndpoint; target: ViewerLinkEndpoint }[];
+  viewerLinks?: CrossStackViewerLink[];
   concepts: CrossStackConcept[];
   summary: {
     catalogCount: number;
@@ -71,6 +82,7 @@ export type CrossStackOntology = {
     occurrenceCount: number;
     importCount: number;
   };
+  sliced?: boolean;
 };
 
 type OntologyDataset = { id: string; alias: string; title: string; layer: LayerId };
@@ -243,15 +255,36 @@ export function buildCrossStackOntology(
     const allowed = grants.get(snap)?.get(dataset);
     const keys = [...paths, ...whenClauses(when).map(({ field }) => [{ field }])];
     if (!ds || !keys.every((path) => allowed?.has(JSON.stringify(path)))) return;
-    return { catalogId: snap.id, catalogSha256: snap.identity.catalogSha256, dataset, title: ds.title };
+    const fieldNames = paths
+      .map((p) => (p.length === 1 && 'field' in p[0] ? p[0].field : undefined))
+      .filter((f): f is string => typeof f === 'string');
+    return {
+      catalogId: snap.id,
+      catalogSha256: snap.identity.catalogSha256,
+      dataset,
+      title: ds.title,
+      ...(fieldNames.length === paths.length && fieldNames.length > 0 ? { fields: fieldNames } : {}),
+    };
   }
   const selected = snapshots.find((s) => s.federation)?.federation;
-  const links = (selected?.links ?? viewerLinks).flatMap((link) => {
+  const links: CrossStackViewerLink[] = (selected?.links ?? viewerLinks).flatMap((link) => {
     check();
     const source = endpoint(link.source);
     const target = endpoint(link.target);
     if (!source || !target) return [];
-    const entry = { id: link.id, source, target };
+    const origin: 'federation' | 'derived' | undefined =
+      'origin' in link && (link.origin === 'federation' || link.origin === 'derived')
+        ? link.origin
+        : undefined;
+    const concept: string | undefined =
+      'concept' in link && typeof link.concept === 'string' ? link.concept : undefined;
+    const entry: CrossStackViewerLink = {
+      id: link.id,
+      ...(origin ? { origin } : {}),
+      ...(concept ? { concept } : {}),
+      source,
+      target,
+    };
     charge(entry);
     return [entry];
   });
@@ -387,9 +420,9 @@ export function buildCrossStackOntology(
       const catalogIds = checkedSort([...b.catalogIds], textOrder);
       const occurrences = checkedSort(b.occurrences,
         (a, c) =>
-          a.catalogId.localeCompare(c.catalogId) ||
-          a.dataset.localeCompare(c.dataset) ||
-          a.fieldPath.localeCompare(c.fieldPath),
+          textOrder(a.catalogId, c.catalogId) ||
+          textOrder(a.dataset, c.dataset) ||
+          textOrder(a.fieldPath, c.fieldPath),
       );
       return {
         concept: b.concept,
@@ -409,7 +442,7 @@ export function buildCrossStackOntology(
         Number(b.sharedAcrossCatalogs) - Number(a.sharedAcrossCatalogs) ||
         b.catalogIds.length - a.catalogIds.length ||
         b.occurrences.length - a.occurrences.length ||
-        a.concept.localeCompare(b.concept),
+        textOrder(a.concept, b.concept),
     );
 
   const catalogs = snapshots.map((snap) => ({
@@ -426,8 +459,8 @@ export function buildCrossStackOntology(
     ...(links.length && { viewerLinks: links }),
     imports: checkedSort(imports,
       (a, b) =>
-        a.fromCatalogId.localeCompare(b.fromCatalogId) ||
-        a.peerAlias.localeCompare(b.peerAlias),
+        textOrder(a.fromCatalogId, b.fromCatalogId) ||
+        textOrder(a.peerAlias, b.peerAlias),
     ),
     concepts,
     summary: {
@@ -448,10 +481,22 @@ function expandCatalogRefIds(ontology: CrossStackOntology, refId: string): Set<s
   return ids;
 }
 
+function expandCatalogRefIdsForIndex(ontology: CrossStackOntology, refId: string): Set<string> {
+  const ids = new Set<string>([refId]);
+  for (const cat of ontology.catalogs) {
+    if (cat.id === refId || cat.catalogId === refId) {
+      ids.add(cat.id);
+      ids.add(cat.catalogId);
+    }
+  }
+  return ids;
+}
+
 export function filterCrossStackOntology(
   ontology: CrossStackOntology,
   filters: {
     concept?: string;
+    concepts?: readonly string[];
     catalogId?: string;
     kind?: 'identifier' | 'attribute';
     sharedOnly?: boolean;
@@ -459,8 +504,19 @@ export function filterCrossStackOntology(
   check: () => void = () => {},
 ): CrossStackOntology {
   const needle = filters.concept?.trim().toLowerCase() ?? '';
+  const exactConcepts =
+    filters.concepts && filters.concepts.length > 0
+      ? new Set(filters.concepts.map((u) => u.trim()).filter(Boolean))
+      : undefined;
   const targetCatalog = filters.catalogId?.trim() ?? '';
   const targetCatalogIds = targetCatalog ? expandCatalogRefIds(ontology, targetCatalog) : undefined;
+  const targetIsCanonical = targetCatalog
+    ? ontology.catalogs.some((cat) => cat.catalogId === targetCatalog)
+    : false;
+  const targetIsRegistration = targetCatalog
+    ? ontology.catalogs.some((cat) => cat.id === targetCatalog)
+    : false;
+  const indexCatalogIds = targetCatalog ? expandCatalogRefIdsForIndex(ontology, targetCatalog) : undefined;
   const targetKind = filters.kind;
   const sharedOnly = Boolean(filters.sharedOnly);
 
@@ -468,11 +524,45 @@ export function filterCrossStackOntology(
     check();
     if (sharedOnly && !c.sharedAcrossCatalogs) return false;
     if (targetKind && c.conceptKind !== targetKind) return false;
-    if (targetCatalogIds && !c.occurrences.some((occ) => {
-      check();
-      return targetCatalogIds.has(occ.catalogId) ||
-        (occ.registrationId === undefined && targetCatalogIds.has(occ.canonicalCatalogId));
-    })) return false;
+    if (exactConcepts && exactConcepts.size > 0) {
+      if (!exactConcepts.has(c.concept) && !c.exactMatch.some((m) => exactConcepts.has(m))) {
+        return false;
+      }
+    }
+    if (targetCatalogIds) {
+      if (c.occurrences.length > 0) {
+        if (
+          !c.occurrences.some((occ) => {
+            check();
+            return (
+              targetCatalogIds.has(occ.catalogId) ||
+              (occ.registrationId === undefined && targetCatalogIds.has(occ.canonicalCatalogId))
+            );
+          })
+        ) {
+          return false;
+        }
+      } else if ((c.occurrenceCount ?? 0) > 0 && indexCatalogIds) {
+        if (c.registrationIds !== undefined) {
+          if (targetIsCanonical) {
+            const matched =
+              c.catalogIds.some((id) => indexCatalogIds.has(id)) ||
+              c.registrationIds.some((id) => targetCatalogIds.has(id));
+            if (!matched) return false;
+          } else if (targetIsRegistration) {
+            const matched =
+              c.registrationIds.includes(targetCatalog) || c.catalogIds.includes(targetCatalog);
+            if (!matched) return false;
+          } else if (!c.catalogIds.includes(targetCatalog) && !c.registrationIds.includes(targetCatalog)) {
+            return false;
+          }
+        } else if (!c.catalogIds.some((id) => indexCatalogIds.has(id))) {
+          return false;
+        }
+      } else {
+        return false;
+      }
+    }
     if (needle) {
       const haystack = [
         c.concept,
@@ -499,7 +589,7 @@ export function filterCrossStackOntology(
       catalogCount: ontology.catalogs.length,
       totalConcepts: filtered.length,
       sharedConceptCount: filtered.filter((c) => c.sharedAcrossCatalogs).length,
-      occurrenceCount: filtered.reduce((acc, c) => acc + c.occurrences.length, 0),
+      occurrenceCount: filtered.reduce((acc, c) => acc + (c.occurrences.length || c.occurrenceCount || 0), 0),
       importCount: ontology.imports.length,
     },
   };

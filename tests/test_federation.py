@@ -289,7 +289,9 @@ def test_refresh_resolves_actual_pins_runs_both_directions_then_skips_unchanged(
     assert checked["status"] == "checked" and checked["records"]["bidirectional"] == ["urn:test:wrote"]
     assert checked["records"]["exampleHops"] == 1
     assert checked["records"]["links"] == {"urn:test:wrote": {
-        "sourceKeys": 1, "targetKeys": 1, "sharedKeys": 1, "maxSourceRowsPerKey": 1, "maxTargetRowsPerKey": 2}}
+        "sourceKeys": 1, "targetKeys": 1, "sharedKeys": 1,
+        "sourceOverlap": 1.0, "targetOverlap": 1.0,
+        "maxSourceRowsPerKey": 1, "maxTargetRowsPerKey": 2}}
     assert "not a digest check" in checked["records"]["integrity"]
     assert json.loads((tmp_path / "dry/resolved.json").read_bytes())["catalogs"]["authors"]["lockSha256"] == lock
     assert fetch(URL) == before

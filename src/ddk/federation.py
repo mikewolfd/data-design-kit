@@ -3,6 +3,7 @@
 from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
 from urllib.parse import unquote, urljoin, urlsplit
 
@@ -11,6 +12,8 @@ from .catalog_delivery import load_catalog_artifacts
 from .catalog_graph import child_iri
 from .catalog_query import defined_column_kind, disclosed_dataset_columns
 from .documents import json_dumps
+from .federation_derive import derive_cross_catalog_joins
+from .federation_ontology import build_ontology_slices
 from .publication import _validate_external_http_url
 
 
@@ -177,7 +180,7 @@ def _flat(endpoint):
     return {**endpoint, "fields": fields}
 
 
-def _graph(catalogs, members, index, links, federated_imports=None):
+def _graph(catalogs, members, index, links, federated_imports=None, profile=None):
     # A reviewed federation join borrows the exact declaration, never the
     # publisher's authority to resolve its import against a different lock.
     reviewed = set()
@@ -200,11 +203,14 @@ def _graph(catalogs, members, index, links, federated_imports=None):
             nodes.append(node)
         return {"node": positions[key], **data}
 
-    def add(rel, left, right, origin, nulls):
+    def add(rel, left, right, origin, nulls, concept=None):
         _require(isinstance(rel, str) and urlsplit(rel).scheme and rel not in seen,
                  f"Expected a unique relationship IRI: {rel}")
         seen.add(rel)
-        edges.append({"id": rel, "origin": origin, "source": bind(left), "target": bind(right), "nulls": nulls})
+        edge = {"id": rel, "origin": origin, "source": bind(left), "target": bind(right), "nulls": nulls}
+        if concept is not None:
+            edge["concept"] = concept
+        edges.append(edge)
 
     for name, catalog in catalogs.items():
         for rel in catalog.get("relationships", ()):
@@ -245,6 +251,17 @@ def _graph(catalogs, members, index, links, federated_imports=None):
         _require(source and target and source[2] == target[2],
                  f"Unresolved or undisclosed federation keys for {link['id']}")
         add(link["id"], source, target, "federation", "skip")
+
+    if profile is not None:
+        for edge_id, concept, (c1, ds1, f1), (c2, ds2, f2) in derive_cross_catalog_joins(
+            catalogs, index, nodes, edges, profile
+        ):
+            source = _endpoint(index, c1, {"dataset": ds1, "fields": [f1]})
+            target = _endpoint(index, c2, {"dataset": ds2, "fields": [f2]})
+            _require(source and target and source[2] == target[2],
+                     f"Unresolved or undisclosed derived keys for {edge_id}")
+            add(edge_id, source, target, "derived", "skip", concept=concept)
+
     return {"schema_version": "ddk-record-graph-v1", "nodes": nodes, "edges": edges,
             "usage": "Each endpoint.node is a zero-based index into nodes. Read location or the ordered members[].path list as Parquet. "
                      "Use hiveTypes for virtual partition keys. observedByteSize is historical for live files. "
@@ -277,7 +294,7 @@ def _parquet(node, location=_https):
     return "read_parquet([" + paths + "]" + options + ")"
 
 
-def _query(graph, steps, seed, label, *, tables=None, bind_key=False):
+def _query(graph, steps, seed, label, *, tables=None, bind_key=False, non_blank_indices=()):
     def column(i, name):
         return f"t{i}.{_name(name)}"
 
@@ -296,6 +313,9 @@ def _query(graph, steps, seed, label, *, tables=None, bind_key=False):
         for j, (a, b) in enumerate(zip(left["fields"], right["fields"])):
             x, y = column(i, a), column(i + 1, b)
             on.append(f"{x} {op} {y}")
+            if j in non_blank_indices:
+                on.append(f"trim({x}) <> ''")
+                on.append(f"trim({y}) <> ''")
             columns.extend([f"{x} AS from_{i+1}_{j+1}", f"{y} AS to_{i+1}_{j+1}"])
         for n, side in ((i, left), (i + 1, right)):
             for test in _clauses(side.get("when", {"all": []})):
@@ -414,10 +434,10 @@ def _discovery(base, title, members, graph, ref):
     }
 
 
-def build_federation(profile, peers):
+def build_federation(profile, peers, *, derivation_candidate_sha256=None):
     """Return the exact relative keys and bytes to stage. No data reads or network access."""
     try:
-        return _build(profile, peers)
+        return _build(profile, peers, derivation_candidate_sha256=derivation_candidate_sha256)
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError(f"Invalid federation profile or catalog: {exc}") from exc
 
@@ -446,13 +466,15 @@ def _catalog_index(specs, peers):
     return catalogs, members, index
 
 
-def _build(profile, peers):
+def _build(profile, peers, *, derivation_candidate_sha256=None):
     base = _https(profile["id"])
     _require(base.endswith("/") and isinstance(profile["title"], str) and profile["title"], "Need title and base URL ending in /")
     specs = profile["catalogs"]
     _require(peers and set(specs) == set(peers), "Supply exactly the federation's catalog registrations")
     catalogs, members, index = _catalog_index(specs, peers)
-    graph = _graph(catalogs, members, index, profile.get("relationships", ()), profile.get("federatedImports"))
+    graph = _graph(
+        catalogs, members, index, profile.get("relationships", ()), profile.get("federatedImports"), profile=profile
+    )
     files = {}
 
     def asset(name, data, directory="objects"):
@@ -462,9 +484,10 @@ def _build(profile, peers):
         return {"url": base + path, "sha256": digest, "size": len(data)}
 
     ref = asset("record-graph.json", _bytes(graph))
+    ontology_ref = build_ontology_slices(catalogs, members, graph, asset)
     federation = {
         **_discovery(base, profile["title"], members, graph, ref),
-        "schema_version": "ddk-federation-v1", "catalogs": members, "graph": ref,
+        "schema_version": "ddk-federation-v1", "catalogs": members, "graph": ref, "ontology": ontology_ref,
         "usage": "Verify SHA-256 before use. Each member url pins a catalog release. current is for discovery only. "
                  "The graph indexes disclosed top-level equality joins over public Parquet in those releases. "
                  "Nodes marked live_external have mutable bytes. Run DuckDB locally with httpfs. "
@@ -472,6 +495,20 @@ def _build(profile, peers):
                  "queries records along example.path. matching_rows counts joined combinations per key tuple. "
                  "Review SQL before running it.",
     }
+    if profile.get("deriveJoins") is True:
+        if derivation_candidate_sha256 is not None:
+            _require(
+                isinstance(derivation_candidate_sha256, str)
+                and bool(re.fullmatch("[0-9a-f]{64}", derivation_candidate_sha256)),
+                "Invalid derivation_candidate_sha256",
+            )
+            cand_sha = derivation_candidate_sha256
+        else:
+            derived_ids = sorted(e["id"] for e in graph["edges"] if e.get("origin") == "derived")
+            cand_sha = sha256(_bytes(derived_ids)).hexdigest()
+        federation["derivation"] = {"candidateSha256": cand_sha}
+    else:
+        _require(derivation_candidate_sha256 is None, "derivation_candidate_sha256 requires deriveJoins=True")
     if "example" in profile:
         example = profile["example"]
         _require(set(example) == {"description", "path", "start", "end"}

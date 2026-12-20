@@ -1,4 +1,5 @@
 import type { CatalogAudience, CatalogSnapshot } from '../domain/types';
+import type { FederationOntologyLoader } from './selected-federation';
 
 /** Minimal Cloudflare Workers R2Bucket structural interface (zero @cloudflare/workers-types runtime dependency). */
 export interface CloudflareR2ObjectBodyLike {
@@ -139,6 +140,7 @@ export interface CatalogReadOptions {
 
 export interface CatalogServicePort {
   verifiedCatalogId?(id: string): string | undefined;
+  ontologySlices?(): FederationOntologyLoader | undefined;
   list(signal?: AbortSignal): Promise<{ catalogs: any[]; unavailable: any[] }>;
   snapshot(id: string, signal?: AbortSignal): Promise<CatalogSnapshot>;
   companion(id: string, catalogSha256: string, path: string): Promise<Uint8Array>;

@@ -103,7 +103,7 @@ export async function recordGraph(
     return { ...key, node: ids.get(key.node)! };
   }
   for (const owner of views) {
-    for (const { source, target, pin, id, nulls } of owner.links) {
+    for (const { source, target, pin, id, nulls, origin, concept } of owner.links) {
       const from = keys(owner, source);
       if (!from) continue;
       const peers = pin
@@ -117,7 +117,14 @@ export async function recordGraph(
         if (!to) continue;
         // A same-catalog row action inherits the starting release.
         if (peer === owner && from.node.binding.releaseId !== to.node.binding.releaseId) continue;
-        graph.edges.push({ id, source: endpoint(from), target: endpoint(to), nulls });
+        graph.edges.push({
+          id,
+          origin,
+          ...(concept ? { concept } : {}),
+          source: endpoint(from),
+          target: endpoint(to),
+          nulls,
+        });
       }
     }
   }
