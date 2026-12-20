@@ -85,6 +85,8 @@ export interface RemoteReadTelemetry {
   pagesPruned: number;
   uncompressedPageBytes?: number;
   shardsRead: number;
+  /** Requests for files opened ahead of their turn that the read then never reached. Not counted above. */
+  unusedAhead?: { files: number; rangeRequests: number; bytesFetched: number };
   /** How matching rows were found. `keyIndex.notUsed` says why a fitting index was passed over. */
   accessPath?: 'key-index' | 'scan';
   keyIndex?: { columns: string[]; rangeRequests: number; bytesFetched: number; notUsed?: string };
@@ -794,6 +796,7 @@ export interface RangeReaderSession {
   fileSize: number;
   etag: string;
   initTail(): Promise<{ tailBuf: Uint8Array; tailStart: number }>;
+  begin(requestsLeft: number, bytesLeft: number): void;
   readRange(start: number, length: number, cache?: boolean): Promise<Uint8Array>;
   clearDataSpans(keepFromByte: number): void;
   asAsyncBuffer(): AsyncBuffer;
@@ -817,13 +820,109 @@ function fileVersionMismatch(): never {
   fail('file_version_mismatch', 'The live file changed. Reopen the table from the first page.', 409);
 }
 
-class HttpRangeSession implements RangeReaderSession {
+/** What both kinds of file share: a budget, its counters, and the spans already read. */
+abstract class RangeSession implements RangeReaderSession {
   private spans: { start: number; endExcl: number; buf: Uint8Array }[] = [];
+  private requests: { asked: number; got: number }[] = [];
+  private pendingBytes = 0;
   rangeRequests = 0;
   bytesFetched = 0;
-  private pendingBytes = 0;
   fileSize = 0;
   etag = '';
+
+  constructor(
+    private readonly kind: 'Remote' | 'Object-store',
+    private maxRequests: number,
+    protected maxBytesFetched: number,
+    protected readonly deadline: number,
+    protected readonly signal?: AbortSignal,
+  ) {}
+
+  abstract initTail(): Promise<{ tailBuf: Uint8Array; tailStart: number }>;
+  protected abstract fetchSpan(start: number, endExcl: number): Promise<Uint8Array>;
+
+  private checkLimits(nextBytes: number) {
+    const file = this.kind === 'Remote' ? 'Remote Parquet' : this.kind;
+    if (this.signal?.aborted) {
+      throw new ViewerError('read_interrupted', `${this.kind} read aborted by caller.`, 408);
+    }
+    if (Date.now() >= this.deadline) {
+      throw new ViewerError('read_interrupted', `${this.kind} read exceeded deadline.`, 408);
+    }
+    if (this.rangeRequests >= this.maxRequests) {
+      throw new ViewerError('remote_budget', `${file} Range request limit reached.`, 409);
+    }
+    if (this.bytesFetched + this.pendingBytes + nextBytes > this.maxBytesFetched) {
+      throw new ViewerError('remote_budget', `${file} byte fetch limit reached.`, 413);
+    }
+  }
+
+  /** Make one request within the budget and count it. */
+  protected async request<T>(asked: number, run: () => Promise<T>): Promise<T> {
+    this.checkLimits(asked);
+    const made = { asked, got: 0 };
+    this.requests.push(made);
+    this.rangeRequests++;
+    this.pendingBytes += asked;
+    try {
+      const answer = await run();
+      if (answer instanceof Uint8Array) made.got = answer.byteLength;
+      this.bytesFetched += made.got;
+      return answer;
+    } finally {
+      this.pendingBytes -= asked;
+    }
+  }
+
+  /**
+   * Start this file's turn with what the whole read has left. Requests made before the turn are
+   * counted now, in order, so the read stops exactly where it would have without them.
+   */
+  begin(requestsLeft: number, bytesLeft: number): void {
+    this.maxRequests = Math.max(1, requestsLeft);
+    this.maxBytesFetched = Math.max(1, bytesLeft);
+    this.rangeRequests = 0;
+    this.bytesFetched = 0;
+    for (const { asked, got } of this.requests) {
+      this.checkLimits(asked);
+      this.rangeRequests++;
+      this.bytesFetched += got;
+    }
+  }
+
+  clearDataSpans(keepFromByte: number): void {
+    this.spans = this.spans.filter((sp) => sp.start >= keepFromByte);
+  }
+
+  async readRange(start: number, length: number, cache = true): Promise<Uint8Array> {
+    if (length <= 0) return new Uint8Array(0);
+    const endExcl = Math.min(this.fileSize, start + length);
+    for (const sp of this.spans) {
+      if (sp.start <= start && endExcl <= sp.endExcl) {
+        return sp.buf.subarray(start - sp.start, endExcl - sp.start);
+      }
+    }
+    const buf = await this.request(endExcl - start, () => this.fetchSpan(start, endExcl));
+    if (cache) this.spans.push({ start, endExcl: start + buf.byteLength, buf });
+    return buf;
+  }
+
+  asAsyncBuffer(): AsyncBuffer {
+    const self = this;
+    return {
+      byteLength: self.fileSize,
+      async slice(start: number, end?: number): Promise<ArrayBuffer> {
+        const effectiveEnd = end === undefined ? self.fileSize : Math.min(self.fileSize, end);
+        const buf = await self.readRange(start, Math.max(0, effectiveEnd - start));
+        const out = new ArrayBuffer(buf.byteLength);
+        new Uint8Array(out).set(buf);
+        return out;
+      },
+    };
+  }
+}
+
+class HttpRangeSession extends RangeSession {
   private readonly pinnedEtagNorm: string | undefined;
   fileVersion?: string;
   private ifMatchHeader: string | undefined;
@@ -832,35 +931,21 @@ class HttpRangeSession implements RangeReaderSession {
     private readonly url: string,
     private readonly expectedByteSize: number | undefined,
     expectedEtag: string | undefined,
-    private readonly maxRequests: number,
-    private readonly maxBytesFetched: number,
-    private readonly deadline: number,
-    private readonly signal?: AbortSignal,
+    maxRequests: number,
+    maxBytesFetched: number,
+    deadline: number,
+    signal?: AbortSignal,
     allowInsecureHttp = false,
     private readonly liveFile?: CatalogReadOptions['liveFile'],
     /** Require a strong ETag on the first response, then If-Match on every later one. */
     private readonly strongEtag = liveFile !== undefined,
   ) {
+    super('Remote', maxRequests, maxBytesFetched, deadline, signal);
     validateRemoteParquetUrl(url, allowInsecureHttp);
     if (expectedEtag && expectedEtag.trim()) {
       this.pinnedEtagNorm = normalizeEtag(expectedEtag);
       this.ifMatchHeader = formatIfMatchHeader(expectedEtag);
       this.etag = this.pinnedEtagNorm;
-    }
-  }
-
-  private checkLimits(nextBytes: number) {
-    if (this.signal?.aborted) {
-      throw new ViewerError('read_interrupted', 'Remote read aborted by caller.', 408);
-    }
-    if (Date.now() >= this.deadline) {
-      throw new ViewerError('read_interrupted', 'Remote read exceeded deadline.', 408);
-    }
-    if (this.rangeRequests >= this.maxRequests) {
-      throw new ViewerError('remote_budget', 'Remote Parquet Range request limit reached.', 409);
-    }
-    if (this.bytesFetched + this.pendingBytes + nextBytes > this.maxBytesFetched) {
-      throw new ViewerError('remote_budget', 'Remote Parquet byte fetch limit reached.', 413);
     }
   }
 
@@ -902,11 +987,7 @@ class HttpRangeSession implements RangeReaderSession {
     }
   }
 
-  private async httpRange(start: number, endIncl: number): Promise<{ body: Uint8Array; totalSize: number }> {
-    const reqLen = endIncl - start + 1;
-    this.checkLimits(reqLen);
-    this.rangeRequests++;
-    this.pendingBytes += reqLen;
+  protected async fetchSpan(start: number, endExcl: number): Promise<Uint8Array> {
     const ctrl = new AbortController();
     // Covers the body too, which can stall after the headers arrive.
     const timer = setTimeout(
@@ -914,16 +995,13 @@ class HttpRangeSession implements RangeReaderSession {
       Math.max(50, this.deadline - Date.now()),
     );
     try {
-      return await this.fetchRange(start, endIncl, reqLen, ctrl.signal);
+      return await this.fetchRange(start, endExcl - 1, ctrl.signal);
     } finally {
       clearTimeout(timer);
-      this.pendingBytes -= reqLen;
     }
   }
 
-  private async fetchRange(
-    start: number, endIncl: number, reqLen: number, timeout: AbortSignal,
-  ): Promise<{ body: Uint8Array; totalSize: number }> {
+  private async fetchRange(start: number, endIncl: number, timeout: AbortSignal): Promise<Uint8Array> {
     let resp: Response;
     const headers: Record<string, string> = {
       Range: `bytes=${start}-${endIncl}`,
@@ -964,7 +1042,7 @@ class HttpRangeSession implements RangeReaderSession {
       if (m && this.expectedByteSize !== undefined && Number(m[3]) !== this.expectedByteSize) {
         throw new ViewerError('integrity_mismatch', 'Remote Parquet byte size disagrees with catalog pin.', 409);
       }
-      if (!m || Number(m[1]) !== start || Number(m[2]) !== start + body.length - 1 || body.length !== reqLen) {
+      if (!m || Number(m[1]) !== start || Number(m[2]) !== start + body.length - 1 || body.length !== endIncl - start + 1) {
         throw new ViewerError('remote_incomplete', 'Remote server returned an invalid or truncated byte range.', 409);
       }
       totalSize = Number(m[3]);
@@ -982,31 +1060,25 @@ class HttpRangeSession implements RangeReaderSession {
     if (this.expectedByteSize !== undefined && totalSize !== this.expectedByteSize) {
       throw new ViewerError('integrity_mismatch', 'Remote Parquet byte size disagrees with catalog pin.', 409);
     }
-    this.bytesFetched += body.length;
-    return { body, totalSize };
+    return body;
   }
 
   async initTail(): Promise<{ tailBuf: Uint8Array; tailStart: number }> {
     let total = this.expectedByteSize;
     if (total === undefined) {
-      this.checkLimits(0);
-      this.rangeRequests++;
-      let resp: Response;
       const headHeaders: Record<string, string> = {
         'User-Agent': DDK_VIEWER_USER_AGENT,
         ...(this.liveFile ? { 'Accept-Encoding': 'identity' } : {}),
       };
       if (this.ifMatchHeader) headHeaders['If-Match'] = this.ifMatchHeader;
-      try {
-        resp = await fetch(this.url, {
-          method: 'HEAD',
-          headers: headHeaders,
-          redirect: 'manual',
-          signal: this.signal,
-        });
-      } catch (err: any) {
+      const resp = await this.request(0, () => fetch(this.url, {
+        method: 'HEAD',
+        headers: headHeaders,
+        redirect: 'manual',
+        signal: this.signal,
+      }).catch((err: any) => {
         throw new ViewerError('read_interrupted', `Remote HEAD interrupted: ${err?.message ?? err}`, 502);
-      }
+      }));
       if (resp.status >= 300 && resp.status < 400) {
         throw new ViewerError('remote_incomplete', 'Remote Parquet redirects are refused.', 409);
       }
@@ -1035,50 +1107,11 @@ class HttpRangeSession implements RangeReaderSession {
     this.fileSize = total;
     const tailLen = Math.min(65536, total);
     const tailStart = total - tailLen;
-    const { body } = await this.httpRange(tailStart, total - 1);
-    this.spans.push({ start: tailStart, endExcl: total, buf: body });
-    return { tailBuf: body, tailStart };
-  }
-
-  clearDataSpans(keepFromByte: number): void {
-    this.spans = this.spans.filter((sp) => sp.start >= keepFromByte);
-  }
-
-  async readRange(start: number, length: number, cache = true): Promise<Uint8Array> {
-    if (length <= 0) return new Uint8Array(0);
-    const endExcl = Math.min(this.fileSize, start + length);
-    for (const sp of this.spans) {
-      if (sp.start <= start && endExcl <= sp.endExcl) {
-        return sp.buf.subarray(start - sp.start, endExcl - sp.start);
-      }
-    }
-    const { body } = await this.httpRange(start, endExcl - 1);
-    if (cache) this.spans.push({ start, endExcl, buf: body });
-    return body;
-  }
-
-  asAsyncBuffer(): AsyncBuffer {
-    const self = this;
-    return {
-      byteLength: self.fileSize,
-      async slice(start: number, end?: number): Promise<ArrayBuffer> {
-        const effectiveEnd = end === undefined ? self.fileSize : Math.min(self.fileSize, end);
-        const buf = await self.readRange(start, Math.max(0, effectiveEnd - start));
-        const out = new ArrayBuffer(buf.byteLength);
-        new Uint8Array(out).set(buf);
-        return out;
-      },
-    };
+    return { tailBuf: await this.readRange(tailStart, tailLen), tailStart };
   }
 }
 
-class ObjectStoreRangeSession implements RangeReaderSession {
-  private spans: { start: number; endExcl: number; buf: Uint8Array }[] = [];
-  rangeRequests = 0;
-  bytesFetched = 0;
-  private pendingBytes = 0;
-  fileSize = 0;
-  etag = '';
+class ObjectStoreRangeSession extends RangeSession {
   private ifMatchRaw: string | undefined;
 
   constructor(
@@ -1086,38 +1119,22 @@ class ObjectStoreRangeSession implements RangeReaderSession {
     private readonly key: string,
     private readonly expectedByteSize: number | undefined,
     expectedEtag: string | undefined,
-    private readonly maxRequests: number,
-    private readonly maxBytesFetched: number,
-    private readonly deadline: number,
-    private readonly signal?: AbortSignal,
+    maxRequests: number,
+    maxBytesFetched: number,
+    deadline: number,
+    signal?: AbortSignal,
   ) {
+    super('Object-store', maxRequests, maxBytesFetched, deadline, signal);
     if (expectedEtag && expectedEtag.trim()) {
       this.ifMatchRaw = expectedEtag;
       this.etag = normalizeEtag(expectedEtag);
     }
   }
 
-  private checkLimits(nextBytes: number) {
-    if (this.signal?.aborted) {
-      throw new ViewerError('read_interrupted', 'Object-store read aborted by caller.', 408);
-    }
-    if (Date.now() >= this.deadline) {
-      throw new ViewerError('read_interrupted', 'Object-store read exceeded deadline.', 408);
-    }
-    if (this.rangeRequests >= this.maxRequests) {
-      throw new ViewerError('remote_budget', 'Object-store Range request limit reached.', 409);
-    }
-    if (this.bytesFetched + this.pendingBytes + nextBytes > this.maxBytesFetched) {
-      throw new ViewerError('remote_budget', 'Object-store byte fetch limit reached.', 413);
-    }
-  }
-
   async initTail(): Promise<{ tailBuf: Uint8Array; tailStart: number }> {
     let total = this.expectedByteSize;
     if (total === undefined || !this.ifMatchRaw) {
-      this.checkLimits(0);
-      this.rangeRequests++;
-      const meta = await this.store.head(this.key);
+      const meta = await this.request(0, () => this.store.head(this.key));
       if (meta.etag) {
         const observed = normalizeEtag(meta.etag);
         if (this.etag && observed !== this.etag) {
@@ -1142,54 +1159,20 @@ class ObjectStoreRangeSession implements RangeReaderSession {
     return { tailBuf, tailStart };
   }
 
-  clearDataSpans(keepFromByte: number): void {
-    this.spans = this.spans.filter((sp) => sp.start >= keepFromByte);
-  }
-
-  async readRange(start: number, length: number, cache = true): Promise<Uint8Array> {
-    if (length <= 0) return new Uint8Array(0);
-    const endExcl = Math.min(this.fileSize, start + length);
-    const actualLen = endExcl - start;
-    for (const sp of this.spans) {
-      if (sp.start <= start && endExcl <= sp.endExcl) {
-        return sp.buf.subarray(start - sp.start, endExcl - sp.start);
-      }
-    }
-    this.checkLimits(actualLen);
-    this.rangeRequests++;
-    this.pendingBytes += actualLen;
+  protected async fetchSpan(start: number, endExcl: number): Promise<Uint8Array> {
     try {
-      const buf = await this.store.getBytes(this.key, {
+      return await this.store.getBytes(this.key, {
         offset: start,
-        length: actualLen,
+        length: endExcl - start,
         ifMatch: this.ifMatchRaw,
         signal: this.signal,
       });
-      this.bytesFetched += buf.byteLength;
-      if (cache) this.spans.push({ start, endExcl: start + buf.byteLength, buf });
-      return buf;
     } catch (error) {
       // A store throws the signal's own reason, such as a TimeoutError.
       if (this.signal?.aborted && !(error instanceof ViewerError))
         throw new ViewerError('read_interrupted', 'Object-store read was interrupted.', 408);
       throw error;
-    } finally {
-      this.pendingBytes -= actualLen;
     }
-  }
-
-  asAsyncBuffer(): AsyncBuffer {
-    const self = this;
-    return {
-      byteLength: self.fileSize,
-      async slice(start: number, end?: number): Promise<ArrayBuffer> {
-        const effectiveEnd = end === undefined ? self.fileSize : Math.min(self.fileSize, end);
-        const buf = await self.readRange(start, Math.max(0, effectiveEnd - start));
-        const out = new ArrayBuffer(buf.byteLength);
-        new Uint8Array(out).set(buf);
-        return out;
-      },
-    };
   }
 }
 
@@ -1486,6 +1469,81 @@ export function shardSession(
       );
 }
 
+const footerCacheUrl = (shard: RemoteParquetShardInput) => shard.objectKey ? `r2:${shard.objectKey}` : shard.url;
+
+function cachedShardFooter(shard: RemoteParquetShardInput): CachedParquetFooter | undefined {
+  const url = footerCacheUrl(shard);
+  const latest = latestEtagByUrl.get(url);
+  const byteSize = shard.byteSize ?? latest?.byteSize;
+  return byteSize === undefined ? undefined
+    : getCachedParquetFooter(url, shard.etag ? normalizeEtag(shard.etag) : latest?.etag ?? '', byteSize);
+}
+
+// With the file being read, this makes the six connections a Worker may have open. More would queue.
+const FILES_AHEAD = 5;
+// Hold at most this much of each footer ahead of its turn. A larger one is finished in its turn.
+const AHEAD_FOOTER_BYTES = 512 * 1024;
+
+/**
+ * Requests the footers of the next files while the current one is read. It holds their bytes only:
+ * a parsed footer takes several times its size, so each is parsed in its turn.
+ */
+class FilesAhead {
+  private readonly files = new Map<number, { session: RangeReaderSession; ready: Promise<boolean> }>();
+  private readonly stopped = new AbortController();
+
+  constructor(private readonly options: RemoteReadOptions) {}
+
+  /** Keep the files after `current` on their way, within what the whole read has left. */
+  start(current: number, requestsLeft: number, bytesLeft: number): void {
+    const { shards, signal } = this.options;
+    for (let i = current + 1; i < shards.length && i <= current + FILES_AHEAD; i++) {
+      const shard = shards[i]!;
+      // A live file must be checked when it is read, and a cached footer needs no request.
+      if (this.files.has(i) || shard.liveExternal || cachedShardFooter(shard)) continue;
+      // Leave room for this file too: at most three requests and half a megabyte or so each.
+      const opening = this.files.size + 1;
+      if (3 * opening >= requestsLeft || 2 * AHEAD_FOOTER_BYTES * opening >= bytesLeft) return;
+      try {
+        const session = shardSession(shard, {
+          ...this.options,
+          signal: signal ? AbortSignal.any([signal, this.stopped.signal]) : this.stopped.signal,
+        }, requestsLeft, bytesLeft);
+        this.files.set(i, { session, ready: this.fetchFooter(session).then(() => true, () => false) });
+      } catch {
+        return; // Its turn reports what is wrong with it.
+      }
+    }
+  }
+
+  private async fetchFooter(session: RangeReaderSession): Promise<void> {
+    const { tailBuf } = await session.initTail();
+    const footerBytes = readUint32LE(tailBuf, tailBuf.length - 8) + 8;
+    if (footerBytes > tailBuf.length && footerBytes <= Math.min(AHEAD_FOOTER_BYTES, session.fileSize))
+      await session.readRange(session.fileSize - footerBytes, footerBytes - tailBuf.length);
+  }
+
+  /** The session of a file whose turn has come. One that failed is opened again, to fail in its turn. */
+  async take(index: number): Promise<RangeReaderSession | undefined> {
+    const file = this.files.get(index);
+    if (!file || !(await file.ready)) return undefined;
+    this.files.delete(index);
+    return file.session;
+  }
+
+  /** Cancel what is still on its way and report what was never used. */
+  stop(telemetry: RemoteReadTelemetry): void {
+    this.stopped.abort();
+    if (!this.files.size) return;
+    const unused = { files: this.files.size, rangeRequests: 0, bytesFetched: 0 };
+    for (const { session } of this.files.values()) {
+      unused.rangeRequests += session.rangeRequests;
+      unused.bytesFetched += session.bytesFetched;
+    }
+    telemetry.unusedAhead = unused;
+  }
+}
+
 /** Read and verify one file's footer, or reuse the cached one for the same pinned version. */
 export async function openShard(
   session: RangeReaderSession,
@@ -1493,7 +1551,7 @@ export async function openShard(
   telemetry: RemoteReadTelemetry,
 ): Promise<{ footer: CachedParquetFooter; tailBuf?: Uint8Array }> {
   const expectedFooterSha256 = shard.liveExternal ? undefined : shard.footerSha256;
-  const cacheLookupKey = shard.objectKey ? `r2:${shard.objectKey}` : shard.url;
+  const cacheLookupKey = footerCacheUrl(shard);
   let tailBuf: Uint8Array | undefined;
   let footer: CachedParquetFooter | undefined;
   if (shard.liveExternal) {
@@ -1501,10 +1559,7 @@ export async function openShard(
     ({ tailBuf } = await session.initTail());
     footer = session.etag ? getCachedParquetFooter(cacheLookupKey, session.etag, session.fileSize) : undefined;
   } else {
-    const latest = latestEtagByUrl.get(cacheLookupKey);
-    const byteSize = shard.byteSize ?? latest?.byteSize;
-    footer = byteSize === undefined ? undefined
-      : getCachedParquetFooter(cacheLookupKey, shard.etag ? normalizeEtag(shard.etag) : latest?.etag ?? '', byteSize);
+    footer = cachedShardFooter(shard);
   }
 
   const opened = (footer: CachedParquetFooter) => {
@@ -1642,13 +1697,21 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
   };
 
   const { maxReq, maxBytes } = readBudget(options);
+  const ahead = new FilesAhead(options);
   let activeSession: RangeReaderSession | undefined;
 
   try {
     for (let shardIdx = 0; shardIdx < options.shards.length; shardIdx++) {
       const shard = options.shards[shardIdx]!;
-      const session = shardSession(shard, options, maxReq - telemetry.rangeRequests, maxBytes - telemetry.bytesFetched);
+      const [requestsLeft, bytesLeft] = [maxReq - telemetry.rangeRequests, maxBytes - telemetry.bytesFetched];
+      // A sorted read or a point lookup needs every file. Other filters may fill the page from the
+      // first file, and a plain page knows from each footer whether it needs the next.
+      if (sortedMode || options.pointLookup || (filters.length > 0 && shardIdx > 0))
+        ahead.start(shardIdx, requestsLeft, bytesLeft);
+      const early = await ahead.take(shardIdx);
+      const session = early ?? shardSession(shard, options, requestsLeft, bytesLeft);
       activeSession = session;
+      early?.begin(requestsLeft, bytesLeft);
       const opened = await openShard(session, shard, telemetry);
       if (shard.liveExternal) fileVersion = session.fileVersion;
       const { footer: cachedFooter, tailBuf } = opened;
@@ -2077,6 +2140,8 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
       activeSession = undefined;
     }
     return unfinishedRead(err, outputColumns ?? [...(options.columns ?? [])], telemetry);
+  } finally {
+    ahead.stop(telemetry);
   }
 
   if (options.pointLookup && totalMatchedSoFar > 1)
