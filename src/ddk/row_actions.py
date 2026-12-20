@@ -1,7 +1,7 @@
 """Typed compound-key row actions, provenance, and join explanations (ddk-pi9u).
 
 Pure validators and builders for version-scoped rowActions:
-1. Typed compound-key parameter binding (integer, number/Decimal, string, date, boolean)
+1. Typed compound-key parameter binding (integer, number/Decimal, string, date, timestamp, boolean)
    with composite scope requirements (e.g. congress + session + roll_call or docket_id + document_id),
    exact-number representation ({"$number": ...} preserving large integers > 2^53 - 1 such
    as 9007199254740993), refusing missing keys or stale context rather than broadening queries.
@@ -30,7 +30,7 @@ from typing import Any, Literal, Mapping, Sequence
 MAX_SAFE_INTEGER = 9007199254740991
 MIN_SAFE_INTEGER = -9007199254740991
 
-SUPPORTED_PARAMETER_TYPES = frozenset({"integer", "number", "string", "date", "boolean", "binary"})
+SUPPORTED_PARAMETER_TYPES = frozenset({"integer", "number", "string", "date", "timestamp", "boolean", "binary"})
 SUPPORTED_ACTION_KINDS = frozenset({"inspect_row", "related_rows", "open_source_witness", "explain_join"})
 SUPPORTED_LOCATOR_KINDS = frozenset({
     "pdf_text_offset",
@@ -267,7 +267,7 @@ class ParameterDeclaration:
     """Declaration of a typed parameter required by a row action."""
 
     name: str
-    type: Literal["integer", "number", "string", "date", "boolean"]
+    type: Literal["integer", "number", "string", "date", "timestamp", "boolean", "binary"]
     required: bool = True
     description: str = ""
 
@@ -665,12 +665,21 @@ def _coerce_and_validate_parameter(name: str, expected_type: str, value: Any) ->
         return value
 
     if expected_type == "date":
+        if isinstance(value, dict) and value.get("type") == "date" and is_exact_number(value.get("days")):
+            return value
         if not isinstance(value, str) or not DATE_PATTERN.fullmatch(value.strip()):
             raise ExactTypeMismatchError(
                 "ACTION-PARAM-TYPE-MISMATCH",
                 f"Parameter {name} expected ISO 8601 date (YYYY-MM-DD), got {value!r}",
             )
         return value.strip()
+
+    if expected_type == "timestamp":  # The reader knows the column's unit and refuses text it cannot read.
+        if not isinstance(value, str) and not (isinstance(value, dict) and value.get("type") == "timestamp"):
+            raise ExactTypeMismatchError(
+                "ACTION-PARAM-TYPE-MISMATCH", f"Parameter {name} expected a timestamp, got {value!r}",
+            )
+        return value
 
     if expected_type == "integer":
         if isinstance(value, bool):

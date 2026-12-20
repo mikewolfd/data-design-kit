@@ -4,6 +4,7 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { delimiter, extname, isAbsolute, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
+  decodeExactBinary,
   exactObjectEntries,
   isEscapedObject,
   isExactNumber,
@@ -37,12 +38,17 @@ import type {
 import { columnUse, disclosedDatasetColumns, disclosedDatasetFieldPaths, markExactScalar } from './read-disclosure';
 import { fail, LIMITS, sha256, ViewerError, type CatalogRegistration } from './catalog-store';
 import {
+  BetweenTicks,
   isHttpUrl,
   isParquetDocument,
   parquetColumnKind,
   parquetListItem,
-  queryRemoteParquetShards,
+  decimalScaleOf,
+  isDecimalElement,
+  parseFilterComparable,
+  timestampUnit,
 } from './hyparquet-shards';
+import { datasetKeyIndexes, queryRemoteRows } from './key-index';
 import {
   decodeArrowIpcQueryResult,
   decodeArrowIpcRows,
@@ -298,7 +304,46 @@ function toSqlLiteral(value: unknown): string {
   }
   if (isExactNumber(value)) return value.$number;
   if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  const bytes = decodeExactBinary(value);
+  if (bytes) return `X'${Buffer.from(bytes).toString('hex')}'`;
   fail('invalid_filter', 'Unsupported SQL literal filter value.', 400);
+}
+
+const SQL_OPS = { eq: '=', ne: '<>', lt: '<', lte: '<=', gt: '>', gte: '>=' };
+const ARROW_UNITS = { ms: 'Millisecond', us: 'Microsecond', ns: 'Nanosecond' };
+
+/**
+ * Compare a date, timestamp or decimal column in its own type. The engine would read a bare decimal
+ * as a float, read text without an offset as local time in the column's zone, and overflow when it
+ * converts far dates.
+ */
+function typedSql(col: string, { op, value }: StructuredFilterSpec, node: SchemaTree | undefined) {
+  const element = node?.element;
+  if (!element) return undefined;
+  const unit = timestampUnit(element);
+  const scale = decimalScaleOf(element);
+  let cast: (tick: unknown) => string;
+  if (unit) cast = (tick) => `arrow_cast(${tick}, 'Timestamp(${ARROW_UNITS[unit]}, Some("UTC"))')`;
+  else if (element.converted_type === 'DATE' || element.logical_type?.type === 'DATE')
+    cast = (tick) => `arrow_cast(${tick}, 'Date32')`;
+  else if (isDecimalElement(element))
+    cast = (tick) => {
+      const digits = Math.max(element.precision ?? 0, String(tick).replace('-', '').length);
+      return `arrow_cast('${tick}e-${scale}', 'Decimal${digits > 38 ? '256(76' : '128(38'}, ${scale})')`;
+    };
+  else return undefined;
+  const literal = (tick: unknown) => (tick === null ? toSqlLiteral(null) : cast(tick));
+  if (op === 'in') {
+    const ticks = (value as unknown[]).map((item) => parseFilterComparable(node, item));
+    const held = ticks.filter((tick) => !(tick instanceof BetweenTicks));
+    return held.length ? `${col} IN (${held.map(literal).join(', ')})` : '1 = 0';
+  }
+  const tick = parseFilterComparable(node, value);
+  if (!(tick instanceof BetweenTicks)) return `${col} ${SQL_OPS[op]} ${literal(tick)}`;
+  // No row holds a value finer than the column's unit.
+  if (op === 'eq') return '1 = 0';
+  if (op === 'ne') return `${col} IS NOT NULL`;
+  return `${col} ${op.startsWith('lt') ? '<=' : '>'} ${literal(tick.after)}`;
 }
 
 /**
@@ -307,6 +352,7 @@ function toSqlLiteral(value: unknown): string {
  */
 function buildLocalStructuredReadSql(options: {
   tableAlias: string;
+  schema?: SchemaTree;
   columns?: readonly string[];
   filters?: readonly StructuredFilterSpec[];
   sort?: readonly StructuredSortSpec[];
@@ -326,6 +372,11 @@ function buildLocalStructuredReadSql(options: {
       whereClauses.push(flt.op === 'eq' ? `${col} IS NULL` : `${col} IS NOT NULL`);
       continue;
     }
+    const typed = typedSql(col, flt, options.schema?.children.find(({ element }) => element.name === flt.column));
+    if (typed) {
+      whereClauses.push(typed);
+      continue;
+    }
     if (flt.op === 'in') {
       const vals = Array.isArray(flt.value) ? flt.value : [];
       if (vals.length === 0) {
@@ -335,19 +386,7 @@ function buildLocalStructuredReadSql(options: {
       }
       continue;
     }
-    const sqlOp =
-      flt.op === 'eq'
-        ? '='
-        : flt.op === 'ne'
-          ? '<>'
-          : flt.op === 'lt'
-            ? '<'
-            : flt.op === 'lte'
-              ? '<='
-              : flt.op === 'gt'
-                ? '>'
-                : '>=';
-    whereClauses.push(`${col} ${sqlOp} ${toSqlLiteral(flt.value)}`);
+    whereClauses.push(`${col} ${SQL_OPS[flt.op]} ${toSqlLiteral(flt.value)}`);
   }
   const whereSql = whereClauses.length > 0 ? ` WHERE ${whereClauses.join(' AND ')}` : '';
   const orderParts = (options.sort ?? []).map((key) =>
@@ -778,7 +817,8 @@ export async function createDocSpecCatalogOwner(
             });
             if (resolved.kind === 'remote') {
               const disclosedCols = disclosedDatasetColumns(snapshot, binding.datasetId);
-              const remoteOut = await queryRemoteParquetShards({
+              const remoteOut = await queryRemoteRows({
+                keyIndexes: datasetKeyIndexes(snapshot.catalog, binding.datasetId),
                 shards: resolved.remoteShards,
                 columns,
                 disclosedColumns: disclosedCols && [...disclosedCols],
@@ -788,7 +828,7 @@ export async function createDocSpecCatalogOwner(
                 limit,
                 offset,
                 pointLookup,
-                deadline,
+                timeoutMs: deadline - Date.now(),
                 signal,
                 allowInsecureHttp: config.allowInsecureRemoteHttp,
               });
@@ -860,6 +900,7 @@ export async function createDocSpecCatalogOwner(
               }
               const { sql, fetchLimit } = buildLocalStructuredReadSql({
                 tableAlias,
+                schema,
                 columns: columns ?? disclosedCols,
                 filters,
                 sort,

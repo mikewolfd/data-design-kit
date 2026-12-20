@@ -609,6 +609,84 @@ def test_catalog_read_discloses_exact_temporal_values_and_requires_each_for_arra
     assert error.value.code == "CATALOG-INVALID-FILTER"
 
 
+def test_a_followed_link_pages_to_its_last_match_and_its_cursor_fits_no_other(tmp_path):
+    from ddk.catalog_access import CatalogError
+    from round_four_fixture import ASSEMBLY, public_catalog, write_catalog
+
+    parquet = tmp_path / "observations.parquet"
+    keys = ["k" if i % 2 else "other" for i in range(202)]
+    pq.write_table(pa.table({"key": keys, "row": [str(i) for i in range(202)]}), parquet, row_group_size=40)
+    catalog = public_catalog(parquet=parquet)
+    assembly = catalog["extensions"][ASSEMBLY]
+    assembly["datasetDefinitions"]["observations"]["properties"] = [
+        {"name": name, "logicalType": "string"} for name in ("key", "row")
+    ]
+    assembly["disclosedDefinitionPaths"]["observations"] = [[{"field": "key"}], [{"field": "row"}]]
+    end = {"dataset": "observations", "paths": [[{"field": "key"}]]}
+    catalog["relationships"] = [{
+        "id": iri, "source": end, "target": end, "match": "equal", "cardinality": "unknown", "scope": "same_release",
+        "resolution": "unresolved_allowed", "nulls": "skip", "meaning": "Same key",
+    } for iri in ("urn:test:rel:one", "urn:test:rel:two")]
+    server = write_catalog(tmp_path / "bundle", catalog, permitted_roots=(tmp_path,))
+
+    def follow(iri="urn:test:rel:one", key="k", **more):
+        return server.call_tool("catalog_row_action", {
+            "action": "follow_relationship", "relationshipId": iri, "row": {"key": key}, **more,
+        })
+
+    pages = [follow()]
+    while pages[-1]["nextCursor"]:
+        pages.append(follow(cursor=pages[-1]["nextCursor"]))
+    assert [page["returned"] for page in pages] == [25, 25, 25, 25, 1]
+    assert {page["actionStatus"] for page in pages} == {"multiple"}
+    # A count of the rows read so far is not a total.
+    assert [page.get("total") for page in pages] == [None, None, None, None, 101]
+    assert [row["row"] for page in pages for row in page["rows"]] == [str(i) for i in range(202) if i % 2]
+    for other in ({"iri": "urn:test:rel:two"}, {"key": "other"}):
+        with pytest.raises(CatalogError) as error:
+            follow(**other, cursor=pages[0]["nextCursor"])
+        assert error.value.code == "CATALOG-CURSOR-MISMATCH"
+    with pytest.raises(CatalogError) as error:
+        server.call_tool("catalog_row_action", {
+            "dataset": "observations", "action": "inspect_row", "row": {"key": "k"}, "cursor": pages[0]["nextCursor"],
+        })
+    assert error.value.code == "CATALOG-MCP-ARGUMENTS"
+
+
+def test_a_cursor_ends_when_the_catalog_it_started_from_is_republished(tmp_path):
+    from ddk.catalog_access import CatalogError, follow_catalog_relationship
+    from round_four_fixture import ASSEMBLY, public_catalog, write_catalog
+
+    parquet = tmp_path / "observations.parquet"
+    pq.write_table(pa.table({"key": ["k"] * 60}), parquet)
+    catalog = public_catalog(parquet=parquet)
+    assembly = catalog["extensions"][ASSEMBLY]
+    assembly["datasetDefinitions"]["observations"]["properties"] = [{"name": "key", "logicalType": "string"}]
+    assembly["disclosedDefinitionPaths"]["observations"] = [[{"field": "key"}]]
+    peer = write_catalog(tmp_path / "peer", catalog, permitted_roots=(tmp_path,))
+    end = {"dataset": "observations", "paths": [[{"field": "key"}]]}
+
+    def follow(title, **more):
+        near = {**catalog, "id": "urn:test:near", "datasets": [{**catalog["datasets"][0], "title": title}]}
+        near["imports"] = {"peer": {"id": catalog["id"], "audience": "public", "lockSha256": peer.expected_lock_sha256}}
+        near["relationships"] = [{
+            "id": "urn:test:rel:peer", "source": end, "target": {**end, "catalog": "peer"}, "match": "equal",
+            "cardinality": "unknown", "scope": "version_pair", "resolution": "unresolved_allowed", "nulls": "skip",
+            "meaning": "Same key",
+        }]
+        server = write_catalog(tmp_path / title, near, permitted_roots=(tmp_path,))
+        return follow_catalog_relationship(
+            server.directory, expected_lock_sha256=server.expected_lock_sha256, relationship_id="urn:test:rel:peer",
+            source_row={"key": "k"}, permitted_roots=(tmp_path,), peer_catalogs={"peer": peer.directory}, **more,
+        )
+
+    cursor = follow("first")["nextCursor"]
+    assert follow("first", cursor=cursor)["returned"] == 25
+    with pytest.raises(CatalogError) as error:
+        follow("second", cursor=cursor)
+    assert error.value.code == "CATALOG-CURSOR-MISMATCH"
+
+
 @pytest.mark.parametrize(("delta", "expected"), [(-1, "ok"), (1, "CATALOG-MCP-RESULT-BUDGET")])
 def test_ontology_utf8_work_budget_boundary(tmp_path, delta, expected):
     from round_four_fixture import ontology_budget_fixture, ontology_budget_outcome

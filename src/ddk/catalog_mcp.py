@@ -35,6 +35,7 @@ from .row_actions import (
     RowActionContext,
     RowActionDefinition,
     RowActionError,
+    SUPPORTED_PARAMETER_TYPES,
     bind_row_action_parameters,
 )
 
@@ -78,9 +79,7 @@ def _wire_payload(payload: Any) -> Any:
 
 
 def _logical_to_action_param_type(logical_type: str | None) -> str:
-    if logical_type in {"integer", "number", "string", "date", "boolean", "binary"}:
-        return logical_type
-    return "string"
+    return logical_type if logical_type in SUPPORTED_PARAMETER_TYPES else "string"
 
 
 class CatalogMcpServer:
@@ -160,14 +159,20 @@ class CatalogMcpServer:
                 audience=self.audience,
                 permitted_roots=self.permitted_roots,
                 allow_insecure_http=self.allow_insecure_http,
+                cursor=args.get("cursor"),
+                cursor_secret=self.cursor_secret,
             )
             count = res.get("returned", 0)
-            action_status = "missing" if count == 0 else ("singular" if count == 1 else "multiple")
+            many = count > 1 or res.get("hasMore") or "cursor" in args
+            action_status = "missing" if count == 0 else ("multiple" if many else "singular")
             return {
                 **res,
                 "action": "follow_relationship",
                 "actionStatus": action_status,
             }
+
+        if "cursor" in args:
+            raise CatalogError("CATALOG-MCP-ARGUMENTS", "Only a followed relationship continues with a cursor.")
 
         if kind == "related_rows":
             if not rec_id:

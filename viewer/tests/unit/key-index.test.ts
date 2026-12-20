@@ -1,0 +1,731 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import test, { after, before, type TestContext } from 'node:test';
+import { parquetMetadata } from 'hyparquet';
+import { readOffsetIndex } from 'hyparquet/src/indexes.js';
+import { CloudflareEdgeCatalogService, CloudflareR2ObjectStore } from '../../src/server/cloudflare-platform';
+import {
+  clearParquetFooterCache,
+  getCachedParquetFooter,
+  queryRemoteParquetShards,
+  setCachedParquetFooter,
+  type CachedParquetFooter,
+} from '../../src/server/hyparquet-shards';
+import { KEY_INDEX_EXT, queryRemoteRows, type KeyIndex } from '../../src/server/key-index';
+import { resolveVersionInputCached } from '../../src/server/local-shard-pinning';
+import { reader, walkPages } from '../../src/server/parquet-window';
+import { ViewerError } from '../../src/server/shared';
+
+// The generator writes the source rows as JSON as well as Parquet. Expected results come from
+// filtering that JSON, never from the reader. Files: 700 rows, none, 500, 800 (no page index).
+const GENERATOR = String.raw`
+import hashlib, json, os, random, sys
+import pyarrow as pa, pyarrow.parquet as pq
+out, rng = sys.argv[1], random.Random(7)
+COUNTS = [700, 0, 500, 800]
+TOTAL = sum(COUNTS)
+OWNERS = {699: 'two', 700: 'two'}
+OWNERS.update({i: 'ten' for i in [0, 1, 199, 200, 650, 1199, 1200, 1500, 1501, 1999]})
+OWNERS.update({i: 'heavy' for i in range(25, TOTAL, 170)})
+OWNERS.update({300: 'huge', 900: 'huge'})
+BODY = {'heavy': 50_000, 'huge': 117_500}
+rows = []
+for i in range(TOTAL):
+    owner = OWNERS.get(i) or ('many' if i % 15 == 4 else None if i % 50 == 7 else 'o%d' % i)
+    rows.append({
+        'id': str(99500 + i * 700), 'owner': owner,
+        # part_b runs backwards, so index order within one part_a is the reverse of file order.
+        'part_a': 'p%d' % (i % 9), 'part_b': '%05d' % (TOTAL - i),
+        'kind': 'x' if i % 3 else 'y', 'n': i, 'tag': 'only' if i == 4 else ('a%d' if i % 2 else 'z%d') % i,
+        'body': rng.randbytes(BODY[owner]).hex() if owner in BODY else 'row %d' % i,
+    })
+schema = pa.schema([(c, pa.int64() if c == 'n' else pa.string()) for c in rows[0]])
+members, at = [], 0
+for f, count in enumerate(COUNTS):
+    path = os.path.join(out, 'part%d.parquet' % f)
+    pq.write_table(pa.Table.from_pylist(rows[at:at + count], schema), path, row_group_size=200,
+                   write_page_index=f < 3, max_rows_per_page=40)
+    data = open(path, 'rb').read()
+    members.append({'sha256': 'sha256:' + hashlib.sha256(data).hexdigest(), 'rows': count, 'byteSize': len(data)})
+    at += count
+
+def write_index(name, columns, entries, total, members, types=None, group=400, page=64):
+    """entries: (key values, position) in index order."""
+    table = pa.table({**{c: pa.array([key[j] for key, _ in entries], (types or {}).get(c, pa.string())) for j, c in enumerate(columns)},
+                      '__row_pos': pa.array([at for _, at in entries], pa.int64())})
+    facts = {'version': 1, 'table': 'observations', 'identity': columns, 'rows': total,
+             'null_keys': 0, 'duplicate_keys': 0, 'members': members}
+    pq.write_table(table.replace_schema_metadata({'spicy_regs.key_index.v1': json.dumps(facts)}),
+                   os.path.join(out, name + '.parquet'), compression='zstd', row_group_size=group,
+                   write_page_index=True, max_rows_per_page=page, use_dictionary=columns[:-1])
+
+def index(name, columns, members=members, shift=0, ties=1):
+    order = sorted(range(TOTAL), key=lambda i: [(rows[i][c] is None, (rows[i][c] or '').encode()) for c in columns] + [i * ties])
+    write_index(name, columns, [([rows[i][c] for c in columns], (i + shift) % TOTAL) for i in order], TOTAL, members)
+
+first, *others = members
+index('by-id', ['id'])
+index('by-owner', ['owner'])
+index('by-parts', ['part_a', 'part_b'])
+index('other-files', ['owner'], members=[{**first, 'sha256': 'sha256:' + '0' * 64}, *others])
+index('other-sizes', ['owner'], members=[{**first, 'byteSize': first['byteSize'] + 1}, *others])
+index('other-rows', ['owner'], members=[{**first, 'rows': 699}, {**others[0], 'rows': 1}, *others[1:]])
+index('short-counts', ['owner'], members=[{**first, 'rows': 690}, others[0], {**others[1], 'rows': 510}, others[2]])
+index('wrong-rows', ['owner'], shift=1)
+index('wrong-ids', ['id'], shift=200)
+index('ties-reversed', ['owner'], ties=-1)
+
+def dataset(name, columns, key, types=None, index_types=None, swap=None, **layout):
+    """More files with an index on one column. swap exchanges two positions in the index."""
+    paths, found = [], []
+    for part, table in enumerate(columns):
+        path = os.path.join(out, name + str(part) + '.parquet')
+        pq.write_table(pa.table(table, schema=types), path, **layout)
+        data = open(path, 'rb').read()
+        found.append({'sha256': 'sha256:' + hashlib.sha256(data).hexdigest(), 'rows': len(table['n']), 'byteSize': len(data)})
+    keys = [k for table in columns for k in table[key]]
+    entries = sorted((([k], i) for i, k in enumerate(keys)), key=lambda e: (e[0], e[1]))
+    if swap: entries = [(k, {swap[0]: swap[1], swap[1]: swap[0]}.get(at, at)) for k, at in entries]
+    if index_types: entries = [([k[0] * 1000], at) for k, at in entries]
+    write_index(name + '-index', [key], entries, len(keys), found, index_types, 16_384, 1_024)
+
+# One key on more rows than are held as candidates.
+dataset('crowd', [{'all': ['k'] * 10_500, 'n': list(range(10_500))}], 'all')
+# The same instants in different units: equal numbers mean different times.
+at = [1_700_000_000_000 + i * 1000 for i in range(50)]
+dataset('clock', [{'at': at, 'n': list(range(50))}], 'at', pa.schema([('at', pa.timestamp('ms')), ('n', pa.int64())]), {'at': pa.timestamp('us')})
+# Two files whose footers are over 512 KB each.
+dataset('wide', [{'key': ['k'] * 300, 'n': list(range(300)), **{'c%d' % c: ['%d-%0200d' % (f, r) for r in range(300)] for c in range(5)}} for f in range(2)], 'key', row_group_size=1)
+# Ten rows per key in row groups of twenty, with one position of k03 and one of k27 exchanged.
+dataset('lanes', [{'key': ['k%02d' % (i // 10) for i in range(400)], 'n': list(range(400))}], 'key', swap=(39, 279), row_group_size=20)
+# A chunk over 1 MiB without an offset index, whose page headers are walked, and its twin with one.
+text = [rng.randbytes(1_000).hex() for _ in range(1_500)]
+for name, paged in (('tall', False), ('twin', True)):
+    dataset(name, [{'key': ['k'] * 1_500, 'n': list(range(1_500)), 'text': text}], 'key',
+            use_dictionary=False, data_page_size=200_000, write_batch_size=10, max_rows_per_page=1_500, write_page_index=paged)
+json.dump(text, open(os.path.join(out, 'text.json'), 'w'))
+
+bad = bytearray(open(os.path.join(out, 'by-owner.parquet'), 'rb').read())
+footer = len(bad) - 8 - int.from_bytes(bad[-8:-4], 'little')
+bad[footer:footer + 40] = bytes([255]) * 40
+open(os.path.join(out, 'bad-footer.parquet'), 'wb').write(bad)
+pq.write_table(pq.read_table(os.path.join(out, 'by-owner.parquet')).replace_schema_metadata({}),
+               os.path.join(out, 'no-facts.parquet'))
+pq.write_table(pa.Table.from_pylist(rows, schema), os.path.join(out, 'single.parquet'), row_group_size=250)
+data = open(os.path.join(out, 'single.parquet'), 'rb').read()
+single = [{'sha256': 'sha256:' + hashlib.sha256(data).hexdigest(), 'rows': TOTAL, 'byteSize': len(data)}]
+index('single-by-owner', ['owner'], members=single)
+json.dump(rows, open(os.path.join(out, 'rows.json'), 'w'))
+`;
+
+type Row = { id: string; owner: string | null; part_a: string; part_b: string; kind: string; n: number; tag: string; body: string };
+const COLUMNS = ['id', 'owner', 'part_a', 'part_b', 'kind', 'n', 'tag', 'body'];
+const BASE = 'https://keys.example.org';
+const PARTS = ['part0', 'part1', 'part2', 'part3'];
+const COUNTS = [700, 0, 500, 800];
+const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+const files = new Map<string, Buffer>();
+let rows: Row[];
+
+before(() => {
+  const out = mkdtempSync(join(tmpdir(), 'ddk-key-index-'));
+  try {
+    execFileSync(process.env.DDK_TEST_PYTHON ?? resolve('../.venv/bin/python'), ['-c', GENERATOR, out]);
+    rows = JSON.parse(readFileSync(join(out, 'rows.json'), 'utf8'));
+    for (const name of readdirSync(out)) files.set(name.replace('.parquet', ''), readFileSync(join(out, name)));
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+});
+after(() => clearParquetFooterCache());
+
+const keyIndex = (name: string, columns: string[]): KeyIndex => ({
+  dataset: 'observations', columns, url: `${BASE}/${name}`, byteSize: files.get(name)?.length ?? 1, rows: rows.length,
+});
+const INDEXES = () => [keyIndex('by-id', ['id']), keyIndex('by-owner', ['owner']), keyIndex('by-parts', ['part_a', 'part_b'])];
+
+/** Serve the fixtures over ranged GET and record which files each read opens. */
+function serve(t: TestContext, onRequest?: (name: string, start: number) => Response | void, etag = '"v1"') {
+  clearParquetFooterCache();
+  const opened: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: string | URL, init: RequestInit = {}) => {
+    const name = new URL(String(input)).pathname.slice(1);
+    opened.push(name);
+    if (init.method === 'HEAD') return new Response(null, { headers: { etag, 'content-length': String(files.get(name)!.length) } });
+    const [, start, end] = /^bytes=(\d+)-(\d+)$/.exec(new Headers(init.headers).get('range')!)!.map(Number);
+    const custom = onRequest?.(name, start!);
+    if (custom) return custom;
+    init.signal?.throwIfAborted();
+    const bytes = files.get(name);
+    if (!bytes) return new Response(null, { status: 404 });
+    return new Response(bytes.subarray(start, end! + 1) as unknown as BodyInit, {
+      status: 206, headers: { etag, 'content-range': `bytes ${start}-${end}/${bytes.length}` },
+    });
+  });
+  return opened;
+}
+
+/** Mount a catalog release that pins the fixture files and names `indexes`. */
+async function mount(
+  indexes: KeyIndex[], { names = PARTS, counts = COUNTS, disclosed = COLUMNS, sourceMode = 'pinned' } = {},
+) {
+  const fixture = (name: string) => JSON.parse(readFileSync(`fixtures/watershed/${name}`, 'utf8'));
+  const [catalog, lock] = [fixture('catalog.ddk.json'), fixture('catalog.lock.json')];
+  const members = names.map((name) => ({
+    path: `${BASE}/${name}`, sha256: sha256(files.get(name)!), byteSize: files.get(name)!.length,
+    rowCount: name === 'single' ? rows.length : counts[PARTS.indexOf(name)],
+  }));
+  const [rep, version] = [catalog.representations[0], catalog.versions[0]];
+  delete rep.location;
+  rep.sourceMode = sourceMode;
+  // Make stations' reverse link reach observations by owner.
+  catalog.selections[0].release = catalog.releases[0].id;
+  catalog.relationships[0].source.paths = [[{ field: 'owner' }]];
+  rep.mediaType = 'application/vnd.apache.parquet';
+  if (members.length > 1) rep.members = members;
+  else {
+    const [{ path: location, sha256: digest, ...size }] = members as [(typeof members)[0]];
+    Object.assign(rep, { location, ...size });
+    version.reference.value = { location, sha256: digest };
+  }
+  catalog.extensions[KEY_INDEX_EXT] = { schemaVersion: 1, indexes };
+  const assembly = catalog.extensions['urn:ddk:catalog:assembly'];
+  assembly.datasetDefinitions.observations.properties = COLUMNS.map((name) => ({
+    name, logicalType: name === 'n' ? 'integer' : 'string', physicalType: name === 'n' ? 'int64' : 'string',
+  }));
+  assembly.disclosedDefinitionPaths.observations = disclosed.map((field) => [{ field }]);
+  const stored: Record<string, Uint8Array> = {
+    'catalog.ddk.json': Buffer.from(JSON.stringify(catalog)),
+    'catalog.report.json': readFileSync('fixtures/watershed/catalog.report.json'),
+  };
+  for (const output of lock.extensions['urn:ddk:catalog:output-set'])
+    if (stored[output.path]) output.sha256 = sha256(stored[output.path]!);
+  stored['catalog.lock.json'] = Buffer.from(JSON.stringify(lock));
+  const service = new CloudflareEdgeCatalogService(
+    { head: async () => ({}), getBytes: async (key) => stored[key]! },
+    [{ id: 'keys', prefix: '', lockSha256: sha256(stored['catalog.lock.json']!) }],
+  );
+  const scope = {
+    catalogId: 'keys', datasetId: catalog.datasets[0].id, versionId: version.id, representationId: rep.id,
+  };
+  const read = (request: object, signal?: AbortSignal): Promise<any> => service.read({ ...scope, ...request }, { signal });
+  const catalogSha256 = sha256(stored['catalog.ddk.json']!);
+  const [datasetId, versionId, representationId] = ['dataset:stations', 'stations:v1', 'stations:v1:json']
+    .map((id) => `urn:ddk-viewer:fixture:watershed:${id}`);
+  return {
+    read,
+    /** Follow the link from a station to the observations with this owner. */
+    follow: (owner: string, cursor?: string): Promise<any> => service.rowAction({
+      catalogId: 'keys', catalogSha256, direction: 'reverse', targetCatalogId: 'keys', targetCatalogSha256: catalogSha256,
+      action: { id: 'follow', label: 'Follow', kind: 'follow_relationship', relationshipId: catalog.relationships[0].id,
+        context: { datasetId, versionId, representationId } },
+      row: { code: owner }, cursor,
+    }),
+    async pages(request: object) {
+      const pages = [await read(request)];
+      while (pages.at(-1).nextCursor) pages.push(await read({ ...request, cursor: pages.at(-1).nextCursor }));
+      return pages;
+    },
+  };
+}
+
+const eq = (column: string, value: unknown) => ({ column, op: 'eq', value });
+const exact = (found: Row[]) => found.map((row) => ({ ...row, n: { $number: String(row.n) } }));
+const telemetry = (page: any) => page.readEvidence.details;
+
+/** Warnings logged by the reader, each as its details. */
+function warnings(t: TestContext) {
+  const calls: any[] = [];
+  t.mock.method(console, 'warn', (_message: string, details: unknown) => calls.push(details));
+  return calls;
+}
+
+/** Read a standalone fixture through its own index. */
+const shardOf = (name: string, rowCount: number) => ({
+  url: `${BASE}/${name}`, sha256: sha256(files.get(name)!), byteSize: files.get(name)!.length, rowCount,
+});
+const query = (name: string, counts: number[], column: string, value: unknown, options: object = {}) => queryRemoteRows({
+  shards: counts.map((count, i) => shardOf(name + i, count)), limit: 100, timeoutMs: 10_000,
+  keyIndexes: [{ ...keyIndex(`${name}-index`, [column]), rows: counts.reduce((a, b) => a + b) }],
+  filters: [{ column, op: 'eq', value }], ...options,
+});
+
+/** Every page together must equal the source rows that pass `keep`, in file order, with no gap or repeat. */
+function assertAllRows(pages: any[], keep: (row: Row) => boolean, path = 'key-index') {
+  const expected = rows.filter(keep);
+  assert.deepEqual(pages.flatMap((page) => page.rows), exact(expected));
+  assert.equal(pages.at(-1).hasMore, false);
+  assert.equal(pages.at(-1).total, expected.length);
+  for (const page of pages) assert.equal(telemetry(page).accessPath, path, telemetry(page).keyIndex?.notUsed);
+}
+
+test('a unique key opens only the file that holds it, whatever the length of the ID', async (t) => {
+  const opened = serve(t);
+  const { pages } = await mount(INDEXES());
+  for (const row of [rows[0]!, rows[2]!, rows[699]!, rows[700]!, rows[1199]!, rows[1200]!, rows[1999]!]) {
+    clearParquetFooterCache();
+    opened.length = 0;
+    assertAllRows(await pages({ filters: [eq('id', row.id)] }), ({ id }) => id === row.id);
+    const part = row.n < 700 ? 'part0' : row.n < 1200 ? 'part2' : 'part3';
+    assert.deepEqual([...new Set(opened)], ['by-id', part]);
+  }
+  assert.deepEqual([...new Set(rows.map(({ id }) => id.length))], [5, 6, 7]);
+});
+
+test('a missing key is an exact empty answer', async (t) => {
+  serve(t);
+  const { pages } = await mount(INDEXES());
+  for (const id of ['99501', '0', '', '\u{10ffff}']) assertAllRows(await pages({ filters: [eq('id', id)] }), (row) => row.id === id);
+});
+
+test('repeated keys page in file order across file boundaries, exactly as a scan does', async (t) => {
+  serve(t);
+  const indexed = await mount(INDEXES());
+  const scanned = await mount([]);
+  for (const [owner, matches] of [['two', 2], ['ten', 10], ['many', 132]] as const) {
+    assert.equal(rows.filter((row) => row.owner === owner).length, matches);
+    for (const limit of [1, 7, 100]) {
+      const request = { filters: [eq('owner', owner)], limit };
+      const pages = await indexed.pages(request);
+      assertAllRows(pages, (row) => row.owner === owner);
+      assert.equal(pages.length, Math.ceil(matches / limit));
+      const same = ({ rows, total, hasMore, outcome, columns, rowPositions }: any) =>
+        ({ rows, total, hasMore, outcome, columns, rowPositions });
+      assert.deepEqual(pages.map(same), (await scanned.pages(request)).map(same));
+    }
+  }
+  const past = { filters: [eq('owner', 'ten')], offset: 30 };
+  const [a, b] = [await indexed.read(past), await scanned.read(past)];
+  assert.deepEqual([a.rows, a.total, a.hasMore, a.outcome], [b.rows, b.total, b.hasMore, b.outcome]);
+});
+
+test('the first column of a two-part key returns file order, not index order', async (t) => {
+  serve(t);
+  const { pages } = await mount(INDEXES());
+  assertAllRows(await pages({ filters: [eq('part_a', 'p4')], limit: 50 }), (row) => row.part_a === 'p4');
+  const row = rows[1300]!;
+  assertAllRows(await pages({ filters: [eq('part_b', row.part_b), eq('part_a', row.part_a)] }), ({ n }) => n === 1300);
+});
+
+test('filters the index does not cover are applied to the rows it finds', async (t) => {
+  serve(t);
+  const { pages } = await mount(INDEXES());
+  const many = eq('owner', 'many');
+  assertAllRows(await pages({ filters: [eq('kind', 'y'), many], limit: 7 }), (r) => r.owner === 'many' && r.kind === 'y');
+  assertAllRows(await pages({ filters: [many, { column: 'n', op: 'gte', value: 1400 }], limit: 7 }),
+    (r) => r.owner === 'many' && r.n >= 1400);
+  assertAllRows(await pages({ filters: [many, eq('kind', 'z')] }), () => false);
+  assertAllRows(await pages({ filters: [many, eq('owner', 'ten')] }), () => false);
+  // Two leading columns beat one, and the third filter is still applied.
+  assertAllRows(await pages({ filters: [eq('part_a', 'p4'), eq('part_b', rows[4]!.part_b), eq('owner', 'ten')] }), () => false);
+});
+
+test('null keys, ranges and sorted reads scan as before', async (t) => {
+  const opened = serve(t);
+  const { pages } = await mount(INDEXES());
+  assertAllRows(await pages({ filters: [eq('owner', null)], limit: 30 }), (row) => row.owner === null, 'scan');
+  assertAllRows(await pages({ filters: [{ column: 'id', op: 'in', value: [rows[5]!.id] }] }), ({ n }) => n === 5, 'scan');
+  assertAllRows(await pages({ filters: [eq('owner', 'ten')], sort: [{ column: 'n' }] }), (r) => r.owner === 'ten', 'scan');
+  assert.ok(!opened.some((name) => name.startsWith('by-')));
+});
+
+test('a single-file dataset is matched by the digest on its version', async (t) => {
+  serve(t);
+  const { pages } = await mount([keyIndex('single-by-owner', ['owner'])], { names: ['single'] });
+  assertAllRows(await pages({ filters: [eq('owner', 'many')], limit: 40 }), (row) => row.owner === 'many');
+  const stale = await mount([keyIndex('by-owner', ['owner'])], { names: ['single'] });
+  assertAllRows(await stale.pages({ filters: [eq('owner', 'ten')] }), (row) => row.owner === 'ten', 'scan');
+});
+
+test('an index that is stale, damaged, missing or wrong is discarded for a scan', async (t) => {
+  for (const [name, why] of [
+    ['other-files', /other files/], ['other-sizes', /other files/], ['other-rows', /other files/],
+    ['bad-footer', /./], ['no-facts', /other files/], ['absent', /remote_incomplete/],
+    ['wrong-rows', /does not match the data/], ['ties-reversed', /invalid row positions/],
+  ] as const) {
+    await t.test(name, async (t) => {
+      serve(t);
+      const warned = warnings(t);
+      const { pages } = await mount([keyIndex(name, ['owner'])]);
+      const found = await pages({ filters: [eq('owner', 'ten')], limit: 4 });
+      assertAllRows(found, (row) => row.owner === 'ten', 'scan');
+      assert.match(telemetry(found[0]).keyIndex.notUsed, why);
+      // One warning per reason, however many pages, says which index and why, never which key.
+      assert.ok(found.length > 2);
+      assert.deepEqual(warned.map(({ reason }) => reason), [...new Set(found.map((page) => telemetry(page).keyIndex.notUsed))]);
+      assert.deepEqual([warned[0].dataset, warned[0].columns], ['observations', ['owner']]);
+      assert.match(warned[0].reason, why);
+      assert.ok(!JSON.stringify(warned).includes('ten'));
+      if (name === 'ties-reversed') return; // Only a page read in index order depends on ties.
+      // A wrong index can also hide behind filters it does not answer.
+      assertAllRows(await pages({ filters: [eq('owner', 'ten'), eq('kind', 'x')] }),
+        (row) => row.owner === 'ten' && row.kind === 'x', 'scan');
+    });
+  }
+  await t.test('positions in row groups that cannot hold the key', async (t) => {
+    serve(t);
+    const { pages } = await mount([keyIndex('wrong-ids', ['id'])]);
+    const { id, kind } = rows[10]!;
+    assertAllRows(await pages({ filters: [eq('id', id), eq('kind', kind)] }), ({ n }) => n === 10, 'scan');
+  });
+  await t.test('one position in a row group that cannot hold the key', async (t) => {
+    serve(t);
+    for (const filters of [[], [{ column: 'n', op: 'gte', value: 0 }]]) {
+      const found = await query('lanes', [400], 'key', 'k03', { filters: [{ column: 'key', op: 'eq', value: 'k03' }, ...filters] });
+      assert.deepEqual(found.rows.map((row: any) => Number(row.n.$number)), [30, 31, 32, 33, 34, 35, 36, 37, 38, 39]);
+      assert.match(found.telemetry.keyIndex!.notUsed!, /does not match the data/);
+    }
+  });
+  await t.test('positions only in row groups another filter rules out', async (t) => {
+    serve(t);
+    const { pages } = await mount([keyIndex('wrong-rows', ['owner'])]);
+    assertAllRows(await pages({ filters: [eq('owner', 'two'), eq('n', { $number: '699' })] }), ({ n }) => n === 699, 'scan');
+  });
+  await t.test('row counts the files themselves contradict', async (t) => {
+    serve(t);
+    const counts = [690, 0, 510, 800];
+    for (const [name, why] of [['by-owner', /other files/], ['short-counts', /does not match the data/]] as const) {
+      const { pages } = await mount([keyIndex(name, ['owner'])], { counts });
+      const found = await pages({ filters: [eq('owner', 'ten')] });
+      assertAllRows(found, (row) => row.owner === 'ten', 'scan');
+      assert.match(telemetry(found[0]).keyIndex.notUsed, why);
+    }
+  });
+  await t.test('key values in another unit', async (t) => {
+    serve(t);
+    const found = await query('clock', [50], 'at', { $number: '1700000003000' });
+    assert.deepEqual(found.rows.map((row) => row.n), [{ $number: '3' }]);
+    assert.equal(found.telemetry.accessPath, 'scan');
+  });
+  await t.test('more candidates than are held at once', async (t) => {
+    serve(t);
+    const warned = warnings(t);
+    const found = await query('crowd', [10_500], 'all', 'k', {
+      filters: [{ column: 'all', op: 'eq', value: 'k' }, { column: 'n', op: 'gte', value: 10_450 }],
+    });
+    assert.equal(found.rows.length, 50);
+    assert.match(found.telemetry.keyIndex!.notUsed!, /over 10000/);
+    assert.deepEqual(warned, []);
+  });
+  await t.test('size differs from the catalog', async (t) => {
+    serve(t);
+    const { pages } = await mount([{ ...keyIndex('by-owner', ['owner']), byteSize: files.get('by-owner')!.length - 1 }]);
+    assertAllRows(await pages({ filters: [eq('owner', 'ten')] }), (row) => row.owner === 'ten', 'scan');
+  });
+  await t.test('weak ETag', async (t) => {
+    serve(t, undefined, 'W/"v1"');
+    const { pages } = await mount(INDEXES());
+    assertAllRows(await pages({ filters: [eq('owner', 'ten')] }), (row) => row.owner === 'ten', 'scan');
+  });
+  await t.test('ETag changes between ranges', async (t) => {
+    let requests = 0;
+    serve(t, (name) => {
+      if (name === 'by-owner' && ++requests > 1) return new Response(null, { status: 412 });
+    });
+    const { pages } = await mount(INDEXES());
+    assertAllRows(await pages({ filters: [eq('owner', 'ten')] }), (row) => row.owner === 'ten', 'scan');
+    assert.ok(requests > 1);
+  });
+});
+
+test('a cursor continues by scanning when the index disappears between pages', async (t) => {
+  let gone = false;
+  serve(t, (name) => {
+    if (gone && name === 'by-owner') return new Response(null, { status: 404 });
+  });
+  const { read } = await mount(INDEXES());
+  const request = { filters: [eq('owner', 'ten')], limit: 6 };
+  const first = await read(request);
+  gone = true;
+  clearParquetFooterCache();
+  const second = await read({ ...request, cursor: first.nextCursor });
+  assert.deepEqual([first, second].map((page) => telemetry(page).accessPath), ['key-index', 'scan']);
+  assert.deepEqual([...first.rows, ...second.rows], exact(rows.filter((row) => row.owner === 'ten')));
+  assert.equal(second.hasMore, false);
+});
+
+test('a page of large rows stops early and continues where it stopped', async (t) => {
+  serve(t);
+  const { pages } = await mount(INDEXES());
+  const heavy = (row: Row) => row.owner === 'heavy';
+  // Twelve rows of 100 KB exceed the 512 KB response budget, which fails a scan outright.
+  const found = await pages({ filters: [eq('owner', 'heavy')] });
+  assertAllRows(found, heavy);
+  assert.deepEqual(found.map((page) => page.rows.length), [4, 4, 4]);
+  assert.ok(found.every((page) => page.rowPositions[0] === found.slice(0, found.indexOf(page)).flatMap((p) => p.rows).length));
+
+  // The same for bytes and requests fetched, with and without a filter the index does not answer.
+  const shards = PARTS.map((name, i) => ({
+    url: `${BASE}/${name}`, sha256: sha256(files.get(name)!), byteSize: files.get(name)!.length, rowCount: [700, 0, 500, 800][i]!,
+  }));
+  for (const extra of [[], [{ column: 'n', op: 'gte' as const, value: 0 }]]) {
+    for (const budget of [{ maxBytesFetched: 400_000 }, { maxRequests: extra.length ? 20 : 9 }]) {
+      const owner = 'maxRequests' in budget ? 'many' : 'heavy';
+      const got: unknown[] = [];
+      let reads = 0;
+      for (let offset: number | undefined = 0; offset !== undefined; reads++) {
+        const page = await queryRemoteRows({
+          shards, keyIndexes: INDEXES(), filters: [{ column: 'owner', op: 'eq', value: owner }, ...extra],
+          limit: 100, offset, timeoutMs: 10_000, ...budget,
+        });
+        assert.equal(page.telemetry.accessPath, 'key-index', String(page.telemetry.keyIndex?.notUsed));
+        assert.ok(page.rows.length > 0);
+        got.push(...page.rows);
+        offset = page.nextOffset;
+      }
+      assert.ok(reads > 2, `${JSON.stringify(budget)} took ${reads} reads`);
+      assert.deepEqual(got, exact(rows.filter((row) => row.owner === owner)));
+    }
+  }
+});
+
+test('a canceled read stops without scanning, and a slow one keeps the rows it has', async (t) => {
+  // Before the first row, and once the rows of earlier row groups are ready.
+  for (const file of ['part0', 'part3']) {
+    const canceled = new AbortController();
+    const opened = serve(t, (name, start) => {
+      if (name === file && (file === 'part0' || start < 50_000)) canceled.abort();
+    });
+    const { read } = await mount(INDEXES());
+    const result = await read({ filters: [eq('owner', 'many')], limit: 100 }, canceled.signal);
+    assert.deepEqual([result.outcome, result.rows, telemetry(result).accessPath], ['interrupted', [], 'key-index']);
+    assert.equal(opened.filter((name) => name === 'part0').length > 1, file === 'part3');
+    t.mock.restoreAll();
+  }
+
+  const real = Date.now;
+  let late = 0;
+  t.mock.method(Date, 'now', () => real() + late);
+  serve(t, (name, start) => {
+    if (name === 'part3' && start < 50_000) late = 60_000;
+  });
+  const slow = await (await mount(INDEXES())).read({ filters: [eq('owner', 'many')], limit: 100 });
+  assert.equal(slow.outcome, 'more');
+  assert.ok(slow.nextCursor && slow.rows.length > 0 && slow.rows.length < 100);
+  assert.deepEqual(slow.rows, exact(rows.filter((row) => row.owner === 'many').slice(0, slow.rows.length)));
+});
+
+test('a point lookup tells one match from several through the index', async (t) => {
+  serve(t);
+  const { read } = await mount(INDEXES());
+  const one = await read({ pointLookup: { id: rows[42]!.id } });
+  assert.deepEqual([one.outcome, one.rows, telemetry(one).accessPath], ['complete', exact([rows[42]!]), 'key-index']);
+  const several = await read({ pointLookup: { owner: 'ten' } });
+  assert.deepEqual([several.outcome, several.rows, several.total], ['ambiguous', [], 2]);
+  const none = await read({ pointLookup: { id: 'none' } });
+  assert.deepEqual([none.outcome, none.rows], ['exhausted_empty', []]);
+});
+
+test('withheld columns stay withheld on the indexed path', async (t) => {
+  const opened = serve(t);
+  const { read } = await mount(INDEXES(), { disclosed: ['id', 'kind'] });
+  await assert.rejects(read({ filters: [eq('owner', 'ten')] }), { code: 'disclosure_refused' });
+  assert.deepEqual(opened, []);
+  const page = await read({ filters: [eq('id', rows[0]!.id)] });
+  assert.equal(telemetry(page).accessPath, 'key-index');
+  assert.deepEqual(page.rows, [{ id: rows[0]!.id, kind: rows[0]!.kind }]);
+});
+
+test('plain offsets count the rows in the files, not the catalog', async (t) => {
+  serve(t);
+  const { pages } = await mount([], { counts: [690, 0, 510, 900] });
+  assert.deepEqual((await pages({ limit: 100 })).flatMap((page) => page.rows), exact(rows));
+});
+
+test('a followed link shows a page cut to one large row and where it continues', async (t) => {
+  serve(t);
+  const indexed = await mount(INDEXES());
+  const huge = rows.filter((row) => row.owner === 'huge');
+  const first = await indexed.follow('huge');
+  assert.deepEqual([first.status, first.records], ['multiple', exact(huge.slice(0, 1))]);
+  const second = await indexed.follow('huge', first.cursor);
+  assert.deepEqual([second.status, second.records, second.cursor], ['multiple', exact(huge.slice(1)), undefined]);
+  for (const [owner, status] of [['ten', 'multiple'], [rows[2]!.owner!, 'singular'], ['nobody', 'missing']]) {
+    const followed = await indexed.follow(owner!);
+    const expected = exact(rows.filter((row) => row.owner === owner));
+    assert.deepEqual([followed.status, followed.records, followed.cursor], [status, expected, undefined]);
+  }
+  const warned = warnings(t);
+  const wrong = keyIndex('wrong-rows', ['owner']);
+  await (await mount([{ ...wrong, url: `${wrong.url}?followed` }])).follow('ten');
+  assert.equal(warned.length, 1);
+});
+
+test('each index and reason is logged once, within a bounded memory', async (t) => {
+  serve(t);
+  const warned = warnings(t);
+  const lookup = async (n: number) => {
+    const index = { ...keyIndex('absent', ['at']), url: `${BASE}/absent?${n}` };
+    const page = await query('clock', [50], 'at', { $number: '1' }, { keyIndexes: [index] });
+    assert.equal(page.telemetry.keyIndex!.notUsed, 'remote_incomplete');
+  };
+  for (let n = 0; n <= 100; n++) await lookup(n);
+  assert.equal(warned.length, 101);
+  await lookup(100);
+  assert.equal(warned.length, 101);
+  await lookup(0); // Forgotten once a hundred others were logged.
+  assert.equal(warned.length, 102);
+});
+
+test('a point lookup cut short is scanned, never paged', async (t) => {
+  const real = Date.now;
+  let late = 0;
+  t.mock.method(Date, 'now', () => real() + late);
+  serve(t, (name) => {
+    if (name === 'part3') late = 6000;
+  });
+  const { read } = await mount(INDEXES());
+  const found = await read({ pointLookup: { owner: 'many', tag: 'only' } });
+  assert.deepEqual([found.outcome, found.rows, found.hasMore], ['complete', exact([rows[4]!]), false]);
+  assert.deepEqual([found.nextCursor, telemetry(found).accessPath], [undefined, 'scan']);
+});
+
+test('a page cut short before its filters are done reports no total', async (t) => {
+  serve(t);
+  const { pages } = await mount(INDEXES());
+  const found = await pages({ filters: [eq('owner', 'heavy'), { column: 'n', op: 'gte', value: 0 }], limit: 100 });
+  assertAllRows(found, (row) => row.owner === 'heavy');
+  assert.ok(found.length > 1);
+  assert.ok(found.slice(0, -1).every((page) => page.hasMore && page.total === undefined));
+});
+
+test('a stalled response ends in time, with or without an index or a caller signal', async (t) => {
+  // Node does not stay up for AbortSignal.timeout alone, as a server would.
+  const running = setInterval(() => {}, 1000);
+  t.after(() => clearInterval(running));
+  // Headers and some bytes arrive, then nothing until the request is aborted.
+  const stall = (names: string[]) => {
+    clearParquetFooterCache();
+    const asked: { name: string; at: number }[] = [];
+    const started = Date.now();
+    t.mock.method(globalThis, 'fetch', async (input: string | URL, init: RequestInit) => {
+      const name = new URL(String(input)).pathname.slice(1);
+      asked.push({ name, at: Date.now() - started });
+      const bytes = files.get(name)!;
+      const [, start, end] = /^bytes=(\d+)-(\d+)$/.exec(new Headers(init.headers).get('range')!)!.map(Number);
+      const headers = { etag: '"v1"', 'content-range': `bytes ${start}-${end}/${bytes.length}` };
+      if (!names.includes(name)) return new Response(bytes.subarray(start, end! + 1) as unknown as BodyInit, { status: 206, headers });
+      return new Response(new ReadableStream({
+        start(body) {
+          body.enqueue(bytes.subarray(start, start! + 1));
+          init.signal!.addEventListener('abort', () => body.error(init.signal!.reason));
+        },
+      }), { status: 206, headers });
+    });
+    return { asked, elapsed: () => Date.now() - started };
+  };
+  const read = (keyIndexes: KeyIndex[], timeoutMs = 1200) => queryRemoteRows({
+    shards: PARTS.map((name, i) => shardOf(name, COUNTS[i]!)), keyIndexes, limit: 20, timeoutMs,
+    filters: [{ column: 'owner', op: 'eq', value: 'ten' }],
+  });
+  // The index gets a third of the limit, then the scan still runs.
+  const index = stall(['by-owner']);
+  const scanned = await read(INDEXES());
+  assert.deepEqual([scanned.rows.length, scanned.telemetry.accessPath], [10, 'scan']);
+  const waited = index.asked.find(({ name }) => name === 'part0')!.at;
+  assert.ok(waited >= 390 && waited < 700, `the scan began after ${waited} ms`);
+
+  const data = stall(['part0']);
+  assert.equal((await read([])).outcome, 'interrupted');
+  assert.ok(data.elapsed() < 1500);
+
+  // Both stages stall: the index gives up halfway, and together they end within four thirds.
+  const both = stall(['part0']);
+  assert.equal((await read(INDEXES(), 2400)).outcome, 'interrupted');
+  const began = both.asked.filter(({ name }) => name === 'part0').at(-1)!.at;
+  assert.ok(began >= 1190 && began < 1700, `the scan began after ${began} ms`);
+  assert.ok(both.elapsed() < 3400, `ended after ${both.elapsed()} ms`);
+
+  // The same limits hold for callers of the scan itself, and for a store that only obeys its signal.
+  const shards = [shardOf('part0', 700)];
+  const direct = stall(['part0']);
+  assert.equal((await queryRemoteParquetShards({ shards, limit: 1, deadline: Date.now() + 300 })).outcome, 'interrupted');
+  assert.ok(direct.elapsed() >= 290 && direct.elapsed() < 600);
+  const objectStore = {
+    head: async () => ({ etag: 'v1' }),
+    getBytes: (_key: string, { signal }: { signal?: AbortSignal } = {}) => new Promise<Uint8Array>((_, reject) => {
+      signal!.addEventListener('abort', () => reject(new ViewerError('read_interrupted', 'stopped', 408)));
+    }),
+  };
+  const stored = await queryRemoteRows({
+    shards: [{ ...shards[0]!, objectKey: 'part0' }], objectStore, keyIndexes: [], limit: 1, timeoutMs: 300,
+  });
+  assert.equal(stored.outcome, 'interrupted');
+  // The R2 binding ignores the signal, and the store then throws the signal's own reason.
+  const bucket = {
+    head: async () => ({ etag: 'v1', size: shards[0]!.byteSize }),
+    get: () => new Promise<any>((done) => setTimeout(done, 400, { arrayBuffer: async () => new ArrayBuffer(0) })),
+  };
+  const bound = await queryRemoteRows({
+    shards: [{ ...shards[0]!, objectKey: 'part0' }], objectStore: new CloudflareR2ObjectStore({ bucket }),
+    keyIndexes: [], limit: 1, timeoutMs: 300,
+  });
+  assert.deepEqual([bound.outcome, bound.errorCode], ['interrupted', 'read_interrupted']);
+});
+
+test('pages of a file without an offset index are found by their headers', async (t) => {
+  const opened = serve(t);
+  const text: string[] = JSON.parse(String(files.get('text.json')));
+  const got: string[] = [];
+  for (let offset: number | undefined = 0; offset !== undefined;) {
+    opened.length = 0;
+    const page = await query('tall', [1500], 'key', 'k', { offset });
+    assert.equal(page.telemetry.accessPath, 'key-index');
+    got.push(...page.rows.map((row) => row.text as string));
+    offset = page.nextOffset;
+  }
+  assert.deepEqual(got, text);
+
+  // The twin's own offset index says where each page is.
+  const bytes = files.get('twin0')!;
+  const column = parquetMetadata(new Uint8Array(bytes).buffer).row_groups[0]!.columns[2]!;
+  const index = Number(column.offset_index_offset);
+  const { page_locations: pages } = readOffsetIndex(reader(bytes.subarray(index, index + column.offset_index_length!)));
+  assert.ok(pages.length > 5);
+  const read = async (start: number, length: number) => bytes.subarray(start, start + length);
+  for (const [i, { first_row_index }] of pages.entries())
+    assert.deepEqual(await walkPages(read, column, Number(first_row_index)), pages.slice(0, i + 1));
+});
+
+test('large footers are opened one at a time and bounded in the cache', async (t) => {
+  const opened = serve(t);
+  assert.ok(files.get('wide0')!.readUInt32LE(files.get('wide0')!.length - 8) > 512 * 1024);
+  const found = await query('wide', [300, 300], 'key', 'k', { offset: 290, limit: 20 });
+  assert.deepEqual(found.rows.map((row: any) => Number(row.n.$number)), [...Array(10).keys()].map((n) => n + 290).concat([...Array(10).keys()]));
+  assert.equal(found.telemetry.accessPath, 'key-index');
+  assert.deepEqual(opened.filter((name, i) => name !== opened[i - 1]), ['wide-index', 'wide0', 'wide1']);
+
+  clearParquetFooterCache();
+  const footer = (footerLen: number) => ({ footerLen } as CachedParquetFooter);
+  for (const name of ['a', 'b', 'c']) setCachedParquetFooter(name, '', 1, footer(3 * 1024 * 1024));
+  assert.deepEqual(['a', 'b', 'c'].map((name) => !!getCachedParquetFooter(name, '', 1)), [false, true, true]);
+  setCachedParquetFooter('huge', '', 1, footer(9 * 1024 * 1024));
+  assert.deepEqual(['b', 'c', 'huge'].map((name) => !!getCachedParquetFooter(name, '', 1)), [false, false, true]);
+});
+
+test('a live file never uses an index or a cataloged row count', async (t) => {
+  const opened = serve(t);
+  const { pages } = await mount(INDEXES(), { sourceMode: 'live_external' });
+  assertAllRows(await pages({ filters: [eq('owner', 'ten')] }), (row) => row.owner === 'ten', 'scan');
+  assert.ok(!opened.includes('by-owner'));
+
+  const [version, representation] = [{ id: 'v', retention: 'present' }, {
+    id: 'r', version: 'v', availability: 'available', location: `${BASE}/part0`, byteSize: 9, rowCount: 700,
+  }];
+  const shards = async (extra: object) => {
+    const resolved = await resolveVersionInputCached({
+      snapshot: { catalog: { versions: [version], representations: [{ ...representation, ...extra }] } } as any,
+      binding: { datasetId: 'd', versionId: 'v', representationId: 'r' }, lockSha256: '', lockPinsByPath: new Map(),
+      catalogDirectory: '/', permittedRoots: [], shardCache: new Map(),
+    });
+    return resolved.kind === 'remote' && resolved.remoteShards.map(({ rowCount }) => rowCount);
+  };
+  const members = [{ path: `${BASE}/part0`, rowCount: 700 }, { path: `${BASE}/part2`, rowCount: 500 }];
+  assert.deepEqual([await shards({}), await shards({ members })], [[700], [700, 500]]);
+  assert.deepEqual([await shards({ sourceMode: 'live_external' }), await shards({ sourceMode: 'live_external', members })],
+    [[undefined], [undefined, undefined]]);
+});

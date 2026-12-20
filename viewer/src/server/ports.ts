@@ -129,6 +129,11 @@ export interface CatalogReadOptions {
   signal?: AbortSignal;
   /** Observe one live HTTP file, optionally requiring a previously observed version. */
   liveFile?: { expectedVersion?: string };
+  /**
+   * Page through the matches of one followed link. The cursor only continues this link, and a page
+   * of large rows ends early instead of being refused.
+   */
+  link?: readonly string[];
 }
 
 export interface CatalogServicePort {

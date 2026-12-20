@@ -3,6 +3,7 @@ import { discoverRecordLinks } from '../../server/record-links';
 import { catalogRouteMetadata, withSearchReadFallback } from '../../server/catalog-routes';
 import { findDatasetByAliasOrId, resolveCatalogDatasetBinding } from '../../server/read-binding';
 import { isBinaryField } from '../../domain/exact';
+import { SUPPORTED_PARAMETER_TYPES } from '../../domain/row-actions';
 import { datasetBriefSummary, excerptText, extractLookupKeys, extractReadPresets } from '../../domain/read-presets';
 import { publisherMetadata } from '../../features/publisher-metadata';
 export { resolveCatalogDatasetBinding } from '../../server/read-binding';
@@ -142,6 +143,10 @@ export const MCP_TOOLS = [
         when: { type: 'object' },
         context: { type: 'object' },
         limit: { type: 'integer', minimum: 1, maximum: 100 },
+        cursor: {
+          type: 'string',
+          description: 'Continue a followed relationship: the cursor from its last page, with the same arguments and row.',
+        },
       },
       additionalProperties: false,
     },
@@ -647,7 +652,7 @@ async function resolveRowActionArguments(
       const defType = propTypes.get(name);
       const val = rowInput[name];
       const inferred =
-        defType && ['integer', 'number', 'string', 'date', 'boolean', 'binary'].includes(defType)
+        defType && (SUPPORTED_PARAMETER_TYPES as readonly string[]).includes(defType)
           ? defType
           : typeof val === 'boolean'
             ? 'boolean'

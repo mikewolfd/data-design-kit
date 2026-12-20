@@ -148,12 +148,14 @@ test('readRowAction follows cross-catalog relationship onto bound peer with mult
   });
 
   const calls: any[] = [];
+  const options: any[] = [];
   const outcome = await readRowAction(
     sourceSnapshot,
     { action, boundParams: {} },
     { bioguide_id: 'S000148' },
-    async (req) => {
+    async (req, option) => {
       calls.push(req);
+      options.push(option);
       return {
         status: 'ok',
         rows: [
@@ -184,6 +186,8 @@ test('readRowAction follows cross-catalog relationship onto bound peer with mult
   assert.equal((outcome.records[0] as any).entity_id, 'person:0000000000000001');
   assert.equal(calls.length, 1);
   assert.equal(calls[0].catalogId, 'spicyentities');
+  // What ties a cursor to this link, beside the destination and the key.
+  assert.deepEqual(options, [{ link: ['a'.repeat(64), 'urn:sc:rel:members-to-spicyentities', 'forward'] }]);
   assert.deepEqual(calls[0].filters, [
     { column: 'source_identifier', op: 'eq', value: 'S000148' },
     { column: 'entity_kind', op: 'eq', value: 'person' },

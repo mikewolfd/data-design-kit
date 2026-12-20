@@ -22,7 +22,7 @@ export const MAX_PAGE_VALUES = 2 * 1024 * 1024;
 export const MAX_INFLATED_BYTES = 96 * 1024 * 1024;
 export const MAX_WINDOW_BYTES = 48 * 1024 * 1024;
 const MAX_HEADER_BYTES = 64 * 1024;
-const INITIAL_HEADER_PROBE = 4096;
+export const INITIAL_HEADER_PROBE = 4096;
 const PARALLEL_LEAVES = 6;
 const LARGE_LEAF_UNCOMPRESSED_BYTES = 4 * 1024 * 1024;
 const SMALL_PAGE_RANGE = 512 * 1024;
@@ -54,7 +54,7 @@ export class ParquetWindowBudget {
   }
 }
 
-function reader(bytes: Uint8Array): DataReader {
+export function reader(bytes: Uint8Array): DataReader {
   return { view: new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), offset: 0 };
 }
 
@@ -101,6 +101,27 @@ async function readHeader(
       bytes = next;
     }
   }
+}
+
+/** Find a flat column's pages from their headers, through the one that holds `lastRow`. */
+export async function walkPages(read: ReadRange, column: ColumnChunk, lastRow: number): Promise<PageLocation[]> {
+  const meta = column.meta_data!;
+  const end = Number(meta.dictionary_page_offset || meta.data_page_offset) + Number(meta.total_compressed_size);
+  const pages: PageLocation[] = [];
+  let offset = Number(meta.data_page_offset);
+  let row = 0;
+  while (offset < end && row <= lastRow) {
+    const { header, headerBytes } = await readHeader(read, offset, end, new Uint8Array(), INITIAL_HEADER_PROBE);
+    const size = headerBytes + header.compressed_page_size;
+    if (!Number.isSafeInteger(size) || size < headerBytes) incomplete('page size is invalid');
+    const rows = (header.data_page_header ?? header.data_page_header_v2)?.num_values;
+    if (rows !== undefined) {
+      pages.push({ offset: BigInt(offset), compressed_page_size: size, first_row_index: BigInt(row) });
+      row += rows;
+    }
+    offset += size;
+  }
+  return pages;
 }
 
 type LevelArray = Uint8Array | Uint32Array;

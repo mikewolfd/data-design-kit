@@ -3,7 +3,8 @@
 import base64
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_FLOOR, Context, Decimal, InvalidOperation
+from fractions import Fraction
 import hashlib
 from hashlib import sha256
 import hmac
@@ -210,9 +211,25 @@ def endpoint_matches_row(endpoint, row):
         if isinstance(expected, bool) or isinstance(val, bool):
             if not (type(val) is type(expected) and val == expected):
                 return False
-        elif val != expected:
+        elif not _same_value(val, expected):
             return False
     return True
+
+
+def _same_value(value, expected):
+    """Compare a row's value, native or as a read encodes it, with the plain value of a condition."""
+    import pyarrow as pa
+
+    kind = value.get("type") if isinstance(value, dict) else None
+    if kind == "timestamp" or isinstance(value, datetime):
+        kind = pa.timestamp("ns")
+    elif kind == "date" or isinstance(value, date):
+        kind = pa.date32()
+    elif isinstance(value, dict) and set(value) == {"$number"} and isinstance(expected, (int, float, Decimal)):
+        return Decimal(value["$number"]) == Decimal(str(expected))
+    else:
+        return value == expected
+    return _coerce_comparable(value, kind) == _coerce_comparable(expected, kind)
 
 
 def relationship_keys(row, paths, *, when=None):
@@ -940,19 +957,61 @@ def _coerce_exact_float(val):
     return out
 
 
-def _coerce_comparable(val, arrow_type):
+def _timestamp_ticks(val, unit):
+    """Place an instant among a unit's ticks since 1970, exactly. One without an offset is UTC.
+
+    A value finer than the unit lands halfway between two ticks. It equals none of them and still sorts correctly.
+    """
+    fraction = None
+    if not isinstance(val, datetime):
+        head, _, rest = str(val).strip().replace(",", ".").partition(".")  # datetime drops digits past the sixth
+        fraction = re.match(r"\d*", rest).group()
+        val = datetime.fromisoformat(head + rest[len(fraction):])
+    if val.tzinfo is None:
+        val = val.replace(tzinfo=timezone.utc)
+    seconds, micros = divmod((val - datetime(1970, 1, 1, tzinfo=timezone.utc)) // timedelta(microseconds=1), 10**6)
+    if fraction is None:
+        fraction = f"{micros:06d}"
+    parts = 10 ** len(fraction)
+    per_second = {"s": 1, "ms": 10**3, "us": 10**6, "ns": 10**9}[unit]
+    tick, rest = divmod((seconds * parts + int(fraction or 0)) * per_second, parts)
+    return Fraction(2 * tick + 1, 2) if rest else tick
+
+
+def _coerce_temporal(val, arrow_type):
     import pyarrow as pa
+
+    try:
+        if pa.types.is_timestamp(arrow_type):
+            return _timestamp_ticks(val, arrow_type.unit)
+        return val if isinstance(val, date) and not isinstance(val, datetime) else date.fromisoformat(str(val))
+    except (OverflowError, ValueError) as exc:
+        raise CatalogError("CATALOG-INVALID-FILTER", f"Invalid filter value for {arrow_type}: {exc}") from None
+
+
+def _coerce_comparable(val, arrow_type):
+    """Read a filter value as the type its column is compared in. Timestamps become ticks of the column's unit."""
+    import pyarrow as pa
+    from .catalog_query import decode_exact_value
 
     if val is None:
         return None
     if isinstance(val, dict) and "$number" in val:
         val = val["$number"]
+    if isinstance(val, dict) and val.get("type") in ("date", "timestamp"):  # as this reader returns them
+        try:
+            val = decode_exact_value(val)
+        except (OSError, OverflowError, TypeError, ValueError) as exc:
+            raise CatalogError("CATALOG-INVALID-FILTER", f"Invalid date or timestamp: {exc}") from None
     if pa.types.is_integer(arrow_type):
         return _coerce_exact_integer(val)
     if pa.types.is_floating(arrow_type):
         return _coerce_exact_float(val)
     if pa.types.is_decimal(arrow_type):
-        return Decimal(str(val))
+        try:
+            return Decimal(str(val))
+        except InvalidOperation:
+            raise CatalogError("CATALOG-INVALID-FILTER", f"Invalid decimal filter value: {val!r}") from None
     if pa.types.is_boolean(arrow_type):
         if isinstance(val, bool):
             return val
@@ -971,14 +1030,8 @@ def _coerce_comparable(val, arrow_type):
                     and re.fullmatch(r"[0-9a-fA-F]+", val)):
                 return bytes.fromhex(val)
             return val.encode("utf-8")
-    if pa.types.is_date(arrow_type):
-        if isinstance(val, date) and not isinstance(val, datetime):
-            return val
-        return date.fromisoformat(str(val))
-    if pa.types.is_timestamp(arrow_type):
-        if isinstance(val, datetime):
-            return val
-        return datetime.fromisoformat(str(val).replace("Z", "+00:00"))
+    if pa.types.is_date(arrow_type) or pa.types.is_timestamp(arrow_type):
+        return _coerce_temporal(val, arrow_type)
     return val
 
 
@@ -1028,6 +1081,8 @@ def _normalize_sort_specs(sort_spec, disclosed_cols):
 
 
 def _row_group_might_match(rg_meta, arrow_schema, filters) -> bool:
+    import pyarrow as pa
+
     if not filters:
         return True
     name_to_idx = {arrow_schema.field(i).name: i for i in range(len(arrow_schema))}
@@ -1042,8 +1097,8 @@ def _row_group_might_match(rg_meta, arrow_schema, filters) -> bool:
         if stats is None or not stats.has_min_max:
             continue
         try:
-            mn = stats.min
-            mx = stats.max
+            raw = pa.types.is_timestamp(field.type)  # Python has no nanoseconds. Compare ticks.
+            mn, mx = (stats.min_raw, stats.max_raw) if raw else (stats.min, stats.max)
             op = f["op"]
             if op == "in":
                 targets = [_coerce_comparable(v, field.type) for v in f["value"]]
@@ -1069,17 +1124,19 @@ def _row_group_might_match(rg_meta, arrow_schema, filters) -> bool:
 
 
 def _coerce_arrow_scalar(val, arrow_type, pa):
+    """Return the value in the column's type, and whether it was finer. Then it is the last value before it."""
     coerced = _coerce_comparable(val, arrow_type)
     if coerced is None:
-        return None
-    if pa.types.is_timestamp(arrow_type) and isinstance(coerced, datetime):
-        if arrow_type.tz is None and coerced.tzinfo is not None:
-            coerced = coerced.astimezone(timezone.utc).replace(tzinfo=None)
-        elif arrow_type.tz is not None and coerced.tzinfo is None:
-            coerced = coerced.replace(tzinfo=timezone.utc)
+        return None, False
     try:
-        return pa.scalar(coerced, type=arrow_type)
-    except (OverflowError, TypeError, ValueError, pa.ArrowInvalid) as exc:
+        floor = coerced
+        if isinstance(coerced, Fraction):
+            floor = math.floor(coerced)
+        elif isinstance(coerced, Decimal):
+            unit = Decimal(1).scaleb(-arrow_type.scale)
+            floor = coerced.quantize(unit, rounding=ROUND_FLOOR, context=Context(prec=200))
+        return pa.scalar(floor, type=arrow_type), floor != coerced
+    except (InvalidOperation, OverflowError, TypeError, ValueError, pa.ArrowInvalid) as exc:
         raise CatalogError("CATALOG-INVALID-FILTER", f"Invalid filter value for {arrow_type}: {exc}") from None
 
 
@@ -1101,8 +1158,9 @@ def _build_arrow_filter_expression(arrow_schema, filters, pa, pc):
             if not isinstance(raw_vals, (list, tuple)):
                 raise CatalogError("CATALOG-INVALID-FILTER", f"'in' filter on {col!r} requires a list of values")
             scalars = [_coerce_arrow_scalar(v, field.type, pa) for v in raw_vals]
-            has_null = any(s is None for s in scalars)
-            non_null_py = [s.as_py() for s in scalars if s is not None]
+            has_null = any(s is None for s, _ in scalars)
+            raw = pa.types.is_timestamp(field.type)
+            non_null_py = [s.value if raw else s.as_py() for s, finer in scalars if s is not None and not finer]
             if non_null_py:
                 value_set = pa.array(non_null_py, type=field.type)
                 clause = pc.is_in(col_expr, value_set=value_set)
@@ -1111,16 +1169,20 @@ def _build_arrow_filter_expression(arrow_schema, filters, pa, pc):
             elif has_null:
                 clause = pc.is_null(col_expr)
             else:
-                clause = pa.scalar(False, type=pa.bool_())
+                clause = pc.scalar(False)
         else:
-            lit = _coerce_arrow_scalar(f["value"], field.type, pa)
-            if lit is None:
+            lit, finer = _coerce_arrow_scalar(f["value"], field.type, pa)
+            if finer and op not in {"eq", "ne"}:
+                op = "lte" if op in {"lt", "lte"} else "gt"
+            if finer and op in {"eq", "ne"}:  # No row holds a value finer than the column's unit or scale.
+                clause = pc.scalar(op == "ne")
+            elif lit is None:
                 if op == "eq":
                     clause = pc.is_null(col_expr)
                 elif op == "ne":
                     clause = pc.is_valid(col_expr)
                 else:
-                    clause = pa.scalar(False, type=pa.bool_())
+                    clause = pc.scalar(False)
             elif op == "eq":
                 clause = pc.equal(col_expr, lit)
             elif op == "ne":
@@ -1840,8 +1902,11 @@ def serve_catalog_read(directory, *, expected_lock_sha256, dataset_id=None, data
                        columns=None, filters=None, sort=None, limit=25, offset=0, cursor=None,
                        point_lookup=False, cursor_secret=None, audience=None, permitted_roots=(),
                        max_requests=64, max_bytes_fetched=16 << 20, timeout=15.0,
-                       allow_insecure_http=False):
-    """Bounded shared read / compound-key remote lookup / typed filtering / deterministic paging."""
+                       allow_insecure_http=False, link=None):
+    """Bounded shared read / compound-key remote lookup / typed filtering / deterministic paging.
+
+    ``link`` names the followed relationship a cursor belongs to, so it cannot continue another one.
+    """
     from .catalog_delivery import load_catalog_artifacts
 
     target_dataset_ref = dataset_id if dataset_id is not None else dataset
@@ -1893,6 +1958,7 @@ def serve_catalog_read(directory, *, expected_lock_sha256, dataset_id=None, data
         "columns": requested_cols,
         "filters": norm_filters,
         "sort": norm_sort,
+        **({"link": link} if link else {}),
     }
     effective_offset = offset
     if cursor is not None:
@@ -1992,8 +2058,11 @@ def serve_catalog_read(directory, *, expected_lock_sha256, dataset_id=None, data
 def follow_catalog_relationship(directory, *, expected_lock_sha256, relationship_id, source_row,
                                 target_version_id=None, target_representation_id=None,
                                 columns=None, limit=25, audience=None, permitted_roots=(),
-                                allow_insecure_http=False, peer_catalogs=None):
-    """Follow a declared catalog relationship from ``source_row``, honoring ``when`` discriminators and peers."""
+                                allow_insecure_http=False, peer_catalogs=None, cursor=None, cursor_secret=None):
+    """Follow a declared catalog relationship from ``source_row``, honoring ``when`` discriminators and peers.
+
+    To continue, pass the ``nextCursor`` of the last page with the same row and arguments.
+    """
     from .catalog_delivery import CatalogArtifacts, load_catalog_artifacts
 
     captured = load_catalog_artifacts(directory, expected_lock_sha256=expected_lock_sha256, audience=audience)
@@ -2087,7 +2156,12 @@ def follow_catalog_relationship(directory, *, expected_lock_sha256, relationship
         audience=peer_audience,
         permitted_roots=permitted_roots,
         allow_insecure_http=allow_insecure_http,
+        cursor=cursor,
+        cursor_secret=cursor_secret,
+        link=[captured.lock_sha256, relationship_id],
     )
+    if res["hasMore"]:
+        res.pop("total", None)  # It only counts the rows read so far.
     return {**res, "relationshipId": relationship_id}
 
 

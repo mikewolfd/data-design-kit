@@ -41,7 +41,24 @@ chosen `recordLinks.links` entry's `relationshipId`, `direction`,
 `targetCatalogId` and `targetCatalogSha256` to `catalog_row_action` with
 `action: "follow_relationship"`, the starting catalog and dataset, and
 the starting row. Use the returned records and the link's destination binding
-for the next step. The viewer shows up to 25 matches per lookup.
+for the next step.
+
+A page holds up to 25 matches, and fewer when the rows are large. If the result has a `cursor`,
+more matches follow: send it back as `cursor` with the same arguments and row. The cursor fits only
+that link, direction, key and pair of catalog versions. **Related records** does this when
+**Next match** passes the last loaded record, and shows a total once it has reached the end.
+
+When the destination catalog names a key index for the lookup's columns
+(`urn:ddk:catalog:key-indexes`), the viewer reads the matching rows directly
+instead of scanning. It uses an index only if the files it was built from match
+the files the catalog pins, and checks every row against the filters. Otherwise
+it logs a warning and scans. Both return the same rows in the same order. Large rows can fill a
+page early; `nextCursor` continues from there. `readEvidence.details.accessPath`
+says which way a page was read.
+
+Filters and links compare dates, timestamps and decimals exactly, down to the nanosecond. They
+accept the values a read returns and ISO text. Text without an offset is UTC. A value finer than
+its column's unit or scale equals no row.
 
 **Ontology** links to the [public federation index](https://data.spicygov.ai/ddk-catalogs/federation/current.json).
 `GET /api/catalogs` and MCP `catalog_browse` advertise `federation.url` for this deployment.

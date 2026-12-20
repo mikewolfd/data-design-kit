@@ -50,7 +50,8 @@ button {
 button:hover {
   background: var(--soft);
 }
-button:disabled {
+button:disabled,
+button[aria-disabled='true'] {
   cursor: default;
   opacity: 0.5;
 }
@@ -2471,6 +2472,10 @@ a.button {
 }
 .record-link-options small {
   font-weight: normal;
+}
+.record-link-filter {
+  display: grid;
+  gap: .35rem;
 }
 
 .record-paths {

@@ -45,6 +45,8 @@ export const LIMITS = Object.freeze({
   rows: 10_000,
   pageRows: 100,
   resultBytes: 512 * 1024,
+  // Leaves room in a result for column names, positions and read evidence.
+  rowBytes: 448 * 1024,
   requestBytes: READ_REQUEST_BYTES,
   deadlineMs: 5000,
 });
@@ -333,6 +335,16 @@ export async function readBoundedBody(
     offset += chunk.byteLength;
   }
   return output;
+}
+
+/** The leading rows that fit in one response. Always at least one. */
+export function fittingRows<T>(rows: readonly T[]): T[] {
+  let bytes = 0;
+  const end = rows.findIndex((row, i) => {
+    bytes += Buffer.byteLength(JSON.stringify(row)) + 1;
+    return i > 0 && bytes > LIMITS.rowBytes;
+  });
+  return rows.slice(0, end < 0 ? rows.length : end);
 }
 
 export function resultBudget<T>(result: T): T {
