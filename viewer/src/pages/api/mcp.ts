@@ -6,7 +6,8 @@ import { isBinaryField } from '../../domain/exact';
 import { SUPPORTED_PARAMETER_TYPES } from '../../domain/row-actions';
 import { datasetBriefSummary, excerptText, extractLookupKeys, extractReadPresets } from '../../domain/read-presets';
 import { publisherMetadata } from '../../features/publisher-metadata';
-import { datasetLayer, normalizeDatasetRef } from '../../lib/dataset-layer';
+import { datasetLayer } from '../../lib/dataset-layer';
+import { buildCatalogProductIndex, isWithheldDataset } from '../../lib/dataset-products';
 import { buildCatalogSeriesIndex } from '../../lib/dataset-series';
 import { createNoEvalJsonSchemaValidator } from '../../lib/json-schema';
 export { resolveCatalogDatasetBinding } from '../../server/read-binding';
@@ -911,87 +912,9 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           const isPublic = catalog.audience === 'public';
           const datasetFilter = typeof args.dataset === 'string' && args.dataset.trim() ? args.dataset.trim() : undefined;
           const queryFilter = typeof args.query === 'string' && args.query.trim() ? args.query.trim().toLowerCase() : undefined;
-          const isWithheldDataset = (d: (typeof catalog.datasets)[number]) =>
-            (d as Record<string, unknown>).disclosure === 'withheld';
           const visibleDatasets = catalog.datasets.filter((d) => !isWithheldDataset(d));
           const seriesIndex = buildCatalogSeriesIndex(catalog);
-          const allByExactRef = new Map<string, (typeof catalog.datasets)[number]>();
-          const allByNormRef = new Map<string, (typeof catalog.datasets)[number]>();
-          for (const d of catalog.datasets) {
-            allByExactRef.set(d.alias, d);
-            allByExactRef.set(d.id, d);
-            allByNormRef.set(normalizeDatasetRef(d.alias), d);
-            allByNormRef.set(normalizeDatasetRef(d.id), d);
-          }
-          const resolveVisiblePortDataset = (rawRef: string) => {
-            const exact = allByExactRef.get(rawRef);
-            if (exact) return isWithheldDataset(exact) ? undefined : { dataset: exact, ref: rawRef };
-            const target = normalizeDatasetRef(rawRef);
-            if (!target) return undefined;
-            const norm = allByNormRef.get(target);
-            if (norm) return isWithheldDataset(norm) ? undefined : { dataset: norm, ref: norm.alias };
-            const suffixMatches = catalog.datasets.filter(
-              (d) => d.alias.includes('/') && d.alias.endsWith(`/${target}`),
-            );
-            if (suffixMatches.length === 1 && !isWithheldDataset(suffixMatches[0]!)) {
-              return { dataset: suffixMatches[0]!, ref: suffixMatches[0]!.alias };
-            }
-            return undefined;
-          };
-          type DisclosedProductSummary = {
-            alias: string;
-            id: string;
-            name?: string;
-            version?: string;
-            description?: string;
-            datasets: string[];
-          };
-          const disclosedProducts: Array<{ summary: DisclosedProductSummary; datasetIds: Set<string> }> = [];
-          const productsByDatasetId = new Map<string, Array<{ id: string; alias: string; name?: string }>>();
-          for (const prod of catalog.products ?? []) {
-            if (!prod || typeof prod !== 'object' || prod.disclosure === 'withheld') continue;
-            const rawAlias = typeof prod.alias === 'string' ? prod.alias.trim() : '';
-            const rawId = typeof prod.id === 'string' ? prod.id.trim() : '';
-            if (!rawAlias || !rawId) continue;
-            const ports = Array.isArray(prod.ports) ? prod.ports : [];
-            const matchedDatasetIds = new Set<string>();
-            const datasetRefs = new Set<string>();
-            for (const port of ports) {
-              if (!port || typeof port !== 'object' || typeof port.dataset !== 'string') continue;
-              const resolved = resolveVisiblePortDataset(port.dataset);
-              if (!resolved) continue;
-              matchedDatasetIds.add(resolved.dataset.id);
-              datasetRefs.add(resolved.ref);
-            }
-            if (datasetRefs.size === 0) continue;
-            const name = typeof prod.name === 'string' && prod.name.trim() ? prod.name : undefined;
-            const version = typeof prod.version === 'string' && prod.version.trim() ? prod.version : undefined;
-            const rawDesc = prod.description;
-            const prodDesc =
-              typeof rawDesc === 'string'
-                ? rawDesc
-                : rawDesc && typeof rawDesc === 'object' && typeof rawDesc.purpose === 'string'
-                  ? rawDesc.purpose
-                  : undefined;
-            const description = typeof prodDesc === 'string' && prodDesc.trim() ? prodDesc : undefined;
-            disclosedProducts.push({
-              datasetIds: matchedDatasetIds,
-              summary: {
-                alias: rawAlias,
-                id: rawId,
-                ...(name ? { name } : {}),
-                ...(version ? { version } : {}),
-                ...(description ? { description } : {}),
-                datasets: [...datasetRefs].sort(),
-              },
-            });
-            const dsProductBadge = { id: rawId, alias: rawAlias, ...(name ? { name } : {}) };
-            for (const dsId of matchedDatasetIds) {
-              const list = productsByDatasetId.get(dsId);
-              if (list) list.push(dsProductBadge);
-              else productsByDatasetId.set(dsId, [dsProductBadge]);
-            }
-          }
+          const productIndex = buildCatalogProductIndex(catalog);
           let selectedDatasets = visibleDatasets;
           if (datasetFilter) {
             const matched = findDatasetByAliasOrId(snapshot, datasetFilter);
@@ -1003,7 +926,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
             selectedDatasets = visibleDatasets.filter((d) => {
               const intro = datasetBriefSummary(snapshot, d);
               const dsLayer = datasetLayer(snapshot, d);
-              const dsProducts = productsByDatasetId.get(d.id) ?? [];
+              const dsProducts = productIndex.productBadgesForDataset(d.id);
               const dsSeries = seriesIndex.seriesRefFor(d);
               const haystack = [
                 d.alias,
@@ -1067,7 +990,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               : undefined;
             const citation = singleDataset ? pubMeta?.citation : undefined;
             const layer = datasetLayer(snapshot, d);
-            const products = productsByDatasetId.get(d.id) ?? [];
+            const products = productIndex.productBadgesForDataset(d.id);
             const series = seriesIndex.seriesRefFor(d);
             return {
               id: d.id,
@@ -1090,10 +1013,10 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
             };
           };
           const filteredProducts = (datasetFilter || queryFilter)
-            ? disclosedProducts
+            ? productIndex.disclosedProducts
                 .filter((entry) => [...entry.datasetIds].some((id) => selectedIds.has(id)))
                 .map((entry) => entry.summary)
-            : disclosedProducts.map((entry) => entry.summary);
+            : productIndex.disclosedProducts.map((entry) => entry.summary);
           const filteredSeries = seriesIndex.filterDeclaredSeries(selectedDatasets);
           const singleReadPresets = singleDataset
             ? extractReadPresets(snapshot, selectedDatasets[0]!)

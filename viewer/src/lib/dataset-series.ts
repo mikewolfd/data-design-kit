@@ -7,6 +7,7 @@ import type {
   DatasetSeriesEdition,
 } from '../domain/types';
 import { normalizeDatasetRef } from './dataset-layer';
+import { isWithheldDataset } from './dataset-products';
 
 export type ResolvedSeriesMember = {
   dataset: CatalogDataset;
@@ -51,25 +52,44 @@ function buildDatasetRefLookup(datasets: readonly CatalogDataset[]) {
   const byExact = new Map<string, CatalogDataset>();
   const byNormalized = new Map<string, CatalogDataset>();
   for (const ds of datasets) {
-    byExact.set(ds.id, ds);
-    byExact.set(ds.alias, ds);
-    byNormalized.set(normalizeDatasetRef(ds.id), ds);
-    byNormalized.set(normalizeDatasetRef(ds.alias), ds);
+    if (!ds || typeof ds !== 'object') continue;
+    if (typeof ds.id === 'string' && ds.id.length > 0) {
+      byExact.set(ds.id, ds);
+      const normId = normalizeDatasetRef(ds.id);
+      if (normId) byNormalized.set(normId, ds);
+    }
+    if (typeof ds.alias === 'string' && ds.alias.length > 0) {
+      byExact.set(ds.alias, ds);
+      const normAlias = normalizeDatasetRef(ds.alias);
+      if (normAlias) byNormalized.set(normAlias, ds);
+    }
   }
-  return (rawRef: string): CatalogDataset | undefined =>
-    byExact.get(rawRef) ?? byNormalized.get(normalizeDatasetRef(rawRef));
+  return (rawRef: string): CatalogDataset | undefined => {
+    if (typeof rawRef !== 'string' || rawRef.length === 0) return undefined;
+    const exact = byExact.get(rawRef);
+    if (exact) return exact;
+    const norm = normalizeDatasetRef(rawRef);
+    return norm ? byNormalized.get(norm) : undefined;
+  };
+}
+
+function nonEmptyTitle(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim().length > 0 ? value : undefined;
 }
 
 /**
  * Single authoritative DatasetSeries index merging `catalog.series` and `dataset.series`
- * while normalizing every `member.dataset` reference via `normalizeDatasetRef()`.
+ * while normalizing every `member.dataset` reference via `normalizeDatasetRef()` and
+ * strictly isolating withheld datasets from titles, latest pointers, and member lists.
  */
 export function buildCatalogSeriesIndex(
   catalog: Pick<Catalog, 'datasets' | 'series'>,
 ): CatalogSeriesIndex {
-  const datasets = catalog.datasets ?? [];
-  const declaredSeriesList = catalog.series ?? [];
-  const findDataset = buildDatasetRefLookup(datasets);
+  const allDatasets = Array.isArray(catalog.datasets) ? catalog.datasets : [];
+  const visibleDatasets = allDatasets.filter((ds) => !isWithheldDataset(ds));
+  const declaredSeriesList = Array.isArray(catalog.series) ? catalog.series : [];
+  const findAllDataset = buildDatasetRefLookup(allDatasets);
+  const findVisibleDataset = buildDatasetRefLookup(visibleDatasets);
 
   const byDatasetId = new Map<string, CatalogDatasetSeriesRef>();
   const declaredBySeriesId = new Map<string, DatasetSeries>();
@@ -77,41 +97,51 @@ export function buildCatalogSeriesIndex(
   const latestDeclaredDatasetIdBySeries = new Map<string, string | undefined>();
   const latestDeclaredRefBySeries = new Map<string, string | undefined>();
 
-  // 1. Index catalog-level `catalog.series` declarations (normalized refs, ascending order).
+  // 1. Index catalog-level `catalog.series` declarations over visible datasets only (normalized refs, ascending order).
   for (const series of declaredSeriesList) {
+    if (!series || typeof series !== 'object' || typeof series.id !== 'string' || !series.id.trim()) {
+      continue;
+    }
     declaredBySeriesId.set(series.id, series);
-    const members = series.members ?? [];
+    const members = Array.isArray(series.members) ? series.members : [];
     const orderMap = new Map<string, number>();
+    const declaredTitle = nonEmptyTitle(series.title);
+    let lastVisibleMember: { ds: CatalogDataset; normRef: string } | undefined;
     for (let i = 0; i < members.length; i += 1) {
-      const member = members[i]!;
+      const member = members[i];
+      if (!member || typeof member !== 'object' || typeof member.dataset !== 'string') continue;
+      const matchedAny = findAllDataset(member.dataset);
+      if (matchedAny && isWithheldDataset(matchedAny)) continue;
       const normRef = normalizeDatasetRef(member.dataset);
-      const ds = findDataset(member.dataset);
+      const ds = matchedAny ?? findVisibleDataset(member.dataset);
       if (ds) {
         orderMap.set(ds.id, i);
-        const mergedTitle = ds.series?.title || series.title;
+        orderMap.set(normRef, i);
+        const mergedTitle = nonEmptyTitle(ds.series?.title) ?? declaredTitle;
         byDatasetId.set(ds.id, {
           id: series.id,
           edition: ds.series?.edition ?? member.edition,
           ...(mergedTitle ? { title: mergedTitle } : {}),
         });
+        lastVisibleMember = { ds, normRef };
       }
-      orderMap.set(normRef, i);
     }
     declaredOrderBySeries.set(series.id, orderMap);
-    const lastMember = members.length > 0 ? members[members.length - 1] : undefined;
-    if (lastMember) {
-      const normLast = normalizeDatasetRef(lastMember.dataset);
-      latestDeclaredRefBySeries.set(series.id, normLast);
-      latestDeclaredDatasetIdBySeries.set(series.id, findDataset(lastMember.dataset)?.id);
+    if (lastVisibleMember) {
+      latestDeclaredRefBySeries.set(series.id, lastVisibleMember.normRef);
+      latestDeclaredDatasetIdBySeries.set(series.id, lastVisibleMember.ds.id);
     }
   }
 
-  // 2. Merge dataset-level `dataset.series` declarations (filling in any datasets not listed in `catalog.series`).
-  for (const ds of datasets) {
+  // 2. Merge dataset-level `dataset.series` declarations from visible datasets only.
+  for (const ds of visibleDatasets) {
     if (!ds.series) continue;
     const declared = declaredBySeriesId.get(ds.series.id);
     const existing = byDatasetId.get(ds.id);
-    const title = ds.series.title || existing?.title || declared?.title;
+    const title =
+      nonEmptyTitle(ds.series.title) ??
+      nonEmptyTitle(existing?.title) ??
+      nonEmptyTitle(declared?.title);
     byDatasetId.set(ds.id, {
       id: ds.series.id,
       edition: ds.series.edition,
@@ -121,7 +151,7 @@ export function buildCatalogSeriesIndex(
 
   // 3. Collect disclosed datasets per series ID, ordered newest-first.
   const membersBySeriesId = new Map<string, CatalogDataset[]>();
-  for (const ds of datasets) {
+  for (const ds of visibleDatasets) {
     const ref = byDatasetId.get(ds.id);
     if (!ref) continue;
     const list = membersBySeriesId.get(ref.id);
@@ -155,8 +185,10 @@ export function buildCatalogSeriesIndex(
     const fallbackLatestId = ascending[ascending.length - 1]?.id;
 
     const title =
-      declared?.title ||
-      ascending.map((ds) => byDatasetId.get(ds.id)?.title).find((t): t is string => Boolean(t));
+      nonEmptyTitle(declared?.title) ??
+      ascending
+        .map((ds) => nonEmptyTitle(byDatasetId.get(ds.id)?.title))
+        .find((t): t is string => Boolean(t));
 
     const members: ResolvedSeriesMember[] = [...ascending].reverse().map((ds, revIdx) => {
       const ref = byDatasetId.get(ds.id)!;
@@ -190,9 +222,12 @@ export function buildCatalogSeriesIndex(
     byDatasetId,
     bySeriesId,
     seriesRefFor(dataset) {
+      if (isWithheldDataset(dataset)) return undefined;
+      const known = findAllDataset(dataset.id) ?? findAllDataset(dataset.alias);
+      if (known && isWithheldDataset(known)) return undefined;
       const resolved = byDatasetId.get(dataset.id);
       if (resolved) return resolved;
-      const byAlias = findDataset(dataset.alias);
+      const byAlias = findVisibleDataset(dataset.alias);
       if (byAlias) {
         const fromAlias = byDatasetId.get(byAlias.id);
         if (fromAlias) return fromAlias;
@@ -210,21 +245,32 @@ export function buildCatalogSeriesIndex(
       return Boolean(member?.isLatest);
     },
     filterDeclaredSeries(allowedDatasets) {
-      const allowedIds = new Set(allowedDatasets.map((d) => d.id));
-      const allowedAliases = new Set(allowedDatasets.map((d) => normalizeDatasetRef(d.alias)));
+      const visibleAllowed = allowedDatasets.filter((d) => !isWithheldDataset(d));
+      const allowedIds = new Set(visibleAllowed.map((d) => d.id));
+      const allowedAliases = new Set(visibleAllowed.map((d) => normalizeDatasetRef(d.alias)));
       const emittedIds = new Set<string>();
       const result: DatasetSeries[] = [];
 
       for (const series of declaredSeriesList) {
-        const members = (series.members ?? []).filter((member) => {
-          const matched = findDataset(member.dataset);
-          if (matched) return allowedIds.has(matched.id);
+        if (!series || typeof series !== 'object' || typeof series.id !== 'string' || !series.id.trim()) {
+          continue;
+        }
+        const members = (Array.isArray(series.members) ? series.members : []).filter((member) => {
+          if (!member || typeof member !== 'object' || typeof member.dataset !== 'string') {
+            return false;
+          }
+          const matched = findAllDataset(member.dataset);
+          if (matched) {
+            if (isWithheldDataset(matched)) return false;
+            return allowedIds.has(matched.id);
+          }
           const norm = normalizeDatasetRef(member.dataset);
           return allowedIds.has(member.dataset) || allowedAliases.has(norm);
         });
         if (members.length > 0) {
           emittedIds.add(series.id);
-          const resolvedTitle = bySeriesId.get(series.id)?.title ?? series.title;
+          const resolvedTitle =
+            nonEmptyTitle(bySeriesId.get(series.id)?.title) ?? nonEmptyTitle(series.title);
           result.push({
             id: series.id,
             ...(resolvedTitle ? { title: resolvedTitle } : {}),

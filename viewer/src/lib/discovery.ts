@@ -6,7 +6,12 @@ import type {
 } from '../domain/types';
 import { publisherMetadata } from '../features/publisher-metadata';
 import { datasetIntroduction, datasetRecordAccess, formatLabel } from './content';
-import { datasetLayer, normalizeDatasetRef, type LayerId } from './dataset-layer';
+import { datasetLayer, type LayerId } from './dataset-layer';
+import {
+  buildCatalogProductIndex,
+  isWithheldDataset,
+  type DatasetProductRef,
+} from './dataset-products';
 import { resolveCatalogSeries, type CatalogSeriesIndex } from './dataset-series';
 import { titleOf, versionsOf } from './display';
 import { LAYER_META } from './layers';
@@ -55,48 +60,14 @@ const distinct = (values: (string | undefined)[]) => [
 ];
 const facetValue = (value: string) => `value:${value}`;
 
-function humanizeProductSlug(slug: string): string {
-  const cleaned = slug
-    .replace(/-product$/i, '')
-    .replace(/^(original|source|extracted|linked|answers)[-/]/i, '')
-    .replace(/[-_]+/g, ' ')
-    .trim();
-  if (!cleaned) return 'General';
-  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
-}
+export type { DatasetProductRef } from './dataset-products';
 
-export type DatasetProductRef = {
-  id: string;
-  alias: string;
-  label: string;
-};
-
-/** Resolve all declared ODPS products that expose the given dataset on a port. */
+/** Resolve all disclosed ODPS products that expose the given dataset on a port. */
 export function datasetProducts(
   snapshot: CatalogSnapshot,
   dataset: CatalogDataset,
 ): DatasetProductRef[] {
-  const matched: DatasetProductRef[] = [];
-  for (const product of snapshot.catalog.products ?? []) {
-    const hasPort = (product.ports ?? []).some((port) => {
-      const target = normalizeDatasetRef(port.dataset);
-      return (
-        target === dataset.alias ||
-        target === dataset.id ||
-        (dataset.alias.includes('/') && dataset.alias.endsWith(`/${target}`))
-      );
-    });
-    if (hasPort) {
-      const rawAlias = product.alias || product.id.split(':').pop() || 'Product';
-      const cleanedAlias = rawAlias.replace(/-[0-9a-f]{16,}$/i, '') || rawAlias;
-      matched.push({
-        id: product.id || product.alias,
-        alias: product.alias || product.id,
-        label: product.name?.trim() || humanizeProductSlug(cleanedAlias),
-      });
-    }
-  }
-  return matched;
+  return buildCatalogProductIndex(snapshot.catalog).productRefsForDataset(dataset.id);
 }
 
 export type DiscoveryItem = ReturnType<typeof discoveryItems>[number];
@@ -105,7 +76,10 @@ export type DiscoveryItem = ReturnType<typeof discoveryItems>[number];
 export function discoveryItems(snapshot: CatalogSnapshot) {
   const metadata = publisherMetadata(snapshot);
   const seriesIndex = resolveCatalogSeries(snapshot);
-  return snapshot.catalog.datasets.map((dataset) => {
+  const productIndex = buildCatalogProductIndex(snapshot.catalog);
+  return snapshot.catalog.datasets
+    .filter((dataset) => !isWithheldDataset(dataset))
+    .map((dataset) => {
     const supplied = metadata.datasets.get(dataset.id);
     const versions = versionsOf(snapshot, dataset);
     const scoped = [supplied, ...versions.map((version) => metadata.versions.get(version.id))];
@@ -137,7 +111,7 @@ export function discoveryItems(snapshot: CatalogSnapshot) {
     };
     const introduction = datasetIntroduction(snapshot, dataset);
     const layer = datasetLayer(snapshot, dataset);
-    const products = datasetProducts(snapshot, dataset);
+    const products = productIndex.productRefsForDataset(dataset.id);
     const series: CatalogDatasetSeriesRef | undefined = seriesIndex.seriesRefFor(dataset);
     const alternateNames = supplied?.alternateNames ?? [];
     const indexedNames = [
@@ -351,13 +325,14 @@ export function buildBrowseGroups(
     activeDatasetId?: string;
   } = {},
 ): BrowseGroup[] {
-  if (items.length === 0) return [];
+  const visibleItems = items.filter((item) => !isWithheldDataset(item.dataset));
+  if (visibleItems.length === 0) return [];
   const query = options.query ?? '';
   const seriesIndex = resolveCatalogSeries(snapshot);
 
   // Active search: skip series folding so every matching edition renders 1:1 with Datasets N.
   if (query.trim()) {
-    const sortedItems = [...items].sort((a, b) => compareDiscoveryItems(a, b, query));
+    const sortedItems = [...visibleItems].sort((a, b) => compareDiscoveryItems(a, b, query));
     const entries: BrowseEntry[] = sortedItems.map((item) => ({
       key: item.dataset.id,
       head: item,
@@ -394,8 +369,8 @@ export function buildBrowseGroups(
   snapshot.catalog.datasets.forEach((ds, idx) => catalogOrder.set(ds.id, idx));
 
   const groups: BrowseGroup[] = [];
-  const flagshipItems = items.filter((item) => item.layer === 'answers');
-  const otherItems = items.filter((item) => item.layer !== 'answers');
+  const flagshipItems = visibleItems.filter((item) => item.layer === 'answers');
+  const otherItems = visibleItems.filter((item) => item.layer !== 'answers');
 
   if (flagshipItems.length > 0) {
     const groupId = 'flagship-answers';
@@ -417,13 +392,14 @@ export function buildBrowseGroups(
   }
 
   if (otherItems.length > 0) {
+    const productIndex = buildCatalogProductIndex(snapshot.catalog);
     const productBuckets = new Map<
       string,
       { id: string; label: string; items: DiscoveryItem[] }
     >();
     const ungroupedItems: DiscoveryItem[] = [];
     for (const item of otherItems) {
-      const primaryProduct = item.products[0];
+      const primaryProduct = productIndex.productRefsForDataset(item.dataset.id)[0];
       if (primaryProduct) {
         const existing = productBuckets.get(primaryProduct.id);
         if (existing) existing.items.push(item);

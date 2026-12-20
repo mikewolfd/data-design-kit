@@ -8,11 +8,14 @@ import type { CatalogDataset, CatalogSnapshot } from '../../src/domain/types';
 import {
   buildBrowseGroups,
   compareDiscoveryItems,
+  datasetProducts,
   discoveryItems,
   facetOptions,
   isMachineTag,
 } from '../../src/lib/discovery';
-import { resolveCatalogSeries } from '../../src/lib/dataset-series';
+import { buildCatalogProductIndex } from '../../src/lib/dataset-products';
+import { buildCatalogSeriesIndex, resolveCatalogSeries } from '../../src/lib/dataset-series';
+import { buildDataMapGraph, datasetFamily, LAYER_META } from '../../src/lib/layers';
 import { validateJsonSchema } from '../../src/lib/json-schema';
 import { GET as mcpGet, handleMcpRequest, type McpDeps } from '../../src/pages/api/mcp';
 import { setTestPlatformContainer } from '../../src/server/container';
@@ -877,4 +880,642 @@ test('zero-eval validateJsonSchema enforces oneOf, uniqueItems, Unicode maxLengt
   for (let i = 0; i < 300; i += 1) {
     assert.equal(validateJsonSchema({ type: 'string', pattern: `^pat-${i}$` }, `pat-${i}`), true);
   }
+});
+
+test('ddk-vovp Part A: buildCatalogProductIndex unifies mcp.ts, discovery.ts, layers.ts, and Overview against withheld products, port hijacking, ambiguous suffixes, and malformed ports', async () => {
+  const snap = await baseSnapshot();
+  const tpl = snap.catalog.datasets[0]!;
+  const secretTurnout = makeDataset(tpl, {
+    alias: 'turnout',
+    id: 'urn:vovp:secret-turnout',
+    title: 'Withheld Turnout',
+    role: 'source_record',
+    ...({ disclosure: 'withheld' } as Record<string, unknown>),
+  });
+  const pubTurnout = makeDataset(tpl, {
+    alias: 'answers/turnout',
+    id: 'urn:vovp:pub-turnout',
+    title: 'Public Turnout',
+    role: 'application',
+  });
+  const srcBills = makeDataset(tpl, {
+    alias: 'source/bills',
+    id: 'urn:vovp:src-bills',
+    title: 'Source Bills',
+    role: 'source_record',
+  });
+  const ansBills = makeDataset(tpl, {
+    alias: 'answers/bills',
+    id: 'urn:vovp:ans-bills',
+    title: 'Answers Bills',
+    role: 'application',
+  });
+  const srcAmbigSecret = makeDataset(tpl, {
+    alias: 'source/ambig-secret',
+    id: 'urn:vovp:src-ambig-secret',
+    title: 'Withheld Ambiguous Record',
+    role: 'source_record',
+    ...({ disclosure: 'withheld' } as Record<string, unknown>),
+  });
+  const lnkAmbigSecret = makeDataset(tpl, {
+    alias: 'linked/ambig-secret',
+    id: 'urn:vovp:lnk-ambig-secret',
+    title: 'Linked Ambiguous Record',
+    role: 'derived',
+  });
+  const srcHearings = makeDataset(tpl, {
+    alias: 'source/unique-hearings',
+    id: 'urn:vovp:src-hearings',
+    title: 'Unique Hearings',
+    role: 'source_record',
+  });
+  const srcCourts = makeDataset(tpl, {
+    alias: 'source/courts',
+    id: 'urn:vovp:src-courts',
+    title: 'Federal Courts',
+    role: 'source_record',
+  });
+
+  snap.catalog.datasets = [
+    secretTurnout,
+    pubTurnout,
+    srcBills,
+    ansBills,
+    srcAmbigSecret,
+    lnkAmbigSecret,
+    srcHearings,
+    srcCourts,
+  ];
+  snap.catalog.products = [
+    {
+      id: 'urn:vovp:prod:withheld',
+      alias: 'withheld-product',
+      name: 'Withheld Secret Product',
+      version: '1.0.0',
+      disclosure: 'withheld',
+      definition: tpl.definition.source,
+      ports: [
+        { dataset: 'source/courts', direction: 'output' },
+        { dataset: 'source/unique-hearings', direction: 'output' },
+      ],
+    },
+    {
+      id: 'urn:vovp:prod:secret-turnout',
+      alias: 'secret-turnout-product',
+      name: 'Secret Turnout Product',
+      version: '1.0.0',
+      definition: tpl.definition.source,
+      ports: [
+        { dataset: 'turnout', direction: 'output' },
+        { dataset: '/turnout', direction: 'input' },
+        { dataset: 'urn:vovp:secret-turnout', direction: 'input' },
+      ],
+    },
+    {
+      id: 'urn:vovp:prod:ambiguous',
+      alias: 'ambiguous-bills-product',
+      name: 'Ambiguous Bills Product',
+      version: '1.0.0',
+      definition: tpl.definition.source,
+      ports: [
+        { dataset: 'bills', direction: 'output' },
+        { dataset: '/bills', direction: 'input' },
+        { dataset: 'ambig-secret', direction: 'output' },
+      ],
+    },
+    {
+      id: 'urn:vovp:prod:malformed-nonarray',
+      alias: 'malformed-nonarray',
+      name: 'Malformed Non-Array Ports',
+      version: '1.0.0',
+      definition: tpl.definition.source,
+      ports: 'not-an-array' as any,
+    },
+    {
+      id: 'urn:vovp:prod:malformed-entries',
+      alias: 'malformed-entries',
+      name: 'Malformed Port Entries',
+      version: '1.0.0',
+      definition: tpl.definition.source,
+      ports: [
+        null,
+        42,
+        {},
+        { dataset: 123 },
+        { dataset: '' },
+        { dataset: '/' },
+        { dataset: '  /  ' },
+      ] as any,
+    },
+    {
+      id: 'urn:vovp:prod:blank-alias',
+      alias: '   ',
+      name: 'Blank Alias Product',
+      version: '1.0.0',
+      definition: tpl.definition.source,
+      ports: [{ dataset: 'source/courts', direction: 'output' }],
+    },
+    {
+      id: '',
+      alias: 'blank-id-product',
+      name: 'Blank Id Product',
+      version: '1.0.0',
+      definition: tpl.definition.source,
+      ports: [{ dataset: 'source/courts', direction: 'output' }],
+    },
+    {
+      id: 'urn:vovp:prod:hearings',
+      alias: 'hearings-product',
+      name: 'Congressional Hearings',
+      version: '1.0.0',
+      definition: tpl.definition.source,
+      ports: [
+        { dataset: 'unique-hearings', direction: 'output' }, // unique suffix -> source/unique-hearings
+        { dataset: 'turnout', direction: 'input' }, // withheld exact -> dropped without hijacking answers/turnout
+      ],
+    },
+    {
+      id: 'urn:vovp:prod:courts',
+      alias: 'courts-product',
+      name: 'Federal Courts',
+      version: '1.0.0',
+      definition: tpl.definition.source,
+      ports: [{ dataset: '/source/courts', direction: 'output' }], // normalized leading slash -> source/courts
+    },
+  ];
+  snap.catalog.series = [];
+  snap.catalog.recipes = [];
+  snap.catalog.productions = [];
+
+  // 1. Direct shared index assertions
+  const productIndex = buildCatalogProductIndex(snap.catalog);
+  assert.deepEqual(
+    productIndex.disclosedProducts.map((p) => p.summary),
+    [
+      {
+        alias: 'hearings-product',
+        id: 'urn:vovp:prod:hearings',
+        name: 'Congressional Hearings',
+        version: '1.0.0',
+        datasets: ['source/unique-hearings'],
+      },
+      {
+        alias: 'courts-product',
+        id: 'urn:vovp:prod:courts',
+        name: 'Federal Courts',
+        version: '1.0.0',
+        datasets: ['source/courts'],
+      },
+    ],
+  );
+  for (const unboundId of [
+    secretTurnout.id,
+    pubTurnout.id,
+    srcBills.id,
+    ansBills.id,
+    srcAmbigSecret.id,
+    lnkAmbigSecret.id,
+  ]) {
+    assert.deepEqual(productIndex.productsForDataset(unboundId), []);
+    assert.deepEqual(productIndex.productBadgesForDataset(unboundId), []);
+    assert.deepEqual(productIndex.productRefsForDataset(unboundId), []);
+  }
+  assert.deepEqual(productIndex.productRefsForDataset(srcHearings.id), [
+    { id: 'urn:vovp:prod:hearings', alias: 'hearings-product', label: 'Congressional Hearings' },
+  ]);
+  assert.deepEqual(productIndex.productRefsForDataset(srcCourts.id), [
+    { id: 'urn:vovp:prod:courts', alias: 'courts-product', label: 'Federal Courts' },
+  ]);
+
+  // 2. MCP catalog_browse uses buildCatalogProductIndex with identical results
+  const deps: McpDeps = {
+    store: {
+      list: async () => ({ catalogs: [], unavailable: [] }),
+      snapshot: async () => snap,
+    },
+    access: {
+      read: async () => {
+        throw new Error('unexpected');
+      },
+      query: async () => {
+        throw new Error('unexpected');
+      },
+      sql: async () => {
+        throw new Error('unexpected');
+      },
+    },
+  };
+  const mcpRes = (await handleMcpRequest(
+    {
+      jsonrpc: '2.0',
+      id: 91,
+      method: 'tools/call',
+      params: { name: 'catalog_browse', arguments: { catalogId: snap.id } },
+    },
+    deps,
+  )) as any;
+  assert.equal(mcpRes.error, undefined);
+  assert.deepEqual(
+    mcpRes.result.structuredContent.products.map((p: any) => p.alias),
+    ['hearings-product', 'courts-product'],
+  );
+  const mcpByAlias = new Map<string, any>(
+    mcpRes.result.structuredContent.datasets.map((d: any) => [d.alias, d]),
+  );
+  assert.equal(mcpByAlias.has('turnout'), false);
+  assert.equal(mcpByAlias.has('source/ambig-secret'), false);
+  assert.equal(mcpByAlias.get('answers/turnout')?.products, undefined);
+  assert.equal(mcpByAlias.get('source/bills')?.products, undefined);
+  assert.equal(mcpByAlias.get('answers/bills')?.products, undefined);
+  assert.equal(mcpByAlias.get('linked/ambig-secret')?.products, undefined);
+  assert.deepEqual(mcpByAlias.get('source/unique-hearings')?.products, [
+    { id: 'urn:vovp:prod:hearings', alias: 'hearings-product', name: 'Congressional Hearings' },
+  ]);
+  assert.deepEqual(mcpByAlias.get('source/courts')?.products, [
+    { id: 'urn:vovp:prod:courts', alias: 'courts-product', name: 'Federal Courts' },
+  ]);
+
+  // 3. discovery.ts (datasetProducts, discoveryItems, buildBrowseGroups)
+  assert.deepEqual(datasetProducts(snap, pubTurnout), []);
+  assert.deepEqual(datasetProducts(snap, secretTurnout), []);
+  assert.deepEqual(datasetProducts(snap, srcBills), []);
+  assert.deepEqual(datasetProducts(snap, ansBills), []);
+  assert.deepEqual(datasetProducts(snap, lnkAmbigSecret), []);
+  assert.deepEqual(datasetProducts(snap, srcHearings), [
+    { id: 'urn:vovp:prod:hearings', alias: 'hearings-product', label: 'Congressional Hearings' },
+  ]);
+
+  const items = discoveryItems(snap);
+  assert.equal(items.some((item) => item.dataset.alias === 'turnout'), false);
+  assert.equal(items.some((item) => item.dataset.alias === 'source/ambig-secret'), false);
+  assert.deepEqual(
+    items.find((i) => i.dataset.id === pubTurnout.id)?.products,
+    [],
+  );
+  assert.deepEqual(
+    items.find((i) => i.dataset.id === srcBills.id)?.products,
+    [],
+  );
+
+  const groups = buildBrowseGroups(snap, items);
+  assert.deepEqual(
+    groups.map((g) => ({
+      kind: g.kind,
+      label: g.label,
+      aliases: g.entries.map((e) => e.head.dataset.alias),
+    })),
+    [
+      {
+        kind: 'flagship',
+        label: 'Flagship Answers (L4)',
+        aliases: ['answers/turnout', 'answers/bills'],
+      },
+      {
+        kind: 'product',
+        label: 'Congressional Hearings',
+        aliases: ['source/unique-hearings'],
+      },
+      {
+        kind: 'product',
+        label: 'Federal Courts',
+        aliases: ['source/courts'],
+      },
+      {
+        kind: 'product',
+        label: 'Other datasets',
+        aliases: ['linked/ambig-secret', 'source/bills'],
+      },
+    ],
+  );
+
+  // 4. layers.ts (datasetFamily, buildDataMapGraph)
+  assert.deepEqual(datasetFamily(snap, pubTurnout), {
+    id: 'layer-answers',
+    label: LAYER_META.answers.title,
+  });
+  assert.deepEqual(datasetFamily(snap, srcBills), {
+    id: 'layer-source',
+    label: LAYER_META.source.title,
+  });
+  assert.deepEqual(datasetFamily(snap, ansBills), {
+    id: 'layer-answers',
+    label: LAYER_META.answers.title,
+  });
+  assert.deepEqual(datasetFamily(snap, lnkAmbigSecret), {
+    id: 'layer-linked',
+    label: LAYER_META.linked.title,
+  });
+  assert.deepEqual(datasetFamily(snap, srcHearings), {
+    id: 'hearings-product',
+    label: 'Congressional Hearings',
+  });
+  assert.deepEqual(datasetFamily(snap, srcCourts), {
+    id: 'courts-product',
+    label: 'Federal Courts',
+  });
+
+  const graph = buildDataMapGraph(snap);
+  assert.equal(graph.nodeById.has(secretTurnout.id), false);
+  assert.equal(graph.nodeById.has(srcAmbigSecret.id), false);
+  assert.equal(graph.nodeById.get(pubTurnout.id)?.familyId, 'layer-answers');
+  assert.equal(graph.nodeById.get(srcBills.id)?.familyId, 'layer-source');
+  assert.equal(graph.nodeById.get(srcHearings.id)?.familyId, 'hearings-product');
+  assert.equal(graph.nodeById.get(srcCourts.id)?.familyId, 'courts-product');
+
+  // 5. MetadataPanels Overview omits withheld/hijacked products cleanly
+  const pubTurnoutHtml = renderToStaticMarkup(
+    createElement(Overview, { snapshot: snap, dataset: pubTurnout }),
+  );
+  assert.doesNotMatch(pubTurnoutHtml, /Secret Turnout|Withheld Secret Product|Collections containing/);
+  const srcCourtsHtml = renderToStaticMarkup(
+    createElement(Overview, { snapshot: snap, dataset: srcCourts }),
+  );
+  assert.match(srcCourtsHtml, /Federal Courts/);
+  assert.doesNotMatch(srcCourtsHtml, /Withheld Secret Product/);
+});
+
+test('ddk-vovp Part B: DatasetSeries isolates withheld members from shared titles, isLatestEdition pointers, and filterDeclaredSeries', async () => {
+  const snap = await baseSnapshot();
+  const tpl = snap.catalog.datasets[0]!;
+
+  // Series 1: catalog.series omits title; withheld newer 2025 member carries secret title and sits last in members
+  const pub2022 = makeDataset(tpl, {
+    alias: 'pub-2022',
+    id: 'urn:vovp:series1:2022',
+    title: 'Public Release 2022',
+    role: 'source_record',
+    series: { id: 'urn:vovp:series:no-header-title', edition: 2022 },
+  });
+  const pub2024 = makeDataset(tpl, {
+    alias: 'pub-2024',
+    id: 'urn:vovp:series1:2024',
+    title: 'Public Release 2024',
+    role: 'source_record',
+    series: { id: 'urn:vovp:series:no-header-title', edition: 2024 },
+  });
+  const secret2025 = makeDataset(tpl, {
+    alias: 'secret-2025',
+    id: 'urn:vovp:series1:2025',
+    title: 'Unreleased 2025 Draft',
+    role: 'source_record',
+    series: {
+      id: 'urn:vovp:series:no-header-title',
+      edition: 2025,
+      title: 'Confidential Embargoed 2025 Series',
+    },
+    ...({ disclosure: 'withheld' } as Record<string, unknown>),
+  });
+
+  // Series 2: catalog.series declares explicit title; withheld newer edition carries a different secret title
+  const explicitPub2024 = makeDataset(tpl, {
+    alias: 'explicit-2024',
+    id: 'urn:vovp:series2:2024',
+    title: 'Explicit 2024',
+    role: 'source_record',
+  });
+  const explicitSecret2025 = makeDataset(tpl, {
+    alias: 'explicit-2025',
+    id: 'urn:vovp:series2:2025',
+    title: 'Explicit 2025 Withheld',
+    role: 'source_record',
+    series: {
+      id: 'urn:vovp:series:with-header-title',
+      edition: 2025,
+      title: 'Secret Title Override',
+    },
+    ...({ disclosure: 'withheld' } as Record<string, unknown>),
+  });
+
+  // Series 3: dataset.series ONLY (not listed in catalog.series); visible 2022 has title, visible 2024 omits title, withheld 2025 has secret title
+  const dsOnly2022 = makeDataset(tpl, {
+    alias: 'dsonly-2022',
+    id: 'urn:vovp:series3:2022',
+    title: 'DS Only 2022',
+    role: 'source_record',
+    series: { id: 'urn:vovp:series:dataset-only', edition: 2022, title: 'Visible Survey Series' },
+  });
+  const dsOnly2024 = makeDataset(tpl, {
+    alias: 'dsonly-2024',
+    id: 'urn:vovp:series3:2024',
+    title: 'DS Only 2024',
+    role: 'source_record',
+    series: { id: 'urn:vovp:series:dataset-only', edition: 2024 },
+  });
+  const dsOnlySecret2025 = makeDataset(tpl, {
+    alias: 'dsonly-2025',
+    id: 'urn:vovp:series3:2025',
+    title: 'DS Only 2025 Withheld',
+    role: 'source_record',
+    series: { id: 'urn:vovp:series:dataset-only', edition: 2025, title: 'Embargoed Draft Title' },
+    ...({ disclosure: 'withheld' } as Record<string, unknown>),
+  });
+
+  // Series 4: dataset.series ONLY where ONLY the withheld member has a title
+  const untitledPub2024 = makeDataset(tpl, {
+    alias: 'untitled-2024',
+    id: 'urn:vovp:series4:2024',
+    title: 'Untitled 2024',
+    role: 'source_record',
+    series: { id: 'urn:vovp:series:untitled-visible', edition: 2024 },
+  });
+  const untitledSecret2025 = makeDataset(tpl, {
+    alias: 'untitled-2025',
+    id: 'urn:vovp:series4:2025',
+    title: 'Untitled 2025 Withheld',
+    role: 'source_record',
+    series: { id: 'urn:vovp:series:untitled-visible', edition: 2025, title: 'Hidden Only Title' },
+    ...({ disclosure: 'withheld' } as Record<string, unknown>),
+  });
+
+  // Series 5: all declared members are withheld
+  const allWithheld2025 = makeDataset(tpl, {
+    alias: 'all-secret-2025',
+    id: 'urn:vovp:series5:2025',
+    title: 'All Withheld 2025',
+    role: 'source_record',
+    series: { id: 'urn:vovp:series:all-withheld', edition: 2025, title: 'Fully Secret Series' },
+    ...({ disclosure: 'withheld' } as Record<string, unknown>),
+  });
+
+  snap.catalog.datasets = [
+    pub2022,
+    pub2024,
+    secret2025,
+    explicitPub2024,
+    explicitSecret2025,
+    dsOnly2022,
+    dsOnly2024,
+    dsOnlySecret2025,
+    untitledPub2024,
+    untitledSecret2025,
+    allWithheld2025,
+  ];
+  snap.catalog.series = [
+    {
+      id: 'urn:vovp:series:no-header-title',
+      members: [
+        { dataset: 'pub-2022', edition: 2022 },
+        { dataset: 'pub-2024', edition: 2024 },
+        { dataset: 'secret-2025', edition: 2025 },
+      ],
+    },
+    {
+      id: 'urn:vovp:series:with-header-title',
+      title: 'Public Election Series',
+      members: [
+        { dataset: 'explicit-2024', edition: 2024 },
+        { dataset: 'explicit-2025', edition: 2025 },
+      ],
+    },
+    {
+      id: 'urn:vovp:series:all-withheld',
+      title: 'All Withheld Declared Series',
+      members: [{ dataset: 'all-secret-2025', edition: 2025 }],
+    },
+  ];
+  snap.catalog.products = [];
+  snap.catalog.recipes = [];
+  snap.catalog.productions = [];
+
+  const idx = buildCatalogSeriesIndex(snap.catalog);
+  const resolvedViaSnap = resolveCatalogSeries(snap);
+  assert.equal(resolvedViaSnap.bySeriesId.size, idx.bySeriesId.size);
+
+  // Series 1: no title leaked from secret2025; latest visible pub2024 stays latest!
+  const s1 = idx.bySeriesId.get('urn:vovp:series:no-header-title')!;
+  assert.equal(s1.title, undefined);
+  assert.equal(s1.latestDeclaredRef, 'pub-2024');
+  assert.deepEqual(
+    s1.members.map((m) => ({ alias: m.dataset.alias, edition: m.edition, isLatest: m.isLatest })),
+    [
+      { alias: 'pub-2024', edition: 2024, isLatest: true },
+      { alias: 'pub-2022', edition: 2022, isLatest: false },
+    ],
+  );
+  assert.equal(idx.isLatestEdition(pub2024), true);
+  assert.equal(idx.isLatestEdition(pub2022), false);
+  assert.equal(idx.isLatestEdition(secret2025), false);
+  assert.equal(idx.seriesRefFor(secret2025), undefined);
+  assert.equal(idx.seriesFor(secret2025), undefined);
+  assert.deepEqual(idx.seriesRefFor(pub2024), {
+    id: 'urn:vovp:series:no-header-title',
+    edition: 2024,
+  });
+
+  // Series 2: explicit catalog.series.title preserved, withheld member excluded and cannot suppress latest
+  const s2 = idx.bySeriesId.get('urn:vovp:series:with-header-title')!;
+  assert.equal(s2.title, 'Public Election Series');
+  assert.equal(s2.latestDeclaredRef, 'explicit-2024');
+  assert.equal(idx.isLatestEdition(explicitPub2024), true);
+  assert.equal(idx.isLatestEdition(explicitSecret2025), false);
+  assert.deepEqual(idx.seriesRefFor(explicitPub2024), {
+    id: 'urn:vovp:series:with-header-title',
+    edition: 2024,
+    title: 'Public Election Series',
+  });
+
+  // Series 3: dataset-only series falls back to visible title only; 2024 stays latest over withheld 2025
+  const s3 = idx.bySeriesId.get('urn:vovp:series:dataset-only')!;
+  assert.equal(s3.title, 'Visible Survey Series');
+  assert.deepEqual(
+    s3.members.map((m) => ({ alias: m.dataset.alias, isLatest: m.isLatest })),
+    [
+      { alias: 'dsonly-2024', isLatest: true },
+      { alias: 'dsonly-2022', isLatest: false },
+    ],
+  );
+  assert.equal(idx.isLatestEdition(dsOnly2024), true);
+  assert.equal(idx.isLatestEdition(dsOnly2022), false);
+  assert.equal(idx.isLatestEdition(dsOnlySecret2025), false);
+
+  // Series 4: dataset-only series with title only on withheld member does not leak title
+  const s4 = idx.bySeriesId.get('urn:vovp:series:untitled-visible')!;
+  assert.equal(s4.title, undefined);
+  assert.equal(idx.isLatestEdition(untitledPub2024), true);
+  assert.equal(idx.isLatestEdition(untitledSecret2025), false);
+
+  // Series 5: all-withheld series is omitted completely
+  assert.equal(idx.bySeriesId.has('urn:vovp:series:all-withheld'), false);
+
+  // filterDeclaredSeries excludes withheld members & titles even if passed full catalog.datasets
+  const filtered = idx.filterDeclaredSeries(snap.catalog.datasets);
+  assert.deepEqual(filtered, [
+    {
+      id: 'urn:vovp:series:no-header-title',
+      members: [
+        { dataset: 'pub-2022', edition: 2022 },
+        { dataset: 'pub-2024', edition: 2024 },
+      ],
+    },
+    {
+      id: 'urn:vovp:series:with-header-title',
+      title: 'Public Election Series',
+      members: [{ dataset: 'explicit-2024', edition: 2024 }],
+    },
+    {
+      id: 'urn:vovp:series:dataset-only',
+      title: 'Visible Survey Series',
+      members: [
+        { dataset: 'dsonly-2022', edition: 2022 },
+        { dataset: 'dsonly-2024', edition: 2024 },
+      ],
+    },
+    {
+      id: 'urn:vovp:series:untitled-visible',
+      members: [{ dataset: 'untitled-2024', edition: 2024 }],
+    },
+  ]);
+
+  // Verify browse groups fold visible editions with latestVisible marked latest and no leaked title
+  const items = discoveryItems(snap);
+  const groups = buildBrowseGroups(snap, items);
+  const s1Entry = groups
+    .flatMap((g) => g.entries)
+    .find((e) => e.series?.id === 'urn:vovp:series:no-header-title')!;
+  assert.equal(s1Entry.head.dataset.alias, 'pub-2024');
+  assert.equal(s1Entry.series?.title, undefined);
+  assert.deepEqual(
+    s1Entry.series?.editions.map((ed) => ({ alias: ed.item.dataset.alias, isLatest: ed.isLatest })),
+    [
+      { alias: 'pub-2024', isLatest: true },
+      { alias: 'pub-2022', isLatest: false },
+    ],
+  );
+
+  // Verify MCP catalog_browse never leaks withheld series members or titles
+  const deps: McpDeps = {
+    store: {
+      list: async () => ({ catalogs: [], unavailable: [] }),
+      snapshot: async () => snap,
+    },
+    access: {
+      read: async () => {
+        throw new Error('unexpected');
+      },
+      query: async () => {
+        throw new Error('unexpected');
+      },
+      sql: async () => {
+        throw new Error('unexpected');
+      },
+    },
+  };
+  const mcpRes = (await handleMcpRequest(
+    {
+      jsonrpc: '2.0',
+      id: 92,
+      method: 'tools/call',
+      params: { name: 'catalog_browse', arguments: { catalogId: snap.id } },
+    },
+    deps,
+  )) as any;
+  assert.equal(mcpRes.error, undefined);
+  assert.deepEqual(mcpRes.result.structuredContent.series, filtered);
+  const serialized = JSON.stringify(mcpRes.result.structuredContent);
+  assert.equal(serialized.includes('Confidential Embargoed 2025 Series'), false);
+  assert.equal(serialized.includes('Secret Title Override'), false);
+  assert.equal(serialized.includes('Embargoed Draft Title'), false);
+  assert.equal(serialized.includes('Hidden Only Title'), false);
+  assert.equal(serialized.includes('All Withheld Declared Series'), false);
+  assert.equal(serialized.includes('secret-2025'), false);
 });

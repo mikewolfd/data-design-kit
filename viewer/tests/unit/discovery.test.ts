@@ -4,7 +4,14 @@ import { resolve } from 'node:path';
 import { CatalogStore } from '../../src/server/catalog-store';
 import { fixturePins } from '../../src/server/fixture-pins';
 import { datasetIntroduction, datasetRecordAccess, formatLabel } from '../../src/lib/content';
-import { discoveryItems, facetOptions, matchesFacets, missingFacet } from '../../src/lib/discovery';
+import {
+  buildBrowseGroups,
+  datasetProducts,
+  discoveryItems,
+  facetOptions,
+  matchesFacets,
+  missingFacet,
+} from '../../src/lib/discovery';
 
 async function snapshot() {
   const pin = fixturePins.find((row) => row.id === 'watershed')!;
@@ -73,5 +80,69 @@ test('introduction separates only explicitly marked publisher purpose and preser
   assert.equal(
     datasetIntroduction(source, dataset).purpose,
     source.definitions[dataset.alias].description,
+  );
+});
+
+test('datasetProducts and buildBrowseGroups omit withheld products, block withheld port hijacking, drop ambiguous suffixes, and ignore malformed ports', async () => {
+  const source = await snapshot();
+  const tpl = source.catalog.datasets[0]!;
+  source.catalog.datasets = [
+    { ...structuredClone(tpl), alias: 'turnout', id: 'urn:disc:secret-turnout', role: 'source_record', ...({ disclosure: 'withheld' } as Record<string, unknown>) },
+    { ...structuredClone(tpl), alias: 'answers/turnout', id: 'urn:disc:pub-turnout', role: 'application' },
+    { ...structuredClone(tpl), alias: 'source/bills', id: 'urn:disc:src-bills', role: 'source_record' },
+    { ...structuredClone(tpl), alias: 'answers/bills', id: 'urn:disc:ans-bills', role: 'application' },
+  ];
+  source.catalog.products = [
+    {
+      id: 'urn:disc:prod:withheld',
+      alias: 'withheld-prod',
+      name: 'Withheld Prod',
+      version: '1.0.0',
+      disclosure: 'withheld',
+      definition: tpl.definition.source,
+      ports: [{ dataset: 'source/bills', direction: 'output' }],
+    },
+    {
+      id: 'urn:disc:prod:hijack',
+      alias: 'hijack-prod',
+      name: 'Hijack Prod',
+      version: '1.0.0',
+      definition: tpl.definition.source,
+      ports: [{ dataset: 'turnout', direction: 'output' }],
+    },
+    {
+      id: 'urn:disc:prod:ambig',
+      alias: 'ambig-prod',
+      name: 'Ambiguous Prod',
+      version: '1.0.0',
+      definition: tpl.definition.source,
+      ports: [{ dataset: 'bills', direction: 'output' }],
+    },
+    {
+      id: 'urn:disc:prod:bad',
+      alias: 'bad-ports',
+      version: '1.0.0',
+      definition: tpl.definition.source,
+      ports: null as any,
+    },
+  ];
+  source.catalog.recipes = [];
+  source.catalog.productions = [];
+
+  for (const ds of source.catalog.datasets) {
+    assert.deepEqual(datasetProducts(source, ds), []);
+  }
+  const items = discoveryItems(source);
+  assert.deepEqual(
+    items.map((item) => item.dataset.alias),
+    ['answers/turnout', 'source/bills', 'answers/bills'],
+  );
+  const groups = buildBrowseGroups(source, items);
+  assert.deepEqual(
+    groups.map((g) => ({ kind: g.kind, label: g.label })),
+    [
+      { kind: 'flagship', label: 'Flagship Answers (L4)' },
+      { kind: 'layer', label: 'L1 Source' },
+    ],
   );
 });
