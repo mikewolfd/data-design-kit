@@ -152,7 +152,11 @@ test('Next match loads the next page with the original key, by keyboard, without
   await expect(position).toHaveText('Match 1 · more available');
   await expect(matches.getByRole('button', { name: 'Previous match' })).toBeDisabled();
   const next = matches.getByRole('button', { name: 'Next match' });
-  await next.focus();
+  // Following a link moves the focus to its title. From there the pager is a few tabs away.
+  await expect(links.getByRole('heading', { level: 4 })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await expect(next).toBeFocused();
   for (const text of ['Match 2 · more available', 'Match 3 · more available', 'Match 4 · more available', 'Match 5 of 5']) {
     await page.keyboard.press('Enter');
     await expect(position).toHaveText(text);

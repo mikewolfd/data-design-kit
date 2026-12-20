@@ -64,26 +64,26 @@ export function RelatedRecords({ start }: { start: Page }) {
     setMessage('');
   }
 
-  async function load(read: (signal: AbortSignal) => Promise<void>) {
+  // Show the result and accept the next key press in one step, so that neither is lost.
+  async function load(read: (signal: AbortSignal) => Promise<() => void>) {
     const signal = controller.current!.signal;
     setPending(true);
     setMessage('');
-    try {
-      await read(signal);
-    } catch (error) {
-      if (!signal.aborted)
-        setMessage(error instanceof Error ? error.message : 'Could not open the record.');
-    } finally {
-      if (!signal.aborted) setPending(false);
-    }
+    const show = await read(signal).catch(
+      (error) => () =>
+        setMessage(error instanceof Error ? error.message : 'Could not open the record.'),
+    );
+    if (signal.aborted) return;
+    setPending(false);
+    show();
   }
 
   const follow = (link: RecordLink) =>
     load(async (signal) => {
       const next = await lookup(current, link, signal);
-      if (signal.aborted) return;
-      if (next) navigate([...trail, next]);
-      else setMessage('No matching record for this key.');
+      return next
+        ? () => navigate([...trail, next])
+        : () => setMessage('No matching record for this key.');
     });
 
   const available = options?.links.filter((link) => canFollow(row, link));
@@ -102,13 +102,13 @@ export function RelatedRecords({ start }: { start: Page }) {
       const indexPage = { token: page.token, offset: next - (next % 10) };
       void load(async (signal) => {
         const read = await lookup(page.origin, page.link, signal, { indexPage });
-        if (read && !signal.aborted) showMatch({ ...read, index: next % 10 });
+        return () => read && showMatch({ ...read, index: next % 10 });
       });
     } else if (to === records.length) {
       void load(async (signal) => {
         const read = await withNextMatches(current, signal);
         // A source that changed can end sooner than it said.
-        if (!signal.aborted) showMatch({ ...read, index: Math.min(to, read.records.length - 1) });
+        return () => showMatch({ ...read, index: Math.min(to, read.records.length - 1) });
       });
     } else showMatch({ ...current, index: to });
   }
