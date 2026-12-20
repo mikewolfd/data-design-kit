@@ -297,6 +297,8 @@ export type Catalog = {
     alias: string;
     name?: string;
     version: string;
+    description?: string | { purpose?: string; [key: string]: unknown };
+    disclosure?: string;
     definition: RecordRef;
     ports: { dataset: string; direction: string; [key: string]: unknown }[];
   }[];

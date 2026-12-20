@@ -199,6 +199,8 @@ def test_cloudflare_r2_storage_and_iceberg_data_catalog_adapters():
     dest = cloudflare_r2_destination("acct99", "civic-lake", "spicygov", public_base_url="https://data.spicygov.org")
     payload = dest.to_payload()
     assert payload["owned_prefix"] == "s3://civic-lake/spicygov"
+    assert payload["release_prefix"] == "spicygov/releases"
+    assert payload["pointer_key"] == "spicygov/current.json"
     assert payload["properties"]["endpoint"] == "https://acct99.r2.cloudflarestorage.com"
     assert payload["properties"]["provider"] == "cloudflare-r2"
     assert payload["secret_env"] == {"access_key_id": "R2_ACCESS_KEY_ID", "secret_access_key": "R2_SECRET_ACCESS_KEY"}

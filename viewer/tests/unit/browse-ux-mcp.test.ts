@@ -558,6 +558,15 @@ test('MCP catalog_browse enriches dataset output with layer, role, products, and
 
   assert.equal(res.error, undefined);
   const sc = res.result.structuredContent;
+  assert.deepEqual(sc.products, [
+    {
+      alias: 'elections-product',
+      id: 'urn:eavs:product:elections',
+      name: 'Election Administration',
+      version: '1.0.0',
+      datasets: ['answers/turnout-summary', 'eavs-2024'],
+    },
+  ]);
   assert.deepEqual(sc.series, snap.catalog.series);
   const eavsDs = sc.datasets.find((d: any) => d.alias === 'eavs-2024');
   const turnoutDs = sc.datasets.find((d: any) => d.alias === 'answers/turnout-summary');
@@ -570,6 +579,268 @@ test('MCP catalog_browse enriches dataset output with layer, role, products, and
   assert.equal(turnoutDs.layer, 'answers');
   assert.equal(turnoutDs.role, 'application');
   assert.equal(turnoutDs.series, undefined);
+});
+
+test('ddk-hc8d: MCP catalog_browse returns filtered top-level products matching Python serve_catalog_browse parity', async () => {
+  const snap = await baseSnapshot();
+  const tpl = snap.catalog.datasets[0]!;
+  snap.catalog.datasets = [
+    makeDataset(tpl, {
+      alias: 'mart_1_registration_and_turnout',
+      id: 'urn:eavs:mart1',
+      title: 'Registration and Turnout Mart',
+      role: 'application',
+    }),
+    makeDataset(tpl, {
+      alias: 'eavs_clean',
+      id: 'urn:eavs:clean',
+      title: 'EAVS Cleaned Panel',
+      role: 'source_record',
+    }),
+    makeDataset(tpl, {
+      alias: 'election_vendor_checkbooks',
+      id: 'urn:eavs:vendors',
+      title: 'Election Vendor Checkbooks',
+      role: 'derived',
+    }),
+    makeDataset(tpl, {
+      alias: 'internal_canary',
+      id: 'urn:eavs:canary',
+      title: 'Internal Canary',
+      role: 'derived',
+      ...({ disclosure: 'withheld' } as Record<string, unknown>),
+    }),
+  ];
+  snap.catalog.products = [
+    {
+      id: 'urn:eavs:product:answers',
+      alias: 'flagship-answers',
+      name: 'Flagship Analytical Marts',
+      version: '2.0.0',
+      description: { purpose: 'Cross-cycle EAVS analytical marts for turnout and administration.' },
+      definition: tpl.definition.source,
+      ports: [
+        { dataset: 'eavs_clean', direction: 'input' },
+        { dataset: 'mart_1_registration_and_turnout', direction: 'output' },
+        { dataset: 'mart_1_registration_and_turnout', direction: 'output' }, // duplicate port deduped
+        { dataset: 'internal_canary', direction: 'input' }, // withheld dataset omitted
+      ],
+    },
+    {
+      id: 'urn:eavs:product:finance',
+      alias: 'election-finance',
+      name: 'Election Finance & Vendors',
+      version: '1.5.0',
+      description: 'Harmonized county budgets and vendor checkbook disbursements.',
+      definition: tpl.definition.source,
+      ports: [{ dataset: '/election_vendor_checkbooks', direction: 'output' }],
+    },
+    {
+      id: 'urn:eavs:product:secret',
+      alias: 'withheld-product',
+      name: 'Withheld Product',
+      version: '1.0.0',
+      disclosure: 'withheld',
+      definition: tpl.definition.source,
+      ports: [{ dataset: 'eavs_clean', direction: 'output' }],
+    },
+    {
+      id: 'urn:eavs:product:empty',
+      alias: 'empty-product',
+      name: 'No Visible Datasets',
+      version: '1.0.0',
+      definition: tpl.definition.source,
+      ports: [{ dataset: 'internal_canary', direction: 'output' }],
+    },
+  ];
+  snap.catalog.series = [];
+  snap.catalog.recipes = [];
+  snap.catalog.productions = [];
+
+  const deps: McpDeps = {
+    store: {
+      list: async () => ({ catalogs: [], unavailable: [] }),
+      snapshot: async () => snap,
+    },
+    access: {
+      read: async () => {
+        throw new Error('unexpected');
+      },
+      query: async () => {
+        throw new Error('unexpected');
+      },
+      sql: async () => {
+        throw new Error('unexpected');
+      },
+    },
+  };
+
+  // 1. Full catalog returns both disclosed non-empty products (skipping withheld & empty products)
+  const fullRes = (await handleMcpRequest(
+    {
+      jsonrpc: '2.0',
+      id: 21,
+      method: 'tools/call',
+      params: { name: 'catalog_browse', arguments: { catalogId: snap.id } },
+    },
+    deps,
+  )) as any;
+  assert.equal(fullRes.error, undefined);
+  assert.deepEqual(fullRes.result.structuredContent.products, [
+    {
+      alias: 'flagship-answers',
+      id: 'urn:eavs:product:answers',
+      name: 'Flagship Analytical Marts',
+      version: '2.0.0',
+      description: 'Cross-cycle EAVS analytical marts for turnout and administration.',
+      datasets: ['eavs_clean', 'mart_1_registration_and_turnout'],
+    },
+    {
+      alias: 'election-finance',
+      id: 'urn:eavs:product:finance',
+      name: 'Election Finance & Vendors',
+      version: '1.5.0',
+      description: 'Harmonized county budgets and vendor checkbook disbursements.',
+      datasets: ['election_vendor_checkbooks'],
+    },
+  ]);
+  const cleanDs = fullRes.result.structuredContent.datasets.find((d: any) => d.alias === 'eavs_clean');
+  assert.deepEqual(cleanDs.products, [
+    { id: 'urn:eavs:product:answers', alias: 'flagship-answers', name: 'Flagship Analytical Marts' },
+  ]);
+
+  // 2. dataset filter keeps only matching product(s) while retaining full visible sibling dataset list
+  const dsRes = (await handleMcpRequest(
+    {
+      jsonrpc: '2.0',
+      id: 22,
+      method: 'tools/call',
+      params: {
+        name: 'catalog_browse',
+        arguments: { catalogId: snap.id, dataset: 'mart_1_registration_and_turnout' },
+      },
+    },
+    deps,
+  )) as any;
+  assert.equal(dsRes.error, undefined);
+  assert.deepEqual(dsRes.result.structuredContent.products, [
+    {
+      alias: 'flagship-answers',
+      id: 'urn:eavs:product:answers',
+      name: 'Flagship Analytical Marts',
+      version: '2.0.0',
+      description: 'Cross-cycle EAVS analytical marts for turnout and administration.',
+      datasets: ['eavs_clean', 'mart_1_registration_and_turnout'],
+    },
+  ]);
+
+  // 3. query filter narrows products to those whose visible datasets matched the query
+  const qRes = (await handleMcpRequest(
+    {
+      jsonrpc: '2.0',
+      id: 23,
+      method: 'tools/call',
+      params: { name: 'catalog_browse', arguments: { catalogId: snap.id, query: 'vendor' } },
+    },
+    deps,
+  )) as any;
+  assert.equal(qRes.error, undefined);
+  assert.deepEqual(qRes.result.structuredContent.products, [
+    {
+      alias: 'election-finance',
+      id: 'urn:eavs:product:finance',
+      name: 'Election Finance & Vendors',
+      version: '1.5.0',
+      description: 'Harmonized county budgets and vendor checkbook disbursements.',
+      datasets: ['election_vendor_checkbooks'],
+    },
+  ]);
+
+  // 4. Query matching product name/alias (Python parity) surfaces that product and its datasets
+  const prodQueryRes = (await handleMcpRequest(
+    {
+      jsonrpc: '2.0',
+      id: 24,
+      method: 'tools/call',
+      params: { name: 'catalog_browse', arguments: { catalogId: snap.id, query: 'flagship-answers' } },
+    },
+    deps,
+  )) as any;
+  assert.equal(prodQueryRes.error, undefined);
+  assert.deepEqual(
+    prodQueryRes.result.structuredContent.products.map((p: any) => p.alias),
+    ['flagship-answers'],
+  );
+  assert.equal(prodQueryRes.result.structuredContent.datasets.length, 2);
+
+  // 5. Query matching zero datasets omits top-level products completely
+  const emptyRes = (await handleMcpRequest(
+    {
+      jsonrpc: '2.0',
+      id: 25,
+      method: 'tools/call',
+      params: { name: 'catalog_browse', arguments: { catalogId: snap.id, query: 'nonexistent-xyz' } },
+    },
+    deps,
+  )) as any;
+  assert.equal(emptyRes.error, undefined);
+  assert.equal('products' in emptyRes.result.structuredContent, false);
+
+  // 6. Port targeting a withheld dataset must NOT hijack a visible dataset via suffix matching
+  const hijackSnap = await baseSnapshot();
+  const hTpl = hijackSnap.catalog.datasets[0]!;
+  hijackSnap.catalog.datasets = [
+    makeDataset(hTpl, {
+      alias: 'turnout',
+      id: 'urn:hijack:secret-turnout',
+      title: 'Withheld Turnout',
+      role: 'source_record',
+      ...({ disclosure: 'withheld' } as Record<string, unknown>),
+    }),
+    makeDataset(hTpl, {
+      alias: 'answers/turnout',
+      id: 'urn:hijack:pub-turnout',
+      title: 'Public Turnout',
+      role: 'application',
+    }),
+  ];
+  hijackSnap.catalog.products = [
+    {
+      id: 'urn:hijack:prod:secret-bound',
+      alias: 'secret-bound-product',
+      name: 'Secret Bound Product',
+      version: '1.0.0',
+      definition: hTpl.definition.source,
+      ports: [
+        { dataset: 'turnout', direction: 'output' },
+        { dataset: '/', direction: 'input' },
+      ],
+    },
+    {
+      id: 'urn:hijack:prod:bad-ports',
+      alias: 'malformed-ports-product',
+      name: 'Malformed Ports',
+      version: '1.0.0',
+      definition: hTpl.definition.source,
+      ports: 'not-an-array' as any,
+    },
+  ];
+  hijackSnap.catalog.series = [];
+  hijackSnap.catalog.recipes = [];
+  hijackSnap.catalog.productions = [];
+  const hijackRes = (await handleMcpRequest(
+    {
+      jsonrpc: '2.0',
+      id: 26,
+      method: 'tools/call',
+      params: { name: 'catalog_browse', arguments: { catalogId: hijackSnap.id } },
+    },
+    { ...deps, store: { list: async () => ({ catalogs: [], unavailable: [] }), snapshot: async () => hijackSnap } },
+  )) as any;
+  assert.equal(hijackRes.error, undefined);
+  assert.equal('products' in hijackRes.result.structuredContent, false);
+  const pubTurnout = hijackRes.result.structuredContent.datasets.find((d: any) => d.alias === 'answers/turnout');
+  assert.equal(pubTurnout.products, undefined);
 });
 
 test('zero-eval validateJsonSchema enforces oneOf, uniqueItems, Unicode maxLength, required undefined, bounded regexCache, and additionalProperties', () => {
