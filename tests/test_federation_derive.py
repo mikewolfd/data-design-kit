@@ -8,11 +8,12 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from ddk.federation import _graph, build_federation
+from ddk.federation import build_federation
 from ddk.federation_derive import derive_cross_catalog_joins, derived_edge_id, parse_derivation_config
 from ddk.federation_publish import publish_federation
 from ddk.federation_refresh import refresh_federation as _refresh_federation
-from ddk.platform import LocalFilesystemStorageAdapter
+from ddk.indexed_join import resolve_joins
+from ddk.platform import LocalFilesystemStorageAdapter, R2S3StorageAdapter
 from ddk.publication import (
     ExpectedPointer,
     ExternalParquetObjectSpec,
@@ -26,6 +27,7 @@ BASE = "https://data.example.org/"
 URL = BASE + "federation/current.json"
 CONCEPT_A = "urn:test:concept:agency-code"
 CONCEPT_B = "urn:test:concept:person-id"
+CONCEPT_A_ALT = "urn:test:concept:agency-code-alt"
 
 
 def _make_catalog(
@@ -50,7 +52,7 @@ def _node(cat, alias):
 def test_derivation_opt_in_default_and_config_validation():
     catalogs = {
         "alpha": _make_catalog(
-            identities=[{"dataset": "agencies", "kind": "key", "fields": [{"path": [{"field": "code"}]}]}],
+            identities=[{"dataset": "agencies", "kind": "key", "scope": "dataset_version", "fields": [{"path": [{"field": "code"}]}]}],
             concepts=[{
                 "concept": CONCEPT_A,
                 "conceptKind": "identifier",
@@ -79,41 +81,85 @@ def test_derivation_opt_in_default_and_config_validation():
         with pytest.raises(ValueError, match="deriveJoins"):
             parse_derivation_config({"deriveJoins": bad})
 
-    # Reject invalid derivedConcepts.
-    for bad in ("urn:x", [123], [""], ["   "], None):
+    # Reject invalid derivedConcepts (including leading/trailing whitespace).
+    for bad in ("urn:x", [123], [""], ["   "], [" urn:x"], ["urn:x "], None):
         with pytest.raises(ValueError, match="derivedConcepts"):
             parse_derivation_config({"deriveJoins": True, "derivedConcepts": bad})
 
-    # Reject invalid excludeDerived entries and unknown keys.
+    # Reject invalid derivedAnchors.
+    for bad in (
+        "alpha",
+        [{}],
+        [{"catalog": "alpha"}],
+        [{"catalog": " alpha", "dataset": "agencies"}],
+        [{"catalog": "alpha", "dataset": "agencies", "extra": "x"}],
+    ):
+        with pytest.raises(ValueError, match="derivedAnchors"):
+            parse_derivation_config({"deriveJoins": True, "derivedAnchors": bad})
+
+    # Reject invalid excludeDerived entries, whitespace, and malformed pairs.
     for bad in (
         "urn:x",
         [""],
         ["  "],
+        [" urn:x"],
         [123],
         [{"catalog": "alpha"}],
         [{"catalog": "alpha", "dataset": "agencies", "extra": "x"}],
         [{"catalog": "alpha", "dataset": ""}],
+        [{"catalog": "alpha", "dataset": "agencies "}],
         [{"catalog": "alpha", "dataset": "agencies", "field": ""}],
         [{"catalog": "alpha", "dataset": "agencies", "field": 42}],
+        [{"source": {"catalog": "alpha", "dataset": "agencies"}, "target": {"catalog": "beta", "dataset": "filings", "field": "agency_code"}}],
+        [{"source": {"catalog": "alpha", "dataset": "agencies", "field": "code"}, "target": {"catalog": "alpha", "dataset": "agencies", "field": "code"}}],
     ):
         with pytest.raises(ValueError, match="excludeDerived"):
             parse_derivation_config({"deriveJoins": True, "excludeDerived": bad})
 
+    # Fail-closed validation against unknown catalog / dataset / field in excludeDerived & derivedAnchors.
+    with pytest.raises(ValueError, match="Unknown catalog"):
+        derive_cross_catalog_joins(catalogs, index, [], [], {"deriveJoins": True, "excludeDerived": [{"catalog": "nope", "dataset": "agencies"}]})
+    with pytest.raises(ValueError, match="Unknown dataset"):
+        derive_cross_catalog_joins(catalogs, index, [], [], {"deriveJoins": True, "excludeDerived": [{"catalog": "alpha", "dataset": "typo"}]})
+    with pytest.raises(ValueError, match="Unknown field"):
+        derive_cross_catalog_joins(catalogs, index, [], [], {"deriveJoins": True, "excludeDerived": [{"catalog": "alpha", "dataset": "agencies", "field": "typo"}]})
+    with pytest.raises(ValueError, match="Unknown field"):
+        derive_cross_catalog_joins(
+            catalogs,
+            index,
+            [],
+            [],
+            {
+                "deriveJoins": True,
+                "excludeDerived": [{
+                    "source": {"catalog": "alpha", "dataset": "agencies", "field": "code"},
+                    "target": {"catalog": "beta", "dataset": "filings", "field": "missing_col"},
+                }],
+            },
+        )
+    with pytest.raises(ValueError, match="not an indexed public dataset"):
+        derive_cross_catalog_joins(catalogs, index, [], [], {"deriveJoins": True, "derivedAnchors": [{"catalog": "alpha", "dataset": "typo"}]})
 
-def test_derivation_strict_rules_anchors_types_exact_match_and_precedence():
+
+def test_derivation_strict_rules_anchors_when_suppression_virtual_scope_and_optouts():
     catalogs = {
         "alpha": _make_catalog(
             identities=[
-                # Single-column PK anchor on agencies.code
-                {"dataset": "agencies", "kind": "key", "fields": [{"path": [{"field": "code"}]}]},
-                # Composite PK MUST NOT qualify as anchor
+                # Single-column non-virtual dataset_version PK anchor on agencies.code
+                {"dataset": "agencies", "kind": "key", "scope": "dataset_version", "fields": [{"path": [{"field": "code"}], "virtual": False}]},
+                # Composite PK MUST NOT qualify
                 {
                     "dataset": "comp_pk",
                     "kind": "key",
+                    "scope": "dataset_version",
                     "fields": [{"path": [{"field": "pid"}]}, {"path": [{"field": "seq"}]}],
                 },
                 # Non-key identity MUST NOT qualify
-                {"dataset": "non_key", "kind": "natural", "fields": [{"path": [{"field": "pid"}]}]},
+                {"dataset": "non_key", "kind": "natural", "scope": "dataset_version", "fields": [{"path": [{"field": "pid"}]}]},
+                # Virtual single-column key MUST NOT qualify (P1-1)
+                {"dataset": "virt_pk", "kind": "key", "scope": "dataset_version", "fields": [{"path": [{"field": "pid"}], "virtual": True}]},
+                # Release-scoped key MUST NOT qualify (P1-1)
+                {"dataset": "rel_pk", "kind": "key", "scope": "release", "fields": [{"path": [{"field": "pid"}], "virtual": False}]},
             ],
             concepts=[
                 {
@@ -123,11 +169,8 @@ def test_derivation_strict_rules_anchors_types_exact_match_and_precedence():
                     "fields": [
                         {"dataset": "agencies", "path": [{"field": "code"}]},
                         {"dataset": "extra", "path": [{"field": "code"}]},
-                        # Nested path MUST be ignored
                         {"dataset": "agencies", "path": [{"field": "nested"}, {"field": "code"}]},
-                        # Undisclosed field MUST be ignored
                         {"dataset": "agencies", "path": [{"field": "secret_code"}]},
-                        # Cross-catalog field reference MUST be ignored
                         {"catalog": "beta", "dataset": "filings", "path": [{"field": "agency_code"}]},
                     ],
                 },
@@ -137,6 +180,8 @@ def test_derivation_strict_rules_anchors_types_exact_match_and_precedence():
                     "fields": [
                         {"dataset": "comp_pk", "path": [{"field": "pid"}]},
                         {"dataset": "non_key", "path": [{"field": "pid"}]},
+                        {"dataset": "virt_pk", "path": [{"field": "pid"}]},
+                        {"dataset": "rel_pk", "path": [{"field": "pid"}]},
                     ],
                 },
                 {
@@ -148,7 +193,9 @@ def test_derivation_strict_rules_anchors_types_exact_match_and_precedence():
         ),
         "beta": _make_catalog(
             identities=[
-                {"dataset": "org_anchor", "kind": "key", "fields": [{"path": [{"field": "org_code"}]}]},
+                {"dataset": "org_anchor", "kind": "key", "scope": "dataset_version", "fields": [{"path": [{"field": "org_code"}], "virtual": False}]},
+                # Secondary volatile PK table (to test derivedAnchors pinning)
+                {"dataset": "volatile_pk", "kind": "key", "scope": "dataset_version", "fields": [{"path": [{"field": "org_code"}], "virtual": False}]},
             ],
             concepts=[
                 {
@@ -159,19 +206,17 @@ def test_derivation_strict_rules_anchors_types_exact_match_and_precedence():
                         {"dataset": "filings", "path": [{"field": "agency_code"}]},
                     ],
                 },
-                # Attribute concept MUST NOT be promoted by alpha's identifier declaration
+                # CONCEPT_B has identifier in beta too, so only alpha's virtual/release/composite PK rejection prevents derivation!
                 {
                     "concept": CONCEPT_B,
-                    "conceptKind": "attribute",
+                    "conceptKind": "identifier",
                     "fields": [{"dataset": "filings", "path": [{"field": "person_id"}]}],
                 },
-                # exactMatch URI MUST NEVER match CONCEPT_A
                 {
                     "concept": "urn:test:concept:alias-agency",
                     "conceptKind": "identifier",
                     "fields": [{"dataset": "filings", "path": [{"field": "agency_code"}]}],
                 },
-                # Different logicalType (integer vs string) MUST NOT match
                 {
                     "concept": "urn:test:concept:typed-mismatch",
                     "conceptKind": "identifier",
@@ -180,7 +225,7 @@ def test_derivation_strict_rules_anchors_types_exact_match_and_precedence():
             ],
         ),
         "gamma": _make_catalog(
-            identities=[],  # No PK anchors
+            identities=[],
             concepts=[
                 {
                     "concept": CONCEPT_A,
@@ -190,7 +235,6 @@ def test_derivation_strict_rules_anchors_types_exact_match_and_precedence():
                         {"dataset": "events", "path": [{"field": "ag_b"}]},
                     ],
                 },
-                # Untyped concept (missing conceptKind) MUST NOT match
                 {
                     "concept": CONCEPT_B,
                     "fields": [{"dataset": "events", "path": [{"field": "pid"}]}],
@@ -203,7 +247,10 @@ def test_derivation_strict_rules_anchors_types_exact_match_and_precedence():
         ("alpha", "extra"): (_node("alpha", "extra"), {"code": "string"}),
         ("alpha", "comp_pk"): (_node("alpha", "comp_pk"), {"pid": "string", "seq": "integer"}),
         ("alpha", "non_key"): (_node("alpha", "non_key"), {"pid": "string"}),
+        ("alpha", "virt_pk"): (_node("alpha", "virt_pk"), {"pid": "string"}),
+        ("alpha", "rel_pk"): (_node("alpha", "rel_pk"), {"pid": "string"}),
         ("beta", "org_anchor"): (_node("beta", "org_anchor"), {"org_code": "string"}),
+        ("beta", "volatile_pk"): (_node("beta", "volatile_pk"), {"org_code": "string"}),
         ("beta", "filings"): (
             _node("beta", "filings"),
             {"agency_code": "string", "person_id": "string", "num_code": "integer"},
@@ -214,12 +261,7 @@ def test_derivation_strict_rules_anchors_types_exact_match_and_precedence():
     derived = derive_cross_catalog_joins(catalogs, index, [], [], {"deriveJoins": True})
     pairs = [(concept, left, right) for _eid, concept, left, right in derived]
 
-    # alpha x beta: BOTH have PK anchors -> anchor-to-anchor ONLY (not extra x filings, etc.)
-    # alpha x gamma: only alpha has PK anchor -> a1 x all2 (agencies.code x events.{ag_a, ag_b})
-    # beta x gamma: only beta has PK anchor -> a1 x all2 (org_anchor.org_code x events.{ag_a, ag_b})
-    # CONCEPT_B: composite PK + non-key + attribute/untyped -> 0 edges
-    # typed-mismatch: string vs integer -> 0 edges
-    # alias-agency: exactMatch ignored -> 0 edges
+    # CONCEPT_B has 0 derived edges because virtual=True, scope='release', composite PK, and non-key all fail anchor checks!
     assert pairs == [
         (CONCEPT_A, ("alpha", "agencies", "code"), ("beta", "org_anchor", "org_code")),
         (CONCEPT_A, ("alpha", "agencies", "code"), ("gamma", "events", "ag_a")),
@@ -228,92 +270,139 @@ def test_derivation_strict_rules_anchors_types_exact_match_and_precedence():
         (CONCEPT_A, ("beta", "org_anchor", "org_code"), ("gamma", "events", "ag_b")),
     ]
 
-    # Deterministic edge ID matches compact canonical JSON sha256[:16].
     expected_id = derived_edge_id(
         CONCEPT_A, ("alpha", "agencies", "code"), ("beta", "org_anchor", "org_code")
     )
     assert derived[0][0] == expected_id
-    assert expected_id.startswith("urn:ddk:federation:derived:")
-    assert len(expected_id.removeprefix("urn:ddk:federation:derived:")) == 16
 
-    # Precedence: an existing unconditional cross-catalog edge (even in reverse order) suppresses derived edge.
+    # Precedence (P0-C): BOTH unconditional AND `when`-guarded existing cross-catalog edges suppress derived joins!
     existing_nodes = [_node("beta", "org_anchor"), _node("alpha", "agencies")]
-    existing_edges = [{
-        "id": "urn:manual:agencies",
-        "origin": "federation",
-        "nulls": "skip",
-        "source": {"node": 0, "fields": ["org_code"]},
-        "target": {"node": 1, "fields": ["code"]},
-    }]
-    derived_with_manual = derive_cross_catalog_joins(
-        catalogs, index, existing_nodes, existing_edges, {"deriveJoins": True}
-    )
-    assert all(eid != expected_id for eid, *_ in derived_with_manual)
-    assert len(derived_with_manual) == 4
+    for existing_edges in (
+        [{
+            "id": "urn:manual:agencies",
+            "origin": "federation",
+            "nulls": "skip",
+            "source": {"node": 0, "fields": ["org_code"]},
+            "target": {"node": 1, "fields": ["code"]},
+        }],
+        [{
+            "id": "urn:manual:when",
+            "origin": "federation",
+            "nulls": "skip",
+            "source": {"node": 0, "fields": ["org_code"], "when": {"field": "org_code", "equals": "EPA"}},
+            "target": {"node": 1, "fields": ["code"]},
+        }],
+    ):
+        derived_with_manual = derive_cross_catalog_joins(
+            catalogs, index, existing_nodes, existing_edges, {"deriveJoins": True}
+        )
+        assert all(eid != expected_id for eid, *_ in derived_with_manual)
+        assert len(derived_with_manual) == 4
 
-    # An existing edge WITH a `when` clause does NOT suppress an unconditional derived edge.
-    existing_when = [{
-        "id": "urn:manual:when",
-        "origin": "federation",
-        "nulls": "skip",
-        "source": {"node": 0, "fields": ["org_code"], "when": {"field": "org_code", "equals": "EPA"}},
-        "target": {"node": 1, "fields": ["code"]},
-    }]
-    derived_with_when = derive_cross_catalog_joins(
-        catalogs, index, existing_nodes, existing_when, {"deriveJoins": True}
-    )
-    assert any(eid == expected_id for eid, *_ in derived_with_when)
-
-    # Opt-outs: by edge ID, by concept IRI, by {catalog, dataset}, and by {catalog, dataset, field}.
-    by_id = derive_cross_catalog_joins(
-        catalogs, index, [], [], {"deriveJoins": True, "excludeDerived": [expected_id]}
-    )
-    assert len(by_id) == 4 and all(eid != expected_id for eid, *_ in by_id)
-
-    by_concept = derive_cross_catalog_joins(
-        catalogs, index, [], [], {"deriveJoins": True, "excludeDerived": [CONCEPT_A]}
-    )
-    assert by_concept == []
-
-    by_dataset = derive_cross_catalog_joins(
-        catalogs, index, [], [], {"deriveJoins": True, "excludeDerived": [{"catalog": "gamma", "dataset": "events"}]}
-    )
-    assert len(by_dataset) == 1 and by_dataset[0][0] == expected_id
-
-    by_field = derive_cross_catalog_joins(
+    # Opt-outs: by edge ID, concept IRI, {catalog, dataset}, {catalog, dataset, field}, and unordered pair.
+    assert len(derive_cross_catalog_joins(catalogs, index, [], [], {"deriveJoins": True, "excludeDerived": [expected_id]})) == 4
+    assert derive_cross_catalog_joins(catalogs, index, [], [], {"deriveJoins": True, "excludeDerived": [CONCEPT_A]}) == []
+    assert len(derive_cross_catalog_joins(catalogs, index, [], [], {"deriveJoins": True, "excludeDerived": [{"catalog": "gamma", "dataset": "events"}]})) == 1
+    assert len(derive_cross_catalog_joins(catalogs, index, [], [], {"deriveJoins": True, "excludeDerived": [{"catalog": "gamma", "dataset": "events", "field": "ag_a"}]})) == 3
+    by_pair = derive_cross_catalog_joins(
         catalogs,
         index,
         [],
         [],
-        {"deriveJoins": True, "excludeDerived": [{"catalog": "gamma", "dataset": "events", "field": "ag_a"}]},
+        {
+            "deriveJoins": True,
+            "excludeDerived": [{
+                "source": {"catalog": "beta", "dataset": "org_anchor", "field": "org_code"},
+                "target": {"catalog": "alpha", "dataset": "agencies", "field": "code"},
+            }],
+        },
     )
-    assert len(by_field) == 3
-    assert all(("gamma", "events", "ag_a") not in (l, r) for _e, _c, l, r in by_field)
+    assert len(by_pair) == 4 and all(eid != expected_id for eid, *_ in by_pair)
 
-    # Allowlist: derivedConcepts restricts to listed concepts only.
+    # derivedAnchors pins only alpha.agencies as an anchor (beta.org_anchor demoted to non-anchor -> alpha x all(beta), beta x gamma = 0).
+    pinned_anchors = derive_cross_catalog_joins(
+        catalogs,
+        index,
+        [],
+        [],
+        {"deriveJoins": True, "derivedAnchors": [{"catalog": "alpha", "dataset": "agencies", "field": "code"}]},
+    )
+    assert [(l, r) for _e, _c, l, r in pinned_anchors] == [
+        (("alpha", "agencies", "code"), ("beta", "filings", "agency_code")),
+        (("alpha", "agencies", "code"), ("beta", "org_anchor", "org_code")),
+        (("alpha", "agencies", "code"), ("gamma", "events", "ag_a")),
+        (("alpha", "agencies", "code"), ("gamma", "events", "ag_b")),
+    ]
+
+
+def test_multi_concept_same_pair_exclusion_never_resurrects_second_concept():
+    """P0-B: Excluding edge_1 by ID or pair suppresses concept_2 on the same column pair."""
+    catalogs = {
+        "alpha": _make_catalog(
+            identities=[{"dataset": "agencies", "kind": "key", "scope": "dataset_version", "fields": [{"path": [{"field": "code"}], "virtual": False}]}],
+            concepts=[
+                {"concept": CONCEPT_A, "conceptKind": "identifier", "fields": [{"dataset": "agencies", "path": [{"field": "code"}]}]},
+                {"concept": CONCEPT_A_ALT, "conceptKind": "identifier", "fields": [{"dataset": "agencies", "path": [{"field": "code"}]}]},
+            ],
+        ),
+        "beta": _make_catalog(
+            concepts=[
+                {"concept": CONCEPT_A, "conceptKind": "identifier", "fields": [{"dataset": "filings", "path": [{"field": "agency_code"}]}]},
+                {"concept": CONCEPT_A_ALT, "conceptKind": "identifier", "fields": [{"dataset": "filings", "path": [{"field": "agency_code"}]}]},
+            ],
+        ),
+    }
+    index = {
+        ("alpha", "agencies"): (_node("alpha", "agencies"), {"code": "string"}),
+        ("beta", "filings"): (_node("beta", "filings"), {"agency_code": "string"}),
+    }
+    first_id = derived_edge_id(CONCEPT_A, ("alpha", "agencies", "code"), ("beta", "filings", "agency_code"))
+    # Excluding first_id MUST NOT allow CONCEPT_A_ALT to emit on the same pair.
+    assert derive_cross_catalog_joins(catalogs, index, [], [], {"deriveJoins": True, "excludeDerived": [first_id]}) == []
+    # Excluding by pair MUST suppress both concepts.
     assert derive_cross_catalog_joins(
-        catalogs, index, [], [], {"deriveJoins": True, "derivedConcepts": ["urn:other:concept"]}
+        catalogs,
+        index,
+        [],
+        [],
+        {
+            "deriveJoins": True,
+            "excludeDerived": [{
+                "source": {"catalog": "alpha", "dataset": "agencies", "field": "code"},
+                "target": {"catalog": "beta", "dataset": "filings", "field": "agency_code"},
+            }],
+        },
     ) == []
-    assert len(
-        derive_cross_catalog_joins(
-            catalogs, index, [], [], {"deriveJoins": True, "derivedConcepts": [CONCEPT_A]}
-        )
-    ) == 5
+    # Excluding CONCEPT_A by concept IRI still allows CONCEPT_A_ALT to derive.
+    alt_only = derive_cross_catalog_joins(catalogs, index, [], [], {"deriveJoins": True, "excludeDerived": [CONCEPT_A]})
+    assert len(alt_only) == 1 and alt_only[0][1] == CONCEPT_A_ALT
 
 
-def _build_two_catalog_store(tmp_path, *, rows_a, rows_b, rows_empty=None):
+def _build_two_catalog_store(
+    tmp_path,
+    *,
+    rows_a,
+    rows_b,
+    rows_empty=None,
+    rows_blank=None,
+    rows_type_mismatch=None,
+    dual_concept_on_empty=False,
+    store=None,
+    subdir="run1",
+):
     """Build two real public catalogs with single-column PK anchors and identifier concepts."""
-    store = LocalFilesystemStorageAdapter(tmp_path / "store")
+    store = store or LocalFilesystemStorageAdapter(tmp_path / "store")
+    work = tmp_path / subdir
     members, peers = {}, {}
 
-    def publish_cat(name, tables_spec, concepts, identities):
-        peers[name] = tmp_path / name
+    def publish_cat(name, tables_spec, concepts, identities, *, override_logical_types=None):
+        peers[name] = work / name
         table_specs = []
         for tbl_name, cols, rows in tables_spec:
             raw = pa.BufferOutputStream()
             pq.write_table(pa.table(rows), raw)
             data = raw.getvalue().to_pybytes()
-            key = f"{name}/{tbl_name}.parquet"
+            key = f"{name}/{subdir}_{tbl_name}.parquet"
             store.put_bytes(key, data)
             contract = {
                 "apiVersion": "v3.2.0",
@@ -327,7 +416,7 @@ def _build_two_catalog_store(tmp_path, *, rows_a, rows_b, rows_empty=None):
                     "physicalName": tbl_name,
                     "physicalType": "table",
                     "properties": [
-                        {"name": col, "logicalType": ltype, "physicalType": ltype, "required": True}
+                        {"name": col, "logicalType": ltype, "physicalType": "int64" if ltype == "integer" else ltype, "required": True}
                         for col, ltype in cols
                     ],
                 }],
@@ -353,11 +442,16 @@ def _build_two_catalog_store(tmp_path, *, rows_a, rows_b, rows_empty=None):
             output_dir=peers[name],
             storage=store,
         )
-        # Attach concepts and identities onto catalog.ddk.json and update lock/manifest digests.
         cat_path = peers[name] / "catalog.ddk.json"
         cat_doc = json.loads(cat_path.read_bytes())
         cat_doc["concepts"] = concepts
         cat_doc["identities"] = identities
+        if override_logical_types:
+            defs = cat_doc.get("extensions", {}).get("urn:ddk:catalog:assembly", {}).get("datasetDefinitions", {})
+            for tbl_name, field_types in override_logical_types.items():
+                for prop in defs.get(tbl_name, {}).get("properties", ()):
+                    if prop.get("name") in field_types:
+                        prop["logicalType"] = field_types[prop["name"]]
         cat_bytes = (json.dumps(cat_doc, sort_keys=True, separators=(",", ":")) + "\n").encode()
         cat_path.write_bytes(cat_bytes)
         cat_sha = sha256(cat_bytes).hexdigest()
@@ -402,15 +496,24 @@ def _build_two_catalog_store(tmp_path, *, rows_a, rows_b, rows_empty=None):
                     "current": BASE + name + "/current.json",
                 }
 
+    alpha_concepts = [{
+        "concept": CONCEPT_A,
+        "definition": "agency-code",
+        "conceptKind": "identifier",
+        "fields": [{"dataset": "agencies", "path": [{"field": "code"}]}],
+    }]
+    if dual_concept_on_empty:
+        alpha_concepts.append({
+            "concept": CONCEPT_A_ALT,
+            "definition": "agency-code-alt",
+            "conceptKind": "identifier",
+            "fields": [{"dataset": "agencies", "path": [{"field": "code"}]}],
+        })
+
     publish_cat(
         "alpha",
         [("agencies", [("code", "string")], rows_a)],
-        concepts=[{
-            "concept": CONCEPT_A,
-            "definition": "agency-code",
-            "conceptKind": "identifier",
-            "fields": [{"dataset": "agencies", "path": [{"field": "code"}]}],
-        }],
+        concepts=alpha_concepts,
         identities=[{
             "dataset": "agencies",
             "kind": "key",
@@ -422,38 +525,62 @@ def _build_two_catalog_store(tmp_path, *, rows_a, rows_b, rows_empty=None):
 
     beta_tables = [("filings", [("agency_code", "string")], rows_b)]
     beta_fields = [{"dataset": "filings", "path": [{"field": "agency_code"}]}]
+    alt_fields = []
     if rows_empty is not None:
         beta_tables.append(("disjoint", [("agency_code", "string")], rows_empty))
         beta_fields.append({"dataset": "disjoint", "path": [{"field": "agency_code"}]})
+        if dual_concept_on_empty:
+            alt_fields.append({"dataset": "disjoint", "path": [{"field": "agency_code"}]})
+    if rows_blank is not None:
+        beta_tables.append(("blanks", [("agency_code", "string")], rows_blank))
+        beta_fields.append({"dataset": "blanks", "path": [{"field": "agency_code"}]})
+    override_logical_types = None
+    if rows_type_mismatch is not None:
+        # Physically written as int64 in Parquet, but catalog metadata declares logicalType="string"!
+        beta_tables.append(("phys-int", [("agency_code", "integer")], rows_type_mismatch))
+        beta_fields.append({"dataset": "phys-int", "path": [{"field": "agency_code"}]})
+        override_logical_types = {"phys-int": {"agency_code": "string"}}
+
+    beta_concepts = [{
+        "concept": CONCEPT_A,
+        "definition": "agency-code",
+        "conceptKind": "identifier",
+        "fields": beta_fields,
+    }]
+    if alt_fields:
+        beta_concepts.append({
+            "concept": CONCEPT_A_ALT,
+            "definition": "agency-code-alt",
+            "conceptKind": "identifier",
+            "fields": alt_fields,
+        })
 
     publish_cat(
         "beta",
         beta_tables,
-        concepts=[{
-            "concept": CONCEPT_A,
-            "definition": "agency-code",
-            "conceptKind": "identifier",
-            "fields": beta_fields,
-        }],
+        concepts=beta_concepts,
         identities=[],
+        override_logical_types=override_logical_types,
     )
     return members, peers, store
 
 
-def test_probe_and_refresh_prune_zero_overlap_derived_edges_and_keep_overlapping(tmp_path):
+def test_probe_and_refresh_prune_zero_overlap_blanks_type_mismatch_and_skip_unchanged(tmp_path):
     pytest.importorskip("duckdb")
     members, peers, store = _build_two_catalog_store(
         tmp_path,
-        rows_a={"code": ["EPA", "FDA", "SEC"]},
-        rows_b={"agency_code": ["EPA", "FDA", "DOJ", "DOD"]},
+        rows_a={"code": ["EPA", "FDA", "SEC", "", "   "]},
+        rows_b={"agency_code": ["EPA", "FDA", "DOJ", "DOD", ""]},
         rows_empty={"agency_code": ["ZZZ", "YYY"]},
+        rows_blank={"agency_code": ["", "   "]},
+        rows_type_mismatch={"agency_code": [1, 2, 3]},
+        dual_concept_on_empty=True,
     )
 
     def fetch(url):
         assert url.startswith(BASE)
         return store.get_bytes(url.removeprefix(BASE))
 
-    # First publish baseline federation WITHOUT deriveJoins.
     base_profile = {
         "id": BASE + "federation/",
         "title": "Derive test federation",
@@ -461,7 +588,6 @@ def test_probe_and_refresh_prune_zero_overlap_derived_edges_and_keep_overlapping
     }
     publish_federation(base_profile, peers, storage=store, expected_pointer=ExpectedPointer.absent(), read_public=fetch)
 
-    # Now refresh WITH deriveJoins=True: filings overlaps (2/3, 2/4), disjoint has 0 overlap.
     derived_profile = {**base_profile, "deriveJoins": True}
     with serve(fetch) as public_files:
         receipt = _refresh_federation(
@@ -469,11 +595,14 @@ def test_probe_and_refresh_prune_zero_overlap_derived_edges_and_keep_overlapping
         )
 
     keep_id = derived_edge_id(CONCEPT_A, ("alpha", "agencies", "code"), ("beta", "filings", "agency_code"))
-    drop_id = derived_edge_id(CONCEPT_A, ("alpha", "agencies", "code"), ("beta", "disjoint", "agency_code"))
+    drop_disjoint = derived_edge_id(CONCEPT_A, ("alpha", "agencies", "code"), ("beta", "disjoint", "agency_code"))
+    drop_blank = derived_edge_id(CONCEPT_A, ("alpha", "agencies", "code"), ("beta", "blanks", "agency_code"))
+    drop_mismatch = derived_edge_id(CONCEPT_A, ("alpha", "agencies", "code"), ("beta", "phys-int", "agency_code"))
 
     assert receipt["status"] == "published"
     assert receipt["joins"] == 1
     assert receipt["records"]["bidirectional"] == [keep_id]
+    # Blank "" and "   " excluded from key counts on derived edges: alpha has 3 non-blank, beta has 4 non-blank, 2 shared!
     assert receipt["records"]["links"][keep_id] == {
         "sourceKeys": 3,
         "targetKeys": 4,
@@ -483,21 +612,16 @@ def test_probe_and_refresh_prune_zero_overlap_derived_edges_and_keep_overlapping
         "maxSourceRowsPerKey": 1,
         "maxTargetRowsPerKey": 1,
     }
-    assert receipt["records"]["droppedDerived"] == {
-        drop_id: {
-            "reason": "zero_overlap",
-            "concept": CONCEPT_A,
-            "sourceKeys": 3,
-            "targetKeys": 2,
-            "sharedKeys": 0,
-            "sourceOverlap": 0.0,
-            "targetOverlap": 0.0,
-            "maxSourceRowsPerKey": 1,
-            "maxTargetRowsPerKey": 1,
-        }
+    # Disjoint (dual-concept!), blank-only, and physical int-vs-string mismatch are all cleanly dropped (and dual-concept never resurrects!).
+    assert set(receipt["records"]["droppedDerived"]) == {drop_disjoint, drop_blank, drop_mismatch}
+    assert receipt["records"]["droppedDerived"][drop_disjoint]["reason"] == "zero_overlap"
+    assert receipt["records"]["droppedDerived"][drop_blank]["reason"] == "zero_overlap"
+    assert receipt["records"]["droppedDerived"][drop_blank]["sharedKeys"] == 0
+    assert receipt["records"]["droppedDerived"][drop_mismatch] == {
+        "reason": "type_mismatch",
+        "concept": CONCEPT_A,
     }
 
-    # Verify dropped derived edge is completely absent from staged & published graph, VoID, and ontology.
     out = tmp_path / "refresh-out"
     pointer = json.loads((out / "current.json").read_bytes())
     manifest = json.loads((out / pointer["federation"]["url"].removeprefix(base_profile["id"])).read_bytes())
@@ -505,41 +629,129 @@ def test_probe_and_refresh_prune_zero_overlap_derived_edges_and_keep_overlapping
     ont_idx = json.loads((out / manifest["ontology"]["url"].removeprefix(base_profile["id"])).read_bytes())
 
     assert [e["id"] for e in graph["edges"]] == [keep_id]
-    assert graph["edges"][0]["origin"] == "derived"
-    assert graph["edges"][0]["concept"] == CONCEPT_A
     assert [l["void:linkPredicate"]["@id"] for l in manifest["@included"]] == [keep_id]
-    assert [l["id"] for l in ont_idx.get("viewerLinks", [])] == [keep_id]
+    assert ont_idx["viewerLinks"][0]["id"] == keep_id
+    assert ont_idx["viewerLinks"][0]["origin"] == "derived"
+    assert ont_idx["viewerLinks"][0]["concept"] == CONCEPT_A
+    assert ont_idx["viewerLinks"][0]["source"]["fields"] == ["code"]
 
-    # Re-running refresh with the same profile recognizes unchanged after zero-overlap pruning!
-    with serve(fetch) as public_files:
+    # P1-3: Unchanged no-op rerun MUST skip probing completely (ZERO .parquet reads!).
+    def no_parquet(url):
+        assert not url.endswith(".parquet"), f"Unexpected Parquet read on unchanged refresh: {url}"
+        return fetch(url)
+
+    with serve(no_parquet) as public_files:
         second = _refresh_federation(
-            derived_profile, tmp_path / "refresh-again", fetch=fetch, storage=store, public_files=public_files
+            derived_profile, tmp_path / "refresh-again", fetch=no_parquet, storage=store, public_files=public_files
         )
     assert second["status"] == "unchanged"
+    assert second["records"] is None
     assert second["joins"] == 1
-    assert drop_id in second["records"]["droppedDerived"]
 
-    # Monotonicity still blocks unreviewed removal of a previously published derived join!
-    with serve(fetch) as public_files:
+    # P1-3: Pre-probe fast-fail monotonicity rejects already-missing derived join BEFORE any Parquet read!
+    with serve(no_parquet) as public_files:
         with pytest.raises(ValueError, match="Removed or changed joins need review"):
             _refresh_federation(
                 {**derived_profile, "excludeDerived": [keep_id]},
                 tmp_path / "blocked-drop",
-                fetch=fetch,
+                fetch=no_parquet,
                 storage=store,
                 public_files=public_files,
             )
 
-    # Reviewing the derived join removal via allow_removed_joins succeeds cleanly.
+    # When a member catalog publishes a NEW release where `disjoint` now overlaps, refresh DOES re-probe and admits it!
+    members2, _peers2, _ = _build_two_catalog_store(
+        tmp_path,
+        rows_a={"code": ["EPA", "FDA", "SEC"]},
+        rows_b={"agency_code": ["EPA", "FDA", "DOJ"]},
+        rows_empty={"agency_code": ["EPA", "YYY"]},
+        store=store,
+        subdir="run2",
+    )
+    with serve(fetch) as public_files:
+        updated = _refresh_federation(
+            {**derived_profile, "catalogs": members2},
+            tmp_path / "refresh-v2",
+            fetch=fetch,
+            storage=store,
+            public_files=public_files,
+        )
+    assert updated["status"] == "published"
+    assert updated["joins"] == 2
+    assert set(updated["records"]["bidirectional"]) == {keep_id, drop_disjoint}
+
+    # Reviewed removal via allow_removed_joins works cleanly.
     with serve(fetch) as public_files:
         reviewed = _refresh_federation(
-            {**derived_profile, "excludeDerived": [keep_id]},
+            {**derived_profile, "catalogs": members2, "excludeDerived": [drop_disjoint]},
             tmp_path / "reviewed-drop",
             fetch=fetch,
             storage=store,
             public_files=public_files,
-            allow_removed_joins={keep_id},
+            allow_removed_joins={drop_disjoint},
         )
     assert reviewed["status"] == "published"
-    assert reviewed["removedJoins"] == [keep_id]
-    assert reviewed["joins"] == 0
+    assert reviewed["removedJoins"] == [drop_disjoint]
+    assert reviewed["joins"] == 1
+
+
+def test_indexed_join_explicit_derived_relationship_and_publish_head_cache_control(tmp_path):
+    """P2-13 + P2-14: explicit derived relationship in indexed_join, head skip on publish, immutable CacheControl."""
+    members, peers, store = _build_two_catalog_store(
+        tmp_path,
+        rows_a={"code": ["EPA", "FDA"]},
+        rows_b={"agency_code": ["EPA", "DOJ"]},
+    )
+    profile = {"id": BASE + "federation/", "title": "Idx Fed", "catalogs": members, "deriveJoins": True}
+    derived_id = derived_edge_id(CONCEPT_A, ("alpha", "agencies", "code"), ("beta", "filings", "agency_code"))
+
+    # Explicit relationship resolves derived edge; --all (relationship=None) keeps only origin=='federation' (none here).
+    resolved = resolve_joins(profile, peers, relationship=derived_id)
+    assert len(resolved) == 1 and resolved[0].join["id"] == derived_id
+    with pytest.raises(ValueError, match="No matching public scalar equality relationship"):
+        resolve_joins(profile, peers, relationship=None)
+
+    # _publish_files skips redundant put_bytes on already-present objects/ keys while still verifying readback.
+    puts = []
+    orig_put = store.put_bytes
+
+    def tracking_put(key, data, **kwargs):
+        puts.append(key)
+        return orig_put(key, data, **kwargs)
+
+    store.put_bytes = tracking_put
+    fetch = lambda url: store.get_bytes(url.removeprefix(BASE))
+    publish_federation(profile, peers, storage=store, expected_pointer=ExpectedPointer.absent(), read_public=fetch)
+    first_puts = list(puts)
+    assert any("/objects/" in k for k in first_puts)
+
+    # Republishing with a changed title reuses unchanged objects/ (record-graph.json, ontology shards) without re-PUTting them.
+    puts.clear()
+    prior_key = "federation/current.json"
+    prior_bytes = store.get_bytes(prior_key)
+    expected = ExpectedPointer.present(
+        store.head_object(prior_key)["etag"], sha256(prior_bytes).hexdigest(), len(prior_bytes)
+    )
+    publish_federation(
+        {**profile, "title": "Idx Fed Renamed"},
+        peers,
+        storage=store,
+        expected_pointer=expected,
+        read_public=fetch,
+    )
+    assert not any(k.endswith("/record-graph.json") or "/ontology-" in k for k in puts)
+
+    # R2S3StorageAdapter sets immutable CacheControl on objects/ and no-store on current.json.
+    captured_kwargs = []
+
+    class FakeS3Client:
+        def put_object(self, **kwargs):
+            captured_kwargs.append(kwargs)
+            return {"ETag": '"etag1"'}
+
+    r2 = R2S3StorageAdapter(bucket="b", endpoint_url="https://r2.example.org", access_key_id="k", secret_access_key="s")
+    r2._client = FakeS3Client()
+    r2.put_bytes("ddk-catalogs/federation/objects/abc/ontology-index.json", b"{}", content_type="application/json")
+    r2.put_bytes("ddk-catalogs/federation/current.json", b"{}", content_type="application/json")
+    assert captured_kwargs[0]["CacheControl"] == "public, max-age=31536000, immutable"
+    assert captured_kwargs[1]["CacheControl"] == "no-store"

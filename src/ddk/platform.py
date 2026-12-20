@@ -411,6 +411,8 @@ class R2S3StorageAdapter:
         }
         if clean_key == "current.json" or clean_key.endswith("/current.json"):
             kwargs["CacheControl"] = "no-store"
+        elif clean_key.startswith("objects/") or "/objects/" in clean_key:
+            kwargs["CacheControl"] = "public, max-age=31536000, immutable"
         if if_match is not None:
             kwargs["IfMatch"] = if_match
         if if_none_match:

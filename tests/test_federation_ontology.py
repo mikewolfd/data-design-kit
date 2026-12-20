@@ -1,4 +1,4 @@
-"""Unit tests for publish-time content-addressed ontology slices."""
+"""Unit tests for publish-time content-addressed ontology slices and Python MCP ontology."""
 
 from hashlib import sha256
 import json
@@ -8,6 +8,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from ddk.catalog_access import CatalogError
+from ddk.catalog_mcp import CatalogMcpServer
 from ddk.federation import build_federation
 from ddk.federation_ontology import (
     INDEX_SCHEMA_VERSION,
@@ -65,12 +67,10 @@ def _sample_catalogs():
                     "canonicalUrls": ["https://example.org/spec"],
                     "fields": [
                         {"dataset": "source/docs", "path": [{"field": "shared_id"}]},
-                        # Undisclosed field must be suppressed on public catalog
                         {"dataset": "source/docs", "path": [{"field": "hidden_id"}]},
                     ],
                 },
                 {
-                    # Only undisclosed field -> ghost concept must be suppressed
                     "concept": "urn:test:concept:ghost",
                     "definition": "Ghost",
                     "conceptKind": "attribute",
@@ -143,7 +143,8 @@ def _sample_catalogs():
         "edges": [
             {
                 "id": "urn:link:shared",
-                "origin": "federation",
+                "origin": "derived",
+                "concept": "urn:test:concept:shared",
                 "nulls": "skip",
                 "source": {"node": 0, "fields": ["shared_id"]},
                 "target": {"node": 1, "fields": ["ref_id"]},
@@ -178,7 +179,6 @@ def test_ontology_parity_disclosed_paths_layers_imports_and_viewer_links():
     assert shared["closeMatch"] == ["https://example.org/close"]
     assert shared["canonicalUrls"] == ["https://example.org/spec"]
     assert shared["iriTemplate"] == "https://example.org/id/{value}"
-    # Deduplicated alpha occurrence + beta occurrence + unresolved stale occurrence
     assert len(shared["occurrences"]) == 3
     by_cat = {o["catalogId"]: o for o in shared["occurrences"]}
     assert by_cat["alpha"]["layer"] == "source"
@@ -190,17 +190,21 @@ def test_ontology_parity_disclosed_paths_layers_imports_and_viewer_links():
 
     assert ont["viewerLinks"] == [{
         "id": "urn:link:shared",
+        "origin": "derived",
+        "concept": "urn:test:concept:shared",
         "source": {
             "catalogId": "alpha",
             "catalogSha256": "1" * 64,
             "dataset": "source/docs",
             "title": "Source docs",
+            "fields": ["shared_id"],
         },
         "target": {
             "catalogId": "beta",
             "catalogSha256": "2" * 64,
             "dataset": "filings",
             "title": "Filings",
+            "fields": ["ref_id"],
         },
     }]
 
@@ -212,9 +216,8 @@ def test_ontology_parity_disclosed_paths_layers_imports_and_viewer_links():
     assert "catalogSha256" not in imports_by_alias["stale"]
 
 
-def test_ontology_slicing_bounds_isolation_and_determinism():
+def test_ontology_slicing_bounds_isolation_registration_ids_and_no_catalog_slices():
     catalogs, members, graph = _sample_catalogs()
-    # Add many concepts plus one giant single concept exceeding target_bytes.
     for i in range(20):
         col = f"col_{i:02d}"
         catalogs["alpha"]["extensions"]["urn:ddk:catalog:assembly"]["disclosedDefinitionPaths"]["source/docs"].append(
@@ -255,13 +258,20 @@ def test_ontology_slicing_bounds_isolation_and_determinism():
     assert ref1 == ref2
     assert files1 == files2
 
+    # P1-4: No unused per-catalog slices are emitted!
+    assert not any("ontology-catalog-" in k for k in files1)
+
     idx_path = ref1["url"].removeprefix(BASE)
     idx = json.loads(files1[idx_path])
     assert idx["schema_version"] == INDEX_SCHEMA_VERSION
+    assert all("slices" not in cat for cat in idx["catalogs"])
     assert len(idx["shards"]) >= 4
 
-    # Every multi-item shard is strictly <= target_bytes (and <= MAX_SLICE_BYTES).
-    # The giant concept (> 2048 bytes) is isolated in its own 1-item shard.
+    # P1-6: registrationIds carries resolved registration IDs only (excluding unresolved stale peer).
+    shared_idx = next(c for c in idx["concepts"] if c["concept"] == "urn:test:concept:shared")
+    assert shared_idx["registrationIds"] == ["alpha", "beta"]
+    assert shared_idx["occurrenceCount"] == 3
+
     seen_concepts = []
     for shard_id, sref in idx["shards"].items():
         raw = files1[sref["url"].removeprefix(BASE)]
@@ -276,41 +286,18 @@ def test_ontology_slicing_bounds_isolation_and_determinism():
             assert shard["concepts"][0]["concept"] == "urn:test:concept:giant" or len(raw) <= 2048
         for c in shard["concepts"]:
             seen_concepts.append(c["concept"])
-    # Each concept appears in exactly 1 shard, matching the index order.
     assert seen_concepts == [c["concept"] for c in idx["concepts"]]
     assert len(seen_concepts) == len(set(seen_concepts))
 
-    # Every per-catalog slice contains only that catalog's occurrences.
-    for cat in idx["catalogs"]:
-        assert cat["slices"]
-        for i, cref in enumerate(cat["slices"]):
-            path = cref["url"].removeprefix(BASE)
-            assert path.endswith(f"/ontology-catalog-{cat['id']}-{i:03d}.json")
-            raw = files1[path]
-            assert sha256(raw).hexdigest() == cref["sha256"]
-            cslice = json.loads(raw)
-            assert cslice["schema_version"] == SLICE_SCHEMA_VERSION
-            assert cslice["kind"] == "catalog"
-            assert cslice["catalogId"] == cat["id"]
-            if len(cslice["concepts"]) > 1:
-                assert len(raw) <= 2048
-            for c in cslice["concepts"]:
-                assert c["occurrences"]
-                assert all(
-                    o["catalogId"] == cat["id"]
-                    or (o.get("registrationId") is None and o["canonicalCatalogId"] == cat["catalogId"])
-                    for o in c["occurrences"]
-                )
 
-
-def test_build_federation_emits_verified_ontology_manifest_pin(tmp_path):
+def test_build_federation_and_python_mcp_catalog_ontology_view_and_concepts(tmp_path):
     store = LocalFilesystemStorageAdapter(tmp_path / "store")
     peers = {}
     members = {}
     for name in ("a", "b"):
         peers[name] = tmp_path / name
         raw = pa.BufferOutputStream()
-        pq.write_table(pa.table({"code": ["X"]}), raw)
+        pq.write_table(pa.table({"code": ["X"], "note": ["Y"]}), raw)
         data = raw.getvalue().to_pybytes()
         key = f"{name}/data.parquet"
         store.put_bytes(key, data)
@@ -325,7 +312,10 @@ def test_build_federation_emits_verified_ontology_manifest_pin(tmp_path):
                 "name": name,
                 "physicalName": name,
                 "physicalType": "table",
-                "properties": [{"name": "code", "logicalType": "string", "physicalType": "string", "required": True}],
+                "properties": [
+                    {"name": "code", "logicalType": "string", "physicalType": "string", "required": True},
+                    {"name": "note", "logicalType": "string", "physicalType": "string", "required": True},
+                ],
             }],
         }
         bundle = build_external_generation_bundle(
@@ -346,12 +336,21 @@ def test_build_federation_emits_verified_ontology_manifest_pin(tmp_path):
         )
         cat_path = peers[name] / "catalog.ddk.json"
         cat_doc = json.loads(cat_path.read_bytes())
-        cat_doc["concepts"] = [{
-            "concept": "urn:test:concept:code",
-            "definition": "code",
-            "conceptKind": "identifier",
-            "fields": [{"dataset": name, "path": [{"field": "code"}]}],
-        }]
+        cat_doc["concepts"] = [
+            {
+                "concept": "urn:test:concept:code",
+                "definition": "code",
+                "conceptKind": "identifier",
+                "exactMatch": ["https://example.org/ext/code"],
+                "fields": [{"dataset": name, "path": [{"field": "code"}]}],
+            },
+            {
+                "concept": "urn:test:concept:note",
+                "definition": "note",
+                "conceptKind": "attribute",
+                "fields": [{"dataset": name, "path": [{"field": "note"}]}],
+            },
+        ]
         cat_bytes = (json.dumps(cat_doc, sort_keys=True, separators=(",", ":")) + "\n").encode()
         cat_path.write_bytes(cat_bytes)
         cat_sha = sha256(cat_bytes).hexdigest()
@@ -382,22 +381,44 @@ def test_build_federation_emits_verified_ontology_manifest_pin(tmp_path):
     assert ont_path == f"objects/{ont_ref['sha256']}/ontology-index.json"
     assert sha256(files[ont_path]).hexdigest() == ont_ref["sha256"]
     assert len(files[ont_path]) == ont_ref["size"]
+    assert not any("ontology-catalog-" in k for k in files)
     ont_idx = json.loads(files[ont_path])
     assert ont_idx["summary"] == {
         "catalogCount": 2,
-        "totalConcepts": 1,
-        "sharedConceptCount": 1,
-        "occurrenceCount": 2,
+        "totalConcepts": 2,
+        "sharedConceptCount": 2,
+        "occurrenceCount": 4,
         "importCount": 0,
     }
 
+    # P1-9: Python MCP catalog_ontology supports view='index' and concepts=[...] (including exactMatch).
+    mcp_server = CatalogMcpServer(
+        peers["a"],
+        expected_lock_sha256=members["a"]["lockSha256"],
+        audience="public",
+    )
+    idx_out = mcp_server.call_tool("catalog_ontology", {"view": "index"})
+    assert idx_out["sliced"] is True
+    assert idx_out["summary"]["occurrenceCount"] == 2
+    assert all(c["occurrences"] == [] and c["occurrenceCount"] == 1 for c in idx_out["concepts"])
 
-def test_ontology_rejects_invalid_target_bytes_and_unsafe_reg():
+    exact_out = mcp_server.call_tool("catalog_ontology", {"concepts": ["https://example.org/ext/code"]})
+    assert [c["concept"] for c in exact_out["concepts"]] == ["urn:test:concept:code"]
+    assert len(exact_out["concepts"][0]["occurrences"]) == 1
+
+    with pytest.raises(CatalogError, match="view"):
+        mcp_server.call_tool("catalog_ontology", {"view": "full"})
+    with pytest.raises(CatalogError, match="concepts"):
+        mcp_server.call_tool("catalog_ontology", {"concepts": []})
+    with pytest.raises(CatalogError, match="2048"):
+        mcp_server.call_tool("catalog_ontology", {"concept": "x" * 2049})
+
+
+def test_ontology_rejects_invalid_target_bytes_bool_and_unsafe_reg():
     catalogs, members, graph = _sample_catalogs()
-    with pytest.raises(ValueError, match="target_bytes"):
-        build_ontology_slices(catalogs, members, graph, lambda n, d: {}, target_bytes=0)
-    with pytest.raises(ValueError, match="target_bytes"):
-        build_ontology_slices(catalogs, members, graph, lambda n, d: {}, target_bytes=MAX_SLICE_BYTES + 1)
+    for bad in (0, True, False, MAX_SLICE_BYTES + 1):
+        with pytest.raises(ValueError, match="target_bytes"):
+            build_ontology_slices(catalogs, members, graph, lambda n, d: {}, target_bytes=bad)
 
     bad_catalogs = {"../escape": catalogs["alpha"]}
     bad_members = {"../escape": members["alpha"]}

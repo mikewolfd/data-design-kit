@@ -210,6 +210,7 @@ def build_cross_stack_ontology(catalogs: dict[str, dict], members: dict[str, dic
             "catalogSha256": members[reg]["catalogSha256"],
             "dataset": ds_alias,
             "title": ds["title"],
+            "fields": list(side["fields"]),
         }
 
     viewer_links = []
@@ -219,7 +220,12 @@ def build_cross_stack_ontology(catalogs: dict[str, dict], members: dict[str, dic
         source = viewer_link_endpoint(edge["source"])
         target = viewer_link_endpoint(edge["target"])
         if source and target:
-            viewer_links.append({"id": edge["id"], "source": source, "target": target})
+            entry = {"id": edge["id"], "source": source, "target": target}
+            if edge.get("origin") in ("federation", "derived"):
+                entry["origin"] = edge["origin"]
+            if edge.get("concept"):
+                entry["concept"] = edge["concept"]
+            viewer_links.append(entry)
 
     concept_map: dict[str, dict] = {}
     imports = []
@@ -460,14 +466,14 @@ def build_ontology_slices(
     *,
     target_bytes: int = TARGET_SLICE_BYTES,
 ) -> dict:
-    """Emit content-addressed concept shards, per-catalog slices, and ontology-index.json."""
-    if not (isinstance(target_bytes, int) and 0 < target_bytes <= MAX_SLICE_BYTES):
+    """Emit content-addressed concept shards and ontology-index.json."""
+    if not (type(target_bytes) is int and 0 < target_bytes <= MAX_SLICE_BYTES):
         raise ValueError(f"target_bytes must be an integer in (0, {MAX_SLICE_BYTES}]")
 
     ontology = build_cross_stack_ontology(catalogs, members, graph)
     concepts = ontology["concepts"]
 
-    # 1. Concept shards (each concept in exactly 1 shard with all occurrences).
+    # Concept shards (each concept in exactly 1 shard with all occurrences).
     def make_concept_shard(items):
         return {
             "schema_version": SLICE_SCHEMA_VERSION,
@@ -486,53 +492,25 @@ def build_ontology_slices(
         for item in chunk:
             concept_to_shard[item["concept"]] = shard_id
 
-    # 2. Per-catalog slices (each catalog's concepts with its own occurrences).
-    catalogs_with_slices = []
     for cat in ontology["catalogs"]:
         reg = cat["id"]
-        canonical_id = cat["catalogId"]
         if not _SAFE_REG_RE.fullmatch(reg) or reg in (".", ".."):
-            raise ValueError(f"Unsafe catalog registration name for ontology slice: {reg}")
-        cat_concepts = []
-        for item in concepts:
-            own_occs = [
-                occ
-                for occ in item["occurrences"]
-                if occ["catalogId"] == reg
-                or (occ.get("registrationId") is None and occ["canonicalCatalogId"] == canonical_id)
-            ]
-            if own_occs:
-                cat_concepts.append({**item, "occurrences": own_occs})
+            raise ValueError(f"Unsafe catalog registration name for ontology index: {reg}")
 
-        def make_catalog_slice(items, reg_name=reg):
-            return {
-                "schema_version": SLICE_SCHEMA_VERSION,
-                "kind": "catalog",
-                "catalogId": reg_name,
-                "concepts": items,
-            }
-
-        slices = []
-        for idx, chunk in enumerate(_pack_slices(cat_concepts, make_catalog_slice, target_bytes)):
-            data = _bytes(make_catalog_slice(chunk))
-            if len(chunk) > 1 and len(data) > MAX_SLICE_BYTES:
-                raise ValueError(
-                    f"Multi-item ontology catalog slice {reg}-{idx:03d} exceeded {MAX_SLICE_BYTES} bytes"
-                )
-            slices.append(asset(f"ontology-catalog-{reg}-{idx:03d}.json", data))
-        catalogs_with_slices.append({**cat, "slices": slices})
-
-    # 3. Lightweight ontology index.
+    # Lightweight ontology index.
     index_concepts = []
     for item in concepts:
         entry = {k: v for k, v in item.items() if k != "occurrences"}
         entry["occurrenceCount"] = len(item["occurrences"])
+        entry["registrationIds"] = sorted(
+            {occ["registrationId"] for occ in item["occurrences"] if occ["resolved"] and occ.get("registrationId")}
+        )
         entry["shard"] = concept_to_shard[item["concept"]]
         index_concepts.append(entry)
 
     index_doc = {
         "schema_version": INDEX_SCHEMA_VERSION,
-        "catalogs": catalogs_with_slices,
+        "catalogs": ontology["catalogs"],
         "imports": ontology["imports"],
         **({"viewerLinks": ontology["viewerLinks"]} if ontology.get("viewerLinks") else {}),
         "summary": ontology["summary"],

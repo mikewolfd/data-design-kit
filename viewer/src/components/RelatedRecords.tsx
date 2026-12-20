@@ -10,7 +10,7 @@ import { exactObjectField } from '../domain/exact';
 import { IndexedFilings } from './IndexedFilings';
 import { RecordPaths } from './RecordPaths';
 import { request } from '../lib/client';
-import { Value } from './Primitives';
+import { Badge, Value } from './Primitives';
 
 // Bound retained result pages even when a visitor follows a cycle repeatedly.
 const HISTORY_LIMIT = 16;
@@ -57,6 +57,14 @@ function LinkList({ links, pending, follow }: ListProps) {
             onClick={() => follow(link)}
           >
             {title(link)}
+            {link.origin === 'derived' && (
+              <>
+                {' '}
+                <span title={link.concept ? `Derived from ${link.concept}` : 'Derived join'}>
+                  <Badge status="unknown">Derived</Badge>
+                </span>
+              </>
+            )}
             <small>
               {link.direction === 'reverse' ? 'Reverse' : 'Forward'} ·{' '}
               {link.sourceFields.join(', ')} → {link.targetFields.join(', ')}

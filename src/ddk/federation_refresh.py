@@ -162,10 +162,31 @@ def _refresh(profile, output, fetch, storage, public_files, allow_removed_joins=
             allowed = set(allowed_list)
         else:
             allowed = set()
-        # Fast-fail monotonicity check on non-derived removed/modified joins before probing.
+        def _pair_exclusions_for(target_edges, source_graph):
+            nodes_list = source_graph["nodes"]
+            pairs = []
+            for edge in sorted(target_edges, key=lambda e: e["id"]):
+                src_node = nodes_list[edge["source"]["node"]]
+                tgt_node = nodes_list[edge["target"]["node"]]
+                pairs.append({
+                    "source": {
+                        "catalog": src_node["catalogId"],
+                        "dataset": src_node["alias"],
+                        "field": edge["source"]["fields"][0],
+                    },
+                    "target": {
+                        "catalog": tgt_node["catalogId"],
+                        "dataset": tgt_node["alias"],
+                        "field": edge["target"]["fields"][0],
+                    },
+                })
+            return pairs
+
+        # Fast-fail monotonicity check on ALL joins already missing/modified before probing.
+        # (Probing can only drop additional derived edges, never restore already-missing ones.)
         old_non_derived = {e["id"] for e in old_graph["edges"] if e.get("origin") != "derived"}
-        pre_removed = [k for k in old_joins if k in old_non_derived and k not in joins]
-        pre_modified = [k for k, v in old_joins.items() if k in old_non_derived and k in joins and joins[k] != v]
+        pre_removed = [k for k in old_joins if k not in joins]
+        pre_modified = [k for k, v in old_joins.items() if k in joins and joins[k] != v]
         pre_unexpected = [k for k in pre_removed if k not in allowed]
         _require(not pre_unexpected and not pre_modified,
                  f"Removed or changed joins need review: {pre_unexpected + pre_modified}")
@@ -174,17 +195,83 @@ def _refresh(profile, output, fetch, storage, public_files, allow_removed_joins=
                  f"allow_removed_joins includes joins that were not removed: {sorted(pre_stale)}")
 
         unchanged = prior == files["current.json"]
+        cand_sha = None
+        if profile.get("deriveJoins") is True:
+            cand_manifest = parse_json(files[candidate["federation"]["url"].removeprefix(base)])
+            cand_derivation = cand_manifest.get("derivation")
+            cand_sha = cand_derivation["candidateSha256"] if isinstance(cand_derivation, dict) else None
+            if not unchanged:
+                same_members = (
+                    set(previous["catalogs"]) == set(cand_manifest["catalogs"])
+                    and all(
+                        all(
+                            previous["catalogs"][name].get(k) == cand_manifest["catalogs"][name].get(k)
+                            for k in ("id", "url", "lockSha256", "catalogSha256", "releaseId")
+                        )
+                        for name in previous["catalogs"]
+                    )
+                )
+                has_live_external = any(n.get("access") == "live_external" for n in graph["nodes"])
+                if (
+                    same_members
+                    and not has_live_external
+                    and cand_derivation is not None
+                    and previous.get("derivation") == cand_derivation
+                ):
+                    extra_derived = [
+                        e for e in graph["edges"] if e.get("origin") == "derived" and e["id"] not in old_joins
+                    ]
+                    if extra_derived:
+                        skip_pinned = {
+                            **pinned,
+                            "excludeDerived": [
+                                *pinned.get("excludeDerived", ()),
+                                *_pair_exclusions_for(extra_derived, graph),
+                            ],
+                        }
+                        skip_files = build_federation(skip_pinned, peers, derivation_candidate_sha256=cand_sha)
+                        if skip_files["current.json"] == prior:
+                            pinned = skip_pinned
+                            files = skip_files
+                            candidate = parse_json(files["current.json"])
+                            graph = parse_json(next(v for k, v in files.items() if k.endswith("/record-graph.json")))
+                            joins = _joins(graph)
+                            unchanged = True
+
+        initial_derived = {e["id"] for e in graph["edges"] if e.get("origin") == "derived"}
         records = None if unchanged else probe_records(graph, profile, public_files)
         if records and records.get("droppedDerived"):
+            edges_by_id = {e["id"]: e for e in graph["edges"]}
+            dropped_edges = [edges_by_id[iri] for iri in sorted(records["droppedDerived"]) if iri in edges_by_id]
             pinned = {
                 **pinned,
-                "excludeDerived": [*pinned.get("excludeDerived", ()), *sorted(records["droppedDerived"])],
+                "excludeDerived": [*pinned.get("excludeDerived", ()), *_pair_exclusions_for(dropped_edges, graph)],
             }
-            files = build_federation(pinned, peers)
+            files = build_federation(pinned, peers, derivation_candidate_sha256=cand_sha)
             candidate = parse_json(files["current.json"])
             graph = parse_json(next(v for k, v in files.items() if k.endswith("/record-graph.json")))
             joins = _joins(graph)
             unchanged = prior == files["current.json"]
+
+        if records is not None:
+            probed_links = set(records["links"])
+            final_nodes = graph["nodes"]
+            final_derived = {e["id"] for e in graph["edges"] if e.get("origin") == "derived"}
+            expected_derived = initial_derived - set(records.get("droppedDerived", ()))
+            _require(
+                final_derived == expected_derived,
+                f"Final derived edge set diverged from probed set: {sorted(final_derived ^ expected_derived)}",
+            )
+            final_checked = {
+                e["id"]
+                for e in graph["edges"]
+                if e["origin"] in ("federation", "derived")
+                or final_nodes[e["source"]["node"]]["catalogId"] != final_nodes[e["target"]["node"]]["catalogId"]
+            }
+            _require(
+                final_checked <= probed_links,
+                f"Unprobed cross-catalog or federation edges present after rebuild: {sorted(final_checked - probed_links)}",
+            )
 
         # Complete monotonicity check against the final graph (including derived edges).
         removed = [k for k in old_joins if k not in joins]

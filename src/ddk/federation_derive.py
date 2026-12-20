@@ -10,6 +10,26 @@ def _require(condition, message):
         raise ValueError(message)
 
 
+def _require_trimmed_str(value, message):
+    _require(isinstance(value, str) and bool(value) and value == value.strip(), message)
+    return value
+
+
+def _parse_endpoint_dict(item, label, *, require_field=False):
+    _require(isinstance(item, dict), f"{label} must be an object")
+    keys = set(item)
+    if require_field:
+        _require(keys == {"catalog", "dataset", "field"}, f"{label} must have keys {{catalog, dataset, field}}")
+    else:
+        _require(
+            keys in ({"catalog", "dataset"}, {"catalog", "dataset", "field"}),
+            f"{label} must have keys {{catalog, dataset}} or {{catalog, dataset, field}}",
+        )
+    for v in item.values():
+        _require_trimmed_str(v, f"{label} values must be non-empty strings without leading or trailing whitespace")
+    return (item["catalog"], item["dataset"], item["field"]) if "field" in item else (item["catalog"], item["dataset"])
+
+
 def parse_derivation_config(profile):
     """Validate opt-in join derivation settings on a federation profile."""
     derive = profile.get("deriveJoins", False)
@@ -18,55 +38,132 @@ def parse_derivation_config(profile):
     allowed_concepts = None
     if "derivedConcepts" in profile:
         raw_concepts = profile["derivedConcepts"]
-        _require(
-            isinstance(raw_concepts, list)
-            and all(isinstance(c, str) and bool(c.strip()) for c in raw_concepts),
-            "derivedConcepts must be a list of non-empty concept IRI strings",
-        )
+        _require(isinstance(raw_concepts, list), "derivedConcepts must be a list of concept IRI strings")
+        for c in raw_concepts:
+            _require_trimmed_str(
+                c, "derivedConcepts entries must be non-empty strings without leading or trailing whitespace"
+            )
         allowed_concepts = set(raw_concepts)
+
+    allowed_anchor_datasets = None
+    allowed_anchor_fields = None
+    if "derivedAnchors" in profile:
+        raw_anchors = profile["derivedAnchors"]
+        _require(isinstance(raw_anchors, list), "derivedAnchors must be a list of endpoint objects")
+        allowed_anchor_datasets = set()
+        allowed_anchor_fields = set()
+        for item in raw_anchors:
+            parsed = _parse_endpoint_dict(item, "derivedAnchors entry")
+            if len(parsed) == 3:
+                allowed_anchor_fields.add(parsed)
+            else:
+                allowed_anchor_datasets.add(parsed)
 
     excluded_strings = set()
     excluded_datasets = set()
     excluded_fields = set()
+    excluded_pairs = set()
     if "excludeDerived" in profile:
         raw_excludes = profile["excludeDerived"]
         _require(isinstance(raw_excludes, list), "excludeDerived must be a list")
         for item in raw_excludes:
             if isinstance(item, str):
-                _require(bool(item.strip()), "excludeDerived string entries must be non-empty")
+                _require_trimmed_str(
+                    item, "excludeDerived string entries must be non-empty without leading or trailing whitespace"
+                )
                 excluded_strings.add(item)
             elif isinstance(item, dict):
                 keys = set(item)
-                _require(
-                    keys in ({"catalog", "dataset"}, {"catalog", "dataset", "field"}),
-                    "excludeDerived object must have keys {catalog, dataset} or {catalog, dataset, field}",
-                )
-                _require(
-                    all(isinstance(v, str) and bool(v.strip()) for v in item.values()),
-                    "excludeDerived object values must be non-empty strings",
-                )
-                if "field" in item:
-                    excluded_fields.add((item["catalog"], item["dataset"], item["field"]))
+                if keys == {"source", "target"}:
+                    src = _parse_endpoint_dict(item["source"], "excludeDerived pair source", require_field=True)
+                    tgt = _parse_endpoint_dict(item["target"], "excludeDerived pair target", require_field=True)
+                    _require(src != tgt, "excludeDerived pair source and target must differ")
+                    excluded_pairs.add((src, tgt))
                 else:
-                    excluded_datasets.add((item["catalog"], item["dataset"]))
+                    parsed = _parse_endpoint_dict(item, "excludeDerived object")
+                    if len(parsed) == 3:
+                        excluded_fields.add(parsed)
+                    else:
+                        excluded_datasets.add(parsed)
             else:
                 _require(False, "excludeDerived entries must be non-empty strings or endpoint objects")
 
-    return derive, allowed_concepts, excluded_strings, excluded_datasets, excluded_fields
+    return (
+        derive,
+        allowed_concepts,
+        allowed_anchor_datasets,
+        allowed_anchor_fields,
+        excluded_strings,
+        excluded_datasets,
+        excluded_fields,
+        excluded_pairs,
+    )
+
+
+def _dataset_property_names(catalog, canonical_alias):
+    definitions = (
+        (catalog.get("extensions") or {})
+        .get("urn:ddk:catalog:assembly", {})
+        .get("datasetDefinitions", {})
+    )
+    props = (definitions.get(canonical_alias) or {}).get("properties", ())
+    return {p["name"] for p in props if isinstance(p, dict) and isinstance(p.get("name"), str)}
+
+
+def _resolve_validated_ref(catalog_name, dataset_ref, field_name, catalogs, index, known_catalogs, label, *, require_indexed=False):
+    """Fail-closed validation of a {catalog, dataset[, field]} reference against registered catalogs."""
+    _require(catalog_name in known_catalogs, f"Unknown catalog '{catalog_name}' in {label}")
+    if catalog_name not in catalogs:
+        # Allowed only when resolving a partial peer subset (e.g., indexed_join for one link).
+        return None
+    resolved = index.get((catalog_name, dataset_ref))
+    if resolved is not None:
+        node, grants = resolved
+        canonical_alias = node["alias"]
+        if field_name is not None:
+            valid_fields = set(grants) if require_indexed else (set(grants) | _dataset_property_names(catalogs[catalog_name], canonical_alias))
+            _require(
+                field_name in valid_fields,
+                f"Unknown field '{field_name}' on {catalog_name}.{canonical_alias} in {label}",
+            )
+        return (catalog_name, canonical_alias, field_name) if field_name is not None else (catalog_name, canonical_alias)
+
+    _require(not require_indexed, f"Dataset '{dataset_ref}' in catalog '{catalog_name}' is not an indexed public dataset in {label}")
+    matched_ds = next(
+        (
+            ds
+            for ds in catalogs[catalog_name].get("datasets", ())
+            if isinstance(ds, dict) and (ds.get("alias") == dataset_ref or ds.get("id") == dataset_ref)
+        ),
+        None,
+    )
+    _require(matched_ds is not None, f"Unknown dataset '{dataset_ref}' in catalog '{catalog_name}' in {label}")
+    canonical_alias = matched_ds["alias"]
+    if field_name is not None:
+        valid_fields = _dataset_property_names(catalogs[catalog_name], canonical_alias)
+        _require(
+            field_name in valid_fields,
+            f"Unknown field '{field_name}' on {catalog_name}.{canonical_alias} in {label}",
+        )
+        return (catalog_name, canonical_alias, field_name)
+    return (catalog_name, canonical_alias)
 
 
 def _single_column_anchors(catalogs, index):
-    """Collect (catalog_name, canonical_dataset_alias, field_name) single-column primary key anchors."""
+    """Collect (catalog_name, canonical_dataset_alias, field_name) single-column non-virtual dataset_version PK anchors."""
     anchors = set()
     for catalog_name, catalog in catalogs.items():
         for entry in catalog.get("identities", ()):
             if not isinstance(entry, dict) or entry.get("kind") != "key":
                 continue
+            scope = entry.get("scope")
+            if scope is not None and scope != "dataset_version":
+                continue
             fields = entry.get("fields", ())
             if not isinstance(fields, list) or len(fields) != 1:
                 continue
             first = fields[0]
-            if not isinstance(first, dict):
+            if not isinstance(first, dict) or first.get("virtual"):
                 continue
             path = first.get("path", ())
             if not isinstance(path, list) or len(path) != 1:
@@ -96,7 +193,7 @@ def _candidate_columns(catalogs, index, allowed_concepts):
             if not isinstance(row, dict) or row.get("conceptKind") != "identifier":
                 continue
             concept = row.get("concept")
-            if not isinstance(concept, str) or not concept.strip():
+            if not isinstance(concept, str) or not concept or concept != concept.strip():
                 continue
             if allowed_concepts is not None and concept not in allowed_concepts:
                 continue
@@ -125,13 +222,11 @@ def _candidate_columns(catalogs, index, allowed_concepts):
     return candidates
 
 
-def _existing_unconditional_pairs(nodes, edges):
-    """Unordered endpoint pairs already connected by cross-catalog single-field edges with no when clause."""
+def _existing_endpoint_pairs(nodes, edges):
+    """Unordered endpoint pairs already connected by ANY cross-catalog single-field edge (with or without when)."""
     pairs = set()
     for edge in edges:
         src, tgt = edge["source"], edge["target"]
-        if "when" in src or "when" in tgt:
-            continue
         if len(src["fields"]) != 1 or len(tgt["fields"]) != 1:
             continue
         src_node, tgt_node = nodes[src["node"]], nodes[tgt["node"]]
@@ -152,22 +247,66 @@ def derived_edge_id(concept, left, right):
 
 def derive_cross_catalog_joins(catalogs, index, existing_nodes, existing_edges, profile):
     """Derive opt-in anchor-bridged cross-catalog joins with strict precedence and opt-outs."""
-    derive, allowed_concepts, excluded_strings, raw_excluded_datasets, raw_excluded_fields = (
-        parse_derivation_config(profile)
-    )
+    (
+        derive,
+        allowed_concepts,
+        raw_anchor_datasets,
+        raw_anchor_fields,
+        excluded_strings,
+        raw_excluded_datasets,
+        raw_excluded_fields,
+        raw_excluded_pairs,
+    ) = parse_derivation_config(profile)
+
+    known_catalogs = set(catalogs) | set(profile.get("catalogs", ()))
+
+    # Validate explicit endpoint references fail-closed even when deriveJoins is False.
+    allowed_anchor_datasets = None
+    allowed_anchor_fields = None
+    if raw_anchor_datasets is not None:
+        allowed_anchor_datasets = set()
+        allowed_anchor_fields = set()
+        for c, d in raw_anchor_datasets:
+            ref = _resolve_validated_ref(c, d, None, catalogs, index, known_catalogs, "derivedAnchors", require_indexed=True)
+            if ref is not None:
+                allowed_anchor_datasets.add(ref)
+        for c, d, f in raw_anchor_fields:
+            ref = _resolve_validated_ref(c, d, f, catalogs, index, known_catalogs, "derivedAnchors", require_indexed=True)
+            if ref is not None:
+                allowed_anchor_fields.add(ref)
+
+    excluded_datasets = set()
+    for c, d in raw_excluded_datasets:
+        ref = _resolve_validated_ref(c, d, None, catalogs, index, known_catalogs, "excludeDerived")
+        if ref is not None:
+            excluded_datasets.add(ref)
+
+    excluded_fields = set()
+    for c, d, f in raw_excluded_fields:
+        ref = _resolve_validated_ref(c, d, f, catalogs, index, known_catalogs, "excludeDerived")
+        if ref is not None:
+            excluded_fields.add(ref)
+
+    excluded_pairs = set()
+    for (sc, sd, sf), (tc, td, tf) in raw_excluded_pairs:
+        sref = _resolve_validated_ref(sc, sd, sf, catalogs, index, known_catalogs, "excludeDerived pair source")
+        tref = _resolve_validated_ref(tc, td, tf, catalogs, index, known_catalogs, "excludeDerived pair target")
+        if sref is not None and tref is not None:
+            excluded_pairs.add(tuple(sorted((sref, tref))))
+
     if not derive:
         return []
 
-    def canonical_dataset(catalog_name, dataset_ref):
-        resolved = index.get((catalog_name, dataset_ref))
-        return resolved[0]["alias"] if resolved else dataset_ref
-
-    excluded_datasets = {(c, canonical_dataset(c, d)) for c, d in raw_excluded_datasets}
-    excluded_fields = {(c, canonical_dataset(c, d), f) for c, d, f in raw_excluded_fields}
-
     anchors = _single_column_anchors(catalogs, index)
+    if allowed_anchor_datasets is not None:
+        anchors = {
+            ep
+            for ep in anchors
+            if (ep[0], ep[1]) in allowed_anchor_datasets or ep in allowed_anchor_fields
+        }
+
     candidates = _candidate_columns(catalogs, index, allowed_concepts)
-    suppressed_pairs = _existing_unconditional_pairs(existing_nodes, existing_edges)
+    suppressed_pairs = _existing_endpoint_pairs(existing_nodes, existing_edges) | excluded_pairs
 
     derived = []
     for (concept, _logical_type) in sorted(candidates):
@@ -197,6 +336,8 @@ def derive_cross_catalog_joins(catalogs, index, existing_nodes, existing_edges, 
                             continue
                         edge_id = derived_edge_id(concept, left, right)
                         if edge_id in excluded_strings:
+                            # Never allow another concept on the same column pair to resurrect an excluded edge.
+                            suppressed_pairs.add(pair)
                             continue
                         if (
                             (left[0], left[1]) in excluded_datasets

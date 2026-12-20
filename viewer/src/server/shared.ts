@@ -371,8 +371,13 @@ export function ontologyResultBudget<T>(result: T): T {
 }
 const ONTOLOGY_WORK_STEPS = 1_000_000;
 const ONTOLOGY_SHARD_CONCURRENCY = 4;
+export const MAX_ONTOLOGY_SHARDS_PER_REQUEST = 32;
 const ontologyBuildCache = new WeakMap<object, { key: string; ontology: CrossStackOntology }>();
 const slicedFullOntologyCache = new WeakMap<FederationOntologyLoader, CrossStackOntology>();
+
+function stringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
 
 export async function loadCrossStackOntologyData(
   store: {
@@ -439,7 +444,7 @@ export async function loadCrossStackOntologyData(
     const loader = store.ontologySlices?.();
     if (loader) {
       const index = await beforeDeadline(() => loader.loadIndex(signal));
-      const baseCatalogs = index.catalogs.map(({ slices: _slices, ...cat }) => cat);
+      const baseCatalogs = index.catalogs;
       const indexOntology: CrossStackOntology = {
         catalogs: baseCatalogs,
         imports: index.imports,
@@ -483,12 +488,19 @@ export async function loadCrossStackOntologyData(
         neededShardSet.add(entry.shard);
       }
       const neededShardIds = [...neededShardSet];
+      if (neededShardIds.length > MAX_ONTOLOGY_SHARDS_PER_REQUEST) {
+        fail(
+          'result_budget',
+          `Ontology query requires ${neededShardIds.length} shards (limit ${MAX_ONTOLOGY_SHARDS_PER_REQUEST}). Filter by catalog or concept.`,
+          413,
+        );
+      }
       let plannedShardBytes = 0;
       for (const shardId of neededShardIds) {
         const ref = index.shards[shardId];
         if (!ref) fail('invalid_federation', 'The ontology index references an unknown shard.', 409);
         plannedShardBytes += ref.size;
-        if (plannedShardBytes > LIMITS.fileBytes) {
+        if (plannedShardBytes > ONTOLOGY_WORK_BYTES) {
           fail(
             'result_budget',
             'Ontology shards exceed their cumulative byte budget. Filter by catalog or concept.',
@@ -497,16 +509,21 @@ export async function loadCrossStackOntologyData(
         }
       }
 
-      const hydratedByUri = new Map<string, CrossStackConcept>();
+      const hydratedByUri = new Map<string, { concept: CrossStackConcept; shardId: string }>();
       for (let i = 0; i < neededShardIds.length; i += ONTOLOGY_SHARD_CONCURRENCY) {
         const batch = neededShardIds.slice(i, i + ONTOLOGY_SHARD_CONCURRENCY);
         const slices = await beforeDeadline(() =>
           Promise.all(batch.map((shardId) => loader.loadShard(shardId, signal))),
         );
-        for (const slice of slices) {
+        for (let b = 0; b < slices.length; b++) {
+          const shardId = batch[b]!;
+          const slice = slices[b]!;
           for (const concept of slice.concepts) {
             checkWork();
-            hydratedByUri.set(concept.concept, concept);
+            if (hydratedByUri.has(concept.concept)) {
+              fail('invalid_federation', 'Duplicate concept URI across ontology shards.', 409);
+            }
+            hydratedByUri.set(concept.concept, { concept, shardId });
           }
         }
       }
@@ -514,12 +531,20 @@ export async function loadCrossStackOntologyData(
       const fullConcepts: CrossStackConcept[] = [];
       for (const c of preFiltered.concepts) {
         checkWork();
-        const full = hydratedByUri.get(c.concept);
+        const hydrated = hydratedByUri.get(c.concept);
         const indexEntry = indexByUri.get(c.concept)!;
-        if (!full || full.occurrences.length !== indexEntry.occurrenceCount) {
+        if (
+          !hydrated ||
+          hydrated.shardId !== indexEntry.shard ||
+          hydrated.concept.occurrences.length !== indexEntry.occurrenceCount ||
+          hydrated.concept.sharedAcrossCatalogs !== indexEntry.sharedAcrossCatalogs ||
+          hydrated.concept.conceptKind !== indexEntry.conceptKind ||
+          !stringArraysEqual(hydrated.concept.catalogIds, indexEntry.catalogIds) ||
+          !stringArraysEqual(hydrated.concept.exactMatch, indexEntry.exactMatch)
+        ) {
           fail('invalid_federation', 'Ontology shard contents disagree with the verified index.', 409);
         }
-        fullConcepts.push(full);
+        fullConcepts.push(hydrated.concept);
       }
       const assembled: CrossStackOntology = {
         catalogs: baseCatalogs,
@@ -534,10 +559,10 @@ export async function loadCrossStackOntologyData(
           importCount: index.imports.length,
         },
       };
-      if (isUnfiltered) {
-        slicedFullOntologyCache.set(loader, assembled);
-      }
       const result = ontologyResultBudget(filterCrossStackOntology(assembled, filters, checkWork));
+      if (isUnfiltered) {
+        slicedFullOntologyCache.set(loader, result);
+      }
       checkDeadline();
       return { allFailed: false, result, unavailable: [] };
     }
@@ -615,6 +640,13 @@ export async function loadCrossStackOntologyData(
             concepts: filtered.concepts.map((c) => ({
               ...c,
               occurrenceCount: c.occurrences.length,
+              registrationIds: [
+                ...new Set(
+                  c.occurrences
+                    .filter((o) => o.resolved && o.registrationId)
+                    .map((o) => o.registrationId!),
+                ),
+              ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
               occurrences: [],
             })),
           }

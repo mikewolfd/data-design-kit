@@ -184,11 +184,23 @@ def resolve_joins(profile, peers, relationship=None):
     """Resolve an existing relationship by ID or prepare all supplemental declarations."""
     _require(isinstance(profile, dict) and isinstance(profile.get("catalogs"), dict), "Expected a federation profile")
     try:
-        links = [link for link in profile.get("relationships", ()) if not relationship or link["id"] == relationship]
+        links = [
+            link
+            for link in profile.get("relationships", ())
+            if (
+                not relationship
+                or link["id"] == relationship
+                or (
+                    profile.get("deriveJoins") is True
+                    and link["source"]["catalog"] in peers
+                    and link["target"]["catalog"] in peers
+                )
+            )
+        ]
         catalogs, members, tables = _catalog_index(profile["catalogs"], peers)
         reviews = {owner: {peer: ids for peer, ids in targets.items() if peer in peers}
                    for owner, targets in profile.get("federatedImports", {}).items() if owner in peers}
-        graph = _graph(catalogs, members, tables, links, reviews)
+        graph = _graph(catalogs, members, tables, links, reviews, profile=profile if relationship else None)
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError("Invalid federation profile or catalog") from exc
     if relationship:

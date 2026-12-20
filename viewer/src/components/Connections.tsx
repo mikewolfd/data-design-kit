@@ -788,12 +788,14 @@ export function Connections({
     setCrossOntology(undefined);
     if (!active || (!conceptUris.length && !hasImports)) return;
     const abort = new AbortController();
-    const url =
-      conceptUris.length === 0
-        ? '/api/ontology?view=index'
-        : conceptUris.length <= 64
-          ? `/api/ontology?${new URLSearchParams({ concepts: conceptUris.join(',') })}`
-          : '/api/ontology';
+    let url = '/api/ontology';
+    if (conceptUris.length === 0) {
+      url = '/api/ontology?view=index';
+    } else if (conceptUris.length <= 64) {
+      const params = new URLSearchParams();
+      for (const uri of conceptUris) params.append('concepts', uri);
+      url = `/api/ontology?${params}`;
+    }
     request<CrossStackOntology>(url, abort.signal)
       .then((res) => {
         if (!abort.signal.aborted) setCrossOntology(res);

@@ -109,9 +109,17 @@
         "type": "object",
         "properties": {
           "concept": { "type": "string", "description": "Filter by concept URI, definition, or SKOS match substring." },
+          "concepts": {
+            "type": "array",
+            "items": { "type": "string" },
+            "minItems": 1,
+            "maxItems": 64,
+            "description": "Filter by exact concept URIs or SKOS exactMatch URIs (up to 64)."
+          },
           "catalogId": { "type": "string", "description": "Filter to concepts appearing in this catalogId." },
           "kind": { "type": "string", "enum": ["identifier", "attribute"], "description": "Filter by conceptKind." },
-          "sharedOnly": { "type": "boolean", "description": "Only return concepts appearing in more than one catalog." }
+          "sharedOnly": { "type": "boolean", "description": "Only return concepts appearing in more than one catalog." },
+          "view": { "type": "string", "enum": ["index"], "description": "Set to 'index' for the lightweight ontology index without column occurrences." }
         },
         "additionalProperties": false
       }

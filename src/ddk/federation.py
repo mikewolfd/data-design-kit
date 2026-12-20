@@ -3,6 +3,7 @@
 from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
 from urllib.parse import unquote, urljoin, urlsplit
 
@@ -293,7 +294,7 @@ def _parquet(node, location=_https):
     return "read_parquet([" + paths + "]" + options + ")"
 
 
-def _query(graph, steps, seed, label, *, tables=None, bind_key=False):
+def _query(graph, steps, seed, label, *, tables=None, bind_key=False, non_blank_indices=()):
     def column(i, name):
         return f"t{i}.{_name(name)}"
 
@@ -312,6 +313,9 @@ def _query(graph, steps, seed, label, *, tables=None, bind_key=False):
         for j, (a, b) in enumerate(zip(left["fields"], right["fields"])):
             x, y = column(i, a), column(i + 1, b)
             on.append(f"{x} {op} {y}")
+            if j in non_blank_indices:
+                on.append(f"trim({x}) <> ''")
+                on.append(f"trim({y}) <> ''")
             columns.extend([f"{x} AS from_{i+1}_{j+1}", f"{y} AS to_{i+1}_{j+1}"])
         for n, side in ((i, left), (i + 1, right)):
             for test in _clauses(side.get("when", {"all": []})):
@@ -430,10 +434,10 @@ def _discovery(base, title, members, graph, ref):
     }
 
 
-def build_federation(profile, peers):
+def build_federation(profile, peers, *, derivation_candidate_sha256=None):
     """Return the exact relative keys and bytes to stage. No data reads or network access."""
     try:
-        return _build(profile, peers)
+        return _build(profile, peers, derivation_candidate_sha256=derivation_candidate_sha256)
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError(f"Invalid federation profile or catalog: {exc}") from exc
 
@@ -462,7 +466,7 @@ def _catalog_index(specs, peers):
     return catalogs, members, index
 
 
-def _build(profile, peers):
+def _build(profile, peers, *, derivation_candidate_sha256=None):
     base = _https(profile["id"])
     _require(base.endswith("/") and isinstance(profile["title"], str) and profile["title"], "Need title and base URL ending in /")
     specs = profile["catalogs"]
@@ -491,6 +495,20 @@ def _build(profile, peers):
                  "queries records along example.path. matching_rows counts joined combinations per key tuple. "
                  "Review SQL before running it.",
     }
+    if profile.get("deriveJoins") is True:
+        if derivation_candidate_sha256 is not None:
+            _require(
+                isinstance(derivation_candidate_sha256, str)
+                and bool(re.fullmatch("[0-9a-f]{64}", derivation_candidate_sha256)),
+                "Invalid derivation_candidate_sha256",
+            )
+            cand_sha = derivation_candidate_sha256
+        else:
+            derived_ids = sorted(e["id"] for e in graph["edges"] if e.get("origin") == "derived")
+            cand_sha = sha256(_bytes(derived_ids)).hexdigest()
+        federation["derivation"] = {"candidateSha256": cand_sha}
+    else:
+        _require(derivation_candidate_sha256 is None, "derivation_candidate_sha256 requires deriveJoins=True")
     if "example" in profile:
         example = profile["example"]
         _require(set(example) == {"description", "path", "start", "end"}

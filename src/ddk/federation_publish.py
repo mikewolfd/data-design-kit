@@ -54,13 +54,23 @@ def _publish_files(base, files, *, storage, expected_pointer, read_public, befor
         if path == "current.json":
             continue
         url = base + path
+        obj_key = _key(url)
         content_type = "application/json" if path.endswith(".json") else "text/plain; charset=utf-8"
-        try:
-            storage.put_bytes(_key(url), data, content_type=content_type, if_none_match=True)
-        except CatalogError as exc:
-            if exc.code != "CATALOG-REMOTE-CONFLICT":
-                raise
-        _require(storage.get_bytes(_key(url)) == data and read_public(url) == data,
+        already_present = False
+        if path.startswith("objects/"):
+            try:
+                head = storage.head_object(obj_key)
+                already_present = head.get("size") == len(data)
+            except CatalogError as exc:
+                if exc.code != "CATALOG-OBJECT-MISSING":
+                    raise
+        if not already_present:
+            try:
+                storage.put_bytes(obj_key, data, content_type=content_type, if_none_match=True)
+            except CatalogError as exc:
+                if exc.code != "CATALOG-REMOTE-CONFLICT":
+                    raise
+        _require(storage.get_bytes(obj_key) == data and read_public(url) == data,
                  f"Immutable object readback failed for {path}")
     if before_select:
         before_select()

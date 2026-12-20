@@ -6,6 +6,7 @@ import type {
   CrossStackConcept,
   CrossStackConceptOccurrence,
   CrossStackOntology,
+  CrossStackViewerLink,
   ImportedCatalogLink,
   ViewerLinkEndpoint,
 } from '../lib/ontology';
@@ -30,20 +31,17 @@ type ValidatedAssetRef = OntologyAssetRef & {
   objectKey: string;
 };
 
-export type VerifiedOntologyIndexCatalog = CrossStackOntology['catalogs'][number] & {
-  slices: OntologyAssetRef[];
-};
-
 export type VerifiedOntologyIndexConcept = Omit<CrossStackConcept, 'occurrences'> & {
   occurrenceCount: number;
+  registrationIds: string[];
   shard: string;
 };
 
 export type VerifiedOntologyIndex = {
   schema_version: 'ddk-federation-ontology-index-v1';
-  catalogs: VerifiedOntologyIndexCatalog[];
+  catalogs: CrossStackOntology['catalogs'];
   imports: ImportedCatalogLink[];
-  viewerLinks?: CrossStackOntology['viewerLinks'];
+  viewerLinks?: CrossStackViewerLink[];
   summary: CrossStackOntology['summary'];
   shards: Record<string, OntologyAssetRef>;
   concepts: VerifiedOntologyIndexConcept[];
@@ -51,8 +49,7 @@ export type VerifiedOntologyIndex = {
 
 export type VerifiedOntologySlice = {
   schema_version: 'ddk-federation-ontology-slice-v1';
-  kind: 'concepts' | 'catalog';
-  catalogId?: string;
+  kind: 'concepts';
   concepts: CrossStackConcept[];
 };
 
@@ -61,11 +58,6 @@ export type FederationOntologyLoader = {
   readonly indexRef: OntologyAssetRef;
   loadIndex(signal?: AbortSignal): Promise<VerifiedOntologyIndex>;
   loadShard(shardId: string, signal?: AbortSignal): Promise<VerifiedOntologySlice>;
-  loadCatalogSlice(
-    catalogId: string,
-    sliceIndex: number,
-    signal?: AbortSignal,
-  ): Promise<VerifiedOntologySlice>;
 };
 
 export type Selection = {
@@ -80,6 +72,8 @@ const shardIdRe = /^concepts-\d{3,}$/;
 const safeRegRe = /^[A-Za-z0-9._-]+$/;
 const base = new URL('.', federation.url);
 const MAX_INDEX_CONCEPTS = LIMITS.files * 16;
+const MAX_SLICE_OCCURRENCES = 65_536;
+export const MAX_SHARD_CACHE_BYTES = 4 * 1024 * 1024;
 const strings = (v: unknown): v is string[] =>
   Array.isArray(v) && v.every((field) => typeof field === 'string' && field.length > 0);
 const nonEmptyString = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
@@ -109,47 +103,32 @@ function validateAssetRef(ref: any, folder: string, file: string): ValidatedAsse
   };
 }
 
-function parseJsonBytes(bytes: Uint8Array): any {
-  return parseMetadata(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-}
-
-async function awaitWithCallerSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (!signal) return await promise;
-  if (signal.aborted) {
-    promise.catch(() => {});
-    signal.throwIfAborted();
-  }
-  let onAbort: (() => void) | undefined;
+function parseFederationJsonBytes(bytes: Uint8Array): any {
   try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_resolve, reject) => {
-        onAbort = () => {
-          promise.catch(() => {});
-          reject(signal.reason);
-        };
-        signal.addEventListener('abort', onAbort, { once: true });
-      }),
-    ]);
-  } finally {
-    if (onAbort) signal.removeEventListener('abort', onAbort);
+    return parseMetadata(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  } catch {
+    fail('invalid_federation', 'The public federation failed verification.', 409);
   }
 }
 
-function validateViewerEndpoint(raw: any): ViewerLinkEndpoint {
+function validateViewerEndpoint(raw: any, members: ReadonlyMap<string, Member>): ViewerLinkEndpoint {
   requireValid(
     isObject(raw) &&
       nonEmptyString(raw.catalogId) &&
       typeof raw.catalogSha256 === 'string' &&
       digest.test(raw.catalogSha256) &&
       nonEmptyString(raw.dataset) &&
-      typeof raw.title === 'string',
+      typeof raw.title === 'string' &&
+      (raw.fields === undefined || (strings(raw.fields) && raw.fields.length > 0)),
   );
+  const member = members.get(raw.catalogId);
+  requireValid(member && member.catalogSha256 === raw.catalogSha256);
   return {
     catalogId: raw.catalogId,
     catalogSha256: raw.catalogSha256,
     dataset: raw.dataset,
     title: raw.title,
+    ...(raw.fields !== undefined ? { fields: raw.fields } : {}),
   };
 }
 
@@ -176,8 +155,8 @@ function validateOccurrence(raw: any): CrossStackConceptOccurrence {
       (raw.datasetId === undefined || nonEmptyString(raw.datasetId)) &&
       (raw.datasetTitle === undefined || typeof raw.datasetTitle === 'string') &&
       (raw.layer === undefined || (typeof raw.layer === 'string' && isLayerId(raw.layer))) &&
-      (raw.lockSha256 === undefined || nonEmptyString(raw.lockSha256)) &&
-      (raw.catalogSha256 === undefined || nonEmptyString(raw.catalogSha256)),
+      (raw.lockSha256 === undefined || (typeof raw.lockSha256 === 'string' && digest.test(raw.lockSha256))) &&
+      (raw.catalogSha256 === undefined || (typeof raw.catalogSha256 === 'string' && digest.test(raw.catalogSha256))),
   );
   const path = validateFieldPath(raw.path);
   return {
@@ -233,212 +212,206 @@ function createOntologyLoader(
   store: ObjectByteStorePort,
   federationDigest: string,
   indexRef: ValidatedAssetRef,
+  members: ReadonlyMap<string, Member>,
 ): FederationOntologyLoader {
+  // Cache ONLY completed, verified plain JS objects — never share unresolved fetch/AbortSignal
+  // promises across concurrent Worker requests (Cloudflare IoContext isolation).
   let cachedIndex:
     | {
         index: VerifiedOntologyIndex;
         shardRefs: Map<string, ValidatedAssetRef>;
-        catalogSliceRefs: Map<string, ValidatedAssetRef[]>;
       }
     | undefined;
-  let inflightIndex:
-    | Promise<{
-        index: VerifiedOntologyIndex;
-        shardRefs: Map<string, ValidatedAssetRef>;
-        catalogSliceRefs: Map<string, ValidatedAssetRef[]>;
-      }>
-    | undefined;
-  const shardCache = new Map<string, VerifiedOntologySlice>();
-  const inflightShards = new Map<string, Promise<VerifiedOntologySlice>>();
-  const catalogSliceCache = new Map<string, VerifiedOntologySlice>();
-  const inflightCatalogSlices = new Map<string, Promise<VerifiedOntologySlice>>();
+  const shardCache = new Map<string, { slice: VerifiedOntologySlice; bytes: number }>();
+  let shardCacheBytes = 0;
 
-  async function fetchVerifiedObject(ref: ValidatedAssetRef): Promise<any> {
-    const signal = AbortSignal.timeout(ONTOLOGY_LOAD_DEADLINE_MS);
-    const bytes = await store.getBytes(ref.objectKey, { maxBytes: ref.size, signal });
+  async function fetchVerifiedObject(ref: ValidatedAssetRef, signal?: AbortSignal): Promise<any> {
+    signal?.throwIfAborted();
+    const timeout = AbortSignal.timeout(ONTOLOGY_LOAD_DEADLINE_MS);
+    const effectiveSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const bytes = await store.getBytes(ref.objectKey, {
+      maxBytes: ref.size,
+      signal: effectiveSignal,
+    });
     requireValid(bytes.byteLength === ref.size && (await sha256HexWeb(bytes)) === ref.sha256);
-    return parseJsonBytes(bytes);
+    return parseFederationJsonBytes(bytes);
   }
 
-  async function loadIndexInternal() {
+  async function loadIndexInternal(signal?: AbortSignal) {
     if (cachedIndex) return cachedIndex;
-    if (!inflightIndex) {
-      inflightIndex = (async () => {
-        const raw = await fetchVerifiedObject(indexRef);
-        requireValid(
-          isObject(raw) &&
-            raw.schema_version === 'ddk-federation-ontology-index-v1' &&
-            Array.isArray(raw.catalogs) &&
-            raw.catalogs.length <= LIMITS.catalogs &&
-            Array.isArray(raw.imports) &&
-            raw.imports.length <= LIMITS.files &&
-            isObject(raw.summary) &&
-            isObject(raw.shards) &&
-            Array.isArray(raw.concepts) &&
-            raw.concepts.length <= MAX_INDEX_CONCEPTS,
-        );
-
-        const shardRefs = new Map<string, ValidatedAssetRef>();
-        const shardsOut: Record<string, OntologyAssetRef> = {};
-        const shardEntries = Object.entries(raw.shards);
-        requireValid(shardEntries.length <= LIMITS.files);
-        for (const [shardId, rawRef] of shardEntries) {
-          requireValid(shardIdRe.test(shardId));
-          const validated = validateAssetRef(rawRef, 'objects', `ontology-${shardId}.json`);
-          shardRefs.set(shardId, validated);
-          shardsOut[shardId] = {
-            url: validated.url,
-            sha256: validated.sha256,
-            size: validated.size,
-          };
-        }
-
-        const catalogSliceRefs = new Map<string, ValidatedAssetRef[]>();
-        const catalogsOut: VerifiedOntologyIndexCatalog[] = [];
-        for (const rawCat of raw.catalogs) {
-          requireValid(
-            isObject(rawCat) &&
-              nonEmptyString(rawCat.id) &&
-              safeRegRe.test(rawCat.id) &&
-              rawCat.id !== '.' &&
-              rawCat.id !== '..' &&
-              nonEmptyString(rawCat.catalogId) &&
-              typeof rawCat.title === 'string' &&
-              (rawCat.audience === 'public' || rawCat.audience === 'local') &&
-              nonNegInt(rawCat.conceptCount) &&
-              nonNegInt(rawCat.datasetCount) &&
-              Array.isArray(rawCat.slices) &&
-              rawCat.slices.length <= LIMITS.files,
-          );
-          const validatedSlices: ValidatedAssetRef[] = [];
-          const slicesOut: OntologyAssetRef[] = [];
-          for (let i = 0; i < rawCat.slices.length; i++) {
-            const validated = validateAssetRef(
-              rawCat.slices[i],
-              'objects',
-              `ontology-catalog-${rawCat.id}-${String(i).padStart(3, '0')}.json`,
-            );
-            validatedSlices.push(validated);
-            slicesOut.push({
-              url: validated.url,
-              sha256: validated.sha256,
-              size: validated.size,
-            });
-          }
-          catalogSliceRefs.set(rawCat.id, validatedSlices);
-          catalogsOut.push({
-            id: rawCat.id,
-            catalogId: rawCat.catalogId,
-            title: rawCat.title,
-            audience: rawCat.audience,
-            conceptCount: rawCat.conceptCount,
-            datasetCount: rawCat.datasetCount,
-            slices: slicesOut,
-          });
-        }
-
-        const importsOut: ImportedCatalogLink[] = raw.imports.map((imp: any) => {
-          requireValid(
-            isObject(imp) &&
-              nonEmptyString(imp.fromCatalogId) &&
-              nonEmptyString(imp.peerAlias) &&
-              nonEmptyString(imp.toCatalogId) &&
-              (imp.audience === 'public' || imp.audience === 'local') &&
-              nonEmptyString(imp.lockSha256) &&
-              typeof imp.resolved === 'boolean' &&
-              (imp.catalogSha256 === undefined || nonEmptyString(imp.catalogSha256)),
-          );
-          return {
-            fromCatalogId: imp.fromCatalogId,
-            peerAlias: imp.peerAlias,
-            toCatalogId: imp.toCatalogId,
-            audience: imp.audience,
-            lockSha256: imp.lockSha256,
-            resolved: imp.resolved,
-            ...(imp.catalogSha256 !== undefined ? { catalogSha256: imp.catalogSha256 } : {}),
-          };
-        });
-
-        let viewerLinksOut: CrossStackOntology['viewerLinks'];
-        if (raw.viewerLinks !== undefined) {
-          requireValid(Array.isArray(raw.viewerLinks) && raw.viewerLinks.length <= LIMITS.files);
-          viewerLinksOut = raw.viewerLinks.map((link: any) => {
-            requireValid(isObject(link) && nonEmptyString(link.id));
-            return {
-              id: link.id,
-              source: validateViewerEndpoint(link.source),
-              target: validateViewerEndpoint(link.target),
-            };
-          });
-        }
-
-        requireValid(
-          nonNegInt(raw.summary.catalogCount) &&
-            nonNegInt(raw.summary.totalConcepts) &&
-            nonNegInt(raw.summary.sharedConceptCount) &&
-            nonNegInt(raw.summary.occurrenceCount) &&
-            nonNegInt(raw.summary.importCount),
-        );
-        const summary = {
-          catalogCount: raw.summary.catalogCount,
-          totalConcepts: raw.summary.totalConcepts,
-          sharedConceptCount: raw.summary.sharedConceptCount,
-          occurrenceCount: raw.summary.occurrenceCount,
-          importCount: raw.summary.importCount,
-        };
-
-        const conceptsOut: VerifiedOntologyIndexConcept[] = raw.concepts.map((rawConcept: any) => {
-          const baseFields = validateConceptFields(rawConcept);
-          requireValid(
-            nonNegInt(rawConcept.occurrenceCount) &&
-              typeof rawConcept.shard === 'string' &&
-              shardRefs.has(rawConcept.shard),
-          );
-          return {
-            ...baseFields,
-            occurrenceCount: rawConcept.occurrenceCount,
-            shard: rawConcept.shard,
-          };
-        });
-
-        const loaded = {
-          index: {
-            schema_version: 'ddk-federation-ontology-index-v1' as const,
-            catalogs: catalogsOut,
-            imports: importsOut,
-            ...(viewerLinksOut && viewerLinksOut.length > 0 ? { viewerLinks: viewerLinksOut } : {}),
-            summary,
-            shards: shardsOut,
-            concepts: conceptsOut,
-          },
-          shardRefs,
-          catalogSliceRefs,
-        };
-        cachedIndex = loaded;
-        return loaded;
-      })().finally(() => {
-        inflightIndex = undefined;
-      });
-    }
-    return inflightIndex;
-  }
-
-  function validateSliceDocument(
-    raw: any,
-    expectedKind: 'concepts' | 'catalog',
-    expectedCatalogId?: string,
-  ): VerifiedOntologySlice {
+    const raw = await fetchVerifiedObject(indexRef, signal);
     requireValid(
       isObject(raw) &&
-        raw.schema_version === 'ddk-federation-ontology-slice-v1' &&
-        raw.kind === expectedKind &&
-        (expectedKind !== 'catalog' || raw.catalogId === expectedCatalogId) &&
+        raw.schema_version === 'ddk-federation-ontology-index-v1' &&
+        Array.isArray(raw.catalogs) &&
+        raw.catalogs.length === members.size &&
+        Array.isArray(raw.imports) &&
+        raw.imports.length <= LIMITS.files &&
+        isObject(raw.summary) &&
+        isObject(raw.shards) &&
         Array.isArray(raw.concepts) &&
         raw.concepts.length <= MAX_INDEX_CONCEPTS,
     );
+
+    const shardRefs = new Map<string, ValidatedAssetRef>();
+    const shardsOut: Record<string, OntologyAssetRef> = {};
+    const shardEntries = Object.entries(raw.shards);
+    requireValid(shardEntries.length <= LIMITS.files);
+    for (const [shardId, rawRef] of shardEntries) {
+      requireValid(shardIdRe.test(shardId));
+      const validated = validateAssetRef(rawRef, 'objects', `ontology-${shardId}.json`);
+      shardRefs.set(shardId, validated);
+      shardsOut[shardId] = {
+        url: validated.url,
+        sha256: validated.sha256,
+        size: validated.size,
+      };
+    }
+
+    const seenCatalogIds = new Set<string>();
+    const catalogsOut: CrossStackOntology['catalogs'] = [];
+    for (const rawCat of raw.catalogs) {
+      requireValid(
+        isObject(rawCat) &&
+          nonEmptyString(rawCat.id) &&
+          safeRegRe.test(rawCat.id) &&
+          rawCat.id !== '.' &&
+          rawCat.id !== '..' &&
+          !seenCatalogIds.has(rawCat.id) &&
+          nonEmptyString(rawCat.catalogId) &&
+          typeof rawCat.title === 'string' &&
+          rawCat.audience === 'public' &&
+          nonNegInt(rawCat.conceptCount) &&
+          nonNegInt(rawCat.datasetCount),
+      );
+      const member = members.get(rawCat.id);
+      requireValid(member && member.pin.id === rawCat.catalogId);
+      seenCatalogIds.add(rawCat.id);
+      catalogsOut.push({
+        id: rawCat.id,
+        catalogId: rawCat.catalogId,
+        title: rawCat.title,
+        audience: rawCat.audience,
+        conceptCount: rawCat.conceptCount,
+        datasetCount: rawCat.datasetCount,
+      });
+    }
+
+    const importsOut: ImportedCatalogLink[] = raw.imports.map((imp: any) => {
+      requireValid(
+        isObject(imp) &&
+          nonEmptyString(imp.fromCatalogId) &&
+          nonEmptyString(imp.peerAlias) &&
+          nonEmptyString(imp.toCatalogId) &&
+          (imp.audience === 'public' || imp.audience === 'local') &&
+          typeof imp.lockSha256 === 'string' &&
+          digest.test(imp.lockSha256) &&
+          typeof imp.resolved === 'boolean' &&
+          (imp.catalogSha256 === undefined ||
+            (typeof imp.catalogSha256 === 'string' && digest.test(imp.catalogSha256))),
+      );
+      return {
+        fromCatalogId: imp.fromCatalogId,
+        peerAlias: imp.peerAlias,
+        toCatalogId: imp.toCatalogId,
+        audience: imp.audience,
+        lockSha256: imp.lockSha256,
+        resolved: imp.resolved,
+        ...(imp.catalogSha256 !== undefined ? { catalogSha256: imp.catalogSha256 } : {}),
+      };
+    });
+
+    let viewerLinksOut: CrossStackViewerLink[] | undefined;
+    if (raw.viewerLinks !== undefined) {
+      requireValid(Array.isArray(raw.viewerLinks) && raw.viewerLinks.length <= LIMITS.files);
+      viewerLinksOut = raw.viewerLinks.map((link: any) => {
+        requireValid(
+          isObject(link) &&
+            nonEmptyString(link.id) &&
+            (link.origin === undefined || link.origin === 'federation' || link.origin === 'derived'),
+        );
+        if (link.origin === 'derived') {
+          requireValid(typeof link.concept === 'string' && link.concept.trim().length > 0);
+        } else {
+          requireValid(link.concept === undefined);
+        }
+        return {
+          id: link.id,
+          ...(link.origin !== undefined ? { origin: link.origin } : {}),
+          ...(link.concept !== undefined ? { concept: link.concept } : {}),
+          source: validateViewerEndpoint(link.source, members),
+          target: validateViewerEndpoint(link.target, members),
+        };
+      });
+    }
+
+    requireValid(
+      nonNegInt(raw.summary.catalogCount) &&
+        nonNegInt(raw.summary.totalConcepts) &&
+        nonNegInt(raw.summary.sharedConceptCount) &&
+        nonNegInt(raw.summary.occurrenceCount) &&
+        nonNegInt(raw.summary.importCount),
+    );
+    const summary = {
+      catalogCount: raw.summary.catalogCount,
+      totalConcepts: raw.summary.totalConcepts,
+      sharedConceptCount: raw.summary.sharedConceptCount,
+      occurrenceCount: raw.summary.occurrenceCount,
+      importCount: raw.summary.importCount,
+    };
+
+    const seenConcepts = new Set<string>();
+    const conceptsOut: VerifiedOntologyIndexConcept[] = raw.concepts.map((rawConcept: any) => {
+      const baseFields = validateConceptFields(rawConcept);
+      requireValid(
+        !seenConcepts.has(baseFields.concept) &&
+          nonNegInt(rawConcept.occurrenceCount) &&
+          typeof rawConcept.shard === 'string' &&
+          shardRefs.has(rawConcept.shard) &&
+          strings(rawConcept.registrationIds) &&
+          rawConcept.registrationIds.every((reg: string) => members.has(reg)),
+      );
+      seenConcepts.add(baseFields.concept);
+      return {
+        ...baseFields,
+        occurrenceCount: rawConcept.occurrenceCount,
+        registrationIds: rawConcept.registrationIds as string[],
+        shard: rawConcept.shard,
+      };
+    });
+
+    const loaded = {
+      index: {
+        schema_version: 'ddk-federation-ontology-index-v1' as const,
+        catalogs: catalogsOut,
+        imports: importsOut,
+        ...(viewerLinksOut && viewerLinksOut.length > 0 ? { viewerLinks: viewerLinksOut } : {}),
+        summary,
+        shards: shardsOut,
+        concepts: conceptsOut,
+      },
+      shardRefs,
+    };
+    cachedIndex = loaded;
+    return loaded;
+  }
+
+  function validateSliceDocument(raw: any): VerifiedOntologySlice {
+    requireValid(
+      isObject(raw) &&
+        raw.schema_version === 'ddk-federation-ontology-slice-v1' &&
+        raw.kind === 'concepts' &&
+        Array.isArray(raw.concepts) &&
+        raw.concepts.length <= MAX_INDEX_CONCEPTS,
+    );
+    const seenUris = new Set<string>();
+    let totalOccurrences = 0;
     const concepts: CrossStackConcept[] = raw.concepts.map((rawConcept: any) => {
       const baseFields = validateConceptFields(rawConcept);
-      requireValid(Array.isArray(rawConcept.occurrences));
+      requireValid(!seenUris.has(baseFields.concept) && Array.isArray(rawConcept.occurrences));
+      seenUris.add(baseFields.concept);
+      totalOccurrences += rawConcept.occurrences.length;
+      requireValid(totalOccurrences <= MAX_SLICE_OCCURRENCES);
       return {
         ...baseFields,
         occurrences: rawConcept.occurrences.map(validateOccurrence),
@@ -446,67 +419,52 @@ function createOntologyLoader(
     });
     return {
       schema_version: 'ddk-federation-ontology-slice-v1',
-      kind: expectedKind,
-      ...(expectedKind === 'catalog' ? { catalogId: expectedCatalogId } : {}),
+      kind: 'concepts',
       concepts,
     };
+  }
+
+  function cacheShard(shardId: string, slice: VerifiedOntologySlice, bytes: number) {
+    if (bytes > MAX_SHARD_CACHE_BYTES) return;
+    const existing = shardCache.get(shardId);
+    if (existing) {
+      shardCacheBytes -= existing.bytes;
+      shardCache.delete(shardId);
+    }
+    while (shardCache.size > 0 && shardCacheBytes + bytes > MAX_SHARD_CACHE_BYTES) {
+      const oldestKey = shardCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = shardCache.get(oldestKey)!;
+      shardCache.delete(oldestKey);
+      shardCacheBytes -= oldest.bytes;
+    }
+    shardCache.set(shardId, { slice, bytes });
+    shardCacheBytes += bytes;
   }
 
   return {
     digest: federationDigest,
     indexRef: { url: indexRef.url, sha256: indexRef.sha256, size: indexRef.size },
     async loadIndex(signal?: AbortSignal): Promise<VerifiedOntologyIndex> {
-      signal?.throwIfAborted();
-      const loaded = await awaitWithCallerSignal(loadIndexInternal(), signal);
+      const loaded = await loadIndexInternal(signal);
       return loaded.index;
     },
     async loadShard(shardId: string, signal?: AbortSignal): Promise<VerifiedOntologySlice> {
       signal?.throwIfAborted();
       const existing = shardCache.get(shardId);
-      if (existing) return existing;
-      const { shardRefs } = await awaitWithCallerSignal(loadIndexInternal(), signal);
+      if (existing) {
+        // Refresh LRU order.
+        shardCache.delete(shardId);
+        shardCache.set(shardId, existing);
+        return existing.slice;
+      }
+      const { shardRefs } = await loadIndexInternal(signal);
       const ref = shardRefs.get(shardId);
       requireValid(ref);
-      let promise = inflightShards.get(shardId);
-      if (!promise) {
-        promise = (async () => {
-          const raw = await fetchVerifiedObject(ref);
-          const validated = validateSliceDocument(raw, 'concepts');
-          shardCache.set(shardId, validated);
-          return validated;
-        })().finally(() => {
-          inflightShards.delete(shardId);
-        });
-        inflightShards.set(shardId, promise);
-      }
-      return await awaitWithCallerSignal(promise, signal);
-    },
-    async loadCatalogSlice(
-      catalogId: string,
-      sliceIndex: number,
-      signal?: AbortSignal,
-    ): Promise<VerifiedOntologySlice> {
-      signal?.throwIfAborted();
-      const cacheKey = `${catalogId}:${sliceIndex}`;
-      const existing = catalogSliceCache.get(cacheKey);
-      if (existing) return existing;
-      const { catalogSliceRefs } = await awaitWithCallerSignal(loadIndexInternal(), signal);
-      const refs = catalogSliceRefs.get(catalogId);
-      requireValid(refs && Number.isSafeInteger(sliceIndex) && sliceIndex >= 0 && sliceIndex < refs.length);
-      const ref = refs[sliceIndex]!;
-      let promise = inflightCatalogSlices.get(cacheKey);
-      if (!promise) {
-        promise = (async () => {
-          const raw = await fetchVerifiedObject(ref);
-          const validated = validateSliceDocument(raw, 'catalog', catalogId);
-          catalogSliceCache.set(cacheKey, validated);
-          return validated;
-        })().finally(() => {
-          inflightCatalogSlices.delete(cacheKey);
-        });
-        inflightCatalogSlices.set(cacheKey, promise);
-      }
-      return await awaitWithCallerSignal(promise, signal);
+      const raw = await fetchVerifiedObject(ref, signal);
+      const validated = validateSliceDocument(raw);
+      cacheShard(shardId, validated, ref.size);
+      return validated;
     },
   };
 }
@@ -530,7 +488,7 @@ export async function selectFederation(
   previous?: Selection,
 ): Promise<Selection> {
   const signal = AbortSignal.timeout(LIMITS.deadlineMs);
-  const pointer = parseJsonBytes(
+  const pointer = parseFederationJsonBytes(
     await store.getBytes(base.pathname.slice(1) + 'current.json', {
       maxBytes: LIMITS.lockBytes,
       signal,
@@ -542,7 +500,7 @@ export async function selectFederation(
   async function verified(ref: any, path: string) {
     const bytes = await store.getBytes(path, { maxBytes: ref.size, signal });
     requireValid(bytes.byteLength === ref.size && (await sha256HexWeb(bytes)) === ref.sha256);
-    return parseJsonBytes(bytes);
+    return parseFederationJsonBytes(bytes);
   }
   requireValid(
     pointer?.schema_version === 'ddk-federation-pointer-v1' &&
@@ -586,7 +544,7 @@ export async function selectFederation(
   let ontology: FederationOntologyLoader | undefined;
   if (manifest.ontology !== undefined) {
     const ontologyRef = validateAssetRef(manifest.ontology, 'objects', 'ontology-index.json');
-    ontology = createOntologyLoader(store, pointer.release_id, ontologyRef);
+    ontology = createOntologyLoader(store, pointer.release_id, ontologyRef, members);
   }
   const graph = await verified(manifest.graph, key(manifest.graph, 'objects', 'record-graph.json'));
   requireValid(
@@ -639,8 +597,9 @@ export async function selectFederation(
     requireValid(
       (edge.origin === 'federation' || edge.origin === 'derived') &&
         edge.nulls === 'skip' &&
-        (edge.concept === undefined ||
-          (typeof edge.concept === 'string' && edge.concept.trim().length > 0)),
+        (edge.origin === 'derived'
+          ? typeof edge.concept === 'string' && edge.concept.trim().length > 0
+          : edge.concept === undefined),
     );
     const source = endpoint(edge.source),
       target = endpoint(edge.target);

@@ -367,17 +367,34 @@ class CatalogMcpServer:
 
         if name == "catalog_ontology":
             raw_concept = args.get("concept")
-            if "concept" in args and not isinstance(raw_concept, str):
-                raise CatalogError("CATALOG-MCP-ARGUMENTS", "catalog_ontology 'concept' must be a string.")
+            if "concept" in args and (not isinstance(raw_concept, str) or len(raw_concept) > 2048):
+                raise CatalogError("CATALOG-MCP-ARGUMENTS", "catalog_ontology 'concept' must be a string of at most 2048 characters.")
+            raw_concepts = args.get("concepts")
+            exact_concepts_filter: set[str] | None = None
+            if "concepts" in args:
+                if (
+                    not isinstance(raw_concepts, list)
+                    or not (1 <= len(raw_concepts) <= 64)
+                    or not all(isinstance(u, str) and bool(u.strip()) and len(u.strip()) <= 2048 for u in raw_concepts)
+                ):
+                    raise CatalogError(
+                        "CATALOG-MCP-ARGUMENTS",
+                        "catalog_ontology 'concepts' must be a list of 1 to 64 non-empty concept URIs (<= 2048 chars each).",
+                    )
+                exact_concepts_filter = {u.strip() for u in raw_concepts}
             raw_cat_filter = args.get("catalogId")
-            if "catalogId" in args and not isinstance(raw_cat_filter, str):
-                raise CatalogError("CATALOG-MCP-ARGUMENTS", "catalog_ontology 'catalogId' must be a string.")
+            if "catalogId" in args and (not isinstance(raw_cat_filter, str) or len(raw_cat_filter) > 2048):
+                raise CatalogError("CATALOG-MCP-ARGUMENTS", "catalog_ontology 'catalogId' must be a string of at most 2048 characters.")
             raw_kind_filter = args.get("kind")
             if "kind" in args and raw_kind_filter not in ("identifier", "attribute"):
                 raise CatalogError("CATALOG-MCP-ARGUMENTS", "catalog_ontology 'kind' must be 'identifier' or 'attribute'.")
             raw_shared_only = args.get("sharedOnly")
             if "sharedOnly" in args and not isinstance(raw_shared_only, bool):
                 raise CatalogError("CATALOG-MCP-ARGUMENTS", "catalog_ontology 'sharedOnly' must be a boolean.")
+            raw_view = args.get("view")
+            if "view" in args and raw_view != "index":
+                raise CatalogError("CATALOG-MCP-ARGUMENTS", "catalog_ontology 'view' must be 'index'.")
+            index_view = raw_view == "index"
 
             captured = load_catalog_artifacts(
                 self.directory,
@@ -525,6 +542,10 @@ class CatalogMcpServer:
                     continue
                 if raw_cat_filter_str and raw_cat_filter_str not in occ_catalogs:
                     continue
+                if exact_concepts_filter is not None:
+                    exact_matches = item.get("exactMatch") or ()
+                    if uri not in exact_concepts_filter and not any(m in exact_concepts_filter for m in exact_matches):
+                        continue
                 if raw_concept_filter:
                     haystack = "\n".join([
                         uri,
@@ -547,7 +568,15 @@ class CatalogMcpServer:
                     "catalogIds": sorted(occ_catalogs),
                     "sharedAcrossCatalogs": shared_across,
                 }
-                concepts_out.append({**concept, "occurrences": occurrences})
+                if index_view:
+                    concepts_out.append({
+                        **concept,
+                        "occurrenceCount": len(occurrences),
+                        "registrationIds": sorted({o["registrationId"] for o in occurrences if o["resolved"] and o.get("registrationId")}),
+                        "occurrences": [],
+                    })
+                else:
+                    concepts_out.append({**concept, "occurrences": occurrences})
 
             result = {
                 "status": "ok",
@@ -565,9 +594,12 @@ class CatalogMcpServer:
                     "catalogCount": 1,
                     "totalConcepts": len(concepts_out),
                     "sharedConceptCount": sum(1 for c in concepts_out if c["sharedAcrossCatalogs"]),
-                    "occurrenceCount": sum(len(c["occurrences"]) for c in concepts_out),
+                    "occurrenceCount": sum(
+                        c.get("occurrenceCount", len(c["occurrences"])) for c in concepts_out
+                    ),
                     "importCount": len(imports_out),
                 },
+                **({"sliced": True} if index_view else {}),
             }
 
             _mcp_tool_result(name, result)

@@ -225,12 +225,18 @@ def _key_counts(db, rows):
                       f"(SELECT count(*) AS n FROM ({rows}) GROUP BY {keys})").fetchone()
 
 
-def _overlap(db, counts, source, target, iri):
+def _overlap(db, counts, source, target, iri, *, exclude_blank_varchar=False):
     """Compare the two sides of one link by distinct key."""
     sides = [db.sql(rows) for rows in (source, target)]
     # DuckDB would silently cast '007' to 7 and report a match that the text does not support.
     text = [[kind.id == "varchar" for kind in side.types] for side in sides]
-    _require(text[0] == text[1], f"Text and numeric keys cannot be joined for {iri}")
+    if text[0] != text[1]:
+        raise _KeyTypeMismatchError(f"Text and numeric keys cannot be joined for {iri}")
+    varchar_indices = tuple(i for i, is_txt in enumerate(text[0]) if is_txt)
+    if exclude_blank_varchar and varchar_indices:
+        blank_clause = " AND ".join(f"trim(k{i}) <> ''" for i in varchar_indices)
+        source = f"SELECT * FROM ({source}) WHERE {blank_clause}"
+        target = f"SELECT * FROM ({target}) WHERE {blank_clause}"
     (source_keys, source_rows), (target_keys, target_rows) = counts(source), counts(target)
     fewer, more = (source, target) if source_keys <= target_keys else (target, source)
     shared, = db.execute(f"SELECT count(*) FROM (SELECT DISTINCT * FROM ({fewer})) a "
@@ -243,7 +249,11 @@ def _overlap(db, counts, source, target, iri):
         "targetOverlap": round(shared / target_keys, 6) if target_keys else 0.0,
         "maxSourceRowsPerKey": source_rows,
         "maxTargetRowsPerKey": target_rows,
-    }
+    }, varchar_indices
+
+
+class _KeyTypeMismatchError(ValueError):
+    """Physical VARCHAR vs numeric mismatch between join endpoints."""
 
 
 def probe_records(graph, profile, files):
@@ -281,18 +291,41 @@ def probe_records(graph, profile, files):
                 counts = cache(lambda rows: _key_counts(db, rows))  # Many links share a table and key.
                 for iri, (a, b, nulls, origin, concept) in checks.items():
                     _require(nulls == "skip", f"Unsupported cross-catalog null policy for {iri}")
-                    overlap = _overlap(db, counts, _key_rows(tables, a), _key_rows(tables, b), iri)
-                    if origin == "derived" and overlap["sharedKeys"] == 0:
+                    is_derived = origin == "derived"
+                    try:
+                        overlap, varchar_indices = _overlap(
+                            db,
+                            counts,
+                            _key_rows(tables, a),
+                            _key_rows(tables, b),
+                            iri,
+                            exclude_blank_varchar=is_derived,
+                        )
+                    except _KeyTypeMismatchError:
+                        if is_derived:
+                            dropped_derived[iri] = {"reason": "type_mismatch", "concept": concept}
+                            continue
+                        raise
+                    if is_derived and overlap["sharedKeys"] == 0:
                         dropped_derived[iri] = {"reason": "zero_overlap", "concept": concept, **overlap}
                         continue
-                    forward = _query(graph, [(a, b, nulls)], None, iri, tables=tables)
+                    non_blank = varchar_indices if is_derived else ()
+                    forward = _query(graph, [(a, b, nulls)], None, iri, tables=tables, non_blank_indices=non_blank)
                     row = db.execute(forward).fetchone()
-                    if origin == "derived" and not row:
+                    if is_derived and not row:
                         dropped_derived[iri] = {"reason": "zero_overlap", "concept": concept, **overlap}
                         continue
                     _require(row, f"No matching records for {iri}")
                     # Each result starts with the label, then alternating source and target keys.
-                    back = _query(graph, [(b, a, nulls)], None, iri, tables=tables, bind_key=True)
+                    back = _query(
+                        graph,
+                        [(b, a, nulls)],
+                        None,
+                        iri,
+                        tables=tables,
+                        bind_key=True,
+                        non_blank_indices=non_blank,
+                    )
                     returned = db.execute(back, row[2::2]).fetchone()
                     _require(returned and returned[2::2] == row[1::2], f"No return path for {iri}")
                     links[iri] = overlap

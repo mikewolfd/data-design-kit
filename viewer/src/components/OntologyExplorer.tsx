@@ -37,17 +37,27 @@ export function OntologyExplorer({
   const [kindFilter, setKindFilter] = useState<'all' | 'identifier' | 'attribute'>('all');
   const [sharedOnly, setSharedOnly] = useState(false);
   const [hydrated, setHydrated] = useState<Record<string, CrossStackConceptOccurrence[]>>({});
+  const [expandedConcepts, setExpandedConcepts] = useState<Record<string, boolean>>({});
   const [loadingConcepts, setLoadingConcepts] = useState<Record<string, boolean>>({});
   const [conceptErrors, setConceptErrors] = useState<Record<string, string>>({});
   const lazyControllersRef = useRef<Set<AbortController>>(new Set());
+  const inflightConceptsRef = useRef<Set<string>>(new Set());
+  const hydratedRef = useRef<Record<string, CrossStackConceptOccurrence[]>>({});
+  hydratedRef.current = hydrated;
+
+  useEffect(() => {
+    setConceptQuery(initialConcept);
+  }, [initialConcept]);
 
   useEffect(() => {
     const abort = new AbortController();
     for (const ctrl of lazyControllersRef.current) ctrl.abort();
     lazyControllersRef.current.clear();
+    inflightConceptsRef.current.clear();
     setLoading(true);
     setError('');
     setHydrated({});
+    setExpandedConcepts({});
     setLoadingConcepts({});
     setConceptErrors({});
     request<OntologyApiResponse>('/api/ontology?view=index', abort.signal)
@@ -68,75 +78,100 @@ export function OntologyExplorer({
       abort.abort();
       for (const ctrl of lazyControllersRef.current) ctrl.abort();
       lazyControllersRef.current.clear();
+      inflightConceptsRef.current.clear();
     };
   }, [retry]);
 
-  useEffect(() => {
-    const trimmed = initialConcept.trim();
-    if (!trimmed) return;
-    const abort = new AbortController();
-    request<OntologyApiResponse>(
-      `/api/ontology?${new URLSearchParams({ concept: trimmed })}`,
-      abort.signal,
-    )
-      .then((res) => {
-        if (!abort.signal.aborted && res.concepts.length > 0) {
-          setHydrated((prev) => {
-            const next = { ...prev };
-            for (const c of res.concepts) {
-              next[c.concept] = c.occurrences;
-            }
-            return next;
-          });
-        }
-      })
-      .catch(() => {
-        // Best-effort eager hydration for initialConcept; user can still expand manually.
-      });
-    return () => abort.abort();
-  }, [initialConcept, retry]);
-
-  async function loadConceptOccurrences(conceptUri: string) {
-    if (Object.hasOwn(hydrated, conceptUri) || loadingConcepts[conceptUri]) return;
+  async function hydrateConceptsBatch(targets: readonly { uri: string; expectedCount: number }[]) {
+    const toFetch = targets.filter(
+      ({ uri }) => !Object.hasOwn(hydratedRef.current, uri) && !inflightConceptsRef.current.has(uri),
+    );
+    if (toFetch.length === 0) return;
     const abort = new AbortController();
     lazyControllersRef.current.add(abort);
-    setLoadingConcepts((prev) => ({ ...prev, [conceptUri]: true }));
-    setConceptErrors((prev) => {
-      if (!Object.hasOwn(prev, conceptUri)) return prev;
+    for (const { uri } of toFetch) inflightConceptsRef.current.add(uri);
+    setLoadingConcepts((prev) => {
       const next = { ...prev };
-      delete next[conceptUri];
+      for (const { uri } of toFetch) next[uri] = true;
       return next;
     });
+    setConceptErrors((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      for (const { uri } of toFetch) {
+        if (Object.hasOwn(next, uri)) {
+          delete next[uri];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
     try {
-      const res = await request<OntologyApiResponse>(
-        `/api/ontology?${new URLSearchParams({ concepts: conceptUri })}`,
-        abort.signal,
-      );
+      const params = new URLSearchParams();
+      for (const { uri } of toFetch) params.append('concepts', uri);
+      const res = await request<OntologyApiResponse>(`/api/ontology?${params}`, abort.signal);
       if (!abort.signal.aborted) {
+        const returnedByUri = new Map(res.concepts.map((c) => [c.concept, c.occurrences]));
+        const missingErrors: Record<string, string> = {};
         setHydrated((prev) => {
           const next = { ...prev };
-          for (const c of res.concepts) {
-            next[c.concept] = c.occurrences;
+          for (const [uri, occs] of returnedByUri) {
+            next[uri] = occs;
           }
-          if (!Object.hasOwn(next, conceptUri)) {
-            next[conceptUri] = [];
+          for (const { uri, expectedCount } of toFetch) {
+            const occs = returnedByUri.get(uri);
+            if (!occs || (expectedCount > 0 && occs.length === 0)) {
+              missingErrors[uri] = 'Column bindings were not returned for this concept.';
+            }
           }
           return next;
         });
+        if (Object.keys(missingErrors).length > 0) {
+          setConceptErrors((prev) => ({ ...prev, ...missingErrors }));
+        }
       }
     } catch (err) {
       if (!abort.signal.aborted) {
-        setConceptErrors((prev) => ({
-          ...prev,
-          [conceptUri]: err instanceof Error ? err.message : String(err),
-        }));
+        const msg = err instanceof Error ? err.message : String(err);
+        setConceptErrors((prev) => {
+          const next = { ...prev };
+          for (const { uri } of toFetch) next[uri] = msg;
+          return next;
+        });
       }
     } finally {
       lazyControllersRef.current.delete(abort);
+      for (const { uri } of toFetch) inflightConceptsRef.current.delete(uri);
       if (!abort.signal.aborted) {
-        setLoadingConcepts((prev) => ({ ...prev, [conceptUri]: false }));
+        setLoadingConcepts((prev) => {
+          const next = { ...prev };
+          for (const { uri } of toFetch) next[uri] = false;
+          return next;
+        });
       }
     }
+  }
+
+  useEffect(() => {
+    const trimmed = initialConcept.trim();
+    if (!ontology || !trimmed) return;
+    const matched = filterCrossStackOntology(ontology, { concept: trimmed }).concepts;
+    if (matched.length < 1 || matched.length > 8) return;
+    const needed = matched
+      .filter((c) => c.occurrences.length === 0 && (c.occurrenceCount ?? 0) > 0)
+      .map((c) => ({ uri: c.concept, expectedCount: c.occurrenceCount ?? 0 }));
+    if (needed.length > 0) {
+      setExpandedConcepts((prev) => {
+        const next = { ...prev };
+        for (const { uri } of needed) next[uri] = true;
+        return next;
+      });
+      void hydrateConceptsBatch(needed);
+    }
+  }, [ontology, initialConcept]);
+
+  function loadConceptOccurrences(conceptUri: string, expectedCount: number) {
+    return hydrateConceptsBatch([{ uri: conceptUri, expectedCount }]);
   }
 
   const filtered = useMemo(() => {
@@ -185,9 +220,19 @@ export function OntologyExplorer({
 
   const registeredStackMap = new Set(ontology.catalogs.map((c) => c.id));
 
-  function datasetLink({ catalogId, catalogSha256, dataset, title }: ViewerLinkEndpoint) {
+  function datasetLink({ catalogId, catalogSha256, dataset, title, fields }: ViewerLinkEndpoint) {
     const params = new URLSearchParams({ catalog: catalogId, dataset, snapshot: catalogSha256, tab: 'Data' });
-    return <a href={`/?${params}`}>{catalogTitleById.get(catalogId) ?? catalogId} · {title}</a>;
+    return (
+      <>
+        <a href={`/?${params}`}>{catalogTitleById.get(catalogId) ?? catalogId} · {title}</a>
+        {fields && fields.length > 0 && (
+          <>
+            {' '}
+            (<code>{fields.join(', ')}</code>)
+          </>
+        )}
+      </>
+    );
   }
 
   return (
@@ -286,8 +331,18 @@ export function OntologyExplorer({
             <summary>Additional record links ({filtered.viewerLinks.length})</summary>
             <p>Open either dataset, select a record number and expand <strong>Related records</strong>.</p>
             <ul>
-              {filtered.viewerLinks.map(({ id, source, target }) => (
-                <li key={id}>{datasetLink(source)} ↔ {datasetLink(target)}</li>
+              {filtered.viewerLinks.map(({ id, origin, concept, source, target }) => (
+                <li key={id}>
+                  {datasetLink(source)} ↔ {datasetLink(target)}
+                  {origin === 'derived' && (
+                    <>
+                      {' '}
+                      <span title={concept ? `Derived from ${concept}` : 'Derived join'}>
+                        <Badge status="unknown">Derived</Badge>
+                      </span>
+                    </>
+                  )}
+                </li>
               ))}
             </ul>
           </details>
@@ -415,9 +470,9 @@ export function OntologyExplorer({
                       </li>
                     );
                   };
-                  if (loadedOccurrences !== undefined) {
-                    const visible = loadedOccurrences.slice(0, previewLimit);
-                    const remaining = loadedOccurrences.slice(previewLimit);
+                  if (concept.occurrences.length > 0) {
+                    const visible = concept.occurrences.slice(0, previewLimit);
+                    const remaining = concept.occurrences.slice(previewLimit);
                     return (
                       <>
                         <ul>{visible.map(renderOccurrence)}</ul>
@@ -425,7 +480,7 @@ export function OntologyExplorer({
                           <details className="ontology-more-bindings">
                             <summary>
                               Show {remaining.length} more column{' '}
-                              {remaining.length === 1 ? 'binding' : 'bindings'} ({loadedOccurrences.length} total)
+                              {remaining.length === 1 ? 'binding' : 'bindings'} ({concept.occurrences.length} total)
                             </summary>
                             <ul>{remaining.map((occ, idx) => renderOccurrence(occ, idx + previewLimit))}</ul>
                           </details>
@@ -434,17 +489,29 @@ export function OntologyExplorer({
                     );
                   }
                   if (totalBindings === 0) return null;
+                  const hydratedList = hydrated[concept.concept];
                   return (
                     <details
                       className="ontology-more-bindings"
+                      open={Boolean(expandedConcepts[concept.concept])}
                       onToggle={(e) => {
-                        if (e.currentTarget.open) void loadConceptOccurrences(concept.concept);
+                        const isOpen = e.currentTarget.open;
+                        setExpandedConcepts((prev) =>
+                          prev[concept.concept] === isOpen
+                            ? prev
+                            : { ...prev, [concept.concept]: isOpen },
+                        );
+                        if (isOpen) {
+                          void loadConceptOccurrences(concept.concept, concept.occurrenceCount ?? 0);
+                        }
                       }}
                     >
                       <summary>
                         Show {totalBindings} column {totalBindings === 1 ? 'binding' : 'bindings'}
                       </summary>
-                      {isLoadingBindings ? (
+                      {hydratedList !== undefined ? (
+                        <ul>{hydratedList.map(renderOccurrence)}</ul>
+                      ) : isLoadingBindings ? (
                         <p className="muted" role="status">
                           Loading column bindings…
                         </p>
@@ -455,7 +522,9 @@ export function OntologyExplorer({
                           action={
                             <button
                               type="button"
-                              onClick={() => void loadConceptOccurrences(concept.concept)}
+                              onClick={() =>
+                                void loadConceptOccurrences(concept.concept, concept.occurrenceCount ?? 0)
+                              }
                             >
                               Retry
                             </button>
@@ -466,7 +535,9 @@ export function OntologyExplorer({
                       ) : (
                         <button
                           type="button"
-                          onClick={() => void loadConceptOccurrences(concept.concept)}
+                          onClick={() =>
+                            void loadConceptOccurrences(concept.concept, concept.occurrenceCount ?? 0)
+                          }
                         >
                           Load column bindings
                         </button>

@@ -18,6 +18,8 @@ export type GraphEndpoint = {
 
 export type GraphEdge = {
   id: string;
+  origin?: 'catalog' | 'federation' | 'derived';
+  concept?: string;
   source: GraphEndpoint;
   target: GraphEndpoint;
   nulls: string;
