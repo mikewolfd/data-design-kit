@@ -972,10 +972,22 @@ class Assembly:
 
     def derive_identity(self, alias, schema):
         row_identity_paths(schema)
-        if any(identity["kind"] == "key" for identity in self.identities[alias]):
-            return
-        names = row_identity_names(schema)
+        has_declared_key = any(identity["kind"] == "key" for identity in self.identities[alias])
+        try:
+            names = row_identity_names(schema)
+        except CatalogError as exc:
+            if has_declared_key and exc.code == "CATALOG-KEY-INCOMPLETE":
+                return
+            raise
         if names is None:
+            return
+        derived_paths = [[{"field": name}] for name in names]
+        if any(
+            existing["kind"] == "key"
+            and [field["path"] for field in existing["fields"]] == derived_paths
+            and all(not field.get("virtual", False) for field in existing["fields"])
+            for existing in self.identities[alias]
+        ):
             return
         identity = {"dataset": alias, "kind": "key", "scope": "dataset_version",
                     "meaning": "Declared row identity from the selected ODCS object.", "fields": []}
