@@ -16,6 +16,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import secrets
+import ssl
 import stat
 from typing import Any
 from urllib.parse import unquote, urlsplit
@@ -35,6 +36,14 @@ class CatalogError(DocumentError):
         self.status = status
         self.related = tuple(related)
         self.step = step
+
+
+class TransientReadError(CatalogError):
+    """A server error or a cut response. A repeated read must keep `etag`, the version already seen."""
+
+    def __init__(self, code, message, *, status, etag):
+        super().__init__(code, message, status=status)
+        self.etag = etag
 
 
 _MISSING = object()
@@ -608,6 +617,8 @@ def _cache_parquet_span(spans, start, data, *, size, expected_sha256, source):
 class _HttpRangeParquetFile(io.RawIOBase):
     """Seekable, bounded HTTP Range reader for Parquet footer + row-group pruning."""
 
+    _conn = None
+
     def __init__(self, url: str, *, expected_byte_size: int | None = None, timeout: float = 15.0,
                  max_requests: int = 64, max_bytes_fetched: int = 16 << 20,
                  tail_preload_bytes: int = 65536, allow_insecure_http: bool = False,
@@ -645,6 +656,34 @@ class _HttpRangeParquetFile(io.RawIOBase):
         cls = http.client.HTTPSConnection if self.parts.scheme == "https" else http.client.HTTPConnection
         return cls(self.parts.hostname, port, timeout=self.timeout)
 
+    def _send(self, method, headers):
+        """Reuse one connection for the whole file. Retry once if the server closed it while idle."""
+        if self._conn is None:
+            self._conn = self._connect()
+        reused = self._conn.sock is not None
+        request = {"Accept-Encoding": "identity", "User-Agent": self.user_agent, **headers}
+        try:
+            self._conn.request(method, self._target_path(), headers=request)
+            return self._conn.getresponse()
+        except (ConnectionError, ssl.SSLEOFError):
+            self._conn.close()
+            if not reused:
+                raise
+        self._conn.request(method, self._target_path(), headers=request)
+        return self._conn.getresponse()
+
+    def _drop_connection(self):
+        if self._conn is not None:
+            self._conn.close()
+
+    def close(self):
+        self._drop_connection()
+        super().close()
+
+    def forget(self):
+        """Release the cached ranges once a caller has decoded them."""
+        self._spans.clear()
+
     def _target_path(self) -> str:
         path = self.parts.path or "/"
         return f"{path}?{self.parts.query}" if self.parts.query else path
@@ -659,73 +698,75 @@ class _HttpRangeParquetFile(io.RawIOBase):
             raise CatalogError("CATALOG-REMOTE-BUDGET", "Remote Parquet byte budget exceeded", status="incomplete")
         self._usage["rangeRequests"] += 1
         self.ranges_log.append((start, end))
-        conn = self._connect()
+        complete = False
         try:
-            conn.request("GET", self._target_path(), headers={
-                "Range": f"bytes={start}-{end}",
-                "If-Match": self.head_etag,
-                "Accept-Encoding": "identity",
-                "User-Agent": self.user_agent,
-            })
-            resp = conn.getresponse()
+            resp = self._send("GET", {"Range": f"bytes={start}-{end}", "If-Match": self.head_etag})
             if resp.status in (301, 302, 303, 307, 308):
                 raise CatalogError("CATALOG-REMOTE-REDIRECT", "Remote Parquet redirects are refused", status="incomplete")
             if resp.status == 412:
                 raise CatalogError("CATALOG-REMOTE-INTEGRITY", "Remote Parquet ETag precondition failed",
                                    status="incomplete")
+            if resp.status >= 500:
+                raise TransientReadError("CATALOG-REMOTE-INCOMPLETE",
+                                         f"Remote Parquet Range request failed with HTTP {resp.status}",
+                                         status="incomplete", etag=self.head_etag)
             if resp.status != 206 and not (resp.status == 200 and start == 0 and requested_len == self.size):
                 raise CatalogError("CATALOG-REMOTE-INCOMPLETE", f"Remote Parquet Range request failed with HTTP {resp.status}",
                                    status="incomplete")
             if resp.length is not None and resp.length > requested_len:
                 raise CatalogError("CATALOG-REMOTE-INCOMPLETE", "Remote server returned more bytes than requested",
                                    status="incomplete")
+            # Check the version before the body, so that a cut response cannot hide a replaced file.
+            total_size = requested_len
+            if resp.status == 206:
+                cr = resp.getheader("Content-Range") or ""
+                m = re.fullmatch(r"bytes\s+(\d+)-(\d+)/(\d+)", cr.strip())
+                if not m or int(m.group(1)) != start or int(m.group(2)) != end:
+                    raise CatalogError("CATALOG-REMOTE-INCOMPLETE", f"Invalid Content-Range header: {cr!r}",
+                                       status="incomplete")
+                total_size = int(m.group(3))
+
+            etag_values = resp.headers.get_all("ETag") or []
+            if len(etag_values) > 1:
+                raise CatalogError(
+                    "CATALOG-REMOTE-INTEGRITY",
+                    f"Remote Parquet Range returned duplicate ETag headers for {self.url}",
+                    status="incomplete",
+                )
+            range_etag = etag_values[0].strip(" \t") if etag_values else None
+            # Some caches ignore If-Match. Check the response before caching any bytes.
+            if range_etag != self.head_etag:
+                raise CatalogError(
+                    "CATALOG-REMOTE-INTEGRITY",
+                    f"Remote Parquet ETag changed mid-read for {self.url} "
+                    f"(expected {self.head_etag!r}, got {range_etag!r})",
+                    status="incomplete",
+                )
+            if self.expected_byte_size is not None and total_size != self.expected_byte_size:
+                raise CatalogError("CATALOG-REMOTE-INTEGRITY",
+                                   f"Remote Parquet size ({total_size}) differs from pinned byteSize ({self.expected_byte_size})",
+                                   status="incomplete")
+            if self.size and total_size != self.size:
+                raise CatalogError(
+                    "CATALOG-REMOTE-INTEGRITY",
+                    f"Remote Parquet size ({total_size}) changed mid-read (HEAD was {self.size}) for {self.url}",
+                    status="incomplete",
+                )
             body = resp.read(requested_len)
             self._usage["bytesFetched"] += len(body)
+            complete = resp.isclosed()
         except CatalogError:
             raise
         except (TimeoutError, OSError, http.client.HTTPException) as exc:
-            raise CatalogError("CATALOG-READ-INTERRUPTED", f"Remote Parquet Range read interrupted: {exc}",
-                               status="interrupted") from exc
+            raise TransientReadError("CATALOG-READ-INTERRUPTED", f"Remote Parquet Range read interrupted: {exc}",
+                                     status="interrupted", etag=self.head_etag) from exc
         finally:
-            conn.close()
+            if not complete:  # Unread bytes would be taken for the next response.
+                self._drop_connection()
 
         if len(body) != requested_len:
-            raise CatalogError("CATALOG-READ-INTERRUPTED", "Truncated HTTP Range response", status="interrupted")
-        total_size = len(body)
-        if resp.status == 206:
-            cr = resp.getheader("Content-Range") or ""
-            m = re.fullmatch(r"bytes\s+(\d+)-(\d+)/(\d+)", cr.strip())
-            if not m or int(m.group(1)) != start or int(m.group(2)) != end:
-                raise CatalogError("CATALOG-REMOTE-INCOMPLETE", f"Invalid Content-Range header: {cr!r}",
-                                   status="incomplete")
-            total_size = int(m.group(3))
-
-        etag_values = resp.headers.get_all("ETag") or []
-        if len(etag_values) > 1:
-            raise CatalogError(
-                "CATALOG-REMOTE-INTEGRITY",
-                f"Remote Parquet Range returned duplicate ETag headers for {self.url}",
-                status="incomplete",
-            )
-        range_etag = etag_values[0].strip(" \t") if etag_values else None
-        # Some caches ignore If-Match. Check the response before caching any bytes.
-        if range_etag != self.head_etag:
-            raise CatalogError(
-                "CATALOG-REMOTE-INTEGRITY",
-                f"Remote Parquet ETag changed mid-read for {self.url} "
-                f"(expected {self.head_etag!r}, got {range_etag!r})",
-                status="incomplete",
-            )
-        if self.expected_byte_size is not None and total_size != self.expected_byte_size:
-            raise CatalogError("CATALOG-REMOTE-INTEGRITY",
-                               f"Remote Parquet size ({total_size}) differs from pinned byteSize ({self.expected_byte_size})",
-                               status="incomplete")
-        if self.size and total_size != self.size:
-            raise CatalogError(
-                "CATALOG-REMOTE-INTEGRITY",
-                f"Remote Parquet size ({total_size}) changed mid-read (HEAD was {self.size}) for {self.url}",
-                status="incomplete",
-            )
+            raise TransientReadError("CATALOG-READ-INTERRUPTED", "Truncated HTTP Range response",
+                                     status="interrupted", etag=self.head_etag)
         _cache_parquet_span(self._spans, start, body, size=self.size,
                             expected_sha256=self.expected_sha256, source=self.url)
         return body, total_size
@@ -734,21 +775,18 @@ class _HttpRangeParquetFile(io.RawIOBase):
         if self.range_requests >= self.max_requests:
             raise CatalogError("CATALOG-REMOTE-BUDGET", "Remote Parquet request budget exceeded", status="incomplete")
         self._usage["rangeRequests"] += 1
-        conn = self._connect()
         try:
-            conn.request("HEAD", self._target_path(), headers={
-                "Accept-Encoding": "identity",
-                "User-Agent": self.user_agent,
-            })
-            resp = conn.getresponse()
+            resp = self._send("HEAD", {})
             resp.read()
         except (TimeoutError, OSError, http.client.HTTPException) as exc:
-            raise CatalogError("CATALOG-READ-INTERRUPTED", f"Remote Parquet HEAD interrupted: {exc}",
-                               status="interrupted") from exc
-        finally:
-            conn.close()
+            self._drop_connection()
+            raise TransientReadError("CATALOG-READ-INTERRUPTED", f"Remote Parquet HEAD interrupted: {exc}",
+                                     status="interrupted", etag=None) from exc
         if resp.status in (301, 302, 303, 307, 308):
             raise CatalogError("CATALOG-REMOTE-REDIRECT", "Remote Parquet redirects are refused", status="incomplete")
+        if resp.status >= 500:
+            raise TransientReadError("CATALOG-REMOTE-INCOMPLETE", f"Remote Parquet HEAD failed with HTTP {resp.status}",
+                                     status="incomplete", etag=None)
         if resp.status not in (200, 206):
             raise CatalogError("CATALOG-REMOTE-INCOMPLETE", f"Remote Parquet HEAD failed with HTTP {resp.status}",
                                status="incomplete")

@@ -361,9 +361,12 @@ def public_view(catalog, policy, details_key):
                 raise CatalogError("CATALOG-DISCLOSURE", "A disclosed extension's source project identifier must be permitted.")
             values = {key: deepcopy(value) for key, value in row["extensions"].items() if key in permitted}
             # An extension value is opaque: refuse rather than edit it when it names a withheld identity.
-            if (name := _withheld_name(values, withheld, policy)) is not None:
-                raise CatalogError("CATALOG-DISCLOSURE", f"A granted project extension names withheld {name!r}; "
-                                   "grant that alias or identifier, or remove it from the extension.")
+            for namespace, value in values.items():
+                if (name := _withheld_name({namespace: value}, withheld, policy)) is not None:
+                    # A publisher can omit this one extension and publish the rest.
+                    code = "CATALOG-KEY-INDEX" if namespace == "urn:ddk:catalog:key-indexes" else "CATALOG-DISCLOSURE"
+                    raise CatalogError(code, f"A granted project extension names withheld {name!r}; "
+                                       "grant that alias or identifier, or remove it from the extension.")
             disclosed_extensions.append({
                 "project": deepcopy(row["project"]),
                 "namespace": _alias(row["namespace"], policy["aliases"]) if row["namespace"] else "",

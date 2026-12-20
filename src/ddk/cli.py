@@ -152,7 +152,7 @@ def _parser():
     selector = indexed.add_mutually_exclusive_group(required=True)
     selector.add_argument("--view", choices=("fcc-filings",))
     selector.add_argument("--relationship", metavar="ID", help="Join a declared pair of public tables")
-    selector.add_argument("--all", action="store_true", help="Prepare all relationships declared in this profile")
+    selector.add_argument("--all", action="store_true", help="Prepare this profile's relationships in order, stopping at the first one refused")
     indexed.add_argument("--peer-catalog", action="append", required=True, metavar="ALIAS=DIR")
     indexed.add_argument("--output", required=True, help="Local directory for the generated indexes")
     lookup = indexed.add_mutually_exclusive_group()

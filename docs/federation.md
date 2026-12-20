@@ -6,7 +6,7 @@ A participating catalog may also advertise this address as `federation.url` on i
 
 1. From `ddk-federation-pointer-v1`, fetch `federation.url`. Verify the byte size and SHA-256 against the pointer.
 2. In `ddk-federation-v1`, inspect `catalogs`. Each registration has a release ID, catalog URL and lock URL with separate hashes. Use the pinned files for reproducible metadata. A member's `current` can advance independently.
-3. Fetch `graph.url` and check its hash. Each edge in `ddk-record-graph-v1` represents an equality join. Each endpoint's `node` indexes the zero-based `nodes` array. Read the single `location` or pass the ordered `members[].path` list to `read_parquet`. For partitioned files with `hiveTypes`, enable `hive_partitioning` and pass that map as `hive_types` to preserve virtual keys. Check pinned file hashes individually. Keep the version and representation IDs with the result. A `live_external` file can change independently of the lock. Its `observedByteSize` records an earlier observation. Save the identity of the bytes read if you need to replay a result.
+3. Fetch `graph.url` and check its hash. Each edge in `ddk-record-graph-v1` represents an equality join. Each endpoint's `node` indexes the zero-based `nodes` array. Read the single `location` or pass the ordered `members[].path` list to `read_parquet`. A file may also carry the `footerSha256` and `etag` that its catalog pins, for readers that fetch only some columns. For partitioned files with `hiveTypes`, enable `hive_partitioning` and pass that map as `hive_types` to preserve virtual keys. Check pinned file hashes individually. Keep the version and representation IDs with the result. A `live_external` file can change independently of the lock. Its `observedByteSize` records an earlier observation. Save the identity of the bytes read if you need to replay a result.
 4. Review the optional SQL examples, checking size and SHA-256 first. Run them in DuckDB with `httpfs`. Use a descriptive user agent for public reads. No graph service or DDK installation is needed.
 
 ## Two different questions
@@ -44,7 +44,7 @@ For a manual replacement, first compare each member’s active release and lock 
 
 Run a dry check against the public pointers from the [SpicyGov profile](../deploy/spicygov/federation.json).
 Install the `federation` extra for DuckDB. The command reads public metadata and, for a changed candidate,
-downloads the Parquet files needed to check joins. It makes no remote writes.
+the key and condition columns needed to check joins. It makes no remote writes.
 
 ```sh
 ddk federation refresh deploy/spicygov/federation.json --output out/candidate --format json
@@ -52,10 +52,21 @@ ddk federation refresh deploy/spicygov/federation.json --output out/candidate --
 
 1. The refresh follows each registered `current` URL to the release manifest and verifies its location, size and SHA-256. It checks the catalog lock and every file in the lock inventory. The public bytes determine the new pins. The profile's example `url` and `lockSha256` remain available for the offline build.
 2. The builder checks each selected catalog ID, public audience, disclosed key, condition and field type. To share a publisher's keys between independent releases, list the reviewed relationship ID under `federatedImports` by source and target registration. The graph labels that join `federation` and binds it to the selected pair. A direct catalog query still requires the original `version_pair` pin. Use `relationships` for joins with no publisher declaration.
-3. An unchanged graph and manifest skip record scans. Otherwise DuckDB follows each federation join and cross-catalog link, follows the same key back, then runs the example from each seed. One match establishes navigation for that path. It does not establish equal coverage or identical docket counts.
+3. An unchanged graph and manifest skip record scans. Otherwise DuckDB follows each federation join and cross-catalog link, follows the same key back, then runs the example from each seed. One match establishes navigation for that path. It does not establish equal coverage or identical docket counts. For each link, `checks.json` also records the distinct keys on each side, how many they share, and the most rows that hold one key. Only rows that meet the link's conditions count. A link with no shared key fails. Shared values alone do not show that two columns mean the same thing: numeric identifiers from different tables often overlap by chance.
 4. The refresh rechecks member pointers and the versions of mutable files. `resolved.json` records the selected profile. `checks.json` records the checked candidate, release IDs and evidence. Keep these files with the run. Only the discovery files belong on the public host.
 
 The publisher calls `ddk.federation_refresh.refresh_federation(profile, output, storage=store)` to select a checked candidate. It reads back immutable uploads before the final input checks and conditional pointer write. A changed predecessor, missing key, lost link or changed join stops automatic selection. Use the explicit reviewed build process above for intentional removals or changes. After a failed final readback, inspect the public pointer before retrying.
+
+### What a record check verifies
+
+The check fetches only the key and condition columns, by HTTP range, so a link can reach a table much larger than the check could download. DuckDB counts keys within a 512 MB memory limit. Single-column keys of 11 million distinct values fit. A two-column key of 78 million distinct pairs does not, and a link that runs out of memory fails the refresh. Reading by range gives up one guarantee: the SHA-256 of a whole file cannot be computed from part of it.
+
+- A catalog must pin both the SHA-256 and the byte size of every file that it does not declare live, and the file must have that size. Every file must return one strong HTTP entity tag (ETag) for the whole read. Redirects, wrong sizes and changed tags fail the refresh.
+- A server error or a cut response restarts that file's read once, and the second read must return the ETag already seen. `checks.json` counts these under `repeatedFiles`.
+- Where any catalog pins a footer digest or an ETag for a file, the check compares it. A file of 64 KiB or less is read in full and still compared with its SHA-256.
+- For other files this is **not a digest check**. Different bytes of the same size at the same URL would go unnoticed. `checks.json` says so, and lists the pins compared for each file under `checked`.
+
+Before fetching a column, the check reads its size from the file's footer. It stops above 1 GiB of compressed key columns or 8,192 planned requests in total. A partition column that exists only in the path costs no column bytes. [Indexed reads](#declare-a-join-once) are separate: they still read and hash whole files.
 
 Register a new publisher by stable ID, title and `current` URL. Configure its trusted viewer registration. Declare any additional HTTPS Parquet origins in `parquetOrigins` and list publishers that must advertise discovery in `requiredDiscovery`. Review a new relationship once. Routine member updates need no new viewer build or repinning of other publishers.
 
@@ -124,15 +135,19 @@ null policy. The separate proceeding lookup below handles nested lists.
 
 ### Prepare indexes for the viewer
 
-Omit the key to prepare a single index. To prepare every entry in the
-profile's `relationships` list, run `ddk indexed-read` with `--all` instead
-of `--relationship`, supplying all the peer directories from the federation
-example. The offline `ddk federation` command still reads only metadata.
+Omit the key to prepare a single index. To prepare the entries in the
+profile's `relationships` list in order, run `ddk indexed-read` with `--all`
+instead of `--relationship`, supplying all the peer directories from the
+federation example. The offline `ddk federation` command still reads only
+metadata.
 
 - The builder reads public files over HTTPS and writes to a local directory
   with POSIX file locking. Each input file defaults to a 256 MiB limit.
   Adjust it with `--max-file-bytes`. Each index directory file (`current.json`)
-  and Parquet footer must fit in 4 MiB.
+  and Parquet footer must fit in 4 MiB. `--all` stops with an error at the
+  first relationship that breaks a limit. Earlier indexes stay ready. Later
+  ones are not prepared, so list relationships over large files last or
+  prepare the others one at a time.
 - Each relationship has a separate index. A cold build can read the same file
   for different relationships. Later runs reuse unchanged indexes without
   fetching source bodies. They check the size and strong HTTP entity tag of
