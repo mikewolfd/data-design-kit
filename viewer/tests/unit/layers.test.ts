@@ -18,6 +18,7 @@ import {
   datasetLayer,
   extractEdgeTransitions,
   extractReadPresets,
+  LAYER_META,
 } from '../../src/lib/layers';
 
 async function baseSnapshot() {
@@ -1054,4 +1055,90 @@ test('DataMapExplorer default focus selects highest cross-layer hub when initial
   assert.equal(nhFromAnswer.directEdgeIds.size, 1);
   assert.equal(nhFromAnswer.secondHopEdgeIds.size, 1);
   assert.equal(nhFromAnswer.twoHopNodeIds.has('urn:test:beta-source'), true);
+});
+
+test('datasetFamily omits withheld products, blocks withheld port hijacking, drops ambiguous suffixes, and tolerates malformed ports', async () => {
+  const snap = await baseSnapshot();
+  const def = snap.catalog.datasets[0]!.definition;
+  snap.catalog.datasets = [
+    {
+      alias: 'turnout',
+      id: 'urn:layer:secret-turnout',
+      role: 'source_record',
+      definition: def,
+      ...({ disclosure: 'withheld' } as Record<string, unknown>),
+    },
+    { alias: 'answers/turnout', id: 'urn:layer:pub-turnout', role: 'application', definition: def },
+    { alias: 'source/bills', id: 'urn:layer:src-bills', role: 'source_record', definition: def },
+    { alias: 'answers/bills', id: 'urn:layer:ans-bills', role: 'application', definition: def },
+    { alias: 'source/courts', id: 'urn:layer:src-courts', role: 'source_record', definition: def },
+  ];
+  snap.catalog.products = [
+    {
+      id: 'urn:layer:prod:withheld',
+      alias: 'withheld-prod',
+      name: 'Withheld Family',
+      version: '1.0.0',
+      disclosure: 'withheld',
+      definition: def.source,
+      ports: [{ dataset: 'source/courts', direction: 'output' }],
+    },
+    {
+      id: 'urn:layer:prod:hijack',
+      alias: 'hijack-prod',
+      name: 'Hijack Family',
+      version: '1.0.0',
+      definition: def.source,
+      ports: [{ dataset: 'turnout', direction: 'output' }],
+    },
+    {
+      id: 'urn:layer:prod:ambig',
+      alias: 'ambig-prod',
+      name: 'Ambiguous Family',
+      version: '1.0.0',
+      definition: def.source,
+      ports: [{ dataset: 'bills', direction: 'output' }],
+    },
+    {
+      id: 'urn:layer:prod:bad',
+      alias: 'bad-ports',
+      version: '1.0.0',
+      definition: def.source,
+      ports: 'invalid' as any,
+    },
+    {
+      id: 'urn:layer:prod:courts',
+      alias: 'courts-product',
+      name: 'Federal Courts',
+      version: '1.0.0',
+      definition: def.source,
+      ports: [{ dataset: 'courts', direction: 'output' }],
+    },
+  ];
+  snap.catalog.relationships = [];
+  snap.catalog.recipes = [];
+  snap.catalog.concepts = [];
+
+  assert.deepEqual(datasetFamily(snap, snap.catalog.datasets[1]!), {
+    id: 'layer-answers',
+    label: LAYER_META.answers.title,
+  });
+  assert.deepEqual(datasetFamily(snap, snap.catalog.datasets[2]!), {
+    id: 'layer-source',
+    label: LAYER_META.source.title,
+  });
+  assert.deepEqual(datasetFamily(snap, snap.catalog.datasets[3]!), {
+    id: 'layer-answers',
+    label: LAYER_META.answers.title,
+  });
+  assert.deepEqual(datasetFamily(snap, snap.catalog.datasets[4]!), {
+    id: 'courts-product',
+    label: 'Federal Courts',
+  });
+
+  const graph = buildDataMapGraph(snap);
+  assert.equal(graph.nodeById.has('urn:layer:secret-turnout'), false);
+  assert.equal(graph.nodeById.get('urn:layer:pub-turnout')?.familyId, 'layer-answers');
+  assert.equal(graph.nodeById.get('urn:layer:src-bills')?.familyId, 'layer-source');
+  assert.equal(graph.nodeById.get('urn:layer:src-courts')?.familyLabel, 'Federal Courts');
 });

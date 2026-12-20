@@ -20,6 +20,7 @@ import {
   words,
 } from '../lib/display';
 import { datasetIntroduction, enumLabel, isRecordResource, recordAccess } from '../lib/content';
+import { resolveCatalogProducts } from '../lib/dataset-products';
 import { resolveCatalogSeries } from '../lib/dataset-series';
 import { isMachineTag } from '../lib/discovery';
 import { LAYER_META, datasetLayer, extractLookupKeys } from '../lib/layers';
@@ -204,9 +205,7 @@ export function Overview({
       ? 'unknown'
       : 'unavailable';
   const identities = [...snapIdx.identitiesForDataset(dataset)];
-  const products = snapshot.catalog.products.filter((p) =>
-    p.ports.some((port) => port.dataset === dataset.alias || port.dataset === dataset.id),
-  );
+  const products = resolveCatalogProducts(snapshot).productsForDataset(dataset.id);
   const assembly = objectOf(snapshot.catalog.extensions?.['urn:ddk:catalog:assembly']);
   const coreTags = [
     ...new Set(
@@ -365,11 +364,13 @@ export function Overview({
       {products.length > 0 && (
         <Section title="Collections containing this dataset">
           <div className="plain-list">
-            {products.map((p) => (
-              <div key={p.id}>
-                <strong>{p.name?.trim() || words(p.alias.replace(/-[0-9a-f]{16,}$/i, ''))}</strong>
-                <span>Version {p.version}</span>
-                <code>{p.id}</code>
+            {products.map(({ summary }) => (
+              <div key={summary.id}>
+                <strong>
+                  {summary.name?.trim() || words(summary.alias.replace(/-[0-9a-f]{16,}$/i, ''))}
+                </strong>
+                {summary.version && <span>Version {summary.version}</span>}
+                <code>{summary.id}</code>
               </div>
             ))}
           </div>

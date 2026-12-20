@@ -14,6 +14,11 @@ import type {
 } from '../domain/types';
 import { datasetIntroduction, datasetRecordAccess } from './content';
 import { datasetLayer, normalizeDatasetRef, LAYER_ORDER, type LayerId } from './dataset-layer';
+import {
+  buildCatalogProductIndex,
+  isWithheldDataset,
+  type CatalogProductIndex,
+} from './dataset-products';
 import { titleOf } from './display';
 
 export { datasetLayer, isLayerId, normalizeDatasetRef, LAYER_ORDER, type LayerId } from './dataset-layer';
@@ -136,38 +141,21 @@ export function formatSampleValue(val: unknown, maxLen = 28): string {
   return text.length > maxLen ? `${text.slice(0, maxLen - 1)}…` : text;
 }
 
-function humanizeSlug(slug: string): string {
-  const cleaned = slug
-    .replace(/-product$/i, '')
-    .replace(/^(original|source|extracted|linked|answers)[-/]/i, '')
-    .replace(/[-_]+/g, ' ')
-    .trim();
-  if (!cleaned) return 'General';
-  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
-}
-
 /** Resolve the ODPS Data Product / Source Family grouping for a dataset. */
-export function datasetFamily(snapshot: CatalogSnapshot, dataset: CatalogDataset): {
+export function datasetFamily(
+  snapshot: CatalogSnapshot,
+  dataset: CatalogDataset,
+  productIndex: CatalogProductIndex = buildCatalogProductIndex(snapshot.catalog),
+): {
   id: string;
   label: string;
 } {
-  for (const product of snapshot.catalog.products) {
-    const matches = product.ports.some((port) => {
-      const target = normalizeDatasetRef(port.dataset);
-      return (
-        target === dataset.alias ||
-        target === dataset.id ||
-        (dataset.alias.includes('/') && dataset.alias.endsWith(`/${target}`))
-      );
-    });
-    if (matches) {
-      const rawAlias = product.alias || product.id.split(':').pop() || 'Product';
-      const cleanedAlias = rawAlias.replace(/-[0-9a-f]{16,}$/i, '') || rawAlias;
-      return {
-        id: product.alias || product.id,
-        label: product.name?.trim() || humanizeSlug(cleanedAlias),
-      };
-    }
+  const primary = productIndex.productRefsForDataset(dataset.id)[0];
+  if (primary) {
+    return {
+      id: primary.alias,
+      label: primary.label,
+    };
   }
   const layer = datasetLayer(snapshot, dataset);
   return { id: `layer-${layer}`, label: LAYER_META[layer].title };
@@ -354,10 +342,13 @@ export function buildDataMapGraph(snapshot: CatalogSnapshot): DataMapGraph {
   }
 
   const rawLoopRefs = new Map<string, string[]>();
+  const productIndex = buildCatalogProductIndex(snapshot.catalog);
 
-  const nodes: DataMapNode[] = snapshot.catalog.datasets.map((ds) => {
-    const layer = datasetLayer(snapshot, ds);
-    const family = datasetFamily(snapshot, ds);
+  const nodes: DataMapNode[] = snapshot.catalog.datasets
+    .filter((ds) => !isWithheldDataset(ds))
+    .map((ds) => {
+      const layer = datasetLayer(snapshot, ds);
+      const family = datasetFamily(snapshot, ds, productIndex);
     const intro = datasetIntroduction(snapshot, ds);
     const def = snapshot.definitions?.[ds.alias];
     const props = def?.properties ?? [];
