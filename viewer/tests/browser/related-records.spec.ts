@@ -199,7 +199,7 @@ test('a page that cannot be continued says so and keeps the match on screen', as
 });
 
 /** Open the first measurement with one link out, `incoming` local links in and one from a peer. */
-async function openLinks(page: Page, incoming: number) {
+async function openLinks(page: Page, incoming: number, sameTable = false) {
   await page.route('**/api/relationships?*', async (route) => {
     const response = await route.fetch();
     const answer = await response.json();
@@ -213,6 +213,12 @@ async function openLinks(page: Page, incoming: number) {
       relationshipId: 'in-' + i,
       datasetTitle: i % 2 ? `precinct_2024__state_${i}` : `County table ${i}`,
     }));
+    if (sameTable) {
+      const asked = new URL(route.request().url()).searchParams;
+      const { datasetId, releaseId } = Object.fromEntries(asked);
+      const binding = { ...out.binding, datasetId, releaseId };
+      local.push({ ...into, relationshipId: 'same', datasetTitle: 'Same table', binding });
+    }
     await route.fulfill({ response, json: { ...answer, links: [peer, out, ...local] } });
   });
   await page.goto('/?catalog=watershed&dataset=observations&tab=Data');
@@ -267,6 +273,37 @@ test('many links to a record stay closed, filter by table and keep the keyboard 
   await expect(links.getByRole('heading', { level: 4 })).toBeFocused();
   await links.getByRole('button', { name: /Back to/ }).click();
   await expect(summary).toBeVisible();
+  await expect(incoming).toHaveCount(0);
+});
+
+test('a link back into the same table starts the next record with the group closed', async ({
+  page,
+}) => {
+  const links = await openLinks(page, 12, true);
+  await page.route('**/api/relationships', (route) =>
+    route.fulfill({
+      json: {
+        status: 'multiple',
+        records: ['one', 'two'].map((label) => ({ station_code: 'S', label })),
+      },
+    }),
+  );
+  const group = links.locator('.record-link-group');
+  const incoming = links.getByRole('button', { name: /Reverse · / });
+  await group.locator('summary').click();
+  await group.getByRole('searchbox').fill('same table');
+  await incoming.click();
+  await expect(links).toContainText('Match 1 of 2');
+  await expect(links.getByRole('heading', { level: 4 })).toBeFocused();
+  await expect(incoming).toHaveCount(0);
+  await group.locator('summary').click();
+  await expect(incoming).toHaveCount(14);
+
+  // The next match is another record. The focus stays on the button that showed it.
+  const next = links.getByRole('button', { name: 'Next match' });
+  await next.click();
+  await expect(links).toContainText('Match 2 of 2');
+  await expect(next).toBeFocused();
   await expect(incoming).toHaveCount(0);
 });
 

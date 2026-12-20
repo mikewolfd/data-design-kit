@@ -91,6 +91,8 @@ export function RelatedRecords({ start }: { start: Page }) {
   const [open, setOpen] = useState(false);
   const [paths, setPaths] = useState(false);
   const [trail, setTrail] = useState<Page[]>([]);
+  // Counts the records shown, to reset the group of links for each one.
+  const [shown, setShown] = useState(0);
   const [options, setOptions] = useState<Links>();
   const [message, setMessage] = useState('');
   const [pending, setPending] = useState(false);
@@ -120,19 +122,20 @@ export function RelatedRecords({ start }: { start: Page }) {
     return () => abort.abort();
   }, [open, catalogId, catalogSha256, datasetId, releaseId]);
 
-  function navigate(next: Page[]) {
+  function showTrail(next: Page[]) {
     setPaths(false);
     setTrail(next.slice(-HISTORY_LIMIT));
+    setShown((count) => count + 1);
     setMessage('');
+  }
+
+  function navigate(next: Page[]) {
+    showTrail(next);
     requestAnimationFrame(() => heading.current?.focus());
   }
 
   // Keep the focus on the button, so a keyboard can step through the matches.
-  function showMatch(page: Page) {
-    setPaths(false);
-    setTrail([...trail.slice(0, -1), page]);
-    setMessage('');
-  }
+  const showMatch = (page: Page) => showTrail([...trail.slice(0, -1), page]);
 
   // Show the result and accept the next key press in one step, so that neither is lost.
   async function load(read: (signal: AbortSignal) => Promise<() => void>) {
@@ -240,6 +243,7 @@ export function RelatedRecords({ start }: { start: Page }) {
           {outgoing.length > 0 && <LinkList links={outgoing} pending={pending} follow={follow} />}
           {incoming.length > 0 && (
             <LinksToRecord
+              key={shown}
               links={incoming}
               pending={pending}
               follow={follow}

@@ -838,8 +838,16 @@ abstract class RangeSession implements RangeReaderSession {
     protected readonly signal?: AbortSignal,
   ) {}
 
-  abstract initTail(): Promise<{ tailBuf: Uint8Array; tailStart: number }>;
+  protected abstract findSize(): Promise<number>;
   protected abstract fetchSpan(start: number, endExcl: number): Promise<Uint8Array>;
+
+  /** Read the end of the file. A session opened early already knows the size and holds these bytes. */
+  async initTail(): Promise<{ tailBuf: Uint8Array; tailStart: number }> {
+    this.fileSize ||= await this.findSize();
+    const tailLen = Math.min(65536, this.fileSize);
+    const tailStart = this.fileSize - tailLen;
+    return { tailBuf: await this.readRange(tailStart, tailLen), tailStart };
+  }
 
   private checkLimits(nextBytes: number) {
     const file = this.kind === 'Remote' ? 'Remote Parquet' : this.kind;
@@ -1063,7 +1071,7 @@ class HttpRangeSession extends RangeSession {
     return body;
   }
 
-  async initTail(): Promise<{ tailBuf: Uint8Array; tailStart: number }> {
+  protected async findSize(): Promise<number> {
     let total = this.expectedByteSize;
     if (total === undefined) {
       const headHeaders: Record<string, string> = {
@@ -1104,10 +1112,7 @@ class HttpRangeSession extends RangeSession {
     if (total < 12) {
       throw new ViewerError('remote_incomplete', 'Remote Parquet is too small.', 409);
     }
-    this.fileSize = total;
-    const tailLen = Math.min(65536, total);
-    const tailStart = total - tailLen;
-    return { tailBuf: await this.readRange(tailStart, tailLen), tailStart };
+    return total;
   }
 }
 
@@ -1131,7 +1136,7 @@ class ObjectStoreRangeSession extends RangeSession {
     }
   }
 
-  async initTail(): Promise<{ tailBuf: Uint8Array; tailStart: number }> {
+  protected async findSize(): Promise<number> {
     let total = this.expectedByteSize;
     if (total === undefined || !this.ifMatchRaw) {
       const meta = await this.request(0, () => this.store.head(this.key));
@@ -1152,11 +1157,7 @@ class ObjectStoreRangeSession extends RangeSession {
     if (total < 12) {
       throw new ViewerError('remote_incomplete', `Object-store Parquet ${this.key} is smaller than 12 bytes.`, 409);
     }
-    this.fileSize = total;
-    const tailLen = Math.min(65536, total);
-    const tailStart = total - tailLen;
-    const tailBuf = await this.readRange(tailStart, tailLen);
-    return { tailBuf, tailStart };
+    return total;
   }
 
   protected async fetchSpan(start: number, endExcl: number): Promise<Uint8Array> {

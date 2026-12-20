@@ -331,6 +331,21 @@ test('files in an object store open in parallel; live files are checked in their
     [[33, 34, 35], 6, 2 * FILES + 2],
   );
 
+  // A file without a cataloged size is asked for it once, whichever kind it is.
+  const sized = serve(t);
+  for (const unsized of [
+    { shards: shardsOf(parts(), { byteSize: undefined }) },
+    { shards: shards.map((shard) => ({ ...shard, byteSize: undefined })), objectStore },
+  ]) {
+    const found = await read({ ...unsized, filters: [eq('own', 'none')], maxRequests: 2 * FILES });
+    assert.deepEqual(
+      [found.outcome, found.telemetry.rangeRequests],
+      ['exhausted_empty', 2 * FILES],
+    );
+  }
+  assert.equal(sized.asked.length, 2 * FILES);
+  t.mock.restoreAll();
+
   const seen = serve(t);
   const live = await read({
     shards: shardsOf(parts(), { liveExternal: true }),
