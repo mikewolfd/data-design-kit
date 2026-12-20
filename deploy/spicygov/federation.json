@@ -587,6 +587,40 @@
       }
     },
     {
+      "id": "urn:ddk:viewer:spicygov:dad-990-recipient-grants",
+      "source": {
+        "catalog": "eavs-clc",
+        "dataset": "irs-990-election-grants-2021-2025",
+        "fields": [
+          "recipient_ein"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "irs990-grants",
+        "fields": [
+          "recipient_ein"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:dad-990-filing",
+      "source": {
+        "catalog": "eavs-clc",
+        "dataset": "irs-990-funder-filings-summary",
+        "fields": [
+          "object_id"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "irs990-filings",
+        "fields": [
+          "filing_id"
+        ]
+      }
+    },
+    {
       "id": "urn:ddk:viewer:spicygov:dad-purcell-cited-opinion",
       "source": {
         "catalog": "eavs-clc",
