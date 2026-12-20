@@ -1153,6 +1153,11 @@ class ObjectStoreRangeSession implements RangeReaderSession {
       this.bytesFetched += buf.byteLength;
       if (cache) this.spans.push({ start, endExcl: start + buf.byteLength, buf });
       return buf;
+    } catch (error) {
+      // A store throws the signal's own reason, such as a TimeoutError.
+      if (this.signal?.aborted && !(error instanceof ViewerError))
+        throw new ViewerError('read_interrupted', 'Object-store read was interrupted.', 408);
+      throw error;
     } finally {
       this.pendingBytes -= actualLen;
     }
