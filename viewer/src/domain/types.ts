@@ -74,6 +74,21 @@ export type CatalogDatasetOrigin =
   | 'derived'
   | 'aggregation'
   | 'model';
+export type DatasetSeriesEdition = string | number;
+export type CatalogDatasetSeriesRef = {
+  id: string;
+  edition: DatasetSeriesEdition;
+  title?: string;
+};
+export type DatasetSeriesMember = {
+  dataset: string;
+  edition: DatasetSeriesEdition;
+};
+export type DatasetSeries = {
+  id: string;
+  title?: string;
+  members: DatasetSeriesMember[];
+};
 export type CatalogDataset = {
   alias: string;
   id: string;
@@ -94,6 +109,7 @@ export type CatalogDataset = {
   tags?: string[];
   context?: CatalogAgentContext;
   contract?: CatalogDatasetContract;
+  series?: CatalogDatasetSeriesRef;
   definition: {
     contractId: string;
     version: string;
@@ -332,6 +348,7 @@ export type Catalog = {
   checks: CatalogCheck[];
   files: { path: string; role: string; sha256: string }[];
   productions: CatalogProduction[];
+  series?: DatasetSeries[];
   currentSelection?: { authority: string; purpose: string };
   extensions?: Record<string, unknown>;
   disclosurePolicy?: RecordRef;

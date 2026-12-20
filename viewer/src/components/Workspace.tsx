@@ -26,6 +26,8 @@ import {
   type LayerId,
 } from '../lib/layers';
 import {
+  buildBrowseGroups,
+  compareDiscoveryItems,
   discoveryItems,
   facetLabels,
   facetOptions,
@@ -347,9 +349,62 @@ export default function Workspace({
     () =>
       filteredItems
         .filter((item) => matchesFacets(item, facets))
-        .sort((a, b) => a.searchRank(route.search) - b.searchRank(route.search)),
+        .sort((a, b) => compareDiscoveryItems(a, b, route.search)),
     [filteredItems, facets, route.search],
   );
+  const browseGroups = useMemo(
+    () =>
+      snapshot
+        ? buildBrowseGroups(snapshot, datasets, {
+            query: route.search,
+            activeDatasetId: dataset?.id,
+          })
+        : [],
+    [snapshot, datasets, route.search, dataset?.id],
+  );
+  const totalBrowseEntries = useMemo(
+    () => browseGroups.reduce((sum, group) => sum + group.entries.length, 0),
+    [browseGroups],
+  );
+  const visibleBrowseGroups = useMemo(() => {
+    let remaining = limit;
+    return browseGroups
+      .map((group) => {
+        if (remaining <= 0) return { ...group, entries: [] };
+        const entries = group.entries.slice(0, remaining);
+        remaining -= entries.length;
+        return { ...group, entries };
+      })
+      .filter((group) => group.entries.length > 0);
+  }, [browseGroups, limit]);
+  const activeDatasetSeries = useMemo(() => {
+    if (!snapshot || !dataset) return undefined;
+    const seriesId = dataset.series?.id;
+    const declared = (snapshot.catalog.series ?? []).find(
+      (s) =>
+        (seriesId && s.id === seriesId) ||
+        s.members.some((m) => m.dataset === dataset.alias || m.dataset === dataset.id),
+    );
+    if (!declared || declared.members.length < 2) return undefined;
+    const byRef = new Map<string, (typeof snapshot.catalog.datasets)[number]>();
+    for (const ds of snapshot.catalog.datasets) {
+      byRef.set(ds.alias, ds);
+      byRef.set(ds.id, ds);
+    }
+    const members = [...declared.members]
+      .reverse()
+      .map((member, index) => {
+        const ds = byRef.get(member.dataset);
+        return ds ? { dataset: ds, edition: member.edition, isLatest: index === 0 } : undefined;
+      })
+      .filter((m): m is NonNullable<typeof m> => Boolean(m));
+    if (members.length < 2) return undefined;
+    return {
+      id: declared.id,
+      title: declared.title || dataset.series?.title,
+      members,
+    };
+  }, [snapshot, dataset]);
   const metadata = snapshot ? publisherMetadata(snapshot) : undefined;
   const hasStart = !!metadata?.workflows.length;
   const isDataMapView = route.view === 'datamap';
@@ -722,57 +777,111 @@ export default function Workspace({
                   <p>Dataset list could not be loaded.</p>
                 </div>
               )}
-              {datasets.slice(0, limit).map((item) => {
-                const d = item.dataset;
-                const intro = item.introduction;
-                const access = item.access.state;
-                const itemLayer = layerByDatasetId.get(d.id) ?? 'source';
-                const accessText =
-                  access === 'available'
-                    ? 'Live records'
-                    : access === 'no_versions'
-                      ? 'Schema only'
-                      : access === 'unknown'
-                        ? 'Availability unknown'
-                        : 'Records unavailable';
-                return (
-                  <button
-                    key={d.id}
-                    className={!showStart && d.id === dataset?.id ? 'active' : ''}
-                    aria-current={!showStart && d.id === dataset?.id ? 'page' : undefined}
-                    onClick={() => chooseDataset(d.id)}
-                  >
-                    <span className="dataset-symbol" aria-hidden="true">
-                      ▤
-                    </span>
-                    <span style={{ flex: 1, minWidth: 0 }}>
-                      <span className="dataset-nav-title-row">
-                        <strong>{titleOf(d)}</strong>
-                        <LayerPill layer={itemLayer} compact />
-                      </span>
-                      <span className="dataset-result-summary">
-                        {excerpt(intro?.purpose || intro?.rowMeaning, 95) ||
-                          'Schema & field definitions'}
-                      </span>
-                      <span className="dataset-nav-meta">
-                        <span
-                          className={
-                            access === 'available' ? 'access-dot is-live' : 'access-dot'
-                          }
-                          aria-hidden="true"
-                        />
-                        {accessText} ·{' '}
-                        {(titleCounts.get(titleOf(d)) ?? 0) > 1
-                          ? d.alias
-                          : enumLabel(d.role || 'Dataset')}
-                      </span>
-                    </span>
-                    <span className="dataset-arrow" aria-hidden="true">
-                      ›
-                    </span>
-                  </button>
-                );
-              })}
+              {visibleBrowseGroups.map((group) => (
+                <div
+                  key={group.id}
+                  className={
+                    group.kind === 'flagship'
+                      ? 'dataset-nav-group is-flagship'
+                      : 'dataset-nav-group'
+                  }
+                  role="group"
+                  aria-label={group.label}
+                >
+                  {group.kind !== 'search' && (
+                    <div className="dataset-nav-group-header">
+                      <span className="dataset-nav-group-title">{group.label}</span>
+                      <span className="dataset-nav-group-count">{group.datasetCount}</span>
+                    </div>
+                  )}
+                  {group.entries.map((entry) => {
+                    const item = entry.head;
+                    const d = item.dataset;
+                    const intro = item.introduction;
+                    const access = item.access.state;
+                    const itemLayer = entry.layer;
+                    const isActive = !showStart && d.id === dataset?.id;
+                    const seriesEditions = entry.series?.editions ?? [];
+                    const hasMultipleEditions = seriesEditions.length > 1;
+                    const accessText =
+                      access === 'available'
+                        ? 'Live records'
+                        : access === 'no_versions'
+                          ? 'Schema only'
+                          : access === 'unknown'
+                            ? 'Availability unknown'
+                            : 'Records unavailable';
+                    const buttonEl = (
+                      <button
+                        key={d.id}
+                        className={isActive ? 'dataset-nav-item active' : 'dataset-nav-item'}
+                        aria-current={isActive ? 'page' : undefined}
+                        onClick={() => chooseDataset(d.id)}
+                      >
+                        <span className="dataset-symbol" aria-hidden="true">
+                          ▤
+                        </span>
+                        <span style={{ flex: 1, minWidth: 0 }}>
+                          <span className="dataset-nav-title-row">
+                            <strong>{titleOf(d)}</strong>
+                            <LayerPill layer={itemLayer} compact />
+                          </span>
+                          <span className="dataset-result-summary">
+                            {excerpt(intro?.purpose || intro?.rowMeaning, 95) ||
+                              'Schema & field definitions'}
+                          </span>
+                          <span className="dataset-nav-meta">
+                            <span
+                              className={
+                                access === 'available' ? 'access-dot is-live' : 'access-dot'
+                              }
+                              aria-hidden="true"
+                            />
+                            {accessText} ·{' '}
+                            {(titleCounts.get(titleOf(d)) ?? 0) > 1
+                              ? d.alias
+                              : enumLabel(d.role || 'Dataset')}
+                            {entry.series && (
+                              <span className="dataset-series-badge">
+                                Edition {String(entry.series.edition)}
+                              </span>
+                            )}
+                          </span>
+                        </span>
+                        <span className="dataset-arrow" aria-hidden="true">
+                          ›
+                        </span>
+                      </button>
+                    );
+                    if (!hasMultipleEditions) return buttonEl;
+                    return (
+                      <div key={entry.key} className="dataset-nav-series-card">
+                        {buttonEl}
+                        <div className="dataset-series-switcher">
+                          <label className="dataset-series-label">
+                            <span>
+                              {entry.series?.title ? `${entry.series.title} · ` : ''}Editions (
+                              {seriesEditions.length})
+                            </span>
+                            <select
+                              className="dataset-series-select"
+                              value={d.id}
+                              onChange={(e) => chooseDataset(e.target.value)}
+                            >
+                              {seriesEditions.map((ed) => (
+                                <option key={ed.item.dataset.id} value={ed.item.dataset.id}>
+                                  {String(ed.edition)}
+                                  {ed.isLatest ? ' (latest)' : ''}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ))}
               {!datasets.length && !loading && !error && !catalogError && !!snapshot && (
                 <div className="nav-empty">
                   <p>No datasets match these filters.</p>
@@ -780,10 +889,10 @@ export default function Workspace({
                   {hasStart && <button onClick={openStart}>Try record lookups</button>}
                 </div>
               )}
-              {datasets.length > limit && (
+              {totalBrowseEntries > limit && (
                 <button className="load-more" onClick={() => setLimit((n) => n + 40)}>
-                  Show {Math.min(40, datasets.length - limit)} more{' '}
-                  {datasets.length - limit === 1 ? 'dataset' : 'datasets'}
+                  Show {Math.min(40, totalBrowseEntries - limit)} more{' '}
+                  {totalBrowseEntries - limit === 1 ? 'dataset' : 'datasets'}
                 </button>
               )}
             </nav>
@@ -1076,6 +1185,27 @@ export default function Workspace({
               </div>
               <PublisherMetadataNotice snapshot={snapshot} />
               <div className="context-bar">
+                {activeDatasetSeries && (
+                  <div className="version-context">
+                    <label htmlFor="series-edition-choice">
+                      {activeDatasetSeries.title
+                        ? `${activeDatasetSeries.title} edition`
+                        : 'Series edition'}
+                      <select
+                        id="series-edition-choice"
+                        value={dataset.id}
+                        onChange={(e) => chooseDataset(e.target.value, undefined, undefined, activeTab)}
+                      >
+                        {activeDatasetSeries.members.map((member) => (
+                          <option key={member.dataset.id} value={member.dataset.id}>
+                            {String(member.edition)}
+                            {member.isLatest ? ' (latest)' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                )}
                 <div className="version-context">
                   {versions.length === 0 ? (
                     <div className="version-summary-row">

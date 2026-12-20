@@ -1,18 +1,30 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { unstable_dev } from 'wrangler';
 
 const viewer = new URL('../../', import.meta.url);
 
-test('the built Cloudflare Worker serves GET /api/catalogs', async () => {
+test('the built Cloudflare Worker serves GET /api/catalogs and zero-eval GET/POST /api/mcp', async () => {
   execFileSync(process.execPath, ['node_modules/astro/bin/astro.mjs', 'build'], {
     cwd: fileURLToPath(viewer),
     env: { ...process.env, DDK_ASTRO_ADAPTER: 'cloudflare' },
     timeout: 60_000,
   });
+
+  // Verify no Ajv dynamic codegen (`new Function`) was bundled into the Cloudflare MCP route chunk.
+  const chunksDir = fileURLToPath(new URL('dist/server/chunks/', viewer));
+  const mcpChunks = readdirSync(chunksDir).filter((name) => /^mcp_.*\.mjs$/.test(name));
+  assert.ok(mcpChunks.length > 0, 'Expected built Cloudflare MCP chunk in dist/server/chunks/');
+  for (const chunk of mcpChunks) {
+    const source = readFileSync(`${chunksDir}/${chunk}`, 'utf8');
+    assert.ok(
+      !/\bnew Function\s*\(/.test(source),
+      `Cloudflare MCP chunk ${chunk} must not contain dynamic new Function() eval`,
+    );
+  }
 
   const configUrl = new URL('dist/server/wrangler.json', viewer);
   const config = JSON.parse(readFileSync(configUrl, 'utf8'));
@@ -24,8 +36,78 @@ test('the built Cloudflare Worker serves GET /api/catalogs', async () => {
     experimental: { disableExperimentalWarning: true, disableDevRegistry: true, watch: false },
   });
   try {
-    const response = await worker.fetch('/api/catalogs');
-    assert.equal(response.status, 200, await response.text());
+    const catalogsRes = await worker.fetch('/api/catalogs');
+    assert.equal(catalogsRes.status, 200, await catalogsRes.text());
+
+    // GET /api/mcp returns HTTP 200 tool discovery without crashing under workerd CSP.
+    const mcpGetRes = await worker.fetch('/api/mcp');
+    assert.equal(mcpGetRes.status, 200);
+    const mcpDiscovery = (await mcpGetRes.json()) as {
+      protocol: string;
+      tools: Array<{ name: string }>;
+    };
+    assert.equal(mcpDiscovery.protocol, 'mcp');
+    assert.ok(mcpDiscovery.tools.some((t) => t.name === 'catalog_browse'));
+    assert.ok(mcpDiscovery.tools.some((t) => t.name === 'catalog_ontology'));
+
+    const postMcp = async (payload: Record<string, unknown>) => {
+      const res = await worker.fetch('/api/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      assert.equal(res.status, 200, `Expected HTTP 200 for ${String(payload.method)}`);
+      return (await res.json()) as Record<string, any>;
+    };
+
+    // POST initialize
+    const initJson = await postMcp({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: {
+        protocolVersion: '2024-11-05',
+        capabilities: {},
+        clientInfo: { name: 'workerd-smoke', version: '1.0.0' },
+      },
+    });
+    assert.equal(initJson.jsonrpc, '2.0');
+    assert.equal(initJson.id, 1);
+    assert.equal(initJson.error, undefined);
+    assert.equal(initJson.result?.serverInfo?.name, 'ddk-catalog-mcp');
+
+    // POST tools/list
+    const listJson = await postMcp({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/list',
+      params: {},
+    });
+    assert.equal(listJson.error, undefined);
+    const toolNames = (listJson.result?.tools ?? []).map((t: { name: string }) => t.name);
+    assert.ok(toolNames.includes('catalog_browse'));
+    assert.ok(toolNames.includes('catalog_ontology'));
+
+    // POST tools/call catalog_browse
+    const browseJson = await postMcp({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: { name: 'catalog_browse', arguments: {} },
+    });
+    assert.equal(browseJson.error, undefined);
+    assert.ok(Array.isArray(browseJson.result?.structuredContent?.catalogs?.catalogs));
+
+    // POST tools/call catalog_ontology({ view: 'index' })
+    const ontJson = await postMcp({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: { name: 'catalog_ontology', arguments: { view: 'index' } },
+    });
+    assert.equal(ontJson.error, undefined);
+    assert.ok(ontJson.result?.structuredContent?.summary !== undefined);
+    assert.equal(ontJson.result?.structuredContent?.status, 'ok');
   } finally {
     await worker.stop();
   }

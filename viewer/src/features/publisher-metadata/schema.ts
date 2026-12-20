@@ -1,5 +1,9 @@
-import Ajv from 'ajv';
 import type { CatalogDataset, ExactBinding, FieldPath } from '../../domain/types';
+import {
+  validateJsonSchema,
+  type FormatValidator,
+  type JsonSchemaObject,
+} from '../../lib/json-schema';
 
 export const PUBLISHER_DISCOVERY = 'urn:ddk:publisher:discovery';
 
@@ -124,7 +128,6 @@ type PublisherExtension = {
   workflows?: PublisherWorkflow[];
 };
 
-const ajv = new Ajv({ allErrors: false });
 export function safeWebUrl(value: string) {
   if (!/^https?:\/\//i.test(value) || /[\\\s\u0000-\u001f\u007f]/.test(value)) return false;
   try {
@@ -156,10 +159,12 @@ function suppliedDate(value: string) {
     Number.isFinite(Date.parse(value))
   );
 }
-ajv.addFormat('web-url', safeWebUrl);
-ajv.addFormat('support-url', safeSupportUrl);
-ajv.addFormat('calendar-date', calendarDate);
-ajv.addFormat('supplied-date', suppliedDate);
+const publisherFormats: Record<string, FormatValidator> = {
+  'web-url': safeWebUrl,
+  'support-url': safeSupportUrl,
+  'calendar-date': calendarDate,
+  'supplied-date': suppliedDate,
+};
 const text = (maxLength: number) => ({ type: 'string', minLength: 1, maxLength, pattern: '\\S' });
 const short = text(256);
 const detail = text(4096);
@@ -167,8 +172,8 @@ const identity = text(2048);
 const url = { ...identity, format: 'web-url' };
 const date = { ...text(40), format: 'supplied-date' };
 const calendar = { ...text(10), format: 'calendar-date' };
-const list = (items: object, maxItems = 20) => ({ type: 'array', items, maxItems });
-const object = (properties: Record<string, object>, required: string[] = []) => ({
+const list = (items: JsonSchemaObject, maxItems = 20): JsonSchemaObject => ({ type: 'array', items, maxItems });
+const object = (properties: Record<string, JsonSchemaObject>, required: string[] = []): JsonSchemaObject => ({
   type: 'object',
   properties,
   required,
@@ -471,14 +476,16 @@ const guide = object(
   ['id', 'title', 'question', 'summary', 'author', 'reviewedOn', 'links', 'evidence'],
 );
 
-export const validatePublisherExtension = ajv.compile<PublisherExtension>(
-  object(
-    {
-      schemaVersion: { type: 'integer', const: 1 },
-      records: list(record, 1024),
-      guides: list(guide, 32),
-      workflows: list(workflow, 16),
-    },
-    ['schemaVersion'],
-  ),
+const publisherExtensionSchema: JsonSchemaObject = object(
+  {
+    schemaVersion: { type: 'integer', const: 1 },
+    records: list(record, 1024),
+    guides: list(guide, 32),
+    workflows: list(workflow, 16),
+  },
+  ['schemaVersion'],
 );
+
+export function validatePublisherExtension(value: unknown): value is PublisherExtension {
+  return validateJsonSchema(publisherExtensionSchema, value, publisherFormats);
+}

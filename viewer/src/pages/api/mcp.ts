@@ -6,6 +6,8 @@ import { isBinaryField } from '../../domain/exact';
 import { SUPPORTED_PARAMETER_TYPES } from '../../domain/row-actions';
 import { datasetBriefSummary, excerptText, extractLookupKeys, extractReadPresets } from '../../domain/read-presets';
 import { publisherMetadata } from '../../features/publisher-metadata';
+import { datasetLayer, normalizeDatasetRef } from '../../lib/dataset-layer';
+import { createNoEvalJsonSchemaValidator } from '../../lib/json-schema';
 export { resolveCatalogDatasetBinding } from '../../server/read-binding';
 import type { APIRoute } from 'astro';
 import { Server } from '@modelcontextprotocol/sdk/server';
@@ -865,15 +867,26 @@ export const MCP_SEARCH_TOOLS = [
   },
 ] as const;
 
+const textEncoder = new TextEncoder();
+const utf8ByteLength = (text: string): number => textEncoder.encode(text).byteLength;
+const noEvalJsonSchemaValidator = createNoEvalJsonSchemaValidator();
+
+function activeToolsForDeps(deps: Pick<McpDeps, 'searchEngine'>) {
+  return deps.searchEngine?.isConfigured()
+    ? [...MCP_TOOLS, ...MCP_SEARCH_TOOLS]
+    : MCP_TOOLS;
+}
+
 export function createCatalogMcpServer(deps: McpDeps): Server {
   const server = new Server(
     { name: 'ddk-catalog-mcp', version: '0.1.0' },
-    { capabilities: { tools: {} } },
+    {
+      capabilities: { tools: {} },
+      jsonSchemaValidator: noEvalJsonSchemaValidator,
+    },
   );
 
-  const activeTools = deps.searchEngine?.isConfigured()
-    ? [...MCP_TOOLS, ...MCP_SEARCH_TOOLS]
-    : MCP_TOOLS;
+  const activeTools = activeToolsForDeps(deps);
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: activeTools.map((tool) => ({ ...tool })),
@@ -941,6 +954,19 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
                 }),
               )
             : catalog.recipes;
+          const seriesByDatasetRef = new Map<
+            string,
+            { id: string; edition: string | number; title?: string }
+          >();
+          for (const series of catalog.series ?? []) {
+            for (const member of series.members ?? []) {
+              seriesByDatasetRef.set(member.dataset, {
+                id: series.id,
+                edition: member.edition,
+                ...(series.title ? { title: series.title } : {}),
+              });
+            }
+          }
           const describeDataset = (d: (typeof catalog.datasets)[number]) => {
             const intro = datasetBriefSummary(snapshot, d);
             const rawDesc = intro.purpose ?? d.description;
@@ -964,10 +990,32 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
                 }))
               : undefined;
             const citation = singleDataset ? pubMeta?.citation : undefined;
+            const layer = datasetLayer(snapshot, d);
+            const products = (catalog.products ?? [])
+              .filter((product) =>
+                (product.ports ?? []).some((port) => {
+                  const target = normalizeDatasetRef(port.dataset);
+                  return (
+                    target === d.alias ||
+                    target === d.id ||
+                    (d.alias.includes('/') && d.alias.endsWith(`/${target}`))
+                  );
+                }),
+              )
+              .map((product) => ({
+                id: product.id,
+                alias: product.alias,
+                ...(product.name ? { name: product.name } : {}),
+              }));
+            const series = d.series ?? seriesByDatasetRef.get(d.alias) ?? seriesByDatasetRef.get(d.id);
             return {
               id: d.id,
               alias: d.alias,
               ...(d.title && d.title !== d.alias ? { title: d.title } : {}),
+              layer,
+              ...(d.role ? { role: d.role } : {}),
+              ...(products.length > 0 ? { products } : {}),
+              ...(series ? { series } : {}),
               ...(description ? { description } : {}),
               ...(singleDataset && intro.usage ? { usage: intro.usage } : {}),
               ...(limitations ? { limitations } : {}),
@@ -980,6 +1028,20 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               disclosedColumns: [...(disclosedDatasetColumns(snapshot, d.id) ?? [])],
             };
           };
+          const filteredSeries = (catalog.series ?? [])
+            .map((series) => {
+              const members = (series.members ?? []).filter(
+                (member) => selectedAliases.has(member.dataset) || selectedIds.has(member.dataset),
+              );
+              return members.length > 0
+                ? {
+                    id: series.id,
+                    ...(series.title ? { title: series.title } : {}),
+                    members,
+                  }
+                : undefined;
+            })
+            .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
           const singleReadPresets = singleDataset
             ? extractReadPresets(snapshot, selectedDatasets[0]!)
             : [];
@@ -993,6 +1055,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
             catalogSha256: snapshot.identity.catalogSha256,
             lockSha256: snapshot.identity.lockSha256,
             datasets: selectedDatasets.map(describeDataset),
+            ...(filteredSeries.length > 0 ? { series: filteredSeries } : {}),
             ...(singleDataset && deps.access.rowAction ? {
               recordLinks: await discoverRecordLinks(deps.store, snapshot, selectedDatasets[0]!.id, undefined, deps.signal),
             } : {}),
@@ -1141,7 +1204,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           content: [{ type: 'text' as const, text: JSON.stringify(structuredContent) }],
           structuredContent,
         };
-        if (Buffer.byteLength(JSON.stringify(response)) <= LIMITS.resultBytes) return response;
+        if (utf8ByteLength(JSON.stringify(response)) <= LIMITS.resultBytes) return response;
 
         const query = new URLSearchParams();
         if (conceptArg) query.set('concept', conceptArg);
@@ -1155,7 +1218,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         const path = '/api/ontology' + (query.size ? '?' + query : '');
         const link = deps.requestUrl ? new URL(path, deps.requestUrl).href : path;
         response.content[0]!.text = `Full ontology in structuredContent. Text clients can use:\n${link}`;
-        if (Buffer.byteLength(JSON.stringify(response)) > LIMITS.resultBytes) {
+        if (utf8ByteLength(JSON.stringify(response)) > LIMITS.resultBytes) {
           throw new ViewerError(
             'result_budget',
             'The ontology response exceeds the MCP result byte budget. Pass view: "index" or narrow with concepts: [...], catalogId, or concept.',
@@ -1431,6 +1494,21 @@ export async function handleMcpRequest(
     await server.close();
   }
 }
+
+export const GET: APIRoute = ({ locals }) =>
+  withApi(async () => {
+    const container = await resolveRequestContainer(locals);
+    const activeTools = activeToolsForDeps({ searchEngine: container.searchEngine });
+    return json({
+      protocol: 'mcp',
+      protocolVersion: '2024-11-05',
+      transport: 'jsonrpc-http-post',
+      endpoint: '/api/mcp',
+      serverInfo: { name: 'ddk-catalog-mcp', version: '0.1.0' },
+      capabilities: { tools: {} },
+      tools: activeTools.map((tool) => ({ ...tool })),
+    });
+  });
 
 export const POST: APIRoute = ({ request, locals }) =>
   withApi(async () => {
