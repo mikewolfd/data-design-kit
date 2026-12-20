@@ -367,6 +367,140 @@ def test_ddk_o804_composite_pk_plus_alternate_key_rejects_partial_fk(tmp_path: P
         )
 
 
+def test_ddk_o804_edge_cases_no_pk_unpositioned_composite_pk_and_row_identity(tmp_path: Path) -> None:
+    """Cover ODCS without PK, unpositioned composite PK, and ddk:rowIdentity alongside alternate keys."""
+    def _assemble_case(name: str, items_props: list[dict], *, custom_props: list[dict] | None = None,
+                       identities: list[dict], relationships: list[dict]):
+        pdir = tmp_path / name
+        pdir.mkdir()
+        items_odcs = _odcs_contract("urn:test:odcs:items", "items", items_props, custom_properties=custom_props)
+        refs_odcs = _odcs_contract("urn:test:odcs:refs", "refs", [
+            {"name": "ref_id", "logicalType": "string", "physicalType": "string", "primaryKey": True, "primaryKeyPosition": 1},
+            {"name": "alt_code", "logicalType": "string", "physicalType": "string"},
+            {"name": "row_key", "logicalType": "string", "physicalType": "string"},
+        ])
+        prod_odps = {
+            "apiVersion": "v1.1.0",
+            "kind": "DataProduct",
+            "id": f"urn:test:product:{name}",
+            "version": "1.0.0",
+            "name": name,
+            "status": "active",
+            "outputPorts": [
+                {"name": "items", "version": "1.0.0", "contractId": "urn:test:odcs:items"},
+                {"name": "refs", "version": "1.0.0", "contractId": "urn:test:odcs:refs"},
+            ],
+        }
+        (pdir / "items.odcs.json").write_text(json_dumps(items_odcs), encoding="utf-8")
+        (pdir / "refs.odcs.json").write_text(json_dumps(refs_odcs), encoding="utf-8")
+        (pdir / "product.odps.json").write_text(json_dumps(prod_odps), encoding="utf-8")
+        proj = pdir / "project.ddk.json"
+        proj.write_text(json_dumps({
+            "specVersion": "0.1",
+            "kind": "project",
+            "id": f"urn:test:project:{name}",
+            "version": "1.0.0",
+            "requiredChecks": ["core.documents", "core.references", "core.datasets", "core.policies", "catalog.relationships"],
+            "artifacts": {
+                "items": {"kind": "dataset", "path": "items.odcs.json", "object": "items", "catalogId": "urn:test:ds:items", "role": "source_record"},
+                "refs": {"kind": "dataset", "path": "refs.odcs.json", "object": "refs", "catalogId": "urn:test:ds:refs", "role": "source_record"},
+                "main-product": {"kind": "product", "path": "product.odps.json"},
+            },
+            "catalog": {
+                "id": f"urn:test:catalog:{name}",
+                "identities": identities,
+                "relationships": relationships,
+            },
+        }), encoding="utf-8")
+        return assemble_catalog(proj)
+
+    alt_identity = {
+        "dataset": "items",
+        "kind": "key",
+        "scope": "dataset_version",
+        "meaning": "Alternate unique business code.",
+        "fields": [{"path": [{"field": "alt_code"}], "virtual": False, "physicalType": "string"}],
+    }
+    alt_rel = {
+        "id": "urn:test:rel:refs-to-alt",
+        "source": {"dataset": "refs", "paths": [[{"field": "alt_code"}]]},
+        "target": {"dataset": "items", "paths": [[{"field": "alt_code"}]]},
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "meaning": "References alternate key.",
+        "nulls": "skip",
+    }
+
+    # (a) ODCS with no primaryKey + declared alternate key
+    res_no_pk = _assemble_case(
+        "no_pk",
+        [
+            {"name": "alt_code", "logicalType": "string", "physicalType": "string", "required": True},
+            {"name": "label", "logicalType": "string", "physicalType": "string"},
+        ],
+        identities=[alt_identity],
+        relationships=[alt_rel],
+    )
+    assert res_no_pk.report["decision"] == "passed", res_no_pk.report
+    no_pk_keys = [
+        tuple(f["path"][0]["field"] for f in i["fields"])
+        for i in res_no_pk.catalog["identities"]
+        if i["dataset"] == "items" and i["kind"] == "key"
+    ]
+    assert no_pk_keys == [("alt_code",)]
+
+    # (b) ODCS with unpositioned composite primaryKey + declared alternate key
+    res_unpos = _assemble_case(
+        "unpos_pk",
+        [
+            {"name": "part_a", "logicalType": "string", "physicalType": "string", "primaryKey": True},
+            {"name": "part_b", "logicalType": "string", "physicalType": "string", "primaryKey": True},
+            {"name": "alt_code", "logicalType": "string", "physicalType": "string", "required": True},
+        ],
+        identities=[alt_identity],
+        relationships=[alt_rel],
+    )
+    assert res_unpos.report["decision"] == "passed", res_unpos.report
+    unpos_keys = [
+        tuple(f["path"][0]["field"] for f in i["fields"])
+        for i in res_unpos.catalog["identities"]
+        if i["dataset"] == "items" and i["kind"] == "key"
+    ]
+    assert unpos_keys == [("alt_code",)]
+
+    # (c) ddk:rowIdentity customProperty + declared alternate key (additive + deduplicated on co-emission)
+    row_id_rel = {
+        "id": "urn:test:rel:refs-to-row-id",
+        "source": {"dataset": "refs", "paths": [[{"field": "row_key"}]]},
+        "target": {"dataset": "items", "paths": [[{"field": "row_key"}]]},
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "meaning": "References ddk:rowIdentity key.",
+        "nulls": "skip",
+    }
+    res_row_id = _assemble_case(
+        "row_identity",
+        [
+            {"name": "row_key", "logicalType": "string", "physicalType": "string", "required": True},
+            {"name": "alt_code", "logicalType": "string", "physicalType": "string", "required": True},
+        ],
+        custom_props=[{"vendor": "ddk", "property": "rowIdentity", "value": ["row_key"]}],
+        identities=[alt_identity],
+        relationships=[alt_rel, row_id_rel],
+    )
+    assert res_row_id.report["decision"] == "passed", res_row_id.report
+    row_id_keys = {
+        tuple(f["path"][0]["field"] for f in i["fields"])
+        for i in res_row_id.catalog["identities"]
+        if i["dataset"] == "items" and i["kind"] == "key"
+    }
+    assert row_id_keys == {("row_key",), ("alt_code",)}
+
+
 # ---------------------------------------------------------------------------
 # Task 2a & 2b: Multi-DataProduct, unredacted aliases, and DatasetSeries
 # ---------------------------------------------------------------------------
@@ -520,7 +654,18 @@ def test_multi_product_unredacted_aliases_and_series_roundtrip(tmp_path: Path) -
     assert graph.value(ds23_uri, dcat_ns.previousVersion) == ds22_uri
 
     # 3. Multi-product sequence mode (auto-derived alias from name and id suffix fallback when name starts with digit)
-    # Produces the exact same deterministic release_id as the mapping form!
+    # Produces the exact same release_id, catalog_sha256, and lock_sha256 as the mapping form AND
+    # is invariant to series member order and dataset ref spellings (table_name vs alias vs dataset_id)!
+    reordered_series = [
+        {
+            "id": "urn:test:series:annual-orders",
+            "title": "Annual Orders Series",
+            "members": [
+                {"dataset": "urn:ddk:dataset:orders-2022", "edition": "2022"},
+                {"dataset": "orders-2023", "edition": "2023"},
+            ],
+        }
+    ]
     bundle_seq = build_external_generation_bundle(
         tables=tables,
         dataset="multi-orders",
@@ -531,11 +676,13 @@ def test_multi_product_unredacted_aliases_and_series_roundtrip(tmp_path: Path) -
         audience="public",
         observed_at="2026-12-20T00:00:00Z",
         products=[prod_analytics, {"alias": "core-orders", "product": prod_core}],
-        series=series_decl,
+        series=reordered_series,
         local_parquet_paths=local_map,
         synthesize_iceberg=False,
     )
     assert bundle_seq.release_id == bundle_map.release_id
+    assert bundle_seq.catalog_sha256 == bundle_map.catalog_sha256
+    assert bundle_seq.lock_sha256 == bundle_map.lock_sha256
     seq_cat = json.loads((bundle_seq.catalog_dir / "catalog.ddk.json").read_text(encoding="utf-8"))
     assert {p["alias"] for p in seq_cat["products"]} == {"core-orders", "orders-analytics"}
 
@@ -835,21 +982,96 @@ def test_publisher_discovery_rebinds_source_sha256_after_contract_mutations(tmp_
     assert out_disc["guides"][0]["links"][1]["target"] == {"kind": "external", "url": "https://www.congress.gov"}
 
 
+def test_publisher_discovery_rebinds_when_schema_id_differs_from_name(tmp_path: Path) -> None:
+    """When ODCS schema object id != name, public_view unredacts schema.id and discovery rebinds object to schema.id."""
+    r2_dir = tmp_path / "r2"
+    pq_bills, m_bills = _write_parquet(r2_dir, "bills.parquet", pa.table({"bill_id": ["HR-9"]}))
+    contract = {
+        "apiVersion": "v3.2.0",
+        "kind": "DataContract",
+        "id": "urn:test:odcs:bills-id-name",
+        "version": "1.0.0",
+        "name": "bills_contract",
+        "status": "active",
+        "schema": [
+            {
+                "id": "bills_schema_id",
+                "name": "bills_raw_name",
+                "logicalType": "object",
+                "properties": [
+                    {"name": "bill_id", "logicalType": "string", "physicalType": "string", "primaryKey": True, "primaryKeyPosition": 1},
+                ],
+            }
+        ],
+    }
+    stale_sha = hashlib.sha256((json_dumps(contract) + "\n").encode("utf-8")).hexdigest()
+    disc = {
+        "schemaVersion": 1,
+        "records": [
+            {
+                "target": {
+                    "kind": "dataset",
+                    "datasetId": "urn:ddk:dataset:bills",
+                    "definition": {
+                        "contractId": "urn:test:odcs:bills-id-name",
+                        "version": "1.0.0",
+                        "object": "bills_schema_id",
+                        "sourceSha256": stale_sha,
+                    },
+                },
+                "terms": [{"label": "Public domain", "scope": "data"}],
+            }
+        ],
+    }
+    bundle = build_external_generation_bundle(
+        tables=[
+            ExternalTableSpec(
+                "bills",
+                contract,
+                (ExternalParquetObjectSpec("bills", **m_bills),),
+                contract_object="bills_raw_name",
+                layer="extracted",
+                row_meaning="One bill row.",
+            ),
+        ],
+        dataset="id-differs-name",
+        destination=_dest(),
+        output_dir=tmp_path / "out",
+        audience="public",
+        observed_at="2026-12-20T00:00:00Z",
+        extensions={PUBLISHER_DISCOVERY_EXT: disc},
+        local_parquet_paths={"bills.parquet": pq_bills},
+        synthesize_iceberg=False,
+    )
+    loaded = load_catalog_artifacts(bundle.catalog_dir, expected_lock_sha256=bundle.lock_sha256, audience="public")
+    ds = loaded.catalog["datasets"][0]
+    assert ds["definition"]["object"] == "bills_schema_id"
+    assert ds["definition"]["source"]["sha256"] != stale_sha
+    proj_exts = loaded.catalog["extensions"]["urn:ddk:catalog:assembly"]["projectExtensions"]
+    out_disc = next(r["extensions"][PUBLISHER_DISCOVERY_EXT] for r in proj_exts if PUBLISHER_DISCOVERY_EXT in r["extensions"])
+    assert _exact_definition_matches(ds, out_disc["records"][0]["target"])
+
+
 def test_publisher_discovery_refuses_unknown_dataset_or_mismatched_definition(tmp_path: Path) -> None:
     """Discovery records or guide links targeting unknown datasets or wrong contract/object fail explicitly."""
     r2_dir = tmp_path / "r2"
     pq_a, m_a = _write_parquet(r2_dir, "a.parquet", pa.table({"id": ["1"]}))
+    pq_b, m_b = _write_parquet(r2_dir, "b.parquet", pa.table({"id": ["2"]}))
     c_a = _odcs_contract("urn:test:odcs:a", "a_obj", [
         {"name": "id", "logicalType": "string", "physicalType": "string", "primaryKey": True, "primaryKeyPosition": 1},
     ])
+    c_b = _odcs_contract("urn:test:odcs:b", "b_obj", [
+        {"name": "id", "logicalType": "string", "physicalType": "string", "primaryKey": True, "primaryKeyPosition": 1},
+    ])
     t_a = ExternalTableSpec("a", c_a, (ExternalParquetObjectSpec("a", **m_a),))
+    t_b = ExternalTableSpec("b", c_b, (ExternalParquetObjectSpec("b", **m_b),))
     base_kwargs = {
-        "tables": [t_a],
+        "tables": [t_a, t_b],
         "dataset": "disc-err",
         "destination": _dest(),
         "audience": "public",
         "observed_at": "2026-12-20T00:00:00Z",
-        "local_parquet_paths": {"a.parquet": pq_a},
+        "local_parquet_paths": {"a.parquet": pq_a, "b.parquet": pq_b},
         "synthesize_iceberg": False,
     }
 
@@ -886,6 +1108,34 @@ def test_publisher_discovery_refuses_unknown_dataset_or_mismatched_definition(tm
                     },
                 }],
             },
+        ),
+        (
+            "requires a non-empty datasetId",
+            {"schemaVersion": 1, "records": [{"target": {"kind": "version", "versionId": "urn:v1"}}]},
+        ),
+        (
+            "requires a non-empty datasetId",
+            {"schemaVersion": 1, "records": [{"target": {"kind": "representation", "versionId": "urn:v1", "representationId": "urn:r1"}}]},
+        ),
+        (
+            "conflicting dataset references",
+            {"schemaVersion": 1, "records": [{"target": {"kind": "dataset", "datasetId": "urn:ddk:dataset:a", "alias": "b"}}]},
+        ),
+        (
+            "conflicting dataset references",
+            {"schemaVersion": 1, "records": [{"target": {"kind": "version", "datasetId": "urn:ddk:dataset:a", "dataset": "b", "versionId": "urn:v1"}}]},
+        ),
+        (
+            "must be an object",
+            {"schemaVersion": 1, "records": ["not-a-record"]},
+        ),
+        (
+            "must be an object",
+            {"schemaVersion": 1, "records": [{"target": "not-a-target"}]},
+        ),
+        (
+            "must be an object",
+            {"schemaVersion": 1, "guides": ["not-a-guide"]},
         ),
         (
             "schemaVersion=1",
@@ -1206,3 +1456,79 @@ def test_full_round_trip_cli_multi_product_series_o804_discovery_ontology_and_mc
     assert set(browse_tool["inputSchema"]["properties"]) == {"catalogId", "dataset", "query", "audience"}
     rpc_res = mcp.handle_rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "catalog_browse", "arguments": {}}})
     assert rpc_res["result"]["structuredContent"]["datasets"] == browse["datasets"]
+
+
+def test_serve_catalog_browse_skips_withheld_and_empty_products(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """serve_catalog_browse skips withheld products, drops products with no visible datasets, and strips aliases."""
+    from types import SimpleNamespace
+    import ddk.catalog_delivery as catalog_delivery_mod
+
+    fake_catalog = {
+        "id": "urn:test:catalog:browse-withhold",
+        "audience": "public",
+        "title": "Browse Withhold Test",
+        "datasets": [
+            {
+                "id": "urn:test:ds:pub",
+                "alias": "pub",
+                "role": "source_record",
+                "definition": {"object": "pub", "contractId": "urn:c:pub", "version": "1.0.0"},
+            },
+            {
+                "id": "urn:test:ds:secret",
+                "alias": "secret",
+                "disclosure": "withheld",
+                "role": "source_record",
+                "definition": {"object": "secret", "contractId": "urn:c:secret", "version": "1.0.0"},
+            },
+        ],
+        "products": [
+            {
+                "alias": " visible-prod ",
+                "id": " urn:test:prod:visible ",
+                "name": "Visible Product",
+                "ports": [{"dataset": "pub", "direction": "output"}],
+            },
+            {
+                "alias": "withheld-prod",
+                "id": "urn:test:prod:withheld",
+                "disclosure": "withheld",
+                "name": "SecretName",
+                "ports": [{"dataset": "pub", "direction": "output"}],
+            },
+            {
+                "alias": "empty-prod",
+                "id": "urn:test:prod:empty",
+                "name": "Only Withheld Datasets",
+                "ports": [{"dataset": "secret", "direction": "output"}],
+            },
+        ],
+        "relationships": [],
+        "derivations": [],
+        "series": [],
+        "extensions": {},
+    }
+
+    monkeypatch.setattr(
+        catalog_delivery_mod,
+        "load_catalog_artifacts",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            catalog=fake_catalog,
+            lock={},
+            lock_sha256="0" * 64,
+            artifacts={"catalog.ddk.json": b"{}"},
+        ),
+    )
+
+    browse = serve_catalog_browse(tmp_path, expected_lock_sha256="0" * 64, audience="public")
+    assert [d["alias"] for d in browse["datasets"]] == ["pub"]
+    assert browse["datasets"][0]["products"] == ["visible-prod"]
+    assert [p["alias"] for p in browse["products"]] == ["visible-prod"]
+    assert browse["products"][0]["id"] == "urn:test:prod:visible"
+    assert browse["products"][0]["datasets"] == ["pub"]
+
+    # Withheld product terms must NOT leak through search query matching either
+    browse_secret_q = serve_catalog_browse(tmp_path, expected_lock_sha256="0" * 64, audience="public", query="SecretName")
+    assert browse_secret_q["datasets"] == []
+    assert "products" not in browse_secret_q
+

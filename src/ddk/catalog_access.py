@@ -1341,11 +1341,12 @@ def serve_catalog_browse(directory, *, expected_lock_sha256, audience=None, data
     products_by_dataset: dict[str, set[str]] = {}
     product_terms_by_alias: dict[str, list[str]] = {}
     for prod in catalog.get("products", ()):
-        if not isinstance(prod, dict):
+        if not isinstance(prod, dict) or prod.get("disclosure") == "withheld":
             continue
-        p_alias = prod.get("alias")
-        if not isinstance(p_alias, str) or not p_alias.strip():
+        raw_p_alias = prod.get("alias")
+        if not isinstance(raw_p_alias, str) or not raw_p_alias.strip():
             continue
+        p_alias = raw_p_alias.strip()
         terms = [p_alias]
         if isinstance(prod.get("name"), str) and prod["name"].strip():
             terms.append(prod["name"].strip())
@@ -1419,7 +1420,11 @@ def serve_catalog_browse(directory, *, expected_lock_sha256, audience=None, data
     selected_ids = {d["id"] for d in datasets}
     products_out = []
     for prod in catalog.get("products", ()):
-        if not isinstance(prod, dict) or not isinstance(prod.get("alias"), str) or not isinstance(prod.get("id"), str):
+        if not isinstance(prod, dict) or prod.get("disclosure") == "withheld":
+            continue
+        raw_p_alias = prod.get("alias")
+        raw_p_id = prod.get("id")
+        if not (isinstance(raw_p_alias, str) and raw_p_alias.strip() and isinstance(raw_p_id, str) and raw_p_id.strip()):
             continue
         p_datasets = sorted({
             port["dataset"]
@@ -1428,6 +1433,8 @@ def serve_catalog_browse(directory, *, expected_lock_sha256, audience=None, data
             and isinstance(port.get("dataset"), str)
             and (port["dataset"] in visible_aliases or port["dataset"] in visible_ids)
         })
+        if not p_datasets:
+            continue
         if (ds_filter is not None or q_filter is not None) and not any(
             ref in selected_aliases or ref in selected_ids for ref in p_datasets
         ):
@@ -1439,8 +1446,8 @@ def serve_catalog_browse(directory, *, expected_lock_sha256, audience=None, data
             else (raw_p_desc if isinstance(raw_p_desc, str) else None)
         )
         products_out.append({
-            "alias": prod["alias"],
-            "id": prod["id"],
+            "alias": raw_p_alias.strip(),
+            "id": raw_p_id.strip(),
             **({"name": prod["name"]} if isinstance(prod.get("name"), str) and prod["name"].strip() else {}),
             **({"version": prod["version"]} if isinstance(prod.get("version"), str) and prod["version"].strip() else {}),
             **({"description": p_desc} if isinstance(p_desc, str) and p_desc.strip() else {}),
