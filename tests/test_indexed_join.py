@@ -114,7 +114,10 @@ def split(tmp_path, monkeypatch):
     bundle = build_external_generation_bundle(
         tables=tables,
         destination=RemoteDestination(
-            owned_prefix="s3://bucket/sales", properties={"public_base_url": BASE.rstrip("/")}
+            owned_prefix="s3://bucket/sales",
+            release_prefix="sales/releases",
+            pointer_key="sales/current.json",
+            properties={"public_base_url": BASE.rstrip("/")},
         ),
         catalog_id="urn:test:sales",
         output_dir=peer,

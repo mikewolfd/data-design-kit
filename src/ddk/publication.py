@@ -332,7 +332,8 @@ def _safe_rel_path(path_str, *, allow_equals=True):
     rel = PurePosixPath(path_str)
     pattern = _SAFE_PART if allow_equals else _SAFE_KEY_PART
     _need(
-        rel.as_posix() == path_str
+        bool(rel.parts)
+        and rel.as_posix() == path_str
         and not rel.is_absolute()
         and not any(part in {"", ".", ".."} or not pattern.fullmatch(part) for part in rel.parts)
         and "\\" not in path_str,
@@ -356,6 +357,81 @@ def default_partition_remote_rel_key(table_name, partition_keys, partition_value
     return "/".join(segments)
 
 
+def _owned_prefix_subpath(owned_prefix: str) -> str:
+    """Parse and validate an ``s3://<bucket>[/<subpath>]`` owned_prefix, returning its clean subpath (or ``""``)."""
+    _need(
+        isinstance(owned_prefix, str) and owned_prefix.startswith("s3://"),
+        "Remote destination owned_prefix must start with s3://",
+    )
+    _need(
+        "\\" not in owned_prefix
+        and "?" not in owned_prefix
+        and "#" not in owned_prefix
+        and not any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in owned_prefix),
+        f"Unsafe remote destination owned_prefix: {owned_prefix!r}",
+    )
+    parsed = urlsplit(owned_prefix)
+    _need(
+        parsed.scheme == "s3"
+        and bool(parsed.netloc)
+        and bool(_SAFE_KEY_PART.fullmatch(parsed.netloc))
+        and parsed.netloc not in {".", ".."}
+        and not parsed.query
+        and not parsed.fragment,
+        f"Invalid remote destination owned_prefix: {owned_prefix!r}",
+    )
+    raw_path = parsed.path
+    if not raw_path or raw_path == "/":
+        return ""
+    _need("//" not in raw_path, f"Unsafe remote destination owned_prefix: {owned_prefix!r}")
+    trimmed = raw_path[1:]
+    if trimmed.endswith("/"):
+        trimmed = trimmed[:-1]
+    _need(bool(trimmed), f"Invalid remote destination owned_prefix: {owned_prefix!r}")
+    return _safe_rel_path(trimmed, allow_equals=False)
+
+
+def _key_within_subpath(key: str, subpath: str, *, allow_exact: bool) -> bool:
+    if not subpath:
+        return True
+    if allow_exact and key == subpath:
+        return True
+    return key.startswith(f"{subpath}/")
+
+
+def _validate_bucket_scoped_keys(
+    owned_prefix: str,
+    release_prefix: str,
+    pointer_key: str,
+    *,
+    artifact_keys: Sequence[str] = (),
+) -> None:
+    """Enforce that bucket-root release, pointer, and artifact keys stay inside ``owned_prefix``."""
+    subpath = _owned_prefix_subpath(owned_prefix)
+    _safe_rel_path(release_prefix, allow_equals=False)
+    _safe_rel_path(pointer_key, allow_equals=False)
+    for art_key in artifact_keys:
+        _safe_rel_path(art_key, allow_equals=True)
+    if not subpath:
+        return
+    if not _key_within_subpath(release_prefix, subpath, allow_exact=True):
+        raise ValueError(
+            f"release_prefix {release_prefix!r} escapes owned_prefix {owned_prefix!r}; "
+            f"expected a path under {subpath + '/'!r} (e.g. {f'{subpath}/releases'!r})"
+        )
+    if not _key_within_subpath(pointer_key, subpath, allow_exact=False):
+        raise ValueError(
+            f"pointer_key {pointer_key!r} escapes owned_prefix {owned_prefix!r}; "
+            f"expected a key under {subpath + '/'!r} (e.g. {f'{subpath}/current.json'!r})"
+        )
+    for art_key in artifact_keys:
+        if not _key_within_subpath(art_key, subpath, allow_exact=False):
+            raise ValueError(
+                f"catalog artifact remote_key {art_key!r} escapes owned_prefix {owned_prefix!r}; "
+                f"expected a key under {subpath + '/'!r}"
+            )
+
+
 @dataclass(frozen=True)
 class RemoteDestination:
     """Remote S3-compatible prefix and env-var credential bindings."""
@@ -376,8 +452,11 @@ class RemoteDestination:
         })
         object.__setattr__(self, "properties", MappingProxyType(validated["properties"]))
         object.__setattr__(self, "secret_env", MappingProxyType(validated["secret_env"]))
+        _owned_prefix_subpath(self.owned_prefix)
         _safe_rel_path(self.release_prefix, allow_equals=False)
         _safe_rel_path(self.pointer_key, allow_equals=False)
+        if self.properties.get("provider") == "cloudflare-r2":
+            _validate_bucket_scoped_keys(self.owned_prefix, self.release_prefix, self.pointer_key)
 
     def to_payload(self):
         return {
@@ -397,8 +476,8 @@ def cloudflare_r2_destination(
     access_key_env: str = "R2_ACCESS_KEY_ID",
     secret_key_env: str = "R2_SECRET_ACCESS_KEY",
     public_base_url: str | None = None,
-    release_prefix: str = "releases",
-    pointer_key: str = "current.json",
+    release_prefix: str | None = None,
+    pointer_key: str | None = None,
 ) -> RemoteDestination:
     """Construct a default Cloudflare R2 ``RemoteDestination`` without inline secrets."""
     acct = (account_id or "").strip()
@@ -407,6 +486,9 @@ def cloudflare_r2_destination(
     _need(bool(acct) and "/" not in acct, "Cloudflare R2 destination requires a valid account_id")
     _need(bool(bkt) and "/" not in bkt, "Cloudflare R2 destination requires a valid bucket")
     _need(bool(pfx), "Cloudflare R2 destination requires a nonempty prefix")
+    _safe_rel_path(pfx, allow_equals=False)
+    eff_release_prefix = f"{pfx}/releases" if release_prefix is None else release_prefix
+    eff_pointer_key = f"{pfx}/current.json" if pointer_key is None else pointer_key
     props: dict[str, str] = {
         "endpoint": f"https://{acct}.r2.cloudflarestorage.com",
         "region": "auto",
@@ -421,8 +503,8 @@ def cloudflare_r2_destination(
             "access_key_id": access_key_env,
             "secret_access_key": secret_key_env,
         },
-        release_prefix=release_prefix,
-        pointer_key=pointer_key,
+        release_prefix=eff_release_prefix,
+        pointer_key=eff_pointer_key,
     )
 
 
@@ -4446,6 +4528,12 @@ def build_external_generation_bundle(
 
     _validate_max_workers(max_workers)
     _need(isinstance(destination, RemoteDestination), "destination must be a RemoteDestination")
+    if storage is not None:
+        _validate_bucket_scoped_keys(
+            destination.owned_prefix,
+            destination.release_prefix,
+            destination.pointer_key,
+        )
     _need(audience in {"public", "local"}, f"audience must be 'public' or 'local', got {audience!r}")
     has_explicit_exp_ptr = (expected_pointer is not None) or (expected_prior_release_id is not ...)
     if expected_pointer is not None:
@@ -6429,6 +6517,12 @@ def dry_run_remote_publication(
 
     if storage is not None:
         dest_cfg = plan.publish_command["destination"]
+        _validate_bucket_scoped_keys(
+            dest_cfg["owned_prefix"],
+            dest_cfg["release_prefix"],
+            dest_cfg["pointer_key"],
+            artifact_keys=[art["remote_key"] for art in plan.publish_command.get("catalog_artifacts", ())],
+        )
         pointer_key = dest_cfg["pointer_key"]
         use_exp_ptr, eff_prior = _resolve_cas_preconditions(plan, bundle, expected_prior_release_id)
         live_bytes, live_etag = _check_live_pointer_cas(
@@ -6701,6 +6795,12 @@ def publish_and_verify_remote_publication(
                 "Supply either storage= or publisher=/publish_fn=, not both",
             )
         dest_cfg = plan.publish_command["destination"]
+        _validate_bucket_scoped_keys(
+            dest_cfg["owned_prefix"],
+            dest_cfg["release_prefix"],
+            dest_cfg["pointer_key"],
+            artifact_keys=[art["remote_key"] for art in plan.publish_command.get("catalog_artifacts", ())],
+        )
         pointer_key = dest_cfg["pointer_key"]
         use_exp_ptr, eff_prior = _resolve_cas_preconditions(plan, bundle, expected_prior_release_id)
 

@@ -96,9 +96,15 @@ def _parser():
     ext_cmd.add_argument("--destination", help="Path to RemoteDestination JSON config")
     ext_cmd.add_argument("--owned-prefix", help="Target remote S3/R2 owned prefix (s3://bucket/prefix)")
     ext_cmd.add_argument("--public-base-url", help="Public HTTPS/HTTP base URL for anonymous consumer readback")
-    ext_cmd.add_argument("--release-prefix", help="Remote release prefix under owned_prefix (default: releases)")
+    ext_cmd.add_argument(
+        "--release-prefix",
+        help="Remote release prefix inside owned_prefix (default: <subpath>/releases or releases)",
+    )
     ext_cmd.add_argument("--federation-url", help="Public federation current.json to advertise on the catalog pointer")
-    ext_cmd.add_argument("--pointer-key", help="Remote live pointer key (default: current.json)")
+    ext_cmd.add_argument(
+        "--pointer-key",
+        help="Remote live pointer key inside owned_prefix (default: <subpath>/current.json or current.json)",
+    )
     ext_cmd.add_argument("--key-template", help="Optional key template for normalizing descriptor entries")
     ext_cmd.add_argument("--storage-root", help="Local directory root for LocalFilesystemStorageAdapter")
     ext_cmd.add_argument("--r2-endpoint-url", help="Override HTTP/S3 endpoint base URL for CloudflareR2StorageAdapter")
@@ -385,6 +391,8 @@ def _run_publish_external_cli(args):
     from .platform import CloudflareR2StorageAdapter, LocalFilesystemStorageAdapter
     from .publication import (
         RemoteDestination,
+        _owned_prefix_subpath,
+        _validate_bucket_scoped_keys,
         build_external_generation_bundle,
         dry_run_remote_publication,
         publish_and_verify_remote_publication,
@@ -406,8 +414,16 @@ def _run_publish_external_cli(args):
         elif isinstance(desc_doc.get("destination"), dict):
             dest_cfg = dict(desc_doc["destination"])
 
-        owned_prefix = args.owned_prefix or dest_cfg.get("owned_prefix") or desc_doc.get("owned_prefix")
-        if not owned_prefix:
+        owned_prefix = (
+            args.owned_prefix
+            if args.owned_prefix is not None
+            else (
+                dest_cfg["owned_prefix"]
+                if dest_cfg.get("owned_prefix") is not None
+                else desc_doc.get("owned_prefix")
+            )
+        )
+        if owned_prefix is None or not str(owned_prefix).strip():
             raise UsageError("publish-external requires --owned-prefix or --destination with owned_prefix")
 
         props = dict(dest_cfg.get("properties") or {})
@@ -415,12 +431,27 @@ def _run_publish_external_cli(args):
         if pub_url:
             props["public_base_url"] = str(pub_url).rstrip("/")
 
+        subpath = _owned_prefix_subpath(owned_prefix)
+        default_release_prefix = f"{subpath}/releases" if subpath else "releases"
+        default_pointer_key = f"{subpath}/current.json" if subpath else "current.json"
+        eff_release_prefix = (
+            args.release_prefix
+            if args.release_prefix is not None
+            else (dest_cfg["release_prefix"] if dest_cfg.get("release_prefix") is not None else default_release_prefix)
+        )
+        eff_pointer_key = (
+            args.pointer_key
+            if args.pointer_key is not None
+            else (dest_cfg["pointer_key"] if dest_cfg.get("pointer_key") is not None else default_pointer_key)
+        )
+        _validate_bucket_scoped_keys(owned_prefix, eff_release_prefix, eff_pointer_key)
+
         destination = RemoteDestination(
             owned_prefix=owned_prefix,
             properties=props,
             secret_env=dict(dest_cfg.get("secret_env") or {}),
-            release_prefix=args.release_prefix or dest_cfg.get("release_prefix") or "releases",
-            pointer_key=args.pointer_key or dest_cfg.get("pointer_key") or "current.json",
+            release_prefix=eff_release_prefix,
+            pointer_key=eff_pointer_key,
         )
 
         storage = None

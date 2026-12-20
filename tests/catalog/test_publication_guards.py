@@ -1243,7 +1243,11 @@ def test_max_workers_validation_and_custom_callable_thread_safety(tmp_path):
                 output_name=f"tiny__{idx}",
             )
         )
-    dest = RemoteDestination(owned_prefix="s3://tiny-bkt/ddk")
+    dest = RemoteDestination(
+        owned_prefix="s3://tiny-bkt/ddk",
+        release_prefix="ddk/releases",
+        pointer_key="ddk/current.json",
+    )
     table_spec = ExternalTableSpec(
         table_name="tiny",
         contract=odcs_contract,
@@ -1730,4 +1734,313 @@ def test_live_external_guardrails_etag_flip_verify_bytes_and_pinned_size_drift(t
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_ddk_sqes_remote_destination_prefix_containment_guards(tmp_path):
+    """ddk-sqes: guard cloudflare_r2_destination, storage= publishers, and CLI against prefix escapes."""
+    from ddk.cli import main as ddk_cli_main
+    from ddk.platform import LocalFilesystemStorageAdapter
+    from ddk.publication import cloudflare_r2_destination
+
+    # 1. cloudflare_r2_destination derives in-prefix defaults and accepts valid in-prefix overrides
+    r2_default = cloudflare_r2_destination("acct1", "dad-spicygov", "ddk-catalogs/eavs-clc")
+    assert r2_default.owned_prefix == "s3://dad-spicygov/ddk-catalogs/eavs-clc"
+    assert r2_default.release_prefix == "ddk-catalogs/eavs-clc/releases"
+    assert r2_default.pointer_key == "ddk-catalogs/eavs-clc/current.json"
+
+    r2_custom = cloudflare_r2_destination(
+        "acct1",
+        "dad-spicygov",
+        "/ddk-catalogs/eavs-clc/",
+        release_prefix="ddk-catalogs/eavs-clc/v2/releases",
+        pointer_key="ddk-catalogs/eavs-clc/v2/current.json",
+    )
+    assert r2_custom.release_prefix == "ddk-catalogs/eavs-clc/v2/releases"
+    assert r2_custom.pointer_key == "ddk-catalogs/eavs-clc/v2/current.json"
+
+    # 2. cloudflare_r2_destination & provider='cloudflare-r2' reject unprefixed, sibling, dot, and traversal escapes
+    for bad_rel, bad_ptr in (
+        ("releases", "ddk-catalogs/eavs-clc/current.json"),
+        ("ddk-catalogs/eavs-clc/releases", "current.json"),
+        ("ddk-catalogs/eavs-clc2/releases", "ddk-catalogs/eavs-clc/current.json"),
+        ("ddk-catalogs/eavs-clc/releases", "ddk-catalogs/eavs-clc2/current.json"),
+        ("ddk-catalogs/eavs-clc/../releases", "ddk-catalogs/eavs-clc/current.json"),
+        ("ddk-catalogs/eavs-clc/releases", "ddk-catalogs/eavs-clc"),
+        (".", "ddk-catalogs/eavs-clc/current.json"),
+        ("ddk-catalogs/eavs-clc/releases", "."),
+        ("", "ddk-catalogs/eavs-clc/current.json"),
+    ):
+        with pytest.raises(ValueError):
+            cloudflare_r2_destination(
+                "acct1",
+                "dad-spicygov",
+                "ddk-catalogs/eavs-clc",
+                release_prefix=bad_rel,
+                pointer_key=bad_ptr,
+            )
+
+    with pytest.raises(ValueError, match="escapes owned_prefix"):
+        RemoteDestination(
+            owned_prefix="s3://bkt/sub",
+            properties={"provider": "cloudflare-r2"},
+            release_prefix="releases",
+            pointer_key="current.json",
+        )
+    for bad_dot_kw in ({"release_prefix": "."}, {"pointer_key": "."}):
+        with pytest.raises(ValueError):
+            RemoteDestination(owned_prefix="s3://bkt", properties={"provider": "cloudflare-r2"}, **bad_dot_kw)
+
+    # 3. Malformed owned_prefix values (dots, empty ?/#, control/whitespace, bad bucket) fail closed
+    for bad_owned in (
+        "s3://",
+        "s3:///sub",
+        "s3://bkt/.",
+        "s3://bkt/./",
+        "s3://bkt//sub",
+        "s3://bkt/sub/../evil",
+        "s3://bkt?",
+        "s3://bkt#",
+        "s3://bkt/sub?",
+        "s3://bkt/sub#",
+        "s3://bkt/sub?x=1",
+        "s3://bkt/sub#frag",
+        "s3://bkt/sub\n",
+        "s3://bkt/sub\r",
+        "s3://bkt/sub\t",
+        "s3://bkt name/sub",
+        "s3://bkt/sub\\evil",
+        "s3://user@bkt/sub",
+    ):
+        with pytest.raises(ValueError):
+            RemoteDestination(owned_prefix=bad_owned)
+
+    # Root-owned buckets still validate artifact_keys against path traversal
+    from ddk.publication import _validate_bucket_scoped_keys
+
+    for bad_art in ("../evil", "/abs/path", "", "."):
+        with pytest.raises(ValueError):
+            _validate_bucket_scoped_keys("s3://bkt", "releases", "current.json", artifact_keys=(bad_art,))
+
+    # 4. Root-owned buckets allow root keys and nested keys cleanly
+    for root_owned in ("s3://dad-spicygov", "s3://dad-spicygov/"):
+        d_root = RemoteDestination(owned_prefix=root_owned, properties={"provider": "cloudflare-r2"})
+        assert d_root.release_prefix == "releases"
+        assert d_root.pointer_key == "current.json"
+        d_nested = RemoteDestination(
+            owned_prefix=root_owned,
+            properties={"provider": "cloudflare-r2"},
+            release_prefix="ddk-catalogs/spicy-regs/releases",
+            pointer_key="ddk-catalogs/spicy-regs/current.json",
+        )
+        assert d_nested.release_prefix == "ddk-catalogs/spicy-regs/releases"
+
+    # 5. Storage-backed dry_run / publish / expected-prior CAS refuse escaping keys BEFORE any storage I/O
+    local_pq = tmp_path / "items.parquet"
+    pq.write_table(pa.table({"id": pa.array([1, 2], type=pa.int64())}), local_pq)
+    pq_bytes = local_pq.read_bytes()
+    pq_sha = _sha256_hex(pq_bytes)
+    odcs_contract = {
+        "apiVersion": "v3.2.0",
+        "kind": "DataContract",
+        "id": "urn:sqes:items",
+        "version": "1.0.0",
+        "status": "active",
+        "name": "items",
+        "schema": [
+            {
+                "name": "items",
+                "logicalType": "object",
+                "properties": [
+                    {"name": "id", "logicalType": "integer", "physicalType": "int64", "required": True, "primaryKey": True}
+                ],
+            }
+        ],
+    }
+
+    class _RecordingStorage:
+        def __init__(self):
+            self.calls: list[tuple[str, str]] = []
+
+        def head_object(self, key: str):
+            self.calls.append(("head", key))
+            raise AssertionError(f"storage.head_object({key!r}) must not be called on escaping prefix")
+
+        def get_bytes(self, key: str, **_kwargs):
+            self.calls.append(("get", key))
+            raise AssertionError(f"storage.get_bytes({key!r}) must not be called on escaping prefix")
+
+        def put_bytes(self, key: str, _data: bytes, **_kwargs):
+            self.calls.append(("put", key))
+            raise AssertionError(f"storage.put_bytes({key!r}) must not be called on escaping prefix")
+
+    for idx, bad_dest in enumerate(
+        (
+            RemoteDestination(owned_prefix="s3://dad-spicygov/ddk-catalogs/eavs-clc"),
+            RemoteDestination(
+                owned_prefix="s3://dad-spicygov/ddk-catalogs/eavs-clc",
+                release_prefix="ddk-catalogs/eavs-clc2/releases",
+                pointer_key="ddk-catalogs/eavs-clc/current.json",
+            ),
+            RemoteDestination(
+                owned_prefix="s3://dad-spicygov/ddk-catalogs/eavs-clc",
+                release_prefix="ddk-catalogs/eavs-clc/releases",
+                pointer_key="ddk-catalogs/eavs-clc2/current.json",
+            ),
+        )
+    ):
+        spy = _RecordingStorage()
+        table_spec = ExternalTableSpec(
+            table_name="items",
+            contract=odcs_contract,
+            members=(
+                ExternalParquetObjectSpec(
+                    table_name="items",
+                    remote_key="data/items.parquet",
+                    sha256=pq_sha,
+                    size=len(pq_bytes),
+                    rows=2,
+                ),
+            ),
+        )
+        with pytest.raises(ValueError, match="escapes owned_prefix"):
+            build_external_generation_bundle(
+                tables=[table_spec],
+                destination=bad_dest,
+                output_dir=tmp_path / f"cat_cas_{idx}",
+                dataset="sqes-ds",
+                local_parquet_paths={"data/items.parquet": local_pq},
+                storage=spy,
+                expected_prior_release_id="0" * 64,
+            )
+        with pytest.raises(ValueError, match="escapes owned_prefix"):
+            build_external_generation_bundle(
+                tables=[table_spec],
+                destination=bad_dest,
+                output_dir=tmp_path / f"cat_init_{idx}",
+                dataset="sqes-ds",
+                local_parquet_paths={"data/items.parquet": local_pq},
+                storage=spy,
+                expected_prior_release_id=None,
+            )
+        assert spy.calls == []
+
+        bundle = build_external_generation_bundle(
+            tables=[table_spec],
+            destination=bad_dest,
+            output_dir=tmp_path / f"cat_{idx}",
+            dataset="sqes-ds",
+            local_parquet_paths={"data/items.parquet": local_pq},
+            expected_prior_release_id=None,
+            audience="local",
+        )
+        with pytest.raises(ValueError, match="escapes owned_prefix"):
+            dry_run_remote_publication(bundle, storage=spy)
+        with pytest.raises(ValueError, match="escapes owned_prefix"):
+            publish_and_verify_remote_publication(bundle, storage=spy)
+        assert spy.calls == []
+
+    # 6. CLI publish-external derives in-prefix defaults from --owned-prefix and rejects escaping flags
+    local_root = tmp_path / "cli_storage"
+    local_storage = LocalFilesystemStorageAdapter(local_root)
+    local_storage.put_bytes("data/items.parquet", pq_bytes)
+    desc_path = tmp_path / "desc.json"
+    desc_path.write_text(
+        json.dumps(
+            {
+                "dataset": "sqes-cli",
+                "tables": [
+                    {
+                        "table_name": "items",
+                        "contract": odcs_contract,
+                        "members": [
+                            {
+                                "remote_key": "data/items.parquet",
+                                "sha256": pq_sha,
+                                "size": len(pq_bytes),
+                                "rows": 2,
+                            }
+                        ],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    rc_bad = ddk_cli_main(
+        [
+            "publish-external",
+            str(desc_path),
+            "-o",
+            str(tmp_path / "cli_bad"),
+            "--owned-prefix",
+            "s3://dad-spicygov/ddk-catalogs/eavs-clc",
+            "--release-prefix",
+            "releases",
+            "--pointer-key",
+            "current.json",
+            "--storage-root",
+            str(local_root),
+            "--audience",
+            "local",
+            "--expected-prior-release-id",
+            "absent",
+            "--publish",
+            "--format",
+            "json",
+        ]
+    )
+    assert rc_bad != 0
+    assert not (local_root / "current.json").exists()
+    assert not (local_root / "releases").exists()
+
+    # Explicit empty --release-prefix / --pointer-key flags must fail closed instead of falling back
+    for empty_flag in (["--release-prefix", ""], ["--pointer-key", ""]):
+        rc_empty = ddk_cli_main(
+            [
+                "publish-external",
+                str(desc_path),
+                "-o",
+                str(tmp_path / f"cli_empty_{empty_flag[0].lstrip('-')}"),
+                "--owned-prefix",
+                "s3://dad-spicygov/ddk-catalogs/eavs-clc",
+                *empty_flag,
+                "--storage-root",
+                str(local_root),
+                "--audience",
+                "local",
+                "--expected-prior-release-id",
+                "absent",
+                "--publish",
+                "--format",
+                "json",
+            ]
+        )
+        assert rc_empty != 0
+    assert not (local_root / "ddk-catalogs/eavs-clc/current.json").exists()
+
+    rc_ok = ddk_cli_main(
+        [
+            "publish-external",
+            str(desc_path),
+            "-o",
+            str(tmp_path / "cli_ok"),
+            "--owned-prefix",
+            "s3://dad-spicygov/ddk-catalogs/eavs-clc",
+            "--storage-root",
+            str(local_root),
+            "--audience",
+            "local",
+            "--expected-prior-release-id",
+            "absent",
+            "--publish",
+            "--format",
+            "json",
+        ]
+    )
+    assert rc_ok == 0
+    assert (local_root / "ddk-catalogs/eavs-clc/current.json").is_file()
+    assert not (local_root / "current.json").exists()
+    assert not (local_root / "releases").exists()
+
 

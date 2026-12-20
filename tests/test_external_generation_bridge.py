@@ -1274,6 +1274,8 @@ def test_p1_1_external_plan_and_remote_publisher_refuse_parquet_uploads(tmp_path
     local_storage.put_bytes("ext/part.parquet", pq_info["bytes"])
     dest = RemoteDestination(
         owned_prefix="s3://bkt/ddk",
+        release_prefix="ddk/releases",
+        pointer_key="ddk/current.json",
         properties={"public_base_url": "https://cdn.example.org"},
     )
     base_bundle = build_external_generation_bundle(
@@ -1495,7 +1497,7 @@ def test_p1_3_ssrf_cross_origin_traversal_and_no_redirect_guards(tmp_path: Path)
         tables=[ExternalTableSpec(table_name="items", contract=base_contract, members=(
             ExternalParquetObjectSpec(table_name="items", remote_key="base/p.parquet", url="https://cdn.example.org/base/p.parquet", sha256=valid_pq["sha256"], size=valid_pq["size"], rows=1),
         ))],
-        destination=RemoteDestination(owned_prefix="s3://p13/ddk", properties={"public_base_url": "https://cdn.example.org"}),
+        destination=RemoteDestination(owned_prefix="s3://p13/ddk", release_prefix="ddk/releases", pointer_key="ddk/current.json", properties={"public_base_url": "https://cdn.example.org"}),
         output_dir=tmp_path / "p13_cat",
         storage=fake_store,
     )
@@ -5367,7 +5369,7 @@ def test_external_generation_honors_input_ports_and_forwards_identities(tmp_path
     }
 
     bundle = build_external_generation_bundle(
-        destination=RemoteDestination(owned_prefix="s3://test-bkt/main", properties={"public_base_url": "https://cdn.example.com"}),
+        destination=RemoteDestination(owned_prefix="s3://test-bkt/main", release_prefix="main/releases", pointer_key="main/current.json", properties={"public_base_url": "https://cdn.example.com"}),
         descriptor=descriptor,
         output_dir=tmp_path / "out",
         storage=LocalFilesystemStorageAdapter(r2_dir),
@@ -5420,7 +5422,7 @@ def test_external_generation_honors_input_ports_and_forwards_identities(tmp_path
         },
     }
     custom_bundle = build_external_generation_bundle(
-        destination=RemoteDestination(owned_prefix="s3://test-bkt/main", properties={"public_base_url": "https://cdn.example.com"}),
+        destination=RemoteDestination(owned_prefix="s3://test-bkt/main", release_prefix="main/releases", pointer_key="main/current.json", properties={"public_base_url": "https://cdn.example.com"}),
         descriptor=custom_port_desc,
         output_dir=tmp_path / "out_custom_port",
         storage=LocalFilesystemStorageAdapter(r2_dir),
@@ -5450,7 +5452,7 @@ def test_external_generation_honors_input_ports_and_forwards_identities(tmp_path
     }
     with pytest.raises(CatalogError, match="CATALOG-PORT-AMBIGUOUS"):
         build_external_generation_bundle(
-            destination=RemoteDestination(owned_prefix="s3://test-bkt/main", properties={"public_base_url": "https://cdn.example.com"}),
+            destination=RemoteDestination(owned_prefix="s3://test-bkt/main", release_prefix="main/releases", pointer_key="main/current.json", properties={"public_base_url": "https://cdn.example.com"}),
             descriptor=ambig_port_desc,
             output_dir=tmp_path / "out_ambig_port",
             storage=LocalFilesystemStorageAdapter(r2_dir),
@@ -5465,7 +5467,7 @@ def test_external_generation_honors_input_ports_and_forwards_identities(tmp_path
     ):
         with pytest.raises(CatalogError):
             build_external_generation_bundle(
-                destination=RemoteDestination(owned_prefix="s3://test-bkt/main", properties={"public_base_url": "https://cdn.example.com"}),
+                destination=RemoteDestination(owned_prefix="s3://test-bkt/main", release_prefix="main/releases", pointer_key="main/current.json", properties={"public_base_url": "https://cdn.example.com"}),
                 descriptor=descriptor,
                 output_dir=tmp_path / "bad_kw",
                 storage=LocalFilesystemStorageAdapter(r2_dir),
