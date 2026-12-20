@@ -571,14 +571,32 @@ def verify_continuation_cursor(cursor: str, expected_scope: dict, *, secret: byt
 
 
 def _validate_remote_parquet_url(url: str, *, allow_insecure_http: bool = False):
-    parts = urlsplit(url)
-    if parts.scheme not in {"http", "https"} or not parts.hostname:
+    if not isinstance(url, str) or not url:
         raise CatalogError("CATALOG-REMOTE-URL", "Remote Parquet location must be an http(s) URL with a host")
-    if parts.username or parts.password:
+    if "\\" in url or any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in url):
+        raise CatalogError(
+            "CATALOG-REMOTE-URL",
+            "Remote Parquet URLs must not contain control, whitespace, or backslash characters",
+        )
+    if "#" in url:
+        raise CatalogError("CATALOG-REMOTE-URL", "Remote Parquet URLs must not contain fragments")
+    if "?" in url:
+        raise CatalogError("CATALOG-REMOTE-URL", "Remote Parquet URLs must not contain query strings")
+    try:
+        parts = urlsplit(url)
+        hostname = parts.hostname
+        _ = parts.port
+    except ValueError as exc:
+        raise CatalogError("CATALOG-REMOTE-URL", "Remote Parquet location must be an http(s) URL with a host") from exc
+    if parts.scheme not in {"http", "https"} or not hostname:
+        raise CatalogError("CATALOG-REMOTE-URL", "Remote Parquet location must be an http(s) URL with a host")
+    if "@" in parts.netloc or parts.username or parts.password:
         raise CatalogError("CATALOG-REMOTE-URL", "Remote Parquet URLs must not contain embedded credentials")
     if parts.fragment:
         raise CatalogError("CATALOG-REMOTE-URL", "Remote Parquet URLs must not contain fragments")
-    host = parts.hostname.lower()
+    if parts.query:
+        raise CatalogError("CATALOG-REMOTE-URL", "Remote Parquet URLs must not contain query strings")
+    host = hostname.lower()
     is_loopback = host in {"localhost", "127.0.0.1", "::1"}
     if not is_loopback:
         try:
@@ -1626,11 +1644,19 @@ def _resolve_representation_sources(directory, captured, dataset_id, version_id,
                         )
                     member_url = raw_member_path
                 else:
-                    if "?" in raw_member_path or "#" in raw_member_path or "\\" in raw_member_path:
+                    if (
+                        "?" in raw_member_path
+                        or "#" in raw_member_path
+                        or "\\" in raw_member_path
+                        or any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in raw_member_path)
+                    ):
                         raise CatalogError("CATALOG-REMOTE-URL", f"Unsafe remote member path: {raw_member_path!r}")
                     rel = PurePosixPath(raw_member_path)
-                    if rel.is_absolute() or rel.as_posix() != raw_member_path or any(
-                        part in {"", ".", ".."} for part in rel.parts
+                    if (
+                        not rel.parts
+                        or rel.is_absolute()
+                        or rel.as_posix() != raw_member_path
+                        or any(part in {"", ".", ".."} for part in rel.parts)
                     ):
                         raise CatalogError("CATALOG-REMOTE-URL", f"Unsafe remote member path: {raw_member_path!r}")
                     member_url = f"{base}/{raw_member_path}"

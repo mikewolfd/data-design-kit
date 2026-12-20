@@ -8,8 +8,9 @@ open output objects, decide retention, or contact a publisher.
 import base64
 from copy import deepcopy
 from hashlib import sha256
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from ddk.docspec_job_evidence import verify_job_candidate, verify_object_reference
@@ -302,18 +303,74 @@ def publication_operation(context, action, request_sha256, result, status, error
 
 
 _SECRET_PROPERTY_KEYS = frozenset({"s3.access-key-id", "s3.secret-access-key", "s3.session-token"})
+_SAFE_KEY_PART = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+
+
+def _validate_safe_rel_path(path_str, label):
+    _need(isinstance(path_str, str) and bool(path_str), f"Remote destination requires a nonempty {label}")
+    _need(
+        "\\" not in path_str
+        and "?" not in path_str
+        and "#" not in path_str
+        and not any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in path_str),
+        f"Unsafe remote destination {label}: {path_str!r}",
+    )
+    rel = PurePosixPath(path_str)
+    _need(
+        bool(rel.parts)
+        and rel.as_posix() == path_str
+        and not rel.is_absolute()
+        and not any(part in {"", ".", ".."} or not _SAFE_KEY_PART.fullmatch(part) for part in rel.parts),
+        f"Unsafe remote destination {label}: {path_str!r}",
+    )
+    return path_str
+
+
+def _validate_owned_prefix(owned_prefix):
+    _need(
+        isinstance(owned_prefix, str) and owned_prefix.startswith("s3://"),
+        "Remote destination owned_prefix must start with s3://",
+    )
+    _need(
+        "\\" not in owned_prefix
+        and "?" not in owned_prefix
+        and "#" not in owned_prefix
+        and not any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in owned_prefix),
+        f"Unsafe remote destination owned_prefix: {owned_prefix!r}",
+    )
+    try:
+        parsed = urlsplit(owned_prefix)
+    except ValueError as exc:
+        raise ValueError(f"Invalid remote destination owned_prefix: {owned_prefix!r}") from exc
+    _need(
+        parsed.scheme == "s3"
+        and bool(parsed.netloc)
+        and "@" not in parsed.netloc
+        and ":" not in parsed.netloc
+        and bool(_SAFE_KEY_PART.fullmatch(parsed.netloc))
+        and parsed.netloc not in {".", ".."}
+        and not parsed.query
+        and not parsed.fragment,
+        f"Invalid remote destination owned_prefix: {owned_prefix!r}",
+    )
+    raw_path = parsed.path
+    if not raw_path or raw_path == "/":
+        return
+    _need("//" not in raw_path, f"Unsafe remote destination owned_prefix: {owned_prefix!r}")
+    trimmed = raw_path[1:]
+    if trimmed.endswith("/"):
+        trimmed = trimmed[:-1]
+    _need(bool(trimmed), f"Invalid remote destination owned_prefix: {owned_prefix!r}")
+    _validate_safe_rel_path(trimmed, "owned_prefix")
 
 
 def validate_remote_destination_config(destination):
     """Ensure remote destination metadata carries env-var pointers rather than inline credentials."""
     if not isinstance(destination, dict):
         raise ValueError("Remote publication destination must be a JSON object")
-    _need(isinstance(destination.get("owned_prefix"), str) and destination["owned_prefix"].startswith("s3://"),
-          "Remote destination owned_prefix must start with s3://")
-    _need(isinstance(destination.get("release_prefix"), str) and destination["release_prefix"],
-          "Remote destination requires a nonempty release_prefix")
-    _need(isinstance(destination.get("pointer_key"), str) and destination["pointer_key"],
-          "Remote destination requires a nonempty pointer_key")
+    _validate_owned_prefix(destination.get("owned_prefix"))
+    _validate_safe_rel_path(destination.get("release_prefix"), "release_prefix")
+    _validate_safe_rel_path(destination.get("pointer_key"), "pointer_key")
     props = destination.get("properties")
     _need(isinstance(props, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in props.items()),
           "Remote destination properties must be a string mapping")

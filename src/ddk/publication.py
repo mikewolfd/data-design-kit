@@ -136,17 +136,30 @@ def _validate_external_http_url(
     allow_query: bool = False,
 ) -> str:
     _need(isinstance(url, str) and bool(url.strip()), "External URL must be a nonempty string")
-    cleaned = url.strip()
-    parsed = urlsplit(cleaned)
-    _need(parsed.scheme in {"http", "https"} and bool(parsed.hostname),
+    if "\\" in url or any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in url):
+        raise CatalogError(
+            "CATALOG-REMOTE-URL",
+            f"External URL must not contain control, whitespace, or backslash characters: {url!r}",
+        )
+    if "#" in url:
+        raise CatalogError("CATALOG-REMOTE-URL", f"External URL must not include a fragment: {url!r}")
+    if not allow_query and "?" in url:
+        raise CatalogError("CATALOG-REMOTE-URL", f"External URL must not include a query string: {url!r}")
+    try:
+        parsed = urlsplit(url)
+        hostname = parsed.hostname
+        _ = parsed.port
+    except ValueError as exc:
+        raise CatalogError("CATALOG-REMOTE-URL", f"External URL is malformed: {url!r}") from exc
+    _need(parsed.scheme in {"http", "https"} and bool(hostname),
           f"External URL must use http:// or https:// with a valid host: {url!r}")
-    _need(not parsed.username and not parsed.password,
+    _need("@" not in parsed.netloc and not parsed.username and not parsed.password,
           f"External URL must not embed credentials: {url!r}")
     if parsed.fragment:
         raise CatalogError("CATALOG-REMOTE-URL", f"External URL must not include a fragment: {url!r}")
     if not allow_query and parsed.query:
         raise CatalogError("CATALOG-REMOTE-URL", f"External URL must not include a query string: {url!r}")
-    host = parsed.hostname.lower()
+    host = hostname.lower()
     is_loopback = host in {"localhost", "127.0.0.1", "::1"}
     if not is_loopback:
         try:
@@ -168,7 +181,7 @@ def _validate_external_http_url(
             "CATALOG-REMOTE-URL",
             f"Plain http:// external URL requires allow_insecure_http=True: {url!r}",
         )
-    return cleaned
+    return url
 
 
 class _NoRedirectHttpHandler(urllib.request.HTTPRedirectHandler):

@@ -24,8 +24,11 @@ def _require(condition, message):
 
 def _https(url):
     _require(isinstance(url, str) and url.startswith("https://"), "Expected a public HTTPS URL")
-    _require(not any(c in url for c in ("*", "[", "]", "\\", "\x00", "\r", "\n")),
-             "Public URLs must identify one file without wildcards")
+    _require(
+        not any(c in url for c in ("*", "[", "]", "\\", "?", "#"))
+        and not any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in url),
+        "Public URLs must identify one file without wildcards, query, fragment, or control characters",
+    )
     return _validate_external_http_url(url)
 
 

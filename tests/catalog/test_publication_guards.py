@@ -2044,3 +2044,283 @@ def test_ddk_sqes_remote_destination_prefix_containment_guards(tmp_path):
     assert not (local_root / "releases").exists()
 
 
+def test_ddk_er7g_sibling_http_url_pureposixpath_and_raw_destination_guards(tmp_path):
+    """ddk-er7g Part B: reject empty ?/#, control/whitespace/backslash, single-dot paths, and unsafe raw destinations."""
+    from ddk.adapters.docspec_publication import validate_remote_destination_config
+    from ddk.catalog_access import _resolve_representation_sources, _validate_remote_parquet_url
+    from ddk.catalog_delivery import _read as delivery_read
+    from ddk.federation import _https as federation_https
+    from ddk.federation_publish import _key as federation_key
+    from ddk.publication import _validate_external_http_url
+
+    # 1. HTTP URL validators reject empty ?/#, control/whitespace, backslash, and userinfo before urlsplit
+    bad_https_urls = (
+        "https://data.example.org/a.parquet?",
+        "https://data.example.org/a.parquet?sig=1",
+        "https://data.example.org/a.parquet#",
+        "https://data.example.org/a.parquet#frag",
+        "https://data.example.org/a.parquet\r",
+        "https://data.example.org/a.parquet\n",
+        "https://data.example.org/a.parquet\t",
+        "https://data.example.org/a\r\n.parquet",
+        "https://data.example.org/a\x00.parquet",
+        "https://data.example.org/a\x7f.parquet",
+        " https://data.example.org/a.parquet",
+        "https://data.example.org/a.parquet ",
+        "https://data.example.org/a b.parquet",
+        "https://data.example.org/a\\b.parquet",
+        "https://@data.example.org/a.parquet",
+        "https://[::1/a.parquet",
+    )
+    for bad_url in bad_https_urls:
+        with pytest.raises(CatalogError) as ext_err:
+            _validate_external_http_url(bad_url)
+        assert ext_err.value.code in {"CATALOG-REMOTE-URL", "CATALOG-PUBLICATION"}, bad_url
+
+        with pytest.raises(CatalogError) as pq_err:
+            _validate_remote_parquet_url(bad_url)
+        assert pq_err.value.code == "CATALOG-REMOTE-URL", bad_url
+
+        with pytest.raises(ValueError):
+            federation_https(bad_url)
+
+        with pytest.raises(ValueError):
+            federation_key(bad_url)
+
+    # _validate_external_http_url(allow_query=True) preserves query strings while still rejecting #, \, and control chars
+    assert (
+        _validate_external_http_url("https://data.example.org/a.parquet?sig=1", allow_query=True)
+        == "https://data.example.org/a.parquet?sig=1"
+    )
+    for bad_query_url in (
+        "https://data.example.org/a.parquet?sig=1#",
+        "https://data.example.org/a.parquet#",
+        "https://data.example.org/a.parquet?sig=1\\x",
+        "https://data.example.org/a.parquet?sig=1\n",
+        "https://data.example.org/a.parquet?sig=1\r",
+        "https://data.example.org/a.parquet?sig=1\t",
+        "https://data.example.org/a.parquet?sig=1 ",
+    ):
+        with pytest.raises(CatalogError) as q_err:
+            _validate_external_http_url(bad_query_url, allow_query=True)
+        assert q_err.value.code == "CATALOG-REMOTE-URL", bad_query_url
+
+    # Valid URLs remain accepted
+    assert _validate_external_http_url("https://data.example.org/a.parquet") == "https://data.example.org/a.parquet"
+    assert _validate_remote_parquet_url("https://data.example.org/a.parquet").hostname == "data.example.org"
+    assert _validate_remote_parquet_url("http://127.0.0.1:8080/a.parquet").hostname == "127.0.0.1"
+    assert federation_https("https://data.example.org/federation/current.json") == "https://data.example.org/federation/current.json"
+    assert federation_key("https://data.example.org/federation/current.json") == "federation/current.json"
+    for bad_fed_key in (
+        "https://data.example.org/",
+        "https://data.example.org/.",
+        "https://data.example.org/a/../b",
+        "https://data.example.org/a//b",
+    ):
+        with pytest.raises(ValueError):
+            federation_key(bad_fed_key)
+
+    # 2. PurePosixPath guards in catalog_access._resolve_representation_sources and catalog_delivery._read reject '.' and './'
+    class _FakeCaptured:
+        def __init__(self, member_path: str):
+            self.catalog = {
+                "datasets": [{"id": "urn:ds:items", "alias": "items"}],
+                "versions": [
+                    {
+                        "id": "urn:ver:items:1",
+                        "dataset": "items",
+                        "retention": "present",
+                        "reference": {"value": {"sha256": "a" * 64}},
+                    }
+                ],
+                "representations": [
+                    {
+                        "id": "urn:rep:items:1",
+                        "version": "urn:ver:items:1",
+                        "availability": "available",
+                        "mediaType": "application/vnd.apache.parquet",
+                        "location": "https://data.example.org/base",
+                        "members": [{"path": member_path, "sha256": "a" * 64, "byteSize": 100}],
+                    }
+                ],
+                "extensions": {
+                    "urn:ddk:catalog:assembly": {
+                        "datasetDefinitions": {
+                            "items": {
+                                "properties": [
+                                    {"name": "id", "logicalType": "string", "physicalType": "string"}
+                                ]
+                            }
+                        }
+                    }
+                },
+            }
+
+    for bad_member in (
+        ".",
+        "./",
+        "./part.parquet",
+        "..",
+        "../part.parquet",
+        "sub/../part.parquet",
+        "sub//part.parquet",
+        "/abs/part.parquet",
+        "sub\\part.parquet",
+        "sub/part.parquet?",
+        "sub/part.parquet#",
+        "sub/part.parquet\n",
+        "sub/part.parquet\r",
+        "sub/part.parquet\t",
+        "sub/part 0.parquet",
+    ):
+        with pytest.raises(CatalogError) as mem_err:
+            _resolve_representation_sources(tmp_path, _FakeCaptured(bad_member), "items", None, None)
+        assert mem_err.value.code == "CATALOG-REMOTE-URL", bad_member
+
+    _, _, _, _, ok_sources = _resolve_representation_sources(
+        tmp_path, _FakeCaptured("year=2026/part-0.parquet"), "items", None, None
+    )
+    assert ok_sources[0]["url"] == "https://data.example.org/base/year=2026/part-0.parquet"
+
+    delivery_root = (tmp_path / "delivery").resolve()
+    delivery_root.mkdir()
+    (delivery_root / "catalog.lock.json").write_bytes(b"{}")
+    assert delivery_read(delivery_root, "catalog.lock.json", 1024) == b"{}"
+    for bad_artifact in (
+        "",
+        ".",
+        "./",
+        "./catalog.lock.json",
+        "..",
+        "../catalog.lock.json",
+        "sub/../catalog.lock.json",
+        "sub//catalog.lock.json",
+        "/catalog.lock.json",
+        "sub\\catalog.lock.json",
+        "catalog.lock.json\n",
+        "catalog.lock.json\r",
+        "catalog.lock.json\t",
+        "catalog.lock.json\x00",
+        "catalog.lock.json\x7f",
+    ):
+        with pytest.raises(CatalogError) as del_err:
+            delivery_read(delivery_root, bad_artifact, 1024)
+        assert del_err.value.code == "CATALOG-DELIVERY", bad_artifact
+
+    # 3. validate_remote_destination_config tightens raw dicts while preserving DocSpec relative owned_prefix semantics
+    for valid_dest in (
+        {
+            "owned_prefix": "s3://bkt/owned",
+            "release_prefix": "releases",
+            "pointer_key": "current.json",
+            "properties": {},
+            "secret_env": {},
+        },
+        {
+            "owned_prefix": "s3://bkt/owned/",
+            "release_prefix": "releases/v1",
+            "pointer_key": "ptr/current.json",
+            "properties": {},
+            "secret_env": {},
+        },
+        {
+            "owned_prefix": "s3://bkt",
+            "release_prefix": "releases",
+            "pointer_key": "current.json",
+            "properties": {},
+            "secret_env": {},
+        },
+        {
+            "owned_prefix": "s3://bkt/",
+            "release_prefix": "releases",
+            "pointer_key": "current.json",
+            "properties": {},
+            "secret_env": {},
+        },
+    ):
+        assert validate_remote_destination_config(valid_dest) == valid_dest
+
+    for bad_owned in (
+        "http://bkt/owned",
+        "s3://",
+        "s3:///owned",
+        "s3://./owned",
+        "s3://../owned",
+        "s3://user@bkt/owned",
+        "s3://bkt:9000/owned",
+        "s3://bkt/.",
+        "s3://bkt/./",
+        "s3://bkt/..",
+        "s3://bkt/owned/../evil",
+        "s3://bkt//owned",
+        "s3://bkt/owned//sub",
+        "s3://bkt?",
+        "s3://bkt#",
+        "s3://bkt/owned?",
+        "s3://bkt/owned#",
+        "s3://bkt/owned?x=1",
+        "s3://bkt/owned#frag",
+        "s3://bkt/owned\\evil",
+        "s3://bkt/owned\n",
+        "s3://bkt/owned\r",
+        "s3://bkt/owned\t",
+        "s3://bkt name/owned",
+        "s3://[::1/owned",
+    ):
+        with pytest.raises(ValueError):
+            validate_remote_destination_config(
+                {
+                    "owned_prefix": bad_owned,
+                    "release_prefix": "releases",
+                    "pointer_key": "current.json",
+                    "properties": {},
+                    "secret_env": {},
+                }
+            )
+
+    bad_rel_paths = (
+        "",
+        ".",
+        "./",
+        "./releases",
+        "..",
+        "../releases",
+        "a/../b",
+        "/releases",
+        "a//b",
+        "a/",
+        "a\\b",
+        "a?",
+        "a?x=1",
+        "a#",
+        "a#frag",
+        "a\nb",
+        "a\rb",
+        "a\tb",
+        "a b",
+        "a\x00b",
+        "a\x7fb",
+    )
+    for bad_rel in bad_rel_paths:
+        with pytest.raises(ValueError):
+            validate_remote_destination_config(
+                {
+                    "owned_prefix": "s3://bkt/owned",
+                    "release_prefix": bad_rel,
+                    "pointer_key": "current.json",
+                    "properties": {},
+                    "secret_env": {},
+                }
+            )
+        with pytest.raises(ValueError):
+            validate_remote_destination_config(
+                {
+                    "owned_prefix": "s3://bkt/owned",
+                    "release_prefix": "releases",
+                    "pointer_key": bad_rel,
+                    "properties": {},
+                    "secret_env": {},
+                }
+            )
+
+
