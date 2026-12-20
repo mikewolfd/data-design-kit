@@ -733,6 +733,7 @@ export interface RowActionOutcomeInit {
 
 export class RowActionOutcome {
   readonly indexPage?: IndexPage;
+  readonly continued?: boolean;
   readonly status: OutcomeStatus;
   readonly records: readonly ExactObject[];
   readonly cursor?: string | number;
@@ -790,6 +791,7 @@ export class RowActionOutcome {
     this.records = [...records];
     this.indexPage = init.indexPage;
     this.cursor = init.cursor;
+    this.continued = init.continued;
     this.refusalCode = init.refusalCode;
     this.refusalReason = init.refusalReason;
     this.sourceWitness = init.sourceWitness ? { ...init.sourceWitness } : undefined;
@@ -802,6 +804,7 @@ export class RowActionOutcome {
       records: this.records,
       ...(this.indexPage && { indexPage: this.indexPage }),
       ...(this.cursor !== undefined ? { cursor: this.cursor } : {}),
+      ...(this.continued ? { continued: true } : {}),
       ...(this.refusalCode ? { refusalCode: this.refusalCode } : {}),
       ...(this.refusalReason ? { refusalReason: this.refusalReason } : {}),
       ...(this.sourceWitness ? { sourceWitness: this.sourceWitness } : {}),

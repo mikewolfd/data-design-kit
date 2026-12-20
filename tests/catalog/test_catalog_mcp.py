@@ -639,6 +639,8 @@ def test_a_followed_link_pages_to_its_last_match_and_its_cursor_fits_no_other(tm
         pages.append(follow(cursor=pages[-1]["nextCursor"]))
     assert [page["returned"] for page in pages] == [25, 25, 25, 25, 1]
     assert {page["actionStatus"] for page in pages} == {"multiple"}
+    # A count of the rows read so far is not a total.
+    assert [page.get("total") for page in pages] == [None, None, None, None, 101]
     assert [row["row"] for page in pages for row in page["rows"]] == [str(i) for i in range(202) if i % 2]
     for other in ({"iri": "urn:test:rel:two"}, {"key": "other"}):
         with pytest.raises(CatalogError) as error:
@@ -649,6 +651,40 @@ def test_a_followed_link_pages_to_its_last_match_and_its_cursor_fits_no_other(tm
             "dataset": "observations", "action": "inspect_row", "row": {"key": "k"}, "cursor": pages[0]["nextCursor"],
         })
     assert error.value.code == "CATALOG-MCP-ARGUMENTS"
+
+
+def test_a_cursor_ends_when_the_catalog_it_started_from_is_republished(tmp_path):
+    from ddk.catalog_access import CatalogError, follow_catalog_relationship
+    from round_four_fixture import ASSEMBLY, public_catalog, write_catalog
+
+    parquet = tmp_path / "observations.parquet"
+    pq.write_table(pa.table({"key": ["k"] * 60}), parquet)
+    catalog = public_catalog(parquet=parquet)
+    assembly = catalog["extensions"][ASSEMBLY]
+    assembly["datasetDefinitions"]["observations"]["properties"] = [{"name": "key", "logicalType": "string"}]
+    assembly["disclosedDefinitionPaths"]["observations"] = [[{"field": "key"}]]
+    peer = write_catalog(tmp_path / "peer", catalog, permitted_roots=(tmp_path,))
+    end = {"dataset": "observations", "paths": [[{"field": "key"}]]}
+
+    def follow(title, **more):
+        near = {**catalog, "id": "urn:test:near", "datasets": [{**catalog["datasets"][0], "title": title}]}
+        near["imports"] = {"peer": {"id": catalog["id"], "audience": "public", "lockSha256": peer.expected_lock_sha256}}
+        near["relationships"] = [{
+            "id": "urn:test:rel:peer", "source": end, "target": {**end, "catalog": "peer"}, "match": "equal",
+            "cardinality": "unknown", "scope": "version_pair", "resolution": "unresolved_allowed", "nulls": "skip",
+            "meaning": "Same key",
+        }]
+        server = write_catalog(tmp_path / title, near, permitted_roots=(tmp_path,))
+        return follow_catalog_relationship(
+            server.directory, expected_lock_sha256=server.expected_lock_sha256, relationship_id="urn:test:rel:peer",
+            source_row={"key": "k"}, permitted_roots=(tmp_path,), peer_catalogs={"peer": peer.directory}, **more,
+        )
+
+    cursor = follow("first")["nextCursor"]
+    assert follow("first", cursor=cursor)["returned"] == 25
+    with pytest.raises(CatalogError) as error:
+        follow("second", cursor=cursor)
+    assert error.value.code == "CATALOG-CURSOR-MISMATCH"
 
 
 @pytest.mark.parametrize(("delta", "expected"), [(-1, "ok"), (1, "CATALOG-MCP-RESULT-BUDGET")])

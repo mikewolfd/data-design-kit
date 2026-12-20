@@ -16,7 +16,7 @@ import { setTestPlatformContainer } from '../../src/server/container';
 import { createDocSpecCatalogOwner } from '../../src/server/docspec-owner';
 import { clearParquetFooterCache } from '../../src/server/hyparquet-shards';
 import { KEY_INDEX_EXT } from '../../src/server/key-index';
-import { fail } from '../../src/server/shared';
+import { fail, fittingRows } from '../../src/server/shared';
 
 // Text without an offset must not be read in the server's own zone.
 process.env.TZ = 'America/New_York';
@@ -38,6 +38,9 @@ type Link = {
 };
 // 2023-11-14T22:13:20Z, then the same instant with more digits.
 const AT = '1700000000';
+// Decimals that a float cannot hold, at four and at two places.
+const CENTS = ['35327941.68', '-35327941.68', '0.07', '1.10', '99999999.99',
+  ...Array.from({ length: 35 }, (_, i) => `${(i * 48_271_919) % 100_000_000}.${10 + ((i * 37) % 90)}`)];
 const LINKS: Record<string, Link> = {
   'text never matches a number it looks like': {
     source: { id: ['string', 'x', '007', 'y'] },
@@ -131,6 +134,12 @@ const LINKS: Record<string, Link> = {
     target: { amount: ['decimal128(10, 2)', '1.50', '2.00', '-1.50', '-1.51', '1.51'] },
     keys: [['amount', 'amount']],
     pairs: [[1, 1], [3, 3]],
+  },
+  'a decimal always matches itself': {
+    source: { amount: ['decimal128(14, 4)', ...CENTS.map((cents) => `${cents}00`)] },
+    target: { amount: ['decimal128(10, 2)', ...CENTS] },
+    keys: [['amount', 'amount']],
+    pairs: CENTS.map((_, i) => [i, i] as [number, number]),
   },
   'bytes match themselves': {
     source: { raw: ['binary', 'a', 'é'] },
@@ -278,7 +287,6 @@ async function mount(
   });
   // A second link reads the same rows of the same table by the same key.
   catalog.relationships[1] = { ...catalog.relationships[0], id: TWIN };
-  catalog.datasets[0].title = title;
   if (reader === 'edge with a key index' || (apart && index)) {
     catalog.extensions[KEY_INDEX_EXT] = { schemaVersion: 1, indexes: [{
       dataset: ends[1]!.alias, columns: keys.map(([, field]) => field), url: `${BASE}${n}-index.parquet`,
@@ -306,6 +314,7 @@ async function mount(
     registrations.push(far);
     catalog.imports = { peer: { id: 'urn:test:far', audience: 'public', lockSha256: far.lockSha256 } };
   }
+  catalog.datasets[0].title = title;
   registrations.push(publish('links', catalog));
   const { lockSha256 } = registrations.at(-1)!;
 
@@ -326,12 +335,13 @@ async function mount(
     service = new CatalogAccess(store, new Map([['links', owner]])) as any;
   }
   const catalogSha256 = digests.links!;
-  const read = (end: 0 | 1, request: object): Promise<any> => {
+  const scope = (end: 0 | 1) => {
     const { catalogId, binding } = ends[end]!;
-    return service.read({ catalogId, catalogSha256: digests[catalogId]!, ...binding, ...request });
+    return { catalogId, catalogSha256: digests[catalogId]!, ...binding };
   };
+  const read = (end: 0 | 1, request: object): Promise<any> => service.read({ ...scope(end), ...request });
   return {
-    read, service, catalogSha256, ends,
+    read, scope, service, catalogSha256, ends,
     /** Call an MCP tool as a client does. */
     async mcp(tool: string, args: object): Promise<any> {
       const params = { name: tool, arguments: { catalogId: 'links', ...args } };
@@ -383,6 +393,7 @@ for (const [n, [name, link]] of Object.entries(LINKS).entries()) {
               // Every page is one of many, even a page of one record.
               assert.equal(pages.at(-1).status, 'multiple', pages.at(-1).refusalReason);
             }
+            assert.deepEqual(pages.map((page) => !!page.continued), pages.map((_, i) => i > 0));
             assert.deepEqual(pages.flatMap((page) => page.records).map((r: any) => r.row), expected, String(row.row));
             if (PAGES[name] && !from && row.row === '0')
               assert.deepEqual(pages.map((page) => page.records.length), PAGES[name]);
@@ -402,6 +413,7 @@ const TIMESTAMP_FILTERS: [{ op: string; value: unknown }, string[]][] = [
   [eq(`${at('123456')}Z`), ['1']],
   [eq('2023-11-14T17:13:20.123456-05:00'), ['1']],
   [eq(at('123456').replace('T', ' ')), ['1']],
+  [eq(at('123456').replace('.', ',')), ['1']],
   [eq(`${at('123456')} [America/New_York]`), ['1']],
   [eq({ $number: `${AT}123456` }), ['1']],
   [eq('Tue, 14 Nov 2023 22:13:20 GMT'), []],
@@ -422,10 +434,26 @@ const DATE_FILTERS: [{ op: string; value: unknown }, string[]][] = [
   [eq(null), ['4']],
 ];
 
-test('read filters take every form of a date or timestamp', async (t) => {
+/** Filters on amounts of two places: 1.50, 2.00, -1.50, -1.51, 1.51. */
+const DECIMAL_FILTERS: [{ op: string; value: unknown }, string[]][] = [
+  [eq({ $number: '1.50' }), ['0']],
+  [eq('1.5'), ['0']],
+  [eq({ $number: '1.505' }), []],
+  [{ op: 'ne', value: '1.505' }, ['0', '1', '2', '3', '4']],
+  [{ op: 'gt', value: '1.505' }, ['1', '4']],
+  [{ op: 'gte', value: '1.505' }, ['1', '4']],
+  [{ op: 'lt', value: '-1.505' }, ['3']],
+  [{ op: 'lte', value: '-1.505' }, ['3']],
+  [{ op: 'gte', value: '-1.505' }, ['0', '1', '2', '4']],
+  [{ op: 'in', value: ['1.505', '-1.51'] }, ['3']],
+  [{ op: 'in', value: ['1.505'] }, []],
+];
+
+test('read filters take every form of a date, timestamp or decimal', async (t) => {
   const cases = [
     ['a zoned millisecond matches a plain microsecond', 'at', TIMESTAMP_FILTERS],
     ['dates match on both sides of 1970', 'on', DATE_FILTERS],
+    ['a decimal matches only its exact value', 'amount', DECIMAL_FILTERS],
   ] as const;
   for (const reader of ['edge', 'node', 'node with local files'] as const) {
     await t.test(reader, async (t) => {
@@ -477,7 +505,7 @@ test('a cursor continues only the link, direction, key and catalog version it ca
   for (const reader of READERS) {
     await t.test(reader, async (t) => {
       serve(t);
-      const { follow, read, catalogSha256 } = await many(t, reader);
+      const { follow, read, scope, service, catalogSha256 } = await many(t, reader);
       const row = { id: 'k', ref: 'k' };
       const { cursor } = await follow(0, row);
       const other = (relationshipId: string) => ({
@@ -492,9 +520,19 @@ test('a cursor continues only the link, direction, key and catalog version it ca
       await assert.rejects(read(1, { filters: [{ column: 'ref', ...eq('k') }], cursor }), refused);
       await assert.rejects(follow(0, row, { cursor: 'forged' }), { code: 'invalid_cursor', status: 400 });
 
+      // Each part of the link counts by itself.
+      const link = ['source digest', 'relationship', 'forward'];
+      const page = { ...scope(1), filters: [{ column: 'ref', ...eq('k') }], limit: 25 };
+      const { nextCursor } = (await service.read(page, { link })) as any;
+      assert.ok(((await service.read({ ...page, cursor: nextCursor }, { link })) as any).rows.length);
+      for (const i of [0, 1, 2])
+        await assert.rejects(service.read({ ...page, cursor: nextCursor }, { link: link.with(i, 'other') }), refused);
+
       // A new release of the catalog. Its readers share one signing key only on the edge.
       const next = await many(t, reader, 'Republished');
       assert.notEqual(next.catalogSha256, catalogSha256);
+      // Between two catalogs only the source is republished, so every other part of the scope is the same.
+      if (reader === 'edge across two catalogs') assert.deepEqual(next.ends, ends);
       await assert.rejects(next.follow(0, row, { cursor }), (error: any) =>
         ['cursor_mismatch', 'invalid_cursor'].includes(error.code));
       await assert.rejects(next.follow(0, row, { cursor, catalogSha256 }), { code: 'catalog_mismatch' });
@@ -527,9 +565,19 @@ test('the relationships endpoint and MCP reach every match', async (t) => {
     const pages = [await call()];
     while (pages.at(-1).cursor) pages.push(await call(pages.at(-1).cursor));
     assert.deepEqual(pages.flatMap((page) => page.records.map((r: any) => r.row)), expected);
+    // A client can tell a server that read its cursor from one that sent the first page again.
+    assert.deepEqual(pages.map((page) => page.continued), [undefined, true, true, true, true]);
     // Nothing on an unfinished page looks like a total.
     assert.ok(pages.every((page) => !('total' in page) && !('indexPage' in page)));
   }
   const bad = await post('forged');
   assert.deepEqual([bad.http, bad.code ?? bad.error?.code], [400, 'invalid_cursor']);
+});
+
+test('a page keeps at least one row, however large', () => {
+  const [large, small] = ['x'.repeat(600_000), 'y'];
+  assert.deepEqual(fittingRows([large, small]), [large]);
+  assert.deepEqual(fittingRows([small, large, small]), [small]);
+  assert.deepEqual(fittingRows([small, small]), [small, small]);
+  assert.deepEqual(fittingRows([]), []);
 });

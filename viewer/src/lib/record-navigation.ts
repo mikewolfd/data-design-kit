@@ -20,6 +20,7 @@ export type Lookup = {
   records: ExactObject[];
   refusalReason?: string;
   cursor?: string;
+  continued?: boolean;
   indexPage?: IndexPage;
 };
 
@@ -58,9 +59,13 @@ export async function lookup(
     row,
     ...position,
   });
-  if (result.status === 'missing') return;
-  if (!['singular', 'multiple'].includes(result.status) || !result.records?.length)
+  const missing = result.status === 'missing';
+  if (!missing && (!['singular', 'multiple'].includes(result.status) || !result.records?.length))
     throw new Error(result.refusalReason ?? 'The viewer could not verify a match.');
+  // An older server ignores the cursor and sends the first page again.
+  if (position.cursor !== undefined && !result.continued)
+    throw new Error('The next matches are unavailable. Reload this page.');
+  if (missing) return;
   const origin = { catalogId, catalogSha256, title: source.title, binding, records: [row], index: 0 };
   return {
     catalogId: targetCatalogId,
@@ -78,7 +83,5 @@ export async function lookup(
 export async function withNextMatches(page: RecordPage, signal: AbortSignal): Promise<RecordPage> {
   const { cursor, link, origin } = page.more!;
   const next = await lookup(origin, link, signal, { cursor });
-  // A server from before this cursor was read would send the first page again.
-  if (next?.more?.cursor === cursor) throw new Error('The next matches are unavailable. Reload this page.');
   return { ...page, records: [...page.records, ...(next?.records ?? [])], more: next?.more };
 }

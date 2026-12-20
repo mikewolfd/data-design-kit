@@ -7,7 +7,7 @@ export type TimeUnit = keyof typeof TICKS;
 // Text without an offset is UTC. The local reader writes a zoned column in UTC too, and names the
 // zone after a space: '2026-03-09T17:00:00 [America/New_York]'.
 const ISO_INSTANT =
-  /^(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d)(?::(\d\d)(?:\.(\d+))?)?(?:(Z)|([+-]\d\d):?(\d\d)| \[[^\]]+\])?)?$/i;
+  /^(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d)(?::(\d\d)(?:[.,](\d+))?)?(?:(Z)|([+-]\d\d):?(\d\d)| \[[^\]]+\])?)?$/i;
 
 /** Whole days since 1970 in a reader's own date value, such as `{ type: 'date', days }`. */
 export function exactDateDays(value: unknown): bigint | undefined {

@@ -3,7 +3,7 @@
 import base64
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_FLOOR, Context, Decimal, InvalidOperation
 from fractions import Fraction
 import hashlib
 from hashlib import sha256
@@ -211,9 +211,25 @@ def endpoint_matches_row(endpoint, row):
         if isinstance(expected, bool) or isinstance(val, bool):
             if not (type(val) is type(expected) and val == expected):
                 return False
-        elif val != expected:
+        elif not _same_value(val, expected):
             return False
     return True
+
+
+def _same_value(value, expected):
+    """Compare a row's value, native or as a read encodes it, with the plain value of a condition."""
+    import pyarrow as pa
+
+    kind = value.get("type") if isinstance(value, dict) else None
+    if kind == "timestamp" or isinstance(value, datetime):
+        kind = pa.timestamp("ns")
+    elif kind == "date" or isinstance(value, date):
+        kind = pa.date32()
+    elif isinstance(value, dict) and set(value) == {"$number"} and isinstance(expected, (int, float, Decimal)):
+        return Decimal(value["$number"]) == Decimal(str(expected))
+    else:
+        return value == expected
+    return _coerce_comparable(value, kind) == _coerce_comparable(expected, kind)
 
 
 def relationship_keys(row, paths, *, when=None):
@@ -948,7 +964,7 @@ def _timestamp_ticks(val, unit):
     """
     fraction = None
     if not isinstance(val, datetime):
-        head, _, rest = str(val).strip().partition(".")  # datetime drops digits past the sixth
+        head, _, rest = str(val).strip().replace(",", ".").partition(".")  # datetime drops digits past the sixth
         fraction = re.match(r"\d*", rest).group()
         val = datetime.fromisoformat(head + rest[len(fraction):])
     if val.tzinfo is None:
@@ -992,7 +1008,10 @@ def _coerce_comparable(val, arrow_type):
     if pa.types.is_floating(arrow_type):
         return _coerce_exact_float(val)
     if pa.types.is_decimal(arrow_type):
-        return Decimal(str(val))
+        try:
+            return Decimal(str(val))
+        except InvalidOperation:
+            raise CatalogError("CATALOG-INVALID-FILTER", f"Invalid decimal filter value: {val!r}") from None
     if pa.types.is_boolean(arrow_type):
         if isinstance(val, bool):
             return val
@@ -1105,12 +1124,19 @@ def _row_group_might_match(rg_meta, arrow_schema, filters) -> bool:
 
 
 def _coerce_arrow_scalar(val, arrow_type, pa):
+    """Return the value in the column's type, and whether it was finer. Then it is the last value before it."""
     coerced = _coerce_comparable(val, arrow_type)
-    if coerced is None or isinstance(coerced, Fraction):
-        return coerced
+    if coerced is None:
+        return None, False
     try:
-        return pa.scalar(coerced, type=arrow_type)
-    except (OverflowError, TypeError, ValueError, pa.ArrowInvalid) as exc:
+        floor = coerced
+        if isinstance(coerced, Fraction):
+            floor = math.floor(coerced)
+        elif isinstance(coerced, Decimal):
+            unit = Decimal(1).scaleb(-arrow_type.scale)
+            floor = coerced.quantize(unit, rounding=ROUND_FLOOR, context=Context(prec=200))
+        return pa.scalar(floor, type=arrow_type), floor != coerced
+    except (InvalidOperation, OverflowError, TypeError, ValueError, pa.ArrowInvalid) as exc:
         raise CatalogError("CATALOG-INVALID-FILTER", f"Invalid filter value for {arrow_type}: {exc}") from None
 
 
@@ -1132,9 +1158,9 @@ def _build_arrow_filter_expression(arrow_schema, filters, pa, pc):
             if not isinstance(raw_vals, (list, tuple)):
                 raise CatalogError("CATALOG-INVALID-FILTER", f"'in' filter on {col!r} requires a list of values")
             scalars = [_coerce_arrow_scalar(v, field.type, pa) for v in raw_vals]
-            has_null = any(s is None for s in scalars)
+            has_null = any(s is None for s, _ in scalars)
             raw = pa.types.is_timestamp(field.type)
-            non_null_py = [s.value if raw else s.as_py() for s in scalars if isinstance(s, pa.Scalar)]
+            non_null_py = [s.value if raw else s.as_py() for s, finer in scalars if s is not None and not finer]
             if non_null_py:
                 value_set = pa.array(non_null_py, type=field.type)
                 clause = pc.is_in(col_expr, value_set=value_set)
@@ -1145,11 +1171,10 @@ def _build_arrow_filter_expression(arrow_schema, filters, pa, pc):
             else:
                 clause = pc.scalar(False)
         else:
-            lit = _coerce_arrow_scalar(f["value"], field.type, pa)
-            finer = isinstance(lit, Fraction)  # than the column's unit, so no row holds it
+            lit, finer = _coerce_arrow_scalar(f["value"], field.type, pa)
             if finer and op not in {"eq", "ne"}:
-                op, lit = "lte" if op in {"lt", "lte"} else "gt", pa.scalar(math.floor(lit), type=field.type)
-            if finer and op in {"eq", "ne"}:
+                op = "lte" if op in {"lt", "lte"} else "gt"
+            if finer and op in {"eq", "ne"}:  # No row holds a value finer than the column's unit or scale.
                 clause = pc.scalar(op == "ne")
             elif lit is None:
                 if op == "eq":
@@ -2135,6 +2160,8 @@ def follow_catalog_relationship(directory, *, expected_lock_sha256, relationship
         cursor_secret=cursor_secret,
         link=[captured.lock_sha256, relationship_id],
     )
+    if res["hasMore"]:
+        res.pop("total", None)  # It only counts the rows read so far.
     return {**res, "relationshipId": relationship_id}
 
 

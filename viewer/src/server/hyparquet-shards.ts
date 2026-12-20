@@ -252,12 +252,12 @@ function formatDecimalString(raw: bigint, scale: number): string {
   return `${neg ? '-' : ''}${digits.slice(0, split)}.${digits.slice(split)}`;
 }
 
-function isDecimalElement(el: SchemaElement | undefined): boolean {
+export function isDecimalElement(el: SchemaElement | undefined): boolean {
   if (!el) return false;
   return el.converted_type === 'DECIMAL' || el.logical_type?.type === 'DECIMAL';
 }
 
-function decimalScaleOf(el: SchemaElement | undefined): number {
+export function decimalScaleOf(el: SchemaElement | undefined): number {
   if (!el) return 0;
   if (el.logical_type?.type === 'DECIMAL') return el.logical_type.scale;
   return el.scale ?? 0;

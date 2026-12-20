@@ -43,6 +43,8 @@ import {
   isParquetDocument,
   parquetColumnKind,
   parquetListItem,
+  decimalScaleOf,
+  isDecimalElement,
   parseFilterComparable,
   timestampUnit,
 } from './hyparquet-shards';
@@ -311,15 +313,26 @@ const SQL_OPS = { eq: '=', ne: '<>', lt: '<', lte: '<=', gt: '>', gte: '>=' };
 const ARROW_UNITS = { ms: 'Millisecond', us: 'Microsecond', ns: 'Nanosecond' };
 
 /**
- * Compare a date or timestamp column in its own unit and in UTC. The engine would read text without
- * an offset as local time in the column's zone, and overflows when it converts far dates.
+ * Compare a date, timestamp or decimal column in its own type. The engine would read a bare decimal
+ * as a float, read text without an offset as local time in the column's zone, and overflow when it
+ * converts far dates.
  */
-function temporalSql(col: string, { op, value }: StructuredFilterSpec, node: SchemaTree | undefined) {
+function typedSql(col: string, { op, value }: StructuredFilterSpec, node: SchemaTree | undefined) {
   const element = node?.element;
-  const unit = element && timestampUnit(element);
-  if (!unit && element?.converted_type !== 'DATE' && element?.logical_type?.type !== 'DATE') return undefined;
-  const type = unit ? `Timestamp(${ARROW_UNITS[unit]}, Some("UTC"))` : 'Date32';
-  const literal = (tick: unknown) => (tick === null ? toSqlLiteral(null) : `arrow_cast(${tick}, '${type}')`);
+  if (!element) return undefined;
+  const unit = timestampUnit(element);
+  const scale = decimalScaleOf(element);
+  let cast: (tick: unknown) => string;
+  if (unit) cast = (tick) => `arrow_cast(${tick}, 'Timestamp(${ARROW_UNITS[unit]}, Some("UTC"))')`;
+  else if (element.converted_type === 'DATE' || element.logical_type?.type === 'DATE')
+    cast = (tick) => `arrow_cast(${tick}, 'Date32')`;
+  else if (isDecimalElement(element))
+    cast = (tick) => {
+      const digits = Math.max(element.precision ?? 0, String(tick).replace('-', '').length);
+      return `arrow_cast('${tick}e-${scale}', 'Decimal${digits > 38 ? '256(76' : '128(38'}, ${scale})')`;
+    };
+  else return undefined;
+  const literal = (tick: unknown) => (tick === null ? toSqlLiteral(null) : cast(tick));
   if (op === 'in') {
     const ticks = (value as unknown[]).map((item) => parseFilterComparable(node, item));
     const held = ticks.filter((tick) => !(tick instanceof BetweenTicks));
@@ -359,9 +372,9 @@ function buildLocalStructuredReadSql(options: {
       whereClauses.push(flt.op === 'eq' ? `${col} IS NULL` : `${col} IS NOT NULL`);
       continue;
     }
-    const temporal = temporalSql(col, flt, options.schema?.children.find(({ element }) => element.name === flt.column));
-    if (temporal) {
-      whereClauses.push(temporal);
+    const typed = typedSql(col, flt, options.schema?.children.find(({ element }) => element.name === flt.column));
+    if (typed) {
+      whereClauses.push(typed);
       continue;
     }
     if (flt.op === 'in') {

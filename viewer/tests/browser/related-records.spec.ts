@@ -140,7 +140,7 @@ test('Next match loads the next page with the original key, by keyboard, without
     const before = sizes.slice(0, at).reduce((a, b) => a + b, 0);
     const records = Array.from({ length: sizes[at]! }, (_, i) => ({ code: 'S', label: 'site-' + (before + i + 1) }));
     const more = at + 1 < sizes.length && { cursor: 'page-' + (at + 1) };
-    await route.fulfill({ json: { status: 'multiple', records, ...more } });
+    await route.fulfill({ json: { status: 'multiple', records, ...more, ...(cursor && { continued: true }) } });
   });
   await page.goto('/?catalog=watershed&dataset=observations&tab=Data');
   await page.getByRole('button', { name: 'Inspect record 01', exact: true }).click();
@@ -175,7 +175,7 @@ test('a page that cannot be continued says so and keeps the match on screen', as
   await page.route('**/api/relationships', (route) =>
     route.request().postDataJSON().cursor && !ignored
       ? route.fulfill({ status: 409, json: { error: { code: 'cursor_mismatch', message: 'stale' } } })
-      : route.fulfill({ json: { status: 'multiple', records: [{ code: 'kept' }], cursor: 'old' } }),
+      : route.fulfill({ json: { status: 'multiple', records: [{ code: 'kept' }], cursor: ignored ? 'other' : 'old' } }),
   );
   await page.goto('/?catalog=watershed&dataset=observations&tab=Data');
   await page.getByRole('button', { name: 'Inspect record 01', exact: true }).click();
@@ -186,7 +186,7 @@ test('a page that cannot be continued says so and keeps the match on screen', as
   await expect(links.getByText(/no longer valid/)).toBeVisible();
   await expect(links).toContainText('kept');
   await expect(links).toContainText('Match 1 · more available');
-  // A server that does not know the cursor answers with the first page. Do not count it again.
+  // An older server does not know the cursor. It answers with the first page and a cursor of its own.
   ignored = true;
   await links.getByRole('button', { name: 'Next match' }).click();
   await expect(links.getByText(/next matches are unavailable/)).toBeVisible();
