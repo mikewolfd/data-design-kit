@@ -12,8 +12,10 @@ import {
   facetOptions,
   isMachineTag,
 } from '../../src/lib/discovery';
+import { resolveCatalogSeries } from '../../src/lib/dataset-series';
 import { validateJsonSchema } from '../../src/lib/json-schema';
-import { handleMcpRequest, type McpDeps } from '../../src/pages/api/mcp';
+import { GET as mcpGet, handleMcpRequest, type McpDeps } from '../../src/pages/api/mcp';
+import { setTestPlatformContainer } from '../../src/server/container';
 import { CatalogStore } from '../../src/server/catalog-store';
 import { fixturePins } from '../../src/server/fixture-pins';
 
@@ -326,6 +328,24 @@ test('buildBrowseGroups adapts cleanly across refspec (0 L4), spicygov (L4 + mul
   const active2024 = buildBrowseGroups(eavs, eavsItems, { activeDatasetId: 'urn:eavs:2024' });
   assert.equal(active2024[0]!.entries[0]!.head.dataset.alias, 'eavs-2024');
 
+  // When searching specifically for 'EAVS' (matching both editions), search skips series folding
+  // so both editions render flat 1:1 with Datasets N while keeping edition badges.
+  const searchBoth = buildBrowseGroups(
+    eavs,
+    eavsItems.filter((i) => i.searchRank('EAVS') >= 0),
+    { query: 'EAVS' },
+  );
+  assert.equal(searchBoth[0]!.kind, 'search');
+  assert.equal(searchBoth[0]!.datasetCount, 2);
+  assert.equal(searchBoth[0]!.entries.length, 2);
+  assert.deepEqual(
+    searchBoth[0]!.entries.map((e) => ({ alias: e.head.dataset.alias, edition: e.series?.edition })),
+    [
+      { alias: 'eavs-2024', edition: 2024 },
+      { alias: 'eavs-2026', edition: 2026 },
+    ],
+  );
+
   // When searching specifically for 'eavs-2024', flat search mode surfaces the exact match.
   const search2024 = buildBrowseGroups(
     eavs,
@@ -333,7 +353,138 @@ test('buildBrowseGroups adapts cleanly across refspec (0 L4), spicygov (L4 + mul
     { query: 'eavs-2024' },
   );
   assert.equal(search2024[0]!.kind, 'search');
+  assert.equal(search2024[0]!.entries.length, 1);
   assert.equal(search2024[0]!.entries[0]!.head.dataset.alias, 'eavs-2024');
+});
+
+test('P1-1 & P1-3: cross-group series fold only within each target group and shared series helper normalizes leading-slash refs', async () => {
+  const base = await baseSnapshot();
+  const tpl = base.catalog.datasets[0]!;
+  const snap = structuredClone(base);
+  snap.catalog.datasets = [
+    makeDataset(tpl, {
+      alias: 'elections-2024',
+      id: 'urn:cg:2024',
+      title: 'Election Results 2024',
+      role: 'source_record',
+      series: { id: 'urn:cg:series', edition: 2024 }, // omits title; should merge from catalog.series
+    }),
+    makeDataset(tpl, {
+      alias: 'elections-2026',
+      id: 'urn:cg:2026',
+      title: 'Election Results 2026',
+      role: 'source_record',
+      // omits dataset.series completely; declared only via catalog.series with leading slash
+    }),
+    makeDataset(tpl, {
+      alias: 'answers/elections-2026-flagship',
+      id: 'urn:cg:2026-l4',
+      title: 'Election Results 2026 Flagship',
+      role: 'application',
+      series: { id: 'urn:cg:series', edition: '2026-summary' },
+    }),
+  ];
+  snap.catalog.products = [
+    {
+      id: 'urn:cg:prod:a',
+      alias: 'prod-a',
+      name: 'Product Alpha',
+      version: '1.0.0',
+      definition: tpl.definition.source,
+      ports: [{ dataset: 'elections-2024', direction: 'output' }],
+    },
+    {
+      id: 'urn:cg:prod:b',
+      alias: 'prod-b',
+      name: 'Product Beta',
+      version: '1.0.0',
+      definition: tpl.definition.source,
+      ports: [{ dataset: 'elections-2026', direction: 'output' }],
+    },
+  ];
+  snap.catalog.series = [
+    {
+      id: 'urn:cg:series',
+      title: 'Unified Election Series',
+      members: [
+        { dataset: '/elections-2024', edition: 2024 },
+        { dataset: '/elections-2026', edition: 2026 },
+        { dataset: '/answers/elections-2026-flagship', edition: '2026-summary' },
+      ],
+    },
+  ];
+  snap.catalog.recipes = [];
+  snap.catalog.productions = [];
+
+  // Shared helper normalizes leading-slash refs and merges catalog.series title onto dataset.series.
+  const seriesIndex = resolveCatalogSeries(snap);
+  assert.deepEqual(seriesIndex.seriesRefFor(snap.catalog.datasets[0]!), {
+    id: 'urn:cg:series',
+    edition: 2024,
+    title: 'Unified Election Series',
+  });
+  assert.deepEqual(seriesIndex.seriesRefFor(snap.catalog.datasets[1]!), {
+    id: 'urn:cg:series',
+    edition: 2026,
+    title: 'Unified Election Series',
+  });
+  // Full series switcher across all 3 editions stays available for workspace context bar.
+  assert.equal(seriesIndex.seriesFor(snap.catalog.datasets[0]!)?.members.length, 3);
+
+  // Overview renders Dataset series even for dataset[1] which relied purely on catalog.series + leading slash.
+  const overviewHtml = renderToStaticMarkup(
+    createElement(Overview, { snapshot: snap, dataset: snap.catalog.datasets[1]! }),
+  );
+  assert.match(overviewHtml, /Unified Election Series · Edition 2026/);
+
+  // Browse grouping keeps Flagship + Product Alpha + Product Beta stable regardless of activeDatasetId!
+  const items = discoveryItems(snap);
+  for (const activeId of [undefined, 'urn:cg:2024', 'urn:cg:2026', 'urn:cg:2026-l4']) {
+    const groups = buildBrowseGroups(snap, items, { activeDatasetId: activeId });
+    assert.deepEqual(
+      groups.map((g) => ({ kind: g.kind, label: g.label, count: g.datasetCount, entries: g.entries.length })),
+      [
+        { kind: 'flagship', label: 'Flagship Answers (L4)', count: 1, entries: 1 },
+        { kind: 'product', label: 'Product Alpha', count: 1, entries: 1 },
+        { kind: 'product', label: 'Product Beta', count: 1, entries: 1 },
+      ],
+      `Groups shifted unexpectedly for activeDatasetId=${String(activeId)}`,
+    );
+  }
+});
+
+test('P2-1: GET /api/mcp discovers active tools without calling catalogService.forRequest or list/snapshot', async () => {
+  let catalogServiceTouched = false;
+  setTestPlatformContainer({
+    provider: 'cloudflare',
+    searchHostProvider: 'digitalocean',
+    searchHost: {} as any,
+    catalogService: {
+      list: async () => {
+        catalogServiceTouched = true;
+        throw new Error('GET /api/mcp must not touch catalogService.list');
+      },
+      snapshot: async () => {
+        catalogServiceTouched = true;
+        throw new Error('GET /api/mcp must not touch catalogService.snapshot');
+      },
+      forRequest: async () => {
+        catalogServiceTouched = true;
+        throw new Error('GET /api/mcp must not invoke catalogService.forRequest');
+      },
+    } as any,
+    searchEngine: { isConfigured: () => true } as any,
+  });
+  try {
+    const res = await mcpGet({ locals: {} } as any);
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as { tools: Array<{ name: string }> };
+    assert.equal(catalogServiceTouched, false);
+    assert.ok(body.tools.some((t) => t.name === 'catalog_search'));
+    assert.ok(body.tools.some((t) => t.name === 'catalog_ontology'));
+  } finally {
+    setTestPlatformContainer(undefined);
+  }
 });
 
 test('MCP catalog_browse enriches dataset output with layer, role, products, and series without altering MCP_TOOLS inputSchema', async () => {
@@ -421,7 +572,7 @@ test('MCP catalog_browse enriches dataset output with layer, role, products, and
   assert.equal(turnoutDs.series, undefined);
 });
 
-test('zero-eval validateJsonSchema enforces oneOf, uniqueItems, Unicode maxLength, and additionalProperties', () => {
+test('zero-eval validateJsonSchema enforces oneOf, uniqueItems, Unicode maxLength, required undefined, bounded regexCache, and additionalProperties', () => {
   assert.equal(
     validateJsonSchema({ type: 'string', maxLength: 2 }, '😀😀'),
     true,
@@ -444,4 +595,15 @@ test('zero-eval validateJsonSchema enforces oneOf, uniqueItems, Unicode maxLengt
     ),
     false,
   );
+  assert.equal(
+    validateJsonSchema(
+      { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+      { id: undefined },
+    ),
+    false,
+    'Required own property set to undefined must fail validation',
+  );
+  for (let i = 0; i < 300; i += 1) {
+    assert.equal(validateJsonSchema({ type: 'string', pattern: `^pat-${i}$` }, `pat-${i}`), true);
+  }
 });

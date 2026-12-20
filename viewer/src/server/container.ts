@@ -203,6 +203,21 @@ async function forRequest(container: ViewerPlatformContainer) {
   return catalogService === service ? container : { ...container, catalogService };
 }
 
+/**
+ * Resolve search configuration for lightweight discovery endpoints (e.g. `GET /api/mcp`)
+ * without triggering `catalogService.forRequest()` or cold R2 federation fetches.
+ */
+export async function resolveSearchConfigured(locals?: unknown): Promise<boolean> {
+  if (testContainerOverride) {
+    return Boolean(testContainerOverride.searchEngine?.isConfigured());
+  }
+  const localsEnv = readLegacyLocalsEnv(locals);
+  const workerEnv = localsEnv ?? (await getCloudflareWorkerEnv());
+  const procEnv = envFromProcess();
+  const mergedEnv: CloudflareWorkerEnv = workerEnv ? { ...procEnv, ...workerEnv } : procEnv;
+  return createSereneDbSearchFromEnv(mergedEnv).isConfigured();
+}
+
 export async function resolveRequestContainer(locals?: unknown): Promise<ViewerPlatformContainer> {
   if (testContainerOverride) return testContainerOverride;
 

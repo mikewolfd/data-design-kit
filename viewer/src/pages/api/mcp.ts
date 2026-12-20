@@ -7,6 +7,7 @@ import { SUPPORTED_PARAMETER_TYPES } from '../../domain/row-actions';
 import { datasetBriefSummary, excerptText, extractLookupKeys, extractReadPresets } from '../../domain/read-presets';
 import { publisherMetadata } from '../../features/publisher-metadata';
 import { datasetLayer, normalizeDatasetRef } from '../../lib/dataset-layer';
+import { buildCatalogSeriesIndex } from '../../lib/dataset-series';
 import { createNoEvalJsonSchemaValidator } from '../../lib/json-schema';
 export { resolveCatalogDatasetBinding } from '../../server/read-binding';
 import type { APIRoute } from 'astro';
@@ -22,7 +23,7 @@ import type { CatalogRecipe, CatalogSnapshot, ExactBinding } from '../../domain/
 import type { CatalogAccess } from '../../server/access';
 import { disclosedDatasetColumns } from '../../server/read-disclosure';
 import type { CatalogStore } from '../../server/catalog-store';
-import { resolveRequestContainer } from '../../server/container';
+import { resolveRequestContainer, resolveSearchConfigured } from '../../server/container';
 import { body, json, withApi } from '../../server/http';
 import type { CatalogServicePort, SearchEnginePort, SereneDbSearchRequestInput } from '../../server/ports';
 import { MAX_FEDERATED_COLLECTIONS } from '../../server/serenedb-policy';
@@ -954,19 +955,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
                 }),
               )
             : catalog.recipes;
-          const seriesByDatasetRef = new Map<
-            string,
-            { id: string; edition: string | number; title?: string }
-          >();
-          for (const series of catalog.series ?? []) {
-            for (const member of series.members ?? []) {
-              seriesByDatasetRef.set(member.dataset, {
-                id: series.id,
-                edition: member.edition,
-                ...(series.title ? { title: series.title } : {}),
-              });
-            }
-          }
+          const seriesIndex = buildCatalogSeriesIndex(catalog);
           const describeDataset = (d: (typeof catalog.datasets)[number]) => {
             const intro = datasetBriefSummary(snapshot, d);
             const rawDesc = intro.purpose ?? d.description;
@@ -1007,7 +996,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
                 alias: product.alias,
                 ...(product.name ? { name: product.name } : {}),
               }));
-            const series = d.series ?? seriesByDatasetRef.get(d.alias) ?? seriesByDatasetRef.get(d.id);
+            const series = seriesIndex.seriesRefFor(d);
             return {
               id: d.id,
               alias: d.alias,
@@ -1028,20 +1017,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               disclosedColumns: [...(disclosedDatasetColumns(snapshot, d.id) ?? [])],
             };
           };
-          const filteredSeries = (catalog.series ?? [])
-            .map((series) => {
-              const members = (series.members ?? []).filter(
-                (member) => selectedAliases.has(member.dataset) || selectedIds.has(member.dataset),
-              );
-              return members.length > 0
-                ? {
-                    id: series.id,
-                    ...(series.title ? { title: series.title } : {}),
-                    members,
-                  }
-                : undefined;
-            })
-            .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
+          const filteredSeries = seriesIndex.filterDeclaredSeries(selectedDatasets);
           const singleReadPresets = singleDataset
             ? extractReadPresets(snapshot, selectedDatasets[0]!)
             : [];
@@ -1497,8 +1473,8 @@ export async function handleMcpRequest(
 
 export const GET: APIRoute = ({ locals }) =>
   withApi(async () => {
-    const container = await resolveRequestContainer(locals);
-    const activeTools = activeToolsForDeps({ searchEngine: container.searchEngine });
+    const searchConfigured = await resolveSearchConfigured(locals);
+    const activeTools = searchConfigured ? [...MCP_TOOLS, ...MCP_SEARCH_TOOLS] : MCP_TOOLS;
     return json({
       protocol: 'mcp',
       protocolVersion: '2024-11-05',

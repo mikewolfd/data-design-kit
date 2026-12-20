@@ -14,10 +14,19 @@ test('the built Cloudflare Worker serves GET /api/catalogs and zero-eval GET/POS
     timeout: 60_000,
   });
 
-  // Verify no Ajv dynamic codegen (`new Function`) was bundled into the Cloudflare MCP route chunk.
+  // Verify zero Ajv imports/codegen exist anywhere in the built Cloudflare Worker chunks,
+  // and zero dynamic new Function() eval exists in the MCP chunk.
   const chunksDir = fileURLToPath(new URL('dist/server/chunks/', viewer));
-  const mcpChunks = readdirSync(chunksDir).filter((name) => /^mcp_.*\.mjs$/.test(name));
+  const allChunks = readdirSync(chunksDir).filter((name) => name.endsWith('.mjs'));
+  const mcpChunks = allChunks.filter((name) => /^mcp_.*\.mjs$/.test(name));
   assert.ok(mcpChunks.length > 0, 'Expected built Cloudflare MCP chunk in dist/server/chunks/');
+  for (const chunk of allChunks) {
+    const source = readFileSync(`${chunksDir}/${chunk}`, 'utf8');
+    assert.ok(
+      !/\bAjv\.compileSchema\b|\bnew Ajv\s*\(|from\s+['"]ajv['"]|require\(['"]ajv['"]\)/.test(source),
+      `Cloudflare Worker chunk ${chunk} must not bundle or import Ajv`,
+    );
+  }
   for (const chunk of mcpChunks) {
     const source = readFileSync(`${chunksDir}/${chunk}`, 'utf8');
     assert.ok(
@@ -108,6 +117,16 @@ test('the built Cloudflare Worker serves GET /api/catalogs and zero-eval GET/POS
     assert.equal(ontJson.error, undefined);
     assert.ok(ontJson.result?.structuredContent?.summary !== undefined);
     assert.equal(ontJson.result?.structuredContent?.status, 'ok');
+
+    // Malformed JSON POST returns HTTP 400 invalid_json (never HTTP 500).
+    const badJsonRes = await worker.fetch('/api/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{not-valid-json',
+    });
+    assert.equal(badJsonRes.status, 400);
+    const badJsonBody = (await badJsonRes.json()) as { error?: { code?: string } };
+    assert.equal(badJsonBody.error?.code, 'invalid_json');
   } finally {
     await worker.stop();
   }

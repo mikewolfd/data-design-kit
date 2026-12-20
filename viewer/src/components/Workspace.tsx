@@ -25,6 +25,7 @@ import {
   isLayerId,
   type LayerId,
 } from '../lib/layers';
+import { resolveCatalogSeries } from '../lib/dataset-series';
 import {
   buildBrowseGroups,
   compareDiscoveryItems,
@@ -266,9 +267,33 @@ export default function Workspace({
       });
     return () => abort.abort();
   }, [route.catalog, route.digest, retry]);
-  const dataset =
-    snapshot?.catalog.datasets.find((d) => d.id === route.dataset || d.alias === route.dataset) ??
-    (!route.dataset ? snapshot?.catalog.datasets[0] : undefined);
+  const discovery = useMemo(() => (snapshot ? discoveryItems(snapshot) : []), [snapshot]);
+  const seriesIndex = useMemo(
+    () => (snapshot ? resolveCatalogSeries(snapshot) : undefined),
+    [snapshot],
+  );
+  const dataMapSummary = useMemo(
+    () => (snapshot ? buildDataMapGraph(snapshot) : undefined),
+    [snapshot],
+  );
+  const layerByDatasetId = useMemo(() => {
+    const map = new Map<string, LayerId>();
+    if (!snapshot) return map;
+    for (const ds of snapshot.catalog.datasets) {
+      map.set(ds.id, datasetLayer(snapshot, ds));
+    }
+    return map;
+  }, [snapshot]);
+  const defaultBrowseGroups = useMemo(
+    () => (snapshot ? buildBrowseGroups(snapshot, discovery) : []),
+    [snapshot, discovery],
+  );
+  const defaultDataset =
+    defaultBrowseGroups[0]?.entries[0]?.head.dataset ?? snapshot?.catalog.datasets[0];
+  const explicitDataset = route.dataset
+    ? snapshot?.catalog.datasets.find((d) => d.id === route.dataset || d.alias === route.dataset)
+    : undefined;
+  const dataset = explicitDataset ?? (!route.dataset ? defaultDataset : undefined);
   const versions = snapshot && dataset ? versionsOf(snapshot, dataset) : [];
   const version =
     versions.find((v) => v.id === route.version) ||
@@ -308,19 +333,6 @@ export default function Workspace({
     return true;
   });
   const activeTab: Tab = visibleTabs.includes(route.tab) ? route.tab : 'Overview';
-  const discovery = useMemo(() => (snapshot ? discoveryItems(snapshot) : []), [snapshot]);
-  const dataMapSummary = useMemo(
-    () => (snapshot ? buildDataMapGraph(snapshot) : undefined),
-    [snapshot],
-  );
-  const layerByDatasetId = useMemo(() => {
-    const map = new Map<string, LayerId>();
-    if (!snapshot) return map;
-    for (const ds of snapshot.catalog.datasets) {
-      map.set(ds.id, datasetLayer(snapshot, ds));
-    }
-    return map;
-  }, [snapshot]);
   const baseMatchingItems = useMemo(
     () =>
       discovery.filter((item) => {
@@ -357,10 +369,10 @@ export default function Workspace({
       snapshot
         ? buildBrowseGroups(snapshot, datasets, {
             query: route.search,
-            activeDatasetId: dataset?.id,
+            activeDatasetId: route.dataset ? explicitDataset?.id : undefined,
           })
         : [],
-    [snapshot, datasets, route.search, dataset?.id],
+    [snapshot, datasets, route.search, route.dataset, explicitDataset?.id],
   );
   const totalBrowseEntries = useMemo(
     () => browseGroups.reduce((sum, group) => sum + group.entries.length, 0),
@@ -370,41 +382,29 @@ export default function Workspace({
     let remaining = limit;
     return browseGroups
       .map((group) => {
-        if (remaining <= 0) return { ...group, entries: [] };
+        if (remaining <= 0) {
+          return { ...group, entries: [], visibleDatasetCount: 0, isTruncated: false };
+        }
         const entries = group.entries.slice(0, remaining);
         remaining -= entries.length;
-        return { ...group, entries };
+        const visibleDatasetCount = entries.reduce(
+          (sum, entry) => sum + (entry.series ? entry.series.editions.length : 1),
+          0,
+        );
+        return {
+          ...group,
+          entries,
+          visibleDatasetCount,
+          isTruncated: entries.length < group.entries.length,
+        };
       })
       .filter((group) => group.entries.length > 0);
   }, [browseGroups, limit]);
   const activeDatasetSeries = useMemo(() => {
-    if (!snapshot || !dataset) return undefined;
-    const seriesId = dataset.series?.id;
-    const declared = (snapshot.catalog.series ?? []).find(
-      (s) =>
-        (seriesId && s.id === seriesId) ||
-        s.members.some((m) => m.dataset === dataset.alias || m.dataset === dataset.id),
-    );
-    if (!declared || declared.members.length < 2) return undefined;
-    const byRef = new Map<string, (typeof snapshot.catalog.datasets)[number]>();
-    for (const ds of snapshot.catalog.datasets) {
-      byRef.set(ds.alias, ds);
-      byRef.set(ds.id, ds);
-    }
-    const members = [...declared.members]
-      .reverse()
-      .map((member, index) => {
-        const ds = byRef.get(member.dataset);
-        return ds ? { dataset: ds, edition: member.edition, isLatest: index === 0 } : undefined;
-      })
-      .filter((m): m is NonNullable<typeof m> => Boolean(m));
-    if (members.length < 2) return undefined;
-    return {
-      id: declared.id,
-      title: declared.title || dataset.series?.title,
-      members,
-    };
-  }, [snapshot, dataset]);
+    if (!seriesIndex || !dataset) return undefined;
+    const resolved = seriesIndex.seriesFor(dataset);
+    return resolved && resolved.members.length >= 2 ? resolved : undefined;
+  }, [seriesIndex, dataset]);
   const metadata = snapshot ? publisherMetadata(snapshot) : undefined;
   const hasStart = !!metadata?.workflows.length;
   const isDataMapView = route.view === 'datamap';
@@ -791,7 +791,11 @@ export default function Workspace({
                   {group.kind !== 'search' && (
                     <div className="dataset-nav-group-header">
                       <span className="dataset-nav-group-title">{group.label}</span>
-                      <span className="dataset-nav-group-count">{group.datasetCount}</span>
+                      <span className="dataset-nav-group-count">
+                        {group.isTruncated
+                          ? `Showing ${group.visibleDatasetCount} of ${group.datasetCount}`
+                          : group.datasetCount}
+                      </span>
                     </div>
                   )}
                   {group.entries.map((entry) => {
@@ -955,8 +959,8 @@ export default function Workspace({
                       navigate({
                         view: 'datasets',
                         layer: '',
-                        ...(showStart && !route.dataset && snapshot.catalog.datasets[0]
-                          ? { dataset: snapshot.catalog.datasets[0].id }
+                        ...(showStart && !route.dataset && defaultDataset
+                          ? { dataset: defaultDataset.id }
                           : {}),
                       })
                     }
@@ -999,7 +1003,7 @@ export default function Workspace({
                 search={route.search}
                 onGuide={(guide) =>
                   navigate({
-                    dataset: snapshot.catalog.datasets[0]?.id ?? '',
+                    dataset: defaultDataset?.id ?? '',
                     version: '',
                     resource: '',
                     release: '',

@@ -36,18 +36,26 @@ export type JsonSchemaObject = {
 
 export type JsonSchemaNode = boolean | JsonSchemaObject;
 
+const MAX_REGEX_CACHE = 256;
 const regexCache = new Map<string, RegExp>();
 
 function getPatternRegex(pattern: string): RegExp {
   let cached = regexCache.get(pattern);
-  if (!cached) {
-    try {
-      cached = new RegExp(pattern, 'u');
-    } catch {
-      cached = new RegExp(pattern);
-    }
+  if (cached) {
+    regexCache.delete(pattern);
     regexCache.set(pattern, cached);
+    return cached;
   }
+  try {
+    cached = new RegExp(pattern, 'u');
+  } catch {
+    cached = new RegExp(pattern);
+  }
+  if (regexCache.size >= MAX_REGEX_CACHE) {
+    const oldest = regexCache.keys().next().value;
+    if (oldest !== undefined) regexCache.delete(oldest);
+  }
+  regexCache.set(pattern, cached);
   return cached;
 }
 
@@ -183,7 +191,12 @@ export function validateJsonSchema(
     if (schema.maxProperties !== undefined && keys.length > schema.maxProperties) return false;
     if (schema.required !== undefined) {
       for (const reqKey of schema.required) {
-        if (!Object.prototype.hasOwnProperty.call(value, reqKey)) return false;
+        if (
+          !Object.prototype.hasOwnProperty.call(value, reqKey) ||
+          value[reqKey] === undefined
+        ) {
+          return false;
+        }
       }
     }
     const props = schema.properties;

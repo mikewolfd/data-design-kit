@@ -20,6 +20,7 @@ import {
   words,
 } from '../lib/display';
 import { datasetIntroduction, enumLabel, isRecordResource, recordAccess } from '../lib/content';
+import { resolveCatalogSeries } from '../lib/dataset-series';
 import { isMachineTag } from '../lib/discovery';
 import { LAYER_META, datasetLayer, extractLookupKeys } from '../lib/layers';
 import { getSnapshotIndex } from '../lib/snapshot-index';
@@ -215,6 +216,7 @@ export function Overview({
     ),
   ];
   const layerMeta = LAYER_META[datasetLayer(snapshot, dataset)];
+  const datasetSeries = resolveCatalogSeries(snapshot).seriesRefFor(dataset);
   const lookupKeys = extractLookupKeys(snapshot, dataset);
   const coreContext = dataset.context ?? dataset.contract?.context;
   const canonicalUrls = dataset.contract?.canonicalUrls ?? [];
@@ -251,11 +253,11 @@ export function Overview({
           items={[
             ['View records here', access.label],
             ['Layer', layerMeta.shortLabel],
-            ...(dataset.series
+            ...(datasetSeries
               ? ([
                   [
                     'Dataset series',
-                    `${dataset.series.title || dataset.series.id} · Edition ${String(dataset.series.edition)}`,
+                    `${datasetSeries.title || datasetSeries.id} · Edition ${String(datasetSeries.edition)}`,
                   ],
                 ] as [string, ReactNode][])
               : []),

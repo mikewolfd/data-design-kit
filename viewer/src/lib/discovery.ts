@@ -7,6 +7,7 @@ import type {
 import { publisherMetadata } from '../features/publisher-metadata';
 import { datasetIntroduction, datasetRecordAccess, formatLabel } from './content';
 import { datasetLayer, normalizeDatasetRef, type LayerId } from './dataset-layer';
+import { resolveCatalogSeries, type CatalogSeriesIndex } from './dataset-series';
 import { titleOf, versionsOf } from './display';
 import { LAYER_META } from './layers';
 import { getSnapshotIndex } from './snapshot-index';
@@ -98,33 +99,12 @@ export function datasetProducts(
   return matched;
 }
 
-function buildSeriesLookup(snapshot: CatalogSnapshot) {
-  const byDatasetRef = new Map<
-    string,
-    { id: string; edition: DatasetSeriesEdition; title?: string; memberIndex: number; memberCount: number }
-  >();
-  for (const series of snapshot.catalog.series ?? []) {
-    const members = series.members ?? [];
-    for (let i = 0; i < members.length; i += 1) {
-      const member = members[i]!;
-      byDatasetRef.set(member.dataset, {
-        id: series.id,
-        edition: member.edition,
-        ...(series.title ? { title: series.title } : {}),
-        memberIndex: i,
-        memberCount: members.length,
-      });
-    }
-  }
-  return byDatasetRef;
-}
-
 export type DiscoveryItem = ReturnType<typeof discoveryItems>[number];
 
 /** Index only disclosed dataset names and scoped facts; never field descriptions or other catalogs. */
 export function discoveryItems(snapshot: CatalogSnapshot) {
   const metadata = publisherMetadata(snapshot);
-  const seriesByRef = buildSeriesLookup(snapshot);
+  const seriesIndex = resolveCatalogSeries(snapshot);
   return snapshot.catalog.datasets.map((dataset) => {
     const supplied = metadata.datasets.get(dataset.id);
     const versions = versionsOf(snapshot, dataset);
@@ -158,22 +138,7 @@ export function discoveryItems(snapshot: CatalogSnapshot) {
     const introduction = datasetIntroduction(snapshot, dataset);
     const layer = datasetLayer(snapshot, dataset);
     const products = datasetProducts(snapshot, dataset);
-    const catalogSeriesEntry = seriesByRef.get(dataset.alias) ?? seriesByRef.get(dataset.id);
-    const series: CatalogDatasetSeriesRef | undefined = dataset.series
-      ? {
-          id: dataset.series.id,
-          edition: dataset.series.edition,
-          ...(dataset.series.title || catalogSeriesEntry?.title
-            ? { title: dataset.series.title || catalogSeriesEntry?.title }
-            : {}),
-        }
-      : catalogSeriesEntry
-        ? {
-            id: catalogSeriesEntry.id,
-            edition: catalogSeriesEntry.edition,
-            ...(catalogSeriesEntry.title ? { title: catalogSeriesEntry.title } : {}),
-          }
-        : undefined;
+    const series: CatalogDatasetSeriesRef | undefined = seriesIndex.seriesRefFor(dataset);
     const alternateNames = supplied?.alternateNames ?? [];
     const indexedNames = [
       dataset.id,
@@ -269,26 +234,22 @@ export type BrowseGroup = {
   datasetCount: number;
 };
 
-function compareEditionFallback(a: DatasetSeriesEdition, b: DatasetSeriesEdition): number {
-  const numA = typeof a === 'number' ? a : /^\s*-?\d+(?:\.\d+)?\s*$/.test(a) ? Number(a) : NaN;
-  const numB = typeof b === 'number' ? b : /^\s*-?\d+(?:\.\d+)?\s*$/.test(b) ? Number(b) : NaN;
-  if (Number.isFinite(numA) && Number.isFinite(numB)) return numA - numB;
-  return String(a).localeCompare(String(b));
-}
-
-function foldSeriesEntries(
-  snapshot: CatalogSnapshot,
-  sortedItems: DiscoveryItem[],
-  query: string,
+/**
+ * Fold DatasetSeries members strictly within a single browse group `(seriesId, groupId)`.
+ * Keeps cross-group editions anchored in their own group so selecting an edition never
+ * teleports cards across groups or alters group counts/product grouping.
+ */
+function foldSeriesEntriesInGroup(
+  seriesIndex: CatalogSeriesIndex,
+  groupId: string,
+  groupItems: DiscoveryItem[],
+  catalogOrder: ReadonlyMap<string, number>,
   activeDatasetId?: string,
 ): BrowseEntry[] {
-  const catalogSeriesById = new Map(
-    (snapshot.catalog.series ?? []).map((series) => [series.id, series]),
-  );
   const groupedBySeries = new Map<string, DiscoveryItem[]>();
   const standalone: BrowseEntry[] = [];
 
-  for (const item of sortedItems) {
+  for (const item of groupItems) {
     const seriesId = item.series?.id;
     if (!seriesId) {
       standalone.push({
@@ -303,83 +264,84 @@ function foldSeriesEntries(
     else groupedBySeries.set(seriesId, [item]);
   }
 
-  const trimmedQuery = query.trim();
   const seriesEntries: BrowseEntry[] = [];
   for (const [seriesId, members] of groupedBySeries.entries()) {
-    const declaredSeries = catalogSeriesById.get(seriesId);
-    const memberOrder = new Map<string, number>();
-    const declaredMembers = declaredSeries?.members ?? [];
-    for (let i = 0; i < declaredMembers.length; i += 1) {
-      memberOrder.set(declaredMembers[i]!.dataset, i);
+    const resolvedSeries = seriesIndex.bySeriesId.get(seriesId);
+    const memberByDatasetId = new Map(members.map((m) => [m.dataset.id, m]));
+    const editions: BrowseSeriesEdition[] = [];
+
+    if (resolvedSeries) {
+      for (const resolvedMember of resolvedSeries.members) {
+        const item = memberByDatasetId.get(resolvedMember.dataset.id);
+        if (item) {
+          editions.push({
+            item,
+            edition: resolvedMember.edition,
+            isLatest: resolvedMember.isLatest,
+          });
+        }
+      }
+    }
+    for (const item of members) {
+      if (!editions.some((ed) => ed.item.dataset.id === item.dataset.id)) {
+        editions.push({
+          item,
+          edition: item.series!.edition,
+          isLatest: seriesIndex.isLatestEdition(item.dataset),
+        });
+      }
     }
 
-    // Sort editions ascending (oldest -> newest), then reverse for newest-first display.
-    const ascending = [...members].sort((a, b) => {
-      const idxA = memberOrder.get(a.dataset.alias) ?? memberOrder.get(a.dataset.id);
-      const idxB = memberOrder.get(b.dataset.alias) ?? memberOrder.get(b.dataset.id);
-      if (idxA !== undefined && idxB !== undefined && idxA !== idxB) return idxA - idxB;
-      return (
-        compareEditionFallback(a.series!.edition, b.series!.edition) ||
-        a.dataset.alias.localeCompare(b.dataset.alias)
-      );
-    });
-    const latestDeclaredRef = declaredMembers.length
-      ? declaredMembers[declaredMembers.length - 1]!.dataset
-      : undefined;
-    const latestItem = ascending[ascending.length - 1]!;
-    const editions: BrowseSeriesEdition[] = [...ascending].reverse().map((member) => ({
-      item: member,
-      edition: member.series!.edition,
-      isLatest: latestDeclaredRef
-        ? member.dataset.alias === latestDeclaredRef || member.dataset.id === latestDeclaredRef
-        : member.dataset.id === latestItem.dataset.id,
-    }));
-
     let head = editions[0]!.item;
-    if (trimmedQuery) {
-      head = [...editions]
-        .sort(
-          (a, b) =>
-            a.item.searchRank(trimmedQuery) - b.item.searchRank(trimmedQuery) ||
-            Number(b.isLatest) - Number(a.isLatest),
-        )[0]!.item;
-    } else if (activeDatasetId) {
+    if (activeDatasetId) {
       const activeMember = editions.find((ed) => ed.item.dataset.id === activeDatasetId);
       if (activeMember) head = activeMember.item;
     }
 
+    const headEdition = editions.find((ed) => ed.item.dataset.id === head.dataset.id)!;
+    const title = resolvedSeries?.title || head.series?.title;
+
     seriesEntries.push({
-      key: `series:${seriesId}`,
+      key: `series:${groupId}:${seriesId}`,
       head,
       layer: head.layer,
       series: {
         id: seriesId,
-        ...(declaredSeries?.title || head.series?.title
-          ? { title: declaredSeries?.title || head.series?.title }
-          : {}),
-        edition: head.series!.edition,
+        ...(title ? { title } : {}),
+        edition: headEdition.edition,
         editions,
       },
     });
   }
 
-  return [...standalone, ...seriesEntries].sort((a, b) =>
-    compareDiscoveryItems(a.head, b.head, query),
-  );
-}
+  // Within a browse group, preserve layer authority (`answers > linked > extracted > source > original`)
+  // and keep declared catalog order on same-layer ties so fixture/catalog defaults stay stable.
+  const entryPosition = (entry: BrowseEntry): number => {
+    if (!entry.series) return catalogOrder.get(entry.head.dataset.id) ?? Number.MAX_SAFE_INTEGER;
+    return entry.series.editions.reduce(
+      (min, ed) => Math.min(min, catalogOrder.get(ed.item.dataset.id) ?? Number.MAX_SAFE_INTEGER),
+      Number.MAX_SAFE_INTEGER,
+    );
+  };
 
-function entryDatasetCount(entries: readonly BrowseEntry[]): number {
-  return entries.reduce((sum, entry) => sum + (entry.series ? entry.series.editions.length : 1), 0);
+  return [...standalone, ...seriesEntries].sort(
+    (a, b) =>
+      LAYER_AUTHORITY_RANK[a.layer] - LAYER_AUTHORITY_RANK[b.layer] ||
+      entryPosition(a) - entryPosition(b) ||
+      titleOf(a.head.dataset).localeCompare(titleOf(b.head.dataset)),
+  );
 }
 
 /**
  * Build adaptive, non-hiding browse sections across heterogeneous catalogs:
- * - Active search query: flat Exact-Pinned Stage-1 Authority Priors ranking
+ * - Active search query: flat Exact-Pinned Stage-1 Authority Priors ranking (no series folding so
+ *   matching editions such as "2024" stay directly visible 1:1 with `Datasets N`)
  * - Browse mode:
  *   1. Expanded "Flagship Answers (L4)" spotlight pinned at top whenever L4 datasets are present
  *   2. Remaining L0–L3 datasets rendered visibly below, grouped by ODPS Domain Product when
  *      multiple declared products exist, or by architectural Layer (L3 > L2 > L1 > L0) otherwise
- *   3. DCAT 3 DatasetSeries members folded under their series head with an edition selector
+ *   3. DCAT 3 DatasetSeries members folded strictly within their own target group under the series
+ *      head with an inline edition selector
  */
 export function buildBrowseGroups(
   snapshot: CatalogSnapshot,
@@ -389,59 +351,91 @@ export function buildBrowseGroups(
     activeDatasetId?: string;
   } = {},
 ): BrowseGroup[] {
+  if (items.length === 0) return [];
   const query = options.query ?? '';
-  const sortedItems = [...items].sort((a, b) => compareDiscoveryItems(a, b, query));
-  const entries = foldSeriesEntries(snapshot, sortedItems, query, options.activeDatasetId);
-  if (entries.length === 0) return [];
+  const seriesIndex = resolveCatalogSeries(snapshot);
 
+  // Active search: skip series folding so every matching edition renders 1:1 with Datasets N.
   if (query.trim()) {
+    const sortedItems = [...items].sort((a, b) => compareDiscoveryItems(a, b, query));
+    const entries: BrowseEntry[] = sortedItems.map((item) => ({
+      key: item.dataset.id,
+      head: item,
+      layer: item.layer,
+      ...(item.series
+        ? {
+            series: {
+              id: item.series.id,
+              ...(item.series.title ? { title: item.series.title } : {}),
+              edition: item.series.edition,
+              editions: [
+                {
+                  item,
+                  edition: item.series.edition,
+                  isLatest: seriesIndex.isLatestEdition(item.dataset),
+                },
+              ],
+            },
+          }
+        : {}),
+    }));
     return [
       {
         id: 'search',
         kind: 'search',
         label: 'Matching datasets',
         entries,
-        datasetCount: entryDatasetCount(entries),
+        datasetCount: entries.length,
       },
     ];
   }
 
-  const groups: BrowseGroup[] = [];
-  const flagshipEntries = entries.filter((entry) => entry.layer === 'answers');
-  const otherEntries = entries.filter((entry) => entry.layer !== 'answers');
+  const catalogOrder = new Map<string, number>();
+  snapshot.catalog.datasets.forEach((ds, idx) => catalogOrder.set(ds.id, idx));
 
-  if (flagshipEntries.length > 0) {
+  const groups: BrowseGroup[] = [];
+  const flagshipItems = items.filter((item) => item.layer === 'answers');
+  const otherItems = items.filter((item) => item.layer !== 'answers');
+
+  if (flagshipItems.length > 0) {
+    const groupId = 'flagship-answers';
     groups.push({
-      id: 'flagship-answers',
+      id: groupId,
       kind: 'flagship',
       label: 'Flagship Answers (L4)',
       description: LAYER_META.answers.title,
       layer: 'answers',
-      entries: flagshipEntries,
-      datasetCount: entryDatasetCount(flagshipEntries),
+      entries: foldSeriesEntriesInGroup(
+        seriesIndex,
+        groupId,
+        flagshipItems,
+        catalogOrder,
+        options.activeDatasetId,
+      ),
+      datasetCount: flagshipItems.length,
     });
   }
 
-  if (otherEntries.length > 0) {
+  if (otherItems.length > 0) {
     const productBuckets = new Map<
       string,
-      { id: string; label: string; entries: BrowseEntry[] }
+      { id: string; label: string; items: DiscoveryItem[] }
     >();
-    const ungroupedEntries: BrowseEntry[] = [];
-    for (const entry of otherEntries) {
-      const primaryProduct = entry.head.products[0];
+    const ungroupedItems: DiscoveryItem[] = [];
+    for (const item of otherItems) {
+      const primaryProduct = item.products[0];
       if (primaryProduct) {
         const existing = productBuckets.get(primaryProduct.id);
-        if (existing) existing.entries.push(entry);
+        if (existing) existing.items.push(item);
         else {
           productBuckets.set(primaryProduct.id, {
             id: primaryProduct.id,
             label: primaryProduct.label,
-            entries: [entry],
+            items: [item],
           });
         }
       } else {
-        ungroupedEntries.push(entry);
+        ungroupedItems.push(item);
       }
     }
 
@@ -450,35 +444,56 @@ export function buildBrowseGroups(
         a.label.localeCompare(b.label),
       );
       for (const product of orderedProducts) {
+        const groupId = `product:${product.id}`;
         groups.push({
-          id: `product:${product.id}`,
+          id: groupId,
           kind: 'product',
           label: product.label,
-          entries: product.entries,
-          datasetCount: entryDatasetCount(product.entries),
+          entries: foldSeriesEntriesInGroup(
+            seriesIndex,
+            groupId,
+            product.items,
+            catalogOrder,
+            options.activeDatasetId,
+          ),
+          datasetCount: product.items.length,
         });
       }
-      if (ungroupedEntries.length > 0) {
+      if (ungroupedItems.length > 0) {
+        const groupId = 'product:__other__';
         groups.push({
-          id: 'product:__other__',
+          id: groupId,
           kind: 'product',
           label: 'Other datasets',
-          entries: ungroupedEntries,
-          datasetCount: entryDatasetCount(ungroupedEntries),
+          entries: foldSeriesEntriesInGroup(
+            seriesIndex,
+            groupId,
+            ungroupedItems,
+            catalogOrder,
+            options.activeDatasetId,
+          ),
+          datasetCount: ungroupedItems.length,
         });
       }
     } else {
       for (const layer of NON_FLAGSHIP_LAYER_ORDER) {
-        const layerEntries = otherEntries.filter((entry) => entry.layer === layer);
-        if (layerEntries.length > 0) {
+        const layerItems = otherItems.filter((item) => item.layer === layer);
+        if (layerItems.length > 0) {
+          const groupId = `layer:${layer}`;
           groups.push({
-            id: `layer:${layer}`,
+            id: groupId,
             kind: 'layer',
             label: LAYER_META[layer].shortLabel,
             description: LAYER_META[layer].title,
             layer,
-            entries: layerEntries,
-            datasetCount: entryDatasetCount(layerEntries),
+            entries: foldSeriesEntriesInGroup(
+              seriesIndex,
+              groupId,
+              layerItems,
+              catalogOrder,
+              options.activeDatasetId,
+            ),
+            datasetCount: layerItems.length,
           });
         }
       }
