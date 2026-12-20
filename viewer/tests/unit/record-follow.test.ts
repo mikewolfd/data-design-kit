@@ -31,10 +31,63 @@ type Link = {
   pairs: [number, number][];
   /** Also publish a key index for the target's keys. */
   index?: boolean;
+  /** How the link treats null keys. The default is to skip them. */
+  nulls?: 'match' | 'reject';
+  /** A condition that both ends must meet. */
+  when?: object;
 };
 // 2023-11-14T22:13:20Z, then the same instant with more digits.
 const AT = '1700000000';
 const LINKS: Record<string, Link> = {
+  'text never matches a number it looks like': {
+    source: { id: ['string', 'x', '007', 'y'] },
+    target: { ref: ['string', 'x', '7', 'x'] },
+    keys: [['id', 'ref']],
+    pairs: [[0, 0], [0, 2]],
+    index: true,
+  },
+  'integers match across widths and past 2^53': {
+    source: { id: ['int64', '9007199254740993', '9007199254740992', '5'], page: ['int32', '1', '1', '2'] },
+    target: { id: ['int64', '9007199254740993', '5', '9007199254740993', '5'], page: ['int64', '1', '2', '2', '2'] },
+    keys: [['id', 'id'], ['page', 'page']],
+    pairs: [[0, 0], [2, 1], [2, 3]],
+  },
+  'true and false match themselves': {
+    source: { on: ['bool_', true, false] },
+    target: { on: ['bool_', true, true, false] },
+    keys: [['on', 'on']],
+    pairs: [[0, 0], [0, 1], [1, 2]],
+  },
+  'conditions apply to each end': {
+    source: { id: ['string', 'a', 'a', 'b'], live: ['bool_', true, false, true], kind: ['string', 'org', 'org', 'org'] },
+    target: { ref: ['string', 'a', 'a', 'b', 'a'], live: ['bool_', true, true, true, false], kind: ['string', 'org', 'person', 'person', 'org'] },
+    keys: [['id', 'ref']],
+    pairs: [[0, 0]],
+    when: { all: [{ field: 'live', equals: true }, { field: 'kind', equals: 'org' }] },
+    index: true,
+  },
+  'null keys match nothing by default': {
+    source: { id: ['string', null, 'x'] },
+    target: { ref: ['string', null, 'x', null] },
+    keys: [['id', 'ref']],
+    pairs: [[1, 1]],
+    index: true,
+  },
+  'null keys match each other when the link says so': {
+    source: { id: ['string', 'a', 'a', null], page: ['int64', null, '2', '2'] },
+    target: { id: ['string', 'a', 'a', null], page: ['int64', null, '2', null] },
+    keys: [['id', 'id'], ['page', 'page']],
+    pairs: [[0, 0], [1, 1]],
+    nulls: 'match',
+  },
+  'null keys are refused when the link says so': {
+    source: { id: ['string', 'x', null] },
+    target: { ref: ['string', 'x', 'x'] },
+    keys: [['id', 'ref']],
+    pairs: [[0, 0], [0, 1]],
+    nulls: 'reject',
+    index: true,
+  },
   'dates match on both sides of 1970': {
     source: { day: ['date32', '2026-03-09', '1969-12-30', null] },
     target: { on: ['date32', '1969-12-30', '2026-03-09', '2026-03-10', '2026-03-09', null] },
@@ -126,8 +179,8 @@ def column(kind, *values):
     number = re.fullmatch(r'decimal128\((\d+), (\d+)\)', kind)
     dtype = (pa.timestamp(*stamp.groups()) if stamp else pa.decimal128(*map(int, number.groups())) if number
              else getattr(pa, kind)())
-    read = (int if stamp else decimal.Decimal if number else datetime.date.fromisoformat if kind == 'date32'
-            else str.encode if kind == 'binary' else str)
+    read = (int if stamp or kind in ('int32', 'int64') else decimal.Decimal if number else bool if kind == 'bool_'
+            else datetime.date.fromisoformat if kind == 'date32' else str.encode if kind == 'binary' else str)
     return pa.array([None if v is None else read(v) for v in values], dtype)
 for n, link in enumerate(links):
     for side in ('source', 'target'):
@@ -152,8 +205,8 @@ const FIXTURE = resolve('fixtures/watershed');
 const RELATIONSHIP = 'urn:ddk-viewer:fixture:watershed:relationship:lookup';
 const TWIN = `${RELATIONSHIP}:twin`;
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
-const logicalType = (type: string) =>
-  type.startsWith('timestamp') ? 'timestamp' : type.startsWith('decimal') ? 'number' : type === 'date32' ? 'date' : type;
+const LOGICAL = { timestamp: 'timestamp', decimal: 'number', date: 'date', int: 'integer', bool: 'boolean' };
+const logicalType = (type: string) => Object.entries(LOGICAL).find(([prefix]) => type.startsWith(prefix))?.[1] ?? type;
 let out: string;
 const file = (name: string) => readFileSync(join(out, name));
 
@@ -185,15 +238,15 @@ function serve(t: TestContext) {
   return opened;
 }
 
-const READERS = ['edge', 'edge with a key index', 'node', 'node with local files'] as const;
+const READERS = ['edge', 'edge with a key index', 'edge across two catalogs', 'node', 'node with local files'] as const;
 
 /** Publish the two tables of one link in a catalog, and open it with one reader. */
 async function mount(
-  t: TestContext, n: number, { source, target, keys }: Link, reader: (typeof READERS)[number], title = 'Links',
+  t: TestContext, n: number, { source, target, keys, nulls, when, index }: Link, reader: (typeof READERS)[number], title = 'Links',
 ) {
   const local = reader === 'node with local files';
+  const apart = reader === 'edge across two catalogs';
   const catalog = JSON.parse(String(readFileSync(join(FIXTURE, 'catalog.ddk.json'))));
-  const lock = JSON.parse(String(readFileSync(join(FIXTURE, 'catalog.lock.json'))));
   const assembly = catalog.extensions['urn:ddk:catalog:assembly'];
   catalog.selections[0].release = catalog.releases[0].id;
   const ends = ([[source, 'source', 0], [target, 'target', 2]] as const).map(([columns, side, i]) => {
@@ -213,51 +266,70 @@ async function mount(
     assembly.datasetDefinitions[version.dataset].properties = properties;
     assembly.disclosedDefinitionPaths[version.dataset] = properties.map(({ name }) => [{ field: name }]);
     const datasetId = catalog.datasets.find((d: any) => d.alias === version.dataset).id;
-    return { alias: version.dataset, binding: { datasetId, versionId: version.id, representationId: rep.id } };
+    return { catalogId: apart && i ? 'far' : 'links', alias: version.dataset, binding: { datasetId, versionId: version.id, representationId: rep.id } };
   });
   catalog.identities[1].fields = keys.map(([, field]) => ({ path: [{ field }], virtual: false }));
   Object.assign(catalog.relationships[0], {
-    source: { dataset: ends[0]!.alias, paths: keys.map(([field]) => [{ field }]) },
-    target: { dataset: ends[1]!.alias, paths: keys.map(([, field]) => [{ field }]) },
+    nulls: nulls ?? 'skip', scope: apart ? 'version_pair' : 'same_release',
+    source: { dataset: ends[0]!.alias, paths: keys.map(([field]) => [{ field }]), ...(when && { when }) },
+    target: {
+      dataset: ends[1]!.alias, paths: keys.map(([, field]) => [{ field }]), ...(when && { when }), ...(apart && { catalog: 'peer' }),
+    },
   });
   // A second link reads the same rows of the same table by the same key.
   catalog.relationships[1] = { ...catalog.relationships[0], id: TWIN };
   catalog.datasets[0].title = title;
-  if (reader === 'edge with a key index') {
+  if (reader === 'edge with a key index' || (apart && index)) {
     catalog.extensions[KEY_INDEX_EXT] = { schemaVersion: 1, indexes: [{
       dataset: ends[1]!.alias, columns: keys.map(([, field]) => field), url: `${BASE}${n}-index.parquet`,
       byteSize: file(`${n}-index.parquet`).length, rows: Object.values(target)[0]!.length - 1,
     }] };
   }
-  const stored: Record<string, Uint8Array> = {
-    'catalog.ddk.json': Buffer.from(JSON.stringify(catalog)),
-    'catalog.report.json': readFileSync(join(FIXTURE, 'catalog.report.json')),
-  };
-  for (const output of lock.extensions['urn:ddk:catalog:output-set'])
-    if (stored[output.path]) output.sha256 = sha256(stored[output.path]!);
-  stored['catalog.lock.json'] = Buffer.from(JSON.stringify(lock));
-  const lockSha256 = sha256(stored['catalog.lock.json']!);
+  const stored: Record<string, Uint8Array> = {};
+  const digests: Record<string, string> = {};
+  const lock = JSON.parse(String(readFileSync(join(FIXTURE, 'catalog.lock.json'))));
+  function publish(id: string, contents: object) {
+    const files: Record<string, Uint8Array> = {
+      'catalog.ddk.json': Buffer.from(JSON.stringify(contents)),
+      'catalog.report.json': readFileSync(join(FIXTURE, 'catalog.report.json')),
+    };
+    for (const output of lock.extensions['urn:ddk:catalog:output-set'])
+      if (files[output.path]) output.sha256 = sha256(files[output.path]!);
+    files['catalog.lock.json'] = Buffer.from(JSON.stringify(lock));
+    for (const [path, bytes] of Object.entries(files)) stored[`${id}/${path}`] = bytes;
+    digests[id] = sha256(files['catalog.ddk.json']!);
+    return { id, prefix: id, lockSha256: sha256(files['catalog.lock.json']!) };
+  }
+  const registrations = [];
+  if (apart) {
+    const far = publish('far', { ...catalog, id: 'urn:test:far', relationships: [] });
+    registrations.push(far);
+    catalog.imports = { peer: { id: 'urn:test:far', audience: 'public', lockSha256: far.lockSha256 } };
+  }
+  registrations.push(publish('links', catalog));
+  const { lockSha256 } = registrations.at(-1)!;
 
   let service: CloudflareEdgeCatalogService;
   let store: any;
   if (reader.startsWith('edge')) {
     const getBytes = async (key: string) => stored[key] ?? fail('object_missing', key, 404);
-    store = service = new CloudflareEdgeCatalogService({ head: async () => ({}), getBytes }, [{ id: 'links', prefix: '', lockSha256 }],
-    );
+    store = service = new CloudflareEdgeCatalogService({ head: async () => ({}), getBytes }, registrations);
   } else {
     const directory = join(out, `catalog-${n}-${local ? 'local' : 'remote'}`);
     mkdirSync(join(directory, 'recipes'), { recursive: true });
-    for (const [path, bytes] of Object.entries(stored)) writeFileSync(join(directory, path), bytes);
+    for (const [path, bytes] of Object.entries(stored)) writeFileSync(join(directory, path.slice('links/'.length)), bytes);
     for (const { path } of lock.extensions['urn:ddk:catalog:output-set'])
-      if (!stored[path]) writeFileSync(join(directory, path), readFileSync(join(FIXTURE, path)));
+      if (!stored[`links/${path}`]) writeFileSync(join(directory, path), readFileSync(join(FIXTURE, path)));
     const owner = await createDocSpecCatalogOwner({ directory, lockSha256, permittedRoots: [out] });
     t.after(() => owner.close());
     store = new CatalogStore([{ id: 'links', mode: 'application', directory, lockSha256 }], 'public');
     service = new CatalogAccess(store, new Map([['links', owner]])) as any;
   }
-  const catalogSha256 = sha256(stored['catalog.ddk.json']!);
-  const read = (end: 0 | 1, request: object): Promise<any> =>
-    service.read({ catalogId: 'links', catalogSha256, ...ends[end]!.binding, ...request });
+  const catalogSha256 = digests.links!;
+  const read = (end: 0 | 1, request: object): Promise<any> => {
+    const { catalogId, binding } = ends[end]!;
+    return service.read({ catalogId, catalogSha256: digests[catalogId]!, ...binding, ...request });
+  };
   return {
     read, service, catalogSha256, ends,
     /** Call an MCP tool as a client does. */
@@ -271,8 +343,8 @@ async function mount(
     },
     /** Follow the link from a row of one end to the other. */
     follow: (from: 0 | 1, row: object, request: object = {}): Promise<any> => service.rowAction({
-      catalogId: 'links', catalogSha256, direction: from ? 'reverse' : 'forward',
-      targetCatalogId: 'links', targetCatalogSha256: catalogSha256, row,
+      catalogId: ends[from]!.catalogId, catalogSha256: digests[ends[from]!.catalogId], direction: from ? 'reverse' : 'forward',
+      targetCatalogId: ends[1 - from]!.catalogId, targetCatalogSha256: digests[ends[1 - from]!.catalogId], row,
       action: { id: 'follow', label: 'Follow', kind: 'follow_relationship', relationshipId: RELATIONSHIP, context: ends[from]!.binding as any },
       ...request,
     } as any),
@@ -293,10 +365,16 @@ for (const [n, [name, link]] of Object.entries(LINKS).entries()) {
         const opened = serve(t);
         const { follow, read } = await mount(t, n, link, reader);
         for (const from of [0, 1] as const) {
-          const columns = [...new Set([...link.keys.map((pair) => pair[from]), 'row'])];
+          const keys = link.keys.map((pair) => pair[from]!);
+          const end = from ? link.target : link.source;
+          const columns = [...new Set([...keys, ...(link.when ? ['live', 'kind'] : []), 'row'])];
           const { rows } = await read(from, { limit: 100, columns });
           for (const row of rows) {
             const found = await follow(from, row);
+            if (link.nulls === 'reject' && keys.some((key) => end[key]![Number(row.row) + 1] === null)) {
+              assert.equal(found.refusalCode, 'ACTION-KEY-NULL');
+              continue;
+            }
             const expected = link.pairs.filter((pair) => String(pair[from]) === row.row).map((pair) => String(pair[1 - from]));
             assert.equal(found.status, ['missing', 'singular'][expected.length] ?? 'multiple', found.refusalReason);
             const pages = [found];
@@ -310,7 +388,8 @@ for (const [n, [name, link]] of Object.entries(LINKS).entries()) {
               assert.deepEqual(pages.map((page) => page.records.length), PAGES[name]);
           }
         }
-        assert.equal(opened.has(`${n}-index.parquet`), reader === 'edge with a key index');
+        const indexed = reader === 'edge with a key index' || (reader === 'edge across two catalogs' && !!link.index);
+        assert.equal(opened.has(`${n}-index.parquet`), indexed);
       });
     }
   });
