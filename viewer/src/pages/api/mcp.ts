@@ -22,7 +22,7 @@ import { disclosedDatasetColumns } from '../../server/read-disclosure';
 import type { CatalogStore } from '../../server/catalog-store';
 import { resolveRequestContainer } from '../../server/container';
 import { body, json, withApi } from '../../server/http';
-import type { SearchEnginePort, SereneDbSearchRequestInput } from '../../server/ports';
+import type { CatalogServicePort, SearchEnginePort, SereneDbSearchRequestInput } from '../../server/ports';
 import { MAX_FEDERATED_COLLECTIONS } from '../../server/serenedb-policy';
 import {
   ViewerError,
@@ -38,7 +38,8 @@ export interface McpDeps {
     sourceGaps?: CatalogAccess['sourceGaps'];
     availabilitySummary?: CatalogAccess['availabilitySummary'];
   };
-  store: Pick<CatalogStore, 'list' | 'snapshot'> & Partial<Pick<CatalogStore, 'verifiedCatalogId'>>;
+  store: Pick<CatalogStore, 'list' | 'snapshot'> &
+    Partial<Pick<CatalogServicePort, 'verifiedCatalogId' | 'ontologySlices'>>;
   searchEngine?: SearchEnginePort;
   signal?: AbortSignal;
   requestUrl?: string;

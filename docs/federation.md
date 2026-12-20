@@ -7,7 +7,8 @@ A participating catalog may also advertise this address as `federation.url` on i
 1. From `ddk-federation-pointer-v1`, fetch `federation.url`. Verify the byte size and SHA-256 against the pointer.
 2. In `ddk-federation-v1`, inspect `catalogs`. Each registration has a release ID, catalog URL and lock URL with separate hashes. Use the pinned files for reproducible metadata. A member's `current` can advance independently.
 3. Fetch `graph.url` and check its hash. Each edge in `ddk-record-graph-v1` represents an equality join. Each endpoint's `node` indexes the zero-based `nodes` array. Read the single `location` or pass the ordered `members[].path` list to `read_parquet`. A file may also carry the `footerSha256` and `etag` that its catalog pins, for readers that fetch only some columns. For partitioned files with `hiveTypes`, enable `hive_partitioning` and pass that map as `hive_types` to preserve virtual keys. Check pinned file hashes individually. Keep the version and representation IDs with the result. A `live_external` file can change independently of the lock. Its `observedByteSize` records an earlier observation. Save the identity of the bytes read if you need to replay a result.
-4. Review the optional SQL examples, checking size and SHA-256 first. Run them in DuckDB with `httpfs`. Use a descriptive user agent for public reads. No graph service or DDK installation is needed.
+4. Fetch `ontology.url` (when present) and verify its byte size and SHA-256. `ddk-federation-ontology-index-v1` carries the lightweight cross-stack concept index, summary counts, declared imports, viewer links, and content-addressed SHA-256 pins for concept shards (`objects/<sha256>/ontology-concepts-<NNN>.json`) and per-catalog slices (`objects/<sha256>/ontology-catalog-<reg>-<NNN>.json`, `ddk-federation-ontology-slice-v1`, targeting `<= 240 KiB` per multi-item slice). Viewers and clients can read only the index (`GET /api/ontology?view=index`) or the exact shards needed for specific concepts (`GET /api/ontology?concepts=…`) without downloading full member catalogs.
+5. Review the optional SQL examples, checking size and SHA-256 first. Run them in DuckDB with `httpfs`. Use a descriptive user agent for public reads. No graph service or DDK installation is needed.
 
 ## Two different questions
 
@@ -33,6 +34,17 @@ ddk federation deploy/spicygov/federation.json --output out/federation \
 ```
 
 The build works offline and writes to a new directory. To add a catalog, register its public ID, title, lock hash, release catalog URL and current pointer. Supply its directory and rebuild. Prefer publisher-declared imports. For independently released catalogs, declare a supplemental link once with the ordered keys and identifier conditions on each endpoint. The index and viewer derive both directions. Test real records after changing a lock or adding a join.
+
+### Opt-in cross-catalog join derivation
+
+A federation profile may enable deterministic join derivation across member catalogs by setting `"deriveJoins": true` (default `false`). Derivation uses declared metadata only—never column-name heuristics or `exactMatch`/`closeMatch` traversal:
+
+- Each side must declare `conceptKind: "identifier"` on its own catalog's concept row with exact concept IRI equality, identical top-level scalar `logicalType`, and public disclosure.
+- At least one catalog in a pair must declare a single-column primary key (`identities[].kind == "key"` with one top-level disclosed field; composite keys never qualify). When both catalogs declare anchors for a concept, only anchor-to-anchor edges are emitted; when one catalog declares anchors, those anchors pair with all matching columns in the peer catalog; when neither declares an anchor, no edges are derived.
+- Hand-written `relationships`, catalog links, and reviewed `federatedImports` always take precedence and suppress derived edges on the same unconditional endpoint pair. Derived edges carry `origin: "derived"`, `concept`, `nulls: "skip"`, and a deterministic `urn:ddk:federation:derived:<sha256[:16]>` ID.
+- Narrow or exclude derived edges with optional `"derivedConcepts": [...]` (exact concept IRI allowlist) and `"excludeDerived": [...]` (entries may be a derived edge ID string, a concept IRI string, or `{"catalog", "dataset"}` / `{"catalog", "dataset", "field"}`).
+
+During `ddk federation refresh`, every explicit and derived cross-catalog link records distinct key counts, `sharedKeys`, `sourceOverlap`, and `targetOverlap` in `checks.json`. Explicit links with zero shared keys fail the refresh. Derived links with zero shared keys are recorded under `droppedDerived` and pruned via `excludeDerived` before rebuilding `record-graph.json`, `federation.json`, `ontology-index.json`, VoID linksets, and `current.json`; final monotonicity checks still guard against unexpected removals of previously published links.
 
 Use `ddk.federation_publish.publish_federation(profile, peers, storage=store, expected_pointer=expected, read_public=fetch)` to publish. The storage port addresses keys relative to the public host root. Provide an anonymous HTTPS reader returning bytes and an explicit `ExpectedPointer.absent()` for first publication or `ExpectedPointer.present(etag, sha256, size)` for replacement. The publisher verifies member metadata, creates immutable objects, checks their public bytes, then conditionally updates and reads back the pointer. If a post-write readback fails, inspect the live pointer before retrying.
 

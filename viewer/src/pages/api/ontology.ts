@@ -3,6 +3,8 @@ import { resolveRequestContainer } from '../../server/container';
 import { json, withApi } from '../../server/http';
 import { fail, loadCrossStackOntologyData, ontologyResultBudget } from '../../server/shared';
 
+const MAX_CONCEPTS_FILTER = 64;
+
 export const GET: APIRoute = ({ url, locals, request }) =>
   withApi(async () => {
     const container = await resolveRequestContainer(locals);
@@ -23,9 +25,43 @@ export const GET: APIRoute = ({ url, locals, request }) =>
       fail('invalid_request', "Query parameter 'sharedOnly' must be a boolean.", 400);
     }
 
+    const rawView = url.searchParams.get('view')?.trim();
+    if (rawView && rawView !== 'index') {
+      fail('invalid_request', "Query parameter 'view' must be 'index'.", 400);
+    }
+    const view = rawView === 'index' ? ('index' as const) : undefined;
+
+    const rawConceptsParams = url.searchParams.getAll('concepts');
+    let concepts: string[] | undefined;
+    if (rawConceptsParams.length > 0) {
+      const parsed: string[] = [];
+      const seen = new Set<string>();
+      for (const raw of rawConceptsParams) {
+        for (const part of raw.split(',')) {
+          const trimmed = part.trim();
+          if (!trimmed) continue;
+          if (trimmed.length > 2048) {
+            fail('invalid_request', "Each URI in 'concepts' must be at most 2048 characters.", 400);
+          }
+          if (!seen.has(trimmed)) {
+            seen.add(trimmed);
+            parsed.push(trimmed);
+            if (parsed.length > MAX_CONCEPTS_FILTER) {
+              fail(
+                'invalid_request',
+                `Query parameter 'concepts' supports at most ${MAX_CONCEPTS_FILTER} URIs.`,
+                400,
+              );
+            }
+          }
+        }
+      }
+      if (parsed.length > 0) concepts = parsed;
+    }
+
     const { allFailed, result, unavailable } = await loadCrossStackOntologyData(
       container.catalogService,
-      { concept, catalogId, kind, sharedOnly },
+      { concept, concepts, catalogId, kind, sharedOnly, view },
       { signal: request?.signal },
     );
 

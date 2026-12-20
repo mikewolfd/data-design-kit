@@ -235,8 +235,15 @@ def _overlap(db, counts, source, target, iri):
     fewer, more = (source, target) if source_keys <= target_keys else (target, source)
     shared, = db.execute(f"SELECT count(*) FROM (SELECT DISTINCT * FROM ({fewer})) a "
                          f"SEMI JOIN ({more}) b USING ({', '.join(sides[0].columns)})").fetchone()
-    return {"sourceKeys": source_keys, "targetKeys": target_keys, "sharedKeys": shared,
-            "maxSourceRowsPerKey": source_rows, "maxTargetRowsPerKey": target_rows}
+    return {
+        "sourceKeys": source_keys,
+        "targetKeys": target_keys,
+        "sharedKeys": shared,
+        "sourceOverlap": round(shared / source_keys, 6) if source_keys else 0.0,
+        "targetOverlap": round(shared / target_keys, 6) if target_keys else 0.0,
+        "maxSourceRowsPerKey": source_rows,
+        "maxTargetRowsPerKey": target_rows,
+    }
 
 
 def probe_records(graph, profile, files):
@@ -252,16 +259,19 @@ def probe_records(graph, profile, files):
     def catalog(side):
         return nodes[side["node"]]["catalogId"]
 
-    checks = {k: (e["source"], e["target"], e["nulls"]) for k, e in edges.items()
-              if e["origin"] == "federation" or catalog(e["source"]) != catalog(e["target"])}
+    checks = {
+        k: (e["source"], e["target"], e["nulls"], e["origin"], e.get("concept"))
+        for k, e in edges.items()
+        if e["origin"] in ("federation", "derived") or catalog(e["source"]) != catalog(e["target"])
+    }
     example = profile.get("example")
     steps = []
     for hop in example["path"] if example else []:
         edge = edges[hop["id"]]
         a, b = edge["source"], edge["target"]
         steps.append((a, b, edge["nulls"]) if hop["direction"] == "forward" else (b, a, edge["nulls"]))
-    sides = [side for a, b, _ in [*checks.values(), *steps] for side in (a, b)]
-    links = {}
+    sides = [side for a, b, *_ in [*checks.values(), *steps] for side in (a, b)]
+    links, dropped_derived = {}, {}
     with TemporaryDirectory() as tmp:
         config = {"threads": 2, "memory_limit": "512MB", "autoload_known_extensions": False,
                   "autoinstall_known_extensions": False, "temp_directory": str(Path(tmp, "spill"))}
@@ -269,16 +279,23 @@ def probe_records(graph, profile, files):
         try:
             with duckdb.connect(config=config) as db:
                 counts = cache(lambda rows: _key_counts(db, rows))  # Many links share a table and key.
-                for iri, (a, b, nulls) in checks.items():
+                for iri, (a, b, nulls, origin, concept) in checks.items():
                     _require(nulls == "skip", f"Unsupported cross-catalog null policy for {iri}")
-                    links[iri] = _overlap(db, counts, _key_rows(tables, a), _key_rows(tables, b), iri)
+                    overlap = _overlap(db, counts, _key_rows(tables, a), _key_rows(tables, b), iri)
+                    if origin == "derived" and overlap["sharedKeys"] == 0:
+                        dropped_derived[iri] = {"reason": "zero_overlap", "concept": concept, **overlap}
+                        continue
                     forward = _query(graph, [(a, b, nulls)], None, iri, tables=tables)
                     row = db.execute(forward).fetchone()
+                    if origin == "derived" and not row:
+                        dropped_derived[iri] = {"reason": "zero_overlap", "concept": concept, **overlap}
+                        continue
                     _require(row, f"No matching records for {iri}")
                     # Each result starts with the label, then alternating source and target keys.
                     back = _query(graph, [(b, a, nulls)], None, iri, tables=tables, bind_key=True)
                     returned = db.execute(back, row[2::2]).fetchone()
                     _require(returned and returned[2::2] == row[1::2], f"No return path for {iri}")
+                    links[iri] = overlap
                 if steps:
                     reverse = [(b, a, nulls) for a, b, nulls in reversed(steps)]
                     for path, seed in ((steps, "start"), (reverse, "end")):
@@ -286,5 +303,8 @@ def probe_records(graph, profile, files):
                         _require(db.execute(sql).fetchone(), f"No example records from {seed}")
         except duckdb.Error as exc:
             raise ValueError(f"DuckDB record check failed: {exc}") from exc
-    return {"duckdb": duckdb.__version__, "bidirectional": sorted(checks), "links": links,
-            "exampleHops": len(steps), **evidence}
+    result = {"duckdb": duckdb.__version__, "bidirectional": sorted(links), "links": links,
+              "exampleHops": len(steps), **evidence}
+    if dropped_derived:
+        result["droppedDerived"] = dropped_derived
+    return result

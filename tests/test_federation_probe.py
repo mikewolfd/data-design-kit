@@ -83,6 +83,7 @@ def test_link_reads_only_key_and_condition_columns_of_a_file_above_the_old_limit
     case.source["when"] = {"field": "kind", "equals": "person"}
     result = case.run()
     assert result["links"][LINK] == {"sourceKeys": 136, "targetKeys": 2, "sharedKeys": 2,
+                                     "sourceOverlap": 0.014706, "targetOverlap": 1.0,
                                      "maxSourceRowsPerKey": 1, "maxTargetRowsPerKey": 1}
     assert result["reads"]["files"] == 2 and result["reads"]["bytesFetched"] < 200_000
     meta = pq.read_metadata(pa.BufferReader(big))
@@ -382,6 +383,7 @@ def test_partition_column_found_only_in_the_path_needs_no_column_bytes(case):
     case.source["fields"] = ["year"]
     result = case.run()
     assert result["links"][LINK] == {"sourceKeys": 2, "targetKeys": 2, "sharedKeys": 1,
+                                     "sourceOverlap": 0.5, "targetOverlap": 0.5,
                                      "maxSourceRowsPerKey": 3, "maxTargetRowsPerKey": 1}
     assert all(len(case.files.ranges_of(f"year={y}/p.parquet")) == 1 for y in (2020, 2021))  # The footer only.
     # A composite key can take one column from the path and another from the file.
@@ -389,6 +391,7 @@ def test_partition_column_found_only_in_the_path_needs_no_column_bytes(case):
     case.table("b", ("b.parquet", parquet({"ref": [2021], "who": ["y"]})))
     case.source["fields"], case.target["fields"] = ["year", "name"], ["ref", "who"]
     assert case.run()["links"][LINK] == {"sourceKeys": 3, "targetKeys": 1, "sharedKeys": 1,
+                                         "sourceOverlap": 0.333333, "targetOverlap": 1.0,
                                          "maxSourceRowsPerKey": 2, "maxTargetRowsPerKey": 1}
 
 
@@ -430,6 +433,7 @@ def test_counts_cover_joinable_rows_only(case):
     case.target["fields"] = ["ref", "m"]
     # Source keys: (p,1)x2 (q,1) (s,2) (s,3). Target keys: (p,1)x2 (p,2) (q,9) (s,3) (z,1).
     assert case.run()["links"][LINK] == {"sourceKeys": 4, "targetKeys": 5, "sharedKeys": 2,
+                                         "sourceOverlap": 0.5, "targetOverlap": 0.4,
                                          "maxSourceRowsPerKey": 2, "maxTargetRowsPerKey": 2}
 
 
@@ -464,6 +468,8 @@ def test_physical_parquet_column_takes_precedence_over_hive_types(case):
         "sourceKeys": 2,
         "targetKeys": 2,
         "sharedKeys": 1,
+        "sourceOverlap": 0.5,
+        "targetOverlap": 0.5,
         "maxSourceRowsPerKey": 2,
         "maxTargetRowsPerKey": 1,
     }
@@ -482,6 +488,8 @@ def test_composite_key_mixes_physical_override_and_virtual_hive_partition(case):
         "sourceKeys": 1,
         "targetKeys": 2,
         "sharedKeys": 1,
+        "sourceOverlap": 1.0,
+        "targetOverlap": 0.5,
         "maxSourceRowsPerKey": 2,
         "maxTargetRowsPerKey": 1,
     }
@@ -501,6 +509,8 @@ def test_undeclared_kv_directory_never_overwrites_physical_column_when_hive_type
         "sourceKeys": 1,
         "targetKeys": 2,
         "sharedKeys": 1,
+        "sourceOverlap": 1.0,
+        "targetOverlap": 0.5,
         "maxSourceRowsPerKey": 2,
         "maxTargetRowsPerKey": 1,
     }

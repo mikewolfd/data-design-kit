@@ -34,7 +34,7 @@ test('Connections pins peer links and Workspace checks changed pins on the same 
     peerReads++;
     return route.fulfill({ json: peer });
   });
-  await page.route('**/api/ontology', (route) => route.fulfill({ json: ontology }));
+  await page.route('**/api/ontology*', (route) => route.fulfill({ json: ontology }));
 
   await page.goto(`/?catalog=watershed&dataset=${dataset.alias}&tab=Connections&snapshot=${source.identity.catalogSha256}`);
   const peerLinks = page.getByRole('link').and(page.locator('a[href^="/?catalog=peer-registration"]'));

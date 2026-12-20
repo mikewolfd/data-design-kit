@@ -162,6 +162,31 @@ def _refresh(profile, output, fetch, storage, public_files, allow_removed_joins=
             allowed = set(allowed_list)
         else:
             allowed = set()
+        # Fast-fail monotonicity check on non-derived removed/modified joins before probing.
+        old_non_derived = {e["id"] for e in old_graph["edges"] if e.get("origin") != "derived"}
+        pre_removed = [k for k in old_joins if k in old_non_derived and k not in joins]
+        pre_modified = [k for k, v in old_joins.items() if k in old_non_derived and k in joins and joins[k] != v]
+        pre_unexpected = [k for k in pre_removed if k not in allowed]
+        _require(not pre_unexpected and not pre_modified,
+                 f"Removed or changed joins need review: {pre_unexpected + pre_modified}")
+        pre_stale = (allowed - set(old_joins)) | ((allowed & old_non_derived) - set(pre_removed))
+        _require(not pre_stale,
+                 f"allow_removed_joins includes joins that were not removed: {sorted(pre_stale)}")
+
+        unchanged = prior == files["current.json"]
+        records = None if unchanged else probe_records(graph, profile, public_files)
+        if records and records.get("droppedDerived"):
+            pinned = {
+                **pinned,
+                "excludeDerived": [*pinned.get("excludeDerived", ()), *sorted(records["droppedDerived"])],
+            }
+            files = build_federation(pinned, peers)
+            candidate = parse_json(files["current.json"])
+            graph = parse_json(next(v for k, v in files.items() if k.endswith("/record-graph.json")))
+            joins = _joins(graph)
+            unchanged = prior == files["current.json"]
+
+        # Complete monotonicity check against the final graph (including derived edges).
         removed = [k for k in old_joins if k not in joins]
         modified = [k for k, v in old_joins.items() if k in joins and joins[k] != v]
         unexpected_removed = [k for k in removed if k not in allowed]
@@ -169,8 +194,6 @@ def _refresh(profile, output, fetch, storage, public_files, allow_removed_joins=
                  f"Removed or changed joins need review: {unexpected_removed + modified}")
         _require(allowed <= set(removed),
                  f"allow_removed_joins includes joins that were not removed: {sorted(allowed - set(removed))}")
-        unchanged = prior == files["current.json"]
-        records = None if unchanged else probe_records(graph, profile, public_files)
         receipt = {"prior": parse_json(prior)["release_id"], "release": candidate["release_id"],
                    "members": {k: {"pointerSha256": sha256(v).hexdigest(), "lockSha256": resolved[k]["lockSha256"],
                                    "release": parse_json(v)["release_id"]} for k, v in inputs.items()},

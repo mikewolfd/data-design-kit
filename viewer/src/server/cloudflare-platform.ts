@@ -1,6 +1,11 @@
 import { federation } from '../../deployments/spicygov';
 import { activeCatalogReleaseId, representationFiles } from './read-binding';
-import { selectFederation, usesFederation, type Selection } from './selected-federation';
+import {
+  selectFederation,
+  usesFederation,
+  type FederationOntologyLoader,
+  type Selection,
+} from './selected-federation';
 import { prepareRowAction, readRowAction } from './row-action-read';
 import { RowActionOutcome } from '../domain/row-actions';
 import { catalogRouteMetadata } from './catalog-routes';
@@ -419,6 +424,10 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
 
   verifiedCatalogId(id: string): string | undefined {
     return this.canonicalCatalogIds.get(id);
+  }
+
+  ontologySlices(): FederationOntologyLoader | undefined {
+    return this.selection?.ontology;
   }
 
   async list(signal?: AbortSignal): Promise<{ catalogs: any[]; unavailable: any[] }> {
