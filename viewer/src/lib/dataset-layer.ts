@@ -41,7 +41,7 @@ export function datasetLayer(
     return dataset.origin === 'publisher' ? 'original' : 'linked';
   }
   const fedDownstream = downstream ?? (
-    snapshot.catalog.recipes.some(
+    (snapshot.catalog.recipes ?? []).some(
       (r) =>
         r.resultDataset &&
         r.resultDataset !== dataset.alias &&

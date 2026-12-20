@@ -19,6 +19,24 @@ const cloudflareRuntimeTargetPath = fileURLToPath(
 const hysnappyWorkerdPath = fileURLToPath(
   new URL('./src/server/hysnappy-workerd.ts', import.meta.url),
 );
+const mcpValidatorWorkerdPath = fileURLToPath(
+  new URL('./src/server/mcp-validator-workerd.ts', import.meta.url),
+);
+
+const cloudflareNoEvalMcpValidatorPlugin = {
+  name: 'ddk-cloudflare-no-eval-mcp-validator',
+  enforce: 'pre',
+  resolveId(source, importer) {
+    if (
+      importer &&
+      importer.includes('@modelcontextprotocol/sdk') &&
+      (source === '../validation/ajv-provider.js' || source.endsWith('/validation/ajv-provider.js'))
+    ) {
+      return mcpValidatorWorkerdPath;
+    }
+    return null;
+  },
+};
 
 const viewerRoot = fileURLToPath(new URL('.', import.meta.url));
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
@@ -82,6 +100,7 @@ export default defineConfig({
   vite: isNodeTarget
     ? {}
     : {
+        plugins: [cloudflareNoEvalMcpValidatorPlugin],
         resolve: {
           alias: [
             { find: 'hysnappy', replacement: hysnappyWorkerdPath },
