@@ -125,3 +125,17 @@ def test_a_client_can_look_up_and_follow_a_row_with_the_values_it_was_given(serv
                 "action": "follow_relationship", "relationshipId": "urn:test:rel:" + name, "row": row,
             })
             assert "".join(r["row"] for r in result["rows"]) == match
+
+
+def test_same_value_and_empty_fraction_timestamp_guards():
+    from ddk.catalog_access import _same_value, _timestamp_ticks
+
+    assert _same_value(date(2026, 3, 9), "not-a-date") is False
+    assert _same_value(datetime(2026, 3, 9, tzinfo=timezone.utc), "not-a-timestamp") is False
+    assert _same_value({"$number": "not-a-number"}, Decimal("1.5")) is False
+    assert _same_value({"$number": "NaN"}, Decimal("1.5")) is False
+
+    for bad_ts in ("2024-01-01T00:00:00.", "2024-01-01T00:00:00.Z", "2024-01-01T00:00:00,"):
+        with pytest.raises(CatalogError) as exc:
+            _timestamp_ticks(bad_ts, "us")
+        assert exc.value.code == "CATALOG-INVALID-FILTER"

@@ -312,6 +312,22 @@ function toSqlLiteral(value: unknown): string {
 const SQL_OPS = { eq: '=', ne: '<>', lt: '<', lte: '<=', gt: '>', gte: '>=' };
 const ARROW_UNITS = { ms: 'Millisecond', us: 'Microsecond', ns: 'Nanosecond' };
 
+function timestampAdjustedToUtc(el: NonNullable<SchemaTree['element']>): boolean {
+  if (el.logical_type?.type === 'TIMESTAMP') return el.logical_type.isAdjustedToUTC;
+  return el.converted_type === 'TIMESTAMP_MILLIS' || el.converted_type === 'TIMESTAMP_MICROS';
+}
+
+function sqlInClause(col: string, hasNull: boolean, renderedValues: readonly string[]): string {
+  if (renderedValues.length > 0 && hasNull) return `(${col} IS NULL OR ${col} IN (${renderedValues.join(', ')}))`;
+  if (renderedValues.length > 0) return `${col} IN (${renderedValues.join(', ')})`;
+  if (hasNull) return `${col} IS NULL`;
+  return '1 = 0';
+}
+
+function sqlNeClause(col: string, literalSql: string): string {
+  return `(${col} IS NULL OR ${col} <> ${literalSql})`;
+}
+
 /**
  * Compare a date, timestamp or decimal column in its own type. The engine would read a bare decimal
  * as a float, read text without an offset as local time in the column's zone, and overflow when it
@@ -323,27 +339,45 @@ function typedSql(col: string, { op, value }: StructuredFilterSpec, node: Schema
   const unit = timestampUnit(element);
   const scale = decimalScaleOf(element);
   let cast: (tick: unknown) => string;
-  if (unit) cast = (tick) => `arrow_cast(${tick}, 'Timestamp(${ARROW_UNITS[unit]}, Some("UTC"))')`;
-  else if (element.converted_type === 'DATE' || element.logical_type?.type === 'DATE')
-    cast = (tick) => `arrow_cast(${tick}, 'Date32')`;
-  else if (isDecimalElement(element))
+  if (unit) {
+    const tz = timestampAdjustedToUtc(element) ? 'Some("UTC")' : 'None';
+    cast = (tick) => {
+      if (typeof tick !== 'bigint' || tick < -9223372036854775808n || tick > 9223372036854775807n) {
+        fail('invalid_parameters', `Timestamp filter value for ${element.name} exceeds Int64 bounds.`, 400);
+      }
+      return `arrow_cast(${tick}, 'Timestamp(${ARROW_UNITS[unit]}, ${tz})')`;
+    };
+  } else if (element.converted_type === 'DATE' || element.logical_type?.type === 'DATE') {
+    cast = (tick) => {
+      if (typeof tick !== 'bigint' || tick < -2147483648n || tick > 2147483647n) {
+        fail('invalid_parameters', `Date filter value for ${element.name} exceeds Date32 bounds.`, 400);
+      }
+      return `arrow_cast(${tick}, 'Date32')`;
+    };
+  } else if (isDecimalElement(element)) {
     cast = (tick) => {
       const digits = Math.max(element.precision ?? 0, String(tick).replace('-', '').length);
+      if (digits > 76 || scale < 0 || scale > 76) {
+        fail('invalid_parameters', `Decimal filter value for ${element.name} exceeds Decimal256 precision.`, 400);
+      }
       return `arrow_cast('${tick}e-${scale}', 'Decimal${digits > 38 ? '256(76' : '128(38'}, ${scale})')`;
     };
-  else return undefined;
-  const literal = (tick: unknown) => (tick === null ? toSqlLiteral(null) : cast(tick));
+  } else return undefined;
   if (op === 'in') {
-    const ticks = (value as unknown[]).map((item) => parseFilterComparable(node, item));
-    const held = ticks.filter((tick) => !(tick instanceof BetweenTicks));
-    return held.length ? `${col} IN (${held.map(literal).join(', ')})` : '1 = 0';
+    const ticks = (Array.isArray(value) ? value : []).map((item) => parseFilterComparable(node, item));
+    const hasNull = ticks.some((tick) => tick === null);
+    const held = ticks.filter((tick) => tick !== null && !(tick instanceof BetweenTicks));
+    return sqlInClause(col, hasNull, held.map(cast));
   }
   const tick = parseFilterComparable(node, value);
-  if (!(tick instanceof BetweenTicks)) return `${col} ${SQL_OPS[op]} ${literal(tick)}`;
+  if (!(tick instanceof BetweenTicks)) {
+    if (tick === null) return op === 'eq' ? `${col} IS NULL` : op === 'ne' ? `${col} IS NOT NULL` : '1 = 0';
+    return op === 'ne' ? sqlNeClause(col, cast(tick)) : `${col} ${SQL_OPS[op]} ${cast(tick)}`;
+  }
   // No row holds a value finer than the column's unit.
   if (op === 'eq') return '1 = 0';
-  if (op === 'ne') return `${col} IS NOT NULL`;
-  return `${col} ${op.startsWith('lt') ? '<=' : '>'} ${literal(tick.after)}`;
+  if (op === 'ne') return '1 = 1';
+  return `${col} ${op.startsWith('lt') ? '<=' : '>'} ${cast(tick.after)}`;
 }
 
 /**
@@ -368,8 +402,8 @@ function buildLocalStructuredReadSql(options: {
   const whereClauses: string[] = [];
   for (const flt of options.filters ?? []) {
     const col = quoteSqlIdent(flt.column);
-    if (flt.value === null && (flt.op === 'eq' || flt.op === 'ne')) {
-      whereClauses.push(flt.op === 'eq' ? `${col} IS NULL` : `${col} IS NOT NULL`);
+    if (flt.value === null && flt.op !== 'in') {
+      whereClauses.push(flt.op === 'eq' ? `${col} IS NULL` : flt.op === 'ne' ? `${col} IS NOT NULL` : '1 = 0');
       continue;
     }
     const typed = typedSql(col, flt, options.schema?.children.find(({ element }) => element.name === flt.column));
@@ -379,14 +413,12 @@ function buildLocalStructuredReadSql(options: {
     }
     if (flt.op === 'in') {
       const vals = Array.isArray(flt.value) ? flt.value : [];
-      if (vals.length === 0) {
-        whereClauses.push('1 = 0');
-      } else {
-        whereClauses.push(`${col} IN (${vals.map(toSqlLiteral).join(', ')})`);
-      }
+      const hasNull = vals.some((v) => v === null);
+      const nonNull = vals.filter((v) => v !== null).map(toSqlLiteral);
+      whereClauses.push(sqlInClause(col, hasNull, nonNull));
       continue;
     }
-    whereClauses.push(`${col} ${SQL_OPS[flt.op]} ${toSqlLiteral(flt.value)}`);
+    whereClauses.push(flt.op === 'ne' ? sqlNeClause(col, toSqlLiteral(flt.value)) : `${col} ${SQL_OPS[flt.op]} ${toSqlLiteral(flt.value)}`);
   }
   const whereSql = whereClauses.length > 0 ? ` WHERE ${whereClauses.join(' AND ')}` : '';
   const orderParts = (options.sort ?? []).map((key) =>

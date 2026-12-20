@@ -5244,6 +5244,151 @@ def test_external_bridge_row_meaning_derivations_read_presets_and_peer_imports(t
     assert cli_cat["imports"]["peer"]["lockSha256"] == peer_lock_sha
 
 
+def test_external_generation_honors_input_ports_and_forwards_identities(tmp_path: Path) -> None:
+    src_contract = {
+        "apiVersion": "v3.2.0",
+        "kind": "DataContract",
+        "id": "urn:test:contract:raw-in",
+        "version": "1.0.0",
+        "status": "active",
+        "name": "raw_in",
+        "schema": [{
+            "name": "raw_in",
+            "logicalType": "object",
+            "properties": [
+                {"name": "id", "logicalType": "string", "physicalType": "string", "primaryKey": True, "primaryKeyPosition": 1, "required": True},
+            ],
+        }],
+    }
+    orgs_contract = {
+        "apiVersion": "v3.2.0",
+        "kind": "DataContract",
+        "id": "urn:test:contract:orgs-out",
+        "version": "1.0.0",
+        "status": "active",
+        "name": "orgs_out",
+        "schema": [{
+            "name": "orgs_out",
+            "logicalType": "object",
+            "properties": [
+                {"name": "org_pk", "logicalType": "string", "physicalType": "string", "primaryKey": True, "primaryKeyPosition": 1, "required": True},
+                {"name": "ein", "logicalType": "string", "physicalType": "string", "required": True},
+            ],
+        }],
+    }
+    grants_contract = {
+        "apiVersion": "v3.2.0",
+        "kind": "DataContract",
+        "id": "urn:test:contract:grants-out",
+        "version": "1.0.0",
+        "status": "active",
+        "name": "grants_out",
+        "schema": [{
+            "name": "grants_out",
+            "logicalType": "object",
+            "properties": [
+                {"name": "grant_id", "logicalType": "string", "physicalType": "string", "primaryKey": True, "primaryKeyPosition": 1, "required": True},
+                {"name": "funder_ein", "logicalType": "string", "physicalType": "string", "required": True},
+            ],
+        }],
+    }
+
+    r2_dir = tmp_path / "r2"
+    r2_dir.mkdir()
+    table_specs = []
+    for name, contract, tbl in (
+        ("raw_in", src_contract, pa.table({"id": ["r1"]})),
+        ("orgs_out", orgs_contract, pa.table({"org_pk": ["o1"], "ein": ["12-3456789"]})),
+        ("grants_out", grants_contract, pa.table({"grant_id": ["g1"], "funder_ein": ["12-3456789"]})),
+    ):
+        pq_path = tmp_path / f"{name}.parquet"
+        pq.write_table(tbl, pq_path)
+        raw_bytes = pq_path.read_bytes()
+        r2_key = f"main/{name}.parquet"
+        LocalFilesystemStorageAdapter(r2_dir).put_bytes(r2_key, raw_bytes)
+        table_specs.append({
+            "table_name": name,
+            "contract": contract,
+            "members": [{
+                "remote_key": r2_key,
+                "url": f"https://cdn.example.com/{r2_key}",
+                "sha256": hashlib.sha256(raw_bytes).hexdigest(),
+                "size": len(raw_bytes),
+                "rows": tbl.num_rows,
+            }],
+        })
+
+    descriptor = {
+        "dataset": "mixed-ports-identities",
+        "catalog_id": "urn:ddk:catalog:mixed-ports",
+        "project_id": "urn:ddk:project:mixed-ports",
+        "version": "1.0.0",
+        "base_url": "https://cdn.example.com",
+        "observed_at": "2026-12-20T00:00:00Z",
+        "product": {
+            "apiVersion": "v1.1.0",
+            "kind": "DataProduct",
+            "id": "urn:ddk:product:mixed-ports",
+            "version": "1.0.0",
+            "name": "mixed-ports",
+            "status": "active",
+            "inputPorts": [
+                {"name": "upstream_feed"},
+                {"name": "raw_in", "version": "1.0.0", "contractId": "urn:test:contract:raw-in"},
+            ],
+            "outputPorts": [
+                {"name": "orgs_out", "version": "1.0.0", "contractId": "urn:test:contract:orgs-out"},
+                {"name": "grants_out", "version": "1.0.0", "contractId": "urn:test:contract:grants-out"},
+            ],
+        },
+        "identities": [
+            {
+                "dataset": "orgs_out",
+                "kind": "key",
+                "scope": "dataset_version",
+                "meaning": "Employer identification number alternate unique key.",
+                "fields": [{"path": [{"field": "ein"}], "physicalType": "string", "virtual": False}],
+            },
+        ],
+        "relationships": [
+            {
+                "id": "urn:ddk:rel:grant-to-org-ein",
+                "match": "equal",
+                "cardinality": "many_to_one",
+                "scope": "same_release",
+                "resolution": "unresolved_allowed",
+                "nulls": "skip",
+                "meaning": "Links each grant to its funder organization via EIN.",
+                "source": {"dataset": "grants-out", "paths": [[{"field": "funder_ein"}]]},
+                "target": {"dataset": "orgs-out", "paths": [[{"field": "ein"}]]},
+            },
+        ],
+        "tables": table_specs,
+    }
+
+    bundle = build_external_generation_bundle(
+        destination=RemoteDestination(owned_prefix="s3://test-bkt/main", properties={"public_base_url": "https://cdn.example.com"}),
+        descriptor=descriptor,
+        output_dir=tmp_path / "out",
+        storage=LocalFilesystemStorageAdapter(r2_dir),
+        audience="public",
+    )
+    catalog_doc = json.loads((bundle.catalog_dir / "catalog.ddk.json").read_text(encoding="utf-8"))
+    prod_alias = catalog_doc["products"][0]["alias"]
+    assert [(p["product"], p["direction"], p["port"], p["version"], p["dataset"]) for p in catalog_doc["products"][0]["ports"]] == [
+        (prod_alias, "input", "raw_in", "1.0.0", "raw-in"),
+        (prod_alias, "output", "orgs_out", "1.0.0", "orgs-out"),
+        (prod_alias, "output", "grants_out", "1.0.0", "grants-out"),
+    ]
+    assert any(
+        ident["dataset"] == "orgs-out"
+        and ident["fields"] == [{"path": [{"field": "ein"}], "physicalType": "string", "virtual": False}]
+        for ident in catalog_doc["identities"]
+    )
+    assert len(catalog_doc["relationships"]) == 1
+
+
+
 
 
 

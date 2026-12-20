@@ -226,10 +226,16 @@ def _same_value(value, expected):
     elif kind == "date" or isinstance(value, date):
         kind = pa.date32()
     elif isinstance(value, dict) and set(value) == {"$number"} and isinstance(expected, (int, float, Decimal)):
-        return Decimal(value["$number"]) == Decimal(str(expected))
+        try:
+            return Decimal(value["$number"]) == Decimal(str(expected))
+        except (InvalidOperation, ValueError):
+            return False
     else:
         return value == expected
-    return _coerce_comparable(value, kind) == _coerce_comparable(expected, kind)
+    try:
+        return _coerce_comparable(value, kind) == _coerce_comparable(expected, kind)
+    except (CatalogError, InvalidOperation, ValueError):
+        return False
 
 
 def relationship_keys(row, paths, *, when=None):
@@ -964,8 +970,10 @@ def _timestamp_ticks(val, unit):
     """
     fraction = None
     if not isinstance(val, datetime):
-        head, _, rest = str(val).strip().replace(",", ".").partition(".")  # datetime drops digits past the sixth
+        head, dot, rest = str(val).strip().replace(",", ".").partition(".")  # datetime drops digits past the sixth
         fraction = re.match(r"\d*", rest).group()
+        if dot and not fraction:
+            raise CatalogError("CATALOG-INVALID-FILTER", f"Invalid timestamp literal: {val!r}")
         val = datetime.fromisoformat(head + rest[len(fraction):])
     if val.tzinfo is None:
         val = val.replace(tzinfo=timezone.utc)

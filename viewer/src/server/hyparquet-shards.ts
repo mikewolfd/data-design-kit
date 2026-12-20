@@ -7,7 +7,7 @@ import {
   isExactNumber,
   validNumber,
 } from '../domain/exact';
-import { dateText, exactDateDays, timestampTick } from '../domain/temporal';
+import { dateText, exactDateDays, parseIsoDateDays, timestampTick } from '../domain/temporal';
 import type { FieldPath } from '../domain/types';
 import {
   parquetMetadata,
@@ -95,6 +95,11 @@ export interface RemoteReadTelemetry {
 export interface RemoteReadOptions extends CatalogReadOptions {
   shards: readonly RemoteParquetShardInput[];
   objectStore?: ObjectByteStorePort;
+  preopened?: {
+    session: RangeReaderSession;
+    opened: { footer: CachedParquetFooter; tailBuf?: Uint8Array };
+  };
+  budget?: SharedReadBudget;
   columns?: readonly string[];
   disclosedColumns?: readonly string[];
   allowedPaths?: readonly FieldPath[];
@@ -463,9 +468,9 @@ export function parseFilterComparable(node: SchemaTree | undefined, rawVal: unkn
     const integral = exactDateDays(val) ?? exactToIntegralBigInt(val);
     if (integral !== undefined) return integral;
     const text = String(val).trim();
-    const ms = Date.parse(`${text}T00:00:00Z`);
-    if (!Number.isFinite(ms)) fail('invalid_parameters', `Invalid date filter value for ${el.name}.`, 400);
-    return BigInt(Math.trunc(ms / 86_400_000));
+    const days = parseIsoDateDays(text);
+    if (days === undefined) fail('invalid_parameters', `Invalid date filter value for ${el.name}.`, 400);
+    return BigInt(days);
   }
   const tsUnit = timestampUnit(el);
   if (tsUnit) {
@@ -473,7 +478,11 @@ export function parseFilterComparable(node: SchemaTree | undefined, rawVal: unkn
     if (integral !== undefined) return integral;
     const at = timestampTick(val, tsUnit);
     if (at) return at.exact ? at.tick : new BetweenTicks(at.tick);
-    const ms = Date.parse(String(val).trim());
+    const text = String(val).trim();
+    if (/^\d{4}-\d{2}-\d{2}/.test(text)) {
+      fail('invalid_parameters', `Invalid timestamp filter value for ${el.name}.`, 400);
+    }
+    const ms = Date.parse(text);
     if (!Number.isFinite(ms)) fail('invalid_parameters', `Invalid timestamp filter value for ${el.name}.`, 400);
     if (tsUnit === 'ms') return BigInt(ms);
     if (tsUnit === 'us') return BigInt(ms) * 1000n;
@@ -820,6 +829,34 @@ function fileVersionMismatch(): never {
   fail('file_version_mismatch', 'The live file changed. Reopen the table from the first page.', 409);
 }
 
+/** Atomic request and byte counter shared across concurrent range sessions. */
+export class SharedReadBudget {
+  rangeRequests = 0;
+  bytesFetched = 0;
+  pendingBytes = 0;
+
+  constructor(
+    public readonly maxRequests: number,
+    public readonly maxBytesFetched: number,
+  ) {}
+
+  tryAcquire(nextBytes: number, fileLabel: string): void {
+    if (this.rangeRequests >= this.maxRequests) {
+      throw new ViewerError('remote_budget', `${fileLabel} Range request limit reached.`, 409);
+    }
+    if (this.bytesFetched + this.pendingBytes + nextBytes > this.maxBytesFetched) {
+      throw new ViewerError('remote_budget', `${fileLabel} byte fetch limit reached.`, 413);
+    }
+    this.rangeRequests++;
+    this.pendingBytes += nextBytes;
+  }
+
+  release(asked: number, got: number): void {
+    this.pendingBytes -= asked;
+    this.bytesFetched += got;
+  }
+}
+
 /** What both kinds of file share: a budget, its counters, and the spans already read. */
 abstract class RangeSession implements RangeReaderSession {
   private spans: { start: number; endExcl: number; buf: Uint8Array }[] = [];
@@ -836,10 +873,26 @@ abstract class RangeSession implements RangeReaderSession {
     protected maxBytesFetched: number,
     protected readonly deadline: number,
     protected readonly signal?: AbortSignal,
+    private readonly budget?: SharedReadBudget,
   ) {}
 
   protected abstract findSize(): Promise<number>;
   protected abstract fetchSpan(start: number, endExcl: number): Promise<Uint8Array>;
+
+  protected async withTimeout<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const ctrl = new AbortController();
+    // Covers headers and body so a stalling upstream stops at the read deadline.
+    const timer = setTimeout(
+      () => ctrl.abort(new ViewerError('read_interrupted', `${this.kind} HTTP Range timed out.`, 408)),
+      Math.max(50, this.deadline - Date.now()),
+    );
+    const signal = this.signal ? AbortSignal.any([this.signal, ctrl.signal]) : ctrl.signal;
+    try {
+      return await run(signal);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 
   /** Read the end of the file. A session opened early already knows the size and holds these bytes. */
   async initTail(): Promise<{ tailBuf: Uint8Array; tailStart: number }> {
@@ -857,6 +910,7 @@ abstract class RangeSession implements RangeReaderSession {
     if (Date.now() >= this.deadline) {
       throw new ViewerError('read_interrupted', `${this.kind} read exceeded deadline.`, 408);
     }
+    if (this.budget) return;
     if (this.rangeRequests >= this.maxRequests) {
       throw new ViewerError('remote_budget', `${file} Range request limit reached.`, 409);
     }
@@ -868,6 +922,10 @@ abstract class RangeSession implements RangeReaderSession {
   /** Make one request within the budget and count it. */
   protected async request<T>(asked: number, run: () => Promise<T>): Promise<T> {
     this.checkLimits(asked);
+    if (this.budget) {
+      const file = this.kind === 'Remote' ? 'Remote Parquet' : this.kind;
+      this.budget.tryAcquire(asked, file);
+    }
     const made = { asked, got: 0 };
     this.requests.push(made);
     this.rangeRequests++;
@@ -879,6 +937,7 @@ abstract class RangeSession implements RangeReaderSession {
       return answer;
     } finally {
       this.pendingBytes -= asked;
+      this.budget?.release(asked, made.got);
     }
   }
 
@@ -887,8 +946,8 @@ abstract class RangeSession implements RangeReaderSession {
    * counted now, in order, so the read stops exactly where it would have without them.
    */
   begin(requestsLeft: number, bytesLeft: number): void {
-    this.maxRequests = Math.max(1, requestsLeft);
-    this.maxBytesFetched = Math.max(1, bytesLeft);
+    this.maxRequests = Math.max(0, requestsLeft);
+    this.maxBytesFetched = Math.max(0, bytesLeft);
     this.rangeRequests = 0;
     this.bytesFetched = 0;
     for (const { asked, got } of this.requests) {
@@ -947,8 +1006,9 @@ class HttpRangeSession extends RangeSession {
     private readonly liveFile?: CatalogReadOptions['liveFile'],
     /** Require a strong ETag on the first response, then If-Match on every later one. */
     private readonly strongEtag = liveFile !== undefined,
+    budget?: SharedReadBudget,
   ) {
-    super('Remote', maxRequests, maxBytesFetched, deadline, signal);
+    super('Remote', maxRequests, maxBytesFetched, deadline, signal, budget);
     validateRemoteParquetUrl(url, allowInsecureHttp);
     if (expectedEtag && expectedEtag.trim()) {
       this.pinnedEtagNorm = normalizeEtag(expectedEtag);
@@ -996,20 +1056,10 @@ class HttpRangeSession extends RangeSession {
   }
 
   protected async fetchSpan(start: number, endExcl: number): Promise<Uint8Array> {
-    const ctrl = new AbortController();
-    // Covers the body too, which can stall after the headers arrive.
-    const timer = setTimeout(
-      () => ctrl.abort(new ViewerError('read_interrupted', 'Remote HTTP Range timed out.', 408)),
-      Math.max(50, this.deadline - Date.now()),
-    );
-    try {
-      return await this.fetchRange(start, endExcl - 1, ctrl.signal);
-    } finally {
-      clearTimeout(timer);
-    }
+    return this.withTimeout((signal) => this.fetchRange(start, endExcl - 1, signal));
   }
 
-  private async fetchRange(start: number, endIncl: number, timeout: AbortSignal): Promise<Uint8Array> {
+  private async fetchRange(start: number, endIncl: number, signal: AbortSignal): Promise<Uint8Array> {
     let resp: Response;
     const headers: Record<string, string> = {
       Range: `bytes=${start}-${endIncl}`,
@@ -1024,7 +1074,7 @@ class HttpRangeSession extends RangeSession {
         method: 'GET',
         headers,
         redirect: 'manual',
-        signal: this.signal ? AbortSignal.any([this.signal, timeout]) : timeout,
+        signal,
       });
     } catch (err: any) {
       if (err instanceof ViewerError) throw err;
@@ -1079,14 +1129,15 @@ class HttpRangeSession extends RangeSession {
         ...(this.liveFile ? { 'Accept-Encoding': 'identity' } : {}),
       };
       if (this.ifMatchHeader) headHeaders['If-Match'] = this.ifMatchHeader;
-      const resp = await this.request(0, () => fetch(this.url, {
+      const resp = await this.request(0, () => this.withTimeout((signal) => fetch(this.url, {
         method: 'HEAD',
         headers: headHeaders,
         redirect: 'manual',
-        signal: this.signal,
+        signal,
       }).catch((err: any) => {
+        if (err instanceof ViewerError) throw err;
         throw new ViewerError('read_interrupted', `Remote HEAD interrupted: ${err?.message ?? err}`, 502);
-      }));
+      })));
       if (resp.status >= 300 && resp.status < 400) {
         throw new ViewerError('remote_incomplete', 'Remote Parquet redirects are refused.', 409);
       }
@@ -1128,8 +1179,9 @@ class ObjectStoreRangeSession extends RangeSession {
     maxBytesFetched: number,
     deadline: number,
     signal?: AbortSignal,
+    budget?: SharedReadBudget,
   ) {
-    super('Object-store', maxRequests, maxBytesFetched, deadline, signal);
+    super('Object-store', maxRequests, maxBytesFetched, deadline, signal, budget);
     if (expectedEtag && expectedEtag.trim()) {
       this.ifMatchRaw = expectedEtag;
       this.etag = normalizeEtag(expectedEtag);
@@ -1139,7 +1191,7 @@ class ObjectStoreRangeSession extends RangeSession {
   protected async findSize(): Promise<number> {
     let total = this.expectedByteSize;
     if (total === undefined || !this.ifMatchRaw) {
-      const meta = await this.request(0, () => this.store.head(this.key));
+      const meta = await this.request(0, () => this.withTimeout((signal) => this.store.head(this.key, signal)));
       if (meta.etag) {
         const observed = normalizeEtag(meta.etag);
         if (this.etag && observed !== this.etag) {
@@ -1162,16 +1214,16 @@ class ObjectStoreRangeSession extends RangeSession {
 
   protected async fetchSpan(start: number, endExcl: number): Promise<Uint8Array> {
     try {
-      return await this.store.getBytes(this.key, {
+      return await this.withTimeout((signal) => this.store.getBytes(this.key, {
         offset: start,
         length: endExcl - start,
         ifMatch: this.ifMatchRaw,
-        signal: this.signal,
-      });
+        signal,
+      }));
     } catch (error) {
-      // A store throws the signal's own reason, such as a TimeoutError.
-      if (this.signal?.aborted && !(error instanceof ViewerError))
+      if (!(error instanceof ViewerError) && this.signal?.aborted) {
         throw new ViewerError('read_interrupted', 'Object-store read was interrupted.', 408);
+      }
       throw error;
     }
   }
@@ -1188,6 +1240,7 @@ export interface CachedParquetFooter {
   footerLen: number;
   footerSha256: string;
   footerTrailerSha256: string;
+  fileSha256?: string;
   fileSize: number;
   etag: string;
 }
@@ -1239,9 +1292,18 @@ export function setCachedParquetFooter(
     if (parquetFooterCache.size < MAX_PARQUET_FOOTER_CACHE_ENTRIES && bytes <= MAX_PARQUET_FOOTER_CACHE_BYTES) break;
     parquetFooterCache.delete(oldest);
     bytes -= cached.footerLen;
+    const evictedUrl = oldest.slice(0, oldest.indexOf('\0'));
+    const latest = latestEtagByUrl.get(evictedUrl);
+    if (latest?.etag === cached.etag && latest.byteSize === cached.fileSize) {
+      latestEtagByUrl.delete(evictedUrl);
+    }
   }
   parquetFooterCache.set(key, entry);
+  latestEtagByUrl.delete(url);
   latestEtagByUrl.set(url, { etag, byteSize });
+  while (latestEtagByUrl.size > MAX_PARQUET_FOOTER_CACHE_ENTRIES) {
+    latestEtagByUrl.delete(latestEtagByUrl.keys().next().value!);
+  }
 }
 
 function verifyFooterPin(
@@ -1452,21 +1514,22 @@ export function checkRequestedColumns(options: RemoteReadOptions): void {
 /** Start one file's session with what is left of the whole read's budget. */
 export function shardSession(
   shard: RemoteParquetShardInput,
-  options: Pick<RemoteReadOptions, 'objectStore' | 'deadline' | 'signal' | 'allowInsecureHttp' | 'liveFile'>,
+  options: Pick<RemoteReadOptions, 'objectStore' | 'deadline' | 'signal' | 'allowInsecureHttp' | 'liveFile' | 'budget'>,
   requestsLeft: number,
   bytesLeft: number,
 ): RangeReaderSession {
   const byteSize = shard.liveExternal ? undefined : shard.byteSize;
   const etag = shard.liveExternal ? undefined : shard.etag;
-  const maxRequests = Math.max(1, requestsLeft);
-  const maxBytes = Math.max(1, bytesLeft);
+  const maxRequests = Math.max(0, requestsLeft);
+  const maxBytes = Math.max(0, bytesLeft);
   return shard.objectKey && options.objectStore
     ? new ObjectStoreRangeSession(
         options.objectStore, shard.objectKey, byteSize, etag, maxRequests, maxBytes, options.deadline, options.signal,
+        options.budget,
       )
     : new HttpRangeSession(
         shard.url, byteSize, etag, maxRequests, maxBytes, options.deadline, options.signal,
-        options.allowInsecureHttp ?? false, options.liveFile, shard.strongEtag,
+        options.allowInsecureHttp ?? false, options.liveFile, shard.strongEtag, options.budget,
       );
 }
 
@@ -1552,6 +1615,7 @@ export async function openShard(
   telemetry: RemoteReadTelemetry,
 ): Promise<{ footer: CachedParquetFooter; tailBuf?: Uint8Array }> {
   const expectedFooterSha256 = shard.liveExternal ? undefined : shard.footerSha256;
+  const expectedFileSha256 = shard.liveExternal ? undefined : shard.sha256?.trim().toLowerCase();
   const cacheLookupKey = footerCacheUrl(shard);
   let tailBuf: Uint8Array | undefined;
   let footer: CachedParquetFooter | undefined;
@@ -1561,6 +1625,12 @@ export async function openShard(
     footer = session.etag ? getCachedParquetFooter(cacheLookupKey, session.etag, session.fileSize) : undefined;
   } else {
     footer = cachedShardFooter(shard);
+  }
+  if (footer && expectedFileSha256 && footer.fileSize <= 65536) {
+    if (footer.fileSha256 && footer.fileSha256 !== expectedFileSha256) {
+      fail('integrity_mismatch', 'Remote Parquet SHA-256 disagrees with catalog pin.', 409);
+    }
+    if (!footer.fileSha256) footer = undefined;
   }
 
   const opened = (footer: CachedParquetFooter) => {
@@ -1577,6 +1647,14 @@ export async function openShard(
   }
   if (!tailBuf) {
     ({ tailBuf } = await session.initTail());
+  }
+  let fileSha256: string | undefined;
+  if (expectedFileSha256 && session.fileSize <= 65536) {
+    // Small files fit completely inside the 64 KiB tail preload, so verify full SHA-256 at zero extra I/O cost.
+    fileSha256 = await sha256HexWeb(tailBuf);
+    if (fileSha256 !== expectedFileSha256) {
+      fail('integrity_mismatch', 'Remote Parquet SHA-256 disagrees with catalog pin.', 409);
+    }
   }
   if (asciiDecoder.decode(tailBuf.subarray(tailBuf.length - 4)) !== 'PAR1') {
     throw new ViewerError('remote_incomplete', 'Remote file is missing Parquet PAR1 trailer.', 409);
@@ -1600,7 +1678,10 @@ export async function openShard(
 
   // Another lookup may have parsed this footer while its bytes arrived. Keep one copy.
   const parsed = getCachedParquetFooter(cacheLookupKey, session.etag, session.fileSize);
-  if (parsed?.footerSha256 === footerOnlySha) return opened(parsed);
+  if (parsed?.footerSha256 === footerOnlySha) {
+    if (fileSha256 && !parsed.fileSha256) parsed.fileSha256 = fileSha256;
+    return opened(parsed);
+  }
   const metadata = parquetMetadata(footerAndTrailer, { parsers: EXACT_PARQUET_PARSERS });
   const rawMetadata = buildLosslessReadMetadata(metadata);
   const schemaTree = parquetSchema(metadata);
@@ -1613,6 +1694,7 @@ export async function openShard(
     footerLen,
     footerSha256: footerOnlySha,
     footerTrailerSha256: footerTrailerSha,
+    ...(fileSha256 ? { fileSha256 } : {}),
     fileSize: session.fileSize,
     etag: session.etag,
   };
@@ -1705,15 +1787,16 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
     for (let shardIdx = 0; shardIdx < options.shards.length; shardIdx++) {
       const shard = options.shards[shardIdx]!;
       const [requestsLeft, bytesLeft] = [maxReq - telemetry.rangeRequests, maxBytes - telemetry.bytesFetched];
+      const preopened = shardIdx === 0 ? options.preopened : undefined;
       // A sorted read or a point lookup needs every file. Other filters may fill the page from the
       // first file, and a plain page knows from each footer whether it needs the next.
-      if (sortedMode || options.pointLookup || (filters.length > 0 && shardIdx > 0))
+      if (!preopened && (sortedMode || options.pointLookup || (filters.length > 0 && shardIdx > 0)))
         ahead.start(shardIdx, requestsLeft, bytesLeft);
-      const early = await ahead.take(shardIdx);
-      const session = early ?? shardSession(shard, options, requestsLeft, bytesLeft);
+      const early = preopened ? undefined : await ahead.take(shardIdx);
+      const session = preopened?.session ?? early ?? shardSession(shard, options, requestsLeft, bytesLeft);
       activeSession = session;
       early?.begin(requestsLeft, bytesLeft);
-      const opened = await openShard(session, shard, telemetry);
+      const opened = preopened?.opened ?? await openShard(session, shard, telemetry);
       if (shard.liveExternal) fileVersion = session.fileVersion;
       const { footer: cachedFooter, tailBuf } = opened;
       const { metadata, rawMetadata, rawSchemaTree } = cachedFooter;

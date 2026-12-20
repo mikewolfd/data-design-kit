@@ -192,10 +192,26 @@ export class CloudflareR2ObjectStore implements ObjectByteStorePort {
     return k;
   }
 
-  async head(key: string): Promise<{ etag?: string; size?: number; contentType?: string }> {
+  objectKeyForUrl(rawUrl: string): string | undefined {
+    if (!this.options.publicBaseUrl) return undefined;
+    try {
+      const base = new URL(this.options.publicBaseUrl.replace(/\/+$/, '') + '/');
+      const target = new URL(rawUrl);
+      if (target.search || target.hash || target.origin !== base.origin) return undefined;
+      if (!target.pathname.startsWith(base.pathname)) return undefined;
+      const rel = decodeURIComponent(target.pathname.slice(base.pathname.length));
+      return this.cleanKey(rel);
+    } catch {
+      return undefined;
+    }
+  }
+
+  async head(key: string, signal?: AbortSignal): Promise<{ etag?: string; size?: number; contentType?: string }> {
+    signal?.throwIfAborted();
     const clean = this.cleanKey(key);
     if (this.options.bucket) {
       const res = await this.options.bucket.head(clean);
+      signal?.throwIfAborted();
       if (!res) throw new EdgeViewerError('object_missing', `R2 object not found: ${clean}`, 404);
       return {
         etag: res.etag,
@@ -212,6 +228,7 @@ export class CloudflareR2ObjectStore implements ObjectByteStorePort {
       method: 'HEAD',
       headers: { 'user-agent': DDK_VIEWER_USER_AGENT },
       redirect: 'manual',
+      ...(signal ? { signal } : {}),
     });
     if (resp.status === 404) throw new EdgeViewerError('object_missing', `R2 object not found: ${clean}`, 404);
     if (!resp.ok) throw new EdgeViewerError('storage_error', `R2 HEAD failed (${resp.status})`, 502);

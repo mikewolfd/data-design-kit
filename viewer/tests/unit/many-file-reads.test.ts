@@ -173,29 +173,23 @@ test('a page filled early cancels the files behind it and reports them apart', a
 
 test('request and byte limits stop a read where they would in turn', async (t) => {
   serve(t);
-  // Each file takes two requests. A file always gets one, so a limit can be passed by that one.
+  // Each file takes two requests; zero-budget files fail before issuing any HTTP/R2 request.
   for (let maxRequests = 1; maxRequests <= 2 * FILES + 1; maxRequests++) {
     const found = await read({ filters: [eq('wide', 'q')], maxRequests });
-    const made = maxRequests >= 2 * FILES ? 2 * FILES : maxRequests + 1 - (maxRequests % 2);
+    const made = Math.min(maxRequests, 2 * FILES);
     assert.deepEqual(
       [found.outcome, found.errorCode, found.telemetry.rangeRequests, found.telemetry.shardsRead],
       maxRequests >= 2 * FILES
         ? ['exhausted_empty', undefined, made, FILES]
-        : ['incomplete', 'remote_budget', made, (made + 1) / 2],
+        : ['incomplete', 'remote_budget', made, Math.ceil(made / 2)],
       `${maxRequests} requests`,
     );
   }
-  // Files opened ahead are held to what a busy file before them leaves. Each takes two requests here.
+  // Files opened ahead are held strictly to what a busy file before them leaves.
   const busy = { columns: ['key'], filters: [eq('key', 'q')] };
   const alone = (await read({ shards: shardsOf(['busy']), ...busy })).telemetry.rangeRequests;
   assert.ok(alone > 10);
-  for (const [spare, made] of [
-    [0, 1],
-    [1, 1],
-    [2, 3],
-    [3, 3],
-    [4, 4],
-  ] as const) {
+  for (const spare of [0, 1, 2, 3, 4] as const) {
     const used = 2 + alone;
     const found = await read({
       shards: shardsOf(['medium0', 'busy', 'medium1', 'medium2']),
@@ -204,7 +198,7 @@ test('request and byte limits stop a read where they would in turn', async (t) =
     });
     assert.deepEqual(
       [found.outcome, found.telemetry.rangeRequests],
-      [spare < 4 ? 'incomplete' : 'exhausted_empty', used + made],
+      [spare < 4 ? 'incomplete' : 'exhausted_empty', used + spare],
       `${spare} to spare`,
     );
   }

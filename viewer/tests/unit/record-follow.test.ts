@@ -290,6 +290,7 @@ async function mount(
   if (reader === 'edge with a key index' || (apart && index)) {
     catalog.extensions[KEY_INDEX_EXT] = { schemaVersion: 1, indexes: [{
       dataset: ends[1]!.alias, columns: keys.map(([, field]) => field), url: `${BASE}${n}-index.parquet`,
+      sha256: sha256(file(`${n}-index.parquet`)),
       byteSize: file(`${n}-index.parquet`).length, rows: Object.values(target)[0]!.length - 1,
     }] };
   }

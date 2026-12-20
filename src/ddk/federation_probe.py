@@ -3,11 +3,13 @@
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache
-from pathlib import Path
+import os
+from pathlib import Path, PurePosixPath
+import shutil
 from tempfile import TemporaryDirectory
 from threading import Lock
 import time
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from .catalog_access import TransientReadError, _strong_etags_match
 from .catalog_query import compute_parquet_footer_sha256
@@ -35,10 +37,11 @@ def _sources(graph, sides, profile):
     """List each file once, with every pin any catalog gives it and the columns to fetch."""
     allowed = {_origin(v["current"]) for v in profile["catalogs"].values()}
     allowed.update(_origin(url) for url in profile.get("parquetOrigins", []))
-    sources, columns = {}, {}
+    sources, wanted, required, hive_keys = {}, {}, {}, {}
     for side in sides:
         node = graph["nodes"][side["node"]]
         fields = {*side["fields"], *(test["field"] for test in _clauses(side.get("when", {"all": []})))}
+        node_hive = set(node.get("hiveTypes", ()))
         for obj in node.get("members", [node]):
             url = obj.get("path") or obj["location"]
             _require(_origin(url) in allowed, f"Unregistered Parquet origin for {url}")
@@ -51,12 +54,13 @@ def _sources(graph, sides, profile):
                 known = pins.setdefault(pin, obj[pin])
                 _require(known == obj[pin] or (pin == "etag" and _strong_etags_match(known, obj[pin])),
                          f"Inconsistent {pin} for {url}")
-            # A partition column that exists only in the path needs no bytes.
-            columns.setdefault(url, set()).update(fields - node.get("hiveTypes", {}).keys())
-    return sources, columns
+            wanted.setdefault(url, set()).update(fields)
+            required.setdefault(url, set()).update(fields - node_hive)
+            hive_keys.setdefault(url, set()).update(node_hive)
+    return sources, wanted, required, hive_keys
 
 
-def _project(files, source, columns, path, plan, limits):
+def _project(files, source, wanted, required, hive_keys, path, plan, limits):
     """Copy only these columns into a small local file, and report which pins the read compared."""
     import pyarrow as pa
     import pyarrow.parquet as pq
@@ -71,8 +75,12 @@ def _project(files, source, columns, path, plan, limits):
             reader.seek(0)
         parquet = pq.ParquetFile(reader, page_checksum_verification=True)
         meta = parquet.metadata
+        physical = set(parquet.schema_arrow.names)
+        missing = required - physical
+        _require(not missing, f"Missing key columns {sorted(missing)} in {url}")
+        # Physical Parquet columns take precedence over Hive path partition values.
+        columns = wanted & physical
         schema = pa.schema([field for field in parquet.schema_arrow if field.name in columns])
-        _require(set(schema.names) == columns, f"Missing key columns {sorted(columns - set(schema.names))} in {url}")
         positions = [i for i in range(meta.num_columns) if meta.schema.column(i).path.split(".")[0] in columns]
         plan(url, [meta.row_group(g).column(i).total_compressed_size
                    for g in range(meta.num_row_groups) for i in positions])
@@ -85,11 +93,58 @@ def _project(files, source, columns, path, plan, limits):
         else:  # Every column comes from the path. Keep the row count.
             pq.write_table(pa.table({"rows": pa.nulls(meta.num_rows, pa.int8())}), path)
         checked = sorted(pin for pin in _PINS & source.keys() if pin != "sha256" or whole)
-        return {"etag": reader.head_etag, "byteSize": reader.size, "checked": checked}
+        return {
+            "etag": reader.head_etag,
+            "byteSize": reader.size,
+            "checked": checked,
+            "physicalHive": sorted(columns & hive_keys),
+        }
+
+
+def _strip_hive_segments(rel_path: str | PurePosixPath, physical_cols: set[str]) -> PurePosixPath:
+    posix = PurePosixPath(rel_path)
+    parts = [
+        part for part in posix.parts[:-1]
+        if "=" not in unquote(part) or unquote(part).split("=", 1)[0] not in physical_cols
+    ]
+    return PurePosixPath(*parts, posix.parts[-1])
+
+
+def _node_parquet_expr(node, paths, seen, clean_root: Path, node_idx: int):
+    hive = node.get("hiveTypes", {})
+    if not hive or "members" not in node:
+        return _parquet(node, lambda url: str(paths[url]))
+    members = node["members"]
+    overridden = [set(seen[m["path"]].get("physicalHive", ())) & hive.keys() for m in members]
+    if not any(overridden):
+        return _parquet(node, lambda url: str(paths[url]))
+
+    groups: dict[tuple[tuple[str, str], ...], list[str]] = {}
+    for m_idx, (member, cols) in enumerate(zip(members, overridden)):
+        url = member["path"]
+        local = paths[url]
+        if cols:
+            rel = _safe_rel_path(urlsplit(url).path[1:])
+            clean_path = clean_root / f"{node_idx}-{m_idx}" / _strip_hive_segments(rel, cols)
+            clean_path.parent.mkdir(parents=True, exist_ok=True)
+            if not clean_path.exists():
+                try:
+                    os.link(local, clean_path)
+                except OSError:
+                    shutil.copy2(local, clean_path)
+            local = clean_path
+        eff_hive = tuple(sorted((k, v) for k, v in hive.items() if k not in cols))
+        groups.setdefault(eff_hive, []).append(str(local))
+
+    exprs = [
+        _parquet({"members": [{"path": p} for p in grp_paths], **({"hiveTypes": dict(grp_hive)} if grp_hive else {})}, lambda p: p)
+        for grp_hive, grp_paths in groups.items()
+    ]
+    return exprs[0] if len(exprs) == 1 else "(" + " UNION ALL BY NAME ".join(f"SELECT * FROM {e}" for e in exprs) + ")"
 
 
 def _tables(graph, sides, profile, files, root):
-    sources, columns = _sources(graph, sides, profile)
+    sources, wanted, required, hive_keys = _sources(graph, sides, profile)
     # Keep the Hive partition directories while isolating every file.
     paths = {url: root / str(i) / _safe_rel_path(urlsplit(url).path[1:]) for i, url in enumerate(sources)}
     plans, reads, lock = {}, Counter(files=len(sources), repeatedFiles=0), Lock()
@@ -110,13 +165,13 @@ def _tables(graph, sides, profile, files, root):
         paths[url].parent.mkdir(parents=True, exist_ok=True)
         source, repeated = sources[url], 0
         try:
-            result = _project(files, source, columns[url], paths[url], plan, limits)
+            result = _project(files, source, wanted[url], required[url], hive_keys[url], paths[url], plan, limits)
         except TransientReadError as exc:
             # Start again once. The version already seen still holds, so a replaced file cannot pass.
             repeated = 1
             time.sleep(_RETRY_SECONDS)
             held = {**source, "etag": exc.etag} if exc.etag else source
-            result = _project(files, held, columns[url], paths[url], plan, limits)
+            result = _project(files, held, wanted[url], required[url], hive_keys[url], paths[url], plan, limits)
             result["checked"] = [pin for pin in result["checked"] if pin in source]
         with lock:
             reads.update(repeatedFiles=repeated, requests=usage["rangeRequests"], bytesFetched=usage["bytesFetched"])
@@ -127,11 +182,18 @@ def _tables(graph, sides, profile, files, root):
     with ThreadPoolExecutor(max_workers=4) as pool:
         seen = dict(zip(sources, pool.map(project, sources)))
     del reads["plannedRequests"]
-    tables = {side["node"]: _parquet(graph["nodes"][side["node"]], lambda url: str(paths[url])) for side in sides}
+    tables = {
+        side["node"]: _node_parquet_expr(graph["nodes"][side["node"]], paths, seen, root / "physical", i)
+        for i, side in enumerate({side["node"]: side for side in sides}.values())
+    }
+    public_seen = {
+        url: {"etag": item["etag"], "byteSize": item["byteSize"], "checked": item["checked"]}
+        for url, item in seen.items()
+    }
     return tables, {
         "integrity": INTEGRITY, "reads": dict(reads),
-        "liveObservations": {url: item for url, item in seen.items() if sources[url]["live"]},
-        "pinnedObservations": {url: item for url, item in seen.items() if not sources[url]["live"]},
+        "liveObservations": {url: item for url, item in public_seen.items() if sources[url]["live"]},
+        "pinnedObservations": {url: item for url, item in public_seen.items() if not sources[url]["live"]},
     }
 
 

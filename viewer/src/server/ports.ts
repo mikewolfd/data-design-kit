@@ -50,11 +50,12 @@ export interface CloudflareWorkerEnv {
 }
 
 export interface ObjectByteStorePort {
-  head(key: string): Promise<{ etag?: string; size?: number; contentType?: string }>;
+  head(key: string, signal?: AbortSignal): Promise<{ etag?: string; size?: number; contentType?: string }>;
   getBytes(
     key: string,
     options?: { offset?: number; length?: number; ifMatch?: string; signal?: AbortSignal; maxBytes?: number },
   ): Promise<Uint8Array>;
+  objectKeyForUrl?(url: string): string | undefined;
 }
 
 export interface SereneDbSearchRequestInput {

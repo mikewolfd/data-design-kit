@@ -3743,6 +3743,10 @@ def _key_index_refusal():
         raise CatalogError(KEY_INDEX_REFUSED, message) from exc
 
 
+_KEY_INDEX_REQUIRED = {"dataset", "columns", "url", "sha256", "byteSize", "rows", "unique"}
+_KEY_INDEX_OPTIONAL = {"footerSha256", "etag"}
+
+
 @_key_index_refusal()
 def _validate_key_indexes(raw: Any) -> dict[str, Any] | None:
     """Check the exact shape of the index references. An empty list omits the extension."""
@@ -3754,8 +3758,9 @@ def _validate_key_indexes(raw: Any) -> dict[str, Any] | None:
     for idx, entry in enumerate(raw["indexes"]):
         label = f"{KEY_INDEXES_EXT}[{idx}]"
         _need(isinstance(entry, Mapping)
-              and set(entry) == {"dataset", "columns", "url", "sha256", "byteSize", "rows", "unique"},
-              f"{label} must hold exactly dataset, columns, url, sha256, byteSize, rows and unique")
+              and _KEY_INDEX_REQUIRED <= set(entry) <= (_KEY_INDEX_REQUIRED | _KEY_INDEX_OPTIONAL),
+              f"{label} must hold dataset, columns, url, sha256, byteSize, rows and unique"
+              " (and optionally footerSha256, etag)")
         _need(isinstance(entry["dataset"], str) and bool(entry["dataset"].strip()),
               f"{label}.dataset must be a non-empty string")
         columns = entry["columns"]
@@ -3768,6 +3773,12 @@ def _validate_key_indexes(raw: Any) -> dict[str, Any] | None:
         _need(type(entry["byteSize"]) is int and entry["byteSize"] > 0, f"{label}.byteSize must be a positive integer")
         _need(type(entry["rows"]) is int and entry["rows"] >= 0, f"{label}.rows must be a non-negative integer")
         _need(type(entry["unique"]) is bool, f"{label}.unique must be true or false")
+        if "footerSha256" in entry:
+            _need(isinstance(entry["footerSha256"], str) and bool(_HEX64.fullmatch(entry["footerSha256"])),
+                  f"{label}.footerSha256 must be 64-character lowercase hex")
+        if "etag" in entry:
+            _need(isinstance(entry["etag"], str) and bool(entry["etag"].strip()),
+                  f"{label}.etag must be a non-empty string")
         out.append({**entry, "dataset": entry["dataset"].strip(), "columns": list(columns)})
     return {"schemaVersion": 1, "indexes": out} if out else None
 
@@ -4003,6 +4014,13 @@ def normalize_external_generation_descriptor(
             )
         )
 
+    raw_identities = raw.get("identities")
+    if raw_identities is not None:
+        _need(
+            isinstance(raw_identities, (list, tuple)) and all(isinstance(item, Mapping) for item in raw_identities),
+            "External generation descriptor 'identities' must be a list of objects",
+        )
+
     return {
         "tables": tuple(normalized_tables),
         **({"extensions": search_extensions} if search_extensions else {}),
@@ -4016,6 +4034,7 @@ def normalize_external_generation_descriptor(
         "source_release_id": raw.get("release_id"),
         "audience": raw.get("audience"),
         "relationships": tuple(raw.get("relationships") or ()),
+        "identities": tuple(deepcopy(dict(item)) for item in (raw_identities or ())),
         "product": raw.get("product"),
         "base_url": eff_base_url,
         "imports": raw.get("imports"),
@@ -4113,6 +4132,7 @@ def build_external_generation_bundle(
     audience: str = "public",
     disclosure_policy: Path | str | Mapping[str, Any] | None = None,
     relationships: Sequence[Mapping[str, Any]] = (),
+    identities: Sequence[Mapping[str, Any]] = (),
     imports: Mapping[str, Mapping[str, Any]] | None = None,
     peer_catalogs: Mapping[str, Any] | None = None,
     derivations: Sequence[Mapping[str, Any]] | None = None,
@@ -4229,6 +4249,7 @@ def build_external_generation_bundle(
     eff_purpose = parsed_desc.get("purpose") or purpose
     eff_observed_at = observed_at or parsed_desc.get("observed_at") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     eff_relationships = list(relationships or parsed_desc.get("relationships") or ())
+    eff_identities = [deepcopy(dict(item)) for item in (identities or parsed_desc.get("identities") or ())]
     eff_imports = dict(imports if imports is not None else (parsed_desc.get("imports") or {}))
     eff_derivations = list(derivations if derivations is not None else (parsed_desc.get("derivations") or ()))
     eff_read_presets = list(read_presets if read_presets is not None else (parsed_desc.get("read_presets") or ()))
@@ -4535,7 +4556,9 @@ def build_external_generation_bundle(
                     for col_name in entry["columns"]:
                         _need(kinds[col_name] == "scalar", f"{label} requires scalar columns, got {col_name!r}")
                     # Row positions only mean something against the exact files this release pins.
-                    _need(table.source_mode == "pinned" and entry["rows"] == sum(m.rows for m in table.members),
+                    _need(table.source_mode == "pinned"
+                          and all(type(m.rows) is int and m.rows >= 0 for m in table.members)
+                          and entry["rows"] == sum(m.rows for m in table.members),
                           f"{label} does not cover the rows this release pins for {target_alias!r}")
                     _need(audience != "public" or not (any(part in entry["url"] for part in LOCAL_LEAK_SUBSTRINGS)
                                                        or URL_CREDENTIAL_PATTERN.search(entry["url"])),
@@ -4602,6 +4625,7 @@ def build_external_generation_bundle(
         "audience": audience,
         "exports": list(eff_exports),
         "relationships": eff_relationships,
+        **({"identities": deepcopy(eff_identities)} if eff_identities else {}),
         "product": dict(eff_product) if isinstance(eff_product, Mapping) else eff_product,
         "source_release_id": parsed_desc.get("source_release_id"),
         "disclosure_policy_sha256": policy_digest,
@@ -4690,6 +4714,7 @@ def build_external_generation_bundle(
                 (stage / def_rel).write_text(json_dumps(concept_spec["document"]) + "\n", encoding="utf-8")
                 artifacts_cfg[concept_spec["alias"]] = {"kind": "definition", "path": def_rel}
 
+        tables_by_contract: dict[tuple[str, str], list[str]] = {}
         for t in resolved_tables:
             alias = alias_by_table[t.table_name]
             schema_obj, contract_doc = schema_objs[t.table_name]
@@ -4767,13 +4792,46 @@ def build_external_generation_bundle(
                 "version": contract_version,
                 "contractId": contract_id,
             })
-            catalog_ports.append({
-                "product": "product",
-                "direction": "output",
-                "port": alias,
-                "version": contract_version,
-                "dataset": alias,
-            })
+            tables_by_contract.setdefault((contract_id, contract_version), []).append(alias)
+
+        if eff_product is not None:
+            for direction in ("input", "output"):
+                for port in eff_product.get(f"{direction}Ports") or ():
+                    if not isinstance(port, Mapping):
+                        continue
+                    if not port.get("contractId") and not port.get("version"):
+                        continue
+                    port_name = port.get("name")
+                    port_cid = port.get("contractId")
+                    port_ver = port.get("version")
+                    if not (isinstance(port_name, str) and port_name.strip() and isinstance(port_cid, str) and isinstance(port_ver, str)):
+                        continue
+                    candidates = tables_by_contract.get((port_cid, port_ver), ())
+                    target_alias: str | None = None
+                    if len(candidates) == 1:
+                        target_alias = candidates[0]
+                    elif len(candidates) > 1:
+                        norm_port = _normalize_dataset_alias(port_name)
+                        matched = [c for c in candidates if c == port_name or c == norm_port]
+                        if len(matched) == 1:
+                            target_alias = matched[0]
+                    if target_alias is not None:
+                        catalog_ports.append({
+                            "product": "product",
+                            "direction": direction,
+                            "port": port_name,
+                            "version": port_ver,
+                            "dataset": target_alias,
+                        })
+        else:
+            for port_entry in output_ports:
+                catalog_ports.append({
+                    "product": "product",
+                    "direction": "output",
+                    "port": port_entry["name"],
+                    "version": port_entry["version"],
+                    "dataset": port_entry["name"],
+                })
 
         product_id = (
             eff_product.get("id")
@@ -4909,6 +4967,15 @@ def build_external_generation_bundle(
         if eff_read_presets:
             project_extensions["urn:ddk:read-presets"] = deepcopy(eff_read_presets)
 
+        normalized_identities: list[dict[str, Any]] = []
+        for ident in eff_identities:
+            ident_copy = deepcopy(ident)
+            ds_ref = ident_copy.get("dataset")
+            if isinstance(ds_ref, str):
+                trimmed = ds_ref.strip()
+                ident_copy["dataset"] = alias_by_table.get(trimmed) or alias_by_dataset_id.get(trimmed) or trimmed
+            normalized_identities.append(ident_copy)
+
         project_doc: dict[str, Any] = {
             "specVersion": "0.1",
             "kind": "project",
@@ -4922,6 +4989,7 @@ def build_external_generation_bundle(
                 "id": eff_catalog_id,
                 **({"imports": deepcopy(eff_imports)} if eff_imports else {}),
                 "ports": catalog_ports,
+                **({"identities": normalized_identities} if normalized_identities else {}),
                 **({"relationships": eff_relationships} if eff_relationships else {}),
             },
         }

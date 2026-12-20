@@ -260,9 +260,12 @@ def test_index_sources_require_pins_and_exact_grants(federation):
         _sources(profile, peers, view)
 
 
-def refresh_federation(profile, output, *, fetch, storage=None):
+def refresh_federation(profile, output, *, fetch, storage=None, allow_removed_joins=None):
     with serve(fetch) as files:
-        return _refresh_federation(profile, output, fetch=fetch, storage=storage, public_files=files)
+        return _refresh_federation(
+            profile, output, fetch=fetch, storage=storage, public_files=files,
+            allow_removed_joins=allow_removed_joins,
+        )
 
 
 def _published(federation):
@@ -386,3 +389,44 @@ def test_only_reviewed_joins_link_independent_releases():
     del index["b", "data"][1]["kind"]
     with pytest.raises(ValueError, match="unusable"):
         _graph(catalogs, members, index, [], review)
+
+
+def test_refresh_allows_reviewed_join_removals_and_keeps_strict_default(federation, tmp_path):
+    profile, store, fetch = _published(federation)
+    second_link = {
+        "id": "urn:link:extra",
+        "source": {"catalog": "authors", "dataset": "authors", "fields": ["code"]},
+        "target": {"catalog": "works", "dataset": "works", "fields": ["code"]},
+    }
+    profile_two = {**profile, "relationships": [*profile["relationships"], second_link]}
+    base = tmp_path / "with-two"
+    refresh_federation(profile_two, base, fetch=fetch, storage=store)
+    _publish_two = json.loads((base / "checks.json").read_bytes())
+    assert _publish_two["joins"] == 2
+
+    # Default allow_removed_joins=None still refuses removal.
+    with pytest.raises(ValueError, match="Removed or changed joins need review"):
+        refresh_federation(profile, tmp_path / "blocked", fetch=fetch, storage=store)
+
+    # Mismatched allow_removed_joins still refuses unlisted removals or stale IDs.
+    with pytest.raises(ValueError, match="Removed or changed joins need review"):
+        refresh_federation(profile, tmp_path / "wrong-id", fetch=fetch, storage=store, allow_removed_joins={"urn:other"})
+
+    # Removing one reviewed join succeeds cleanly and records removedJoins in receipt.
+    reviewed_dir = tmp_path / "reviewed"
+    receipt = refresh_federation(profile, reviewed_dir, fetch=fetch, storage=store, allow_removed_joins={"urn:link:extra"})
+    assert receipt["removedJoins"] == ["urn:link:extra"]
+    assert receipt["joins"] == 1
+    assert receipt["status"] == "published"
+
+    # Reject stale allow_removed_joins when the join was NOT removed.
+    with pytest.raises(ValueError, match="allow_removed_joins includes joins that were not removed"):
+        refresh_federation(profile, tmp_path / "stale-optin", fetch=fetch, storage=store, allow_removed_joins={"urn:link:extra"})
+
+    # Modified remaining join still fails even when allow_removed_joins is passed.
+    modified_profile = {
+        **profile,
+        "relationships": [{**profile["relationships"][0], "source": {**profile["relationships"][0]["source"], "when": {"field": "kind", "equals": "firm"}}}],
+    }
+    with pytest.raises(ValueError, match="Removed or changed joins need review"):
+        refresh_federation(modified_profile, tmp_path / "modified", fetch=fetch, storage=store, allow_removed_joins=set())

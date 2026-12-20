@@ -448,3 +448,40 @@ def test_key_column_budget_is_checked_from_the_footer(case, monkeypatch):
         with pytest.raises(ValueError, match="budget"):
             case.run()
         assert case.files.requests == []
+
+
+def test_physical_parquet_column_takes_precedence_over_hive_types(case):
+    parts = [
+        ("year=2020/p.parquet", parquet({"year": [1999, 1999], "name": ["x", "y"]})),
+        ("year=2021/p.parquet", parquet({"year": [1998], "name": ["z"]})),
+    ]
+    case.table("a", *parts, hive={"year": "BIGINT"})
+    case.table("b", ("b.parquet", parquet({"ref": [1999, 2020]})))
+    case.source["fields"] = ["year"]
+    result = case.run()
+    # Physical column value 1999 must win over the Hive directory path value 2020.
+    assert result["links"][LINK] == {
+        "sourceKeys": 2,
+        "targetKeys": 2,
+        "sharedKeys": 1,
+        "maxSourceRowsPerKey": 2,
+        "maxTargetRowsPerKey": 1,
+    }
+
+
+def test_composite_key_mixes_physical_override_and_virtual_hive_partition(case):
+    parts = [
+        ("year=2020/state=VA/p.parquet", parquet({"year": [1999, 1999], "v": [1, 2]})),
+    ]
+    case.table("a", *parts, hive={"year": "BIGINT", "state": "VARCHAR"})
+    case.table("b", ("b.parquet", parquet({"y": [1999, 2020], "st": ["VA", "VA"]})))
+    case.source["fields"] = ["year", "state"]
+    case.target["fields"] = ["y", "st"]
+    result = case.run()
+    assert result["links"][LINK] == {
+        "sourceKeys": 1,
+        "targetKeys": 2,
+        "sharedKeys": 1,
+        "maxSourceRowsPerKey": 2,
+        "maxTargetRowsPerKey": 1,
+    }
