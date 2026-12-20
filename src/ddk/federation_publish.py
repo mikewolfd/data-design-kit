@@ -12,6 +12,12 @@ from .publication import (POINTER_SCHEMA_VERSION, ExpectedPointer, _canonical_js
 
 
 def _key(url):
+    _require(
+        isinstance(url, str)
+        and not any(c in url for c in ("\\", "?", "#"))
+        and not any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in url),
+        "Expected an unambiguous public object key",
+    )
     path = urlsplit(_https(url)).path
     _require(path.startswith("/") and all(p not in ("", ".", "..") for p in path[1:].split("/"))
              and "%" not in path and "\\" not in path, "Expected an unambiguous public object key")

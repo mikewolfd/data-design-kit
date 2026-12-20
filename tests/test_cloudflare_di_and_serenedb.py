@@ -1823,3 +1823,153 @@ def test_r2_s3_storage_adapter_sigv4_port_and_cache_control(monkeypatch):
     unbacked = R2S3StorageAdapter(bucket="ddk-bkt", account_id="acct1")
     with pytest.raises(ImportError, match=r"data-design-kit\[s3\]"):
         unbacked.head_object("ns/current.json")
+
+
+def test_ddk_er7g_unified_storage_key_and_base_url_validation(tmp_path):
+    """ddk-er7g Part A: unified storage key and base/endpoint URL validation across all three storage adapters."""
+    r2_calls: list[tuple[str, str]] = []
+
+    def r2_transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float):
+        r2_calls.append((method, url))
+        if method == "PUT":
+            return 200, {"etag": '"e1"'}, b""
+        if method == "HEAD":
+            return 200, {"etag": '"e1"', "content-length": "3", "content-type": "application/octet-stream"}, b""
+        return 200, {"etag": '"e1"'}, b"abc"
+
+    s3_calls: list[tuple[str, str]] = []
+
+    class _RecordingS3Client:
+        def head_object(self, **kwargs):
+            s3_calls.append(("head", kwargs["Key"]))
+            return {"ETag": '"e1"', "ContentLength": 3, "ContentType": "application/octet-stream"}
+
+        def get_object(self, **kwargs):
+            s3_calls.append(("get", kwargs["Key"]))
+            return {"Body": io.BytesIO(b"abc"), "ETag": '"e1"', "ContentType": "application/octet-stream"}
+
+        def put_object(self, **kwargs):
+            s3_calls.append(("put", kwargs["Key"]))
+            return {"ETag": '"e1"'}
+
+    r2 = CloudflareR2StorageAdapter(
+        bucket="ddk-bkt",
+        public_base_url="https://data.example.org/prefix/",
+        http_transport=r2_transport,
+    )
+    assert r2.base_url == "https://data.example.org/prefix"
+
+    s3 = R2S3StorageAdapter(
+        bucket="ddk-bkt",
+        endpoint_url="https://acct1.r2.cloudflarestorage.com/",
+        client=_RecordingS3Client(),
+    )
+    assert s3.endpoint_url == "https://acct1.r2.cloudflarestorage.com"
+
+    local = LocalFilesystemStorageAdapter(tmp_path / "local_store")
+
+    bad_keys: tuple[Any, ...] = (
+        None,
+        123,
+        "",
+        "   ",
+        "/",
+        ".",
+        "./",
+        "./foo",
+        "/.",
+        "/./foo",
+        "..",
+        "../foo",
+        "/..",
+        "a/./b",
+        "a/.",
+        "a/../b",
+        "a/..",
+        "a//b",
+        "//leading",
+        "a/",
+        "/a/",
+        "a\\b",
+        "\\a",
+        "a\nb",
+        "a\rb",
+        "a\tb",
+        "a\x00b",
+        "a\x1fb",
+        "a\x7fb",
+        "a b",
+        "a?b",
+        "a?",
+        "a#b",
+        "a#",
+    )
+    for adapter in (r2, s3, local):
+        for bad_key in bad_keys:
+            for op in (
+                lambda k=bad_key, a=adapter: a.head_object(k),
+                lambda k=bad_key, a=adapter: a.get_bytes(k),
+                lambda k=bad_key, a=adapter: a.put_bytes(k, b"x"),
+            ):
+                with pytest.raises(CatalogError) as exc_info:
+                    op()
+                assert exc_info.value.code == "CATALOG-STORAGE-KEY", (type(adapter).__name__, bad_key)
+    assert r2_calls == []
+    assert s3_calls == []
+
+    # Symlinks inside LocalFilesystemStorageAdapter root that target root itself or outside must also fail closed.
+    outside_file = tmp_path / "outside.bin"
+    outside_file.write_bytes(b"secret")
+    (local.root / "loop").symlink_to(local.root)
+    (local.root / "escape.bin").symlink_to(outside_file)
+    for link_key in ("loop", "escape.bin"):
+        for op in (
+            lambda k=link_key: local.head_object(k),
+            lambda k=link_key: local.get_bytes(k),
+            lambda k=link_key: local.put_bytes(k, b"x"),
+        ):
+            with pytest.raises(CatalogError) as link_err:
+                op()
+            assert link_err.value.code == "CATALOG-STORAGE-KEY", link_key
+
+    # Valid keys (including Hive partition '=' segments and single-leading-slash normalization) work cleanly.
+    for valid_key, normalized in (
+        ("tables/items/year=2026/part-0.parquet", "tables/items/year=2026/part-0.parquet"),
+        ("/tables/items/part-1.parquet", "tables/items/part-1.parquet"),
+    ):
+        r2.put_bytes(valid_key, b"abc")
+        assert r2_calls[-1] == ("PUT", f"https://data.example.org/prefix/{normalized}")
+        s3.put_bytes(valid_key, b"abc")
+        assert s3_calls[-1] == ("put", normalized)
+        local.put_bytes(valid_key, b"abc")
+        assert local.get_bytes(valid_key) == b"abc"
+        assert (local.root / normalized).is_file()
+
+    # public_base_url and endpoint_url reject query, fragment, backslash, control/whitespace, and userinfo.
+    bad_urls = (
+        "   ",
+        "ftp://data.example.org",
+        "https://data.example.org?",
+        "https://data.example.org?token=1",
+        "https://data.example.org#",
+        "https://data.example.org#frag",
+        "https://data.example.org\\x",
+        "https://data.example.org\n",
+        "https://data.example.org\r",
+        "https://data.example.org\t",
+        "https://data.example.org\x00",
+        "https://data.example.org\x7f",
+        " https://data.example.org",
+        "https://data.example.org ",
+        "https://user@data.example.org",
+        "https://user:pass@data.example.org",
+        "https://@data.example.org",
+        "https://[::1/bad",
+    )
+    for bad_url in bad_urls:
+        with pytest.raises(CatalogError) as r2_cfg_err:
+            CloudflareR2StorageAdapter(bucket="ddk-bkt", public_base_url=bad_url)
+        assert r2_cfg_err.value.code == "CATALOG-CLOUDFLARE-CONFIG", bad_url
+        with pytest.raises(CatalogError) as s3_cfg_err:
+            R2S3StorageAdapter(bucket="ddk-bkt", endpoint_url=bad_url)
+        assert s3_cfg_err.value.code == "CATALOG-CLOUDFLARE-CONFIG", bad_url

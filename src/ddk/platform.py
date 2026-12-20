@@ -126,6 +126,51 @@ def cloudflare_r2_data_catalog_uri(account_id: str, warehouse: str) -> str:
     return f"https://catalog.cloudflarestorage.com/{quote(acct, safe='')}/{quote(wh, safe='_-')}"
 
 
+def _validate_storage_key(key: str) -> str:
+    if (
+        not isinstance(key, str)
+        or not key
+        or "\\" in key
+        or "?" in key
+        or "#" in key
+        or "//" in key
+        or any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in key)
+    ):
+        raise CatalogError("CATALOG-STORAGE-KEY", f"Invalid storage object key {key!r}")
+    clean_key = key.lstrip("/")
+    if not clean_key or any(part in {"", ".", ".."} for part in clean_key.split("/")):
+        raise CatalogError("CATALOG-STORAGE-KEY", f"Invalid storage object key {key!r}")
+    return clean_key
+
+
+def _validate_storage_base_url(url: str, *, field_name: str) -> str:
+    if (
+        not isinstance(url, str)
+        or not url
+        or "?" in url
+        or "#" in url
+        or "\\" in url
+        or any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in url)
+    ):
+        raise CatalogError(
+            "CATALOG-CLOUDFLARE-CONFIG",
+            f"{field_name} must be a valid http:// or https:// URL without query, fragment, backslash, or control characters",
+        )
+    try:
+        parsed = urlsplit(url)
+        host = parsed.hostname
+        _ = parsed.port
+    except ValueError as exc:
+        raise CatalogError("CATALOG-CLOUDFLARE-CONFIG", f"{field_name} must be http:// or https://") from exc
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc or not host:
+        raise CatalogError("CATALOG-CLOUDFLARE-CONFIG", f"{field_name} must be http:// or https://")
+    if "@" in parsed.netloc or parsed.username is not None or parsed.password is not None:
+        raise CatalogError("CATALOG-CLOUDFLARE-CONFIG", f"{field_name} must not embed userinfo")
+    if parsed.query or parsed.fragment:
+        raise CatalogError("CATALOG-CLOUDFLARE-CONFIG", f"{field_name} must not include query or fragment")
+    return url.rstrip("/")
+
+
 class CloudflareR2StorageAdapter:
     """Default ``ObjectStoragePort`` targeting Cloudflare R2 (HTTPS / S3-compatible / public custom domain)."""
 
@@ -144,10 +189,7 @@ class CloudflareR2StorageAdapter:
         self.bucket = bucket
         self.account_id = account_id or os.environ.get("CLOUDFLARE_ACCOUNT_ID") or "cloudflare-r2"
         if public_base_url:
-            parsed = urlsplit(public_base_url)
-            if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-                raise CatalogError("CATALOG-CLOUDFLARE-CONFIG", "public_base_url must be http:// or https://")
-            self.base_url = public_base_url.rstrip("/")
+            self.base_url = _validate_storage_base_url(public_base_url, field_name="public_base_url")
         else:
             self.base_url = f"{cloudflare_r2_endpoint(self.account_id)}/{quote(bucket, safe='')}"
         self._bearer_token = bearer_token or os.environ.get("CLOUDFLARE_R2_BEARER_TOKEN")
@@ -155,9 +197,7 @@ class CloudflareR2StorageAdapter:
         self._transport = http_transport or default_serenedb_http_transport
 
     def _url_for(self, key: str) -> str:
-        clean_key = key.lstrip("/")
-        if not clean_key or ".." in clean_key.split("/"):
-            raise CatalogError("CATALOG-STORAGE-KEY", f"Invalid R2 object key {key!r}")
+        clean_key = _validate_storage_key(key)
         return f"{self.base_url}/{quote(clean_key, safe='/-_.=')}"
 
     def _headers(self, extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -254,10 +294,7 @@ class R2S3StorageAdapter:
         self.bucket = bucket
         self.account_id = account_id or os.environ.get("CLOUDFLARE_ACCOUNT_ID")
         if endpoint_url:
-            parsed = urlsplit(endpoint_url)
-            if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-                raise CatalogError("CATALOG-CLOUDFLARE-CONFIG", "endpoint_url must be http:// or https://")
-            self.endpoint_url = endpoint_url.rstrip("/")
+            self.endpoint_url = _validate_storage_base_url(endpoint_url, field_name="endpoint_url")
         elif self.account_id:
             self.endpoint_url = cloudflare_r2_endpoint(self.account_id)
         else:
@@ -273,12 +310,7 @@ class R2S3StorageAdapter:
         self._client = client
 
     def _clean_key(self, key: str) -> str:
-        if not isinstance(key, str) or not key.strip() or "\\" in key or "//" in key:
-            raise CatalogError("CATALOG-STORAGE-KEY", f"Invalid R2 object key {key!r}")
-        clean_key = key.lstrip("/")
-        if not clean_key or any(part in {"", ".", ".."} for part in clean_key.split("/")):
-            raise CatalogError("CATALOG-STORAGE-KEY", f"Invalid R2 object key {key!r}")
-        return clean_key
+        return _validate_storage_key(key)
 
     def _require_client(self) -> Any:
         if self._client is not None:
@@ -505,9 +537,9 @@ class LocalFilesystemStorageAdapter:
         self._etags: dict[str, str] = {}
 
     def _resolve(self, key: str) -> Path:
-        clean = key.lstrip("/")
+        clean = _validate_storage_key(key)
         candidate = (self.root / clean).resolve()
-        if not candidate.is_relative_to(self.root):
+        if candidate == self.root or not candidate.is_relative_to(self.root):
             raise CatalogError("CATALOG-STORAGE-KEY", f"Local storage key escapes root: {key!r}")
         return candidate
 

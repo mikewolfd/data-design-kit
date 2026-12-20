@@ -42,12 +42,21 @@ def _need(condition, message):
 
 def _read(root, name, maximum):
     _need(isinstance(name, str) and bool(name), "Artifact path must be a nonempty string")
+    _need(
+        "\\" not in name and not any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in name),
+        "Unsafe standard artifact path",
+    )
     relative = PurePosixPath(name)
-    _need(relative.as_posix() == name and not relative.is_absolute()
-          and not any(part in {"", ".", ".."} for part in relative.parts) and "\\" not in name,
-          "Unsafe standard artifact path")
+    _need(
+        bool(relative.parts)
+        and relative.as_posix() == name
+        and not relative.is_absolute()
+        and not any(part in {"", ".", ".."} for part in relative.parts),
+        "Unsafe standard artifact path",
+    )
     path = root.joinpath(*relative.parts)
-    _need(path.resolve().is_relative_to(root), "Catalog artifact escapes its selected directory")
+    resolved = path.resolve()
+    _need(resolved != root and resolved.is_relative_to(root), "Catalog artifact escapes its selected directory")
     descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     with os.fdopen(descriptor, "rb") as stream:
         info = os.fstat(stream.fileno())
