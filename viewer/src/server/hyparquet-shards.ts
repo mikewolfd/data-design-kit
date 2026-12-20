@@ -444,6 +444,33 @@ export function timestampUnit({ type, logical_type: logical, converted_type: con
   return converted === 'TIMESTAMP_MILLIS' ? 'ms' : converted === 'TIMESTAMP_MICROS' ? 'us' : type === 'INT96' ? 'ns' : undefined;
 }
 
+const RFC2822_MONTHS: Record<string, number> = {
+  jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5,
+  jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11,
+};
+
+function parseRfc2822UtcMs(text: string): number | undefined {
+  const m =
+    /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{4})\s+(\d{2}):(\d{2})(?::(\d{2}))?\s+(GMT|UTC|[+-]\d{4})$/i.exec(
+      text,
+    );
+  if (!m) return undefined;
+  const [, dayStr, monStr, yearStr, hhStr, mmStr, ssStr = '00', zoneStr] = m;
+  const [y, mo, d] = [Number(yearStr), RFC2822_MONTHS[monStr!.toLowerCase()]!, Number(dayStr)];
+  const [hh, mm, ss] = [Number(hhStr), Number(mmStr), Number(ssStr)];
+  if (d < 1 || d > 31 || hh > 23 || mm > 59 || ss > 59) return undefined;
+  let offsetMins = 0;
+  if (zoneStr && !/^(?:GMT|UTC)$/i.test(zoneStr)) {
+    const absH = Number(zoneStr.slice(1, 3));
+    const offM = Number(zoneStr.slice(3, 5));
+    if (absH > 23 || offM > 59) return undefined;
+    offsetMins = (zoneStr.startsWith('-') ? -1 : 1) * (absH * 60 + offM);
+  }
+  const dt = new Date(Date.UTC(y, mo, d, 0, 0, 0));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo || dt.getUTCDate() !== d) return undefined;
+  return dt.getTime() + ((hh * 60 + mm - offsetMins) * 60 + ss) * 1000;
+}
+
 /** Read a filter value as the type its column is compared in. Accepts every form the readers return. */
 export function parseFilterComparable(node: SchemaTree | undefined, rawVal: unknown): ComparableValue {
   if (rawVal === null || rawVal === undefined) return null;
@@ -478,15 +505,14 @@ export function parseFilterComparable(node: SchemaTree | undefined, rawVal: unkn
     if (integral !== undefined) return integral;
     const at = timestampTick(val, tsUnit);
     if (at) return at.exact ? at.tick : new BetweenTicks(at.tick);
-    const text = String(val).trim();
-    if (/^\d{4}-\d{2}-\d{2}/.test(text)) {
+    const rfcMs = typeof val === 'string' ? parseRfc2822UtcMs(val.trim()) : undefined;
+    if (rfcMs === undefined || !Number.isFinite(rfcMs)) {
       fail('invalid_parameters', `Invalid timestamp filter value for ${el.name}.`, 400);
     }
-    const ms = Date.parse(text);
-    if (!Number.isFinite(ms)) fail('invalid_parameters', `Invalid timestamp filter value for ${el.name}.`, 400);
-    if (tsUnit === 'ms') return BigInt(ms);
-    if (tsUnit === 'us') return BigInt(ms) * 1000n;
-    return BigInt(ms) * 1_000_000n;
+    const ms = BigInt(rfcMs);
+    if (tsUnit === 'ms') return ms;
+    if (tsUnit === 'us') return ms * 1000n;
+    return ms * 1_000_000n;
   }
   if (el.type === 'BOOLEAN') return Boolean(val);
   if (el.type === 'INT32') {
@@ -804,7 +830,9 @@ export interface RangeReaderSession {
   bytesFetched: number;
   fileSize: number;
   etag: string;
+  rawEtag?: string;
   initTail(): Promise<{ tailBuf: Uint8Array; tailStart: number }>;
+  applyCachedEtag?(etag: string, rawEtag?: string): void;
   begin(requestsLeft: number, bytesLeft: number): void;
   readRange(start: number, length: number, cache?: boolean): Promise<Uint8Array>;
   clearDataSpans(keepFromByte: number): void;
@@ -866,6 +894,7 @@ abstract class RangeSession implements RangeReaderSession {
   bytesFetched = 0;
   fileSize = 0;
   etag = '';
+  rawEtag: string | undefined;
 
   constructor(
     private readonly kind: 'Remote' | 'Object-store',
@@ -888,7 +917,19 @@ abstract class RangeSession implements RangeReaderSession {
     );
     const signal = this.signal ? AbortSignal.any([this.signal, ctrl.signal]) : ctrl.signal;
     try {
+      if (signal.aborted) {
+        throw ctrl.signal.reason instanceof ViewerError
+          ? ctrl.signal.reason
+          : new ViewerError('read_interrupted', `${this.kind} read was interrupted.`, 408);
+      }
       return await run(signal);
+    } catch (error) {
+      if (!(error instanceof ViewerError) && signal.aborted) {
+        throw ctrl.signal.reason instanceof ViewerError
+          ? ctrl.signal.reason
+          : new ViewerError('read_interrupted', `${this.kind} read was interrupted.`, 408);
+      }
+      throw error;
     } finally {
       clearTimeout(timer);
     }
@@ -1013,7 +1054,18 @@ class HttpRangeSession extends RangeSession {
     if (expectedEtag && expectedEtag.trim()) {
       this.pinnedEtagNorm = normalizeEtag(expectedEtag);
       this.ifMatchHeader = formatIfMatchHeader(expectedEtag);
+      this.rawEtag = expectedEtag.trim();
       this.etag = this.pinnedEtagNorm;
+    }
+  }
+
+  applyCachedEtag(etag: string, rawEtag?: string): void {
+    if (etag) this.etag = etag;
+    const raw = rawEtag?.trim();
+    if (raw && !this.rawEtag) this.rawEtag = raw;
+    if (this.strongEtag && !this.ifMatchHeader) {
+      const candidate = raw && !/^W\//i.test(raw) ? raw : etag && !/^W\//i.test(etag) ? etag : undefined;
+      if (candidate) this.ifMatchHeader = formatIfMatchHeader(candidate);
     }
   }
 
@@ -1051,6 +1103,7 @@ class HttpRangeSession extends RangeSession {
           412,
         );
       }
+      this.rawEtag = etagHdr;
       this.etag = observed;
     }
   }
@@ -1184,7 +1237,17 @@ class ObjectStoreRangeSession extends RangeSession {
     super('Object-store', maxRequests, maxBytesFetched, deadline, signal, budget);
     if (expectedEtag && expectedEtag.trim()) {
       this.ifMatchRaw = expectedEtag;
+      this.rawEtag = expectedEtag;
       this.etag = normalizeEtag(expectedEtag);
+    }
+  }
+
+  applyCachedEtag(etag: string, rawEtag?: string): void {
+    if (etag) this.etag = etag;
+    const raw = rawEtag ?? (etag || undefined);
+    if (!this.ifMatchRaw && raw && raw.trim()) {
+      this.ifMatchRaw = raw;
+      this.rawEtag = raw;
     }
   }
 
@@ -1199,6 +1262,7 @@ class ObjectStoreRangeSession extends RangeSession {
         }
         this.etag = observed;
         this.ifMatchRaw = meta.etag;
+        this.rawEtag = meta.etag;
       }
       if (total === undefined) {
         total = meta.size ?? 0;
@@ -1213,19 +1277,12 @@ class ObjectStoreRangeSession extends RangeSession {
   }
 
   protected async fetchSpan(start: number, endExcl: number): Promise<Uint8Array> {
-    try {
-      return await this.withTimeout((signal) => this.store.getBytes(this.key, {
-        offset: start,
-        length: endExcl - start,
-        ifMatch: this.ifMatchRaw,
-        signal,
-      }));
-    } catch (error) {
-      if (!(error instanceof ViewerError) && this.signal?.aborted) {
-        throw new ViewerError('read_interrupted', 'Object-store read was interrupted.', 408);
-      }
-      throw error;
-    }
+    return this.withTimeout((signal) => this.store.getBytes(this.key, {
+      offset: start,
+      length: endExcl - start,
+      ifMatch: this.ifMatchRaw,
+      signal,
+    }));
   }
 }
 
@@ -1243,6 +1300,7 @@ export interface CachedParquetFooter {
   fileSha256?: string;
   fileSize: number;
   etag: string;
+  rawEtag?: string;
 }
 
 const MAX_PARQUET_FOOTER_CACHE_ENTRIES = 64;
@@ -1306,14 +1364,22 @@ export function setCachedParquetFooter(
   }
 }
 
+function footerPinMatches(
+  expectedFooterSha256: string | undefined,
+  footerOnlySha: string,
+  footerTrailerSha: string,
+): boolean {
+  if (!expectedFooterSha256) return true;
+  const norm = expectedFooterSha256.trim().toLowerCase();
+  return norm === footerOnlySha || norm === footerTrailerSha;
+}
+
 function verifyFooterPin(
   expectedFooterSha256: string | undefined,
   footerOnlySha: string,
   footerTrailerSha: string,
 ): void {
-  if (!expectedFooterSha256) return;
-  const norm = expectedFooterSha256.trim().toLowerCase();
-  if (norm !== footerOnlySha && norm !== footerTrailerSha) {
+  if (!footerPinMatches(expectedFooterSha256, footerOnlySha, footerTrailerSha)) {
     throw new ViewerError(
       'integrity_mismatch',
       'Remote Parquet footerSha256 disagrees with catalog pin.',
@@ -1627,10 +1693,22 @@ export async function openShard(
     footer = cachedShardFooter(shard);
   }
   if (footer && expectedFileSha256 && footer.fileSize <= 65536) {
-    if (footer.fileSha256 && footer.fileSha256 !== expectedFileSha256) {
-      fail('integrity_mismatch', 'Remote Parquet SHA-256 disagrees with catalog pin.', 409);
+    if (!footer.fileSha256) {
+      footer = undefined;
+    } else if (footer.fileSha256 !== expectedFileSha256) {
+      if (!shard.liveExternal && !shard.etag) {
+        footer = undefined;
+      } else {
+        fail('integrity_mismatch', 'Remote Parquet SHA-256 disagrees with catalog pin.', 409);
+      }
     }
-    if (!footer.fileSha256) footer = undefined;
+  }
+  if (footer && !footerPinMatches(expectedFooterSha256, footer.footerSha256, footer.footerTrailerSha256)) {
+    if (!shard.liveExternal && !shard.etag) {
+      footer = undefined;
+    } else {
+      verifyFooterPin(expectedFooterSha256, footer.footerSha256, footer.footerTrailerSha256);
+    }
   }
 
   const opened = (footer: CachedParquetFooter) => {
@@ -1642,6 +1720,7 @@ export async function openShard(
   if (footer) {
     verifyFooterPin(expectedFooterSha256, footer.footerSha256, footer.footerTrailerSha256);
     session.fileSize = footer.fileSize;
+    session.applyCachedEtag?.(footer.etag, footer.rawEtag);
     if (shard.liveExternal || !shard.etag) session.etag = footer.etag;
     return opened(footer);
   }
@@ -1697,6 +1776,7 @@ export async function openShard(
     ...(fileSha256 ? { fileSha256 } : {}),
     fileSize: session.fileSize,
     etag: session.etag,
+    ...(session.rawEtag ? { rawEtag: session.rawEtag } : {}),
   };
   if (!shard.liveExternal || session.etag) {
     setCachedParquetFooter(cacheLookupKey, session.etag, session.fileSize, footer);

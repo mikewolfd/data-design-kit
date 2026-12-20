@@ -1,5 +1,6 @@
 """Resolve published members into a checked, reproducible federation candidate."""
 
+from collections.abc import Iterable, Mapping
 from hashlib import sha256
 from pathlib import Path
 import re
@@ -147,7 +148,20 @@ def _refresh(profile, output, fetch, storage, public_files, allow_removed_joins=
         graph = parse_json(next(v for k, v in files.items() if k.endswith("/record-graph.json")))
         joins = _joins(graph)
         old_joins = _joins(old_graph)
-        allowed = set(allow_removed_joins or ())
+        if allow_removed_joins is not None:
+            _require(
+                not isinstance(allow_removed_joins, (str, bytes, bytearray, Mapping))
+                and isinstance(allow_removed_joins, Iterable),
+                "allow_removed_joins must be a collection of join IDs, not a string or bytes",
+            )
+            allowed_list = list(allow_removed_joins)
+            _require(
+                all(isinstance(j, str) and bool(j) for j in allowed_list),
+                "allow_removed_joins must contain only non-empty string join IDs",
+            )
+            allowed = set(allowed_list)
+        else:
+            allowed = set()
         removed = [k for k in old_joins if k not in joins]
         modified = [k for k, v in old_joins.items() if k in joins and joins[k] != v]
         unexpected_removed = [k for k in removed if k not in allowed]

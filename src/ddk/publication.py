@@ -3777,8 +3777,11 @@ def _validate_key_indexes(raw: Any) -> dict[str, Any] | None:
             _need(isinstance(entry["footerSha256"], str) and bool(_HEX64.fullmatch(entry["footerSha256"])),
                   f"{label}.footerSha256 must be 64-character lowercase hex")
         if "etag" in entry:
-            _need(isinstance(entry["etag"], str) and bool(entry["etag"].strip()),
-                  f"{label}.etag must be a non-empty string")
+            etag = entry["etag"]
+            _need(
+                isinstance(etag, str) and etag == etag.strip() and _norm_etag(etag) is not None,
+                f"{label}.etag must be a valid strong ETag without surrounding whitespace",
+            )
         out.append({**entry, "dataset": entry["dataset"].strip(), "columns": list(columns)})
     return {"schemaVersion": 1, "indexes": out} if out else None
 
@@ -4020,6 +4023,9 @@ def normalize_external_generation_descriptor(
             isinstance(raw_identities, (list, tuple)) and all(isinstance(item, Mapping) for item in raw_identities),
             "External generation descriptor 'identities' must be a list of objects",
         )
+    raw_product = raw.get("product")
+    if raw_product is not None:
+        _need(isinstance(raw_product, Mapping), "External generation descriptor 'product' must be an object")
 
     return {
         "tables": tuple(normalized_tables),
@@ -4249,11 +4255,17 @@ def build_external_generation_bundle(
     eff_purpose = parsed_desc.get("purpose") or purpose
     eff_observed_at = observed_at or parsed_desc.get("observed_at") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     eff_relationships = list(relationships or parsed_desc.get("relationships") or ())
+    _need(
+        isinstance(identities, (list, tuple)) and all(isinstance(item, Mapping) for item in identities),
+        "External generation 'identities' must be a sequence of objects",
+    )
     eff_identities = [deepcopy(dict(item)) for item in (identities or parsed_desc.get("identities") or ())]
     eff_imports = dict(imports if imports is not None else (parsed_desc.get("imports") or {}))
     eff_derivations = list(derivations if derivations is not None else (parsed_desc.get("derivations") or ()))
     eff_read_presets = list(read_presets if read_presets is not None else (parsed_desc.get("read_presets") or ()))
-    eff_product = product or parsed_desc.get("product")
+    if product is not None:
+        _need(isinstance(product, Mapping), "External generation 'product' must be an object")
+    eff_product = product if product is not None else parsed_desc.get("product")
     eff_public_base = (base_url or parsed_desc.get("base_url") or destination.properties.get("public_base_url") or "").rstrip("/") or None
 
     # Validate unique table names & normalized aliases
@@ -4811,8 +4823,11 @@ def build_external_generation_bundle(
                     if len(candidates) == 1:
                         target_alias = candidates[0]
                     elif len(candidates) > 1:
-                        norm_port = _normalize_dataset_alias(port_name)
-                        matched = [c for c in candidates if c == port_name or c == norm_port]
+                        try:
+                            norm_port = _normalize_dataset_alias(port_name)
+                        except CatalogError:
+                            norm_port = None
+                        matched = [c for c in candidates if c == port_name or (norm_port is not None and c == norm_port)]
                         if len(matched) == 1:
                             target_alias = matched[0]
                     if target_alias is not None:
@@ -5161,6 +5176,10 @@ def build_external_generation_bundle(
                 disclosed_defs[dataset_ids_by_alias[alias]] = _collect_disclosed_definition_paths(
                     schema_obj, set(t.withheld_columns),
                 )
+            for port_entry in catalog_ports:
+                port_alias = port_entry.get("port")
+                if isinstance(port_alias, str) and port_alias:
+                    extra_aliases.add(port_alias)
             for rel in eff_relationships:
                 if not isinstance(rel, Mapping):
                     continue

@@ -356,7 +356,11 @@ function typedSql(col: string, { op, value }: StructuredFilterSpec, node: Schema
     };
   } else if (isDecimalElement(element)) {
     cast = (tick) => {
-      const digits = Math.max(element.precision ?? 0, String(tick).replace('-', '').length);
+      const declaredPrecision =
+        element.logical_type?.type === 'DECIMAL'
+          ? element.logical_type.precision
+          : (element.precision ?? 0);
+      const digits = Math.max(declaredPrecision, scale, String(tick).replace('-', '').length);
       if (digits > 76 || scale < 0 || scale > 76) {
         fail('invalid_parameters', `Decimal filter value for ${element.name} exceeds Decimal256 precision.`, 400);
       }

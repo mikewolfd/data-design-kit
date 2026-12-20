@@ -10,6 +10,7 @@ import { parquetMetadata, type SchemaTree } from 'hyparquet';
 import { parseIsoDateDays, sameMoment, timestampTick } from '../../src/domain/temporal';
 import { CatalogAccess } from '../../src/server/access';
 import { CatalogStore } from '../../src/server/catalog-store';
+import { CloudflareR2ObjectStore } from '../../src/server/cloudflare-platform';
 import { DEFAULT_DOCSPEC_BINARY, DEFAULT_DOCSPEC_SHA256 } from '../../src/server/commerce-native';
 import { createDocSpecCatalogOwner } from '../../src/server/docspec-owner';
 import {
@@ -19,10 +20,11 @@ import {
   queryRemoteParquetShards,
   setCachedParquetFooter,
 } from '../../src/server/hyparquet-shards';
-import { queryRemoteRows } from '../../src/server/key-index';
+import { datasetKeyIndexes, KEY_INDEX_EXT, queryRemoteRows } from '../../src/server/key-index';
 import { chunkLayout, readRowsAt } from '../../src/server/parquet-positions';
 import { walkPages } from '../../src/server/parquet-window';
 import type { ObjectByteStorePort } from '../../src/server/ports';
+import { ViewerError } from '../../src/server/shared';
 
 const FIXTURE = resolve('fixtures/watershed');
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
@@ -399,4 +401,520 @@ pq.write_table(tbl, os.path.join(sys.argv[1], 'data.parquet'))
   await assert.rejects(() => read([{ column: 'ts_utc', op: 'eq', value: { type: 'timestamp', unit: 'us', value: '99999999999999999999999' } }]), (e: any) => e?.status === 400);
   await assert.rejects(() => read([{ column: 'ts_utc', op: 'gt', value: { type: 'timestamp', unit: 'ns', value: '99999999999999999999999' } }]), (e: any) => e?.status === 400);
   await assert.rejects(() => read([{ column: 'amount', op: 'eq', value: '9'.repeat(80) }]), (e: any) => e?.status === 400);
+});
+
+test('objectKeyForUrl requires bucket + publicBaseUrl, validates base/path, rejects //, and preserves percent encoding', async () => {
+  const dummyBucket = { head: async () => null, get: async () => null };
+  const httpOnly = new CloudflareR2ObjectStore({ publicBaseUrl: 'https://cdn.example.org/pub' });
+  assert.equal(httpOnly.objectKeyForUrl('https://cdn.example.org/pub/idx/by-id.parquet'), undefined);
+
+  const noBase = new CloudflareR2ObjectStore({ bucket: dummyBucket });
+  assert.equal(noBase.objectKeyForUrl('https://cdn.example.org/pub/idx/by-id.parquet'), undefined);
+
+  for (const badBase of ['https://cdn.example.org/pub?v=1', 'https://cdn.example.org/pub#frag']) {
+    const storeBadBase = new CloudflareR2ObjectStore({ bucket: dummyBucket, publicBaseUrl: badBase });
+    assert.equal(storeBadBase.objectKeyForUrl('https://cdn.example.org/pub/idx.parquet'), undefined);
+  }
+
+  const r2 = new CloudflareR2ObjectStore({ bucket: dummyBucket, publicBaseUrl: 'https://cdn.example.org/pub' });
+  assert.equal(r2.objectKeyForUrl('https://cdn.example.org/pub-other/idx.parquet'), undefined);
+  assert.equal(r2.objectKeyForUrl('https://cdn.example.org/pub//idx.parquet'), undefined);
+  assert.equal(r2.objectKeyForUrl('https://cdn.example.org/pub/a//idx.parquet'), undefined);
+  assert.equal(r2.objectKeyForUrl('https://cdn.example.org/pub/%2e%2e/secret.parquet'), undefined);
+  assert.equal(r2.objectKeyForUrl('https://cdn.example.org/pub/idx.parquet?q=1'), undefined);
+  assert.equal(r2.objectKeyForUrl('https://cdn.example.org/pub/idx.parquet#h'), undefined);
+  assert.equal(
+    r2.objectKeyForUrl('https://cdn.example.org/pub/dir/my%20file%23v1%3Fk=1.parquet'),
+    'dir/my%20file%23v1%3Fk=1.parquet',
+  );
+
+  // HTTP fallback preserves %20 without double-encoding and escapes # / ? cleanly.
+  const seenUrls: string[] = [];
+  const httpEnc = new CloudflareR2ObjectStore({
+    publicBaseUrl: 'https://cdn.example.org/pub',
+    fetchImpl: async (input) => {
+      seenUrls.push(String(input));
+      return new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { etag: '"e1"', 'content-length': '3' } });
+    },
+  });
+  await httpEnc.head('dir/a%20b');
+  await httpEnc.getBytes('dir/a#1?k=2');
+  assert.deepEqual(seenUrls, [
+    'https://cdn.example.org/pub/dir/a%20b',
+    'https://cdn.example.org/pub/dir/a%231%3Fk=2',
+  ]);
+});
+
+test('warm parquetFooterCache preserves If-Match on HTTP and ObjectStore, and re-verifies on unpinned pin mismatch', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ddk-warm-ifmatch-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  execFileSync(PYTHON_BIN, [
+    '-c',
+    `import os, sys
+import pyarrow as pa, pyarrow.parquet as pq
+out = sys.argv[1]
+pq.write_table(pa.table({'id': ['a', 'b'], 'v': [1, 2]}), os.path.join(out, 'a.parquet'))
+pq.write_table(pa.table({'id': ['x', 'y'], 'v': [3, 4]}), os.path.join(out, 'b.parquet'))
+pq.write_table(pa.table({'id': ['p', 'q'], 'pad': ['z' * 80000, 'w' * 80000]}), os.path.join(out, 'big_a.parquet'))
+pq.write_table(pa.table({'id': ['p', 'r'], 'pad': ['u' * 80000, 'v' * 80000]}), os.path.join(out, 'big_b.parquet'))
+`,
+    dir,
+  ]);
+  const a = readFileSync(join(dir, 'a.parquet'));
+  const b = readFileSync(join(dir, 'b.parquet'));
+  const bigA = readFileSync(join(dir, 'big_a.parquet'));
+  const bigB = readFileSync(join(dir, 'big_b.parquet'));
+
+  // 1. Warm ObjectStoreRangeSession must still send ifMatch from cached ETag on data reads.
+  clearParquetFooterCache();
+  const seenR2IfMatch: Array<string | undefined> = [];
+  let headCount = 0;
+  const r2Store: ObjectByteStorePort = {
+    head: async () => {
+      headCount++;
+      return { etag: '"r2-v1"', size: bigA.length };
+    },
+    getBytes: async (_key, opts) => {
+      seenR2IfMatch.push(opts?.ifMatch);
+      const start = opts?.offset ?? 0;
+      const len = opts?.length ?? bigA.length - start;
+      return bigA.subarray(start, start + len);
+    },
+  };
+  await queryRemoteParquetShards({
+    shards: [{ url: 'r2://big_a', objectKey: 'big_a', byteSize: bigA.length }],
+    objectStore: r2Store,
+    columns: ['id'],
+    limit: 2,
+    deadline: Date.now() + 5_000,
+  });
+  const warmGetStart = seenR2IfMatch.length;
+  await queryRemoteParquetShards({
+    shards: [{ url: 'r2://big_a', objectKey: 'big_a', byteSize: bigA.length }],
+    objectStore: r2Store,
+    columns: ['id'],
+    limit: 2,
+    deadline: Date.now() + 5_000,
+  });
+  assert.equal(headCount, 1);
+  assert.ok(seenR2IfMatch.length > warmGetStart);
+  assert.ok(seenR2IfMatch.slice(warmGetStart).every((v) => v === '"r2-v1"'));
+
+  // 2. Warm strongEtag HttpRangeSession (e.g. liveExternal/key-index) must send If-Match from cached ETag on data reads,
+  // while ordinary pinned HTTP reads without strongEtag do not send If-Match.
+  clearParquetFooterCache();
+  const seenHttpIfMatch: Array<string | null> = [];
+  t.mock.method(globalThis, 'fetch', async (_url: string | URL, init: RequestInit = {}) => {
+    const h = new Headers(init.headers);
+    if (init.method === 'HEAD') return new Response(null, { headers: { etag: '"http-v1"', 'content-length': String(bigA.length) } });
+    seenHttpIfMatch.push(h.get('if-match'));
+    const [, s, e] = /^bytes=(\d+)-(\d+)$/.exec(h.get('range')!)!.map(Number);
+    return new Response(bigA.subarray(s, e! + 1) as unknown as BodyInit, {
+      status: 206,
+      headers: { etag: '"http-v1"', 'content-range': `bytes ${s}-${e}/${bigA.length}` },
+    });
+  });
+  await queryRemoteParquetShards({
+    shards: [{ url: 'https://warm.example.org/big.parquet', byteSize: bigA.length, strongEtag: true }],
+    columns: ['id'],
+    limit: 2,
+    deadline: Date.now() + 5_000,
+  });
+  const httpWarmStart = seenHttpIfMatch.length;
+  await queryRemoteParquetShards({
+    shards: [{ url: 'https://warm.example.org/big.parquet', byteSize: bigA.length, strongEtag: true }],
+    columns: ['id'],
+    limit: 2,
+    deadline: Date.now() + 5_000,
+  });
+  assert.ok(seenHttpIfMatch.length > httpWarmStart);
+  assert.ok(seenHttpIfMatch.slice(httpWarmStart).every((v) => v === '"http-v1"'));
+
+  // 3. Unpinned (!shard.etag) warm cache hit whose sha256/footerSha256 differs re-verifies against origin instead of poisoning.
+  clearParquetFooterCache();
+  let currentBuf = a;
+  let currentEtag = '"ea"';
+  t.mock.method(globalThis, 'fetch', async (_url: string | URL, init: RequestInit = {}) => {
+    const h = new Headers(init.headers);
+    if (init.method === 'HEAD') return new Response(null, { headers: { etag: currentEtag, 'content-length': String(currentBuf.length) } });
+    const [, s, e] = /^bytes=(\d+)-(\d+)$/.exec(h.get('range')!)!.map(Number);
+    return new Response(currentBuf.subarray(s, e! + 1) as unknown as BodyInit, {
+      status: 206,
+      headers: { etag: currentEtag, 'content-range': `bytes ${s}-${e}/${currentBuf.length}` },
+    });
+  });
+  const r1 = await queryRemoteParquetShards({
+    shards: [{ url: 'https://poison.example.org/small.parquet', sha256: sha256(a), byteSize: a.length }],
+    limit: 5,
+    deadline: Date.now() + 5_000,
+  });
+  assert.deepEqual(r1.rows.map((r) => r.id), ['a', 'b']);
+
+  // Server now serves B (same byteSize), caller pins B's sha256 without etag. Must recover instead of crashing on cached A!
+  assert.equal(a.length, b.length);
+  currentBuf = b;
+  currentEtag = '"eb"';
+  const r2 = await queryRemoteParquetShards({
+    shards: [{ url: 'https://poison.example.org/small.parquet', sha256: sha256(b), byteSize: b.length }],
+    limit: 5,
+    deadline: Date.now() + 5_000,
+  });
+  assert.deepEqual(r2.rows.map((r) => r.id), ['x', 'y']);
+
+  // Same check for > 64 KiB shard pinned by footerSha256 (cached bigA poisoned, origin now serves bigB with matching footerSha256).
+  clearParquetFooterCache();
+  const footerSha = (buf: Buffer) => {
+    const flen = buf.readUInt32LE(buf.length - 8);
+    return sha256(buf.subarray(buf.length - 8 - flen, buf.length - 8));
+  };
+  let bigBuf = bigA;
+  let bigTag = '"ba"';
+  t.mock.method(globalThis, 'fetch', async (_url: string | URL, init: RequestInit = {}) => {
+    const h = new Headers(init.headers);
+    if (init.method === 'HEAD') return new Response(null, { headers: { etag: bigTag, 'content-length': String(bigBuf.length) } });
+    const [, s, e] = /^bytes=(\d+)-(\d+)$/.exec(h.get('range')!)!.map(Number);
+    return new Response(bigBuf.subarray(s, e! + 1) as unknown as BodyInit, {
+      status: 206,
+      headers: { etag: bigTag, 'content-range': `bytes ${s}-${e}/${bigBuf.length}` },
+    });
+  });
+  await queryRemoteParquetShards({
+    shards: [{ url: 'https://poison.example.org/big.parquet', byteSize: bigA.length, footerSha256: footerSha(bigA) }],
+    columns: ['id'],
+    limit: 5,
+    deadline: Date.now() + 5_000,
+  });
+  bigBuf = bigB;
+  bigTag = '"bb"';
+  const rBig = await queryRemoteParquetShards({
+    shards: [{ url: 'https://poison.example.org/big.parquet', byteSize: bigB.length, footerSha256: footerSha(bigB) }],
+    columns: ['id'],
+    limit: 5,
+    deadline: Date.now() + 5_000,
+  });
+  assert.deepEqual(rBig.rows.map((r) => r.id), ['p', 'r']);
+});
+
+test('key-index requires footerSha256 above 64 KiB for ddk.key_index.v1, isolates duplicates, and keeps legacy fallback with warnOnce', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ddk-p0-keyidx-seal-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  execFileSync(PYTHON_BIN, [
+    '-c',
+    `import hashlib, json, os, sys
+import pyarrow as pa, pyarrow.parquet as pq
+out = sys.argv[1]
+tbl = pa.table({'id': [f'k{i:04d}' for i in range(400)], 'v': [f'val-{i}' for i in range(400)]})
+data_path = os.path.join(out, 'data.parquet')
+pq.write_table(tbl, data_path)
+raw = open(data_path, 'rb').read()
+members = [{'sha256': hashlib.sha256(raw).hexdigest(), 'rows': 400, 'byteSize': len(raw)}]
+legacy_members = [{'sha256': 'sha256:' + hashlib.sha256(raw).hexdigest(), 'rows': 400, 'byteSize': len(raw)}]
+
+# Large > 64 KiB key index (low row_group_size=1 makes file + footer > 64 KiB).
+idx_tbl = pa.table({'id': pa.array([f'k{i:04d}' for i in range(400)], pa.string()), '__row_pos': pa.array(list(range(400)), pa.int64())})
+ddk_facts = json.dumps({'version': 1, 'columns': ['id'], 'rows': 400, 'members': members})
+legacy_facts = json.dumps({'version': 1, 'table': 'd', 'identity': ['id'], 'rows': 400, 'members': legacy_members})
+pq.write_table(idx_tbl.replace_schema_metadata({'ddk.key_index.v1': ddk_facts}), os.path.join(out, 'ddk_large.parquet'), row_group_size=1)
+pq.write_table(idx_tbl.replace_schema_metadata({'spicy_regs.key_index.v1': legacy_facts}), os.path.join(out, 'legacy_large.parquet'), row_group_size=1)
+# Both metadata keys present where ddk.key_index.v1 has malformed/empty JSON, plus valid legacy: must NOT fall back to legacy!
+pq.write_table(idx_tbl.replace_schema_metadata({'ddk.key_index.v1': '{}', 'spicy_regs.key_index.v1': legacy_facts}), os.path.join(out, 'mixed_bad_ddk.parquet'))
+`,
+    dir,
+  ]);
+  const data = readFileSync(join(dir, 'data.parquet'));
+  const ddkLarge = readFileSync(join(dir, 'ddk_large.parquet'));
+  const legacyLarge = readFileSync(join(dir, 'legacy_large.parquet'));
+  const mixedBadDdk = readFileSync(join(dir, 'mixed_bad_ddk.parquet'));
+  assert.ok(ddkLarge.length > 65536 && legacyLarge.length > 65536);
+  const byName = new Map([
+    ['data.parquet', data],
+    ['ddk_large.parquet', ddkLarge],
+    ['legacy_large.parquet', legacyLarge],
+    ['mixed_bad_ddk.parquet', mixedBadDdk],
+  ]);
+  t.mock.method(globalThis, 'fetch', async (input: string | URL, init: RequestInit = {}) => {
+    const name = new URL(String(input)).pathname.slice(1);
+    const buf = byName.get(name)!;
+    if (init.method === 'HEAD') return new Response(null, { headers: { etag: '"v1"', 'content-length': String(buf.length) } });
+    const [, s, e] = /^bytes=(\d+)-(\d+)$/.exec(new Headers(init.headers).get('range')!)!.map(Number);
+    return new Response(buf.subarray(s, e! + 1) as unknown as BodyInit, {
+      status: 206,
+      headers: { etag: '"v1"', 'content-range': `bytes ${s}-${e}/${buf.length}` },
+    });
+  });
+
+  const shards = [{ url: 'https://seal.example.org/data.parquet', sha256: sha256(data), byteSize: data.length, rowCount: 400 }];
+  const warnings: any[] = [];
+  t.mock.method(console, 'warn', (_msg: string, details: unknown) => warnings.push(details));
+
+  // 1. Unsealed > 64 KiB ddk.key_index.v1 index without footerSha256 falls back to scan cleanly.
+  clearParquetFooterCache();
+  const unsealedDdk = await queryRemoteRows({
+    shards,
+    keyIndexes: [{ dataset: 'd', columns: ['id'], url: 'https://seal.example.org/ddk_large.parquet', sha256: sha256(ddkLarge), byteSize: ddkLarge.length, rows: 400 }],
+    filters: [{ column: 'id', op: 'eq', value: 'k0042' }],
+    limit: 5,
+    timeoutMs: 3_000,
+  });
+  assert.equal(unsealedDdk.telemetry.accessPath, 'scan');
+  assert.match(unsealedDdk.telemetry.keyIndex!.notUsed!, /footerSha256/);
+  assert.equal(unsealedDdk.rows.length, 1);
+
+  // 2. Sealed > 64 KiB ddk.key_index.v1 index WITH footerSha256 uses key-index.
+  clearParquetFooterCache();
+  const flen = ddkLarge.readUInt32LE(ddkLarge.length - 8);
+  const ddkFooterSha = sha256(ddkLarge.subarray(ddkLarge.length - 8 - flen, ddkLarge.length - 8));
+  const sealedDdk = await queryRemoteRows({
+    shards,
+    keyIndexes: [{ dataset: 'd', columns: ['id'], url: 'https://seal.example.org/ddk_large.parquet', sha256: sha256(ddkLarge), footerSha256: ddkFooterSha, byteSize: ddkLarge.length, rows: 400 }],
+    filters: [{ column: 'id', op: 'eq', value: 'k0042' }],
+    limit: 5,
+    timeoutMs: 3_000,
+  });
+  assert.equal(sealedDdk.telemetry.accessPath, 'key-index');
+  assert.equal(sealedDdk.rows[0]!.id, 'k0042');
+
+  // 3. Unsealed > 64 KiB legacy spicy_regs.key_index.v1 still succeeds with warnOnce.
+  clearParquetFooterCache();
+  warnings.length = 0;
+  const legacyRes = await queryRemoteRows({
+    shards,
+    keyIndexes: [{ dataset: 'd', columns: ['id'], url: 'https://seal.example.org/legacy_large.parquet', sha256: sha256(legacyLarge), byteSize: legacyLarge.length, rows: 400 }],
+    filters: [{ column: 'id', op: 'eq', value: 'k0042' }],
+    limit: 5,
+    timeoutMs: 3_000,
+  });
+  assert.equal(legacyRes.telemetry.accessPath, 'key-index');
+  assert.ok(warnings.some((w) => /spicy_regs\.key_index\.v1/.test(String(w?.reason))));
+
+  // 4. Invalid/empty ddk.key_index.v1 present alongside valid spicy_regs.key_index.v1 must NOT fall back to legacy!
+  clearParquetFooterCache();
+  const mixedRes = await queryRemoteRows({
+    shards,
+    keyIndexes: [{ dataset: 'd', columns: ['id'], url: 'https://seal.example.org/mixed_bad_ddk.parquet', sha256: sha256(mixedBadDdk), byteSize: mixedBadDdk.length, rows: 400 }],
+    filters: [{ column: 'id', op: 'eq', value: 'k0042' }],
+    limit: 5,
+    timeoutMs: 3_000,
+  });
+  assert.equal(mixedRes.telemetry.accessPath, 'scan');
+  assert.match(mixedRes.telemetry.keyIndex!.notUsed!, /other files/);
+
+  // 5. Negative shard rowCount refuses key-index and datasetKeyIndexes rejects weak/padded etags.
+  const negRowRes = await queryRemoteRows({
+    shards: [{ ...shards[0]!, rowCount: -1 }],
+    keyIndexes: [{ dataset: 'd', columns: ['id'], url: 'https://seal.example.org/ddk_large.parquet', sha256: sha256(ddkLarge), footerSha256: ddkFooterSha, byteSize: ddkLarge.length, rows: 400 }],
+    filters: [{ column: 'id', op: 'eq', value: 'k0042' }],
+    limit: 5,
+    timeoutMs: 3_000,
+  });
+  assert.equal(negRowRes.telemetry.accessPath, 'scan');
+  const parsedIdx = datasetKeyIndexes({
+    datasets: [{ id: 'd1', alias: 'obs' }],
+    extensions: {
+      [KEY_INDEX_EXT]: {
+        schemaVersion: 1,
+        indexes: [
+          { dataset: 'obs', columns: ['id'], url: 'https://x/a', sha256: 'a'.repeat(64), byteSize: 100, rows: 10, etag: 'W/"weak"' },
+          { dataset: 'obs', columns: ['id'], url: 'https://x/b', sha256: 'a'.repeat(64), byteSize: 100, rows: 10, etag: ' "padded" ' },
+          { dataset: 'obs', columns: ['id'], url: 'https://x/c', sha256: 'a'.repeat(64), byteSize: 100, rows: 10, etag: '"strong"' },
+        ],
+      },
+    },
+  } as any, 'd1');
+  assert.equal(parsedIdx.length, 1);
+  assert.equal(parsedIdx[0]!.url, 'https://x/c');
+});
+
+test('non-abortable hanging R2 bucket promises abort cleanly at deadline without unhandledRejection and temporal parity holds', async () => {
+  const unhandled: unknown[] = [];
+  const capture = (reason: unknown) => unhandled.push(reason);
+  process.on('unhandledRejection', capture);
+  try {
+    // 1. Hanging bucket.head() and late-rejecting bucket.head() never leak DOMException or unhandledRejection.
+    const hangingHeadBucket = {
+      head: () => new Promise<any>((_resolve, reject) => setTimeout(() => reject(new Error('late head error')), 80)),
+      get: async () => null,
+    };
+    const r2HeadStore = new CloudflareR2ObjectStore({ bucket: hangingHeadBucket });
+    const headTimeout = await queryRemoteParquetShards({
+      shards: [{ url: 'r2://hang_head', objectKey: 'hang_head' }],
+      objectStore: r2HeadStore,
+      limit: 1,
+      deadline: Date.now() + 50,
+    });
+    assert.deepEqual([headTimeout.outcome, headTimeout.errorCode], ['interrupted', 'read_interrupted']);
+
+    // 2. Hanging bucket.get() and hanging obj.arrayBuffer() with late rejection.
+    const hangingGetBucket = {
+      head: async () => ({ etag: '"v1"', size: 1024 }),
+      get: () => new Promise<any>((_resolve, reject) => setTimeout(() => reject(new Error('late get error')), 80)),
+    };
+    const getTimeout = await queryRemoteParquetShards({
+      shards: [{ url: 'r2://hang_get', objectKey: 'hang_get', byteSize: 1024 }],
+      objectStore: new CloudflareR2ObjectStore({ bucket: hangingGetBucket }),
+      limit: 1,
+      deadline: Date.now() + 50,
+    });
+    assert.deepEqual([getTimeout.outcome, getTimeout.errorCode], ['interrupted', 'read_interrupted']);
+
+    const hangingBodyBucket = {
+      head: async () => ({ etag: '"v1"', size: 1024 }),
+      get: async () => ({
+        etag: '"v1"',
+        size: 1024,
+        arrayBuffer: () => new Promise<ArrayBuffer>((_resolve, reject) => setTimeout(() => reject(new Error('late ab error')), 80)),
+      }),
+    };
+    const abTimeout = await queryRemoteParquetShards({
+      shards: [{ url: 'r2://hang_ab', objectKey: 'hang_ab', byteSize: 1024 }],
+      objectStore: new CloudflareR2ObjectStore({ bucket: hangingBodyBucket }),
+      limit: 1,
+      deadline: Date.now() + 50,
+    });
+    assert.deepEqual([abTimeout.outcome, abTimeout.errorCode], ['interrupted', 'read_interrupted']);
+
+    await new Promise((r) => setTimeout(r, 120));
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off('unhandledRejection', capture);
+  }
+
+  // 3. Temporal parity: offsetless tight [Zone] and non-ISO Date.parse strings are strictly rejected.
+  assert.equal(timestampTick('2026-03-09T17:00:00[America/New_York]', 'ms'), undefined);
+  assert.ok(timestampTick('2026-03-09T17:00:00 [America/New_York]', 's'));
+  assert.ok(timestampTick('2026-03-09T17:00:00-04:00[America/New_York]', 's'));
+  const tsNode = {
+    element: { name: 't', logical_type: { type: 'TIMESTAMP', isAdjustedToUTC: true, unit: 'MICROS' } },
+    children: [],
+  } as unknown as SchemaTree;
+  for (const bad of ['2024/02/30', '2024-2-30', 'Feb 30, 2024', 'Tue, 30 Feb 2024 22:13:20 GMT', '2026-03-09T17:00:00[America/New_York]']) {
+    assert.throws(() => parseFilterComparable(tsNode, bad), /Invalid timestamp filter/);
+  }
+  assert.equal(parseFilterComparable(tsNode, 'Tue, 14 Nov 2023 22:13:20 GMT'), 1700000000000000n);
+});
+
+test('readRowsAt handles empty offset index cleanly, cancels sibling fetches on wave failure, and key-index includes reading telemetry on abort', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ddk-p2-positions-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  execFileSync(PYTHON_BIN, [
+    '-c',
+    `import hashlib, json, os, random, sys
+import pyarrow as pa, pyarrow.parquet as pq
+out, rng = sys.argv[1], random.Random(9)
+for i in range(3):
+    pq.write_table(pa.table({'id': ['k1', 'k2'], 'pad': [rng.randbytes(600_000).hex(), 'v']}), os.path.join(out, f's{i}.parquet'), write_page_index=True)
+t_idx = pa.table({'id': pa.array(['k1'], pa.string()), '__row_pos': pa.array([0], pa.int64())})
+raw0 = open(os.path.join(out, 's0.parquet'), 'rb').read()
+raw1 = open(os.path.join(out, 's1.parquet'), 'rb').read()
+facts = {'version': 1, 'columns': ['id'], 'rows': 2, 'members': [{'sha256': hashlib.sha256(raw0).hexdigest(), 'rows': 2, 'byteSize': len(raw0)}]}
+pq.write_table(t_idx.replace_schema_metadata({'ddk.key_index.v1': json.dumps(facts)}), os.path.join(out, 'idx.parquet'))
+t_idx2 = pa.table({'id': pa.array(['k1', 'k1', 'k2', 'k2'], pa.string()), '__row_pos': pa.array([0, 2, 1, 3], pa.int64())})
+facts2 = {'version': 1, 'columns': ['id'], 'rows': 4, 'members': [
+    {'sha256': hashlib.sha256(raw0).hexdigest(), 'rows': 2, 'byteSize': len(raw0)},
+    {'sha256': hashlib.sha256(raw1).hexdigest(), 'rows': 2, 'byteSize': len(raw1)},
+]}
+pq.write_table(t_idx2.replace_schema_metadata({'ddk.key_index.v1': json.dumps(facts2)}), os.path.join(out, 'idx2.parquet'))
+`,
+    dir,
+  ]);
+  const s0 = readFileSync(join(dir, 's0.parquet'));
+  const s1 = readFileSync(join(dir, 's1.parquet'));
+  const s2 = readFileSync(join(dir, 's2.parquet'));
+  const idx = readFileSync(join(dir, 'idx.parquet'));
+  const idx2 = readFileSync(join(dir, 'idx2.parquet'));
+  const idxMeta = parquetMetadata(new Uint8Array(idx).buffer);
+
+  // 1. Concurrent sibling open failure aborts other still-pending sibling fetches immediately.
+  clearParquetFooterCache();
+  let siblingAborted = false;
+  t.mock.method(globalThis, 'fetch', async (input: string | URL, init: RequestInit = {}) => {
+    const name = new URL(String(input)).pathname.slice(1);
+    if (name === 's1.parquet') return new Response(null, { status: 404 });
+    if (name === 's2.parquet') {
+      return await new Promise<Response>((_, reject) => {
+        init.signal!.addEventListener('abort', () => {
+          siblingAborted = true;
+          reject(init.signal!.reason);
+        });
+      });
+    }
+    const [, s, e] = /^bytes=(\d+)-(\d+)$/.exec(new Headers(init.headers).get('range')!)!.map(Number);
+    return new Response(s0.subarray(s, e! + 1) as unknown as BodyInit, {
+      status: 206,
+      headers: { etag: '"v1"', 'content-range': `bytes ${s}-${e}/${s0.length}` },
+    });
+  });
+  const waveRes = await readRowsAt({
+    shards: [s0, s1, s2].map((b, i) => ({ url: `https://sib.example.org/s${i}.parquet`, sha256: sha256(b), byteSize: b.length, rowCount: 2 })),
+    positions: [0, 2, 4],
+    answered: [],
+    keySchema: idxMeta.schema,
+    limit: 5,
+    deadline: Date.now() + 2_000,
+    pageUntil: Date.now() + 2_000,
+  });
+  assert.ok(waveRes && waveRes.outcome === 'incomplete');
+  assert.equal(siblingAborted, true);
+
+  // 2. Empty offset_index returns remote_incomplete rather than crashing with TypeError.
+  clearParquetFooterCache();
+  const s0Meta = parquetMetadata(new Uint8Array(s0).buffer);
+  const oiOff = Number(s0Meta.row_groups[0]!.columns[1]!.offset_index_offset);
+  const s0EmptyOi = Buffer.from(s0);
+  // Patch offset_index bytes directly in s0 copy with empty Thrift OffsetIndex (field 1 empty list + stop).
+  s0EmptyOi.set([0x19, 0x09, 0x00], oiOff);
+  t.mock.method(globalThis, 'fetch', async (_input: string | URL, init: RequestInit = {}) => {
+    const [, s, e] = /^bytes=(\d+)-(\d+)$/.exec(new Headers(init.headers).get('range')!)!.map(Number);
+    return new Response(s0EmptyOi.subarray(s, e! + 1) as unknown as BodyInit, {
+      status: 206,
+      headers: { etag: '"v1"', 'content-range': `bytes ${s}-${e}/${s0EmptyOi.length}` },
+    });
+  });
+  const emptyOiRes = await readRowsAt({
+    shards: [{ url: 'https://oi.example.org/s0.parquet', sha256: sha256(s0EmptyOi), byteSize: s0EmptyOi.length, rowCount: 2 }],
+    positions: [0],
+    answered: [],
+    keySchema: idxMeta.schema,
+    limit: 5,
+    deadline: Date.now() + 2_000,
+    pageUntil: Date.now() + 2_000,
+  });
+  assert.ok(emptyOiRes);
+  assert.equal(emptyOiRes.outcome, 'incomplete');
+  assert.equal(emptyOiRes.errorCode, 'remote_incomplete');
+
+  // 3. Caller abort during readRowsAt (after locate + at least one shard read) includes reading telemetry counts.
+  clearParquetFooterCache();
+  const abortCtrl = new AbortController();
+  let s1Triggered = false;
+  t.mock.method(globalThis, 'fetch', async (input: string | URL, init: RequestInit = {}) => {
+    const name = new URL(String(input)).pathname.slice(1);
+    const buf = name === 'idx2.parquet' ? idx2 : name === 's1.parquet' ? s1 : s0;
+    if (name === 's1.parquet') {
+      s1Triggered = true;
+      abortCtrl.abort(new ViewerError('read_interrupted', 'caller gone', 408));
+    }
+    init.signal?.throwIfAborted();
+    const [, s, e] = /^bytes=(\d+)-(\d+)$/.exec(new Headers(init.headers).get('range')!)!.map(Number);
+    return new Response(buf.subarray(s, e! + 1) as unknown as BodyInit, {
+      status: 206,
+      headers: { etag: '"v1"', 'content-range': `bytes ${s}-${e}/${buf.length}` },
+    });
+  });
+  const abortRes = await queryRemoteRows({
+    shards: [
+      { url: 'https://ab.example.org/s0.parquet', sha256: sha256(s0), byteSize: s0.length, rowCount: 2 },
+      { url: 'https://ab.example.org/s1.parquet', sha256: sha256(s1), byteSize: s1.length, rowCount: 2 },
+    ],
+    keyIndexes: [{ dataset: 'd', columns: ['id'], url: 'https://ab.example.org/idx2.parquet', sha256: sha256(idx2), byteSize: idx2.length, rows: 4 }],
+    filters: [{ column: 'id', op: 'eq', value: 'k1' }],
+    limit: 5,
+    timeoutMs: 2_000,
+    signal: abortCtrl.signal,
+  });
+  assert.equal(s1Triggered, true);
+  assert.equal(abortRes.outcome, 'interrupted');
+  assert.equal(abortRes.telemetry.keyIndex?.notUsed, undefined);
+  // At least 1 request for idx2 plus >= 1 request during readRowsAt on s0.parquet.
+  assert.ok(abortRes.telemetry.rangeRequests >= 2, `got rangeRequests=${abortRes.telemetry.rangeRequests}`);
 });

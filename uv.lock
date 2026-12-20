@@ -608,6 +608,7 @@ dependencies = [
 
 [package.optional-dependencies]
 all = [
+    { name = "boto3" },
     { name = "duckdb" },
     { name = "mcp" },
     { name = "rdflib" },
@@ -648,7 +649,8 @@ s3 = [
 [package.metadata]
 requires-dist = [
     { name = "blake3", specifier = ">=0.4" },
-    { name = "boto3", marker = "extra == 's3'", specifier = ">=1.35" },
+    { name = "boto3", marker = "extra == 'all'", specifier = ">=1.36" },
+    { name = "boto3", marker = "extra == 's3'", specifier = ">=1.36" },
     { name = "datacontract-cli", marker = "extra == 'quality-cli'", specifier = ">=1.2.9" },
     { name = "duckdb", marker = "extra == 'all'", specifier = ">=1.1" },
     { name = "duckdb", marker = "extra == 'conformance'", specifier = ">=1.1" },

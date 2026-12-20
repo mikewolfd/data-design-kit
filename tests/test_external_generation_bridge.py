@@ -5387,6 +5387,92 @@ def test_external_generation_honors_input_ports_and_forwards_identities(tmp_path
     )
     assert len(catalog_doc["relationships"]) == 1
 
+    # Custom port["port"] names (distinct from dataset alias) and multi-object contracts with non-alias port names work cleanly.
+    multi_obj_contract = {
+        "apiVersion": "v3.2.0",
+        "kind": "DataContract",
+        "id": "urn:test:contract:shared-multi",
+        "version": "1.0.0",
+        "status": "active",
+        "name": "shared_multi",
+        "schema": [
+            {
+                "name": "orgs_out",
+                "logicalType": "object",
+                "properties": orgs_contract["schema"][0]["properties"],
+            },
+            {
+                "name": "grants_out",
+                "logicalType": "object",
+                "properties": grants_contract["schema"][0]["properties"],
+            },
+        ],
+    }
+    custom_port_desc = {
+        **descriptor,
+        "product": {
+            **descriptor["product"],
+            "inputPorts": [{"name": "custom-input-port!", "version": "1.0.0", "contractId": "urn:test:contract:raw-in"}],
+            "outputPorts": [
+                {"name": "orgs_custom_port", "version": "1.0.0", "contractId": "urn:test:contract:orgs-out"},
+                {"name": "grants_custom_port", "version": "1.0.0", "contractId": "urn:test:contract:grants-out"},
+            ],
+        },
+    }
+    custom_bundle = build_external_generation_bundle(
+        destination=RemoteDestination(owned_prefix="s3://test-bkt/main", properties={"public_base_url": "https://cdn.example.com"}),
+        descriptor=custom_port_desc,
+        output_dir=tmp_path / "out_custom_port",
+        storage=LocalFilesystemStorageAdapter(r2_dir),
+        audience="public",
+    )
+    custom_cat = json.loads((custom_bundle.catalog_dir / "catalog.ddk.json").read_text(encoding="utf-8"))
+    assert {(p["direction"], p["port"], p["dataset"]) for p in custom_cat["products"][0]["ports"]} == {
+        ("input", "custom-input-port!", "raw-in"),
+        ("output", "orgs_custom_port", "orgs-out"),
+        ("output", "grants_custom_port", "grants-out"),
+    }
+
+    # Multi-object contract with non-alias port name must not crash _normalize_dataset_alias(port_name).
+    ambig_port_desc = {
+        **descriptor,
+        "product": {
+            **descriptor["product"],
+            "outputPorts": [
+                {"name": "---", "version": "1.0.0", "contractId": "urn:test:contract:shared-multi"},
+            ],
+        },
+        "tables": [
+            table_specs[0],
+            {**table_specs[1], "contract": multi_obj_contract, "contract_object": "orgs_out"},
+            {**table_specs[2], "contract": multi_obj_contract, "contract_object": "grants_out"},
+        ],
+    }
+    with pytest.raises(CatalogError, match="CATALOG-PORT-AMBIGUOUS"):
+        build_external_generation_bundle(
+            destination=RemoteDestination(owned_prefix="s3://test-bkt/main", properties={"public_base_url": "https://cdn.example.com"}),
+            descriptor=ambig_port_desc,
+            output_dir=tmp_path / "out_ambig_port",
+            storage=LocalFilesystemStorageAdapter(r2_dir),
+            audience="public",
+        )
+
+    # Invalid identities or product arguments fail closed with CatalogError.
+    for bad_kwargs in (
+        {"identities": "not-a-seq"},
+        {"identities": ["not-a-mapping"]},
+        {"product": "not-a-mapping"},
+    ):
+        with pytest.raises(CatalogError):
+            build_external_generation_bundle(
+                destination=RemoteDestination(owned_prefix="s3://test-bkt/main", properties={"public_base_url": "https://cdn.example.com"}),
+                descriptor=descriptor,
+                output_dir=tmp_path / "bad_kw",
+                storage=LocalFilesystemStorageAdapter(r2_dir),
+                audience="public",
+                **bad_kwargs,
+            )
+
 
 
 

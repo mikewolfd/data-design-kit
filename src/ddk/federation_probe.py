@@ -101,11 +101,11 @@ def _project(files, source, wanted, required, hive_keys, path, plan, limits):
         }
 
 
-def _strip_hive_segments(rel_path: str | PurePosixPath, physical_cols: set[str]) -> PurePosixPath:
+def _strip_hive_segments(rel_path: str | PurePosixPath, allowed_hive_keys: set[str]) -> PurePosixPath:
     posix = PurePosixPath(rel_path)
     parts = [
         part for part in posix.parts[:-1]
-        if "=" not in unquote(part) or unquote(part).split("=", 1)[0] not in physical_cols
+        if "=" not in unquote(part) or unquote(part).split("=", 1)[0] in allowed_hive_keys
     ]
     return PurePosixPath(*parts, posix.parts[-1])
 
@@ -115,17 +115,29 @@ def _node_parquet_expr(node, paths, seen, clean_root: Path, node_idx: int):
     if not hive or "members" not in node:
         return _parquet(node, lambda url: str(paths[url]))
     members = node["members"]
-    overridden = [set(seen[m["path"]].get("physicalHive", ())) & hive.keys() for m in members]
-    if not any(overridden):
+    member_hive_keys: list[set[str]] = []
+    needs_clean: list[bool] = []
+    for member in members:
+        url = member["path"]
+        overridden = set(seen[url].get("physicalHive", ())) & hive.keys()
+        allowed_hive = set(hive.keys()) - overridden
+        member_hive_keys.append(allowed_hive)
+        rel = _safe_rel_path(urlsplit(url).path[1:])
+        has_extra_kv = bool(allowed_hive) and any(
+            "=" in unquote(part) and unquote(part).split("=", 1)[0] not in allowed_hive
+            for part in PurePosixPath(rel).parts[:-1]
+        )
+        needs_clean.append(has_extra_kv)
+    if not any(needs_clean) and all(keys == set(hive.keys()) for keys in member_hive_keys):
         return _parquet(node, lambda url: str(paths[url]))
 
     groups: dict[tuple[tuple[str, str], ...], list[str]] = {}
-    for m_idx, (member, cols) in enumerate(zip(members, overridden)):
+    for m_idx, (member, allowed_hive, strip) in enumerate(zip(members, member_hive_keys, needs_clean)):
         url = member["path"]
         local = paths[url]
-        if cols:
+        if strip:
             rel = _safe_rel_path(urlsplit(url).path[1:])
-            clean_path = clean_root / f"{node_idx}-{m_idx}" / _strip_hive_segments(rel, cols)
+            clean_path = clean_root / f"{node_idx}-{m_idx}" / _strip_hive_segments(rel, allowed_hive)
             clean_path.parent.mkdir(parents=True, exist_ok=True)
             if not clean_path.exists():
                 try:
@@ -133,7 +145,7 @@ def _node_parquet_expr(node, paths, seen, clean_root: Path, node_idx: int):
                 except OSError:
                     shutil.copy2(local, clean_path)
             local = clean_path
-        eff_hive = tuple(sorted((k, v) for k, v in hive.items() if k not in cols))
+        eff_hive = tuple(sorted((k, v) for k, v in hive.items() if k in allowed_hive))
         groups.setdefault(eff_hive, []).append(str(local))
 
     exprs = [

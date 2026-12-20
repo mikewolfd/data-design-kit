@@ -135,7 +135,67 @@ def test_same_value_and_empty_fraction_timestamp_guards():
     assert _same_value({"$number": "not-a-number"}, Decimal("1.5")) is False
     assert _same_value({"$number": "NaN"}, Decimal("1.5")) is False
 
-    for bad_ts in ("2024-01-01T00:00:00.", "2024-01-01T00:00:00.Z", "2024-01-01T00:00:00,"):
+    for bad_ts in (
+        "2024-01-01T00:00:00.",
+        "2024-01-01T00:00:00.Z",
+        "2024-01-01T00:00:00,",
+        "2024-01-01T00:00:00.123.456Z",
+        "2024-01-01T00:00:00,123,456Z",
+        "2026-03-09T17:00:00[America/New_York]",
+    ):
         with pytest.raises(CatalogError) as exc:
             _timestamp_ticks(bad_ts, "us")
         assert exc.value.code == "CATALOG-INVALID-FILTER"
+
+    expected_utc = _timestamp_ticks("2026-03-09T21:00:00Z", "us")
+    assert _timestamp_ticks("2026-03-09T17:00:00-04:00[America/New_York]", "us") == expected_utc
+    assert _timestamp_ticks("2026-03-09T17:00:00-04:00 [America/New_York]", "us") == expected_utc
+
+
+def test_row_group_pruner_preserves_nulls_for_in_filters(tmp_path):
+    import hashlib
+    from ddk.catalog_access import serve_catalog_read
+
+    table = pa.table(
+        {
+            "row": ["0", "1", "2", "3", "4"],
+            "grp": pa.array([1, 2, None, 10, 20], pa.int64()),
+        }
+    )
+    path = tmp_path / "null_in.parquet"
+    # Row group 0 has [1, 2, None] (mixed non-null + NULL); row group 1 has [10, 20] (no NULLs).
+    pq.write_table(table, path, row_group_size=3)
+    catalog = public_catalog(parquet=path)
+    assembly = catalog["extensions"][ASSEMBLY]
+    assembly["datasetDefinitions"]["observations"]["properties"] = [
+        {"name": "row", "logicalType": "string"},
+        {"name": "grp", "logicalType": "integer"},
+    ]
+    assembly["disclosedDefinitionPaths"]["observations"] = [[{"field": "row"}], [{"field": "grp"}]]
+    catalog["identities"] = []
+    catalog["relationships"] = []
+    bundle_dir = tmp_path / "bundle"
+    server = write_catalog(bundle_dir, catalog, permitted_roots=(tmp_path,))
+    lock_sha256 = hashlib.sha256((bundle_dir / "catalog.lock.json").read_bytes()).hexdigest()
+
+    for vals in ([None], [999, None]):
+        page = server.call_tool("catalog_read", {
+            "dataset": "observations",
+            "columns": ["row"],
+            "filters": [{"column": "grp", "op": "in", "value": vals}],
+        })
+        assert [row["row"] for row in page["rows"]] == ["2"]
+
+    only_non_null = serve_catalog_read(
+        bundle_dir,
+        expected_lock_sha256=lock_sha256,
+        dataset_id=catalog["datasets"][0]["id"],
+        version_id=catalog["versions"][0]["id"],
+        representation_id=catalog["representations"][0]["id"],
+        permitted_roots=(tmp_path,),
+        columns=["row"],
+        filters=[{"column": "grp", "op": "in", "value": [None]}],
+    )
+    assert [row["row"] for row in only_non_null["rows"]] == ["2"]
+    assert only_non_null["telemetry"]["rowGroupsPruned"] == 1
+    assert only_non_null["telemetry"]["rowGroupsScanned"] == 1

@@ -430,3 +430,8 @@ def test_refresh_allows_reviewed_join_removals_and_keeps_strict_default(federati
     }
     with pytest.raises(ValueError, match="Removed or changed joins need review"):
         refresh_federation(modified_profile, tmp_path / "modified", fetch=fetch, storage=store, allow_removed_joins=set())
+
+    # Passing bare str or bytes for allow_removed_joins is rejected cleanly rather than iterating characters.
+    for bad_opt in ("urn:link:extra", b"urn:link:extra"):
+        with pytest.raises(ValueError, match="collection of join IDs"):
+            refresh_federation(profile, tmp_path / "bad-str-optin", fetch=fetch, storage=store, allow_removed_joins=bad_opt)

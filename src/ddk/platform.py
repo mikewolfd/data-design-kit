@@ -273,8 +273,10 @@ class R2S3StorageAdapter:
         self._client = client
 
     def _clean_key(self, key: str) -> str:
+        if not isinstance(key, str) or not key.strip() or "\\" in key or "//" in key:
+            raise CatalogError("CATALOG-STORAGE-KEY", f"Invalid R2 object key {key!r}")
         clean_key = key.lstrip("/")
-        if not clean_key or ".." in clean_key.split("/"):
+        if not clean_key or any(part in {"", ".", ".."} for part in clean_key.split("/")):
             raise CatalogError("CATALOG-STORAGE-KEY", f"Invalid R2 object key {key!r}")
         return clean_key
 
@@ -286,6 +288,7 @@ class R2S3StorageAdapter:
         try:
             import boto3
             from botocore.config import Config
+            from botocore.handlers import add_expect_header
         except ImportError as exc:
             raise ImportError(
                 "R2S3StorageAdapter requires the optional 's3' extra (`boto3`). "
@@ -294,11 +297,13 @@ class R2S3StorageAdapter:
         cfg = Config(
             signature_version="s3v4",
             s3={"addressing_style": "path"},
+            request_checksum_calculation="when_required",
+            response_checksum_validation="when_required",
             connect_timeout=self._timeout,
             read_timeout=self._timeout,
             retries={"max_attempts": 1},
         )
-        self._client = boto3.client(
+        client = boto3.client(
             "s3",
             endpoint_url=self.endpoint_url,
             aws_access_key_id=self._access_key_id,
@@ -306,6 +311,8 @@ class R2S3StorageAdapter:
             region_name=self._region_name,
             config=cfg,
         )
+        client.meta.events.unregister("before-call.s3", add_expect_header)
+        self._client = client
         return self._client
 
     @staticmethod
@@ -352,6 +359,8 @@ class R2S3StorageAdapter:
                 raise CatalogError("CATALOG-STORAGE-RANGE", f"Invalid byte_range {byte_range!r}")
             kwargs["Range"] = f"bytes={start}-{end_inclusive}"
         if if_match is not None:
+            if not isinstance(if_match, str) or not if_match.strip():
+                raise CatalogError("CATALOG-STORAGE-PRECONDITION", "if_match precondition must be a non-empty ETag string.")
             kwargs["IfMatch"] = if_match
         client = self._require_client()
         try:
@@ -363,17 +372,21 @@ class R2S3StorageAdapter:
             if status == 404 or code in {"404", "NoSuchKey", "NotFound"}:
                 raise CatalogError("CATALOG-OBJECT-MISSING", f"R2 object {key!r} not found.") from exc
             raise CatalogError("CATALOG-STORAGE-IO", f"R2 S3 GET {key!r} failed: {exc}") from exc
-        stream = resp["Body"]
+        stream = resp.get("Body")
         try:
-            body = bytes(stream.read())
+            etag = resp.get("ETag")
+            if if_match is not None and not _strong_etags_match(etag, if_match):
+                raise CatalogError("CATALOG-REMOTE-INTEGRITY", f"R2 object {key!r} GET ETag differs from If-Match")
+            if stream is None:
+                raise CatalogError("CATALOG-STORAGE-IO", f"R2 S3 GET {key!r} returned no response body.")
+            try:
+                return bytes(stream.read())
+            except Exception as exc:
+                raise CatalogError("CATALOG-STORAGE-IO", f"R2 S3 GET {key!r} stream read failed: {exc}") from exc
         finally:
             close = getattr(stream, "close", None)
             if callable(close):
                 close()
-        etag = resp.get("ETag")
-        if if_match is not None and not _strong_etags_match(etag, if_match):
-            raise CatalogError("CATALOG-REMOTE-INTEGRITY", f"R2 object {key!r} GET ETag differs from If-Match")
-        return body
 
     def put_bytes(
         self,
@@ -384,6 +397,9 @@ class R2S3StorageAdapter:
         if_match: str | None = None,
         if_none_match: bool = False,
     ) -> dict[str, Any]:
+        if if_match is not None:
+            if not isinstance(if_match, str) or not if_match.strip():
+                raise CatalogError("CATALOG-STORAGE-PRECONDITION", "if_match precondition must be a non-empty ETag string.")
         if if_match is not None and if_none_match:
             raise CatalogError("CATALOG-STORAGE-PRECONDITION", "Cannot specify both if_match and if_none_match.")
         clean_key = self._clean_key(key)
@@ -404,7 +420,11 @@ class R2S3StorageAdapter:
             resp = client.put_object(**kwargs)
         except Exception as exc:
             status, code = self._error_details(exc)
-            if status in {409, 412} or code in {"409", "412", "PreconditionFailed", "ConditionalRequestConflict"}:
+            if (
+                status in {409, 412}
+                or code in {"409", "412", "PreconditionFailed", "ConditionalRequestConflict"}
+                or (if_match is not None and (code == "NoSuchKey" or (status == 404 and code != "NoSuchBucket")))
+            ):
                 raise CatalogError("CATALOG-REMOTE-CONFLICT", f"R2 S3 conditional PUT conflict on {key!r}.") from exc
             raise CatalogError("CATALOG-STORAGE-IO", f"R2 S3 PUT {key!r} failed: {exc}") from exc
         return {

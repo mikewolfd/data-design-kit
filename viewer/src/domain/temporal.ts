@@ -7,7 +7,7 @@ export type TimeUnit = keyof typeof TICKS;
 // Text without an offset is UTC. The local reader writes a zoned column in UTC too, and names the
 // zone after a space: '2026-03-09T17:00:00 [America/New_York]', or via RFC 9557 offset+zone.
 const ISO_INSTANT =
-  /^(\d{4}-\d\d-\d\d)(?:[T ](\d\d):(\d\d)(?::(\d\d)(?:[.,](\d+))?)?(?:(?:(Z)|([+-]\d\d):?(\d\d))?(?:\s*\[[^\]]+\])?|\s+\[[^\]]+\])?)?$/i;
+  /^(\d{4}-\d\d-\d\d)(?:[T ](\d\d):(\d\d)(?::(\d\d)(?:[.,](\d+))?)?(?:(?:(Z)|([+-]\d\d):?(\d\d))(?:\s*\[[^\]]+\])?| \[[^\]]+\])?)?$/i;
 
 /** Parse `YYYY-MM-DD` strictly by round-tripping UTC calendar fields; returns days since 1970-01-01. */
 export function parseIsoDateDays(raw: string): number | undefined {

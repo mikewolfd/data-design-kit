@@ -485,3 +485,22 @@ def test_composite_key_mixes_physical_override_and_virtual_hive_partition(case):
         "maxSourceRowsPerKey": 2,
         "maxTargetRowsPerKey": 1,
     }
+
+
+def test_undeclared_kv_directory_never_overwrites_physical_column_when_hive_types_present(case):
+    parts = [
+        ("year=2024/state=VA/p.parquet", parquet({"year": [2025, 2025], "v": [1, 2]})),
+    ]
+    case.table("a", *parts, hive={"state": "VARCHAR"})
+    case.table("b", ("b.parquet", parquet({"y": [2025, 2024], "st": ["VA", "VA"]})))
+    case.source["fields"] = ["year", "state"]
+    case.target["fields"] = ["y", "st"]
+    result = case.run()
+    # DuckDB must see physical year=2025 alongside virtual state='VA', not path year=2024.
+    assert result["links"][LINK] == {
+        "sourceKeys": 1,
+        "targetKeys": 2,
+        "sharedKeys": 1,
+        "maxSourceRowsPerKey": 2,
+        "maxTargetRowsPerKey": 1,
+    }

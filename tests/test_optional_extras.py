@@ -51,7 +51,7 @@ def test_built_wheel_moves_mcp_and_rdflib_to_optional_extras(tmp_path: Path) -> 
         msg = Parser().parsestr(zf.read(metadata_names[0]).decode("utf-8"))
 
     extras = set(msg.get_all("Provides-Extra") or ())
-    assert {"mcp", "rdf", "federation", "all", "dev", "conformance"} <= extras
+    assert {"mcp", "rdf", "federation", "s3", "all", "dev", "conformance"} <= extras
 
     requires = msg.get_all("Requires-Dist") or []
     base_reqs = {req.split(";")[0].split(">")[0].split("=")[0].strip() for req in requires if ";" not in req}
@@ -68,7 +68,8 @@ def test_built_wheel_moves_mcp_and_rdflib_to_optional_extras(tmp_path: Path) -> 
     assert extra_reqs["mcp"] == {"mcp"}
     assert extra_reqs["rdf"] == {"rdflib"}
     assert extra_reqs["federation"] == {"duckdb"}
-    assert extra_reqs["all"] == {"mcp", "rdflib", "duckdb"}
+    assert extra_reqs["s3"] == {"boto3"}
+    assert extra_reqs["all"] == {"mcp", "rdflib", "duckdb", "boto3"}
     assert {"pytest", "mcp", "rdflib"} <= extra_reqs["dev"]
     assert {"pytest", "duckdb", "sqlglot", "mcp", "rdflib"} <= extra_reqs["conformance"]
 

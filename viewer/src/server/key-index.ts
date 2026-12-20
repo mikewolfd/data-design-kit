@@ -76,7 +76,7 @@ export function datasetKeyIndexes({ datasets, extensions }: Catalog, datasetId: 
     typeof entry.sha256 === 'string' && SHA256_HEX.test(entry.sha256) &&
     isCount(entry.byteSize) && isCount(entry.rows) &&
     (entry.footerSha256 === undefined || (typeof entry.footerSha256 === 'string' && SHA256_HEX.test(entry.footerSha256))) &&
-    (entry.etag === undefined || (typeof entry.etag === 'string' && entry.etag.trim().length > 0)) &&
+    (entry.etag === undefined || (typeof entry.etag === 'string' && entry.etag === entry.etag.trim() && entry.etag.length > 0 && !/^[wW]\//.test(entry.etag))) &&
     Array.isArray(entry.columns) && entry.columns.length > 0 && entry.columns.length <= 8 &&
     new Set(entry.columns).size === entry.columns.length &&
     entry.columns.every((column) => typeof column === 'string' && column !== ROW_POSITION));
@@ -92,7 +92,7 @@ interface Choice {
 function chooseIndex(indexes: readonly KeyIndex[], options: Pick<RemoteReadOptions, 'filters' | 'sort' | 'shards' | 'liveFile'>) {
   if (options.sort?.length || options.liveFile) return undefined;
   if (!options.shards.every((shard) => !shard.liveExternal && SHA256_HEX.test(shard.sha256 ?? '') &&
-      isCount(shard.byteSize) && Number.isSafeInteger(shard.rowCount))) return undefined;
+      isCount(shard.byteSize) && Number.isSafeInteger(shard.rowCount) && shard.rowCount! >= 0)) return undefined;
   let best: Choice | undefined;
   for (const index of indexes) {
     const answered: RemoteFilterSpec[] = [];
@@ -135,24 +135,40 @@ function legacyKeyIndexCoversFiles(
 }
 
 /** The footer records which exact files its positions count. Any difference makes them meaningless. */
-function coversFiles({ metadata }: CachedParquetFooter, index: KeyIndex, shards: readonly RemoteParquetShardInput[]) {
+function coversFiles(
+  { metadata }: CachedParquetFooter,
+  index: KeyIndex,
+  shards: readonly RemoteParquetShardInput[],
+): { covered: boolean; legacy: boolean } {
   const columns = metadata.schema.slice(1).map(({ name }) => name);
   const shardRows = shards.reduce((n, shard) => n + shard.rowCount!, 0);
   const metaRows = Number(metadata.num_rows);
-  const rawDdk = metadata.key_value_metadata?.find(({ key }) => key === FOOTER_KEY)?.value;
-  if (rawDdk !== undefined) {
-    const facts = parseFooterFacts(rawDdk);
-    return isObject(facts) && facts.version === 1 && Array.isArray(facts.members) &&
-      JSON.stringify(columns) === JSON.stringify([...index.columns, ROW_POSITION]) &&
-      JSON.stringify(facts.columns) === JSON.stringify(index.columns) &&
-      [index.rows, facts.rows, metaRows].every((count) => count === shardRows) &&
-      facts.members.length === shards.length &&
-      facts.members.every((member, i) => isObject(member) && member.sha256 === shards[i]!.sha256 &&
-        member.rows === shards[i]!.rowCount && member.byteSize === shards[i]!.byteSize);
+  const kv = metadata.key_value_metadata ?? [];
+  const ddkEntries = kv.filter(({ key }) => key === FOOTER_KEY);
+  if (ddkEntries.length > 0) {
+    if (ddkEntries.length !== 1 || typeof ddkEntries[0]!.value !== 'string') {
+      return { covered: false, legacy: false };
+    }
+    const facts = parseFooterFacts(ddkEntries[0]!.value);
+    return {
+      covered: isObject(facts) && facts.version === 1 && Array.isArray(facts.members) &&
+        JSON.stringify(columns) === JSON.stringify([...index.columns, ROW_POSITION]) &&
+        JSON.stringify(facts.columns) === JSON.stringify(index.columns) &&
+        [index.rows, facts.rows, metaRows].every((count) => count === shardRows) &&
+        facts.members.length === shards.length &&
+        facts.members.every((member, i) => isObject(member) && member.sha256 === shards[i]!.sha256 &&
+          member.rows === shards[i]!.rowCount && member.byteSize === shards[i]!.byteSize),
+      legacy: false,
+    };
   }
-  const rawLegacy = metadata.key_value_metadata?.find(({ key }) => key === LEGACY_FOOTER_KEY)?.value;
-  return rawLegacy !== undefined &&
-    legacyKeyIndexCoversFiles(columns, rawLegacy, metaRows, shardRows, index, shards);
+  const legacyEntries = kv.filter(({ key }) => key === LEGACY_FOOTER_KEY);
+  if (legacyEntries.length !== 1 || typeof legacyEntries[0]!.value !== 'string') {
+    return { covered: false, legacy: false };
+  }
+  return {
+    covered: legacyKeyIndexCoversFiles(columns, legacyEntries[0]!.value, metaRows, shardRows, index, shards),
+    legacy: true,
+  };
 }
 
 async function openIndexShard(
@@ -207,10 +223,19 @@ async function openIndexShard(
 /** Find the candidate rows for one page. Throws when the index cannot be trusted or used. */
 async function locate({ index, answered }: Choice, options: RemoteReadOptions, telemetry = newReadTelemetry()) {
   const { shard, session, opened, objectStore } = await openIndexShard(index, options, telemetry);
-  if (!coversFiles(opened.footer, index, options.shards)) {
+  const coverage = coversFiles(opened.footer, index, options.shards);
+  if (!coverage.covered) {
     telemetry.rangeRequests += session.rangeRequests;
     telemetry.bytesFetched += session.bytesFetched;
     throw new Error('the index was built for other files');
+  }
+  if (index.byteSize > 65536 && !index.footerSha256) {
+    if (!coverage.legacy) {
+      telemetry.rangeRequests += session.rangeRequests;
+      telemetry.bytesFetched += session.bytesFetched;
+      throw new Error('ddk.key_index.v1 index over 64 KiB requires footerSha256');
+    }
+    warnOnce(index, 'deprecated unsealed spicy_regs.key_index.v1 index > 64 KiB without footerSha256');
   }
 
   const offset = options.offset ?? 0;
@@ -308,10 +333,22 @@ export async function queryRemoteRows(options: RemoteRowsOptions): Promise<Remot
   }
   if (!out || notUsed) {
     if (canceled()) {
+      const abortedTelemetry = {
+        ...lookup,
+        rangeRequests: lookup.rangeRequests + reading.rangeRequests,
+        bytesFetched: lookup.bytesFetched + reading.bytesFetched,
+        fileBytes: lookup.fileBytes + reading.fileBytes,
+        rowGroupsTotal: lookup.rowGroupsTotal + reading.rowGroupsTotal,
+        rowGroupsScanned: lookup.rowGroupsScanned + reading.rowGroupsScanned,
+        rowGroupsPruned: lookup.rowGroupsPruned + reading.rowGroupsPruned,
+        pagesScanned: lookup.pagesScanned + reading.pagesScanned,
+        pagesPruned: lookup.pagesPruned + reading.pagesPruned,
+        shardsRead: lookup.shardsRead + reading.shardsRead,
+      };
       return unfinishedRead(
         new ViewerError('read_interrupted', 'Remote read aborted by caller.', 408),
         [...(options.columns ?? options.disclosedColumns ?? [])],
-        lookup,
+        abortedTelemetry,
       );
     }
     if (!expected) warnOnce(choice.index, notUsed);

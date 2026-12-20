@@ -89,16 +89,25 @@ function dropRows(groups: readonly GroupRows[], count: number): GroupRows[] {
   });
 }
 
-async function eachInParallel<T>(items: readonly T[], run: (item: T) => Promise<unknown>) {
+async function eachInParallel<T>(
+  items: readonly T[],
+  run: (item: T) => Promise<unknown>,
+  onError?: () => void,
+) {
   let next = 0;
-  await Promise.all(Array.from({ length: PARALLEL_FETCHES }, async () => {
-    try {
-      while (next < items.length) await run(items[next++]!);
-    } catch (error) {
-      next = items.length;
-      throw error;
-    }
-  }));
+  try {
+    await Promise.all(Array.from({ length: PARALLEL_FETCHES }, async () => {
+      try {
+        while (next < items.length) await run(items[next++]!);
+      } catch (error) {
+        next = items.length;
+        throw error;
+      }
+    }));
+  } catch (error) {
+    onError?.();
+    throw error;
+  }
 }
 
 /** A key column's full Parquet type. Equal numbers in different units are different values. */
@@ -145,6 +154,16 @@ export async function readRowsAt(
   const budget = new SharedReadBudget(maxReq, maxBytes);
   const requestsLeft = () => Math.max(0, maxReq - budget.rangeRequests);
   const bytesLeft = () => Math.max(0, maxBytes - budget.bytesFetched - budget.pendingBytes);
+  const readAbort = new AbortController();
+  const readSignal = options.signal ? AbortSignal.any([options.signal, readAbort.signal]) : readAbort.signal;
+  const cancelOnReject = async <T>(work: Promise<T>): Promise<T> => {
+    try {
+      return await work;
+    } catch (error) {
+      readAbort.abort();
+      throw error;
+    }
+  };
 
   const shardStarts = startsOf(shards.map((shard) => shard.rowCount!));
   const files = new Map<number, OpenFile>();
@@ -152,7 +171,7 @@ export async function readRowsAt(
   let outputColumns = options.columns ?? options.disclosedColumns;
   const open = async (index: number) => {
     const shard = shards[index]!;
-    const session = shardSession(shard, { ...options, budget }, requestsLeft(), bytesLeft());
+    const session = shardSession(shard, { ...options, signal: readSignal, budget }, requestsLeft(), bytesLeft());
     const { footer, tailBuf } = await openShard(session, shard, telemetry);
     const columns = shardColumns(footer, shard, options);
     if (Number(footer.metadata.num_rows) !== shard.rowCount || answered.some(({ column }) =>
@@ -180,7 +199,7 @@ export async function readRowsAt(
     }
     if (!files.has(first!)) await open(first!);
     if (files.get(first!)!.footer.footerLen < LARGE_FOOTER_BYTES)
-      await Promise.all(others.filter((index) => !files.has(index)).map(open));
+      await cancelOnReject(Promise.all(others.filter((index) => !files.has(index)).map(open)));
 
     const wave: GroupRows[] = [];
     let ruledOut: GroupRows['group'] | undefined;
@@ -226,7 +245,7 @@ export async function readRowsAt(
   /** Find the pages of each column that has an offset index, or whose page headers are worth walking. */
   const findPages = async ({ file: { session, columns: { colByName } }, group, rows }: GroupRows, columns: ReadonlySet<string>) => {
     await prefetchRowGroupSpans(session, group, [...columns], bytesLeft(), session.fileSize, 0);
-    await Promise.all(chunksOf(group, columns).map(async (column) => {
+    await cancelOnReject(Promise.all(chunksOf(group, columns).map(async (column) => {
       const { indexed, walk } = chunkLayout(column, colByName.get(column.meta_data!.path_in_schema[0]!));
       if (pagesOf.has(column)) return;
       if (indexed) {
@@ -235,7 +254,7 @@ export async function readRowsAt(
       } else if (walk) {
         pagesOf.set(column, await walkPages((start, length) => session.readRange(start, length), column, rows.at(-1)!));
       }
-    }));
+    })));
   };
 
   /** The byte ranges that hold `rows`. */
@@ -253,6 +272,9 @@ export async function readRowsAt(
         // The window reader finds its own way through a chunk too large to fetch whole.
         if (end - start <= WHOLE_CHUNK_BYTES) spans.push({ start, end });
         continue;
+      }
+      if (!pages.length) {
+        throw new ViewerError('remote_incomplete', 'Parquet column chunk has no page locations for requested rows.', 409);
       }
       let page = 0;
       let added = -1;
@@ -292,7 +314,7 @@ export async function readRowsAt(
       if (wanted.length && headers > requestsLeft() / 2) break;
       wanted.push({ ...item, columns });
     }
-    await Promise.all(wanted.map((item) => findPages(item, item.columns)));
+    await cancelOnReject(Promise.all(wanted.map((item) => findPages(item, item.columns))));
 
     const taken: Array<(typeof wanted)[0] & { spans: ByteSpan[]; pages: { start: number; bytes: Uint8Array }[] }> = [];
     let bytes = 0;
@@ -315,6 +337,7 @@ export async function readRowsAt(
       async ({ item, span: { start, end } }) => {
         item.pages.push({ start, bytes: await item.file.session.readRange(start, end - start, false) });
       },
+      () => readAbort.abort(),
     );
     for (const item of taken) {
       const { file, group, columns, rows: at, pages } = item;
@@ -395,6 +418,7 @@ export async function readRowsAt(
     if (!rows.length || canceled() || options.pointLookup) return failed;
     cut = true;
   } finally {
+    readAbort.abort();
     telemetry.rangeRequests = budget.rangeRequests;
     telemetry.bytesFetched = budget.bytesFetched;
   }
