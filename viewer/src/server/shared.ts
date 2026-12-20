@@ -337,6 +337,16 @@ export async function readBoundedBody(
   return output;
 }
 
+/** The leading rows that fit in one response. Always at least one. */
+export function fittingRows<T>(rows: readonly T[]): T[] {
+  let bytes = 0;
+  const end = rows.findIndex((row, i) => {
+    bytes += Buffer.byteLength(JSON.stringify(row)) + 1;
+    return i > 0 && bytes > LIMITS.rowBytes;
+  });
+  return rows.slice(0, end < 0 ? rows.length : end);
+}
+
 export function resultBudget<T>(result: T): T {
   if (Buffer.byteLength(JSON.stringify(result) ?? '') > LIMITS.resultBytes)
     fail(

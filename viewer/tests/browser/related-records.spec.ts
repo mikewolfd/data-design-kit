@@ -1,3 +1,4 @@
+import AxeBuilder from '@axe-core/playwright';
 import { test, expect } from '@playwright/test';
 
 test('a measurement opens its station and matching measurements in the same release', async ({
@@ -123,14 +124,71 @@ test('next and previous match cross an index page with the original key', async 
   expect(offsets).toEqual([0, 10, 0]);
 });
 
-test('a page cut to one large match says that more are available', async ({ page }) => {
+test('Next match loads the next page with the original key, by keyboard, without losing focus', async ({
+  page,
+}) => {
+  // Pages hold 1, 3 and 1 matches. A reader is never told a partial count as the total.
+  const sizes = [1, 3, 1];
+  const calls: (string | undefined)[] = [];
+  let original: unknown;
+  await page.route('**/api/relationships', async (route) => {
+    const { row, cursor } = route.request().postDataJSON();
+    original ??= row;
+    expect(row).toEqual(original);
+    const at = cursor ? Number(cursor.slice(5)) : 0;
+    calls.push(cursor);
+    const before = sizes.slice(0, at).reduce((a, b) => a + b, 0);
+    const records = Array.from({ length: sizes[at]! }, (_, i) => ({ code: 'S', label: 'site-' + (before + i + 1) }));
+    const more = at + 1 < sizes.length && { cursor: 'page-' + (at + 1) };
+    await route.fulfill({ json: { status: 'multiple', records, ...more } });
+  });
+  await page.goto('/?catalog=watershed&dataset=observations&tab=Data');
+  await page.getByRole('button', { name: 'Inspect record 01', exact: true }).click();
+  const links = page.locator('details.record-links');
+  await links.getByText('Related records', { exact: true }).click();
+  await links.getByRole('button', { name: /Forward · station_code → code/ }).click();
+  const matches = links.getByRole('group', { name: 'Matching records' });
+  const position = matches.locator('[aria-live=polite]');
+  await expect(position).toHaveText('Match 1 · more available');
+  await expect(matches.getByRole('button', { name: 'Previous match' })).toBeDisabled();
+  const next = matches.getByRole('button', { name: 'Next match' });
+  await next.focus();
+  for (const text of ['Match 2 · more available', 'Match 3 · more available', 'Match 4 · more available', 'Match 5 of 5']) {
+    await page.keyboard.press('Enter');
+    await expect(position).toHaveText(text);
+    await expect(links).toContainText('site-' + text[6]);
+    await expect(next).toBeFocused();
+  }
+  await expect(next).toBeDisabled();
+  await page.keyboard.press('Enter');
+  await expect(position).toHaveText('Match 5 of 5');
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Space');
+  await expect(position).toHaveText('Match 4 of 5');
+  expect(calls).toEqual([undefined, 'page-1', 'page-2']);
+  const audit = await new AxeBuilder({ page }).include('.record-navigation').analyze();
+  expect(audit.violations).toEqual([]);
+});
+
+test('a page that cannot be continued says so and keeps the match on screen', async ({ page }) => {
+  let ignored = false;
   await page.route('**/api/relationships', (route) =>
-    route.fulfill({ json: { status: 'multiple', records: [{ code: 'large' }], cursor: 'next' } }),
+    route.request().postDataJSON().cursor && !ignored
+      ? route.fulfill({ status: 409, json: { error: { code: 'cursor_mismatch', message: 'stale' } } })
+      : route.fulfill({ json: { status: 'multiple', records: [{ code: 'kept' }], cursor: 'old' } }),
   );
   await page.goto('/?catalog=watershed&dataset=observations&tab=Data');
   await page.getByRole('button', { name: 'Inspect record 01', exact: true }).click();
   const links = page.locator('details.record-links');
   await links.getByText('Related records', { exact: true }).click();
   await links.getByRole('button', { name: /Forward · station_code → code/ }).click();
-  await expect(links.getByText('1 of 1 shown · more available')).toBeVisible();
+  await links.getByRole('button', { name: 'Next match' }).click();
+  await expect(links.getByText(/no longer valid/)).toBeVisible();
+  await expect(links).toContainText('kept');
+  await expect(links).toContainText('Match 1 · more available');
+  // A server that does not know the cursor answers with the first page. Do not count it again.
+  ignored = true;
+  await links.getByRole('button', { name: 'Next match' }).click();
+  await expect(links.getByText(/next matches are unavailable/)).toBeVisible();
+  await expect(links).toContainText('Match 1 · more available');
 });

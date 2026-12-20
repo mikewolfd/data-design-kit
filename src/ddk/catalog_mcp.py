@@ -159,14 +159,20 @@ class CatalogMcpServer:
                 audience=self.audience,
                 permitted_roots=self.permitted_roots,
                 allow_insecure_http=self.allow_insecure_http,
+                cursor=args.get("cursor"),
+                cursor_secret=self.cursor_secret,
             )
             count = res.get("returned", 0)
-            action_status = "missing" if count == 0 else ("singular" if count == 1 else "multiple")
+            many = count > 1 or res.get("hasMore") or "cursor" in args
+            action_status = "missing" if count == 0 else ("multiple" if many else "singular")
             return {
                 **res,
                 "action": "follow_relationship",
                 "actionStatus": action_status,
             }
+
+        if "cursor" in args:
+            raise CatalogError("CATALOG-MCP-ARGUMENTS", "Only a followed relationship continues with a cursor.")
 
         if kind == "related_rows":
             if not rec_id:

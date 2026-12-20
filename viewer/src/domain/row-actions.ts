@@ -723,6 +723,8 @@ export interface RowActionOutcomeInit {
   status: OutcomeStatus;
   records?: ExactObject[];
   cursor?: string | number;
+  /** This page continues an earlier one, so a single record here is not the only match. */
+  continued?: boolean;
   refusalCode?: string;
   refusalReason?: string;
   sourceWitness?: Record<string, unknown>;
@@ -756,7 +758,7 @@ export class RowActionOutcome {
     }
     // One page of a multi-record lookup may hold a single match: the last one, or a large one.
     const singleOnPage = records.length === 1 &&
-      ((init.indexPage && init.indexPage.total > 1) || init.cursor !== undefined);
+      ((init.indexPage && init.indexPage.total > 1) || init.cursor !== undefined || init.continued);
     if (init.status === 'multiple' && records.length <= 1 && !singleOnPage) {
       throw new RowActionError(
         'ACTION-OUTCOME-MULTIPLE-COUNT',

@@ -41,7 +41,12 @@ chosen `recordLinks.links` entry's `relationshipId`, `direction`,
 `targetCatalogId` and `targetCatalogSha256` to `catalog_row_action` with
 `action: "follow_relationship"`, the starting catalog and dataset, and
 the starting row. Use the returned records and the link's destination binding
-for the next step. The viewer shows up to 25 matches per lookup.
+for the next step.
+
+A page holds up to 25 matches, and fewer when the rows are large. If the result has a `cursor`,
+more matches follow: send it back as `cursor` with the same arguments and row. The cursor fits only
+that link, direction, key and pair of catalog versions. **Related records** does this when
+**Next match** passes the last loaded record, and shows a total once it has reached the end.
 
 When the destination catalog names a key index for the lookup's columns
 (`urn:ddk:catalog:key-indexes`), the viewer reads the matching rows directly

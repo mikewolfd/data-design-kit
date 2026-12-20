@@ -10,7 +10,8 @@ export type RecordPage = {
   binding: ExactBinding;
   records: ExactObject[];
   index: number;
-  more?: boolean;
+  /** Where the reader left off, when a followed link has more matches than these. */
+  more?: { cursor: string; link: RecordLink; origin: RecordPage };
   indexed?: IndexPage & { link: RecordLink; origin: RecordPage };
 };
 
@@ -18,7 +19,7 @@ export type Lookup = {
   status: string;
   records: ExactObject[];
   refusalReason?: string;
-  cursor?: unknown;
+  cursor?: string;
   indexPage?: IndexPage;
 };
 
@@ -40,7 +41,7 @@ export async function lookup(
   source: RecordPage,
   link: RecordLink,
   signal: AbortSignal,
-  indexPage?: Pick<IndexPage, 'offset' | 'token'>,
+  position: { indexPage?: Pick<IndexPage, 'offset' | 'token'>; cursor?: string } = {},
 ): Promise<RecordPage | undefined> {
   const { catalogId, catalogSha256, binding, records, index } = source;
   const { datasetId, versionId, representationId, releaseId } = binding;
@@ -55,11 +56,12 @@ export async function lookup(
     targetCatalogSha256,
     relationshipId,
     row,
-    indexPage,
+    ...position,
   });
   if (result.status === 'missing') return;
   if (!['singular', 'multiple'].includes(result.status) || !result.records?.length)
     throw new Error(result.refusalReason ?? 'The viewer could not verify a match.');
+  const origin = { catalogId, catalogSha256, title: source.title, binding, records: [row], index: 0 };
   return {
     catalogId: targetCatalogId,
     catalogSha256: targetCatalogSha256,
@@ -67,20 +69,16 @@ export async function lookup(
     title: link.catalogTitle + ' · ' + link.datasetTitle,
     records: result.records,
     index: 0,
-    more: result.cursor !== undefined,
-    ...(result.indexPage && {
-      indexed: {
-        ...result.indexPage,
-        link,
-        origin: {
-          catalogId,
-          catalogSha256,
-          title: source.title,
-          binding,
-          records: [row],
-          index: 0,
-        },
-      },
-    }),
+    ...(result.cursor !== undefined && { more: { cursor: result.cursor, link, origin } }),
+    ...(result.indexPage && { indexed: { ...result.indexPage, link, origin } }),
   };
+}
+
+/** Add the next matches of a followed link to the ones already shown. */
+export async function withNextMatches(page: RecordPage, signal: AbortSignal): Promise<RecordPage> {
+  const { cursor, link, origin } = page.more!;
+  const next = await lookup(origin, link, signal, { cursor });
+  // A server from before this cursor was read would send the first page again.
+  if (next?.more?.cursor === cursor) throw new Error('The next matches are unavailable. Reload this page.');
+  return { ...page, records: [...page.records, ...(next?.records ?? [])], more: next?.more };
 }

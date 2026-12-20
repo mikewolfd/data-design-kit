@@ -1,6 +1,6 @@
 import { fields, recordRoutes } from './record-links';
 import { indexedMatches } from './indexed-join';
-import type { CatalogServicePort, ObjectByteStorePort } from './ports';
+import type { CatalogReadOptions, CatalogServicePort, ObjectByteStorePort } from './ports';
 import { exactObjectField, isObject } from '../domain/exact';
 import {
   bindRowActionParameters,
@@ -44,7 +44,7 @@ export function prepareRowAction(request: { action: unknown; row: ExactObject; c
 }
 
 type ActionRead = ReadResult & { outcome?: string };
-function readOutcome(result: ActionRead) {
+function readOutcome(result: ActionRead, continued = false) {
   if (result.outcome === 'ambiguous') {
     return new RowActionOutcome({ status: 'multiple', records: result.rows, refusalReason: result.reason });
   }
@@ -55,10 +55,12 @@ function readOutcome(result: ActionRead) {
       refusalReason: result.reason,
     });
   }
-  const status = result.rows.length > 1 || result.hasMore ? 'multiple' : result.rows.length === 1 ? 'singular' : 'missing';
+  // The last page of many matches can hold one, or none.
+  const many = result.rows.length > 1 || result.hasMore || (continued && result.rows.length > 0);
   return new RowActionOutcome({
-    status, records: result.rows, cursor: result.nextCursor,
-    ...(status === 'multiple' && result.reason ? { refusalReason: result.reason } : {}),
+    status: many ? 'multiple' : result.rows.length ? 'singular' : 'missing',
+    records: result.rows, cursor: result.nextCursor, continued,
+    ...(many && result.reason ? { refusalReason: result.reason } : {}),
   });
 }
 
@@ -66,9 +68,9 @@ export async function readRowAction(
   snapshot: CatalogSnapshot,
   { action, boundParams }: { action: RowActionDefinition; boundParams: Record<string, unknown> },
   row: ExactObject,
-  read: (input: ExtendedReadRequest) => Promise<ActionRead>,
+  read: (input: ExtendedReadRequest, options?: Pick<CatalogReadOptions, 'link'>) => Promise<ActionRead>,
   store: Pick<CatalogServicePort, 'list' | 'snapshot'>,
-  selection: { direction?: unknown; targetCatalogId?: unknown; targetCatalogSha256?: unknown; indexPage?: unknown } = {},
+  selection: { direction?: unknown; targetCatalogId?: unknown; targetCatalogSha256?: unknown; indexPage?: unknown; cursor?: unknown } = {},
   indexes?: { store: ObjectByteStorePort; fetchHead?: typeof fetch },
 ): Promise<RowActionOutcome | undefined> {
   const scope = { catalogId: snapshot.id, catalogSha256: snapshot.identity.catalogSha256 };
@@ -78,6 +80,9 @@ export async function readRowAction(
     representationId: action.context.representationId,
     ...(action.context.releaseId ? { releaseId: action.context.releaseId } : {}),
   };
+  if (selection.cursor !== undefined && action.kind !== 'follow_relationship') {
+    fail('invalid_request', 'Only a followed relationship continues with a cursor.');
+  }
   if (action.kind === 'inspect_row') {
     return readOutcome(await read({ ...scope, ...sourceBinding, pointLookup: boundParams as Record<string, ExactValue>, limit: 10 }));
   }
@@ -151,12 +156,19 @@ export async function readRowAction(
     }
     throw error;
   }
-  if (indexes && snapshot.audience === 'public' && targetSnapshot.audience === 'public') {
+  if (indexes && selection.cursor === undefined && snapshot.audience === 'public' && targetSnapshot.audience === 'public') {
     const page = await indexedMatches(
       indexes.store, snapshot, route, row, sourceBinding, binding, selection.indexPage, indexes.fetchHead,
     );
     if (page) return page;
   }
   if (selection.indexPage !== undefined) fail('cursor_mismatch', 'The index is no longer available.', 409);
-  return readOutcome(await read({ ...targetScope, ...binding, filters, limit: 25 }));
+  const { cursor } = selection;
+  return readOutcome(
+    await read(
+      { ...targetScope, ...binding, filters, limit: 25, ...(cursor !== undefined && { cursor: cursor as string }) },
+      { link: [scope.catalogSha256, route.relationshipId, route.direction] },
+    ),
+    cursor !== undefined,
+  );
 }

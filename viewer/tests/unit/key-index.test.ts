@@ -219,11 +219,11 @@ async function mount(
   return {
     read,
     /** Follow the link from a station to the observations with this owner. */
-    follow: (owner: string): Promise<any> => service.rowAction({
+    follow: (owner: string, cursor?: string): Promise<any> => service.rowAction({
       catalogId: 'keys', catalogSha256, direction: 'reverse', targetCatalogId: 'keys', targetCatalogSha256: catalogSha256,
       action: { id: 'follow', label: 'Follow', kind: 'follow_relationship', relationshipId: catalog.relationships[0].id,
         context: { datasetId, versionId, representationId } },
-      row: { code: owner },
+      row: { code: owner }, cursor,
     }),
     async pages(request: object) {
       const pages = [await read(request)];
@@ -542,10 +542,8 @@ test('a followed link shows a page cut to one large row and where it continues',
   const huge = rows.filter((row) => row.owner === 'huge');
   const first = await indexed.follow('huge');
   assert.deepEqual([first.status, first.records], ['multiple', exact(huge.slice(0, 1))]);
-  const second = await indexed.read({
-    filters: [eq('owner', 'huge')], limit: 25, cursor: first.cursor, releaseId: 'urn:ddk-viewer:fixture:watershed:release:1',
-  });
-  assert.deepEqual([second.rows, second.hasMore], [exact(huge.slice(1)), false]);
+  const second = await indexed.follow('huge', first.cursor);
+  assert.deepEqual([second.status, second.records, second.cursor], ['multiple', exact(huge.slice(1)), undefined]);
   for (const [owner, status] of [['ten', 'multiple'], [rows[2]!.owner!, 'singular'], ['nobody', 'missing']]) {
     const followed = await indexed.follow(owner!);
     const expected = exact(rows.filter((row) => row.owner === owner));

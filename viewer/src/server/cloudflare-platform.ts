@@ -43,6 +43,7 @@ import {
   LIMITS,
   pageLimit,
   parsePointLookupInput,
+  fittingRows,
   resultBudget,
   readBoundedBody,
   sha256HexWeb,
@@ -837,6 +838,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       filters: reqFilters,
       sort: reqSort ?? null,
       pointLookup: isPointLookup,
+      ...(options?.link ? { link: options.link } : {}),
     };
     const cursorScope = async (fileVersion?: string) =>
       (await sha256HexWeb(new TextEncoder().encode(JSON.stringify({ ...scopeObj, fileVersion })))).slice(0, 32);
@@ -954,11 +956,14 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         },
       };
     }
-    const finalRows =
+    const readRows =
       allowedPaths !== undefined ? out.rows.map((row) => projectExactRowByFieldPaths(row, allowedPaths, datasetDefinition))
       : !disclosedCols && withheldSet.size > 0
         ? out.rows.map((r) => omitExactColumns(r, withheldSet))
         : out.rows;
+    const finalRows = options?.link ? fittingRows(readRows) : readRows;
+    const cut = finalRows.length < readRows.length;
+    const hasMore = out.hasMore || cut;
     const finalColumns =
       !disclosedCols && withheldSet.size > 0
         ? out.columns.filter((c) => !withheldSet.has(c))
@@ -983,14 +988,14 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     }
 
     const nextOffset = offset + finalRows.length;
-    const canContinue = out.hasMore && (!reqSort?.length || nextOffset + limit <= LIMITS.rows);
-    const continuation = out.hasMore ? 'more' as const : 'complete' as const;
+    const canContinue = hasMore && (!reqSort?.length || nextOffset + limit <= LIMITS.rows);
+    const continuation = hasMore ? 'more' as const : 'complete' as const;
     const nextCursor = canContinue
       ? this.encodeCursor(scopeDigest ?? await cursorScope(out.fileVersion), nextOffset)
       : undefined;
     return resultBudget({
       status: 'ok' as const,
-      outcome: out.outcome,
+      outcome: cut ? 'more' as const : out.outcome,
       binding,
       rows: finalRows,
       rowPositions: finalRows.map((_, idx) => offset + idx),
@@ -998,7 +1003,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       columns: finalColumns,
       returned: finalRows.length,
       ...(!out.hasMore || out.totalMatched > offset + finalRows.length ? { total: out.totalMatched } : {}),
-      hasMore: out.hasMore,
+      hasMore,
       ...(out.fileVersion ? { fileVersion: out.fileVersion } : {}),
       ...(nextCursor ? { nextCursor } : {}),
       continuation,
@@ -1033,7 +1038,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       });
     }
     const outcome = await readRowAction(
-      snapshot, prepared, row, (input) => this.read(input), this, request,
+      snapshot, prepared, row, (input, options) => this.read(input, options), this, request,
       { store: this.store, fetchHead: this.fetchImpl },
     );
     return outcome ?? new RowActionOutcome({

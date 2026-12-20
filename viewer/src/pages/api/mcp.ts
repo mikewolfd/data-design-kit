@@ -143,6 +143,10 @@ export const MCP_TOOLS = [
         when: { type: 'object' },
         context: { type: 'object' },
         limit: { type: 'integer', minimum: 1, maximum: 100 },
+        cursor: {
+          type: 'string',
+          description: 'Continue a followed relationship: the cursor from its last page, with the same arguments and row.',
+        },
       },
       additionalProperties: false,
     },

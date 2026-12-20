@@ -1877,8 +1877,11 @@ def serve_catalog_read(directory, *, expected_lock_sha256, dataset_id=None, data
                        columns=None, filters=None, sort=None, limit=25, offset=0, cursor=None,
                        point_lookup=False, cursor_secret=None, audience=None, permitted_roots=(),
                        max_requests=64, max_bytes_fetched=16 << 20, timeout=15.0,
-                       allow_insecure_http=False):
-    """Bounded shared read / compound-key remote lookup / typed filtering / deterministic paging."""
+                       allow_insecure_http=False, link=None):
+    """Bounded shared read / compound-key remote lookup / typed filtering / deterministic paging.
+
+    ``link`` names the followed relationship a cursor belongs to, so it cannot continue another one.
+    """
     from .catalog_delivery import load_catalog_artifacts
 
     target_dataset_ref = dataset_id if dataset_id is not None else dataset
@@ -1930,6 +1933,7 @@ def serve_catalog_read(directory, *, expected_lock_sha256, dataset_id=None, data
         "columns": requested_cols,
         "filters": norm_filters,
         "sort": norm_sort,
+        **({"link": link} if link else {}),
     }
     effective_offset = offset
     if cursor is not None:
@@ -2029,8 +2033,11 @@ def serve_catalog_read(directory, *, expected_lock_sha256, dataset_id=None, data
 def follow_catalog_relationship(directory, *, expected_lock_sha256, relationship_id, source_row,
                                 target_version_id=None, target_representation_id=None,
                                 columns=None, limit=25, audience=None, permitted_roots=(),
-                                allow_insecure_http=False, peer_catalogs=None):
-    """Follow a declared catalog relationship from ``source_row``, honoring ``when`` discriminators and peers."""
+                                allow_insecure_http=False, peer_catalogs=None, cursor=None, cursor_secret=None):
+    """Follow a declared catalog relationship from ``source_row``, honoring ``when`` discriminators and peers.
+
+    To continue, pass the ``nextCursor`` of the last page with the same row and arguments.
+    """
     from .catalog_delivery import CatalogArtifacts, load_catalog_artifacts
 
     captured = load_catalog_artifacts(directory, expected_lock_sha256=expected_lock_sha256, audience=audience)
@@ -2124,6 +2131,9 @@ def follow_catalog_relationship(directory, *, expected_lock_sha256, relationship
         audience=peer_audience,
         permitted_roots=permitted_roots,
         allow_insecure_http=allow_insecure_http,
+        cursor=cursor,
+        cursor_secret=cursor_secret,
+        link=[captured.lock_sha256, relationship_id],
     )
     return {**res, "relationshipId": relationship_id}
 

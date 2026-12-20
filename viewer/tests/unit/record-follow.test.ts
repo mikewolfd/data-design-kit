@@ -8,9 +8,11 @@ import test, { after, before, type TestContext } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { matchesWhenDiscriminator } from '../../src/domain/row-actions';
 import { handleMcpRequest } from '../../src/pages/api/mcp';
+import { POST } from '../../src/pages/api/relationships';
 import { CatalogAccess } from '../../src/server/access';
 import { CatalogStore } from '../../src/server/catalog-store';
 import { CloudflareEdgeCatalogService } from '../../src/server/cloudflare-platform';
+import { setTestPlatformContainer } from '../../src/server/container';
 import { createDocSpecCatalogOwner } from '../../src/server/docspec-owner';
 import { clearParquetFooterCache } from '../../src/server/hyparquet-shards';
 import { KEY_INDEX_EXT } from '../../src/server/key-index';
@@ -90,6 +92,29 @@ const LINKS: Record<string, Link> = {
     pairs: [[0, 1], [1, 0]],
     index: true,
   },
+  // Links with more matches than one page. The second source row has other matches of its own.
+  'a hundred and twenty matches': {
+    source: { id: ['string', 'k', 'other'] },
+    target: { ref: ['string', ...Array.from({ length: 240 }, (_, i) => (i % 2 ? 'other' : 'k'))] },
+    keys: [['id', 'ref']],
+    pairs: Array.from({ length: 240 }, (_, i) => [i % 2, i] as [number, number]),
+    index: true,
+  },
+  'twenty-six matches': {
+    source: { id: ['string', 'k'] },
+    target: { ref: ['string', ...Array<string>(26).fill('k')] },
+    keys: [['id', 'ref']],
+    pairs: Array.from({ length: 26 }, (_, i) => [0, i]),
+    index: true,
+  },
+  // Two of these rows do not fit in one response.
+  'three large matches': {
+    source: { id: ['string', 'k'] },
+    target: { ref: ['string', 'k', 'k', 'k'], body: ['string', 'a', 'b', 'c'].map((c, i) => (i ? c.repeat(300_000) : c)) as Column },
+    keys: [['id', 'ref']],
+    pairs: [[0, 0], [0, 1], [0, 2]],
+    index: true,
+  },
 };
 
 const GENERATOR = String.raw`
@@ -125,6 +150,7 @@ for n, link in enumerate(links):
 const BASE = 'https://links.example.org/';
 const FIXTURE = resolve('fixtures/watershed');
 const RELATIONSHIP = 'urn:ddk-viewer:fixture:watershed:relationship:lookup';
+const TWIN = `${RELATIONSHIP}:twin`;
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const logicalType = (type: string) =>
   type.startsWith('timestamp') ? 'timestamp' : type.startsWith('decimal') ? 'number' : type === 'date32' ? 'date' : type;
@@ -162,7 +188,9 @@ function serve(t: TestContext) {
 const READERS = ['edge', 'edge with a key index', 'node', 'node with local files'] as const;
 
 /** Publish the two tables of one link in a catalog, and open it with one reader. */
-async function mount(t: TestContext, n: number, { source, target, keys }: Link, reader: (typeof READERS)[number]) {
+async function mount(
+  t: TestContext, n: number, { source, target, keys }: Link, reader: (typeof READERS)[number], title = 'Links',
+) {
   const local = reader === 'node with local files';
   const catalog = JSON.parse(String(readFileSync(join(FIXTURE, 'catalog.ddk.json'))));
   const lock = JSON.parse(String(readFileSync(join(FIXTURE, 'catalog.lock.json'))));
@@ -192,6 +220,9 @@ async function mount(t: TestContext, n: number, { source, target, keys }: Link, 
     source: { dataset: ends[0]!.alias, paths: keys.map(([field]) => [{ field }]) },
     target: { dataset: ends[1]!.alias, paths: keys.map(([, field]) => [{ field }]) },
   });
+  // A second link reads the same rows of the same table by the same key.
+  catalog.relationships[1] = { ...catalog.relationships[0], id: TWIN };
+  catalog.datasets[0].title = title;
   if (reader === 'edge with a key index') {
     catalog.extensions[KEY_INDEX_EXT] = { schemaVersion: 1, indexes: [{
       dataset: ends[1]!.alias, columns: keys.map(([, field]) => field), url: `${BASE}${n}-index.parquet`,
@@ -228,7 +259,7 @@ async function mount(t: TestContext, n: number, { source, target, keys }: Link, 
   const read = (end: 0 | 1, request: object): Promise<any> =>
     service.read({ catalogId: 'links', catalogSha256, ...ends[end]!.binding, ...request });
   return {
-    read,
+    read, service, catalogSha256, ends,
     /** Call an MCP tool as a client does. */
     async mcp(tool: string, args: object): Promise<any> {
       const params = { name: tool, arguments: { catalogId: 'links', ...args } };
@@ -248,6 +279,12 @@ async function mount(t: TestContext, n: number, { source, target, keys }: Link, 
   };
 }
 
+const PAGES: Record<string, number[]> = {
+  'a hundred and twenty matches': [25, 25, 25, 25, 20],
+  'twenty-six matches': [25, 1],
+  'three large matches': [1, 1, 1],
+};
+
 for (const [n, [name, link]] of Object.entries(LINKS).entries()) {
   test(`following a link: ${name}`, async (t) => {
     for (const reader of READERS) {
@@ -256,12 +293,21 @@ for (const [n, [name, link]] of Object.entries(LINKS).entries()) {
         const opened = serve(t);
         const { follow, read } = await mount(t, n, link, reader);
         for (const from of [0, 1] as const) {
-          const { rows } = await read(from, { limit: 100 });
+          const columns = [...new Set([...link.keys.map((pair) => pair[from]), 'row'])];
+          const { rows } = await read(from, { limit: 100, columns });
           for (const row of rows) {
             const found = await follow(from, row);
             const expected = link.pairs.filter((pair) => String(pair[from]) === row.row).map((pair) => String(pair[1 - from]));
             assert.equal(found.status, ['missing', 'singular'][expected.length] ?? 'multiple', found.refusalReason);
-            assert.deepEqual(found.records.map((r: any) => r.row), expected, JSON.stringify(row));
+            const pages = [found];
+            while (pages.at(-1).cursor) {
+              pages.push(await follow(from, row, { cursor: pages.at(-1).cursor }));
+              // Every page is one of many, even a page of one record.
+              assert.equal(pages.at(-1).status, 'multiple', pages.at(-1).refusalReason);
+            }
+            assert.deepEqual(pages.flatMap((page) => page.records).map((r: any) => r.row), expected, String(row.row));
+            if (PAGES[name] && !from && row.row === '0')
+              assert.deepEqual(pages.map((page) => page.records.length), PAGES[name]);
           }
         }
         assert.equal(opened.has(`${n}-index.parquet`), reader === 'edge with a key index');
@@ -342,4 +388,69 @@ test('a link condition compares a date or timestamp by value', () => {
   const matches = (field: string, equals: string) => matchesWhenDiscriminator(row, { field, equals });
   assert.deepEqual([matches('day', '1969-12-30'), matches('day', '1969-12-31')], [true, false]);
   assert.deepEqual([matches('at', `${at('123')}Z`), matches('at', `${at('1230001')}Z`)], [true, false]);
+});
+
+const MANY = 'a hundred and twenty matches';
+const many = (t: TestContext, reader: (typeof READERS)[number], title?: string) =>
+  mount(t, Object.keys(LINKS).indexOf(MANY), LINKS[MANY]!, reader, title);
+
+test('a cursor continues only the link, direction, key and catalog version it came from', async (t) => {
+  for (const reader of READERS) {
+    await t.test(reader, async (t) => {
+      serve(t);
+      const { follow, read, catalogSha256 } = await many(t, reader);
+      const row = { id: 'k', ref: 'k' };
+      const { cursor } = await follow(0, row);
+      const other = (relationshipId: string) => ({
+        cursor, action: { id: 'f', label: 'f', kind: 'follow_relationship', relationshipId, context: ends[0].binding },
+      });
+      const { ends } = await many(t, reader);
+      const refused = { code: 'cursor_mismatch', status: 409 };
+      assert.equal((await follow(0, row, other(RELATIONSHIP))).status, 'multiple');
+      await assert.rejects(follow(0, row, other(TWIN)), refused);
+      await assert.rejects(follow(1, row, { cursor }), refused);
+      await assert.rejects(follow(0, { id: 'other' }, { cursor }), refused);
+      await assert.rejects(read(1, { filters: [{ column: 'ref', ...eq('k') }], cursor }), refused);
+      await assert.rejects(follow(0, row, { cursor: 'forged' }), { code: 'invalid_cursor', status: 400 });
+
+      // A new release of the catalog. Its readers share one signing key only on the edge.
+      const next = await many(t, reader, 'Republished');
+      assert.notEqual(next.catalogSha256, catalogSha256);
+      await assert.rejects(next.follow(0, row, { cursor }), (error: any) =>
+        ['cursor_mismatch', 'invalid_cursor'].includes(error.code));
+      await assert.rejects(next.follow(0, row, { cursor, catalogSha256 }), { code: 'catalog_mismatch' });
+    });
+  }
+});
+
+test('the relationships endpoint and MCP reach every match', async (t) => {
+  serve(t);
+  const { mcp, service, catalogSha256, ends } = await many(t, 'edge');
+  setTestPlatformContainer({ catalogService: service } as any);
+  t.after(() => setTestPlatformContainer(undefined));
+  const post = async (cursor?: string): Promise<any> => {
+    const body = JSON.stringify({
+      catalogId: 'links', catalogSha256, binding: ends[0]!.binding, relationshipId: RELATIONSHIP, direction: 'forward',
+      targetCatalogId: 'links', targetCatalogSha256: catalogSha256, row: { id: 'k' }, cursor,
+    });
+    const request = new Request('https://viewer.example.org/api/relationships', {
+      method: 'POST', body, headers: { 'content-type': 'application/json' },
+    });
+    const response = await POST({ request, locals: {}, url: new URL(request.url) } as any);
+    return { http: response.status, ...(await response.json()) };
+  };
+  const tool = (cursor?: string) => mcp('catalog_row_action', {
+    dataset: 'observations', action: 'follow_relationship', relationshipId: RELATIONSHIP, direction: 'forward',
+    targetCatalogId: 'links', row: { id: 'k' }, ...(cursor && { cursor }),
+  });
+  const expected = Array.from({ length: 120 }, (_, i) => String(2 * i));
+  for (const call of [post, tool]) {
+    const pages = [await call()];
+    while (pages.at(-1).cursor) pages.push(await call(pages.at(-1).cursor));
+    assert.deepEqual(pages.flatMap((page) => page.records.map((r: any) => r.row)), expected);
+    // Nothing on an unfinished page looks like a total.
+    assert.ok(pages.every((page) => !('total' in page) && !('indexPage' in page)));
+  }
+  const bad = await post('forged');
+  assert.deepEqual([bad.http, bad.code ?? bad.error?.code], [400, 'invalid_cursor']);
 });

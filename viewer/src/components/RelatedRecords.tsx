@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import type { RecordLink } from '../domain/types';
-import { available as canFollow, lookup, type RecordPage as Page } from '../lib/record-navigation';
+import {
+  available as canFollow,
+  lookup,
+  withNextMatches,
+  type RecordPage as Page,
+} from '../lib/record-navigation';
 import { exactObjectField } from '../domain/exact';
 import { IndexedFilings } from './IndexedFilings';
 import { RecordPaths } from './RecordPaths';
@@ -52,24 +57,19 @@ export function RelatedRecords({ start }: { start: Page }) {
     requestAnimationFrame(() => heading.current?.focus());
   }
 
-  async function follow(
-    link: RecordLink,
-    page?: { source: Page; token: string; offset: number; index: number },
-  ) {
+  // Keep the focus on the button, so a keyboard can step through the matches.
+  function showMatch(page: Page) {
+    setPaths(false);
+    setTrail([...trail.slice(0, -1), page]);
+    setMessage('');
+  }
+
+  async function load(read: (signal: AbortSignal) => Promise<void>) {
     const signal = controller.current!.signal;
     setPending(true);
     setMessage('');
     try {
-      const next = await lookup(
-        page?.source ?? current,
-        link,
-        signal,
-        page && { token: page.token, offset: page.offset },
-      );
-      if (signal.aborted) return;
-      if (!next) setMessage('No matching record for this key.');
-      else if (page) navigate([...trail.slice(0, -1), { ...next, index: page.index }]);
-      else navigate([...trail, next]);
+      await read(signal);
     } catch (error) {
       if (!signal.aborted)
         setMessage(error instanceof Error ? error.message : 'Could not open the record.');
@@ -78,24 +78,39 @@ export function RelatedRecords({ start }: { start: Page }) {
     }
   }
 
+  const follow = (link: RecordLink) =>
+    load(async (signal) => {
+      const next = await lookup(current, link, signal);
+      if (signal.aborted) return;
+      if (next) navigate([...trail, next]);
+      else setMessage('No matching record for this key.');
+    });
+
   const available = options?.links.filter((link) => canFollow(row, link));
   const name = exactObjectField(row, 'name');
   const filings = options?.indexedFilings && typeof name === 'string' && name;
   const page = current.indexed;
   const position = (page?.offset ?? 0) + index;
   const total = page?.total ?? records.length;
+  const first = position === 0;
+  const last = position === total - 1 && !current.more;
   function move(offset: number) {
-    if (page && (index + offset < 0 || index + offset >= records.length)) {
+    const to = index + offset;
+    if (pending || position + offset < 0 || (offset > 0 && last)) return;
+    if (page && (to < 0 || to >= records.length)) {
       const next = position + offset;
-      void follow(page.link, {
-        source: page.origin,
-        token: page.token,
-        offset: next - (next % 10),
-        index: next % 10,
+      const indexPage = { token: page.token, offset: next - (next % 10) };
+      void load(async (signal) => {
+        const read = await lookup(page.origin, page.link, signal, { indexPage });
+        if (read && !signal.aborted) showMatch({ ...read, index: next % 10 });
       });
-      return;
-    }
-    navigate([...trail.slice(0, -1), { ...current, index: index + offset }]);
+    } else if (to === records.length) {
+      void load(async (signal) => {
+        const read = await withNextMatches(current, signal);
+        // A source that changed can end sooner than it said.
+        if (!signal.aborted) showMatch({ ...read, index: Math.min(to, read.records.length - 1) });
+      });
+    } else showMatch({ ...current, index: to });
   }
   return (
     <details className="record-links" onToggle={(event) => setOpen(event.currentTarget.open)}>
@@ -111,15 +126,15 @@ export function RelatedRecords({ start }: { start: Page }) {
             {current.title}
           </h4>
           {(total > 1 || current.more) && (
-            <div className="record-navigation">
-              <button disabled={pending || !position} onClick={() => move(-1)}>
+            <div className="record-navigation" role="group" aria-label="Matching records">
+              <button aria-disabled={pending || first} onClick={() => move(-1)}>
                 Previous match
               </button>
-              <span>
-                {position + 1} of {total}
-                {current.more ? ' shown · more available' : ''}
+              <span aria-live="polite" aria-atomic="true">
+                Match {position + 1}
+                {current.more ? ' · more available' : ` of ${total}`}
               </span>
-              <button disabled={pending || position === total - 1} onClick={() => move(1)}>
+              <button aria-disabled={pending || last} onClick={() => move(1)}>
                 Next match
               </button>
             </div>

@@ -609,6 +609,48 @@ def test_catalog_read_discloses_exact_temporal_values_and_requires_each_for_arra
     assert error.value.code == "CATALOG-INVALID-FILTER"
 
 
+def test_a_followed_link_pages_to_its_last_match_and_its_cursor_fits_no_other(tmp_path):
+    from ddk.catalog_access import CatalogError
+    from round_four_fixture import ASSEMBLY, public_catalog, write_catalog
+
+    parquet = tmp_path / "observations.parquet"
+    keys = ["k" if i % 2 else "other" for i in range(202)]
+    pq.write_table(pa.table({"key": keys, "row": [str(i) for i in range(202)]}), parquet, row_group_size=40)
+    catalog = public_catalog(parquet=parquet)
+    assembly = catalog["extensions"][ASSEMBLY]
+    assembly["datasetDefinitions"]["observations"]["properties"] = [
+        {"name": name, "logicalType": "string"} for name in ("key", "row")
+    ]
+    assembly["disclosedDefinitionPaths"]["observations"] = [[{"field": "key"}], [{"field": "row"}]]
+    end = {"dataset": "observations", "paths": [[{"field": "key"}]]}
+    catalog["relationships"] = [{
+        "id": iri, "source": end, "target": end, "match": "equal", "cardinality": "unknown", "scope": "same_release",
+        "resolution": "unresolved_allowed", "nulls": "skip", "meaning": "Same key",
+    } for iri in ("urn:test:rel:one", "urn:test:rel:two")]
+    server = write_catalog(tmp_path / "bundle", catalog, permitted_roots=(tmp_path,))
+
+    def follow(iri="urn:test:rel:one", key="k", **more):
+        return server.call_tool("catalog_row_action", {
+            "action": "follow_relationship", "relationshipId": iri, "row": {"key": key}, **more,
+        })
+
+    pages = [follow()]
+    while pages[-1]["nextCursor"]:
+        pages.append(follow(cursor=pages[-1]["nextCursor"]))
+    assert [page["returned"] for page in pages] == [25, 25, 25, 25, 1]
+    assert {page["actionStatus"] for page in pages} == {"multiple"}
+    assert [row["row"] for page in pages for row in page["rows"]] == [str(i) for i in range(202) if i % 2]
+    for other in ({"iri": "urn:test:rel:two"}, {"key": "other"}):
+        with pytest.raises(CatalogError) as error:
+            follow(**other, cursor=pages[0]["nextCursor"])
+        assert error.value.code == "CATALOG-CURSOR-MISMATCH"
+    with pytest.raises(CatalogError) as error:
+        server.call_tool("catalog_row_action", {
+            "dataset": "observations", "action": "inspect_row", "row": {"key": "k"}, "cursor": pages[0]["nextCursor"],
+        })
+    assert error.value.code == "CATALOG-MCP-ARGUMENTS"
+
+
 @pytest.mark.parametrize(("delta", "expected"), [(-1, "ok"), (1, "CATALOG-MCP-RESULT-BUDGET")])
 def test_ontology_utf8_work_budget_boundary(tmp_path, delta, expected):
     from round_four_fixture import ontology_budget_fixture, ontology_budget_outcome

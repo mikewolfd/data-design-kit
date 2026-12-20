@@ -1,5 +1,6 @@
 import { prepareRowAction, readRowAction } from './row-action-read';
 import { columnUse, definedColumnKind, disclosedDatasetColumns, enforceReadDisclosure, fixtureColumnKind, omitExactColumns, projectExactRow, projectExactRowByFieldPaths, withheldDatasetColumns } from './read-disclosure';
+import type { CatalogReadOptions } from './ports';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
   compareExactNumbers,
@@ -52,6 +53,7 @@ import {
   emptyReadResult as empty,
   pageLimit,
   parsePointLookupInput,
+  fittingRows,
   resultBudget,
   rowColumns,
   type StructuredFilterOp,
@@ -599,7 +601,7 @@ export class CatalogAccess {
     if (prepared instanceof RowActionOutcome) return prepared;
     const { action, boundParams } = prepared;
     const outcome = await readRowAction(
-      snapshot, prepared, request.row, (input) => this.read(input), this.store, request,
+      snapshot, prepared, request.row, (input, options) => this.read(input, options), this.store, request,
     );
     if (outcome) return outcome;
 
@@ -859,6 +861,7 @@ export class CatalogAccess {
   }
   async read(
     request: ExtendedReadRequest,
+    { link }: Pick<CatalogReadOptions, 'link'> = {},
   ): Promise<ReadResult & { outcome?: ReadOutcome }> {
     const deadline = Date.now() + this.deadlineMs;
     if (!isObject(request)) fail('invalid_request', 'A read request object is required.');
@@ -918,6 +921,7 @@ export class CatalogAccess {
     if (reqFilters.length > 0) scopePayload.filters = reqFilters;
     if (reqSort) scopePayload.sort = reqSort;
     if (isPointLookup) scopePayload.pointLookup = true;
+    if (link) scopePayload.link = link;
     const scope = sha256(JSON.stringify(scopePayload));
     let offset = this.offset(request.cursor, scope);
     if (request.cursor === undefined && request.offset !== undefined) {
@@ -1138,6 +1142,13 @@ export class CatalogAccess {
       page = { ...page, rows: page.rows.map((r) => projectExactRow(r, effectiveColumns)) };
     } else if (withheldSet.size > 0 && page.rows.length > 0) {
       page = { ...page, rows: page.rows.map((r) => omitExactColumns(r, withheldSet)) };
+    }
+    const fitting = link ? fittingRows(page.rows).length : page.rows.length;
+    if (fitting < page.rows.length) {
+      page = {
+        ...page, rows: page.rows.slice(0, fitting), rowPositions: page.rowPositions.slice(0, fitting),
+        hasMore: true, outcome: 'more',
+      };
     }
     const continuation =
       page.total !== undefined
