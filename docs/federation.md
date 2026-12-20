@@ -148,9 +148,6 @@ metadata.
   first relationship that breaks a limit. Earlier indexes stay ready. Later
   ones are not prepared, so list relationships over large files last or
   prepare the others one at a time.
-  In the SpicyGov profile these are the last five, which link Data &
-  Democracy citations to CourtListener opinions, decisions and
-  parentheticals of 415 MB to 4 GB.
 - Each relationship has a separate index. A cold build can read the same file
   for different relationships. Later runs reuse unchanged indexes without
   fetching source bodies. They check the size and strong HTTP entity tag of
