@@ -12,36 +12,36 @@
     "spicygov": {
       "id": "urn:spicy-regs:catalog:public",
       "title": "SpicyGov",
-      "lockSha256": "d204555bcd2f93a56d54df8d5c9858244ddb0389ab1bc7a232d2635d5f8ae138",
-      "url": "https://data.spicygov.ai/ddk-catalogs/spicy-regs/releases/62dc4e8998309c191e52de84147478439fb7eee33b8e4d5e5b3716e02dabcb36/catalog/catalog.ddk.json",
+      "lockSha256": "280539a3e83fa7cfbf1db31bca2f921490c467d69916e1ef4e11c36daf9a5ec3",
+      "url": "https://data.spicygov.ai/ddk-catalogs/spicy-regs/releases/4be1b9ab1176629aaa31fb026ef350ddfcf6ed49c5f45096729fe67292a9ed85/catalog/catalog.ddk.json",
       "current": "https://data.spicygov.ai/ddk-catalogs/spicy-regs/current.json"
     },
     "spicyregs": {
       "id": "urn:ddk:catalog:civictechdc-spicy-regs",
       "title": "SpicyRegs",
-      "lockSha256": "27f08d1c815e69e7729fe0d0d7d37d420ffd3ce4b6b062a56cc3010fd6de0197",
-      "url": "https://civictechdc-data.spicygov.ai/ddk-catalogs/civictechdc-spicy-regs/releases/89f6fa67d8f0658c46661819239aa1c86261c79dc6b0e5ccea1db0228386a1f5/catalog/catalog.ddk.json",
+      "lockSha256": "82319dadc02a3e9f827c2365c1d7bf04658aa658f55063a8cf562a1f705cfc44",
+      "url": "https://civictechdc-data.spicygov.ai/ddk-catalogs/civictechdc-spicy-regs/releases/a1f72e04157458a58e70cc6eceddfa9f3ef9328c29f1977111e9d4e3c62f4e81/catalog/catalog.ddk.json",
       "current": "https://civictechdc-data.spicygov.ai/ddk-catalogs/civictechdc-spicy-regs/current.json"
     },
     "spicyentities": {
       "id": "urn:spicyentities:catalog:public",
       "title": "SpicyEntities",
-      "lockSha256": "c7bb664149759e1762c28381bf4d3ccdad52311c4994cd0c333deb8bb84c5acb",
-      "url": "https://data.spicygov.ai/ddk-catalogs/spicyentities/releases/04c8a5397efd54781776db2289867595946d80a64ac583fb7b7adb85c69f9b16/catalog/catalog.ddk.json",
+      "lockSha256": "eb4d676ba9361a3f57076dde29952865f6755668f94c3d10a09009f4066368ab",
+      "url": "https://data.spicygov.ai/ddk-catalogs/spicyentities/releases/378c2830da5d90bf726f1b4c626b387710cb1532f1c7c15bc9afc85640f27d99/catalog/catalog.ddk.json",
       "current": "https://data.spicygov.ai/ddk-catalogs/spicyentities/current.json"
     },
     "refspec": {
       "id": "urn:refspec:catalog:public",
       "title": "RefSpec",
-      "lockSha256": "eacb6d89f5ca6f6526409dbf031761ba342910c14d2ba43dfd4beeed19871fe6",
-      "url": "https://data.spicygov.ai/ddk-catalogs/refspec/releases/2fbaa451dee33f2a755d256e6f1ebe1a8a153cc2e57b504dca225f45c1441c56/catalog/catalog.ddk.json",
+      "lockSha256": "57af4f9db8f8a3b03a81e6d0afe27b3754063551dcce791747a867c1c9b4c82c",
+      "url": "https://data.spicygov.ai/ddk-catalogs/refspec/releases/f6d9eed5d67815e7d722df8bda53970f3ca3562d96a47806fb2801a72cc38a14/catalog/catalog.ddk.json",
       "current": "https://data.spicygov.ai/ddk-catalogs/refspec/current.json"
     },
     "eavs-clc": {
       "id": "urn:eavs-clc:catalog",
       "title": "Data & Democracy",
-      "lockSha256": "df86e95a380c0c181c741dca071547e7c66c777293ad8e16e1ccf5457e83acee",
-      "url": "https://dad.spicygov.ai/ddk-catalogs/eavs-clc/releases/cb696fd9fdc7043ba44c355049db9b8ca8dc473dad9de7e64be035b7e2f6d1cf/catalog/catalog.ddk.json",
+      "lockSha256": "3e27e91a9a612ecf3e8fc3d2cc7d8bf2cf4900d3eaa1194564ac69405097ac67",
+      "url": "https://dad.spicygov.ai/ddk-catalogs/eavs-clc/releases/97e049003b8ce6e307af9ffc3ac30e1129ecefd81b686442835d596f68f52d1b/catalog/catalog.ddk.json",
       "current": "https://dad.spicygov.ai/ddk-catalogs/eavs-clc/current.json"
     }
   },
