@@ -1,5 +1,6 @@
 """Resolve published members into a checked, reproducible federation candidate."""
 
+from collections.abc import Iterable, Mapping
 from hashlib import sha256
 from pathlib import Path
 import re
@@ -94,15 +95,16 @@ def _joins(graph):
     return {e["id"]: (endpoint(e["source"]), endpoint(e["target"]), e["nulls"]) for e in graph["edges"]}
 
 
-def refresh_federation(profile, output, *, fetch=read_public, storage=None, public_files=None):
+def refresh_federation(profile, output, *, fetch=read_public, storage=None, public_files=None,
+                       allow_removed_joins: set[str] | None = None):
     """Dry run unless an explicit storage adapter is supplied. Only refresh an existing selection."""
     try:
-        return _refresh(profile, output, fetch, storage, public_files)
+        return _refresh(profile, output, fetch, storage, public_files, allow_removed_joins)
     except (KeyError, TypeError, AttributeError, IndexError) as exc:
         raise ValueError(f"Invalid federation input: {exc}") from exc
 
 
-def _refresh(profile, output, fetch, storage, public_files):
+def _refresh(profile, output, fetch, storage, public_files, allow_removed_joins=None):
     from .federation_probe import probe_records
     from .indexed_view import PublicFiles
 
@@ -145,14 +147,36 @@ def _refresh(profile, output, fetch, storage, public_files):
         candidate = parse_json(files["current.json"])
         graph = parse_json(next(v for k, v in files.items() if k.endswith("/record-graph.json")))
         joins = _joins(graph)
-        changed = [k for k, v in _joins(old_graph).items() if joins.get(k) != v]
-        _require(not changed, f"Removed or changed joins need review: {changed}")
+        old_joins = _joins(old_graph)
+        if allow_removed_joins is not None:
+            _require(
+                not isinstance(allow_removed_joins, (str, bytes, bytearray, Mapping))
+                and isinstance(allow_removed_joins, Iterable),
+                "allow_removed_joins must be a collection of join IDs, not a string or bytes",
+            )
+            allowed_list = list(allow_removed_joins)
+            _require(
+                all(isinstance(j, str) and bool(j) for j in allowed_list),
+                "allow_removed_joins must contain only non-empty string join IDs",
+            )
+            allowed = set(allowed_list)
+        else:
+            allowed = set()
+        removed = [k for k in old_joins if k not in joins]
+        modified = [k for k, v in old_joins.items() if k in joins and joins[k] != v]
+        unexpected_removed = [k for k in removed if k not in allowed]
+        _require(not unexpected_removed and not modified,
+                 f"Removed or changed joins need review: {unexpected_removed + modified}")
+        _require(allowed <= set(removed),
+                 f"allow_removed_joins includes joins that were not removed: {sorted(allowed - set(removed))}")
         unchanged = prior == files["current.json"]
         records = None if unchanged else probe_records(graph, profile, public_files)
         receipt = {"prior": parse_json(prior)["release_id"], "release": candidate["release_id"],
                    "members": {k: {"pointerSha256": sha256(v).hexdigest(), "lockSha256": resolved[k]["lockSha256"],
                                    "release": parse_json(v)["release_id"]} for k, v in inputs.items()},
-                   "joins": len(joins), "records": records, "status": "unchanged" if unchanged else "checked"}
+                   "joins": len(joins), "records": records,
+                   **({"removedJoins": sorted(removed)} if removed else {}),
+                   "status": "unchanged" if unchanged else "checked"}
         recheck()
         write_federation({**files, "resolved.json": _bytes(pinned), "checks.json": _bytes(receipt)}, output)
         if storage is not None and not unchanged:

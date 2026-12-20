@@ -226,10 +226,16 @@ def _same_value(value, expected):
     elif kind == "date" or isinstance(value, date):
         kind = pa.date32()
     elif isinstance(value, dict) and set(value) == {"$number"} and isinstance(expected, (int, float, Decimal)):
-        return Decimal(value["$number"]) == Decimal(str(expected))
+        try:
+            return Decimal(value["$number"]) == Decimal(str(expected))
+        except (InvalidOperation, ValueError):
+            return False
     else:
         return value == expected
-    return _coerce_comparable(value, kind) == _coerce_comparable(expected, kind)
+    try:
+        return _coerce_comparable(value, kind) == _coerce_comparable(expected, kind)
+    except (CatalogError, InvalidOperation, ValueError):
+        return False
 
 
 def relationship_keys(row, paths, *, when=None):
@@ -957,6 +963,13 @@ def _coerce_exact_float(val):
     return out
 
 
+_ISO_TS_WITH_ZONE_RE = re.compile(
+    r"^(\d{4}-\d\d-\d\d)(?:[T ](\d\d):(\d\d)(?::(\d\d)(?:[.,](\d+))?)?"
+    r"(?:(?:(Z)|([+-]\d\d):?(\d\d))(?:\s*\[[^\]]+\])?| \[[^\]]+\])?)?$",
+    re.IGNORECASE,
+)
+
+
 def _timestamp_ticks(val, unit):
     """Place an instant among a unit's ticks since 1970, exactly. One without an offset is UTC.
 
@@ -964,9 +977,23 @@ def _timestamp_ticks(val, unit):
     """
     fraction = None
     if not isinstance(val, datetime):
-        head, _, rest = str(val).strip().replace(",", ".").partition(".")  # datetime drops digits past the sixth
-        fraction = re.match(r"\d*", rest).group()
-        val = datetime.fromisoformat(head + rest[len(fraction):])
+        text = str(val).strip()
+        match = _ISO_TS_WITH_ZONE_RE.fullmatch(text)
+        if match is None:
+            raise CatalogError("CATALOG-INVALID-FILTER", f"Invalid timestamp literal: {val!r}")
+        date_part, hh, mm, ss, fraction_digits, z_flag, off_h, off_m = match.groups()
+        if hh is None:
+            iso_core = date_part
+            fraction = ""
+        else:
+            sec_part = f":{ss}" if ss is not None else ""
+            tz_part = "Z" if z_flag else (f"{off_h}:{off_m}" if off_h is not None else "")
+            iso_core = f"{date_part}T{hh}:{mm}{sec_part}{tz_part}"
+            fraction = fraction_digits or ""
+        try:
+            val = datetime.fromisoformat(iso_core)
+        except ValueError as exc:
+            raise CatalogError("CATALOG-INVALID-FILTER", f"Invalid timestamp literal: {val!r}") from exc
     if val.tzinfo is None:
         val = val.replace(tzinfo=timezone.utc)
     seconds, micros = divmod((val - datetime(1970, 1, 1, tzinfo=timezone.utc)) // timedelta(microseconds=1), 10**6)
@@ -1102,7 +1129,10 @@ def _row_group_might_match(rg_meta, arrow_schema, filters) -> bool:
             op = f["op"]
             if op == "in":
                 targets = [_coerce_comparable(v, field.type) for v in f["value"]]
-                if not any((t is not None and mn <= t <= mx) for t in targets):
+                if not any(
+                    (not stats.has_null_count or stats.null_count > 0) if t is None else (mn <= t <= mx)
+                    for t in targets
+                ):
                     return False
                 continue
             target = _coerce_comparable(f["value"], field.type)

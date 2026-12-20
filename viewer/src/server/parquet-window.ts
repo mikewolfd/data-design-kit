@@ -113,9 +113,10 @@ export async function walkPages(read: ReadRange, column: ColumnChunk, lastRow: n
   while (offset < end && row <= lastRow) {
     const { header, headerBytes } = await readHeader(read, offset, end, new Uint8Array(), INITIAL_HEADER_PROBE);
     const size = headerBytes + header.compressed_page_size;
-    if (!Number.isSafeInteger(size) || size < headerBytes) incomplete('page size is invalid');
+    if (!Number.isSafeInteger(size) || size < headerBytes || offset + size > end) incomplete('page size is invalid');
     const rows = (header.data_page_header ?? header.data_page_header_v2)?.num_values;
     if (rows !== undefined) {
+      if (!Number.isSafeInteger(rows) || rows < 0) incomplete('page row count is invalid');
       pages.push({ offset: BigInt(offset), compressed_page_size: size, first_row_index: BigInt(row) });
       row += rows;
     }

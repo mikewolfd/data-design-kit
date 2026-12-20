@@ -5,9 +5,22 @@ export const TICKS = { s: 1n, ms: 1_000n, us: 1_000_000n, ns: 1_000_000_000n };
 export type TimeUnit = keyof typeof TICKS;
 
 // Text without an offset is UTC. The local reader writes a zoned column in UTC too, and names the
-// zone after a space: '2026-03-09T17:00:00 [America/New_York]'.
+// zone after a space: '2026-03-09T17:00:00 [America/New_York]', or via RFC 9557 offset+zone.
 const ISO_INSTANT =
-  /^(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d)(?::(\d\d)(?:[.,](\d+))?)?(?:(Z)|([+-]\d\d):?(\d\d)| \[[^\]]+\])?)?$/i;
+  /^(\d{4}-\d\d-\d\d)(?:[T ](\d\d):(\d\d)(?::(\d\d)(?:[.,](\d+))?)?(?:(?:(Z)|([+-]\d\d):?(\d\d))(?:\s*\[[^\]]+\])?| \[[^\]]+\])?)?$/i;
+
+/** Parse `YYYY-MM-DD` strictly by round-tripping UTC calendar fields; returns days since 1970-01-01. */
+export function parseIsoDateDays(raw: string): number | undefined {
+  const m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(raw);
+  if (!m) return undefined;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const dt = new Date(0);
+  dt.setUTCFullYear(y, mo - 1, d);
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() + 1 !== mo || dt.getUTCDate() !== d) {
+    return undefined;
+  }
+  return Math.trunc(dt.getTime() / 86_400_000);
+}
 
 /** Whole days since 1970 in a reader's own date value, such as `{ type: 'date', days }`. */
 export function exactDateDays(value: unknown): bigint | undefined {
@@ -32,11 +45,22 @@ function exactInstant(value: unknown): { ticks: bigint; perSecond: bigint } | un
   }
   const match = typeof value === 'string' && value.length <= 64 && ISO_INSTANT.exec(value.trim());
   if (!match) return undefined;
-  const [, date, minutes = '00:00', seconds = '00', fraction = '', , hours, rest] = match;
-  const millis = Date.parse(`${date}T${minutes}:${seconds}${hours ? `${hours}:${rest}` : 'Z'}`);
-  if (!Number.isFinite(millis)) return undefined;
+  const [, date, hhStr = '00', mmStr = '00', ssStr = '00', fraction = '', , offHStr, offMStr] = match;
+  const days = parseIsoDateDays(date!);
+  if (days === undefined) return undefined;
+  const [hh, mm, ss] = [Number(hhStr), Number(mmStr), Number(ssStr)];
+  if (hh > 23 || mm > 59 || ss > 59) return undefined;
+  let offsetSecs = 0;
+  if (offHStr !== undefined && offMStr !== undefined) {
+    const absH = Number(offHStr.slice(1));
+    const offM = Number(offMStr);
+    if (absH > 23 || offM > 59) return undefined;
+    const sign = offHStr.startsWith('-') ? -1 : 1;
+    offsetSecs = sign * (absH * 3_600 + offM * 60);
+  }
+  const secs = BigInt(days) * 86_400n + BigInt(hh * 3_600 + mm * 60 + ss - offsetSecs);
   const perSecond = 10n ** BigInt(fraction.length);
-  return { ticks: BigInt(millis / 1000) * perSecond + BigInt(fraction || 0), perSecond };
+  return { ticks: secs * perSecond + BigInt(fraction || 0), perSecond };
 }
 
 /** Place a timestamp among the ticks of a unit: the last tick at or before it, and whether it is that tick. */
@@ -53,8 +77,11 @@ export function timestampTick(
 
 /** Whether two values are the same day or the same instant, whatever form each is in. */
 export function sameMoment(a: unknown, b: unknown): boolean {
-  if (exactDateDays(a) !== undefined || exactDateDays(b) !== undefined)
-    return dateText(a) === dateText(b);
+  if (exactDateDays(a) !== undefined || exactDateDays(b) !== undefined) {
+    const ta = dateText(a);
+    const tb = dateText(b);
+    return (typeof ta === 'string' ? ta.trim() : ta) === (typeof tb === 'string' ? tb.trim() : tb);
+  }
   const [x, y] = [exactInstant(a), exactInstant(b)];
   return !!x && !!y && x.ticks * y.perSecond === y.ticks * x.perSecond;
 }

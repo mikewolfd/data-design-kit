@@ -100,7 +100,14 @@ REFUSALS = {
     "text size": (indexes(entry(byteSize="36915213")),),
     "negative rows": (indexes(entry(rows=-1)),), "float rows": (indexes(entry(rows=5.0)),),
     "unique not boolean": (indexes(entry(unique=1)),),
-    # The URL.
+    # The URL and optional integrity pins.
+    "bad footer digest": (indexes(entry(footerSha256="bad")),),
+    "upper footer digest": (indexes(entry(footerSha256="A" * 64)),),
+    "empty etag": (indexes(entry(etag="")),),
+    "blank etag": (indexes(entry(etag="   ")),),
+    "padded etag": (indexes(entry(etag=' "v1" ')),),
+    "weak etag": (indexes(entry(etag='W/"v1"')),),
+    "lower weak etag": (indexes(entry(etag='w/"v1"')),),
     "http": (indexes(entry(url=f"http://data.example.org/{'b' * 64}.parquet")),),
     "other scheme": (indexes(entry(url="s3://bucket/index.parquet")),), "no host": (indexes(entry(url="https:///x.parquet")),),
     "loopback": (indexes(entry(url="https://localhost/index.parquet")),),
@@ -208,4 +215,49 @@ def test_public_projection_refuses_a_malformed_index(private):
     view = private(broken, ["order_day"])
     assert view.report["decision"] == "failed" and not view.artifacts
     assert "CATALOG-KEY-INDEX" in {item["code"] for check in view.report["checks"] for item in check["diagnostics"]}
+
+
+def test_optional_footer_sha256_etag_and_none_member_rows_refusal(tmp_path):
+    pinned_entry = entry(footerSha256="f" * 64, etag='"v1"')
+    bundle = build(tmp_path / "pinned", indexes(pinned_entry))
+    catalog = json.loads((bundle.catalog_dir / "catalog.ddk.json").read_bytes())
+    assert catalog["extensions"][KEY_INDEXES_EXT]["indexes"][0]["footerSha256"] == "f" * 64
+    assert catalog["extensions"][KEY_INDEXES_EXT]["indexes"][0]["etag"] == '"v1"'
+
+    # A table whose member rows are None (e.g. live or uncounted member) triggers CATALOG-KEY-INDEX cleanly.
+    from ddk.publication import ExternalParquetObjectSpec, ExternalTableSpec
+
+    live_members = [
+        {"remote_key": "part-0.parquet", "url": f"{BASE}/part-0.parquet", "sha256": "0" * 64, "size": 100, "rows": None}
+    ]
+    with pytest.raises(CatalogError) as live_refused:
+        build(tmp_path / "live-none-rows", indexes(entry(rows=1)), members=live_members, source_mode="live_external")
+    assert live_refused.value.code == "CATALOG-KEY-INDEX"
+
+    pinned_member = ExternalParquetObjectSpec(
+        table_name="court_opinions", remote_key="part-0.parquet", sha256="0" * 64, size=100, rows=1, url=f"{BASE}/part-0.parquet",
+    )
+    pinned_table = ExternalTableSpec(
+        table_name="court_opinions",
+        contract={
+            "apiVersion": "v3.2.0", "kind": "DataContract", "id": "urn:test:contract", "version": "1.0.0",
+            "status": "active", "name": "opinions", "schema": [{
+                "name": "court_opinions", "logicalType": "object",
+                "properties": [{"name": "opinion_id", "logicalType": "string", "physicalType": "VARCHAR", "required": False}],
+            }],
+        },
+        members=(pinned_member,),
+    )
+    object.__setattr__(pinned_member, "rows", None)
+    with pytest.raises(CatalogError) as pinned_refused:
+        build_external_generation_bundle(
+            tables=[pinned_table],
+            destination=RemoteDestination(owned_prefix="s3://bucket/courts", properties={"public_base_url": BASE}),
+            output_dir=tmp_path / "pinned-none-rows",
+            audience="public",
+            verify_schema_parity=False,
+            extensions={KEY_INDEXES_EXT: indexes(entry(rows=1))},
+        )
+    assert pinned_refused.value.code == "CATALOG-KEY-INDEX"
+
 

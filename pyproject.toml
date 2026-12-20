@@ -21,10 +21,12 @@ dependencies = [
 mcp = ["mcp>=1.2"]
 rdf = ["rdflib>=7.1"]
 federation = ["duckdb>=1.1"]
+s3 = ["boto3>=1.36"]
 all = [
     "mcp>=1.2",
     "rdflib>=7.1",
     "duckdb>=1.1",
+    "boto3>=1.36",
 ]
 quality-cli = [
     "datacontract-cli>=1.2.9",

@@ -15,7 +15,7 @@ import {
   setCachedParquetFooter,
   type CachedParquetFooter,
 } from '../../src/server/hyparquet-shards';
-import { KEY_INDEX_EXT, queryRemoteRows, type KeyIndex } from '../../src/server/key-index';
+import { KEY_INDEX_EXT, datasetKeyIndexes, queryRemoteRows, type KeyIndex } from '../../src/server/key-index';
 import { resolveVersionInputCached } from '../../src/server/local-shard-pinning';
 import { reader, walkPages } from '../../src/server/parquet-window';
 import { ViewerError } from '../../src/server/shared';
@@ -50,28 +50,36 @@ for f, count in enumerate(COUNTS):
     pq.write_table(pa.Table.from_pylist(rows[at:at + count], schema), path, row_group_size=200,
                    write_page_index=f < 3, max_rows_per_page=40)
     data = open(path, 'rb').read()
-    members.append({'sha256': 'sha256:' + hashlib.sha256(data).hexdigest(), 'rows': count, 'byteSize': len(data)})
+    members.append({'sha256': hashlib.sha256(data).hexdigest(), 'rows': count, 'byteSize': len(data)})
     at += count
 
-def write_index(name, columns, entries, total, members, types=None, group=400, page=64):
+def write_index(name, columns, entries, total, members, types=None, group=400, page=64, legacy=False):
     """entries: (key values, position) in index order."""
     table = pa.table({**{c: pa.array([key[j] for key, _ in entries], (types or {}).get(c, pa.string())) for j, c in enumerate(columns)},
                       '__row_pos': pa.array([at for _, at in entries], pa.int64())})
-    facts = {'version': 1, 'table': 'observations', 'identity': columns, 'rows': total,
-             'null_keys': 0, 'duplicate_keys': 0, 'members': members}
-    pq.write_table(table.replace_schema_metadata({'spicy_regs.key_index.v1': json.dumps(facts)}),
+    if legacy:
+        legacy_members = [{'sha256': 'sha256:' + m['sha256'], 'rows': m['rows'], 'byteSize': m['byteSize']} for m in members]
+        facts = {'version': 1, 'table': 'observations', 'identity': columns, 'rows': total,
+                 'null_keys': 0, 'duplicate_keys': 0, 'members': legacy_members}
+        meta_key = 'spicy_regs.key_index.v1'
+    else:
+        facts = {'version': 1, 'columns': columns, 'rows': total, 'members': members}
+        meta_key = 'ddk.key_index.v1'
+    pq.write_table(table.replace_schema_metadata({meta_key: json.dumps(facts)}),
                    os.path.join(out, name + '.parquet'), compression='zstd', row_group_size=group,
                    write_page_index=True, max_rows_per_page=page, use_dictionary=columns[:-1])
 
-def index(name, columns, members=members, shift=0, ties=1):
+def index(name, columns, members=members, shift=0, ties=1, **kwargs):
     order = sorted(range(TOTAL), key=lambda i: [(rows[i][c] is None, (rows[i][c] or '').encode()) for c in columns] + [i * ties])
-    write_index(name, columns, [([rows[i][c] for c in columns], (i + shift) % TOTAL) for i in order], TOTAL, members)
+    write_index(name, columns, [([rows[i][c] for c in columns], (i + shift) % TOTAL) for i in order], TOTAL, members, **kwargs)
 
 first, *others = members
 index('by-id', ['id'])
 index('by-owner', ['owner'])
+index('legacy-by-owner', ['owner'], legacy=True)
+index('large-by-owner', ['owner'], group=2, page=2)
 index('by-parts', ['part_a', 'part_b'])
-index('other-files', ['owner'], members=[{**first, 'sha256': 'sha256:' + '0' * 64}, *others])
+index('other-files', ['owner'], members=[{**first, 'sha256': '0' * 64}, *others])
 index('other-sizes', ['owner'], members=[{**first, 'byteSize': first['byteSize'] + 1}, *others])
 index('other-rows', ['owner'], members=[{**first, 'rows': 699}, {**others[0], 'rows': 1}, *others[1:]])
 index('short-counts', ['owner'], members=[{**first, 'rows': 690}, others[0], {**others[1], 'rows': 510}, others[2]])
@@ -86,7 +94,7 @@ def dataset(name, columns, key, types=None, index_types=None, swap=None, **layou
         path = os.path.join(out, name + str(part) + '.parquet')
         pq.write_table(pa.table(table, schema=types), path, **layout)
         data = open(path, 'rb').read()
-        found.append({'sha256': 'sha256:' + hashlib.sha256(data).hexdigest(), 'rows': len(table['n']), 'byteSize': len(data)})
+        found.append({'sha256': hashlib.sha256(data).hexdigest(), 'rows': len(table['n']), 'byteSize': len(data)})
     keys = [k for table in columns for k in table[key]]
     entries = sorted((([k], i) for i, k in enumerate(keys)), key=lambda e: (e[0], e[1]))
     if swap: entries = [(k, {swap[0]: swap[1], swap[1]: swap[0]}.get(at, at)) for k, at in entries]
@@ -117,7 +125,7 @@ pq.write_table(pq.read_table(os.path.join(out, 'by-owner.parquet')).replace_sche
                os.path.join(out, 'no-facts.parquet'))
 pq.write_table(pa.Table.from_pylist(rows, schema), os.path.join(out, 'single.parquet'), row_group_size=250)
 data = open(os.path.join(out, 'single.parquet'), 'rb').read()
-single = [{'sha256': 'sha256:' + hashlib.sha256(data).hexdigest(), 'rows': TOTAL, 'byteSize': len(data)}]
+single = [{'sha256': hashlib.sha256(data).hexdigest(), 'rows': TOTAL, 'byteSize': len(data)}]
 index('single-by-owner', ['owner'], members=single)
 json.dump(rows, open(os.path.join(out, 'rows.json'), 'w'))
 `;
@@ -144,7 +152,12 @@ before(() => {
 after(() => clearParquetFooterCache());
 
 const keyIndex = (name: string, columns: string[]): KeyIndex => ({
-  dataset: 'observations', columns, url: `${BASE}/${name}`, byteSize: files.get(name)?.length ?? 1, rows: rows.length,
+  dataset: 'observations',
+  columns,
+  url: `${BASE}/${name}`,
+  sha256: files.get(name) ? sha256(files.get(name)!) : '0'.repeat(64),
+  byteSize: files.get(name)?.length ?? 1,
+  rows: rows.length,
 });
 const INDEXES = () => [keyIndex('by-id', ['id']), keyIndex('by-owner', ['owner']), keyIndex('by-parts', ['part_a', 'part_b'])];
 
@@ -423,12 +436,137 @@ test('an index that is stale, damaged, missing or wrong is discarded for a scan'
   });
   await t.test('ETag changes between ranges', async (t) => {
     let requests = 0;
+    assert.ok(files.get('large-by-owner')!.length > 65536);
     serve(t, (name) => {
-      if (name === 'by-owner' && ++requests > 1) return new Response(null, { status: 412 });
+      if (name === 'large-by-owner' && ++requests > 1) return new Response(null, { status: 412 });
     });
-    const { pages } = await mount(INDEXES());
+    const { pages } = await mount([keyIndex('large-by-owner', ['owner'])]);
     assertAllRows(await pages({ filters: [eq('owner', 'ten')] }), (row) => row.owner === 'ten', 'scan');
     assert.ok(requests > 1);
+  });
+  await t.test('legacy spicy_regs.key_index.v1 still works via compatibility helper', async (t) => {
+    serve(t);
+    const { pages } = await mount([keyIndex('legacy-by-owner', ['owner'])]);
+    assertAllRows(await pages({ filters: [eq('owner', 'ten')] }), (row) => row.owner === 'ten', 'key-index');
+  });
+  await t.test('single RangeSession reuse and whole-file sha256/footerSha256 checks for small indexes', async (t) => {
+    const opened = serve(t);
+    const small = files.get('by-owner')!;
+    assert.ok(small.length <= 65536);
+    const { read } = await mount([keyIndex('by-owner', ['owner'])]);
+    const res = await read({ filters: [eq('owner', 'ten')] });
+    assert.equal(telemetry(res).accessPath, 'key-index');
+    assert.equal(opened.filter((name) => name === 'by-owner').length, 1);
+
+    // Bad sha256 on small index is rejected cleanly without extra requests and falls back to scan.
+    clearParquetFooterCache();
+    opened.length = 0;
+    const { pages: badShaPages } = await mount([{ ...keyIndex('by-owner', ['owner']), sha256: '0'.repeat(64) }]);
+    const scannedBadSha = await badShaPages({ filters: [eq('owner', 'ten')] });
+    assertAllRows(scannedBadSha, (row) => row.owner === 'ten', 'scan');
+    assert.match(telemetry(scannedBadSha[0]).keyIndex.notUsed, /integrity_mismatch/);
+
+    // Bad footerSha256 is rejected cleanly and valid footerSha256 + etag succeed.
+    clearParquetFooterCache();
+    const { pages: badFooterPages } = await mount([{ ...keyIndex('by-owner', ['owner']), footerSha256: 'f'.repeat(64) }]);
+    const scannedBadFooter = await badFooterPages({ filters: [eq('owner', 'ten')] });
+    assertAllRows(scannedBadFooter, (row) => row.owner === 'ten', 'scan');
+    assert.match(telemetry(scannedBadFooter[0]).keyIndex.notUsed, /integrity_mismatch/);
+
+    clearParquetFooterCache();
+    const footerLen = small.readUInt32LE(small.length - 8);
+    const footerSha = sha256(small.subarray(small.length - 8 - footerLen, small.length - 8));
+    const { read: readPinned } = await mount([{ ...keyIndex('by-owner', ['owner']), footerSha256: footerSha, etag: '"v1"' }]);
+    const okPinned = await readPinned({ filters: [eq('owner', 'ten')] });
+    assert.equal(telemetry(okPinned).accessPath, 'key-index');
+  });
+  await t.test('datasetKeyIndexes enforces sha256, unique columns, optional footerSha256/etag', () => {
+    const valid = keyIndex('by-owner', ['owner']);
+    const fakeCatalog: any = {
+      datasets: [{ id: 'd1', alias: 'observations' }],
+      extensions: {
+        [KEY_INDEX_EXT]: {
+          schemaVersion: 1,
+          indexes: [
+            valid,
+            { ...valid, sha256: undefined },
+            { ...valid, columns: ['owner', 'owner'] },
+            { ...valid, footerSha256: 'not-hex' },
+            { ...valid, etag: '   ' },
+            { ...valid, columns: ['part_a', 'part_b'], footerSha256: 'a'.repeat(64), etag: '"e1"' },
+          ],
+        },
+      },
+    };
+    const parsed = datasetKeyIndexes(fakeCatalog, 'd1');
+    assert.equal(parsed.length, 2);
+    assert.equal(parsed[1]!.footerSha256, 'a'.repeat(64));
+    assert.equal(parsed[1]!.etag, '"e1"');
+  });
+  await t.test('locate uses objectStore when index URL matches bucket and falls back to HTTPS when missing', async (t) => {
+    const opened = serve(t);
+    const shards = PARTS.map((name, i) => ({
+      url: `${BASE}/${name}`, sha256: sha256(files.get(name)!), byteSize: files.get(name)!.length, rowCount: COUNTS[i]!,
+    }));
+    const r2Gets: string[] = [];
+    const r2Store = new CloudflareR2ObjectStore({
+      publicBaseUrl: BASE,
+      bucket: {
+        head: async (k) => {
+          const buf = files.get(k.replace(/^idx\//, ''));
+          return buf ? { etag: '"v1"', size: buf.length } : null;
+        },
+        get: async (k, opts) => {
+          r2Gets.push(k);
+          const buf = files.get(k.replace(/^idx\//, ''));
+          if (!buf) return null;
+          const start = opts?.range?.offset ?? 0;
+          const len = opts?.range?.length ?? buf.length - start;
+          const slice = buf.subarray(start, start + len);
+          return { etag: '"v1"', size: slice.length, arrayBuffer: async () => new Uint8Array(slice).buffer };
+        },
+      },
+    });
+    const idxAt = { ...keyIndex('by-owner', ['owner']), url: `${BASE}/idx/by-owner` };
+    const viaStore = await queryRemoteRows({
+      shards, objectStore: r2Store, keyIndexes: [idxAt], filters: [{ column: 'owner', op: 'eq', value: 'ten' }], limit: 20, timeoutMs: 2000,
+    });
+    assert.equal(viaStore.telemetry.accessPath, 'key-index');
+    assert.deepEqual(r2Gets, ['idx/by-owner']);
+    assert.ok(!opened.includes('idx/by-owner'));
+
+    // When key is absent from R2 store, fall back to HTTPS fetch of index.url cleanly.
+    clearParquetFooterCache();
+    opened.length = 0;
+    const missingStore = new CloudflareR2ObjectStore({
+      publicBaseUrl: BASE,
+      bucket: { head: async () => null, get: async () => null },
+    });
+    const fallbackHttps = await queryRemoteRows({
+      shards, objectStore: missingStore, keyIndexes: [keyIndex('by-owner', ['owner'])], filters: [{ column: 'owner', op: 'eq', value: 'ten' }], limit: 20, timeoutMs: 2000,
+    });
+    assert.equal(fallbackHttps.telemetry.accessPath, 'key-index');
+    assert.ok(opened.includes('by-owner'));
+  });
+  await t.test('aborted caller does not fall through into scan', async (t) => {
+    const opened = serve(t);
+    const ctrl = new AbortController();
+    t.mock.method(globalThis, 'fetch', async (input: string | URL, init: RequestInit = {}) => {
+      const name = new URL(String(input)).pathname.slice(1);
+      opened.push(name);
+      ctrl.abort();
+      init.signal?.throwIfAborted();
+      throw new Error('aborted');
+    });
+    opened.length = 0;
+    const shards = PARTS.map((name, i) => ({
+      url: `${BASE}/${name}`, sha256: sha256(files.get(name)!), byteSize: files.get(name)!.length, rowCount: COUNTS[i]!,
+    }));
+    const aborted = await queryRemoteRows({
+      shards, keyIndexes: INDEXES(), filters: [{ column: 'owner', op: 'eq', value: 'ten' }], limit: 20, timeoutMs: 2000, signal: ctrl.signal,
+    });
+    assert.equal(aborted.outcome, 'interrupted');
+    assert.ok(!opened.some((n) => n.startsWith('part')));
   });
 });
 
@@ -633,12 +771,12 @@ test('a stalled response ends in time, with or without an index or a caller sign
   assert.equal((await read([])).outcome, 'interrupted');
   assert.ok(data.elapsed() < 1500);
 
-  // Both stages stall: the index gives up halfway, and together they end within four thirds.
+  // Both stages stall: the index gives up halfway, and together they end within the caller timeout.
   const both = stall(['part0']);
   assert.equal((await read(INDEXES(), 2400)).outcome, 'interrupted');
   const began = both.asked.filter(({ name }) => name === 'part0').at(-1)!.at;
   assert.ok(began >= 1190 && began < 1700, `the scan began after ${began} ms`);
-  assert.ok(both.elapsed() < 3400, `ended after ${both.elapsed()} ms`);
+  assert.ok(both.elapsed() < 2750, `ended after ${both.elapsed()} ms`);
 
   // The same limits hold for callers of the scan itself, and for a store that only obeys its signal.
   const shards = [shardOf('part0', 700)];

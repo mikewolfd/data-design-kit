@@ -1,24 +1,29 @@
-import { isObject } from '../domain/exact';
+import { isExactNumber, isObject } from '../domain/exact';
 import type { Catalog } from '../domain/types';
 import {
   newReadTelemetry,
   openShard,
   queryRemoteParquetShards,
   shardSession,
+  unfinishedRead,
   type CachedParquetFooter,
+  type RangeReaderSession,
   type RemoteFilterSpec,
   type RemoteParquetShardInput,
   type RemoteReadOptions,
   type RemoteReadOutput,
+  type RemoteReadTelemetry,
 } from './hyparquet-shards';
+import type { ObjectByteStorePort } from './ports';
 import { readRowsAt } from './parquet-positions';
-import { isHttpErrorLike } from './shared';
+import { isHttpErrorLike, ViewerError } from './shared';
 
 // A catalog release can name key indexes for its datasets. Each is a Parquet file of a dataset's key
 // columns and the 0-based position of every row across the dataset's files, sorted by key, then by
-// position. spicy-regs builds them (src/spicy_regs/key_index.py, format v1).
+// position (`ddk.key_index.v1`).
 export const KEY_INDEX_EXT = 'urn:ddk:catalog:key-indexes';
-const FOOTER_KEY = 'spicy_regs.key_index.v1';
+const FOOTER_KEY = 'ddk.key_index.v1';
+const LEGACY_FOOTER_KEY = 'spicy_regs.key_index.v1';
 const ROW_POSITION = '__row_pos';
 const SHA256_HEX = /^[a-f0-9]{64}$/;
 // Finding a key costs a footer and a few pages.
@@ -28,7 +33,7 @@ const LOOKUP_BUDGET = { maxRequests: 64, maxBytesFetched: 16 * 1024 * 1024 };
 const FIND_TIME = 1 / 3;
 const PAGE_TIME = 1 / 3;
 const INDEX_TIME = 1 / 2;
-const TOTAL_TIME = 4 / 3;
+const TOTAL_TIME = 1;
 // Candidates that still need sorting or filtering are held in memory at once.
 const MAX_CANDIDATES = 10_000;
 
@@ -52,8 +57,11 @@ export interface KeyIndex {
   dataset: string;
   columns: string[];
   url: string;
+  sha256: string;
   byteSize: number;
   rows: number;
+  footerSha256?: string;
+  etag?: string;
 }
 
 const isCount = (value: unknown) => Number.isSafeInteger(value) && (value as number) > 0;
@@ -65,8 +73,12 @@ export function datasetKeyIndexes({ datasets, extensions }: Catalog, datasetId: 
   if (!isObject(extension) || extension.schemaVersion !== 1 || !Array.isArray(extension.indexes)) return [];
   return extension.indexes.filter((entry): entry is KeyIndex =>
     isObject(entry) && entry.dataset === alias && typeof entry.url === 'string' &&
+    typeof entry.sha256 === 'string' && SHA256_HEX.test(entry.sha256) &&
     isCount(entry.byteSize) && isCount(entry.rows) &&
+    (entry.footerSha256 === undefined || (typeof entry.footerSha256 === 'string' && SHA256_HEX.test(entry.footerSha256))) &&
+    (entry.etag === undefined || (typeof entry.etag === 'string' && entry.etag === entry.etag.trim() && entry.etag.length > 0 && !/^[wW]\//.test(entry.etag))) &&
     Array.isArray(entry.columns) && entry.columns.length > 0 && entry.columns.length <= 8 &&
+    new Set(entry.columns).size === entry.columns.length &&
     entry.columns.every((column) => typeof column === 'string' && column !== ROW_POSITION));
 }
 
@@ -80,7 +92,7 @@ interface Choice {
 function chooseIndex(indexes: readonly KeyIndex[], options: Pick<RemoteReadOptions, 'filters' | 'sort' | 'shards' | 'liveFile'>) {
   if (options.sort?.length || options.liveFile) return undefined;
   if (!options.shards.every((shard) => !shard.liveExternal && SHA256_HEX.test(shard.sha256 ?? '') &&
-      isCount(shard.byteSize) && Number.isSafeInteger(shard.rowCount))) return undefined;
+      isCount(shard.byteSize) && Number.isSafeInteger(shard.rowCount) && shard.rowCount! >= 0)) return undefined;
   let best: Choice | undefined;
   for (const index of indexes) {
     const answered: RemoteFilterSpec[] = [];
@@ -95,32 +107,136 @@ function chooseIndex(indexes: readonly KeyIndex[], options: Pick<RemoteReadOptio
   return best;
 }
 
-/** The footer records which exact files its positions count. Any difference makes them meaningless. */
-function coversFiles({ metadata }: CachedParquetFooter, index: KeyIndex, shards: readonly RemoteParquetShardInput[]) {
-  const columns = metadata.schema.slice(1).map(({ name }) => name);
-  const facts = JSON.parse(metadata.key_value_metadata?.find(({ key }) => key === FOOTER_KEY)?.value ?? 'null');
-  const rows = shards.reduce((n, shard) => n + shard.rowCount!, 0);
+function parseFooterFacts(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+// DEPRECATED fallback for legacy spicy_regs.key_index.v1 indexes; remove after migration
+function legacyKeyIndexCoversFiles(
+  columns: string[],
+  rawFacts: string,
+  metaRows: number,
+  shardRows: number,
+  index: KeyIndex,
+  shards: readonly RemoteParquetShardInput[],
+): boolean {
+  const facts = parseFooterFacts(rawFacts);
   return isObject(facts) && facts.version === 1 && Array.isArray(facts.members) &&
     JSON.stringify(columns) === JSON.stringify([...index.columns, ROW_POSITION]) &&
     JSON.stringify(facts.identity) === JSON.stringify(index.columns) &&
-    [index.rows, facts.rows, Number(metadata.num_rows)].every((count) => count === rows) &&
+    [index.rows, facts.rows, metaRows].every((count) => count === shardRows) &&
     facts.members.length === shards.length &&
     facts.members.every((member, i) => isObject(member) && member.sha256 === `sha256:${shards[i]!.sha256}` &&
       member.rows === shards[i]!.rowCount && member.byteSize === shards[i]!.byteSize);
 }
 
+/** The footer records which exact files its positions count. Any difference makes them meaningless. */
+function coversFiles(
+  { metadata }: CachedParquetFooter,
+  index: KeyIndex,
+  shards: readonly RemoteParquetShardInput[],
+): { covered: boolean; legacy: boolean } {
+  const columns = metadata.schema.slice(1).map(({ name }) => name);
+  const shardRows = shards.reduce((n, shard) => n + shard.rowCount!, 0);
+  const metaRows = Number(metadata.num_rows);
+  const kv = metadata.key_value_metadata ?? [];
+  const ddkEntries = kv.filter(({ key }) => key === FOOTER_KEY);
+  if (ddkEntries.length > 0) {
+    if (ddkEntries.length !== 1 || typeof ddkEntries[0]!.value !== 'string') {
+      return { covered: false, legacy: false };
+    }
+    const facts = parseFooterFacts(ddkEntries[0]!.value);
+    return {
+      covered: isObject(facts) && facts.version === 1 && Array.isArray(facts.members) &&
+        JSON.stringify(columns) === JSON.stringify([...index.columns, ROW_POSITION]) &&
+        JSON.stringify(facts.columns) === JSON.stringify(index.columns) &&
+        [index.rows, facts.rows, metaRows].every((count) => count === shardRows) &&
+        facts.members.length === shards.length &&
+        facts.members.every((member, i) => isObject(member) && member.sha256 === shards[i]!.sha256 &&
+          member.rows === shards[i]!.rowCount && member.byteSize === shards[i]!.byteSize),
+      legacy: false,
+    };
+  }
+  const legacyEntries = kv.filter(({ key }) => key === LEGACY_FOOTER_KEY);
+  if (legacyEntries.length !== 1 || typeof legacyEntries[0]!.value !== 'string') {
+    return { covered: false, legacy: false };
+  }
+  return {
+    covered: legacyKeyIndexCoversFiles(columns, legacyEntries[0]!.value, metaRows, shardRows, index, shards),
+    legacy: true,
+  };
+}
+
+async function openIndexShard(
+  index: KeyIndex,
+  options: RemoteReadOptions,
+  telemetry: RemoteReadTelemetry,
+): Promise<{
+  shard: RemoteParquetShardInput;
+  session: RangeReaderSession;
+  opened: { footer: CachedParquetFooter; tailBuf?: Uint8Array };
+  objectStore?: ObjectByteStorePort;
+}> {
+  const baseShard: RemoteParquetShardInput = {
+    url: index.url,
+    byteSize: index.byteSize,
+    sha256: index.sha256,
+    strongEtag: true,
+    ...(index.footerSha256 ? { footerSha256: index.footerSha256 } : {}),
+    ...(index.etag ? { etag: index.etag } : {}),
+  };
+  const objectKey = options.objectStore?.objectKeyForUrl?.(index.url);
+  const candidates: Array<{ shard: RemoteParquetShardInput; objectStore?: ObjectByteStorePort }> = objectKey
+    ? [{ shard: { ...baseShard, objectKey }, objectStore: options.objectStore }, { shard: baseShard }]
+    : [{ shard: baseShard }];
+
+  let lastError: unknown;
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate = candidates[i]!;
+    const session = shardSession(
+      candidate.shard,
+      { ...options, objectStore: candidate.objectStore },
+      LOOKUP_BUDGET.maxRequests,
+      LOOKUP_BUDGET.maxBytesFetched,
+    );
+    try {
+      const opened = await openShard(session, candidate.shard, telemetry);
+      return { ...candidate, session, opened };
+    } catch (error) {
+      telemetry.rangeRequests += session.rangeRequests;
+      telemetry.bytesFetched += session.bytesFetched;
+      lastError = error;
+      const missingInStore = candidate.objectStore !== undefined &&
+        isHttpErrorLike(error) &&
+        (error.code === 'object_missing' || error.code === 'r2_unconfigured');
+      if (missingInStore && i + 1 < candidates.length) continue;
+      throw error;
+    }
+  }
+  throw lastError;
+}
+
 /** Find the candidate rows for one page. Throws when the index cannot be trusted or used. */
 async function locate({ index, answered }: Choice, options: RemoteReadOptions, telemetry = newReadTelemetry()) {
-  const shard = { url: index.url, byteSize: index.byteSize, strongEtag: true };
-  const session = shardSession(shard, options, LOOKUP_BUDGET.maxRequests, LOOKUP_BUDGET.maxBytesFetched);
-  let footer: CachedParquetFooter;
-  try {
-    ({ footer } = await openShard(session, shard, telemetry));
-  } finally {
+  const { shard, session, opened, objectStore } = await openIndexShard(index, options, telemetry);
+  const coverage = coversFiles(opened.footer, index, options.shards);
+  if (!coverage.covered) {
     telemetry.rangeRequests += session.rangeRequests;
     telemetry.bytesFetched += session.bytesFetched;
+    throw new Error('the index was built for other files');
   }
-  if (!coversFiles(footer, index, options.shards)) throw new Error('the index was built for other files');
+  if (index.byteSize > 65536 && !index.footerSha256) {
+    if (!coverage.legacy) {
+      telemetry.rangeRequests += session.rangeRequests;
+      telemetry.bytesFetched += session.bytesFetched;
+      throw new Error('ddk.key_index.v1 index over 64 KiB requires footerSha256');
+    }
+    warnOnce(index, 'deprecated unsealed spicy_regs.key_index.v1 index > 64 KiB without footerSha256');
+  }
 
   const offset = options.offset ?? 0;
   const complete = answered.length === options.filters!.length;
@@ -129,6 +245,8 @@ async function locate({ index, answered }: Choice, options: RemoteReadOptions, t
   const inOrder = complete && answered.length === index.columns.length;
   const found = await queryRemoteParquetShards({
     shards: [shard],
+    objectStore,
+    preopened: { session, opened },
     columns: [ROW_POSITION],
     filters: answered,
     offset: inOrder ? offset : 0,
@@ -143,7 +261,14 @@ async function locate({ index, answered }: Choice, options: RemoteReadOptions, t
   if (found.reason) throw new Error(found.reason);
   if (!inOrder && found.hasMore) throw new TooManyCandidates(`the key matches over ${MAX_CANDIDATES} rows`);
 
-  let positions = found.rows.map((row) => Number((row[ROW_POSITION] as { $number: string }).$number));
+  let positions = found.rows.map((row) => {
+    const pos = row[ROW_POSITION];
+    return typeof pos === 'number'
+      ? pos
+      : isExactNumber(pos)
+        ? Number(pos.$number)
+        : Number.NaN;
+  });
   if (!inOrder) positions.sort((a, b) => a - b);
   if (positions.some((at, i) => !Number.isSafeInteger(at) || at < 0 || at >= index.rows || (i > 0 && at <= positions[i - 1]!)))
     throw new Error('the index holds invalid row positions');
@@ -151,7 +276,7 @@ async function locate({ index, answered }: Choice, options: RemoteReadOptions, t
   return {
     positions,
     matched: complete ? found.totalMatched : undefined,
-    keySchema: footer.metadata.schema,
+    keySchema: opened.footer.metadata.schema,
   };
 }
 
@@ -207,7 +332,26 @@ export async function queryRemoteRows(options: RemoteRowsOptions): Promise<Remot
     else if (!canceled() && (out.outcome === 'incomplete' || out.outcome === 'interrupted')) notUsed = out.reason;
   }
   if (!out || notUsed) {
-    if (!expected && !canceled()) warnOnce(choice.index, notUsed);
+    if (canceled()) {
+      const abortedTelemetry = {
+        ...lookup,
+        rangeRequests: lookup.rangeRequests + reading.rangeRequests,
+        bytesFetched: lookup.bytesFetched + reading.bytesFetched,
+        fileBytes: lookup.fileBytes + reading.fileBytes,
+        rowGroupsTotal: lookup.rowGroupsTotal + reading.rowGroupsTotal,
+        rowGroupsScanned: lookup.rowGroupsScanned + reading.rowGroupsScanned,
+        rowGroupsPruned: lookup.rowGroupsPruned + reading.rowGroupsPruned,
+        pagesScanned: lookup.pagesScanned + reading.pagesScanned,
+        pagesPruned: lookup.pagesPruned + reading.pagesPruned,
+        shardsRead: lookup.shardsRead + reading.shardsRead,
+      };
+      return unfinishedRead(
+        new ViewerError('read_interrupted', 'Remote read aborted by caller.', 408),
+        [...(options.columns ?? options.disclosedColumns ?? [])],
+        abortedTelemetry,
+      );
+    }
+    if (!expected) warnOnce(choice.index, notUsed);
     out = await scan();
   }
   for (const { rangeRequests, bytesFetched } of notUsed ? [lookup, reading] : [lookup]) {

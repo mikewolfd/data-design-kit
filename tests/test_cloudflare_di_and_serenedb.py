@@ -25,6 +25,7 @@ from ddk.platform import (
     LocalFilesystemStorageAdapter,
     LocalSearchHostAdapter,
     ObjectStoragePort,
+    R2S3StorageAdapter,
     SearchEnginePort,
     SearchHostPort,
     create_platform_container,
@@ -1625,3 +1626,198 @@ def test_per_source_search_collection_override_without_catalog_default_and_confl
     with pytest.raises(CatalogError) as exc_conf:
         adapter.search({"query": "spectrum"}, catalog=conflicting, audience="public")
     assert exc_conf.value.code == "CATALOG-SEARCH-CONFIG"
+
+
+def test_r2_s3_storage_adapter_sigv4_port_and_cache_control(monkeypatch):
+    import io
+
+    calls: list[tuple[str, dict[str, Any]]] = []
+    objects: dict[str, tuple[bytes, str, str, str | None]] = {}
+
+    class StubClientError(Exception):
+        def __init__(self, status_code: int, code: str) -> None:
+            super().__init__(f"S3 error {status_code} ({code})")
+            self.response = {"ResponseMetadata": {"HTTPStatusCode": status_code}, "Error": {"Code": code}}
+
+    class StubS3Client:
+        def head_object(self, **kwargs):
+            calls.append(("head_object", kwargs))
+            key = kwargs["Key"]
+            if key not in objects:
+                raise StubClientError(404, "NoSuchKey")
+            data, etag, ctype, _ = objects[key]
+            return {"ETag": etag, "ContentLength": len(data), "ContentType": ctype}
+
+        def get_object(self, **kwargs):
+            calls.append(("get_object", kwargs))
+            key = kwargs["Key"]
+            if key not in objects:
+                raise StubClientError(404, "NoSuchKey")
+            data, etag, ctype, _ = objects[key]
+            if "IfMatch" in kwargs and kwargs["IfMatch"] != etag:
+                raise StubClientError(412, "PreconditionFailed")
+            payload = data
+            if "Range" in kwargs:
+                start, end = [int(part) for part in kwargs["Range"].removeprefix("bytes=").split("-")]
+                payload = data[start : end + 1]
+            return {"Body": io.BytesIO(payload), "ETag": etag, "ContentType": ctype}
+
+        def put_object(self, **kwargs):
+            calls.append(("put_object", kwargs))
+            key = kwargs["Key"]
+            existing = objects.get(key)
+            if kwargs.get("IfNoneMatch") == "*" and existing is not None:
+                raise StubClientError(412, "PreconditionFailed")
+            if "IfMatch" in kwargs and (existing is None or kwargs["IfMatch"] != existing[1]):
+                raise StubClientError(412, "PreconditionFailed")
+            etag = f'"etag-{len(objects) + 1}"'
+            objects[key] = (kwargs["Body"], etag, kwargs.get("ContentType", "application/octet-stream"), kwargs.get("CacheControl"))
+            return {"ETag": etag}
+
+    s3 = R2S3StorageAdapter(bucket="ddk-bkt", account_id="acct1", client=StubS3Client())
+    assert isinstance(s3, ObjectStoragePort)
+
+    # Non-pointer upload omits no-store CacheControl; current.json pointer forces CacheControl="no-store".
+    data_meta = s3.put_bytes("ns/releases/r1/catalog.ddk.json", b'{"ok":true}', content_type="application/json", if_none_match=True)
+    assert calls[-1][1].get("CacheControl") is None
+    assert calls[-1][1]["IfNoneMatch"] == "*"
+    ptr_meta = s3.put_bytes("ns/current.json", b'{"release":"r1"}', content_type="application/json", if_none_match=True)
+    assert calls[-1][1]["CacheControl"] == "no-store"
+
+    # Head and ranged/conditional reads work and enforce If-Match.
+    head = s3.head_object("ns/current.json")
+    assert head == {"key": "ns/current.json", "etag": ptr_meta["etag"], "size": 16, "contentType": "application/json"}
+    assert s3.get_bytes("ns/releases/r1/catalog.ddk.json", byte_range=(2, 5), if_match=data_meta["etag"]) == b'ok":'
+
+    # Conditional conflict maps to CATALOG-REMOTE-CONFLICT on put_bytes and CATALOG-UPSTREAM-MUTATED on get_bytes.
+    with pytest.raises(CatalogError) as put_conflict:
+        s3.put_bytes("ns/current.json", b"{}", if_match='"wrong"')
+    assert put_conflict.value.code == "CATALOG-REMOTE-CONFLICT"
+
+    # put_bytes with if_match returning 404/NoSuchKey maps to CATALOG-REMOTE-CONFLICT, whereas NoSuchBucket is IO.
+    class _StubMissingPutClient(StubS3Client):
+        def __init__(self, code: str) -> None:
+            self._code = code
+
+        def put_object(self, **kwargs):
+            raise StubClientError(404, self._code)
+
+    with pytest.raises(CatalogError) as missing_key_conflict:
+        R2S3StorageAdapter(bucket="ddk-bkt", account_id="acct1", client=_StubMissingPutClient("NoSuchKey")).put_bytes(
+            "ns/current.json", b"{}", if_match='"v1"'
+        )
+    assert missing_key_conflict.value.code == "CATALOG-REMOTE-CONFLICT"
+
+    with pytest.raises(CatalogError) as missing_bucket_err:
+        R2S3StorageAdapter(bucket="ddk-bkt", account_id="acct1", client=_StubMissingPutClient("NoSuchBucket")).put_bytes(
+            "ns/current.json", b"{}", if_match='"v1"'
+        )
+    assert missing_bucket_err.value.code == "CATALOG-STORAGE-IO"
+
+    # get_bytes validates ETag BEFORE reading stream body, wraps stream read failures, and always closes stream.
+    class _TrackingStream:
+        def __init__(self, *, fail_read: bool = False) -> None:
+            self.read_called = False
+            self.closed = False
+            self._fail_read = fail_read
+
+        def read(self):
+            self.read_called = True
+            if self._fail_read:
+                raise OSError("mid-stream reset")
+            return b"payload"
+
+        def close(self):
+            self.closed = True
+
+    mismatch_stream = _TrackingStream()
+    failing_stream = _TrackingStream(fail_read=True)
+
+    class _StreamClient:
+        def __init__(self, body, etag: str) -> None:
+            self._body = body
+            self._etag = etag
+
+        def get_object(self, **kwargs):
+            return {"Body": self._body, "ETag": self._etag}
+
+    with pytest.raises(CatalogError) as etag_mismatch:
+        R2S3StorageAdapter(bucket="ddk-bkt", account_id="acct1", client=_StreamClient(mismatch_stream, '"other"')).get_bytes(
+            "ns/obj.bin", if_match='"expected"'
+        )
+    assert etag_mismatch.value.code == "CATALOG-REMOTE-INTEGRITY"
+    assert not mismatch_stream.read_called
+    assert mismatch_stream.closed
+
+    with pytest.raises(CatalogError) as stream_err:
+        R2S3StorageAdapter(bucket="ddk-bkt", account_id="acct1", client=_StreamClient(failing_stream, '"expected"')).get_bytes(
+            "ns/obj.bin", if_match='"expected"'
+        )
+    assert stream_err.value.code == "CATALOG-STORAGE-IO"
+    assert failing_stream.read_called
+    assert failing_stream.closed
+
+    # Tightened key and empty if_match validations.
+    for bad_key in ("", "   ", ".", "a/./b", "a/../b", "a\\b", "a//b", "//leading"):
+        with pytest.raises(CatalogError) as key_err:
+            s3.head_object(bad_key)
+        assert key_err.value.code == "CATALOG-STORAGE-KEY", bad_key
+    for fn in (lambda: s3.get_bytes("ns/obj", if_match=""), lambda: s3.put_bytes("ns/obj", b"x", if_match="")):
+        with pytest.raises(CatalogError) as pre_err:
+            fn()
+        assert pre_err.value.code == "CATALOG-STORAGE-PRECONDITION"
+
+    with pytest.raises(CatalogError) as get_conflict:
+        s3.get_bytes("ns/current.json", if_match='"wrong"')
+    assert get_conflict.value.code == "CATALOG-UPSTREAM-MUTATED"
+
+    with pytest.raises(CatalogError) as missing:
+        s3.head_object("ns/absent.json")
+    assert missing.value.code == "CATALOG-OBJECT-MISSING"
+
+    # Botocore Config pins checksum options to when_required and unregisters Expect: 100-continue handler.
+    import types
+
+    captured_cfg: dict[str, Any] = {}
+    unregistered: list[tuple[str, Any]] = []
+    fake_expect_handler = object()
+
+    class _FakeConfig:
+        def __init__(self, **kwargs):
+            captured_cfg.update(kwargs)
+
+    class _FakeEvents:
+        def unregister(self, event_name, handler):
+            unregistered.append((event_name, handler))
+
+    class _FakeBuiltClient:
+        def __init__(self):
+            self.meta = types.SimpleNamespace(events=_FakeEvents())
+
+        def head_object(self, **kwargs):
+            return {"ETag": '"ok"', "ContentLength": 1}
+
+    fake_boto3 = types.ModuleType("boto3")
+    fake_boto3.client = lambda service, **kwargs: _FakeBuiltClient()  # type: ignore[attr-defined]
+    fake_botocore = types.ModuleType("botocore")
+    fake_botocore_config = types.ModuleType("botocore.config")
+    fake_botocore_config.Config = _FakeConfig  # type: ignore[attr-defined]
+    fake_botocore_handlers = types.ModuleType("botocore.handlers")
+    fake_botocore_handlers.add_expect_header = fake_expect_handler  # type: ignore[attr-defined]
+    with monkeypatch.context() as mp:
+        mp.setitem(__import__("sys").modules, "boto3", fake_boto3)
+        mp.setitem(__import__("sys").modules, "botocore", fake_botocore)
+        mp.setitem(__import__("sys").modules, "botocore.config", fake_botocore_config)
+        mp.setitem(__import__("sys").modules, "botocore.handlers", fake_botocore_handlers)
+        configured = R2S3StorageAdapter(bucket="ddk-bkt", account_id="acct1")
+        configured.head_object("ns/current.json")
+    assert captured_cfg["request_checksum_calculation"] == "when_required"
+    assert captured_cfg["response_checksum_validation"] == "when_required"
+    assert captured_cfg["signature_version"] == "s3v4"
+    assert ("before-call.s3", fake_expect_handler) in unregistered
+
+    # Missing optional boto3 raises an actionable [s3] ImportError when client is omitted.
+    monkeypatch.setitem(__import__("sys").modules, "boto3", None)
+    unbacked = R2S3StorageAdapter(bucket="ddk-bkt", account_id="acct1")
+    with pytest.raises(ImportError, match=r"data-design-kit\[s3\]"):
+        unbacked.head_object("ns/current.json")

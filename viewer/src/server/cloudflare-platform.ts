@@ -175,6 +175,33 @@ function validateRegistrationConfig(reg: CloudflareCatalogRegistrationConfig): C
   };
 }
 
+async function awaitWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return await promise;
+  if (signal.aborted) {
+    promise.catch(() => {});
+    signal.throwIfAborted();
+  }
+  let onAbort: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        onAbort = () => {
+          promise.catch(() => {});
+          reject(signal.reason);
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+  }
+}
+
+function encodeObjectKeyPath(cleanKey: string): string {
+  return cleanKey.replace(/%(?![0-9A-Fa-f]{2})|[?#\s]/g, (ch) => encodeURIComponent(ch));
+}
+
 export class CloudflareR2ObjectStore implements ObjectByteStorePort {
   constructor(
     private readonly options: {
@@ -185,17 +212,43 @@ export class CloudflareR2ObjectStore implements ObjectByteStorePort {
   ) {}
 
   private cleanKey(key: string): string {
+    if (!key || !key.trim() || key.includes('\\') || key.includes('//')) {
+      throw new EdgeViewerError('invalid_path', `Unsafe R2 object key: ${key}`, 400);
+    }
     const k = key.replace(/^\/+/, '');
-    if (!k || k.split('/').some((p) => p === '..' || p === '.')) {
+    if (!k || k.split('/').some((p) => !p || p === '..' || p === '.')) {
       throw new EdgeViewerError('invalid_path', `Unsafe R2 object key: ${key}`, 400);
     }
     return k;
   }
 
-  async head(key: string): Promise<{ etag?: string; size?: number; contentType?: string }> {
+  objectKeyForUrl(rawUrl: string): string | undefined {
+    if (!this.options.bucket || !this.options.publicBaseUrl) return undefined;
+    try {
+      const base = new URL(this.options.publicBaseUrl);
+      if (base.search || base.hash) return undefined;
+      const basePath = base.pathname.replace(/\/+$/, '') + '/';
+      const target = new URL(rawUrl);
+      if (target.search || target.hash || target.origin !== base.origin) return undefined;
+      if (!target.pathname.startsWith(basePath)) return undefined;
+      const rawRel = target.pathname.slice(basePath.length);
+      if (!rawRel || rawRel.startsWith('/') || rawRel.includes('//') || rawRel.includes('\\')) return undefined;
+      const decoded = decodeURIComponent(rawRel);
+      if (decoded.includes('//') || decoded.includes('\\') || decoded.split('/').some((p) => !p || p === '.' || p === '..')) {
+        return undefined;
+      }
+      return this.cleanKey(rawRel);
+    } catch {
+      return undefined;
+    }
+  }
+
+  async head(key: string, signal?: AbortSignal): Promise<{ etag?: string; size?: number; contentType?: string }> {
+    signal?.throwIfAborted();
     const clean = this.cleanKey(key);
     if (this.options.bucket) {
-      const res = await this.options.bucket.head(clean);
+      const res = await awaitWithAbort(this.options.bucket.head(clean), signal);
+      signal?.throwIfAborted();
       if (!res) throw new EdgeViewerError('object_missing', `R2 object not found: ${clean}`, 404);
       return {
         etag: res.etag,
@@ -207,11 +260,12 @@ export class CloudflareR2ObjectStore implements ObjectByteStorePort {
       throw new EdgeViewerError('r2_unconfigured', 'Bind DDK_R2_BUCKET or set DDK_R2_PUBLIC_URL on Cloudflare.', 503);
     }
     const fetchFn = this.options.fetchImpl ?? globalThis.fetch.bind(globalThis);
-    const url = `${this.options.publicBaseUrl.replace(/\/+$/, '')}/${clean}`;
+    const url = `${this.options.publicBaseUrl.replace(/\/+$/, '')}/${encodeObjectKeyPath(clean)}`;
     const resp = await fetchFn(url, {
       method: 'HEAD',
       headers: { 'user-agent': DDK_VIEWER_USER_AGENT },
       redirect: 'manual',
+      ...(signal ? { signal } : {}),
     });
     if (resp.status === 404) throw new EdgeViewerError('object_missing', `R2 object not found: ${clean}`, 404);
     if (!resp.ok) throw new EdgeViewerError('storage_error', `R2 HEAD failed (${resp.status})`, 502);
@@ -231,12 +285,15 @@ export class CloudflareR2ObjectStore implements ObjectByteStorePort {
     const clean = this.cleanKey(key);
     if (this.options.bucket) {
       // Single atomic R2 operation: onlyIf.etagMatches rejects stale ETags without an extra head() round-trip
-      const obj = await this.options.bucket.get(clean, {
-        ...(opts.offset !== undefined && opts.length !== undefined
-          ? { range: { offset: opts.offset, length: opts.length } }
-          : {}),
-        ...(opts.ifMatch ? { onlyIf: { etagMatches: opts.ifMatch } } : {}),
-      });
+      const obj = await awaitWithAbort(
+        this.options.bucket.get(clean, {
+          ...(opts.offset !== undefined && opts.length !== undefined
+            ? { range: { offset: opts.offset, length: opts.length } }
+            : {}),
+          ...(opts.ifMatch ? { onlyIf: { etagMatches: opts.ifMatch } } : {}),
+        }),
+        opts.signal,
+      );
       if (!obj || typeof obj.arrayBuffer !== 'function') {
         throw new EdgeViewerError(
           opts.ifMatch ? 'upstream_mutated' : 'object_missing',
@@ -246,11 +303,11 @@ export class CloudflareR2ObjectStore implements ObjectByteStorePort {
       }
       opts.signal?.throwIfAborted();
       if (opts.maxBytes !== undefined) {
-        if (obj.body) return readBoundedBody(obj.body, opts.maxBytes, opts.signal);
+        if (obj.body) return await awaitWithAbort(readBoundedBody(obj.body, opts.maxBytes, opts.signal), opts.signal);
         if (!Number.isSafeInteger(obj.size) || obj.size > opts.maxBytes)
           throw new EdgeViewerError('file_budget', 'The R2 object exceeds its byte budget.', 413);
       }
-      return new Uint8Array(await obj.arrayBuffer());
+      return new Uint8Array(await awaitWithAbort(obj.arrayBuffer(), opts.signal));
     }
 
     if (!this.options.publicBaseUrl) {
@@ -266,7 +323,7 @@ export class CloudflareR2ObjectStore implements ObjectByteStorePort {
     if (opts.ifMatch) {
       headers['if-match'] = opts.ifMatch;
     }
-    const url = `${this.options.publicBaseUrl.replace(/\/+$/, '')}/${clean}`;
+    const url = `${this.options.publicBaseUrl.replace(/\/+$/, '')}/${encodeObjectKeyPath(clean)}`;
     const resp = await fetchFn(url, { method: 'GET', headers, redirect: 'manual', signal: opts.signal });
     if (resp.status === 412) {
       throw new EdgeViewerError('upstream_mutated', `R2 object ${clean} ETag precondition failed (412).`, 412);

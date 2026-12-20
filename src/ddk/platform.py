@@ -234,6 +234,207 @@ class CloudflareR2StorageAdapter:
         }
 
 
+class R2S3StorageAdapter:
+    """SigV4 S3 API ``ObjectStoragePort`` for Cloudflare R2 (uses optional ``boto3``)."""
+
+    def __init__(
+        self,
+        *,
+        bucket: str,
+        account_id: str | None = None,
+        endpoint_url: str | None = None,
+        access_key_id: str | None = None,
+        secret_access_key: str | None = None,
+        region_name: str = "auto",
+        timeout_seconds: float = 15.0,
+        client: Any | None = None,
+    ) -> None:
+        if not bucket or "/" in bucket:
+            raise CatalogError("CATALOG-CLOUDFLARE-CONFIG", f"Invalid Cloudflare R2 bucket name {bucket!r}.")
+        self.bucket = bucket
+        self.account_id = account_id or os.environ.get("CLOUDFLARE_ACCOUNT_ID")
+        if endpoint_url:
+            parsed = urlsplit(endpoint_url)
+            if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+                raise CatalogError("CATALOG-CLOUDFLARE-CONFIG", "endpoint_url must be http:// or https://")
+            self.endpoint_url = endpoint_url.rstrip("/")
+        elif self.account_id:
+            self.endpoint_url = cloudflare_r2_endpoint(self.account_id)
+        else:
+            self.endpoint_url = None
+        self._access_key_id = (
+            access_key_id or os.environ.get("R2_ACCESS_KEY_ID") or os.environ.get("AWS_ACCESS_KEY_ID")
+        )
+        self._secret_access_key = (
+            secret_access_key or os.environ.get("R2_SECRET_ACCESS_KEY") or os.environ.get("AWS_SECRET_ACCESS_KEY")
+        )
+        self._region_name = region_name
+        self._timeout = timeout_seconds
+        self._client = client
+
+    def _clean_key(self, key: str) -> str:
+        if not isinstance(key, str) or not key.strip() or "\\" in key or "//" in key:
+            raise CatalogError("CATALOG-STORAGE-KEY", f"Invalid R2 object key {key!r}")
+        clean_key = key.lstrip("/")
+        if not clean_key or any(part in {"", ".", ".."} for part in clean_key.split("/")):
+            raise CatalogError("CATALOG-STORAGE-KEY", f"Invalid R2 object key {key!r}")
+        return clean_key
+
+    def _require_client(self) -> Any:
+        if self._client is not None:
+            return self._client
+        if not self.endpoint_url:
+            raise CatalogError("CATALOG-CLOUDFLARE-CONFIG", "R2S3StorageAdapter requires account_id or endpoint_url.")
+        try:
+            import boto3
+            from botocore.config import Config
+            from botocore.handlers import add_expect_header
+        except ImportError as exc:
+            raise ImportError(
+                "R2S3StorageAdapter requires the optional 's3' extra (`boto3`). "
+                "Install it with: pip install 'data-design-kit[s3]'"
+            ) from exc
+        cfg = Config(
+            signature_version="s3v4",
+            s3={"addressing_style": "path"},
+            request_checksum_calculation="when_required",
+            response_checksum_validation="when_required",
+            connect_timeout=self._timeout,
+            read_timeout=self._timeout,
+            retries={"max_attempts": 1},
+        )
+        client = boto3.client(
+            "s3",
+            endpoint_url=self.endpoint_url,
+            aws_access_key_id=self._access_key_id,
+            aws_secret_access_key=self._secret_access_key,
+            region_name=self._region_name,
+            config=cfg,
+        )
+        client.meta.events.unregister("before-call.s3", add_expect_header)
+        self._client = client
+        return self._client
+
+    @staticmethod
+    def _error_details(exc: Exception) -> tuple[int | None, str | None]:
+        response = getattr(exc, "response", None)
+        if isinstance(response, dict):
+            meta = response.get("ResponseMetadata")
+            err = response.get("Error")
+            status = meta.get("HTTPStatusCode") if isinstance(meta, dict) else None
+            code = err.get("Code") if isinstance(err, dict) else None
+            return (status if isinstance(status, int) else None, str(code) if code is not None else None)
+        return (None, None)
+
+    def head_object(self, key: str) -> dict[str, Any]:
+        clean_key = self._clean_key(key)
+        client = self._require_client()
+        try:
+            resp = client.head_object(Bucket=self.bucket, Key=clean_key)
+        except Exception as exc:
+            status, code = self._error_details(exc)
+            if status == 404 or code in {"404", "NoSuchKey", "NotFound"}:
+                raise CatalogError("CATALOG-OBJECT-MISSING", f"R2 object {key!r} not found.") from exc
+            raise CatalogError("CATALOG-STORAGE-IO", f"R2 S3 HEAD {key!r} failed: {exc}") from exc
+        size = resp.get("ContentLength")
+        return {
+            "key": key,
+            "etag": resp.get("ETag"),
+            "size": int(size) if size is not None else None,
+            "contentType": resp.get("ContentType"),
+        }
+
+    def get_bytes(
+        self,
+        key: str,
+        *,
+        byte_range: tuple[int, int] | None = None,
+        if_match: str | None = None,
+    ) -> bytes:
+        clean_key = self._clean_key(key)
+        kwargs: dict[str, Any] = {"Bucket": self.bucket, "Key": clean_key}
+        if byte_range is not None:
+            start, end_inclusive = byte_range
+            if start < 0 or end_inclusive < start:
+                raise CatalogError("CATALOG-STORAGE-RANGE", f"Invalid byte_range {byte_range!r}")
+            kwargs["Range"] = f"bytes={start}-{end_inclusive}"
+        if if_match is not None:
+            if not isinstance(if_match, str) or not if_match.strip():
+                raise CatalogError("CATALOG-STORAGE-PRECONDITION", "if_match precondition must be a non-empty ETag string.")
+            kwargs["IfMatch"] = if_match
+        client = self._require_client()
+        try:
+            resp = client.get_object(**kwargs)
+        except Exception as exc:
+            status, code = self._error_details(exc)
+            if status == 412 or code in {"412", "PreconditionFailed"}:
+                raise CatalogError("CATALOG-UPSTREAM-MUTATED", f"R2 object {key!r} ETag precondition failed.") from exc
+            if status == 404 or code in {"404", "NoSuchKey", "NotFound"}:
+                raise CatalogError("CATALOG-OBJECT-MISSING", f"R2 object {key!r} not found.") from exc
+            raise CatalogError("CATALOG-STORAGE-IO", f"R2 S3 GET {key!r} failed: {exc}") from exc
+        stream = resp.get("Body")
+        try:
+            etag = resp.get("ETag")
+            if if_match is not None and not _strong_etags_match(etag, if_match):
+                raise CatalogError("CATALOG-REMOTE-INTEGRITY", f"R2 object {key!r} GET ETag differs from If-Match")
+            if stream is None:
+                raise CatalogError("CATALOG-STORAGE-IO", f"R2 S3 GET {key!r} returned no response body.")
+            try:
+                return bytes(stream.read())
+            except Exception as exc:
+                raise CatalogError("CATALOG-STORAGE-IO", f"R2 S3 GET {key!r} stream read failed: {exc}") from exc
+        finally:
+            close = getattr(stream, "close", None)
+            if callable(close):
+                close()
+
+    def put_bytes(
+        self,
+        key: str,
+        data: bytes,
+        *,
+        content_type: str = "application/octet-stream",
+        if_match: str | None = None,
+        if_none_match: bool = False,
+    ) -> dict[str, Any]:
+        if if_match is not None:
+            if not isinstance(if_match, str) or not if_match.strip():
+                raise CatalogError("CATALOG-STORAGE-PRECONDITION", "if_match precondition must be a non-empty ETag string.")
+        if if_match is not None and if_none_match:
+            raise CatalogError("CATALOG-STORAGE-PRECONDITION", "Cannot specify both if_match and if_none_match.")
+        clean_key = self._clean_key(key)
+        kwargs: dict[str, Any] = {
+            "Bucket": self.bucket,
+            "Key": clean_key,
+            "Body": data,
+            "ContentType": content_type,
+        }
+        if clean_key == "current.json" or clean_key.endswith("/current.json"):
+            kwargs["CacheControl"] = "no-store"
+        if if_match is not None:
+            kwargs["IfMatch"] = if_match
+        if if_none_match:
+            kwargs["IfNoneMatch"] = "*"
+        client = self._require_client()
+        try:
+            resp = client.put_object(**kwargs)
+        except Exception as exc:
+            status, code = self._error_details(exc)
+            if (
+                status in {409, 412}
+                or code in {"409", "412", "PreconditionFailed", "ConditionalRequestConflict"}
+                or (if_match is not None and (code == "NoSuchKey" or (status == 404 and code != "NoSuchBucket")))
+            ):
+                raise CatalogError("CATALOG-REMOTE-CONFLICT", f"R2 S3 conditional PUT conflict on {key!r}.") from exc
+            raise CatalogError("CATALOG-STORAGE-IO", f"R2 S3 PUT {key!r} failed: {exc}") from exc
+        return {
+            "key": key,
+            "etag": resp.get("ETag"),
+            "sha256": sha256(data).hexdigest(),
+            "bytes": len(data),
+        }
+
+
 class CloudflareR2DataCatalogAdapter:
     """Default ``IcebergCatalogPort`` speaking Cloudflare R2 Data Catalog's Apache Iceberg REST v1 API."""
 
