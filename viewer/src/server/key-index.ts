@@ -32,6 +32,22 @@ const TOTAL_TIME = 4 / 3;
 // Candidates that still need sorting or filtering are held in memory at once.
 const MAX_CANDIDATES = 10_000;
 
+// Each index and reason is logged once while this process remembers it.
+const MAX_LOGGED = 100;
+const logged = new Set<string>();
+
+/** Warn that an index was passed over. Never log the key: filters can hold personal identifiers. */
+function warnOnce({ url, dataset, columns }: KeyIndex, reason: string | undefined) {
+  const entry = `${url} ${reason}`;
+  if (logged.has(entry)) return;
+  if (logged.size >= MAX_LOGGED) logged.delete(logged.values().next().value!);
+  logged.add(entry);
+  console.warn('DDK key index not used, scanning', { dataset, columns, reason });
+}
+
+/** Scanning is the normal choice for such a key, not a fault of the index. */
+class TooManyCandidates extends Error {}
+
 export interface KeyIndex {
   dataset: string;
   columns: string[];
@@ -125,7 +141,7 @@ async function locate({ index, answered }: Choice, options: RemoteReadOptions, t
   telemetry.rangeRequests += found.telemetry.rangeRequests;
   telemetry.bytesFetched += found.telemetry.bytesFetched;
   if (found.reason) throw new Error(found.reason);
-  if (!inOrder && found.hasMore) throw new Error(`the key matches over ${MAX_CANDIDATES} rows`);
+  if (!inOrder && found.hasMore) throw new TooManyCandidates(`the key matches over ${MAX_CANDIDATES} rows`);
 
   let positions = found.rows.map((row) => Number((row[ROW_POSITION] as { $number: string }).$number));
   if (!inOrder) positions.sort((a, b) => a - b);
@@ -174,12 +190,13 @@ export async function queryRemoteRows(options: RemoteRowsOptions): Promise<Remot
   if (!choice) return scan();
 
   const canceled = () => options.signal?.aborted;
-  const { dataset, columns } = choice.index;
   const lookup = newReadTelemetry();
   const reading = newReadTelemetry();
   let notUsed: string | undefined;
+  let expected = false;
   let out: RemoteReadOutput | undefined;
   const located = await locate(choice, until(FIND_TIME), lookup).catch((error) => {
+    expected = error instanceof TooManyCandidates;
     notUsed = isHttpErrorLike(error) ? error.code : error instanceof Error ? error.message : String(error);
   });
   if (located) {
@@ -190,8 +207,7 @@ export async function queryRemoteRows(options: RemoteRowsOptions): Promise<Remot
     else if (!canceled() && (out.outcome === 'incomplete' || out.outcome === 'interrupted')) notUsed = out.reason;
   }
   if (!out || notUsed) {
-    // Never log the key: filters can hold personal identifiers.
-    if (!canceled()) console.warn('DDK key index not used, scanning', { dataset, columns, reason: notUsed });
+    if (!expected && !canceled()) warnOnce(choice.index, notUsed);
     out = await scan();
   }
   for (const { rangeRequests, bytesFetched } of notUsed ? [lookup, reading] : [lookup]) {
@@ -200,7 +216,7 @@ export async function queryRemoteRows(options: RemoteRowsOptions): Promise<Remot
   }
   if (!notUsed) out.telemetry.accessPath = 'key-index';
   out.telemetry.keyIndex = {
-    columns,
+    columns: choice.index.columns,
     rangeRequests: lookup.rangeRequests,
     bytesFetched: lookup.bytesFetched,
     ...(notUsed ? { notUsed } : {}),

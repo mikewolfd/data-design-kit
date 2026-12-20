@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import test, { after, before, type TestContext } from 'node:test';
 import { parquetMetadata } from 'hyparquet';
 import { readOffsetIndex } from 'hyparquet/src/indexes.js';
-import { CloudflareEdgeCatalogService } from '../../src/server/cloudflare-platform';
+import { CloudflareEdgeCatalogService, CloudflareR2ObjectStore } from '../../src/server/cloudflare-platform';
 import {
   clearParquetFooterCache,
   getCachedParquetFooter,
@@ -354,8 +354,9 @@ test('an index that is stale, damaged, missing or wrong is discarded for a scan'
       const found = await pages({ filters: [eq('owner', 'ten')], limit: 4 });
       assertAllRows(found, (row) => row.owner === 'ten', 'scan');
       assert.match(telemetry(found[0]).keyIndex.notUsed, why);
-      // One warning per lookup says which index and why, never which key.
-      assert.equal(warned.length, found.length);
+      // One warning per reason, however many pages, says which index and why, never which key.
+      assert.ok(found.length > 2);
+      assert.deepEqual(warned.map(({ reason }) => reason), [...new Set(found.map((page) => telemetry(page).keyIndex.notUsed))]);
       assert.deepEqual([warned[0].dataset, warned[0].columns], ['observations', ['owner']]);
       assert.match(warned[0].reason, why);
       assert.ok(!JSON.stringify(warned).includes('ten'));
@@ -402,11 +403,13 @@ test('an index that is stale, damaged, missing or wrong is discarded for a scan'
   });
   await t.test('more candidates than are held at once', async (t) => {
     serve(t);
+    const warned = warnings(t);
     const found = await query('crowd', [10_500], 'all', 'k', {
       filters: [{ column: 'all', op: 'eq', value: 'k' }, { column: 'n', op: 'gte', value: 10_450 }],
     });
     assert.equal(found.rows.length, 50);
     assert.match(found.telemetry.keyIndex!.notUsed!, /over 10000/);
+    assert.deepEqual(warned, []);
   });
   await t.test('size differs from the catalog', async (t) => {
     serve(t);
@@ -549,8 +552,25 @@ test('a followed link shows a page cut to one large row and where it continues',
     assert.deepEqual([followed.status, followed.records, followed.cursor], [status, expected, undefined]);
   }
   const warned = warnings(t);
-  await (await mount([keyIndex('wrong-rows', ['owner'])])).follow('ten');
+  const wrong = keyIndex('wrong-rows', ['owner']);
+  await (await mount([{ ...wrong, url: `${wrong.url}?followed` }])).follow('ten');
   assert.equal(warned.length, 1);
+});
+
+test('each index and reason is logged once, within a bounded memory', async (t) => {
+  serve(t);
+  const warned = warnings(t);
+  const lookup = async (n: number) => {
+    const index = { ...keyIndex('absent', ['at']), url: `${BASE}/absent?${n}` };
+    const page = await query('clock', [50], 'at', { $number: '1' }, { keyIndexes: [index] });
+    assert.equal(page.telemetry.keyIndex!.notUsed, 'remote_incomplete');
+  };
+  for (let n = 0; n <= 100; n++) await lookup(n);
+  assert.equal(warned.length, 101);
+  await lookup(100);
+  assert.equal(warned.length, 101);
+  await lookup(0); // Forgotten once a hundred others were logged.
+  assert.equal(warned.length, 102);
 });
 
 test('a point lookup cut short is scanned, never paged', async (t) => {
@@ -637,6 +657,16 @@ test('a stalled response ends in time, with or without an index or a caller sign
     shards: [{ ...shards[0]!, objectKey: 'part0' }], objectStore, keyIndexes: [], limit: 1, timeoutMs: 300,
   });
   assert.equal(stored.outcome, 'interrupted');
+  // The R2 binding ignores the signal, and the store then throws the signal's own reason.
+  const bucket = {
+    head: async () => ({ etag: 'v1', size: shards[0]!.byteSize }),
+    get: () => new Promise<any>((done) => setTimeout(done, 400, { arrayBuffer: async () => new ArrayBuffer(0) })),
+  };
+  const bound = await queryRemoteRows({
+    shards: [{ ...shards[0]!, objectKey: 'part0' }], objectStore: new CloudflareR2ObjectStore({ bucket }),
+    keyIndexes: [], limit: 1, timeoutMs: 300,
+  });
+  assert.deepEqual([bound.outcome, bound.errorCode], ['interrupted', 'read_interrupted']);
 });
 
 test('pages of a file without an offset index are found by their headers', async (t) => {
