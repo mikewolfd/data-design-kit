@@ -23,7 +23,42 @@ def indexes(*entries):
     return {"schemaVersion": 1, "indexes": list(entries)}
 
 
-def build(output, value=None, *, audience="public", extensions=None, route="descriptor", **table):
+def _withheld_product_policy(extensions):
+    ext_keys = sorted(extensions) if extensions else []
+    return {
+        "identifiers": [
+            "urn:test:courts",
+            "urn:test:project",
+            "urn:ddk:authority:courts",
+            "urn:ddk:product:courts",
+            "urn:ddk:dataset:court-opinions",
+            "urn:test:contract",
+        ],
+        "aliases": ["court-opinions", "court_opinions"],
+        "definitionFields": {
+            "urn:ddk:dataset:court-opinions": [
+                [{"field": "opinion_id"}],
+                [{"field": "cluster_id"}],
+                [{"field": "filed"}],
+                [{"field": "product"}],
+            ],
+        },
+        **(
+            {
+                "projectExtensions": [
+                    {
+                        "project": {"id": "urn:test:project", "version": "1.0.0"},
+                        "extensions": ext_keys,
+                    }
+                ]
+            }
+            if ext_keys
+            else {}
+        ),
+    }
+
+
+def build(output, value=None, *, audience="public", extensions=None, route="descriptor", withhold_product_alias=False, **table):
     columns = [("opinion_id", "string", "VARCHAR"), ("cluster_id", "string", "VARCHAR"),
                ("filed", "date", "DATE"), ("notes", "string", "VARCHAR"),
                ("product", "string", "VARCHAR"), ("panel", "array", "VARCHAR[]")]
@@ -46,9 +81,11 @@ def build(output, value=None, *, audience="public", extensions=None, route="desc
     extensions = {**(extensions or {}), **({KEY_INDEXES_EXT: value} if value is not None else {})}
     if extensions and route == "descriptor":
         descriptor["extensions"] = extensions
+    policy = _withheld_product_policy(extensions) if withhold_product_alias else None
     return build_external_generation_bundle(
         destination=RemoteDestination(owned_prefix="s3://bucket/courts", properties={"public_base_url": BASE}),
         descriptor=descriptor, output_dir=output, audience=audience, verify_schema_parity=False,
+        disclosure_policy=policy,
         extensions=extensions if route == "override" else None)
 
 
@@ -129,8 +166,8 @@ REFUSALS = {
     "other row count": (indexes(entry(rows=4)), "public", {}, "rows this release pins"),
     "mutable dataset": (indexes(entry()), "public", {"source_mode": "live_external"}, "rows this release pins"),
     "repeated index": (indexes(entry(), entry("court-opinions", sha256="c" * 64)), "public", {}, "repeats an index"),
-    # Found only when the public view is assembled: the generated product artifact has this private name.
-    "private name": (indexes(entry(columns=("product",))), "public", {}, "assembly failed"),
+    # Found only when the public view is assembled: an explicit disclosure policy withholds the product alias.
+    "private name": (indexes(entry(columns=("product",))), "public", {"withhold_product_alias": True}, "assembly failed"),
 }
 
 
@@ -156,7 +193,11 @@ def test_other_refusals_keep_their_codes(tmp_path):
         build(tmp_path / "lookup", indexes(entry()), extensions=lookup)
     assert refused.value.code == "CATALOG-DISCLOSURE"
     with pytest.raises(CatalogError) as refused:
-        build(tmp_path / "product", extensions={LOOKUP_KEYS_EXT: [{"dataset": "court_opinions", "fields": ["product"]}]})
+        build(
+            tmp_path / "product",
+            extensions={LOOKUP_KEYS_EXT: [{"dataset": "court_opinions", "fields": ["product"]}]},
+            withhold_product_alias=True,
+        )
     assert refused.value.code == "CATALOG-PUBLICATION"
     with pytest.raises(CatalogError) as refused:
         build(tmp_path / "members", indexes(entry()), members=[])

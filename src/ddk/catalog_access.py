@@ -1318,6 +1318,7 @@ def serve_catalog_browse(directory, *, expected_lock_sha256, audience=None, data
     """Browse datasets, disclosed definitions/columns, versions, representations and recipes."""
     from .catalog_delivery import load_catalog_artifacts
     from .catalog_query import disclosed_dataset_columns
+    from .federation_ontology import dataset_layer, downstream_datasets
 
     captured = load_catalog_artifacts(directory, expected_lock_sha256=expected_lock_sha256, audience=audience)
     catalog = captured.catalog
@@ -1332,13 +1333,36 @@ def serve_catalog_browse(directory, *, expected_lock_sha256, audience=None, data
                     **({"meaning": item["meaning"]} if isinstance(item.get("meaning"), str) and item["meaning"].strip() else {}),
                 })
 
+    visible_datasets = [ds for ds in catalog.get("datasets", ()) if ds.get("disclosure") != "withheld"]
+    visible_aliases = {ds["alias"] for ds in visible_datasets}
+    visible_ids = {ds["id"] for ds in visible_datasets}
+    downstream = downstream_datasets(catalog)
+
+    products_by_dataset: dict[str, set[str]] = {}
+    product_terms_by_alias: dict[str, list[str]] = {}
+    for prod in catalog.get("products", ()):
+        if not isinstance(prod, dict) or prod.get("disclosure") == "withheld":
+            continue
+        raw_p_alias = prod.get("alias")
+        if not isinstance(raw_p_alias, str) or not raw_p_alias.strip():
+            continue
+        p_alias = raw_p_alias.strip()
+        terms = [p_alias]
+        if isinstance(prod.get("name"), str) and prod["name"].strip():
+            terms.append(prod["name"].strip())
+        product_terms_by_alias[p_alias] = terms
+        for port in prod.get("ports") or ():
+            if not isinstance(port, dict):
+                continue
+            ds_ref = port.get("dataset")
+            if isinstance(ds_ref, str) and ds_ref:
+                products_by_dataset.setdefault(ds_ref, set()).add(p_alias)
+
     ds_filter = dataset.strip() if isinstance(dataset, str) and dataset.strip() else None
     q_filter = query.strip().lower() if isinstance(query, str) and query.strip() else None
 
     datasets = []
-    for ds in catalog.get("datasets", ()):
-        if ds.get("disclosure") == "withheld":
-            continue
+    for ds in visible_datasets:
         if ds_filter is not None and ds_filter not in (ds.get("alias"), ds.get("id")):
             continue
         try:
@@ -1349,10 +1373,29 @@ def serve_catalog_browse(directory, *, expected_lock_sha256, audience=None, data
         purpose = contract_desc.get("purpose") if isinstance(contract_desc, dict) else None
         limitations = contract_desc.get("limitations") if isinstance(contract_desc, dict) else None
         desc = ds.get("description") or (purpose if isinstance(purpose, str) and not purpose.startswith("Deterministic ODCS ") else None) or ds.get("rowMeaning")
+        ds_layer = dataset_layer(ds, ds["id"] in downstream)
+        ds_role = ds.get("role") if isinstance(ds.get("role"), str) and ds["role"].strip() else None
+        ds_products = sorted(products_by_dataset.get(ds["alias"], set()) | products_by_dataset.get(ds["id"], set()))
+        raw_series = ds.get("series")
+        ds_series = (
+            deepcopy(raw_series)
+            if isinstance(raw_series, dict) and isinstance(raw_series.get("id"), str) and raw_series["id"].strip()
+            else None
+        )
         if q_filter is not None:
+            product_terms = [term for p_alias in ds_products for term in product_terms_by_alias.get(p_alias, (p_alias,))]
+            series_terms = (
+                [ds_series["id"], ds_series.get("title")]
+                if ds_series is not None
+                else []
+            )
             haystack = " ".join(
                 str(part)
-                for part in (ds.get("alias"), ds.get("id"), ds.get("title"), desc, limitations, *cols)
+                for part in (
+                    ds.get("alias"), ds.get("id"), ds.get("title"),
+                    ds_layer, ds_role, *product_terms, *series_terms,
+                    desc, limitations, *cols,
+                )
                 if part
             ).lower()
             if q_filter not in haystack:
@@ -1361,6 +1404,10 @@ def serve_catalog_browse(directory, *, expected_lock_sha256, audience=None, data
         datasets.append({
             "id": ds["id"],
             "alias": ds["alias"],
+            "layer": ds_layer,
+            **({"role": ds_role} if ds_role else {}),
+            **({"products": ds_products} if ds_products else {}),
+            **({"series": ds_series} if ds_series is not None else {}),
             "disclosedColumns": cols,
             **({"description": desc} if isinstance(desc, str) and desc.strip() else {}),
             **({"limitations": limitations} if isinstance(limitations, str) and limitations.strip() else {}),
@@ -1371,6 +1418,64 @@ def serve_catalog_browse(directory, *, expected_lock_sha256, audience=None, data
 
     selected_aliases = {d["alias"] for d in datasets}
     selected_ids = {d["id"] for d in datasets}
+    products_out = []
+    for prod in catalog.get("products", ()):
+        if not isinstance(prod, dict) or prod.get("disclosure") == "withheld":
+            continue
+        raw_p_alias = prod.get("alias")
+        raw_p_id = prod.get("id")
+        if not (isinstance(raw_p_alias, str) and raw_p_alias.strip() and isinstance(raw_p_id, str) and raw_p_id.strip()):
+            continue
+        p_datasets = sorted({
+            port["dataset"]
+            for port in (prod.get("ports") or ())
+            if isinstance(port, dict)
+            and isinstance(port.get("dataset"), str)
+            and (port["dataset"] in visible_aliases or port["dataset"] in visible_ids)
+        })
+        if not p_datasets:
+            continue
+        if (ds_filter is not None or q_filter is not None) and not any(
+            ref in selected_aliases or ref in selected_ids for ref in p_datasets
+        ):
+            continue
+        raw_p_desc = prod.get("description")
+        p_desc = (
+            raw_p_desc.get("purpose")
+            if isinstance(raw_p_desc, dict)
+            else (raw_p_desc if isinstance(raw_p_desc, str) else None)
+        )
+        products_out.append({
+            "alias": raw_p_alias.strip(),
+            "id": raw_p_id.strip(),
+            **({"name": prod["name"]} if isinstance(prod.get("name"), str) and prod["name"].strip() else {}),
+            **({"version": prod["version"]} if isinstance(prod.get("version"), str) and prod["version"].strip() else {}),
+            **({"description": p_desc} if isinstance(p_desc, str) and p_desc.strip() else {}),
+            "datasets": p_datasets,
+        })
+    series_out = []
+    for s in catalog.get("series", ()):
+        if not isinstance(s, dict) or not isinstance(s.get("id"), str) or not s["id"].strip():
+            continue
+        members = [
+            {"dataset": m["dataset"], "edition": m["edition"]}
+            for m in (s.get("members") or ())
+            if isinstance(m, dict)
+            and isinstance(m.get("dataset"), str)
+            and (m["dataset"] in visible_aliases or m["dataset"] in visible_ids)
+            and "edition" in m
+        ]
+        if not members:
+            continue
+        if (ds_filter is not None or q_filter is not None) and not any(
+            m["dataset"] in selected_aliases or m["dataset"] in selected_ids for m in members
+        ):
+            continue
+        series_out.append({
+            "id": s["id"],
+            **({"title": s["title"]} if isinstance(s.get("title"), str) and s["title"].strip() else {}),
+            "members": members,
+        })
     versions = []
     for v in catalog.get("versions", ()):
         if (ds_filter is not None or q_filter is not None) and v.get("dataset") not in selected_aliases and v.get("dataset") not in selected_ids:
@@ -1417,6 +1522,8 @@ def serve_catalog_browse(directory, *, expected_lock_sha256, audience=None, data
         "audience": catalog["audience"],
         "catalogSha256": sha256(captured.artifacts["catalog.ddk.json"]).hexdigest(),
         "lockSha256": captured.lock_sha256,
+        **({"products": products_out} if products_out else {}),
+        **({"series": series_out} if series_out else {}),
         "datasets": datasets,
         "versions": versions,
         "representations": representations,

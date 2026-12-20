@@ -49,7 +49,7 @@ def _normalize_dataset_ref(ref: str) -> str:
     return ref[1:] if ref.startswith("/") else ref
 
 
-def _downstream_datasets(catalog: dict) -> set[str]:
+def downstream_datasets(catalog: dict) -> set[str]:
     datasets = catalog.get("datasets", ())
     aliases = {ds["alias"]: ds for ds in datasets}
     ids = {ds["id"]: ds for ds in datasets}
@@ -73,12 +73,16 @@ def _downstream_datasets(catalog: dict) -> set[str]:
     return downstream
 
 
-def _dataset_layer(dataset: dict, fed_downstream: bool) -> str:
+_downstream_datasets = downstream_datasets
+
+
+def dataset_layer(dataset: dict, fed_downstream: bool = False) -> str:
     alias = dataset["alias"]
     prefix = alias.split("/", 1)[0] if "/" in alias else ""
     if prefix in _LAYER_SET:
         return prefix
-    contract = dataset.get("contract") or {}
+    raw_contract = dataset.get("contract")
+    contract = raw_contract if isinstance(raw_contract, dict) else {}
     explicit_tags = [*(dataset.get("tags") or ()), *(contract.get("tags") or ())]
     for tag in explicit_tags:
         if isinstance(tag, str) and tag.startswith("layer:"):
@@ -99,6 +103,9 @@ def _dataset_layer(dataset: dict, fed_downstream: bool) -> str:
     if _EXTRACTED_ALIAS_RE.search(alias):
         return "extracted"
     return "linked"
+
+
+_dataset_layer = dataset_layer
 
 
 def _granted_paths(catalog: dict) -> dict[str, set[str]]:

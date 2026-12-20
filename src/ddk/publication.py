@@ -3576,6 +3576,7 @@ class ExternalTableSpec:
     layer: str | None = None
     model: Mapping[str, Any] | None = None
     row_meaning: str | None = None
+    series: Mapping[str, Any] | None = None
 
     def __post_init__(self):
         _need(_SAFE_KEY_PART.fullmatch(self.table_name or ""),
@@ -3614,6 +3615,17 @@ class ExternalTableSpec:
                 f"External table {self.table_name!r} row_meaning must be a non-empty string when provided",
             )
             object.__setattr__(self, "row_meaning", self.row_meaning.strip())
+        if self.series is not None:
+            _need(
+                isinstance(self.series, Mapping),
+                f"External table {self.table_name!r} series must be a mapping when provided",
+            )
+            s_id = self.series.get("id")
+            _need(
+                isinstance(s_id, str) and bool(s_id.strip()),
+                f"External table {self.table_name!r} series requires a non-empty string 'id'",
+            )
+            object.__setattr__(self, "series", MappingProxyType(deepcopy(dict(self.series))))
         members = tuple(self.members)
         _need(bool(members), f"External table {self.table_name!r} requires at least one Parquet member")
         for m in members:
@@ -3813,12 +3825,257 @@ def _external_search_extensions(raw, overrides=None):
             if raw_disc is None:
                 selected.pop(PUBLISHER_DISCOVERY_EXT, None)
             else:
+                schema_ver = raw_disc.get("schemaVersion") if isinstance(raw_disc, Mapping) else None
                 _need(
-                    isinstance(raw_disc, Mapping) and raw_disc.get("schemaVersion") == 1,
+                    isinstance(raw_disc, Mapping)
+                    and isinstance(schema_ver, int)
+                    and not isinstance(schema_ver, bool)
+                    and schema_ver == 1,
                     f"{PUBLISHER_DISCOVERY_EXT} must be an object with schemaVersion=1",
                 )
                 selected[PUBLISHER_DISCOVERY_EXT] = deepcopy(dict(raw_disc))
     return selected
+
+
+def _try_normalize_product_alias(name: Any) -> str | None:
+    if not isinstance(name, str):
+        return None
+    cleaned = re.sub(r"[^a-z0-9-]+", "-", name.strip().lower()).strip("-")
+    if cleaned and _ALIAS_SAFE.fullmatch(cleaned):
+        return cleaned
+    return None
+
+
+def _normalize_product_alias(name: Any, *, context: str = "External product") -> str:
+    cleaned = _try_normalize_product_alias(name)
+    _need(cleaned is not None, f"{context} alias {name!r} cannot be normalized to a valid DDK artifact alias")
+    return cleaned
+
+
+def _normalize_external_products(raw_products: Any, *, context: str = "External generation 'products'") -> list[tuple[str, dict[str, Any]]]:
+    """Normalize multi-product inputs (mapping of alias -> ODPS doc, or sequence of ODPS product specs)."""
+    entries: list[tuple[str, dict[str, Any]]] = []
+    seen_aliases: set[str] = set()
+    if isinstance(raw_products, Mapping):
+        _need(bool(raw_products), f"{context} must not be empty")
+        for raw_alias, raw_doc in raw_products.items():
+            _need(isinstance(raw_alias, str) and bool(raw_alias.strip()), f"{context} keys must be non-empty strings")
+            alias = _normalize_product_alias(raw_alias, context=f"{context}[{raw_alias!r}]")
+            _need(isinstance(raw_doc, Mapping), f"{context}[{raw_alias!r}] must be an ODPS product object")
+            doc = deepcopy(dict(raw_doc))
+            _need(
+                isinstance(doc.get("id"), str) and bool(doc["id"].strip()),
+                f"{context}[{raw_alias!r}] requires a non-empty string 'id'",
+            )
+            _need(alias not in seen_aliases, f"Duplicate external product alias {alias!r}")
+            seen_aliases.add(alias)
+            entries.append((alias, doc))
+        entries.sort(key=lambda pair: pair[0])
+        return entries
+
+    if isinstance(raw_products, (list, tuple)):
+        _need(bool(raw_products), f"{context} must not be empty")
+        for idx, item in enumerate(raw_products):
+            label = f"{context}[{idx}]"
+            _need(isinstance(item, Mapping), f"{label} must be an ODPS product object")
+            if "product" in item and isinstance(item["product"], Mapping) and "kind" not in item:
+                unknown = set(item) - {"alias", "product"}
+                _need(not unknown, f"{label} wrapper has unsupported keys: {sorted(unknown)}")
+                raw_alias = item.get("alias")
+                doc = deepcopy(dict(item["product"]))
+            else:
+                doc = deepcopy(dict(item))
+                raw_alias = doc.pop("alias", None)
+            _need(
+                isinstance(doc.get("id"), str) and bool(doc["id"].strip()),
+                f"{label} requires a non-empty string 'id'",
+            )
+            if raw_alias is not None:
+                alias = _normalize_product_alias(raw_alias, context=label)
+            else:
+                alias = _try_normalize_product_alias(doc.get("name"))
+                if alias is None:
+                    id_parts = [part for part in re.split(r"[:/#]+", doc["id"].strip()) if part]
+                    if id_parts:
+                        alias = _try_normalize_product_alias(id_parts[-1])
+                _need(
+                    alias is not None,
+                    f"{label} requires an explicit 'alias' or normalizable 'name'/'id'",
+                )
+            _need(alias not in seen_aliases, f"Duplicate external product alias {alias!r}")
+            seen_aliases.add(alias)
+            entries.append((alias, doc))
+        entries.sort(key=lambda pair: pair[0])
+        return entries
+
+    raise CatalogError("CATALOG-PUBLICATION", f"{context} must be a non-empty mapping or sequence of ODPS product objects")
+
+
+def _validate_raw_series(raw_series: Any, *, context: str) -> list[dict[str, Any]]:
+    _need(
+        isinstance(raw_series, (list, tuple)) and all(isinstance(item, Mapping) for item in raw_series),
+        f"{context} must be a list of DatasetSeries objects",
+    )
+    out: list[dict[str, Any]] = []
+    for idx, item in enumerate(raw_series):
+        label = f"{context}[{idx}]"
+        s_copy = deepcopy(dict(item))
+        s_id = s_copy.get("id")
+        _need(isinstance(s_id, str) and bool(s_id.strip()), f"{label} requires a non-empty string 'id'")
+        members = s_copy.get("members")
+        _need(
+            isinstance(members, (list, tuple)) and bool(members) and all(isinstance(m, Mapping) for m in members),
+            f"{label}.members must be a non-empty list of member objects",
+        )
+        s_copy["members"] = [deepcopy(dict(m)) for m in members]
+        out.append(s_copy)
+    return out
+
+
+def _canonical_series_for_bundle(
+    raw_series: Sequence[Mapping[str, Any]],
+    *,
+    alias_by_table: Mapping[str, str],
+    alias_by_dataset_id: Mapping[str, str],
+) -> list[dict[str, Any]]:
+    """Normalize series dataset references and sort canonically while preserving conflicts/ties for resolve_series()."""
+    normalized: list[dict[str, Any]] = []
+    for s_entry in raw_series:
+        s_copy = deepcopy(dict(s_entry))
+        norm_members: list[dict[str, Any]] = []
+        for m in s_copy.get("members") or ():
+            m_copy = deepcopy(dict(m))
+            ds_ref = m_copy.get("dataset")
+            if isinstance(ds_ref, str):
+                trimmed = ds_ref.strip()
+                m_copy["dataset"] = alias_by_table.get(trimmed) or alias_by_dataset_id.get(trimmed) or trimmed
+            norm_members.append(m_copy)
+        norm_members.sort(key=lambda m: json_dumps(m, sort_keys=True))
+        s_copy["members"] = norm_members
+        normalized.append(s_copy)
+    normalized.sort(key=lambda s: (str(s.get("id", "")), json_dumps(s, sort_keys=True)))
+    return normalized
+
+
+def _rebind_publisher_discovery_target(
+    target: Any,
+    staged_by_ref: Mapping[str, Mapping[str, str]],
+    *,
+    label: str,
+) -> Any:
+    _need(isinstance(target, Mapping), f"{PUBLISHER_DISCOVERY_EXT} {label} must be an object")
+
+    def _resolve_target_dataset(target_kind: str) -> Mapping[str, str]:
+        supplied_refs: list[tuple[str, str]] = []
+        for key in ("datasetId", "dataset", "alias"):
+            if key in target and target[key] is not None:
+                val = target[key]
+                _need(
+                    isinstance(val, str) and bool(val.strip()),
+                    f"{PUBLISHER_DISCOVERY_EXT} {label} {target_kind} target.{key} must be a non-empty string",
+                )
+                supplied_refs.append((key, val.strip()))
+        _need(
+            bool(supplied_refs),
+            f"{PUBLISHER_DISCOVERY_EXT} {label} {target_kind} target requires a non-empty datasetId or dataset alias",
+        )
+        resolved: list[tuple[str, str, Mapping[str, str]]] = []
+        for key, ref_val in supplied_refs:
+            staged_entry = staged_by_ref.get(ref_val)
+            _need(
+                staged_entry is not None,
+                f"{PUBLISHER_DISCOVERY_EXT} {label} targets unknown dataset {ref_val!r}",
+            )
+            resolved.append((key, ref_val, staged_entry))
+        first_key, first_ref, first_staged = resolved[0]
+        for other_key, other_ref, other_staged in resolved[1:]:
+            _need(
+                other_staged["datasetId"] == first_staged["datasetId"],
+                f"{PUBLISHER_DISCOVERY_EXT} {label} has conflicting dataset references: "
+                f"{first_key}={first_ref!r} vs {other_key}={other_ref!r}",
+            )
+        return first_staged
+
+    kind = target.get("kind")
+    if kind == "dataset":
+        staged = _resolve_target_dataset("dataset")
+        raw_def = target.get("definition")
+        if raw_def is not None:
+            _need(
+                isinstance(raw_def, Mapping),
+                f"{PUBLISHER_DISCOVERY_EXT} {label} target.definition must be an object when provided",
+            )
+            unknown_def_keys = set(raw_def) - {"contractId", "version", "object", "sourceSha256"}
+            _need(
+                not unknown_def_keys,
+                f"{PUBLISHER_DISCOVERY_EXT} {label} target.definition has unsupported keys: {sorted(unknown_def_keys)}",
+            )
+            for field_name in ("contractId", "version", "object"):
+                if field_name in raw_def and raw_def[field_name] is not None:
+                    _need(
+                        raw_def[field_name] == staged[field_name],
+                        f"{PUBLISHER_DISCOVERY_EXT} {label} target.definition.{field_name} "
+                        f"{raw_def[field_name]!r} disagrees with staged dataset {staged['alias']!r} "
+                        f"({staged[field_name]!r})",
+                    )
+            if "sourceSha256" in raw_def and raw_def["sourceSha256"] is not None:
+                _need(
+                    isinstance(raw_def["sourceSha256"], str),
+                    f"{PUBLISHER_DISCOVERY_EXT} {label} target.definition.sourceSha256 must be a string",
+                )
+        rebound = {k: deepcopy(v) for k, v in target.items() if k not in {"dataset", "alias"}}
+        rebound["kind"] = "dataset"
+        rebound["datasetId"] = staged["datasetId"]
+        rebound["definition"] = {
+            "contractId": staged["contractId"],
+            "version": staged["version"],
+            "object": staged["object"],
+            "sourceSha256": staged["sourceSha256"],
+        }
+        return rebound
+    if kind in {"version", "representation"}:
+        staged = _resolve_target_dataset(kind)
+        rebound = {k: deepcopy(v) for k, v in target.items() if k not in {"dataset", "alias"}}
+        rebound["datasetId"] = staged["datasetId"]
+        return rebound
+    return deepcopy(dict(target))
+
+
+def _rebind_publisher_discovery(
+    disc: Mapping[str, Any],
+    staged_by_ref: Mapping[str, Mapping[str, str]],
+) -> dict[str, Any]:
+    """Rebind dataset target definitions in ``urn:ddk:publisher:discovery`` to post-mutation staged ODCS contracts."""
+    out = deepcopy(dict(disc))
+    if "records" in out and out["records"] is not None:
+        _need(isinstance(out["records"], list), f"{PUBLISHER_DISCOVERY_EXT}.records must be a list")
+        for idx, rec in enumerate(out["records"]):
+            _need(isinstance(rec, dict), f"{PUBLISHER_DISCOVERY_EXT}.records[{idx}] must be an object")
+            if "target" in rec:
+                rec["target"] = _rebind_publisher_discovery_target(
+                    rec["target"], staged_by_ref, label=f"records[{idx}].target",
+                )
+            if "reuse" in rec and rec["reuse"] is not None:
+                _need(isinstance(rec["reuse"], list), f"{PUBLISHER_DISCOVERY_EXT}.records[{idx}].reuse must be a list")
+                for lidx, link in enumerate(rec["reuse"]):
+                    _need(isinstance(link, dict), f"{PUBLISHER_DISCOVERY_EXT}.records[{idx}].reuse[{lidx}] must be an object")
+                    if "target" in link:
+                        link["target"] = _rebind_publisher_discovery_target(
+                            link["target"], staged_by_ref, label=f"records[{idx}].reuse[{lidx}].target",
+                        )
+    if "guides" in out and out["guides"] is not None:
+        _need(isinstance(out["guides"], list), f"{PUBLISHER_DISCOVERY_EXT}.guides must be a list")
+        for gidx, guide in enumerate(out["guides"]):
+            _need(isinstance(guide, dict), f"{PUBLISHER_DISCOVERY_EXT}.guides[{gidx}] must be an object")
+            if "links" in guide and guide["links"] is not None:
+                _need(isinstance(guide["links"], list), f"{PUBLISHER_DISCOVERY_EXT}.guides[{gidx}].links must be a list")
+                for lidx, link in enumerate(guide["links"]):
+                    _need(isinstance(link, dict), f"{PUBLISHER_DISCOVERY_EXT}.guides[{gidx}].links[{lidx}] must be an object")
+                    if "target" in link:
+                        link["target"] = _rebind_publisher_discovery_target(
+                            link["target"], staged_by_ref, label=f"guides[{gidx}].links[{lidx}].target",
+                        )
+    return out
 
 
 def normalize_external_generation_descriptor(
@@ -4014,6 +4271,7 @@ def normalize_external_generation_descriptor(
                 layer=entry.get("layer"),
                 model=entry.get("model"),
                 row_meaning=entry["row_meaning"] if "row_meaning" in entry else entry.get("rowMeaning"),
+                series=entry.get("series"),
             )
         )
 
@@ -4024,8 +4282,18 @@ def normalize_external_generation_descriptor(
             "External generation descriptor 'identities' must be a list of objects",
         )
     raw_product = raw.get("product")
+    raw_products = raw.get("products")
+    if raw_product is not None and raw_products is not None:
+        raise CatalogError("CATALOG-PUBLICATION", "External generation descriptor cannot declare both 'product' and 'products'")
     if raw_product is not None:
         _need(isinstance(raw_product, Mapping), "External generation descriptor 'product' must be an object")
+    normalized_products: tuple[tuple[str, dict[str, Any]], ...] | None = None
+    if raw_products is not None:
+        normalized_products = tuple(_normalize_external_products(raw_products, context="External generation descriptor 'products'"))
+    raw_series = raw.get("series")
+    normalized_series: tuple[dict[str, Any], ...] = ()
+    if raw_series is not None:
+        normalized_series = tuple(_validate_raw_series(raw_series, context="External generation descriptor 'series'"))
 
     return {
         "tables": tuple(normalized_tables),
@@ -4041,7 +4309,9 @@ def normalize_external_generation_descriptor(
         "audience": raw.get("audience"),
         "relationships": tuple(raw.get("relationships") or ()),
         "identities": tuple(deepcopy(dict(item)) for item in (raw_identities or ())),
+        "series": normalized_series,
         "product": raw.get("product"),
+        "products": normalized_products,
         "base_url": eff_base_url,
         "imports": raw.get("imports"),
         "derivations": tuple(raw.get("derivations") or ()),
@@ -4139,12 +4409,14 @@ def build_external_generation_bundle(
     disclosure_policy: Path | str | Mapping[str, Any] | None = None,
     relationships: Sequence[Mapping[str, Any]] = (),
     identities: Sequence[Mapping[str, Any]] = (),
+    series: Sequence[Mapping[str, Any]] | None = None,
     imports: Mapping[str, Mapping[str, Any]] | None = None,
     peer_catalogs: Mapping[str, Any] | None = None,
     derivations: Sequence[Mapping[str, Any]] | None = None,
     read_presets: Sequence[Mapping[str, Any]] | None = None,
     extensions: Mapping[str, Any] | None = None,
     product: Mapping[str, Any] | None = None,
+    products: Mapping[str, Mapping[str, Any]] | Sequence[Mapping[str, Any]] | None = None,
     exports: Sequence[str] = ("dcat", "graph"),
     verify_schema_parity: bool = True,
     schema_profile: str | None = None,
@@ -4243,6 +4515,7 @@ def build_external_generation_bundle(
                 layer=t.layer,
                 model=t.model,
                 row_meaning=t.row_meaning,
+                series=t.series,
             )
             for t in resolved_tables
         )
@@ -4260,16 +4533,32 @@ def build_external_generation_bundle(
         "External generation 'identities' must be a sequence of objects",
     )
     eff_identities = [deepcopy(dict(item)) for item in (identities or parsed_desc.get("identities") or ())]
+    if series is not None:
+        eff_series = _validate_raw_series(series, context="External generation 'series'")
+    else:
+        eff_series = [deepcopy(dict(item)) for item in (parsed_desc.get("series") or ())]
     eff_imports = dict(imports if imports is not None else (parsed_desc.get("imports") or {}))
     eff_derivations = list(derivations if derivations is not None else (parsed_desc.get("derivations") or ()))
     eff_read_presets = list(read_presets if read_presets is not None else (parsed_desc.get("read_presets") or ()))
+    if product is not None and products is not None:
+        raise CatalogError("CATALOG-PUBLICATION", "Specify either 'product' or 'products', not both")
     if product is not None:
         _need(isinstance(product, Mapping), "External generation 'product' must be an object")
-    eff_product = product if product is not None else parsed_desc.get("product")
+    eff_products: list[tuple[str, dict[str, Any]]] | None = None
+    eff_product: Mapping[str, Any] | None = None
+    if products is not None:
+        eff_products = _normalize_external_products(products)
+    elif product is not None:
+        eff_product = product
+    elif parsed_desc.get("products") is not None:
+        eff_products = sorted(((alias, deepcopy(doc)) for alias, doc in parsed_desc["products"]), key=lambda pair: pair[0])
+    else:
+        eff_product = parsed_desc.get("product")
     eff_public_base = (base_url or parsed_desc.get("base_url") or destination.properties.get("public_base_url") or "").rstrip("/") or None
 
     # Validate unique table names & normalized aliases
     alias_by_table: dict[str, str] = {}
+    dataset_ids_by_alias_pre: dict[str, str] = {}
     seen_aliases: set[str] = set()
     for t in resolved_tables:
         _need(t.table_name not in alias_by_table, f"Duplicate external table_name {t.table_name!r}")
@@ -4277,6 +4566,17 @@ def build_external_generation_bundle(
         _need(alias not in seen_aliases, f"Table {t.table_name!r} collides on normalized alias {alias!r}")
         seen_aliases.add(alias)
         alias_by_table[t.table_name] = alias
+        dataset_ids_by_alias_pre[alias] = t.catalog_id or f"urn:ddk:dataset:{alias}"
+    alias_by_dataset_id_pre = {ds_id: alias for alias, ds_id in dataset_ids_by_alias_pre.items()}
+    canonical_series = (
+        _canonical_series_for_bundle(
+            eff_series,
+            alias_by_table=alias_by_table,
+            alias_by_dataset_id=alias_by_dataset_id_pre,
+        )
+        if eff_series
+        else []
+    )
 
     # Resolve public URLs for every member and verify schema parity before building catalog
     resolved_member_urls: dict[tuple[str, str], str] = {}
@@ -4607,6 +4907,7 @@ def build_external_generation_bundle(
             **({"layer": t.layer} if t.layer is not None else {}),
             **({"model": deepcopy(dict(t.model))} if t.model is not None else {}),
             **({"row_meaning": t.row_meaning} if t.row_meaning is not None else {}),
+            **({"series": deepcopy(dict(t.series))} if t.series is not None else {}),
             **({"iceberg_snapshot": t.iceberg_snapshot.to_manifest_dict()} if t.iceberg_snapshot is not None else {}),
             "members": [
                 {
@@ -4638,7 +4939,13 @@ def build_external_generation_bundle(
         "exports": list(eff_exports),
         "relationships": eff_relationships,
         **({"identities": deepcopy(eff_identities)} if eff_identities else {}),
+        **({"series": deepcopy(canonical_series)} if canonical_series else {}),
         "product": dict(eff_product) if isinstance(eff_product, Mapping) else eff_product,
+        **(
+            {"products": [{"alias": p_alias, "product": deepcopy(p_doc)} for p_alias, p_doc in eff_products]}
+            if eff_products is not None
+            else {}
+        ),
         "source_release_id": parsed_desc.get("source_release_id"),
         "disclosure_policy_sha256": policy_digest,
         "synthesize_iceberg": synthesize_iceberg,
@@ -4727,6 +5034,7 @@ def build_external_generation_bundle(
                 artifacts_cfg[concept_spec["alias"]] = {"kind": "definition", "path": def_rel}
 
         tables_by_contract: dict[tuple[str, str], list[str]] = {}
+        staged_contracts_by_ref: dict[str, dict[str, str]] = {}
         for t in resolved_tables:
             alias = alias_by_table[t.table_name]
             schema_obj, contract_doc = schema_objs[t.table_name]
@@ -4779,10 +5087,27 @@ def build_external_generation_bundle(
                     concept_alias_by_iri=concept_alias_by_iri,
                 )
             contract_rel = f"contracts/{alias}.odcs.json"
-            (stage / contract_rel).write_text(json_dumps(full_contract) + "\n", encoding="utf-8")
+            contract_bytes = (json_dumps(full_contract) + "\n").encode("utf-8")
+            (stage / contract_rel).write_bytes(contract_bytes)
+            staged_contract_sha256 = sha256(contract_bytes).hexdigest()
 
-            ds_catalog_id = t.catalog_id or f"urn:ddk:dataset:{alias}"
+            ds_catalog_id = dataset_ids_by_alias_pre[alias]
             dataset_ids_by_alias[alias] = ds_catalog_id
+            staged_object = (
+                schema_obj["id"]
+                if isinstance(schema_obj.get("id"), str) and schema_obj["id"]
+                else schema_obj["name"]
+            )
+            staged_info = {
+                "datasetId": ds_catalog_id,
+                "alias": alias,
+                "contractId": contract_id,
+                "version": contract_version,
+                "object": staged_object,
+                "sourceSha256": staged_contract_sha256,
+            }
+            for ref_key in (ds_catalog_id, alias, t.table_name):
+                staged_contracts_by_ref[ref_key] = staged_info
             table_props_by_alias[alias] = {
                 p["name"]: p
                 for p in (schema_obj.get("properties") or ())
@@ -4793,11 +5118,12 @@ def build_external_generation_bundle(
             artifacts_cfg[alias] = {
                 "kind": "dataset",
                 "path": contract_rel,
-                "object": schema_obj["name"],
+                "object": staged_object,
                 "catalogId": ds_catalog_id,
                 "role": t.role,
                 "origin": t.origin,
                 **({"model": deepcopy(dict(t.model))} if t.model is not None else {}),
+                **({"series": deepcopy(dict(t.series))} if t.series is not None else {}),
             }
             output_ports.append({
                 "name": alias,
@@ -4806,9 +5132,9 @@ def build_external_generation_bundle(
             })
             tables_by_contract.setdefault((contract_id, contract_version), []).append(alias)
 
-        if eff_product is not None:
+        def _append_product_ports(prod_alias: str, prod_doc: Mapping[str, Any]) -> None:
             for direction in ("input", "output"):
-                for port in eff_product.get(f"{direction}Ports") or ():
+                for port in prod_doc.get(f"{direction}Ports") or ():
                     if not isinstance(port, Mapping):
                         continue
                     if not port.get("contractId") and not port.get("version"):
@@ -4832,42 +5158,67 @@ def build_external_generation_bundle(
                             target_alias = matched[0]
                     if target_alias is not None:
                         catalog_ports.append({
-                            "product": "product",
+                            "product": prod_alias,
                             "direction": direction,
                             "port": port_name,
                             "version": port_ver,
                             "dataset": target_alias,
                         })
-        else:
-            for port_entry in output_ports:
-                catalog_ports.append({
-                    "product": "product",
-                    "direction": "output",
-                    "port": port_entry["name"],
-                    "version": port_entry["version"],
-                    "dataset": port_entry["name"],
-                })
 
-        product_id = (
-            eff_product.get("id")
-            if isinstance(eff_product, Mapping) and isinstance(eff_product.get("id"), str)
-            else f"urn:ddk:product:{_normalize_dataset_alias(eff_dataset)}"
-        )
-        product_doc = (
-            deepcopy(dict(eff_product))
-            if eff_product is not None
-            else {
-                "apiVersion": "v1.1.0",
-                "kind": "DataProduct",
-                "id": product_id,
-                "version": eff_version,
-                "name": eff_dataset,
-                "status": "active",
-                "outputPorts": output_ports,
-            }
-        )
-        (stage / "product.odps.json").write_text(json_dumps(product_doc) + "\n", encoding="utf-8")
-        artifacts_cfg["product"] = {"kind": "product", "path": "product.odps.json"}
+        product_ids: list[str] = []
+        product_aliases: list[str] = []
+        if eff_products is not None:
+            products_dir = stage / "products"
+            products_dir.mkdir(parents=True, exist_ok=True)
+            for p_alias, p_doc in eff_products:
+                _need(
+                    p_alias not in artifacts_cfg,
+                    f"External product alias {p_alias!r} collides with another staged artifact alias",
+                )
+                product_rel = f"products/{p_alias}.odps.json"
+                (stage / product_rel).write_text(json_dumps(p_doc) + "\n", encoding="utf-8")
+                artifacts_cfg[p_alias] = {"kind": "product", "path": product_rel}
+                product_aliases.append(p_alias)
+                product_ids.append(p_doc["id"])
+                _append_product_ports(p_alias, p_doc)
+        else:
+            if eff_product is not None:
+                _append_product_ports("product", eff_product)
+            else:
+                for port_entry in output_ports:
+                    catalog_ports.append({
+                        "product": "product",
+                        "direction": "output",
+                        "port": port_entry["name"],
+                        "version": port_entry["version"],
+                        "dataset": port_entry["name"],
+                    })
+            product_id = (
+                eff_product.get("id")
+                if isinstance(eff_product, Mapping) and isinstance(eff_product.get("id"), str)
+                else f"urn:ddk:product:{_normalize_dataset_alias(eff_dataset)}"
+            )
+            product_doc = (
+                deepcopy(dict(eff_product))
+                if eff_product is not None
+                else {
+                    "apiVersion": "v1.1.0",
+                    "kind": "DataProduct",
+                    "id": product_id,
+                    "version": eff_version,
+                    "name": eff_dataset,
+                    "status": "active",
+                    "outputPorts": output_ports,
+                }
+            )
+            _need(
+                "product" not in artifacts_cfg,
+                "Default product alias 'product' collides with another staged artifact alias",
+            )
+            (stage / "product.odps.json").write_text(json_dumps(product_doc) + "\n", encoding="utf-8")
+            artifacts_cfg["product"] = {"kind": "product", "path": "product.odps.json"}
+            product_aliases.append("product")
+            product_ids.append(product_id)
 
         alias_by_dataset_id = {ds_id: alias for alias, ds_id in dataset_ids_by_alias.items()}
         normalized_search_map: dict[str, Any] = {}
@@ -4977,6 +5328,11 @@ def build_external_generation_bundle(
                         f"Public {LOOKUP_KEYS_EXT}[{idx}] cannot reference withheld field {field_name!r} on dataset {target_alias!r}",
                     )
         project_extensions: dict[str, Any] = deepcopy(search_extensions)
+        if PUBLISHER_DISCOVERY_EXT in project_extensions:
+            project_extensions[PUBLISHER_DISCOVERY_EXT] = _rebind_publisher_discovery(
+                project_extensions[PUBLISHER_DISCOVERY_EXT],
+                staged_contracts_by_ref,
+            )
         if eff_derivations:
             project_extensions["urn:ddk:lineage:derivations"] = deepcopy(eff_derivations)
         if eff_read_presets:
@@ -5006,6 +5362,7 @@ def build_external_generation_bundle(
                 "ports": catalog_ports,
                 **({"identities": normalized_identities} if normalized_identities else {}),
                 **({"relationships": eff_relationships} if eff_relationships else {}),
+                **({"series": deepcopy(canonical_series)} if canonical_series else {}),
             },
         }
         project_path = stage / "project.ddk.json"
@@ -5168,18 +5525,37 @@ def build_external_generation_bundle(
             for t in resolved_tables:
                 alias = alias_by_table[t.table_name]
                 schema_obj, contract_doc = schema_objs[t.table_name]
-                extra_aliases.update((alias, schema_obj["name"]))
+                staged_object = (
+                    schema_obj["id"]
+                    if isinstance(schema_obj.get("id"), str) and schema_obj["id"]
+                    else schema_obj["name"]
+                )
+                extra_aliases.update((alias, schema_obj["name"], staged_object))
                 if isinstance(contract_doc, Mapping) and isinstance(contract_doc.get("id"), str):
                     extra_ids.add(contract_doc["id"])
                 else:
                     extra_ids.add(f"urn:ddk:contract:{alias}")
+                if t.series is not None and isinstance(t.series.get("id"), str) and t.series["id"].strip():
+                    extra_ids.add(t.series["id"].strip())
+                for cp in schema_obj.get("customProperties") or ():
+                    if isinstance(cp, Mapping) and cp.get("vendor") == "ddk" and cp.get("property") == "series":
+                        s_val = cp.get("value")
+                        if isinstance(s_val, str) and s_val.strip():
+                            extra_ids.add(s_val.strip())
+                        elif isinstance(s_val, Mapping) and isinstance(s_val.get("id"), str) and s_val["id"].strip():
+                            extra_ids.add(s_val["id"].strip())
                 disclosed_defs[dataset_ids_by_alias[alias]] = _collect_disclosed_definition_paths(
                     schema_obj, set(t.withheld_columns),
                 )
+            extra_aliases.update(product_aliases)
             for port_entry in catalog_ports:
                 port_alias = port_entry.get("port")
                 if isinstance(port_alias, str) and port_alias:
                     extra_aliases.add(port_alias)
+            for s_entry in canonical_series:
+                s_id = s_entry.get("id")
+                if isinstance(s_id, str) and s_id.strip():
+                    extra_ids.add(s_id.strip())
             for rel in eff_relationships:
                 if not isinstance(rel, Mapping):
                     continue
@@ -5202,7 +5578,7 @@ def build_external_generation_bundle(
                 "identifiers": sorted({
                     eff_catalog_id,
                     eff_project_id,
-                    product_id,
+                    *product_ids,
                     eff_authority,
                     ext_release_id,
                     *dataset_ids_by_alias.values(),
