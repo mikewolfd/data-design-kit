@@ -35,6 +35,7 @@ from .row_actions import (
     RowActionContext,
     RowActionDefinition,
     RowActionError,
+    SUPPORTED_PARAMETER_TYPES,
     bind_row_action_parameters,
 )
 
@@ -78,9 +79,7 @@ def _wire_payload(payload: Any) -> Any:
 
 
 def _logical_to_action_param_type(logical_type: str | None) -> str:
-    if logical_type in {"integer", "number", "string", "date", "boolean", "binary"}:
-        return logical_type
-    return "string"
+    return logical_type if logical_type in SUPPORTED_PARAMETER_TYPES else "string"
 
 
 class CatalogMcpServer:

@@ -51,6 +51,10 @@ it logs a warning and scans. Both return the same rows in the same order. Large 
 page early; `nextCursor` continues from there. `readEvidence.details.accessPath`
 says which way a page was read.
 
+Filters and links compare dates and timestamps exactly, down to the nanosecond. They accept the
+values a read returns and ISO text. Text without an offset is UTC. A value finer than its column's
+unit equals no row.
+
 **Ontology** links to the [public federation index](https://data.spicygov.ai/ddk-catalogs/federation/current.json).
 `GET /api/catalogs` and MCP `catalog_browse` advertise `federation.url` for this deployment.
 A single-catalog response includes the link only when the public catalog identity and lock match.

@@ -1,10 +1,13 @@
 import {
+  canonicalNumber,
   decodeExactBinary,
   decodeHexBytes,
   encodeBase64Bytes,
   exactToIntegralBigInt,
   isExactNumber,
+  validNumber,
 } from '../domain/exact';
+import { dateText, exactDateDays, timestampTick } from '../domain/temporal';
 import type { FieldPath } from '../domain/types';
 import {
   parquetMetadata,
@@ -333,7 +336,12 @@ function buildLosslessReadMetadata(meta: FileMetaData): FileMetaData {
   return modified ? { ...meta, schema } : meta;
 }
 
-type ComparableValue = bigint | number | string | boolean | Uint8Array | null;
+/** A filter value finer than its column's unit or scale. It falls after this tick and before the next. */
+export class BetweenTicks {
+  constructor(readonly after: bigint) {}
+}
+
+type ComparableValue = bigint | number | string | boolean | Uint8Array | BetweenTicks | null;
 
 export function toExactAndComparable(
   raw: unknown,
@@ -415,50 +423,55 @@ export function toExactAndComparable(
   return { exact: String(raw), comp: String(raw) };
 }
 
-function parseFilterComparable(node: SchemaTree | undefined, rawVal: unknown): ComparableValue {
+/** A filter value for a text column. A date is compared as it is written, `YYYY-MM-DD`. */
+function filterText(value: unknown): string {
+  const text = dateText(value);
+  if (text !== null && typeof text === 'object') fail('invalid_parameters', 'A text column needs a text filter value.', 400);
+  return String(text);
+}
+
+/** The unit of a timestamp column. */
+export function timestampUnit({ type, logical_type: logical, converted_type: converted }: SchemaElement) {
+  if (logical?.type === 'TIMESTAMP')
+    return logical.unit === 'MILLIS' ? 'ms' : logical.unit === 'MICROS' ? 'us' : 'ns';
+  return converted === 'TIMESTAMP_MILLIS' ? 'ms' : converted === 'TIMESTAMP_MICROS' ? 'us' : type === 'INT96' ? 'ns' : undefined;
+}
+
+/** Read a filter value as the type its column is compared in. Accepts every form the readers return. */
+export function parseFilterComparable(node: SchemaTree | undefined, rawVal: unknown): ComparableValue {
   if (rawVal === null || rawVal === undefined) return null;
   let val = rawVal;
   if (typeof val === 'object' && val !== null && '$number' in val) {
     val = (val as { $number: string }).$number;
   }
-  if (!node) return String(val);
+  // Partition values are text.
+  if (!node) return filterText(val);
   const el = node.element;
   if (isDecimalElement(el)) {
     const scale = decimalScaleOf(el);
     const text = String(val).trim();
-    const m = /^(-?)(\d+)(?:\.(\d+))?$/.exec(text);
+    const m = /^(-?)(\d+)(?:\.(\d+))?$/.exec(validNumber(text) ? canonicalNumber(text) : text);
     if (!m) fail('invalid_parameters', `Invalid decimal filter value for ${el.name}.`, 400);
-    const neg = m[1] === '-';
-    const whole = m[2]!;
-    const frac = (m[3] ?? '').padEnd(scale, '0').slice(0, scale);
-    const scaled = BigInt(whole + frac);
-    return neg ? -scaled : scaled;
+    const [, sign, whole, digits = ''] = m;
+    const scaled = BigInt(`${sign}${whole}${digits.padEnd(scale, '0').slice(0, scale)}`);
+    if (!/[1-9]/.test(digits.slice(scale))) return scaled;
+    return new BetweenTicks(sign ? scaled - 1n : scaled);
   }
   if (el.converted_type === 'DATE' || el.logical_type?.type === 'DATE') {
-    const integral = exactToIntegralBigInt(val);
+    const integral = exactDateDays(val) ?? exactToIntegralBigInt(val);
     if (integral !== undefined) return integral;
     const text = String(val).trim();
     const ms = Date.parse(`${text}T00:00:00Z`);
     if (!Number.isFinite(ms)) fail('invalid_parameters', `Invalid date filter value for ${el.name}.`, 400);
     return BigInt(Math.trunc(ms / 86_400_000));
   }
-  const tsUnit =
-    el.logical_type?.type === 'TIMESTAMP'
-      ? el.logical_type.unit === 'MILLIS'
-        ? 'ms'
-        : el.logical_type.unit === 'MICROS'
-          ? 'us'
-          : 'ns'
-      : el.converted_type === 'TIMESTAMP_MILLIS'
-        ? 'ms'
-        : el.converted_type === 'TIMESTAMP_MICROS'
-          ? 'us'
-          : undefined;
+  const tsUnit = timestampUnit(el);
   if (tsUnit) {
     const integral = exactToIntegralBigInt(val);
     if (integral !== undefined) return integral;
-    const text = String(val).trim();
-    const ms = Date.parse(text);
+    const at = timestampTick(val, tsUnit);
+    if (at) return at.exact ? at.tick : new BetweenTicks(at.tick);
+    const ms = Date.parse(String(val).trim());
     if (!Number.isFinite(ms)) fail('invalid_parameters', `Invalid timestamp filter value for ${el.name}.`, 400);
     if (tsUnit === 'ms') return BigInt(ms);
     if (tsUnit === 'us') return BigInt(ms) * 1000n;
@@ -494,7 +507,7 @@ function parseFilterComparable(node: SchemaTree | undefined, rawVal: unknown): C
   }
   if (el.type === 'BYTE_ARRAY' || el.type === 'FIXED_LEN_BYTE_ARRAY') {
     const isStr = el.converted_type === 'UTF8' || el.logical_type?.type === 'STRING' || el.converted_type === 'ENUM';
-    if (isStr) return String(val);
+    if (isStr) return filterText(val);
     const exact = decodeExactBinary(val);
     if (exact) return exact;
     if (typeof val !== 'string') fail('invalid_parameters', `Invalid binary filter value for ${el.name}.`, 400);
@@ -511,6 +524,8 @@ function compareValues(
   a: Exclude<ComparableValue, null>,
   b: Exclude<ComparableValue, null>,
 ): number {
+  if (b instanceof BetweenTicks) return a instanceof BetweenTicks ? 0 : (a as bigint) <= b.after ? -1 : 1;
+  if (a instanceof BetweenTicks) return -compareValues(b, a);
   if (typeof a === 'bigint' && typeof b === 'bigint') return a < b ? -1 : a > b ? 1 : 0;
   if (typeof a === 'number' && typeof b === 'number') return a < b ? -1 : a > b ? 1 : 0;
   if (typeof a === 'bigint' && typeof b === 'number') {
@@ -590,7 +605,7 @@ function toHyparquetPushdownValue(
     el.type === 'BYTE_ARRAY' &&
     (el.converted_type === 'UTF8' || el.logical_type?.type === 'STRING' || el.converted_type === 'ENUM')
   ) {
-    return String(val);
+    return filterText(val);
   }
   return undefined;
 }

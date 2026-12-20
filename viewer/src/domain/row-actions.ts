@@ -2,7 +2,7 @@
  * Typed compound-key row actions, provenance, and join explanations (ddk-pi9u).
  *
  * Pure validators and builders for version-scoped rowActions:
- * 1. Typed compound-key parameter binding (integer, number, string, date, boolean)
+ * 1. Typed compound-key parameter binding (integer, number, string, date, timestamp, boolean)
  *    with composite scope requirements (e.g. congress + session + roll_number or docket_id + document_id),
  *    exact-number representation ({"$number": ...} preserving large integers > 2^53 - 1 such
  *    as 9007199254740993), refusing missing keys or stale context rather than broadening queries.
@@ -19,6 +19,7 @@
  */
 
 import { compareExactNumbers, decodeExactBinary, decodeHexBytes, encodeBase64Bytes, exactObjectField, isExactNumber } from './exact';
+import { exactDateDays, sameMoment, timestampTick } from './temporal';
 import type { ExactObject } from './types';
 
 export { isExactNumber };
@@ -26,7 +27,7 @@ export { isExactNumber };
 export const MAX_SAFE_INTEGER = 9007199254740991; // 2^53 - 1
 export const MIN_SAFE_INTEGER = -9007199254740991;
 
-export const SUPPORTED_PARAMETER_TYPES = ['integer', 'number', 'string', 'date', 'boolean', 'binary'] as const;
+export const SUPPORTED_PARAMETER_TYPES = ['integer', 'number', 'string', 'date', 'timestamp', 'boolean', 'binary'] as const;
 export type ParameterType = (typeof SUPPORTED_PARAMETER_TYPES)[number];
 
 export const SUPPORTED_ACTION_KINDS = ['inspect_row', 'follow_relationship', 'related_rows', 'open_source_witness', 'explain_join'] as const;
@@ -565,7 +566,7 @@ export function matchesWhenDiscriminator(
       }
     } else if (isExactNumber(clause.equals)) {
       if (!(typeof actual === 'number' && Number(clause.equals.$number) === actual)) return false;
-    } else if (actual !== clause.equals) {
+    } else if (actual !== clause.equals && !sameMoment(actual, clause.equals)) {
       return false;
     }
   }
@@ -898,6 +899,7 @@ function coerceAndValidateParameter(name: string, expectedType: ParameterType, v
   }
 
   if (expectedType === 'date') {
+    if (exactDateDays(value) !== undefined) return value;
     if (typeof value !== 'string' || !DATE_PATTERN.test(value.trim())) {
       throw new ExactTypeMismatchError(
         'ACTION-PARAM-TYPE-MISMATCH',
@@ -905,6 +907,12 @@ function coerceAndValidateParameter(name: string, expectedType: ParameterType, v
       );
     }
     return value.trim();
+  }
+
+  // The reader that compares the value knows the column's unit and refuses text it cannot read.
+  if (expectedType === 'timestamp') {
+    if (typeof value === 'string' || isExactNumber(value) || timestampTick(value, 'ns')) return value;
+    throw new ExactTypeMismatchError('ACTION-PARAM-TYPE-MISMATCH', `Parameter ${name} expected a timestamp, got ${JSON.stringify(value)}`);
   }
 
   if (expectedType === 'integer') {
