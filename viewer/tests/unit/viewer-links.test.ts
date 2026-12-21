@@ -1,11 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { resolve } from 'node:path';
-import { viewerLinks } from '../../deployments/spicygov';
+import { registrations, viewerLinks } from '../../deployments/spicygov';
+import type { FederationLink, FederationPin } from '../../src/domain/types';
 import { buildCrossStackOntology, projectSnapshotForOntology } from '../../src/lib/ontology';
 import { CatalogStore } from '../../src/server/catalog-store';
 import { fixturePins } from '../../src/server/fixture-pins';
 import { fields, recordRoutes } from '../../src/server/record-links';
+
+function pin(registration: keyof typeof registrations): FederationPin {
+  const { id, lockSha256 } = registrations[registration];
+  return { id, lockSha256, registration, audience: 'public' };
+}
 
 async function setup() {
   const fixture = fixturePins.find((row) => row.id === 'watershed')!;
@@ -13,10 +19,9 @@ async function setup() {
     { ...fixture, mode: 'fixture', directory: resolve('fixtures/watershed') },
   ]).snapshot(fixture.id);
 
-  function catalog(id: string, catalogId: string, datasets: Record<string, string[]>) {
+  function catalog(id: keyof typeof registrations, catalogId: string, datasets: Record<string, string[]>) {
     const s = structuredClone(original);
-    const pins = viewerLinks.flatMap(({ source, target }) => [source.pin, target.pin]);
-    s.identity.lockSha256 = pins.find((pin) => pin.registration === id)!.lockSha256;
+    s.identity.lockSha256 = pin(id).lockSha256;
     s.id = id;
     s.catalogId = s.catalog.id = catalogId;
     s.audience = s.catalog.audience = 'public';
@@ -63,7 +68,30 @@ async function setup() {
 
 test('viewer links navigate each public pair in either direction without adding imports', async () => {
   const { regs, gov, ct, entities, store, catalogs } = await setup();
-  assert.equal(new Set(viewerLinks.map((link) => link.id)).size, viewerLinks.length);
+  // Production supplies these routes in the selected graph. Both sort the
+  // SpicyRegs endpoint last, so navigation starts in the reverse direction.
+  const links: FederationLink[] = [...viewerLinks];
+  for (const [owner, dataset, peerDataset, field, concept] of [
+    ['spicygov', 'agency-stats', 'agency-stats', 'agency_code', 'urn:ddk:regulatory:concept:agency-code'],
+    ['congressional-tech', 'bills', 'congress-bills', 'bill_id', 'urn:ddk:legislative:concept:bill-id'],
+  ] as const) {
+    const paths = [[{ field }]];
+    links.push({
+      id: 'urn:test:derived:' + field,
+      origin: 'derived',
+      concept,
+      source: { pin: pin(owner), dataset, paths },
+      target: { pin: pin('spicyregs'), dataset: peerDataset, paths },
+    });
+  }
+  for (const snapshot of catalogs) {
+    snapshot.federation = {
+      digest: 'a'.repeat(64),
+      pin: pin(snapshot.id as keyof typeof registrations),
+      links,
+    };
+  }
+  assert.equal(new Set(links.map((link) => link.id)).size, links.length);
   for (const [source, dataset, field, target, destination, key, system] of [
     [regs, 'agency-stats', 'agency_code', gov, 'agency-stats', 'agency_code'],
     [
@@ -81,7 +109,8 @@ test('viewer links navigate each public pair in either direction without adding 
     const { routes } = await recordRoutes(store, source, dataset, { targetCatalogId: target.id });
     assert.equal(routes.length, 1);
     const [link] = routes;
-    assert.equal(link.direction, 'forward');
+    assert.equal(link.direction, system ? 'forward' : 'reverse');
+    assert.equal(link.origin, system ? 'federation' : 'derived');
     assert.equal(link.to.dataset, destination);
     assert.deepEqual(fields(link.from), [field]);
     assert.deepEqual(fields(link.to), [key]);
@@ -89,7 +118,8 @@ test('viewer links navigate each public pair in either direction without adding 
     assert.deepEqual((await recordRoutes(store, source, dataset, selection)).routes, routes);
     const back = await recordRoutes(store, target, destination, selection);
     assert.equal(back.routes.length, 1);
-    assert.equal(back.routes[0].direction, 'reverse');
+    assert.equal(back.routes[0].direction, system ? 'reverse' : 'forward');
+    assert.equal(back.routes[0].origin, link.origin);
     assert.equal(back.routes[0].target.id, source.id);
     assert.deepEqual(back.routes[0].from, link.to);
     if (system)

@@ -27,6 +27,7 @@ The [SpicyGov profile](../deploy/spicygov/federation.json) supplies the public b
 ```sh
 ddk federation deploy/spicygov/federation.json --output out/federation \
   --peer-catalog congressional-tech=inputs/congressional-tech \
+  --peer-catalog eavs-clc=inputs/eavs-clc \
   --peer-catalog refspec=inputs/refspec \
   --peer-catalog spicyentities=inputs/spicyentities \
   --peer-catalog spicygov=inputs/spicygov \
@@ -46,6 +47,22 @@ A federation profile may enable deterministic join derivation across member cata
   - `"derivedConcepts": [...]`: exact concept IRI allowlist.
   - `"derivedAnchors": [...]`: optional allowlist of `{"catalog", "dataset"}` or `{"catalog", "dataset", "field"}` anchors. Pin canonical spine tables (for example `dim-county-2022`, `dim-state`, `irs-eo-bmf`) when a catalog also contains volatile, summary, or error/unresolved tables with single-column primary keys (such as `discovery-signals` or `agency-projection-unresolved`) that should not act as fan-out anchors.
   - `"excludeDerived": [...]`: entries may be a derived edge ID string, a concept IRI string, `{"catalog", "dataset"}`, `{"catalog", "dataset", "field"}`, or an unordered endpoint pair `{"source": {"catalog", "dataset", "field"}, "target": {"catalog", "dataset", "field"}}`.
+
+The SpicyGov deployment uses the Data & Democracy state, county and congressional
+district tables as geography anchors. Postal abbreviations and two-digit state
+codes have separate keys. County boundaries and congressional district codes
+must match the same vintage. A district number without a state cannot identify
+a congressional district. The American Community Survey
+county table identifies observations by vintage, county and measure. It can
+refer to a county without serving as the county anchor.
+
+When replacing a manual link, first publish the anchor policy with all explicit
+links intact. Check both directions on real records. Compare the proposed
+replacement with the pinned graph, including its key order, null handling and
+conditions. Update any example steps to use the new ID and direction. Pass only
+the reviewed former IDs to `allow_removed_joins` on that refresh, then check
+both directions again. Keep links that have a condition, require multiple
+fields, or lack a matching identifier and a single-field anchor.
 
 During `ddk federation refresh`, every explicit and derived cross-catalog link records distinct key counts, `sharedKeys`, `sourceOverlap`, and `targetOverlap` in `checks.json`. Explicit links with zero shared keys fail the refresh. For derived links, blank/whitespace-only string keys are excluded from matching, and edges with zero shared keys (`zero_overlap`) or physical text-vs-numeric mismatches (`type_mismatch`) are recorded under `droppedDerived` and pruned by endpoint pair via `excludeDerived` before rebuilding `record-graph.json`, `federation.json`, `ontology-index.json`, VoID linksets, and `current.json`; final monotonicity checks still guard against unexpected removals of previously published links, and reruns against unchanged member releases skip Parquet scans cleanly.
 
