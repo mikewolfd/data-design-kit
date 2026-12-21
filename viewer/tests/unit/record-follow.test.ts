@@ -202,10 +202,10 @@ for n, link in enumerate(links):
         data = open(path, 'rb').read()
         keys = [k for _, k in link['keys']]
         order = pa.array(sorted(range(rows), key=lambda i: [(table[k][i].as_py() is None, str(table[k][i].as_py())) for k in keys] + [i]), pa.int64())
-        facts = {'version': 1, 'identity': keys, 'rows': rows,
-                 'members': [{'sha256': 'sha256:' + hashlib.sha256(data).hexdigest(), 'rows': rows, 'byteSize': len(data)}]}
+        facts = {'version': 1, 'columns': keys, 'rows': rows,
+                 'members': [{'sha256': hashlib.sha256(data).hexdigest(), 'rows': rows, 'byteSize': len(data)}]}
         index = table.select(keys).take(order).append_column('__row_pos', order)
-        pq.write_table(index.replace_schema_metadata({'spicy_regs.key_index.v1': json.dumps(facts)}),
+        pq.write_table(index.replace_schema_metadata({'ddk.key_index.v1': json.dumps(facts)}),
                        os.path.join(out, '%d-index.parquet' % n), write_page_index=True)
 `;
 
@@ -288,10 +288,13 @@ async function mount(
   // A second link reads the same rows of the same table by the same key.
   catalog.relationships[1] = { ...catalog.relationships[0], id: TWIN };
   if (reader === 'edge with a key index' || (apart && index)) {
+    const idxBytes = file(`${n}-index.parquet`);
+    const flen = idxBytes.readUInt32LE(idxBytes.length - 8);
     catalog.extensions[KEY_INDEX_EXT] = { schemaVersion: 1, indexes: [{
       dataset: ends[1]!.alias, columns: keys.map(([, field]) => field), url: `${BASE}${n}-index.parquet`,
-      sha256: sha256(file(`${n}-index.parquet`)),
-      byteSize: file(`${n}-index.parquet`).length, rows: Object.values(target)[0]!.length - 1,
+      sha256: sha256(idxBytes),
+      footerSha256: sha256(idxBytes.subarray(idxBytes.length - 8 - flen, idxBytes.length - 8)),
+      byteSize: idxBytes.length, rows: Object.values(target)[0]!.length - 1,
     }] };
   }
   const stored: Record<string, Uint8Array> = {};

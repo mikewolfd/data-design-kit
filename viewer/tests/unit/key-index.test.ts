@@ -436,18 +436,23 @@ test('an index that is stale, damaged, missing or wrong is discarded for a scan'
   });
   await t.test('ETag changes between ranges', async (t) => {
     let requests = 0;
-    assert.ok(files.get('large-by-owner')!.length > 65536);
+    const large = files.get('large-by-owner')!;
+    assert.ok(large.length > 65536);
+    const footerLen = large.readUInt32LE(large.length - 8);
+    const footerSha = sha256(large.subarray(large.length - 8 - footerLen, large.length - 8));
     serve(t, (name) => {
       if (name === 'large-by-owner' && ++requests > 1) return new Response(null, { status: 412 });
     });
-    const { pages } = await mount([keyIndex('large-by-owner', ['owner'])]);
+    const { pages } = await mount([{ ...keyIndex('large-by-owner', ['owner']), footerSha256: footerSha }]);
     assertAllRows(await pages({ filters: [eq('owner', 'ten')] }), (row) => row.owner === 'ten', 'scan');
     assert.ok(requests > 1);
   });
-  await t.test('legacy spicy_regs.key_index.v1 still works via compatibility helper', async (t) => {
+  await t.test('legacy spicy_regs.key_index.v1 is rejected and falls back cleanly to scan', async (t) => {
     serve(t);
     const { pages } = await mount([keyIndex('legacy-by-owner', ['owner'])]);
-    assertAllRows(await pages({ filters: [eq('owner', 'ten')] }), (row) => row.owner === 'ten', 'key-index');
+    const scanned = await pages({ filters: [eq('owner', 'ten')] });
+    assertAllRows(scanned, (row) => row.owner === 'ten', 'scan');
+    assert.match(telemetry(scanned[0]!).keyIndex.notUsed, /other files/);
   });
   await t.test('single RangeSession reuse and whole-file sha256/footerSha256 checks for small indexes', async (t) => {
     const opened = serve(t);
