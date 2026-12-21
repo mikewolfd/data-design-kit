@@ -33,3 +33,11 @@ Legacy spicy_regs.key_index.v1 fallback removed with all live SpicyGov key-index
 **2026-12-21T04:04:21Z**
 
 Live verification (2026-12-21): ddk.spicygov.ai/api/catalogs/spicygov (urn:ddk:release:external:2ccb88d1393be2466ed1ef6e) currently carries 73 key indexes with 13 carrying footerSha256 (52/331 tables and 2/12 secondKeys in data.spicygov.ai/key-indexes.v1.json). Unchanged tables carry forward O(1) without footerSha256 because .github/workflows/publish-key-indexes.yml omits --upgrade-metadata. Keep the legacy/unsealed fallback in viewer/src/server/key-index.ts until --upgrade-metadata + publish-ddk-bridge confirm 73/73 live indexes carry footerSha256.
+
+**2026-12-21T10:20:10Z**
+
+Design items 1, 2, and 4 shipped and verified live; keeping ddk-wpvl open solely for Design item 3 (gated on spicy-stack ss-nsmn).
+- Item 2 & 4 prereq/completion: mikewolfd/spicy-regs#490 (84d57df91) dropped pre-0.3.3 wheel fallback_profile read; DDK PR #40 (f96c509) removed federated full-catalog buildCrossStackOntology fallback and packaged deploy/spicygov/federation.json wheel force-include.
+- Item 1: spicy-regs 50766209569 + publish-ddk-bridge 50770232363 upgraded 331/331 tables + 12/12 secondKeys (75/75 live spicygov key indexes on release bddaec5c3b30501fd1db570f) to sealed ddk.key_index.v1 + footerSha256 (closing ss-f8x2); DDK PR #41 (8666a13) retired spicy_regs.key_index.v1 compatibility fallback, enforced >64 KiB footerSha256 pre-fetch before openIndexShard(), and bumped DDK to 0.3.4.
+- Live: ddk-viewer 0.3.4 (dc21dcc6) promoted @100 on ddk.spicygov.ai with 5/5 bindings; sealed key-index reads pass on court-opinions, court-opinion-clusters, law-sections, and upgraded bill-publisher-summaries; wheel 0.3.4 vendored in spicy-regs#491 (84f264182).
+- Remaining: Design item 3 once spicy-stack ss-nsmn lands.

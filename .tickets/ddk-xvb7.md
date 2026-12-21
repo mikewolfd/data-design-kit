@@ -1,6 +1,6 @@
 ---
 id: ddk-xvb7
-status: open
+status: closed
 deps: []
 links: [ddk-xf2t, ddk-7j8q, ddk-4wct, ddk-27mc, ddk-ccmp]
 created: 2026-12-20T00:14:30Z
@@ -31,3 +31,7 @@ Steal audit of ddk-ccmp found a dead live_external guard at src/ddk/federation_r
 **2026-12-21T03:00:48Z**
 
 Fixed dead live_external check in src/ddk/federation_refresh.py:397 (sourceMode == 'live_external' instead of 'access') with deriveJoins=True byte-update regression test in mikewolfd/data-design-kit (f04ae6f, blind review APPROVE). Remaining scope on ddk-xvb7: skip probing unchanged hand-written/federation links when source pins/bytes are unchanged.
+
+**2026-12-21T10:20:10Z**
+
+Shipped and verified live: PR #39 (b93170a) skips re-probing unchanged federation links when prior checks, release pins, parquet endpoint pins, live_external flags, and link definitions match (requiring status != 'unchanged' via --prior-checks and always re-probing live_external endpoints). PR #41 (8666a13) documented --prior-checks in docs/federation.md and bumped DDK to 0.3.4; deployed live on ddk-viewer dc21dcc6 (0.3.4) and vendored into mikewolfd/spicy-regs#491 (84f264182).

@@ -125,3 +125,11 @@ Wave 1-3 consolidation shipped & verified live: merged data-design-kit#28 (86854
 **2026-12-21T04:04:21Z**
 
 Live reconcile (2026-12-21): merged ddk#37 (f04ae6f, nested Parquet leaf pruning ddk-nsjq + live_external guard) and ddk#38 (4304707, PR #9 bounded wide ZSTD text reads); deployed ddk-viewer 4304707 (ee9aef93, --keep-vars) live on ddk.spicygov.ai; spicy-regs publish-ddk-bridge 50721183699 published spicygov 352 datasets and 73 key indexes (13 with footerSha256) and federation release 34e31713 across 6 catalogs. Remaining acceptance gate: live 66-lookup survey parity and 4-concurrent cold court-lookup preview check under 128 MB.
+
+**2026-12-21T10:20:10Z**
+
+Live acceptance & sealing update (2026-12-21):
+1. Cold Worker memory gate: 4 concurrent cold court lookups (court-opinion-clusters cluster_id=5561318, court-opinions 7180349, court-opinion-texts 1, court-citations 10710637) returned HTTP 200 on Cloudflare preview 29a894f2 (1.93s key-only, 3.33s full disclosed cols, 0 OOMs within 128 MB).
+2. Live >=64 MB SpicyGov survey (release 2ccb88d1, catalogSha256 f4bab008): 64/64 absent lookups passed (<=1.765s); 63/64 real lookups returned HTTP 200 ok (<=6.818s; 62/62 page-2 cursor & DuckDB count parity, while sam-opportunity-observations.snapshot_id scanned 72,318 rows in 0.339s + 0.335s p2 because candidate count exceeded MAX_CANDIDATES=10,000). Offset-5000 tail checks on ss-901x's 3 keys passed in 0.68s-0.97s.
+3. New finding: unindexed court-opinion-clusters.scdb_id (3,816.7 MB, not in SECOND_KEYS) failed real lookup with remote_budget (7.913s on '1893-262', 7.44s tail on '1885-272', returned=0) because sparse SCOTUS keys span row groups whose min/max bounds cover those values. Filed follow-up ticket in spicy-stack to add ('court_opinion_clusters', ('scdb_id',)) to SECOND_KEYS.
+4. Sealed index upgrade & DDK 0.3.4 deploy: spicy-regs 50766209569 + publish-ddk-bridge 50770232363 promoted release bddaec5c3b30501fd1db570f with 75/75 sealed ddk.key_index.v1 + footerSha256 indexes; ddk-viewer 0.3.4 (8666a13 -> dc21dcc6 @100) verified live (court-opinions, court-opinion-clusters, law-sections, upgraded bill-publisher-summaries, POST /api/mcp). Keeping ddk-27mc in_progress pending court-opinion-clusters.scdb_id index resolution.
