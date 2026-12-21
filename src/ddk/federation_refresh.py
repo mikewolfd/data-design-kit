@@ -243,6 +243,21 @@ def _load_published_profile_state(federation_url, *, fetch=read_public, allowed_
     return profile, prior, previous, old_graph
 
 
+def _load_prior_checks(prior_checks):
+    if prior_checks is None:
+        return None
+    if isinstance(prior_checks, (str, Path)):
+        path = Path(prior_checks)
+        if path.is_dir():
+            path = path / "checks.json"
+        _require(path.is_file(), f"Prior checks file not found: {path}")
+        loaded = parse_json(path.read_bytes())
+        _require(isinstance(loaded, Mapping), "Invalid prior checks document")
+        return loaded
+    _require(isinstance(prior_checks, Mapping), "prior_checks must be a mapping or path to checks.json")
+    return prior_checks
+
+
 def refresh_published_federation(
     federation_url,
     output,
@@ -253,9 +268,11 @@ def refresh_published_federation(
     allowed_origins=None,
     fallback_profile=None,
     allow_removed_joins: set[str] | None = None,
+    prior_checks=None,
 ):
     """Discover the reviewed profile from a published federation release and refresh it."""
     try:
+        loaded_prior_checks = _load_prior_checks(prior_checks)
         profile, prior, previous, old_graph = _load_published_profile_state(
             federation_url,
             fetch=fetch,
@@ -270,22 +287,34 @@ def refresh_published_federation(
             public_files,
             allow_removed_joins,
             predecessor=(prior, previous, old_graph),
+            prior_checks=loaded_prior_checks,
         )
     except (KeyError, TypeError, AttributeError, IndexError) as exc:
         raise ValueError(f"Invalid federation input: {exc}") from exc
 
 
 def refresh_federation(profile, output, *, fetch=read_public, storage=None, public_files=None,
-                       allow_removed_joins: set[str] | None = None):
+                       allow_removed_joins: set[str] | None = None, prior_checks=None):
     """Dry run unless an explicit storage adapter is supplied. Only refresh an existing selection."""
     try:
-        return _refresh(profile, output, fetch, storage, public_files, allow_removed_joins)
+        loaded_prior_checks = _load_prior_checks(prior_checks)
+        return _refresh(profile, output, fetch, storage, public_files, allow_removed_joins,
+                        prior_checks=loaded_prior_checks)
     except (KeyError, TypeError, AttributeError, IndexError) as exc:
         raise ValueError(f"Invalid federation input: {exc}") from exc
 
 
-def _refresh(profile, output, fetch, storage, public_files, allow_removed_joins=None, predecessor=None):
-    from .federation_probe import probe_records
+def _refresh(
+    profile,
+    output,
+    fetch,
+    storage,
+    public_files,
+    allow_removed_joins=None,
+    predecessor=None,
+    prior_checks=None,
+):
+    from .federation_probe import CHECK_VERSION, probe_records
     from .indexed_view import PublicFiles
 
     if public_files is None:
@@ -419,8 +448,21 @@ def _refresh(profile, output, fetch, storage, public_files, allow_removed_joins=
                             joins = _joins(graph)
                             unchanged = True
 
+        prior_release_id = parse_json(prior)["release_id"]
         initial_derived = {e["id"] for e in graph["edges"] if e.get("origin") == "derived"}
-        records = None if unchanged else probe_records(graph, profile, public_files)
+        records = (
+            None
+            if unchanged
+            else probe_records(
+                graph,
+                profile,
+                public_files,
+                prior_checks=prior_checks,
+                old_graph=old_graph,
+                prior_release_id=prior_release_id,
+                federation_id=base,
+            )
+        )
         if records and records.get("droppedDerived"):
             edges_by_id = {e["id"]: e for e in graph["edges"]}
             dropped_edges = [edges_by_id[iri] for iri in sorted(records["droppedDerived"]) if iri in edges_by_id]
@@ -464,12 +506,26 @@ def _refresh(profile, output, fetch, storage, public_files, allow_removed_joins=
                  f"Removed or changed joins need review: {unexpected_removed + modified}")
         _require(allowed <= set(removed),
                  f"allow_removed_joins includes joins that were not removed: {sorted(allowed - set(removed))}")
-        receipt = {"prior": parse_json(prior)["release_id"], "release": candidate["release_id"],
-                   "members": {k: {"pointerSha256": sha256(v).hexdigest(), "lockSha256": resolved[k]["lockSha256"],
-                                   "release": parse_json(v)["release_id"]} for k, v in inputs.items()},
-                   "joins": len(joins), "records": records,
-                   **({"removedJoins": sorted(removed)} if removed else {}),
-                   "status": "unchanged" if unchanged else "checked"}
+        receipt = {
+            "checkVersion": CHECK_VERSION,
+            "federationId": base,
+            "prior": prior_release_id,
+            "release": candidate["release_id"],
+            "members": {
+                k: {
+                    "pointerSha256": sha256(v).hexdigest(),
+                    "lockSha256": resolved[k]["lockSha256"],
+                    "release": parse_json(v)["release_id"],
+                }
+                for k, v in inputs.items()
+            },
+            "joins": len(joins),
+            "reusedCount": records["reusedCount"] if records is not None else 0,
+            "probedCount": records["probedCount"] if records is not None else 0,
+            "records": records,
+            **({"removedJoins": sorted(removed)} if removed else {}),
+            "status": "unchanged" if unchanged else "checked",
+        }
         recheck()
         write_federation({**files, "resolved.json": _bytes(pinned), "checks.json": _bytes(receipt)}, output)
         if storage is not None and not unchanged:

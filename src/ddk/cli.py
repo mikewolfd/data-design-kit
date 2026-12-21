@@ -154,6 +154,10 @@ def _parser():
     federation.add_argument("--federation-url", help="Published federation current.json URL for --refresh")
     federation.add_argument("--fallback-profile", help="Fallback federation profile JSON for legacy releases without a pinned profile")
     federation.add_argument(
+        "--prior-checks",
+        help="Path to a prior checks.json receipt to reuse unchanged link checks during --refresh",
+    )
+    federation.add_argument(
         "--allow-origin",
         action="append",
         default=[],
@@ -638,12 +642,15 @@ def main(argv=None):
             has_fed_url = args.federation_url is not None
             has_fallback = args.fallback_profile is not None
             has_profile_flag = args.profile_flag is not None
+            has_prior_checks = args.prior_checks is not None
             if has_fed_url and not args.federation_url.strip():
                 raise UsageError("--federation-url must be non-empty")
             if has_fallback and not args.fallback_profile.strip():
                 raise UsageError("--fallback-profile must be non-empty")
             if has_profile_flag and not args.profile_flag.strip():
                 raise UsageError("--profile must be non-empty")
+            if has_prior_checks and not args.prior_checks.strip():
+                raise UsageError("--prior-checks must be non-empty")
             if any(not origin.strip() for origin in args.allow_origin):
                 raise UsageError("--allow-origin must be non-empty")
 
@@ -664,6 +671,13 @@ def main(argv=None):
                 if has_pos_profile and has_profile_flag:
                     raise UsageError("Specify profile either positionally or with --profile, not both")
                 profile_path = args.profile_flag if has_profile_flag else pos_profile
+                if has_prior_checks:
+                    prior_path = Path(args.prior_checks)
+                    if prior_path.is_dir():
+                        prior_path = prior_path / "checks.json"
+                    prior_checks = read_json(prior_path).value
+                else:
+                    prior_checks = None
                 if has_fed_url:
                     if profile_path is not None:
                         raise UsageError(
@@ -676,6 +690,7 @@ def main(argv=None):
                         args.output,
                         allowed_origins=args.allow_origin or None,
                         fallback_profile=fallback,
+                        **({"prior_checks": prior_checks} if has_prior_checks else {}),
                     )
                 else:
                     if has_fallback or args.allow_origin:
@@ -685,10 +700,16 @@ def main(argv=None):
                             "Use federation refresh PROFILE --output DIR or federation --refresh --federation-url URL --output DIR"
                         )
                     from .federation_refresh import refresh_federation
-                    metadata = refresh_federation(read_json(profile_path).value, args.output)
+                    metadata = refresh_federation(
+                        read_json(profile_path).value,
+                        args.output,
+                        **({"prior_checks": prior_checks} if has_prior_checks else {}),
+                    )
             else:
-                if has_fed_url or has_fallback or args.allow_origin:
-                    raise UsageError("--federation-url, --fallback-profile, and --allow-origin require --refresh")
+                if has_fed_url or has_fallback or args.allow_origin or has_prior_checks:
+                    raise UsageError(
+                        "--federation-url, --fallback-profile, --allow-origin, and --prior-checks require --refresh"
+                    )
                 if args.refresh_profile is not None:
                     raise UsageError("Use federation PROFILE --peer-catalog ALIAS=DIR --output DIR")
                 has_pos_profile = args.profile is not None
