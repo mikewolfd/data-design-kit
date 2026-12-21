@@ -387,6 +387,7 @@ export async function loadCrossStackOntologyData(
     }>;
     snapshot(id: string, signal?: AbortSignal): Promise<CatalogSnapshot>;
     ontologySlices?(): FederationOntologyLoader | undefined;
+    isFederated?(): boolean;
   },
   filters: {
     concept?: string;
@@ -565,6 +566,13 @@ export async function loadCrossStackOntologyData(
       }
       checkDeadline();
       return { allFailed: false, result, unavailable: [] };
+    }
+    if (store.isFederated?.()) {
+      fail(
+        'ontology_unavailable',
+        'Federated ontology slices are unavailable; full-catalog ontology aggregation fallback is disabled on federated deployments.',
+        503,
+      );
     }
 
     const listed = await beforeDeadline(() => store.list(signal));

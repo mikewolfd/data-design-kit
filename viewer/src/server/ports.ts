@@ -141,6 +141,7 @@ export interface CatalogReadOptions {
 export interface CatalogServicePort {
   verifiedCatalogId?(id: string): string | undefined;
   ontologySlices?(): FederationOntologyLoader | undefined;
+  isFederated?(): boolean;
   list(signal?: AbortSignal): Promise<{ catalogs: any[]; unavailable: any[] }>;
   snapshot(id: string, signal?: AbortSignal): Promise<CatalogSnapshot>;
   companion(id: string, catalogSha256: string, path: string): Promise<Uint8Array>;
