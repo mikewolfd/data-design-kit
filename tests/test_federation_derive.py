@@ -899,7 +899,7 @@ def test_spicygov_profile_keeps_geography_vintages_and_guarded_district_separate
     declare(eavs, "dim-cd-118", "cd_geoid_118", "cd-118", key=True)
     declare(eavs, "dim-cd-119", "cd_geoid_119", "cd-119", key=True)
     declare(gov, district, "district_geoid", "cd-119")
-    rule, = [r for r in profile["relationships"] if r["target"]["dataset"] == district]
+    (rule,) = [r for r in profile["relationships"] if r["target"]["dataset"] == district]
     assert rule["target"]["when"] == {"field": "congress_session_code", "equals": "19"}
     nodes = [index[(rule[s]["catalog"], rule[s]["dataset"])][0] for s in ("source", "target")]
     edge = {"source": {**rule["source"], "node": 0}, "target": {**rule["target"], "node": 1}}
@@ -908,4 +908,8 @@ def test_spicygov_profile_keeps_geography_vintages_and_guarded_district_separate
         ((eavs, "dim-state", "State_Abbr"), (gov, "bill-cosponsors", "state")),
         ((eavs, "dim-state", "state_fips"), (gov, county, "state_code")),
         ((eavs, "dim-county-2022", "county_fips_2022"), (gov, county, "county_geoid")),
+    }
+    unguarded = derive_cross_catalog_joins(catalogs, index, nodes, [], profile)
+    assert {(left, right) for _, _, left, right in unguarded if right[1] == district} == {
+        ((eavs, "dim-cd-119", "cd_geoid_119"), (gov, district, "district_geoid")),
     }

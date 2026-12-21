@@ -52,8 +52,9 @@ The SpicyGov deployment uses the Data & Democracy state, county and congressiona
 district tables as geography anchors. Postal abbreviations and two-digit state
 codes have separate keys. County boundaries and congressional district codes
 must match the same vintage. A district number without a state cannot identify
-a congressional district. The ACS county table has one row per county and year,
-so it can refer to a county without serving as the county anchor.
+a congressional district. The American Community Survey
+county table identifies observations by vintage, county and measure. It can
+refer to a county without serving as the county anchor.
 
 When replacing a manual link, first publish the anchor policy with all explicit
 links intact. Check both directions on real records. Compare the proposed
