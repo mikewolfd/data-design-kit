@@ -233,6 +233,15 @@ main:focus {
   line-height: 1;
   flex-shrink: 0;
 }
+.catalog-ai {
+  display: contents;
+}
+.catalog-ai button {
+  min-width: 114px;
+}
+.sidebar-heading .catalog-ai {
+  display: none;
+}
 .header-context {
   display: flex;
   align-items: center;
@@ -1527,6 +1536,23 @@ a.button {
   }
 }
 @media (max-width: 760px) {
+  /* On phones, the catalog list sits above the workspace toolbar. */
+  .sidebar-heading {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    padding-right: 16px;
+  }
+  .sidebar-heading .catalog-ai {
+    display: contents;
+  }
+  .sidebar-heading .catalog-ai label {
+    grid-column: 1 / -1;
+    padding-left: 16px;
+  }
+  .sidebar + .workspace .catalog-ai {
+    display: none;
+  }
   .brand {
     padding: 16px 16px 12px;
     min-height: 0;

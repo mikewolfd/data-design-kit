@@ -104,6 +104,69 @@ function routeFromUrl(defaultView: WorkspaceView = 'datasets'): Route {
     view,
   };
 }
+
+function catalogPath(id: string) {
+  return `/api/catalogs/${encodeURIComponent(id)}`;
+}
+
+function UseInAI({ catalogId }: { catalogId: string }) {
+  const [status, setStatus] = useState<'idle' | 'copied' | 'manual'>('idle');
+  const link = new URL(`${catalogPath(catalogId)}?compact=1`, window.location.origin).href;
+
+  useEffect(() => {
+    if (status !== 'copied') return;
+    const timer = window.setTimeout(() => setStatus('idle'), 2500);
+    return () => window.clearTimeout(timer);
+  }, [status]);
+
+  async function copyCatalogLink() {
+    try {
+      await navigator.clipboard.writeText(link);
+      setStatus('copied');
+    } catch {
+      setStatus('manual');
+    }
+  }
+
+  return (
+    <div className="catalog-ai">
+      <button
+        type="button"
+        className="button primary"
+        title="Copy the current catalog link (JSON) for an AI assistant"
+        aria-live="polite"
+        onClick={copyCatalogLink}
+      >
+        <svg
+          aria-hidden="true"
+          width="14"
+          height="14"
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.5"
+        >
+          <rect x="5.5" y="5.5" width="9" height="9" rx="1.5" />
+          <path d="M3 10.5A1.5 1.5 0 0 1 1.5 9V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3" />
+        </svg>
+        {status === 'copied' ? 'Link copied' : 'Use in AI'}
+      </button>
+      {status === 'manual' && (
+        <label>
+          Copy catalog link{' '}
+          <input
+            readOnly
+            autoFocus
+            value={link}
+            onFocus={(event) => event.currentTarget.select()}
+            onBlur={() => setStatus('idle')}
+          />
+        </label>
+      )}
+    </div>
+  );
+}
+
 export default function Workspace({
   theme = parseViewerTheme(),
   defaultView = 'datasets',
@@ -229,7 +292,7 @@ export default function Workspace({
     setFacets({});
     setLimit(40);
     request<CatalogSnapshot>(
-      `/api/catalogs/${encodeURIComponent(route.catalog)}`,
+      catalogPath(route.catalog),
       abort.signal,
       undefined,
       { 'X-DDK-Compact': '1' },
@@ -563,6 +626,7 @@ export default function Workspace({
       {c.title}
     </option>
   ));
+  const aiButton = snapshot && <UseInAI key={snapshot.id} catalogId={snapshot.id} />;
   const onCatalogChange = (catalogId: string) =>
     navigate({
       catalog: catalogId,
@@ -585,7 +649,10 @@ export default function Workspace({
       <div className={isDataMapView || isOntologyView ? 'app-layout is-datamap-view' : 'app-layout'}>
         {!isDataMapView && !isOntologyView && (
           <aside className="sidebar" aria-label="Dataset discovery">
-            <ViewerBrand theme={theme} onHome={hasStart ? openStart : undefined} />
+            <div className="sidebar-heading">
+              <ViewerBrand theme={theme} onHome={hasStart ? openStart : undefined} />
+              {aiButton}
+            </div>
             <div className="sidebar-top">
               <label className="eyebrow" htmlFor="catalog-choice">
                 Catalog
@@ -992,6 +1059,7 @@ export default function Workspace({
               <span className="header-context">
                 {snapshot?.audience === 'public' ? 'Public catalog' : 'Local preview'}
               </span>
+              {aiButton}
             </div>
           </header>
           {snapshot && hasStart && !error && !exactLinkMismatch && (
