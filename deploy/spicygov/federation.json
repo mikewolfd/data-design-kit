@@ -12,22 +12,22 @@
     "spicygov": {
       "id": "urn:spicy-regs:catalog:public",
       "title": "SpicyGov",
-      "lockSha256": "280539a3e83fa7cfbf1db31bca2f921490c467d69916e1ef4e11c36daf9a5ec3",
-      "url": "https://data.spicygov.ai/ddk-catalogs/spicy-regs/releases/4be1b9ab1176629aaa31fb026ef350ddfcf6ed49c5f45096729fe67292a9ed85/catalog/catalog.ddk.json",
+      "lockSha256": "7c071079d2bee1bcdb089504e98b0a1919f8587e8321f7b8eef0b1cc4d2d8350",
+      "url": "https://data.spicygov.ai/ddk-catalogs/spicy-regs/releases/b65bb655b20a08c73c2de8fde7270b4050bf505552ded4dcc07dcebbe0431924/catalog/catalog.ddk.json",
       "current": "https://data.spicygov.ai/ddk-catalogs/spicy-regs/current.json"
     },
     "spicyregs": {
       "id": "urn:ddk:catalog:civictechdc-spicy-regs",
       "title": "SpicyRegs",
-      "lockSha256": "82319dadc02a3e9f827c2365c1d7bf04658aa658f55063a8cf562a1f705cfc44",
-      "url": "https://civictechdc-data.spicygov.ai/ddk-catalogs/civictechdc-spicy-regs/releases/a1f72e04157458a58e70cc6eceddfa9f3ef9328c29f1977111e9d4e3c62f4e81/catalog/catalog.ddk.json",
+      "lockSha256": "aff7b92d6e236cb480c441e1036cafe652896b7c1c7587e2d526cd9f677f572f",
+      "url": "https://civictechdc-data.spicygov.ai/ddk-catalogs/civictechdc-spicy-regs/releases/f90f98ababf4e6753999baaf17c7c6f2d2351df11ba0746a57a1dbab61ea7584/catalog/catalog.ddk.json",
       "current": "https://civictechdc-data.spicygov.ai/ddk-catalogs/civictechdc-spicy-regs/current.json"
     },
     "spicyentities": {
       "id": "urn:spicyentities:catalog:public",
       "title": "SpicyEntities",
-      "lockSha256": "eb4d676ba9361a3f57076dde29952865f6755668f94c3d10a09009f4066368ab",
-      "url": "https://data.spicygov.ai/ddk-catalogs/spicyentities/releases/378c2830da5d90bf726f1b4c626b387710cb1532f1c7c15bc9afc85640f27d99/catalog/catalog.ddk.json",
+      "lockSha256": "4be534ad021113944606c2ab1e4e282a77d5652004cda13d21a8fa2b387953bc",
+      "url": "https://data.spicygov.ai/ddk-catalogs/spicyentities/releases/bd3af292600e53a9b4b4f6c83c0793840fdf2f879e9a0bd4f02bdde98c2bbb99/catalog/catalog.ddk.json",
       "current": "https://data.spicygov.ai/ddk-catalogs/spicyentities/current.json"
     },
     "refspec": {
@@ -45,6 +45,137 @@
       "current": "https://dad.spicygov.ai/ddk-catalogs/eavs-clc/current.json"
     }
   },
+  "deriveJoins": true,
+  "derivedConcepts": [
+    "urn:ddk:entity:concept:ein",
+    "urn:ddk:entity:concept:uei",
+    "urn:ddk:fec:concept:committee-id",
+    "urn:ddk:geography:concept:cd-118",
+    "urn:ddk:geography:concept:cd-119",
+    "urn:ddk:geography:concept:county-fips-2020",
+    "urn:ddk:geography:concept:county-fips-2022",
+    "urn:ddk:geography:concept:state-abbr",
+    "urn:ddk:geography:concept:state-fips",
+    "urn:ddk:judicial:concept:courtlistener-cluster-id",
+    "urn:ddk:judicial:concept:courtlistener-court-id",
+    "urn:ddk:legislative:concept:bill-id",
+    "urn:ddk:legislative:concept:bioguide-id",
+    "urn:ddk:regulatory:concept:agency-code",
+    "urn:ddk:regulatory:concept:docket-id"
+  ],
+  "derivedAnchors": [
+    {
+      "catalog": "congressional-tech",
+      "dataset": "bills",
+      "field": "bill_id"
+    },
+    {
+      "catalog": "congressional-tech",
+      "dataset": "members",
+      "field": "bioguide_id"
+    },
+    {
+      "catalog": "eavs-clc",
+      "dataset": "dim-cd-118",
+      "field": "cd_geoid_118"
+    },
+    {
+      "catalog": "eavs-clc",
+      "dataset": "dim-cd-119",
+      "field": "cd_geoid_119"
+    },
+    {
+      "catalog": "eavs-clc",
+      "dataset": "dim-county-2020",
+      "field": "county_fips_2020"
+    },
+    {
+      "catalog": "eavs-clc",
+      "dataset": "dim-county-2022",
+      "field": "county_fips_2022"
+    },
+    {
+      "catalog": "eavs-clc",
+      "dataset": "dim-state",
+      "field": "State_Abbr"
+    },
+    {
+      "catalog": "eavs-clc",
+      "dataset": "dim-state",
+      "field": "state_fips"
+    },
+    {
+      "catalog": "spicygov",
+      "dataset": "agency-stats",
+      "field": "agency_code"
+    },
+    {
+      "catalog": "spicygov",
+      "dataset": "congress-bills",
+      "field": "bill_id"
+    },
+    {
+      "catalog": "spicygov",
+      "dataset": "court-courts",
+      "field": "court_id"
+    },
+    {
+      "catalog": "spicygov",
+      "dataset": "court-opinion-clusters",
+      "field": "cluster_id"
+    },
+    {
+      "catalog": "spicygov",
+      "dataset": "dockets",
+      "field": "docket_id"
+    },
+    {
+      "catalog": "spicygov",
+      "dataset": "fec-committees",
+      "field": "committee_id"
+    },
+    {
+      "catalog": "spicygov",
+      "dataset": "irs-eo-bmf",
+      "field": "ein"
+    },
+    {
+      "catalog": "spicygov",
+      "dataset": "members",
+      "field": "bioguide_id"
+    },
+    {
+      "catalog": "spicyregs",
+      "dataset": "agency-stats",
+      "field": "agency_code"
+    },
+    {
+      "catalog": "spicyregs",
+      "dataset": "congress-bills",
+      "field": "bill_id"
+    },
+    {
+      "catalog": "spicyregs",
+      "dataset": "dockets",
+      "field": "docket_id"
+    },
+    {
+      "catalog": "spicyregs",
+      "dataset": "fec-committees",
+      "field": "committee_id"
+    },
+    {
+      "catalog": "spicyregs",
+      "dataset": "sam-entities",
+      "field": "uei"
+    }
+  ],
+  "excludeDerived": [
+    {
+      "catalog": "refspec",
+      "dataset": "agency-projection-unresolved"
+    }
+  ],
   "relationships": [
     {
       "id": "urn:ddk:viewer:spicygov:agency-totals",

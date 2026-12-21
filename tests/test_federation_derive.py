@@ -859,3 +859,53 @@ def test_indexed_join_explicit_derived_relationship_and_publish_head_cache_contr
     r2.put_bytes("ddk-catalogs/federation/current.json", b"{}", content_type="application/json")
     assert captured_kwargs[0]["CacheControl"] == "public, max-age=31536000, immutable"
     assert captured_kwargs[1]["CacheControl"] == "no-store"
+
+
+def test_spicygov_profile_keeps_geography_vintages_and_guarded_district_separate():
+    profile = json.loads((Path(__file__).parents[1] / "deploy/spicygov/federation.json").read_bytes())
+    eavs, gov = "eavs-clc", "spicygov"
+    catalogs = {name: _make_catalog() for name in (eavs, gov)}
+    index = {}
+
+    def declare(owner, dataset, field, concept, *, key=False):
+        _, grants = index.setdefault((owner, dataset), (_node(owner, dataset), {}))
+        grants[field] = "string"
+        path = [{"field": field}]
+        catalogs[owner]["concepts"].append({
+            "conceptKind": "identifier",
+            "concept": "urn:ddk:geography:concept:" + concept,
+            "fields": [{"dataset": dataset, "path": path}],
+        })
+        if key:
+            catalogs[owner]["identities"].append({
+                "dataset": dataset, "kind": "key", "scope": "dataset_version", "fields": [{"path": path}],
+            })
+
+    # The profile requires all named anchor fields to be disclosed, including the non-geography ones.
+    for anchor in profile["derivedAnchors"]:
+        owner, dataset = anchor["catalog"], anchor["dataset"]
+        if owner in catalogs:
+            index.setdefault((owner, dataset), (_node(owner, dataset), {}))[1][anchor["field"]] = "string"
+
+    for year in (2020, 2022):
+        declare(eavs, f"dim-county-{year}", f"county_fips_{year}", f"county-fips-{year}", key=True)
+    declare(eavs, "dim-state", "State_Abbr", "state-abbr", key=True)
+    declare(eavs, "dim-state", "state_fips", "state-fips", key=True)
+    declare(gov, "bill-cosponsors", "state", "state-abbr")
+    county = "census-acs-county-observations"
+    declare(gov, county, "state_code", "state-fips")
+    declare(gov, county, "county_geoid", "county-fips-2022")
+    district = "census-acs-congressional-district-observations"
+    declare(eavs, "dim-cd-118", "cd_geoid_118", "cd-118", key=True)
+    declare(eavs, "dim-cd-119", "cd_geoid_119", "cd-119", key=True)
+    declare(gov, district, "district_geoid", "cd-119")
+    rule, = [r for r in profile["relationships"] if r["target"]["dataset"] == district]
+    assert rule["target"]["when"] == {"field": "congress_session_code", "equals": "19"}
+    nodes = [index[(rule[s]["catalog"], rule[s]["dataset"])][0] for s in ("source", "target")]
+    edge = {"source": {**rule["source"], "node": 0}, "target": {**rule["target"], "node": 1}}
+    derived = derive_cross_catalog_joins(catalogs, index, nodes, [edge], profile)
+    assert {(left, right) for _, _, left, right in derived} == {
+        ((eavs, "dim-state", "State_Abbr"), (gov, "bill-cosponsors", "state")),
+        ((eavs, "dim-state", "state_fips"), (gov, county, "state_code")),
+        ((eavs, "dim-county-2022", "county_fips_2022"), (gov, county, "county_geoid")),
+    }
