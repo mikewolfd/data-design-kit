@@ -1125,35 +1125,74 @@ def _normalize_sort_specs(sort_spec, disclosed_cols):
     return out
 
 
+def _is_nested_arrow_type(dtype, pa=None) -> bool:
+    """Return True when *dtype* is a nested Arrow container or dictionary wrapping one."""
+    if pa is None:
+        import pyarrow as pa
+
+    return bool(
+        pa.types.is_nested(dtype)
+        or pa.types.is_struct(dtype)
+        or pa.types.is_list(dtype)
+        or pa.types.is_large_list(dtype)
+        or pa.types.is_fixed_size_list(dtype)
+        or pa.types.is_map(dtype)
+        or pa.types.is_union(dtype)
+        or (pa.types.is_dictionary(dtype) and _is_nested_arrow_type(dtype.value_type, pa))
+    )
+
+
+def _resolve_primitive_leaf_index(rg_meta, arrow_schema, col_name: str, *, pa=None):
+    """Resolve ``(parquet_leaf_index, arrow_type)`` in *rg_meta* iff *col_name* is a unique primitive top-level column."""
+    if pa is None:
+        import pyarrow as pa
+
+    arrow_matches = [i for i in range(len(arrow_schema)) if arrow_schema.field(i).name == col_name]
+    if len(arrow_matches) != 1:
+        return None
+    field_type = arrow_schema.field(arrow_matches[0]).type
+    if _is_nested_arrow_type(field_type, pa) or isinstance(field_type, pa.BaseExtensionType):
+        return None
+    leaf_matches = [
+        i for i in range(rg_meta.num_columns)
+        if rg_meta.column(i).path_in_schema == col_name
+    ]
+    if len(leaf_matches) != 1:
+        return None
+    return leaf_matches[0], field_type
+
+
 def _row_group_might_match(rg_meta, arrow_schema, filters) -> bool:
     import pyarrow as pa
 
     if not filters:
         return True
-    name_to_idx = {arrow_schema.field(i).name: i for i in range(len(arrow_schema))}
+    arrow_names = {arrow_schema.field(i).name for i in range(len(arrow_schema))}
     for f in filters:
         col = f["column"]
-        if col not in name_to_idx:
+        if col not in arrow_names:
             raise CatalogError("CATALOG-UNKNOWN-COLUMN", f"Filter column {col!r} is absent from Parquet schema")
-        col_idx = name_to_idx[col]
-        field = arrow_schema.field(col_idx)
-        col_meta = rg_meta.column(col_idx)
+        resolved = _resolve_primitive_leaf_index(rg_meta, arrow_schema, col, pa=pa)
+        if resolved is None:
+            continue
+        leaf_idx, field_type = resolved
+        col_meta = rg_meta.column(leaf_idx)
         stats = col_meta.statistics
         if stats is None or not stats.has_min_max:
             continue
         try:
-            raw = pa.types.is_timestamp(field.type)  # Python has no nanoseconds. Compare ticks.
+            raw = pa.types.is_timestamp(field_type)  # Python has no nanoseconds. Compare ticks.
             mn, mx = (stats.min_raw, stats.max_raw) if raw else (stats.min, stats.max)
             op = f["op"]
             if op == "in":
-                targets = [_coerce_comparable(v, field.type) for v in f["value"]]
+                targets = [_coerce_comparable(v, field_type) for v in f["value"]]
                 if not any(
                     (not stats.has_null_count or stats.null_count > 0) if t is None else (mn <= t <= mx)
                     for t in targets
                 ):
                     return False
                 continue
-            target = _coerce_comparable(f["value"], field.type)
+            target = _coerce_comparable(f["value"], field_type)
             if target is None:
                 continue
             if op == "eq" and (target < mn or target > mx):
