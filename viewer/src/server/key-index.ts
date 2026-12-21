@@ -23,7 +23,6 @@ import { isHttpErrorLike, ViewerError } from './shared';
 // position (`ddk.key_index.v1`).
 export const KEY_INDEX_EXT = 'urn:ddk:catalog:key-indexes';
 const FOOTER_KEY = 'ddk.key_index.v1';
-const LEGACY_FOOTER_KEY = 'spicy_regs.key_index.v1';
 const ROW_POSITION = '__row_pos';
 const SHA256_HEX = /^[a-f0-9]{64}$/;
 // Finding a key costs a footer and a few pages.
@@ -115,60 +114,25 @@ function parseFooterFacts(raw: string): unknown {
   }
 }
 
-// DEPRECATED fallback for legacy spicy_regs.key_index.v1 indexes; remove after migration
-function legacyKeyIndexCoversFiles(
-  columns: string[],
-  rawFacts: string,
-  metaRows: number,
-  shardRows: number,
-  index: KeyIndex,
-  shards: readonly RemoteParquetShardInput[],
-): boolean {
-  const facts = parseFooterFacts(rawFacts);
-  return isObject(facts) && facts.version === 1 && Array.isArray(facts.members) &&
-    JSON.stringify(columns) === JSON.stringify([...index.columns, ROW_POSITION]) &&
-    JSON.stringify(facts.identity) === JSON.stringify(index.columns) &&
-    [index.rows, facts.rows, metaRows].every((count) => count === shardRows) &&
-    facts.members.length === shards.length &&
-    facts.members.every((member, i) => isObject(member) && member.sha256 === `sha256:${shards[i]!.sha256}` &&
-      member.rows === shards[i]!.rowCount && member.byteSize === shards[i]!.byteSize);
-}
-
 /** The footer records which exact files its positions count. Any difference makes them meaningless. */
 function coversFiles(
   { metadata }: CachedParquetFooter,
   index: KeyIndex,
   shards: readonly RemoteParquetShardInput[],
-): { covered: boolean; legacy: boolean } {
+): boolean {
   const columns = metadata.schema.slice(1).map(({ name }) => name);
   const shardRows = shards.reduce((n, shard) => n + shard.rowCount!, 0);
   const metaRows = Number(metadata.num_rows);
-  const kv = metadata.key_value_metadata ?? [];
-  const ddkEntries = kv.filter(({ key }) => key === FOOTER_KEY);
-  if (ddkEntries.length > 0) {
-    if (ddkEntries.length !== 1 || typeof ddkEntries[0]!.value !== 'string') {
-      return { covered: false, legacy: false };
-    }
-    const facts = parseFooterFacts(ddkEntries[0]!.value);
-    return {
-      covered: isObject(facts) && facts.version === 1 && Array.isArray(facts.members) &&
-        JSON.stringify(columns) === JSON.stringify([...index.columns, ROW_POSITION]) &&
-        JSON.stringify(facts.columns) === JSON.stringify(index.columns) &&
-        [index.rows, facts.rows, metaRows].every((count) => count === shardRows) &&
-        facts.members.length === shards.length &&
-        facts.members.every((member, i) => isObject(member) && member.sha256 === shards[i]!.sha256 &&
-          member.rows === shards[i]!.rowCount && member.byteSize === shards[i]!.byteSize),
-      legacy: false,
-    };
-  }
-  const legacyEntries = kv.filter(({ key }) => key === LEGACY_FOOTER_KEY);
-  if (legacyEntries.length !== 1 || typeof legacyEntries[0]!.value !== 'string') {
-    return { covered: false, legacy: false };
-  }
-  return {
-    covered: legacyKeyIndexCoversFiles(columns, legacyEntries[0]!.value, metaRows, shardRows, index, shards),
-    legacy: true,
-  };
+  const ddkEntries = (metadata.key_value_metadata ?? []).filter(({ key }) => key === FOOTER_KEY);
+  if (ddkEntries.length !== 1 || typeof ddkEntries[0]!.value !== 'string') return false;
+  const facts = parseFooterFacts(ddkEntries[0]!.value);
+  return isObject(facts) && facts.version === 1 && Array.isArray(facts.members) &&
+    JSON.stringify(columns) === JSON.stringify([...index.columns, ROW_POSITION]) &&
+    JSON.stringify(facts.columns) === JSON.stringify(index.columns) &&
+    [index.rows, facts.rows, metaRows].every((count) => count === shardRows) &&
+    facts.members.length === shards.length &&
+    facts.members.every((member, i) => isObject(member) && member.sha256 === shards[i]!.sha256 &&
+      member.rows === shards[i]!.rowCount && member.byteSize === shards[i]!.byteSize);
 }
 
 async function openIndexShard(
@@ -222,20 +186,14 @@ async function openIndexShard(
 
 /** Find the candidate rows for one page. Throws when the index cannot be trusted or used. */
 async function locate({ index, answered }: Choice, options: RemoteReadOptions, telemetry = newReadTelemetry()) {
+  if (index.byteSize > 65536 && !index.footerSha256) {
+    throw new Error('ddk.key_index.v1 index over 64 KiB requires footerSha256');
+  }
   const { shard, session, opened, objectStore } = await openIndexShard(index, options, telemetry);
-  const coverage = coversFiles(opened.footer, index, options.shards);
-  if (!coverage.covered) {
+  if (!coversFiles(opened.footer, index, options.shards)) {
     telemetry.rangeRequests += session.rangeRequests;
     telemetry.bytesFetched += session.bytesFetched;
     throw new Error('the index was built for other files');
-  }
-  if (index.byteSize > 65536 && !index.footerSha256) {
-    if (!coverage.legacy) {
-      telemetry.rangeRequests += session.rangeRequests;
-      telemetry.bytesFetched += session.bytesFetched;
-      throw new Error('ddk.key_index.v1 index over 64 KiB requires footerSha256');
-    }
-    warnOnce(index, 'deprecated unsealed spicy_regs.key_index.v1 index > 64 KiB without footerSha256');
   }
 
   const offset = options.offset ?? 0;

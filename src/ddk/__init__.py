@@ -1,3 +1,3 @@
 """Data Design Kit: offline checks and explicitly selected integrations."""
 
-__version__ = "0.3.3"
+__version__ = "0.3.4"

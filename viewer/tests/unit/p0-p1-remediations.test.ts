@@ -595,7 +595,7 @@ pq.write_table(pa.table({'id': ['p', 'r'], 'pad': ['u' * 80000, 'v' * 80000]}), 
   assert.deepEqual(rBig.rows.map((r) => r.id), ['p', 'r']);
 });
 
-test('key-index requires footerSha256 above 64 KiB for ddk.key_index.v1, isolates duplicates, and keeps legacy fallback with warnOnce', async (t) => {
+test('key-index requires ddk.key_index.v1 and footerSha256 above 64 KiB, isolates duplicates, and rejects legacy fallback', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'ddk-p0-keyidx-seal-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   execFileSync(PYTHON_BIN, [
@@ -632,8 +632,10 @@ pq.write_table(idx_tbl.replace_schema_metadata({'ddk.key_index.v1': '{}', 'spicy
     ['legacy_large.parquet', legacyLarge],
     ['mixed_bad_ddk.parquet', mixedBadDdk],
   ]);
+  const fetched: string[] = [];
   t.mock.method(globalThis, 'fetch', async (input: string | URL, init: RequestInit = {}) => {
     const name = new URL(String(input)).pathname.slice(1);
+    fetched.push(name);
     const buf = byName.get(name)!;
     if (init.method === 'HEAD') return new Response(null, { headers: { etag: '"v1"', 'content-length': String(buf.length) } });
     const [, s, e] = /^bytes=(\d+)-(\d+)$/.exec(new Headers(init.headers).get('range')!)!.map(Number);
@@ -644,11 +646,11 @@ pq.write_table(idx_tbl.replace_schema_metadata({'ddk.key_index.v1': '{}', 'spicy
   });
 
   const shards = [{ url: 'https://seal.example.org/data.parquet', sha256: sha256(data), byteSize: data.length, rowCount: 400 }];
-  const warnings: any[] = [];
-  t.mock.method(console, 'warn', (_msg: string, details: unknown) => warnings.push(details));
+  t.mock.method(console, 'warn', () => {});
 
-  // 1. Unsealed > 64 KiB ddk.key_index.v1 index without footerSha256 falls back to scan cleanly.
+  // 1. Unsealed > 64 KiB ddk.key_index.v1 index without footerSha256 fails closed pre-fetch and falls back to scan cleanly.
   clearParquetFooterCache();
+  fetched.length = 0;
   const unsealedDdk = await queryRemoteRows({
     shards,
     keyIndexes: [{ dataset: 'd', columns: ['id'], url: 'https://seal.example.org/ddk_large.parquet', sha256: sha256(ddkLarge), byteSize: ddkLarge.length, rows: 400 }],
@@ -656,7 +658,9 @@ pq.write_table(idx_tbl.replace_schema_metadata({'ddk.key_index.v1': '{}', 'spicy
     limit: 5,
     timeoutMs: 3_000,
   });
+  assert.equal(fetched.includes('ddk_large.parquet'), false);
   assert.equal(unsealedDdk.telemetry.accessPath, 'scan');
+  assert.equal(unsealedDdk.telemetry.keyIndex!.rangeRequests, 0);
   assert.match(unsealedDdk.telemetry.keyIndex!.notUsed!, /footerSha256/);
   assert.equal(unsealedDdk.rows.length, 1);
 
@@ -674,18 +678,20 @@ pq.write_table(idx_tbl.replace_schema_metadata({'ddk.key_index.v1': '{}', 'spicy
   assert.equal(sealedDdk.telemetry.accessPath, 'key-index');
   assert.equal(sealedDdk.rows[0]!.id, 'k0042');
 
-  // 3. Unsealed > 64 KiB legacy spicy_regs.key_index.v1 still succeeds with warnOnce.
+  // 3. Sealed > 64 KiB legacy spicy_regs.key_index.v1 is rejected by footer inspection and falls back to scan cleanly.
   clearParquetFooterCache();
-  warnings.length = 0;
+  const legacyFlen = legacyLarge.readUInt32LE(legacyLarge.length - 8);
+  const legacyFooterSha = sha256(legacyLarge.subarray(legacyLarge.length - 8 - legacyFlen, legacyLarge.length - 8));
   const legacyRes = await queryRemoteRows({
     shards,
-    keyIndexes: [{ dataset: 'd', columns: ['id'], url: 'https://seal.example.org/legacy_large.parquet', sha256: sha256(legacyLarge), byteSize: legacyLarge.length, rows: 400 }],
+    keyIndexes: [{ dataset: 'd', columns: ['id'], url: 'https://seal.example.org/legacy_large.parquet', sha256: sha256(legacyLarge), footerSha256: legacyFooterSha, byteSize: legacyLarge.length, rows: 400 }],
     filters: [{ column: 'id', op: 'eq', value: 'k0042' }],
     limit: 5,
     timeoutMs: 3_000,
   });
-  assert.equal(legacyRes.telemetry.accessPath, 'key-index');
-  assert.ok(warnings.some((w) => /spicy_regs\.key_index\.v1/.test(String(w?.reason))));
+  assert.equal(legacyRes.telemetry.accessPath, 'scan');
+  assert.match(legacyRes.telemetry.keyIndex!.notUsed!, /other files/);
+  assert.equal(legacyRes.rows.length, 1);
 
   // 4. Invalid/empty ddk.key_index.v1 present alongside valid spicy_regs.key_index.v1 must NOT fall back to legacy!
   clearParquetFooterCache();
