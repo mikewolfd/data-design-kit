@@ -437,10 +437,94 @@ def _discovery(base, title, members, graph, ref):
     }
 
 
-def build_federation(profile, peers, *, derivation_candidate_sha256=None):
+_POLICY_FIELDS = (
+    "relationships",
+    "federatedImports",
+    "requiredDiscovery",
+    "parquetOrigins",
+    "deriveJoins",
+    "derivedConcepts",
+    "derivedAnchors",
+    "excludeDerived",
+    "example",
+)
+
+_FEDERATION_ASSET_REL_RE = re.compile(
+    r"current\.json"
+    r"|releases/[0-9a-f]{64}/federation\.json"
+    r"|objects/[0-9a-f]{64}/(?:"
+    r"record-graph\.json|routes\.sql|traverse\.sql|ontology-index\.json"
+    r"|ontology-concepts-[0-9]{3,}\.json|profile\.json)"
+)
+
+
+def is_federation_asset_key(prefix: str, key: str) -> bool:
+    """Return True iff key is an authorized federation asset path under prefix."""
+    if not isinstance(prefix, str) or not isinstance(key, str):
+        return False
+    if "//" in prefix or any(c in prefix for c in ("\\", "?", "#", "%")) or any(
+        ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in prefix
+    ):
+        return False
+    if any(c in key for c in ("\\", "?", "#", "%")) or any(
+        ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in key
+    ):
+        return False
+    clean_prefix = prefix.strip("/")
+    if clean_prefix:
+        if any(part in ("", ".", "..") for part in clean_prefix.split("/")):
+            return False
+        head = clean_prefix + "/"
+        if not key.startswith(head):
+            return False
+        rel = key[len(head):]
+    else:
+        if prefix not in ("", "/"):
+            return False
+        rel = key
+    return bool(_FEDERATION_ASSET_REL_RE.fullmatch(rel))
+
+
+def _canonical_profile(base, profile, specs):
+    """Build the canonical declarative policy profile without volatile member release pins."""
+    canonical = {
+        "id": base,
+        "title": profile["title"],
+        "catalogs": {
+            name: {
+                "id": spec["id"],
+                "title": spec["title"],
+                "current": spec["current"],
+            }
+            for name, spec in sorted(specs.items())
+        },
+    }
+    if "requiredDiscovery" in profile:
+        req = profile["requiredDiscovery"]
+        _require(
+            isinstance(req, list) and all(isinstance(k, str) and k in specs for k in req),
+            "Invalid requiredDiscovery registration list",
+        )
+    if "parquetOrigins" in profile:
+        origins = profile["parquetOrigins"]
+        _require(isinstance(origins, list), "parquetOrigins must be a list of HTTPS URLs")
+        for url in origins:
+            _https(url)
+    for field in _POLICY_FIELDS:
+        if field in profile:
+            canonical[field] = profile[field]
+    return canonical
+
+
+def build_federation(profile, peers, *, derivation_candidate_sha256=None, extra_exclude_derived=None):
     """Return the exact relative keys and bytes to stage. No data reads or network access."""
     try:
-        return _build(profile, peers, derivation_candidate_sha256=derivation_candidate_sha256)
+        return _build(
+            profile,
+            peers,
+            derivation_candidate_sha256=derivation_candidate_sha256,
+            extra_exclude_derived=extra_exclude_derived,
+        )
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError(f"Invalid federation profile or catalog: {exc}") from exc
 
@@ -469,14 +553,22 @@ def _catalog_index(specs, peers):
     return catalogs, members, index
 
 
-def _build(profile, peers, *, derivation_candidate_sha256=None):
+def _build(profile, peers, *, derivation_candidate_sha256=None, extra_exclude_derived=None):
     base = _https(profile["id"])
     _require(base.endswith("/") and isinstance(profile["title"], str) and profile["title"], "Need title and base URL ending in /")
     specs = profile["catalogs"]
     _require(peers and set(specs) == set(peers), "Supply exactly the federation's catalog registrations")
     catalogs, members, index = _catalog_index(specs, peers)
+    if extra_exclude_derived is not None:
+        _require(profile.get("deriveJoins") is True, "extra_exclude_derived requires deriveJoins=True")
+        _require(isinstance(extra_exclude_derived, list), "extra_exclude_derived must be a list")
+        base_excludes = profile.get("excludeDerived", [])
+        _require(isinstance(base_excludes, list), "excludeDerived must be a list")
+        graph_profile = {**profile, "excludeDerived": [*base_excludes, *extra_exclude_derived]}
+    else:
+        graph_profile = profile
     graph = _graph(
-        catalogs, members, index, profile.get("relationships", ()), profile.get("federatedImports"), profile=profile
+        catalogs, members, index, profile.get("relationships", ()), profile.get("federatedImports"), profile=graph_profile
     )
     files = {}
 
@@ -488,9 +580,11 @@ def _build(profile, peers, *, derivation_candidate_sha256=None):
 
     ref = asset("record-graph.json", _bytes(graph))
     ontology_ref = build_ontology_slices(catalogs, members, graph, asset)
+    profile_ref = asset("profile.json", _bytes(_canonical_profile(base, profile, specs)))
     federation = {
         **_discovery(base, profile["title"], members, graph, ref),
-        "schema_version": "ddk-federation-v1", "catalogs": members, "graph": ref, "ontology": ontology_ref,
+        "schema_version": "ddk-federation-v1", "catalogs": members, "graph": ref,
+        "ontology": ontology_ref, "profile": profile_ref,
         "usage": "Verify SHA-256 before use. Each member url pins a catalog release. current is for discovery only. "
                  "The graph indexes disclosed top-level equality joins over public Parquet in those releases. "
                  "Nodes marked live_external have mutable bytes. Run DuckDB locally with httpfs. "

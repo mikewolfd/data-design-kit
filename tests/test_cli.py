@@ -410,3 +410,35 @@ def test_cli_full_qualification_on_unbuilt_map_yields_incomplete(tmp_path):
     assert report["decision"] == "incomplete"
     assert any(c.get("group") == "catalog.qualification" and c.get("status") == "not_run" for c in report["checks"])
 
+
+@pytest.mark.parametrize(
+    "extra_args",
+    [
+        ("--refresh",),
+        ("--federation-url", "https://data.example.org/federation/current.json"),
+        ("--federation-url", ""),
+        ("--refresh", "--federation-url", ""),
+        ("--refresh", "--federation-url", "https://data.example.org/federation/current.json", "--fallback-profile", ""),
+        ("--refresh", "--federation-url", "https://data.example.org/federation/current.json", "--allow-origin", ""),
+        ("--refresh", "--federation-url", "https://data.example.org/federation/current.json", "--profile", "p.json"),
+        ("--refresh", "--federation-url", "https://data.example.org/federation/current.json", "--profile", ""),
+        ("--refresh", "--federation-url", "https://data.example.org/federation/current.json", "--peer-catalog", "a=d"),
+        ("--refresh", "--profile", ""),
+        ("--profile", "", "--peer-catalog", "a=d"),
+        ("refresh", ""),
+        ("", "--peer-catalog", "a=d"),
+        ("refresh", "p.json", "--fallback-profile", "f.json"),
+        ("refresh", "p.json", "--fallback-profile", ""),
+        ("refresh", "p.json", "--allow-origin", "https://data.example.org"),
+        ("p.json", "--profile", "p2.json", "--peer-catalog", "a=d"),
+    ],
+)
+def test_federation_cli_usage_errors_return_64(tmp_path, extra_args):
+    out = tmp_path / "out"
+    res = invoke("federation", *extra_args, "--output", out)
+    assert res.returncode == 64, res.stdout
+    report = json.loads(res.stdout)
+    assert report["decision"] == "error"
+    assert report["operationalErrors"][0]["code"] == "CLI-USAGE"
+    assert not out.exists()
+

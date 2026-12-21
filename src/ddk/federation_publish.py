@@ -5,7 +5,12 @@ from urllib.parse import urlsplit
 
 from .catalog_access import CatalogError
 from .documents import parse_json
-from .federation import _https, _require, build_federation
+from .federation import (
+    _https,
+    _require,
+    build_federation,
+    is_federation_asset_key as is_federation_asset_key,
+)
 from .platform import ObjectStoragePort
 from .publication import (POINTER_SCHEMA_VERSION, ExpectedPointer, _canonical_json_bytes,
                           _check_live_pointer_cas, federation_link)

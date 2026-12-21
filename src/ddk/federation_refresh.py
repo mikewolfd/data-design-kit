@@ -5,7 +5,7 @@ from hashlib import sha256
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 from urllib.request import Request, build_opener
 
 from .catalog_delivery import OUTPUT_SET
@@ -95,6 +95,186 @@ def _joins(graph):
     return {e["id"]: (endpoint(e["source"]), endpoint(e["target"]), e["nulls"]) for e in graph["edges"]}
 
 
+def _parse_https_origin(value, label="origin"):
+    _require(isinstance(value, str), f"Expected an HTTPS origin string for {label}")
+    _https(value)
+    parsed = urlsplit(value)
+    _require(
+        parsed.scheme == "https"
+        and bool(parsed.hostname)
+        and parsed.path == ""
+        and not parsed.query
+        and not parsed.fragment
+        and "@" not in parsed.netloc
+        and not parsed.netloc.endswith(":"),
+        f"Expected an HTTPS origin (https://<host>[:port]) for {label}: {value!r}",
+    )
+    host = parsed.hostname.lower()
+    if ":" in host:
+        host = f"[{host}]"
+    port = parsed.port
+    return f"https://{host}" if port in (None, 443) else f"https://{host}:{port}"
+
+
+def _url_origin(url):
+    _https(url)
+    parsed = urlsplit(url)
+    host = parsed.hostname.lower()
+    if ":" in host:
+        host = f"[{host}]"
+    port = parsed.port
+    return f"https://{host}" if port in (None, 443) else f"https://{host}:{port}"
+
+
+def load_published_profile(federation_url, *, fetch=read_public, allowed_origins=None, fallback_profile=None):
+    """Load and verify the reviewed declarative federation profile from a published release."""
+    try:
+        profile, _, _, _ = _load_published_profile_state(
+            federation_url,
+            fetch=fetch,
+            allowed_origins=allowed_origins,
+            fallback_profile=fallback_profile,
+        )
+        return profile
+    except (KeyError, TypeError, AttributeError, IndexError) as exc:
+        raise ValueError(f"Invalid published federation profile: {exc}") from exc
+
+
+def _load_published_profile_state(federation_url, *, fetch=read_public, allowed_origins=None, fallback_profile=None):
+    allowed = None
+    if allowed_origins is not None:
+        _require(
+            not isinstance(allowed_origins, (str, bytes, bytearray, Mapping))
+            and isinstance(allowed_origins, Iterable),
+            "allowed_origins must be a non-empty collection of HTTPS origins, not a string or bytes",
+        )
+        raw_origins = list(allowed_origins)
+        _require(bool(raw_origins), "allowed_origins must be a non-empty collection of HTTPS origins")
+        allowed = {_parse_https_origin(item, "allowed_origins") for item in raw_origins}
+
+    _https(federation_url)
+    _require(
+        federation_url.endswith("/current.json"),
+        f"Expected a federation pointer URL ending in /current.json: {federation_url}",
+    )
+    base = federation_url.removesuffix("current.json")
+    if allowed is not None:
+        base_origin = _url_origin(base)
+        _require(base_origin in allowed, f"Federation origin not in allowed_origins: {base_origin}")
+
+    prior = fetch(federation_url)
+    previous, old_graph = _previous(base, prior, fetch)
+    prev_catalogs = previous["catalogs"]
+    _require(isinstance(prev_catalogs, dict) and bool(prev_catalogs), "Invalid predecessor catalogs")
+
+    if "profile" in previous:
+        prof_ref = previous["profile"]
+        _require(isinstance(prof_ref, dict), "Invalid predecessor profile pin")
+        digest = prof_ref.get("sha256")
+        _require(
+            isinstance(digest, str)
+            and bool(re.fullmatch("[0-9a-f]{64}", digest))
+            and type(prof_ref.get("size")) is int
+            and prof_ref["size"] > 0
+            and prof_ref.get("url") == base + f"objects/{digest}/profile.json",
+            "Invalid predecessor profile pin",
+        )
+        profile = parse_json(_pinned(fetch, prof_ref["url"], prof_ref))
+        _require(isinstance(profile, dict), "Invalid published federation profile")
+        _require(profile.get("id") == base, "Published federation profile id mismatch")
+        _require(
+            isinstance(profile.get("title"), str) and bool(profile["title"]),
+            "Invalid published federation profile title",
+        )
+        specs = profile.get("catalogs")
+        _require(isinstance(specs, dict) and bool(specs), "Invalid published federation profile catalogs")
+        for name, member in prev_catalogs.items():
+            spec = specs.get(name)
+            _require(
+                isinstance(spec, dict)
+                and set(spec) == {"id", "title", "current"}
+                and isinstance(spec["title"], str)
+                and all(spec[k] == member[k] for k in ("id", "current")),
+                f"Removed or redirected registration {name}",
+            )
+            _require(_https(spec["current"]).endswith("/current.json"), f"Invalid catalog pointer URL for {name}")
+        _require(
+            set(specs) == set(prev_catalogs),
+            f"Published profile catalog set differs from release: {sorted(set(specs) ^ set(prev_catalogs))}",
+        )
+    else:
+        _require(
+            fallback_profile is not None,
+            "Published federation release lacks a pinned profile; supply fallback_profile or --profile",
+        )
+        _require(isinstance(fallback_profile, dict), "Invalid fallback_profile")
+        _require(fallback_profile.get("id") == base, "Fallback federation profile id mismatch")
+        specs = fallback_profile.get("catalogs")
+        _require(isinstance(specs, dict) and bool(specs), "Invalid fallback_profile catalogs")
+        for name, member in prev_catalogs.items():
+            spec = specs.get(name)
+            _require(
+                isinstance(spec, dict)
+                and all(spec.get(k) == member.get(k) for k in ("id", "current")),
+                f"Removed or redirected registration {name}",
+            )
+        for name, spec in specs.items():
+            _require(
+                isinstance(spec, dict)
+                and isinstance(spec.get("current"), str)
+                and _https(spec["current"]).endswith("/current.json"),
+                f"Invalid catalog pointer URL for {name}",
+            )
+        profile = fallback_profile
+
+    if "parquetOrigins" in profile:
+        parquet_origins = profile["parquetOrigins"]
+        _require(isinstance(parquet_origins, list), "parquetOrigins must be a list of HTTPS URLs")
+        for url in parquet_origins:
+            pq_origin = _url_origin(url)
+            if allowed is not None:
+                _require(pq_origin in allowed, f"Parquet origin not in allowed_origins: {pq_origin}")
+
+    if allowed is not None:
+        for name, spec in profile["catalogs"].items():
+            cat_origin = _url_origin(spec["current"])
+            _require(cat_origin in allowed, f"Catalog {name} origin not in allowed_origins: {cat_origin}")
+
+    return profile, prior, previous, old_graph
+
+
+def refresh_published_federation(
+    federation_url,
+    output,
+    *,
+    fetch=read_public,
+    storage=None,
+    public_files=None,
+    allowed_origins=None,
+    fallback_profile=None,
+    allow_removed_joins: set[str] | None = None,
+):
+    """Discover the reviewed profile from a published federation release and refresh it."""
+    try:
+        profile, prior, previous, old_graph = _load_published_profile_state(
+            federation_url,
+            fetch=fetch,
+            allowed_origins=allowed_origins,
+            fallback_profile=fallback_profile,
+        )
+        return _refresh(
+            profile,
+            output,
+            fetch,
+            storage,
+            public_files,
+            allow_removed_joins,
+            predecessor=(prior, previous, old_graph),
+        )
+    except (KeyError, TypeError, AttributeError, IndexError) as exc:
+        raise ValueError(f"Invalid federation input: {exc}") from exc
+
+
 def refresh_federation(profile, output, *, fetch=read_public, storage=None, public_files=None,
                        allow_removed_joins: set[str] | None = None):
     """Dry run unless an explicit storage adapter is supplied. Only refresh an existing selection."""
@@ -104,7 +284,7 @@ def refresh_federation(profile, output, *, fetch=read_public, storage=None, publ
         raise ValueError(f"Invalid federation input: {exc}") from exc
 
 
-def _refresh(profile, output, fetch, storage, public_files, allow_removed_joins=None):
+def _refresh(profile, output, fetch, storage, public_files, allow_removed_joins=None, predecessor=None):
     from .federation_probe import probe_records
     from .indexed_view import PublicFiles
 
@@ -114,8 +294,11 @@ def _refresh(profile, output, fetch, storage, public_files, allow_removed_joins=
     _require(not Path(output).exists(), "Choose a new federation output directory")
     base = _https(profile["id"])
     current = base + "current.json"
-    prior = fetch(current)
-    previous, old_graph = _previous(base, prior, fetch)
+    if predecessor is None:
+        prior = fetch(current)
+        previous, old_graph = _previous(base, prior, fetch)
+    else:
+        prior, previous, old_graph = predecessor
     specs = profile["catalogs"]
     for name, member in previous["catalogs"].items():
         _require(name in specs and all(specs[name][k] == member[k] for k in ("id", "current")),
@@ -222,16 +405,14 @@ def _refresh(profile, output, fetch, storage, public_files, allow_removed_joins=
                         e for e in graph["edges"] if e.get("origin") == "derived" and e["id"] not in old_joins
                     ]
                     if extra_derived:
-                        skip_pinned = {
-                            **pinned,
-                            "excludeDerived": [
-                                *pinned.get("excludeDerived", ()),
-                                *_pair_exclusions_for(extra_derived, graph),
-                            ],
-                        }
-                        skip_files = build_federation(skip_pinned, peers, derivation_candidate_sha256=cand_sha)
+                        skip_excludes = _pair_exclusions_for(extra_derived, graph)
+                        skip_files = build_federation(
+                            pinned,
+                            peers,
+                            derivation_candidate_sha256=cand_sha,
+                            extra_exclude_derived=skip_excludes,
+                        )
                         if skip_files["current.json"] == prior:
-                            pinned = skip_pinned
                             files = skip_files
                             candidate = parse_json(files["current.json"])
                             graph = parse_json(next(v for k, v in files.items() if k.endswith("/record-graph.json")))
@@ -243,11 +424,13 @@ def _refresh(profile, output, fetch, storage, public_files, allow_removed_joins=
         if records and records.get("droppedDerived"):
             edges_by_id = {e["id"]: e for e in graph["edges"]}
             dropped_edges = [edges_by_id[iri] for iri in sorted(records["droppedDerived"]) if iri in edges_by_id]
-            pinned = {
-                **pinned,
-                "excludeDerived": [*pinned.get("excludeDerived", ()), *_pair_exclusions_for(dropped_edges, graph)],
-            }
-            files = build_federation(pinned, peers, derivation_candidate_sha256=cand_sha)
+            dropped_excludes = _pair_exclusions_for(dropped_edges, graph)
+            files = build_federation(
+                pinned,
+                peers,
+                derivation_candidate_sha256=cand_sha,
+                extra_exclude_derived=dropped_excludes,
+            )
             candidate = parse_json(files["current.json"])
             graph = parse_json(next(v for k, v in files.items() if k.endswith("/record-graph.json")))
             joins = _joins(graph)

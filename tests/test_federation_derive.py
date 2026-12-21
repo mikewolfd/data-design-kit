@@ -11,7 +11,10 @@ import pytest
 from ddk.federation import build_federation
 from ddk.federation_derive import derive_cross_catalog_joins, derived_edge_id, parse_derivation_config
 from ddk.federation_publish import publish_federation
-from ddk.federation_refresh import refresh_federation as _refresh_federation
+from ddk.federation_refresh import (
+    refresh_federation as _refresh_federation,
+    refresh_published_federation as _refresh_published_federation,
+)
 from ddk.indexed_join import resolve_joins
 from ddk.platform import LocalFilesystemStorageAdapter, R2S3StorageAdapter
 from ddk.publication import (
@@ -640,6 +643,12 @@ def test_probe_and_refresh_prune_zero_overlap_blanks_type_mismatch_and_skip_unch
         assert not url.endswith(".parquet"), f"Unexpected Parquet read on unchanged refresh: {url}"
         return fetch(url)
 
+    # Published profile.json must retain ONLY the reviewed policy (never ephemeral probe-dropped excludeDerived).
+    prof_ref = manifest["profile"]
+    published_prof = json.loads((out / prof_ref["url"].removeprefix(base_profile["id"])).read_bytes())
+    assert published_prof["deriveJoins"] is True
+    assert "excludeDerived" not in published_prof
+
     with serve(no_parquet) as public_files:
         second = _refresh_federation(
             derived_profile, tmp_path / "refresh-again", fetch=no_parquet, storage=store, public_files=public_files
@@ -647,6 +656,15 @@ def test_probe_and_refresh_prune_zero_overlap_blanks_type_mismatch_and_skip_unch
     assert second["status"] == "unchanged"
     assert second["records"] is None
     assert second["joins"] == 1
+
+    # ddk-ccmp: refresh_published_federation(URL) after probe-dropped edges MUST also return unchanged with ZERO Parquet reads!
+    with serve(no_parquet) as public_files:
+        second_pub = _refresh_published_federation(
+            URL, tmp_path / "refresh-pub-again", fetch=no_parquet, storage=store, public_files=public_files
+        )
+    assert second_pub["status"] == "unchanged"
+    assert second_pub["records"] is None
+    assert second_pub["joins"] == 1
 
     # P1-3: Pre-probe fast-fail monotonicity rejects already-missing derived join BEFORE any Parquet read!
     with serve(no_parquet) as public_files:
@@ -659,7 +677,8 @@ def test_probe_and_refresh_prune_zero_overlap_blanks_type_mismatch_and_skip_unch
                 public_files=public_files,
             )
 
-    # When a member catalog publishes a NEW release where `disjoint` now overlaps, refresh DOES re-probe and admits it!
+    # When a member catalog publishes a NEW release where `disjoint` now overlaps, refresh_published_federation
+    # DOES re-probe and admits it automatically (proving probe-dropped edges were NOT frozen into profile.json!).
     members2, _peers2, _ = _build_two_catalog_store(
         tmp_path,
         rows_a={"code": ["EPA", "FDA", "SEC"]},
@@ -669,8 +688,8 @@ def test_probe_and_refresh_prune_zero_overlap_blanks_type_mismatch_and_skip_unch
         subdir="run2",
     )
     with serve(fetch) as public_files:
-        updated = _refresh_federation(
-            {**derived_profile, "catalogs": members2},
+        updated = _refresh_published_federation(
+            URL,
             tmp_path / "refresh-v2",
             fetch=fetch,
             storage=store,
@@ -679,6 +698,19 @@ def test_probe_and_refresh_prune_zero_overlap_blanks_type_mismatch_and_skip_unch
     assert updated["status"] == "published"
     assert updated["joins"] == 2
     assert set(updated["records"]["bidirectional"]) == {keep_id, drop_disjoint}
+
+    # Immediate rerun after admitting the new derived edge is again unchanged with ZERO Parquet reads.
+    with serve(no_parquet) as public_files:
+        steady_v2 = _refresh_published_federation(
+            URL,
+            tmp_path / "refresh-v2-again",
+            fetch=no_parquet,
+            storage=store,
+            public_files=public_files,
+        )
+    assert steady_v2["status"] == "unchanged"
+    assert steady_v2["records"] is None
+    assert steady_v2["joins"] == 2
 
     # Reviewed removal via allow_removed_joins works cleanly.
     with serve(fetch) as public_files:
