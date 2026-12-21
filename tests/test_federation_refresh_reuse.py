@@ -52,6 +52,7 @@ def _publish_catalog(
     *,
     concepts=(),
     identities=(),
+    relationships=(),
     federation_url=None,
 ):
     """Publish a real public DDK catalog. Each table item is (table_name, rows_dict, options_dict)."""
@@ -147,13 +148,15 @@ def _publish_catalog(
         federation_url=federation_url,
     )
 
-    if concepts or identities or override_logical_types or override_rep_pins:
+    if concepts or identities or relationships or override_logical_types or override_rep_pins:
         cat_path = root / "catalog.ddk.json"
         cat_doc = json.loads(cat_path.read_bytes())
         if concepts:
             cat_doc["concepts"] = list(concepts)
         if identities:
             cat_doc["identities"] = list(identities)
+        if relationships:
+            cat_doc["relationships"] = list(relationships)
         if override_logical_types:
             defs = cat_doc.get("extensions", {}).get("urn:ddk:catalog:assembly", {}).get("datasetDefinitions", {})
             for tbl_name, field_types in override_logical_types.items():
@@ -341,6 +344,8 @@ def test_refresh_skips_unchanged_links_and_chains_checks_across_updates(tmp_path
     assert r2["records"]["exampleReused"] is True
     assert r2["records"]["links"]["urn:test:aw"] == r1["records"]["links"]["urn:test:aw"]
     assert r2["records"]["links"]["urn:test:wc"] == r1["records"]["links"]["urn:test:wc"]
+    assert isinstance(r2["records"]["links"]["urn:test:aw"]["sourceOverlap"], float)
+    assert isinstance(r2["records"]["links"]["urn:test:aw"]["targetOverlap"], float)
     assert r2["records"]["links"]["urn:test:cv"] == {
         "sourceKeys": 2,
         "targetKeys": 3,
@@ -382,7 +387,7 @@ def test_refresh_skips_unchanged_links_and_chains_checks_across_updates(tmp_path
     assert r2b["records"]["reads"] == {"files": 0, "repeatedFiles": 0, "keyColumnBytes": 0, "requests": 0, "bytesFetched": 0}
     assert reqs2b == []
 
-    # Now `authors` itself changes (v2); chain prior_checks from run2b -> `urn:test:wc` and `urn:test:cv` remain reused!
+    # Now `authors` itself changes (v2); chain prior_checks from run2b/checks.json on disk -> `urn:test:wc` and `urn:test:cv` (0.666667) remain reused as float!
     _publish_catalog(
         store,
         tmp_path / "authors-v2",
@@ -395,13 +400,15 @@ def test_refresh_skips_unchanged_links_and_chains_checks_across_updates(tmp_path
     out3 = tmp_path / "run3"
     with serve(fetch) as files3:
         r3 = _refresh_published_federation(
-            URL, out3, fetch=fetch, storage=store, public_files=files3, prior_checks=r2b
+            URL, out3, fetch=fetch, storage=store, public_files=files3, prior_checks=out2b / "checks.json"
         )
         reqs3 = list(files3.requests)
     assert r3["status"] == "published"
     assert r3["reusedCount"] == 2 and r3["probedCount"] == 1
     assert r3["records"]["reusedLinks"] == ["urn:test:cv", "urn:test:wc"]
     assert r3["records"]["probedLinks"] == ["urn:test:aw"]
+    assert r3["records"]["links"]["urn:test:cv"] == r2["records"]["links"]["urn:test:cv"]
+    assert isinstance(r3["records"]["links"]["urn:test:cv"]["targetOverlap"], float)
     assert r3["records"]["exampleReused"] is False
     assert [r for r in reqs3 if r["path"] in ("/citations/v1.parquet", "/venues/v2.parquet")] == []
     assert any(r["path"] == "/authors/v2.parquet" and r["method"] == "GET" for r in reqs3)
@@ -515,17 +522,76 @@ def test_invalidation_triggers_fresh_probe_and_security_guards_hold(tmp_path):
         )
     assert after_unchanged["reusedCount"] == 0 and after_unchanged["probedCount"] == 3
 
-    # 4. Different federationId -> never reuses.
-    other_fed = {**r1, "federationId": "https://other.example.org/federation/"}
+    # 4. Omitted, None, or different federationId, and malformed release/prior digests -> never reuse.
+    omitted_fed = {k: v for k, v in r1.items() if k != "federationId"}
+    for idx, bad_outer in enumerate((
+        omitted_fed,
+        {**r1, "federationId": None},
+        {**r1, "federationId": "https://other.example.org/federation/"},
+        {k: v for k, v in r1.items() if k != "release"},
+        {**r1, "release": "not-a-sha256"},
+        {**r1, "prior": "not-a-sha256"},
+    )):
+        with serve(fetch) as files:
+            res = _refresh_federation(
+                {**profile, "title": f"Bad outer {idx}"},
+                tmp_path / f"bad-outer-{idx}",
+                fetch=fetch,
+                public_files=files,
+                prior_checks=bad_outer,
+            )
+        assert res["reusedCount"] == 0 and res["probedCount"] == 3
+
+    # 4b. Tampered metric fields or live=True on a pinned link fail closed and trigger fresh probe of that link.
+    tamper_cases = [
+        {"sharedKeys": 0},
+        {"sharedKeys": 99},
+        {"sharedKeys": 1.0},
+        {"sharedKeys": True},
+        {"sourceKeys": -1},
+        {"sourceOverlap": 1.5},
+        {"sourceOverlap": True},
+        {"targetOverlap": float("nan")},
+    ]
+    for idx, patch in enumerate(tamper_cases):
+        tampered = deepcopy(r1)
+        tampered["records"]["links"]["urn:test:aw"].update(patch)
+        with serve(fetch) as files:
+            res = _refresh_federation(
+                {**profile, "title": f"Tampered stats {idx}"},
+                tmp_path / f"tamper-stat-{idx}",
+                fetch=fetch,
+                public_files=files,
+                prior_checks=tampered,
+            )
+        assert res["records"]["reusedLinks"] == ["urn:test:cv", "urn:test:wc"]
+        assert res["records"]["probedLinks"] == ["urn:test:aw"]
+
+    missing_stat_key = deepcopy(r1)
+    del missing_stat_key["records"]["links"]["urn:test:aw"]["targetOverlap"]
     with serve(fetch) as files:
         res = _refresh_federation(
-            {**profile, "title": "Other fed"},
-            tmp_path / "other-fed",
+            {**profile, "title": "Missing stat key"},
+            tmp_path / "missing-stat-key",
             fetch=fetch,
             public_files=files,
-            prior_checks=other_fed,
+            prior_checks=missing_stat_key,
         )
-    assert res["reusedCount"] == 0 and res["probedCount"] == 3
+    assert res["records"]["reusedLinks"] == ["urn:test:cv", "urn:test:wc"]
+    assert res["records"]["probedLinks"] == ["urn:test:aw"]
+
+    tampered_live_flag = deepcopy(r1)
+    tampered_live_flag["records"]["linkChecks"]["urn:test:aw"]["live"] = True
+    with serve(fetch) as files:
+        res = _refresh_federation(
+            {**profile, "title": "Tampered live flag"},
+            tmp_path / "tamper-live-flag",
+            fetch=fetch,
+            public_files=files,
+            prior_checks=tampered_live_flag,
+        )
+    assert res["records"]["reusedLinks"] == ["urn:test:cv", "urn:test:wc"]
+    assert res["records"]["probedLinks"] == ["urn:test:aw"]
 
     # 5. Missing prior check entry for a newly added link -> probes ONLY the new link.
     profile_plus = {
@@ -955,3 +1021,171 @@ def test_cli_prior_checks_flag_and_validation(tmp_path, monkeypatch, capsys):
     assert main(["federation", "--refresh", "--federation-url", URL, "--prior-checks", str(tmp_path / "missing.json"), "--output", str(tmp_path / "bad2"), "--format", "json"]) != 0
     err2 = json.loads(capsys.readouterr().out)
     assert err2["decision"] == "error"
+
+    bad_json = tmp_path / "bad.json"
+    bad_json.write_text("{not valid json")
+    assert main(["federation", "--refresh", "--federation-url", URL, "--prior-checks", str(bad_json), "--output", str(tmp_path / "bad3"), "--format", "json"]) != 0
+    err3 = json.loads(capsys.readouterr().out)
+    assert err3["decision"] == "error"
+    assert "Invalid prior checks file" in err3["operationalErrors"][0]["message"]
+
+
+def test_old_graph_fingerprint_mismatch_and_multihop_example_intermediate_invalidation(tmp_path):
+    store = LocalFilesystemStorageAdapter(tmp_path / "store")
+    pa_bytes = _parquet_bytes({"code": ["A", "B"]})
+    pw_bytes = _parquet_bytes({"code": ["A", "C"]})
+    pd_bytes = _parquet_bytes({"detail_id": ["A"], "label": ["D1"]})
+    store.put_bytes("a.parquet", pa_bytes)
+    store.put_bytes("w.parquet", pw_bytes)
+    store.put_bytes("d.parquet", pd_bytes)
+
+    def fetch(url):
+        return store.get_bytes(url.removeprefix(BASE))
+
+    graph = {
+        "nodes": [
+            {"catalogId": "authors", "alias": "authors", "location": BASE + "a.parquet", "byteSize": len(pa_bytes), "sha256": sha256(pa_bytes).hexdigest()},
+            {"catalogId": "works", "alias": "works", "location": BASE + "w.parquet", "byteSize": len(pw_bytes), "sha256": sha256(pw_bytes).hexdigest()},
+        ],
+        "edges": [{
+            "id": "urn:test:aw",
+            "origin": "federation",
+            "nulls": "skip",
+            "source": {"node": 0, "fields": ["code"]},
+            "target": {"node": 1, "fields": ["code"]},
+        }],
+    }
+    fed_id = BASE + "federation/"
+    profile_min = {"id": fed_id, "catalogs": {"authors": {"current": BASE + "a/current.json"}, "works": {"current": BASE + "w/current.json"}}}
+    with serve(fetch) as files:
+        r_probe = probe.probe_records(graph, profile_min, files)
+    outer_receipt = {
+        "checkVersion": probe.CHECK_VERSION,
+        "federationId": fed_id,
+        "prior": "a" * 64,
+        "release": "b" * 64,
+        "records": r_probe,
+    }
+    # When prior_checks["release"] == prior_release_id and old_graph disagrees on endpoint pins, reuse is refused!
+    mismatched_old_graph = deepcopy(graph)
+    mismatched_old_graph["nodes"][0]["sha256"] = "0" * 64
+    with serve(fetch) as files:
+        r_mismatch = probe.probe_records(
+            graph,
+            profile_min,
+            files,
+            prior_checks=outer_receipt,
+            old_graph=mismatched_old_graph,
+            prior_release_id="b" * 64,
+            federation_id=fed_id,
+        )
+        assert len(files.requests) > 0
+    assert r_mismatch["reusedCount"] == 0 and r_mismatch["probedCount"] == 1
+
+    # Multi-hop example with an intermediate intra-catalog (`origin == "catalog"`) edge:
+    # authors -(urn:test:aw, federation)-> works -(urn:test:wdetail, catalog)-> works-detail.
+    mem_authors = _publish_catalog(
+        store,
+        tmp_path / "mh-authors-v1",
+        "authors",
+        [("authors", {"code": ["A", "B"]}, {"remote_key": "mh/authors-v1.parquet"})],
+    )
+    works_rel = [{
+        "id": "urn:test:wdetail",
+        "match": "equal",
+        "cardinality": "one_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "meaning": "Work detail",
+        "nulls": "skip",
+        "source": {"dataset": "works", "paths": [[{"field": "code"}]]},
+        "target": {"dataset": "works-detail", "paths": [[{"field": "detail_id"}]]},
+    }]
+    mem_works = _publish_catalog(
+        store,
+        tmp_path / "mh-works-v1",
+        "works",
+        [
+            ("works", {"code": ["A", "C"]}, {"remote_key": "mh/works-v1.parquet"}),
+            ("works-detail", {"detail_id": ["A"], "label": ["D1"]}, {"remote_key": "mh/detail-v1.parquet"}),
+        ],
+        relationships=works_rel,
+    )
+    mh_profile = {
+        "id": fed_id,
+        "title": "Multi-hop Example Fed",
+        "catalogs": {"authors": mem_authors, "works": mem_works},
+        "relationships": [{
+            "id": "urn:test:aw",
+            "source": {"catalog": "authors", "dataset": "authors", "fields": ["code"]},
+            "target": {"catalog": "works", "dataset": "works", "fields": ["code"]},
+        }],
+        "example": {
+            "description": "Author to works-detail via intra-catalog join",
+            "start": "A",
+            "end": "A",
+            "path": [
+                {"id": "urn:test:aw", "direction": "forward"},
+                {"id": "urn:test:wdetail", "direction": "forward"},
+            ],
+        },
+    }
+    publish_federation(
+        {**mh_profile, "title": "Multi-hop Example Init"},
+        {"authors": tmp_path / "mh-authors-v1", "works": tmp_path / "mh-works-v1"},
+        storage=store,
+        expected_pointer=ExpectedPointer.absent(),
+        read_public=fetch,
+    )
+    mh_out1 = tmp_path / "mh-run1"
+    with serve(fetch) as files:
+        mh_r1 = _refresh_federation(mh_profile, mh_out1, fetch=fetch, storage=store, public_files=files)
+    assert mh_r1["reusedCount"] == 0 and mh_r1["probedCount"] == 1
+    assert mh_r1["records"]["exampleHops"] == 2 and mh_r1["records"]["exampleReused"] is False
+
+    # Update ONLY works-detail (keeping works-v1.parquet and authors-v1.parquet identical!) so ONLY the intra-catalog hop changes:
+    # urn:test:aw is STILL reused, while example re-runs and fails on missing seed in updated works-detail!
+    _publish_catalog(
+        store,
+        tmp_path / "mh-works-v2",
+        "works",
+        [
+            ("works", {"code": ["A", "C"]}, {"remote_key": "mh/works-v1.parquet", "reuse_existing_bytes": True}),
+            ("works-detail", {"detail_id": ["Z"], "label": ["D2"]}, {"remote_key": "mh/detail-v2.parquet"}),
+        ],
+        relationships=works_rel,
+    )
+    with serve(fetch) as files:
+        with pytest.raises(ValueError, match="No example records from start"):
+            _refresh_published_federation(URL, tmp_path / "mh-fail", fetch=fetch, public_files=files, prior_checks=mh_out1)
+
+    # Restore matching works-detail as live_external: urn:test:aw (pinned <-> pinned) STILL reuses, while example ALWAYS re-runs!
+    _publish_catalog(
+        store,
+        tmp_path / "mh-works-v3-live",
+        "works",
+        [
+            ("works", {"code": ["A", "C"]}, {"remote_key": "mh/works-v1.parquet", "reuse_existing_bytes": True}),
+            ("works-detail", {"detail_id": ["A"], "label": ["D3"]}, {"remote_key": "mh/detail-live.parquet", "live": True}),
+        ],
+        relationships=works_rel,
+    )
+    mh_out2 = tmp_path / "mh-run2"
+    with serve(fetch) as files:
+        mh_r2 = _refresh_published_federation(URL, mh_out2, fetch=fetch, storage=store, public_files=files, prior_checks=mh_out1)
+    assert mh_r2["reusedCount"] == 1 and mh_r2["probedCount"] == 0
+    assert mh_r2["records"]["reusedLinks"] == ["urn:test:aw"]
+    assert mh_r2["records"]["exampleReused"] is False
+    assert list(mh_r2["records"]["liveObservations"]) == [BASE + "mh/detail-live.parquet"]
+
+    # Mutate live_external works-detail in place and trigger a non-identical candidate -> urn:test:aw stays reused, example re-runs and fails!
+    store.put_bytes("mh/detail-live.parquet", _parquet_bytes({"detail_id": ["Z"], "label": ["gone"]}))
+    with serve(fetch) as files:
+        with pytest.raises(ValueError, match="No example records from start"):
+            _refresh_federation(
+                {**mh_profile, "title": "Live example updated"},
+                tmp_path / "mh-live-fail",
+                fetch=fetch,
+                public_files=files,
+                prior_checks=mh_out2,
+            )

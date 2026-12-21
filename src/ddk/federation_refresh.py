@@ -9,7 +9,7 @@ from urllib.parse import urljoin, urlsplit
 from urllib.request import Request, build_opener
 
 from .catalog_delivery import OUTPUT_SET
-from .documents import parse_json
+from .documents import DocumentError, ResourceLimit, parse_json, read_json
 from .federation import _bytes, _https, _require, build_federation, write_federation
 from .federation_publish import _key, _publish_files, _verify
 from .publication import ExpectedPointer, POINTER_SCHEMA_VERSION, _NoRedirectHttpHandler, _safe_rel_path
@@ -251,7 +251,10 @@ def _load_prior_checks(prior_checks):
         if path.is_dir():
             path = path / "checks.json"
         _require(path.is_file(), f"Prior checks file not found: {path}")
-        loaded = parse_json(path.read_bytes())
+        try:
+            loaded = read_json(path).value
+        except (OSError, DocumentError, ResourceLimit) as exc:
+            raise ValueError(f"Invalid prior checks file {path}: {exc}") from exc
         _require(isinstance(loaded, Mapping), "Invalid prior checks document")
         return loaded
     _require(isinstance(prior_checks, Mapping), "prior_checks must be a mapping or path to checks.json")

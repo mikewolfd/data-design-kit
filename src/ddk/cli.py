@@ -155,7 +155,7 @@ def _parser():
     federation.add_argument("--fallback-profile", help="Fallback federation profile JSON for legacy releases without a pinned profile")
     federation.add_argument(
         "--prior-checks",
-        help="Path to a prior checks.json receipt to reuse unchanged link checks during --refresh",
+        help="Path to the latest prior checks.json receipt (or output directory) with status != 'unchanged' (non-null records) to reuse unchanged link checks during --refresh",
     )
     federation.add_argument(
         "--allow-origin",
@@ -671,13 +671,7 @@ def main(argv=None):
                 if has_pos_profile and has_profile_flag:
                     raise UsageError("Specify profile either positionally or with --profile, not both")
                 profile_path = args.profile_flag if has_profile_flag else pos_profile
-                if has_prior_checks:
-                    prior_path = Path(args.prior_checks)
-                    if prior_path.is_dir():
-                        prior_path = prior_path / "checks.json"
-                    prior_checks = read_json(prior_path).value
-                else:
-                    prior_checks = None
+                prior_checks = args.prior_checks if has_prior_checks else None
                 if has_fed_url:
                     if profile_path is not None:
                         raise UsageError(

@@ -359,16 +359,13 @@ def _canonical_side(nodes, side):
     return desc
 
 
-def _link_fingerprint(graph, edge, live_urls):
-    if edge.get("nulls") != "skip":
-        return None
+def _edge_descriptor(graph, edge, live_urls):
     nodes = graph["nodes"]
     src_desc = _endpoint_files_descriptor(nodes[edge["source"]["node"]], live_urls)
     tgt_desc = _endpoint_files_descriptor(nodes[edge["target"]["node"]], live_urls)
     if src_desc is None or tgt_desc is None:
         return None
-    payload = {
-        "checkVersion": CHECK_VERSION,
+    return {
         "id": edge["id"],
         "origin": edge["origin"],
         "nulls": edge["nulls"],
@@ -376,31 +373,30 @@ def _link_fingerprint(graph, edge, live_urls):
         "source": {**_canonical_side(nodes, edge["source"]), "dataset": src_desc},
         "target": {**_canonical_side(nodes, edge["target"]), "dataset": tgt_desc},
     }
-    return sha256(_bytes(payload)).hexdigest()
+
+
+def _link_fingerprint(graph, edge, live_urls):
+    if edge.get("nulls") != "skip":
+        return None
+    desc = _edge_descriptor(graph, edge, live_urls)
+    if desc is None:
+        return None
+    return sha256(_bytes({"checkVersion": CHECK_VERSION, **desc})).hexdigest()
 
 
 def _example_fingerprint(graph, example, steps, live_urls):
     if not steps or not example:
         return None
-    nodes = graph["nodes"]
     edges_by_id = {e["id"]: e for e in graph["edges"]}
     hop_payloads = []
     for hop in example["path"]:
         edge = edges_by_id[hop["id"]]
         if edge.get("nulls") == "reject":
             return None
-        src_desc = _endpoint_files_descriptor(nodes[edge["source"]["node"]], live_urls)
-        tgt_desc = _endpoint_files_descriptor(nodes[edge["target"]["node"]], live_urls)
-        if src_desc is None or tgt_desc is None:
+        desc = _edge_descriptor(graph, edge, live_urls)
+        if desc is None:
             return None
-        hop_payloads.append({
-            "id": edge["id"],
-            "direction": hop["direction"],
-            "origin": edge["origin"],
-            "nulls": edge["nulls"],
-            "source": {**_canonical_side(nodes, edge["source"]), "dataset": src_desc},
-            "target": {**_canonical_side(nodes, edge["target"]), "dataset": tgt_desc},
-        })
+        hop_payloads.append({"direction": hop["direction"], **desc})
     payload = {
         "checkVersion": CHECK_VERSION,
         "start": example["start"],
@@ -440,13 +436,24 @@ def _valid_dropped_entry(entry, status, concept):
     return False
 
 
+def _normalize_reused_metrics(mapping):
+    out = dict(mapping)
+    out["sourceOverlap"] = float(out["sourceOverlap"])
+    out["targetOverlap"] = float(out["targetOverlap"])
+    return out
+
+
 def _reusable_prior_state(prior_checks, old_graph, prior_release_id, federation_id):
     if not isinstance(prior_checks, Mapping):
         return None
     if "records" in prior_checks:
         if prior_checks.get("checkVersion") != CHECK_VERSION:
             return None
-        if federation_id is not None and "federationId" in prior_checks and prior_checks["federationId"] != federation_id:
+        if federation_id is not None and prior_checks.get("federationId") != federation_id:
+            return None
+        if not _is_hex64(prior_checks.get("release")):
+            return None
+        if prior_checks.get("prior") is not None and not _is_hex64(prior_checks.get("prior")):
             return None
         prior_records = prior_checks.get("records")
     elif federation_id is None and "linkChecks" in prior_checks and "links" in prior_checks:
@@ -507,12 +514,12 @@ def _reuse_link(iri, edge, fp, prior_state):
     if status == "passed":
         stats = prior_state["links"].get(iri)
         if _valid_overlap_stats(stats):
-            return "passed", dict(stats)
+            return "passed", _normalize_reused_metrics(stats)
         return None
     if edge["origin"] == "derived" and status in ("zero_overlap", "type_mismatch"):
         dropped = prior_state["droppedDerived"].get(iri)
         if _valid_dropped_entry(dropped, status, edge.get("concept")):
-            return status, dict(dropped)
+            return status, (_normalize_reused_metrics(dropped) if status == "zero_overlap" else dict(dropped))
     return None
 
 
