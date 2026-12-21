@@ -7135,3 +7135,29 @@ def publish_and_verify_remote_publication(
     if receipt_out_dir is not None:
         _write_receipt_once(receipt_out_dir, "receipt.json", receipt)
     return receipt
+
+
+from .external_descriptor import (  # noqa: E402, F401
+    LocalPreflightResult,
+    ParquetCoverage,
+    PreflightFileSpec,
+    PublicLineageProjection,
+    RemoteHttpResponse,
+    RemoteObjectCheck,
+    RemoteTransportError,
+    RemoteVerificationResult,
+    ResolvedUrlOverride,
+    StdlibHttpTransport,
+    assert_dag_tarjan,
+    build_verified_external_descriptor,
+    normalize_strong_etag,
+    observe_parquet_coverage,
+    parse_hive_partition_values,
+    preflight_local_catalog,
+    project_public_lineage,
+    resolve_url_overrides,
+    scrub_hidden_contract_relationships,
+    verify_remote_objects,
+    verify_remote_parquet_object,
+)
+
