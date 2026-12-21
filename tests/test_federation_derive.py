@@ -899,6 +899,8 @@ def test_spicygov_profile_keeps_geography_vintages_and_guarded_district_separate
     declare(eavs, "dim-cd-118", "cd_geoid_118", "cd-118", key=True)
     declare(eavs, "dim-cd-119", "cd_geoid_119", "cd-119", key=True)
     declare(gov, district, "district_geoid", "cd-119")
+    assert not any(r[side]["dataset"] == county and r[side]["fields"] == ["county_geoid"]
+                   for r in profile["relationships"] for side in ("source", "target"))
     (rule,) = [r for r in profile["relationships"] if r["target"]["dataset"] == district]
     assert rule["target"]["when"] == {"field": "congress_session_code", "equals": "19"}
     nodes = [index[(rule[s]["catalog"], rule[s]["dataset"])][0] for s in ("source", "target")]
