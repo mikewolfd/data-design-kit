@@ -390,6 +390,7 @@ def _build_two_catalog_store(
     rows_blank=None,
     rows_type_mismatch=None,
     dual_concept_on_empty=False,
+    live_empty=False,
     store=None,
     subdir="run1",
 ):
@@ -398,7 +399,7 @@ def _build_two_catalog_store(
     work = tmp_path / subdir
     members, peers = {}, {}
 
-    def publish_cat(name, tables_spec, concepts, identities, *, override_logical_types=None):
+    def publish_cat(name, tables_spec, concepts, identities, *, override_logical_types=None, live_tables=()):
         peers[name] = work / name
         table_specs = []
         for tbl_name, cols, rows in tables_spec:
@@ -424,14 +425,21 @@ def _build_two_catalog_store(
                     ],
                 }],
             }
-            file_spec = ExternalParquetObjectSpec(
-                table_name=tbl_name,
-                remote_key=key,
-                sha256=sha256(data).hexdigest(),
-                size=len(data),
-                rows=len(next(iter(rows.values()))),
+            is_live = tbl_name in live_tables
+            pins = {} if is_live else {
+                "sha256": sha256(data).hexdigest(),
+                "size": len(data),
+                "rows": len(next(iter(rows.values()))),
+            }
+            file_spec = ExternalParquetObjectSpec(table_name=tbl_name, remote_key=key, **pins)
+            table_specs.append(
+                ExternalTableSpec(
+                    table_name=tbl_name,
+                    contract=contract,
+                    members=(file_spec,),
+                    source_mode="live_external" if is_live else "pinned",
+                )
             )
-            table_specs.append(ExternalTableSpec(table_name=tbl_name, contract=contract, members=(file_spec,)))
 
         bundle = build_external_generation_bundle(
             tables=table_specs,
@@ -564,6 +572,7 @@ def _build_two_catalog_store(
         concepts=beta_concepts,
         identities=[],
         override_logical_types=override_logical_types,
+        live_tables=("disjoint",) if live_empty else (),
     )
     return members, peers, store
 
@@ -725,6 +734,69 @@ def test_probe_and_refresh_prune_zero_overlap_blanks_type_mismatch_and_skip_unch
     assert reviewed["status"] == "published"
     assert reviewed["removedJoins"] == [drop_disjoint]
     assert reviewed["joins"] == 1
+
+
+def test_refresh_reprobes_live_external_zero_overlap_derived_edge_when_bytes_update(tmp_path):
+    """ddk-xvb7: deriveJoins=True refresh must re-probe dropped derived edges when a node is live_external."""
+    pytest.importorskip("duckdb")
+    members, peers, store = _build_two_catalog_store(
+        tmp_path,
+        rows_a={"code": ["EPA", "FDA"]},
+        rows_b={"agency_code": ["EPA", "DOJ"]},
+        rows_empty={"agency_code": ["ZZZ", "YYY"]},
+        live_empty=True,
+    )
+
+    def fetch(url):
+        assert url.startswith(BASE)
+        return store.get_bytes(url.removeprefix(BASE))
+
+    base_profile = {"id": BASE + "federation/", "title": "Live Derive Fed", "catalogs": members}
+    publish_federation(base_profile, peers, storage=store, expected_pointer=ExpectedPointer.absent(), read_public=fetch)
+
+    derived_profile = {**base_profile, "deriveJoins": True}
+    keep_id = derived_edge_id(CONCEPT_A, ("alpha", "agencies", "code"), ("beta", "filings", "agency_code"))
+    drop_disjoint = derived_edge_id(CONCEPT_A, ("alpha", "agencies", "code"), ("beta", "disjoint", "agency_code"))
+
+    # First refresh probes both edges and drops `disjoint` due to zero overlap.
+    with serve(fetch) as public_files:
+        first = _refresh_federation(
+            derived_profile, tmp_path / "refresh-live-1", fetch=fetch, storage=store, public_files=public_files
+        )
+    assert first["status"] == "published"
+    assert first["joins"] == 1
+    assert set(first["records"]["droppedDerived"]) == {drop_disjoint}
+    assert first["records"]["droppedDerived"][drop_disjoint]["reason"] == "zero_overlap"
+
+    # Re-refreshing before bytes change still probes the live_external edge and stays unchanged.
+    parquet_hits = []
+
+    def tracking_fetch(url):
+        if url.endswith(".parquet"):
+            parquet_hits.append(url)
+        return fetch(url)
+
+    with serve(tracking_fetch) as public_files:
+        steady = _refresh_published_federation(
+            URL, tmp_path / "refresh-live-steady", fetch=tracking_fetch, storage=store, public_files=public_files
+        )
+    assert steady["status"] == "unchanged"
+    assert steady["joins"] == 1
+    assert steady["records"] is not None
+    assert any(url.endswith("beta/run1_disjoint.parquet") for url in parquet_hits)
+
+    # Update ONLY the live_external Parquet bytes at the existing URL (catalog release pins stay identical!).
+    raw = pa.BufferOutputStream()
+    pq.write_table(pa.table({"agency_code": ["EPA", "YYY"]}), raw)
+    store.put_bytes("beta/run1_disjoint.parquet", raw.getvalue().to_pybytes())
+
+    with serve(fetch) as public_files:
+        updated = _refresh_published_federation(
+            URL, tmp_path / "refresh-live-2", fetch=fetch, storage=store, public_files=public_files
+        )
+    assert updated["status"] == "published"
+    assert updated["joins"] == 2
+    assert set(updated["records"]["bidirectional"]) == {keep_id, drop_disjoint}
 
 
 def test_indexed_join_explicit_derived_relationship_and_publish_head_cache_control(tmp_path):

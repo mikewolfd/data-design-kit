@@ -32,7 +32,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
-from .catalog_access import DEFAULT_HTTP_USER_AGENT, CatalogError
+from .catalog_access import DEFAULT_HTTP_USER_AGENT, CatalogError, _is_nested_arrow_type
 
 
 DEFAULT_HASH_CHUNK_BYTES = 1024 * 1024
@@ -2409,18 +2409,6 @@ def _normalize_state_code(val: Any, *, col_name: str) -> str | None:
     if col_low in _NAME_STATE_COLUMNS:
         return _STATE_NAME_TO_ABBR.get(raw.lower())
     return None
-
-
-def _is_nested_arrow_type(dtype: pa.DataType) -> bool:
-    return bool(
-        pa.types.is_nested(dtype)
-        or pa.types.is_struct(dtype)
-        or pa.types.is_list(dtype)
-        or pa.types.is_large_list(dtype)
-        or pa.types.is_fixed_size_list(dtype)
-        or pa.types.is_map(dtype)
-        or pa.types.is_union(dtype)
-    )
 
 
 def _resolve_primitive_leaf_column(

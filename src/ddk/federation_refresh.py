@@ -394,7 +394,7 @@ def _refresh(profile, output, fetch, storage, public_files, allow_removed_joins=
                         for name in previous["catalogs"]
                     )
                 )
-                has_live_external = any(n.get("access") == "live_external" for n in graph["nodes"])
+                has_live_external = any(n.get("sourceMode") == "live_external" for n in graph["nodes"])
                 if (
                     same_members
                     and not has_live_external
