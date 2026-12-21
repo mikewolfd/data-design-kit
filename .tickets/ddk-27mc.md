@@ -1,6 +1,6 @@
 ---
 id: ddk-27mc
-status: in_progress
+status: closed
 deps: []
 links: [ddk-xf2t, ddk-xvb7, ddk-7j8q, ddk-4wct, ddk-ccmp, ddk-ho9f, ddk-031o, ddk-poeu, ddk-62fv, ddk-nx4s, ddk-o804, ddk-nxm7, ddk-wpvl, ddk-sqes]
 created: 2026-12-19T21:59:21Z
@@ -133,3 +133,11 @@ Live acceptance & sealing update (2026-12-21):
 2. Live >=64 MB SpicyGov survey (release 2ccb88d1, catalogSha256 f4bab008): 64/64 absent lookups passed (<=1.765s); 63/64 real lookups returned HTTP 200 ok (<=6.818s; 62/62 page-2 cursor & DuckDB count parity, while sam-opportunity-observations.snapshot_id scanned 72,318 rows in 0.339s + 0.335s p2 because candidate count exceeded MAX_CANDIDATES=10,000). Offset-5000 tail checks on ss-901x's 3 keys passed in 0.68s-0.97s.
 3. New finding: unindexed court-opinion-clusters.scdb_id (3,816.7 MB, not in SECOND_KEYS) failed real lookup with remote_budget (7.913s on '1893-262', 7.44s tail on '1885-272', returned=0) because sparse SCOTUS keys span row groups whose min/max bounds cover those values. Filed follow-up ticket in spicy-stack to add ('court_opinion_clusters', ('scdb_id',)) to SECOND_KEYS.
 4. Sealed index upgrade & DDK 0.3.4 deploy: spicy-regs 50766209569 + publish-ddk-bridge 50770232363 promoted release bddaec5c3b30501fd1db570f with 75/75 sealed ddk.key_index.v1 + footerSha256 indexes; ddk-viewer 0.3.4 (8666a13 -> dc21dcc6 @100) verified live (court-opinions, court-opinion-clusters, law-sections, upgraded bill-publisher-summaries, POST /api/mcp). Keeping ddk-27mc in_progress pending court-opinion-clusters.scdb_id index resolution.
+
+**2026-12-21T17:18:42Z**
+
+Live acceptance passed on SpicyGov release b65bb655b20a08c73c2de8fd. [SpicyGov data #492](https://github.com/mikewolfd/spicy-regs/pull/492) added the last four indexes. [Index build](https://github.com/mikewolfd/spicy-regs/actions/runs/50850762942) and [catalog and federation publication](https://github.com/mikewolfd/spicy-regs/actions/runs/50851109324) preserved all 75 prior hashes and published 79 sealed indexes. All 17 original failures now use indexes.
+
+Live POST /api/read passed 189/189 requests on 35 tables at or above 64,000,000 bytes, including all 66 original keys and two more. The 68 absent IDs and 68 real IDs matched DuckDB page counts and values, including 42 cursor continuations and 11 last-page checks. The longest request took 7.75 seconds. The source comparison covers exact counts where a final page was reached. Earlier pages report at most one match beyond the page. Separate tests checked exact row identities, high-match totals and both directions of the two SCDB links. The cold four-request preview check is recorded above.
+
+The large-table index is on the cluster side. Case-to-cluster lookups now resolve both IDs. The small SCDB cases table still scans on the forward link. A separate stress test of a jump to the last of 92,447 Michigan rows on court-opinion-clusters.court_id exceeded the range budget. Page one and two passed. Keep that distinct from the new scdb_id lookup. Daily monitoring follows in ddk-4wct.
