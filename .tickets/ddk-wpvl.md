@@ -1,6 +1,6 @@
 ---
 id: ddk-wpvl
-status: open
+status: closed
 deps: []
 links: [ddk-27mc, ddk-62fv, ddk-ccmp]
 created: 2026-12-20T18:33:43Z
@@ -41,3 +41,11 @@ Design items 1, 2, and 4 shipped and verified live; keeping ddk-wpvl open solely
 - Item 1: spicy-regs 50766209569 + publish-ddk-bridge 50770232363 upgraded 331/331 tables + 12/12 secondKeys (75/75 live spicygov key indexes on release bddaec5c3b30501fd1db570f) to sealed ddk.key_index.v1 + footerSha256 (closing ss-f8x2); DDK PR #41 (8666a13) retired spicy_regs.key_index.v1 compatibility fallback, enforced >64 KiB footerSha256 pre-fetch before openIndexShard(), and bumped DDK to 0.3.4.
 - Live: ddk-viewer 0.3.4 (dc21dcc6) promoted @100 on ddk.spicygov.ai with 5/5 bindings; sealed key-index reads pass on court-opinions, court-opinion-clusters, law-sections, and upgraded bill-publisher-summaries; wheel 0.3.4 vendored in spicy-regs#491 (84f264182).
 - Remaining: Design item 3 once spicy-stack ss-nsmn lands.
+
+**2026-12-21T19:18:48Z**
+
+Item 3 shipped in [DDK #42](https://github.com/mikewolfd/data-design-kit/pull/42) after [RefSpec #19](https://github.com/Formspec-Labs/RefSpec/pull/19) and [SpicyRegs #494](https://github.com/mikewolfd/spicy-regs/pull/494). The producer tags 28 verified geography fields across 24 SpicyGov tables. None of the eight separate SpicyRegs candidates qualified.
+
+- [First live release](https://data.spicygov.ai/ddk-catalogs/federation/releases/5f67e6fd3e00928dc60f510dd55112a5a8e3e7038c4b374e573ed2fa551f3f46/federation.json) enabled deriveJoins and derivedAnchors with every manual link in place. All 86 pairs returned matching live records in both directions and all 35 negative controls passed before any removals.
+- [Final release](https://data.spicygov.ai/ddk-catalogs/federation/releases/0153351802c66b136aeaaccb29ca355d7cc898e7b755426e77dbd731835ecf20/federation.json) replaced 13 equivalent manual links. All 723 graph edges survived, including the 686 original edges. All 172 live directions and 35 negative controls passed again. Of 50 derived joins, 27 use geography. The 19 explicit links cover eight conditions, two composite keys and nine mappings without an equivalent derived join. The 119th Congress condition remains in force.
+- [CI](https://github.com/mikewolfd/data-design-kit/actions/runs/50876641540) passed. Local Python rerun passed 1,819 tests with 32 skipped after one timing failure. Viewer passed 546 with four skipped and the Cloudflare build passed. [Survey](https://github.com/mikewolfd/spicy-regs/actions/runs/50878094289) passed 168 requests across 71 keys. The intermittent CMS provider lookup slowdown remains tracked under ss-xfhw.
