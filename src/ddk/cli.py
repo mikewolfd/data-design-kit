@@ -146,9 +146,20 @@ def _parser():
     ext_cmd.add_argument("--allow-insecure-http", action="store_true")
     ext_cmd.add_argument("--format", choices=("json", "human"), default="json")
     ext_cmd.add_argument("--severity", choices=("error", "warning", "info"), action="append")
-    federation = commands.add_parser("federation", help="Build a static public federation from pinned catalogs")
-    federation.add_argument("profile")
+    federation = commands.add_parser("federation", help="Build or refresh a static public federation")
+    federation.add_argument("profile", nargs="?", help="Path to a federation profile JSON, or 'refresh'")
     federation.add_argument("refresh_profile", nargs="?", help="Use 'federation refresh PROFILE' for a public dry run")
+    federation.add_argument("--profile", dest="profile_flag", help="Path to a federation profile JSON")
+    federation.add_argument("--refresh", action="store_true", help="Refresh an existing published federation")
+    federation.add_argument("--federation-url", help="Published federation current.json URL for --refresh")
+    federation.add_argument("--fallback-profile", help="Fallback federation profile JSON for legacy releases without a pinned profile")
+    federation.add_argument(
+        "--allow-origin",
+        action="append",
+        default=[],
+        metavar="ORIGIN",
+        help="Allowed HTTPS origin (https://<host>[:port]) for --federation-url refresh (repeatable)",
+    )
     federation.add_argument("--peer-catalog", action="append", default=[], metavar="ALIAS=DIR")
     federation.add_argument("--output", required=True)
     federation.add_argument("--format", choices=("json", "human"), default="human")
@@ -624,15 +635,71 @@ def main(argv=None):
             return 0
         if args.command == "federation":
             from .federation import build_federation, write_federation
-            if args.profile == "refresh":
-                if not args.refresh_profile or args.peer_catalog:
-                    raise UsageError("Use federation refresh PROFILE --output DIR without --peer-catalog")
-                from .federation_refresh import refresh_federation
-                metadata = refresh_federation(read_json(args.refresh_profile).value, args.output)
+            has_fed_url = args.federation_url is not None
+            has_fallback = args.fallback_profile is not None
+            has_profile_flag = args.profile_flag is not None
+            if has_fed_url and not args.federation_url.strip():
+                raise UsageError("--federation-url must be non-empty")
+            if has_fallback and not args.fallback_profile.strip():
+                raise UsageError("--fallback-profile must be non-empty")
+            if has_profile_flag and not args.profile_flag.strip():
+                raise UsageError("--profile must be non-empty")
+            if any(not origin.strip() for origin in args.allow_origin):
+                raise UsageError("--allow-origin must be non-empty")
+
+            is_positional_refresh = args.profile == "refresh"
+            is_refresh = bool(args.refresh or is_positional_refresh)
+            if is_refresh:
+                if args.peer_catalog:
+                    raise UsageError("Cannot combine federation refresh with --peer-catalog")
+                if is_positional_refresh:
+                    pos_profile = args.refresh_profile
+                else:
+                    if args.refresh_profile is not None:
+                        raise UsageError("Unexpected extra positional argument for federation --refresh")
+                    pos_profile = args.profile
+                has_pos_profile = pos_profile is not None
+                if has_pos_profile and not pos_profile.strip():
+                    raise UsageError("Profile path must be non-empty")
+                if has_pos_profile and has_profile_flag:
+                    raise UsageError("Specify profile either positionally or with --profile, not both")
+                profile_path = args.profile_flag if has_profile_flag else pos_profile
+                if has_fed_url:
+                    if profile_path is not None:
+                        raise UsageError(
+                            "Do not combine --federation-url with a profile path; use --fallback-profile for legacy releases"
+                        )
+                    from .federation_refresh import refresh_published_federation
+                    fallback = read_json(args.fallback_profile).value if has_fallback else None
+                    metadata = refresh_published_federation(
+                        args.federation_url,
+                        args.output,
+                        allowed_origins=args.allow_origin or None,
+                        fallback_profile=fallback,
+                    )
+                else:
+                    if has_fallback or args.allow_origin:
+                        raise UsageError("--fallback-profile and --allow-origin require --federation-url")
+                    if profile_path is None:
+                        raise UsageError(
+                            "Use federation refresh PROFILE --output DIR or federation --refresh --federation-url URL --output DIR"
+                        )
+                    from .federation_refresh import refresh_federation
+                    metadata = refresh_federation(read_json(profile_path).value, args.output)
             else:
-                if args.refresh_profile or not args.peer_catalog:
+                if has_fed_url or has_fallback or args.allow_origin:
+                    raise UsageError("--federation-url, --fallback-profile, and --allow-origin require --refresh")
+                if args.refresh_profile is not None:
                     raise UsageError("Use federation PROFILE --peer-catalog ALIAS=DIR --output DIR")
-                files = build_federation(read_json(args.profile).value, _peer_catalogs(args))
+                has_pos_profile = args.profile is not None
+                if has_pos_profile and not args.profile.strip():
+                    raise UsageError("Profile path must be non-empty")
+                if has_pos_profile and has_profile_flag:
+                    raise UsageError("Specify profile either positionally or with --profile, not both")
+                profile_path = args.profile_flag if has_profile_flag else args.profile
+                if profile_path is None or not args.peer_catalog:
+                    raise UsageError("Use federation PROFILE --peer-catalog ALIAS=DIR --output DIR")
+                files = build_federation(read_json(profile_path).value, _peer_catalogs(args))
                 write_federation(files, args.output)
                 metadata = {"files": list(files)}
             builder = ReportBuilder("urn:ddk:command:federation", required_groups=("catalog.federation",))
