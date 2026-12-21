@@ -46,7 +46,6 @@ function scanZstdFrames(
       const window = input[offset++]!;
       const base = 2 ** (10 + (window >> 3));
       windowSize = base + (base / 8) * (window & 7);
-      if (windowSize > MAX_PAGE_BYTES) zstdBudget();
     }
 
     offset += [0, 1, 2, 4][descriptor & 3]!; // ZSTD dictionary ID field
@@ -60,24 +59,60 @@ function scanZstdFrames(
     if (frameSize > BigInt(remaining())) zstdBudget();
     offset += sizeBytes;
     if (singleSegment) windowSize = Number(frameSize);
+    if (windowSize > MAX_PAGE_BYTES) zstdBudget();
     // fzstd's streaming decoder uses this window for each standard frame.
     frameBufferBytes += windowSize;
     if (frameBufferBytes > 2 * MAX_PAGE_BYTES) zstdBudget();
 
+    const blockLimit = Math.min(windowSize, 128 * 1024);
+    let minOutput = 0, maxOutput = 0;
     let block: number;
     do {
       if (offset + 3 > input.length) invalidZstd();
       block = input[offset]! | (input[offset + 1]! << 8) | (input[offset + 2]! << 16);
       const type = (block >> 1) & 3;
       const size = block >> 3;
-      if (type === 3 || size > Math.min(windowSize, 128 * 1024)) invalidZstd();
+      if (type === 3 || size > blockLimit) invalidZstd();
+      // Raw and run-length blocks declare exact output. Compressed blocks
+      // can contribute at most one block, even when reading only a prefix.
+      if (type !== 2) minOutput += size;
+      maxOutput += type === 2 ? blockLimit : size;
       offset += 3 + (type === 1 ? 1 : size);
     } while (!(block & 1));
     if (descriptor & 4) offset += 4; // Content checksum
     if (offset > input.length) invalidZstd();
+    if (sizeBytes && (frameSize < minOutput || frameSize > maxOutput)) invalidZstd();
 
     decodeFrame?.(start, offset, sizeBytes ? Number(frameSize) : undefined);
   }
+}
+
+// Narrow prefix reads require one frame with a verifiable content size. Check
+// every block boundary and the decoder window before starting the stream.
+export function readZstdPrefix(
+  input: Uint8Array, outputLength: number, consume: (chunk: Uint8Array) => boolean,
+) {
+  let verified = false;
+  scanZstdFrames(input, () => outputLength, (start, end, size) => {
+    if (start !== 0 || end !== input.length || size === undefined) zstdBudget();
+    if (size !== outputLength) invalidZstd();
+    verified = true;
+  });
+  if (!verified) invalidZstd();
+  let written = 0;
+  const complete = Symbol();
+  try {
+    new Decompress((chunk) => {
+      written += chunk.length;
+      if (written > MAX_PAGE_BYTES) zstdBudget();
+      // fzstd pushes blocks synchronously and has no separate stop method.
+      if (consume(chunk)) throw complete;
+    }).push(input, true);
+  } catch (error) {
+    if (error === complete) return;
+    if (error instanceof ViewerError) throw error;
+  }
+  invalidZstd();
 }
 
 function decompressZstd(input: Uint8Array, outputLength: number): Uint8Array {
