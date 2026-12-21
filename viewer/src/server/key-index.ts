@@ -202,21 +202,27 @@ async function locate({ index, answered }: Choice, options: RemoteReadOptions, t
   // Equal full keys are sorted by position, so one page can be read alone. Other candidates
   // are in key order or still need filtering, so take them all.
   const inOrder = complete && answered.length === index.columns.length;
-  const found = await queryRemoteParquetShards({
-    shards: [shard],
-    objectStore,
-    preopened: { session, opened },
-    columns: [ROW_POSITION],
-    filters: answered,
-    offset: inOrder ? offset : 0,
-    limit: inOrder ? options.limit : MAX_CANDIDATES,
-    deadline: options.deadline,
-    signal: options.signal,
-    allowInsecureHttp: options.allowInsecureHttp,
-    ...LOOKUP_BUDGET,
-  });
-  telemetry.rangeRequests += found.telemetry.rangeRequests;
-  telemetry.bytesFetched += found.telemetry.bytesFetched;
+  // The single preopened index session owns every lookup request. Count even
+  // rejected If-Match reads when a change of version forces a scan.
+  let found: RemoteReadOutput;
+  try {
+    found = await queryRemoteParquetShards({
+      shards: [shard],
+      objectStore,
+      preopened: { session, opened },
+      columns: [ROW_POSITION],
+      filters: answered,
+      offset: inOrder ? offset : 0,
+      limit: inOrder ? options.limit : MAX_CANDIDATES,
+      deadline: options.deadline,
+      signal: options.signal,
+      allowInsecureHttp: options.allowInsecureHttp,
+      ...LOOKUP_BUDGET,
+    });
+  } finally {
+    telemetry.rangeRequests += session.rangeRequests;
+    telemetry.bytesFetched += session.bytesFetched;
+  }
   if (found.reason) throw new Error(found.reason);
   if (!inOrder && found.hasMore) throw new TooManyCandidates(`the key matches over ${MAX_CANDIDATES} rows`);
 

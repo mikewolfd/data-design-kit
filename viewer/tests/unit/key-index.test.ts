@@ -104,6 +104,9 @@ def dataset(name, columns, key, types=None, index_types=None, swap=None, **layou
     if index_types: entries = [([k[0] * 1000], at) for k, at in entries]
     write_index(name + '-index', [key], entries, len(keys), found, index_types, 16_384, 1_024)
 
+# Small dictionary-encoded chunks, one page per group, and a key index larger than the tail read.
+dataset('compact', [{'key': ['k%05d' % i for i in range(48_000)], 'n': list(range(48_000))}], 'key',
+        row_group_size=8_000, write_page_index=True)
 # One key on more rows than are held as candidates.
 dataset('crowd', [{'all': ['k'] * 10_500, 'n': list(range(10_500))}], 'all')
 # The same instants in different units: equal numbers mean different times.
@@ -319,6 +322,34 @@ test('range timing caps long scans and marks failed requests', () => {
   assert.equal(timing.truncated, 12);
   assert.equal(timing.ranges.length, 32);
   assert.equal(timing.ranges[0].ok, false);
+});
+
+test('repeated lookups revalidate the index and still read the one source page', async (t) => {
+  let stale = false;
+  const opened = serve(t, (name) => {
+    if (stale && name === 'compact-index') return new Response(null, { status: 412 });
+  });
+  const bytes = files.get('compact-index')!;
+  const footer = bytes.subarray(bytes.length - 8 - bytes.readUInt32LE(bytes.length - 8), bytes.length - 8);
+  const index = { ...keyIndex('compact-index', ['key']), rows: 48_000, footerSha256: sha256(footer) };
+  const lookup = async (digest = index.sha256) => {
+    opened.length = 0;
+    const result = await query('compact', [index.rows], 'key', 'k00042', {
+      columns: ['key'], keyIndexes: [{ ...index, sha256: digest }],
+    });
+    assert.deepEqual(result.rows, [{ key: 'k00042' }]);
+    assert.equal(result.telemetry.rangeRequests, opened.length);
+    return result.telemetry;
+  };
+  await lookup(); // Parse the footers.
+  const repeat = await lookup();
+  assert.equal(repeat.accessPath, 'key-index');
+  assert.equal(opened.filter((file) => file === 'compact0').length, 1);
+  assert.ok(repeat.keyIndex!.rangeRequests > 0);
+  const other = await lookup('a'.repeat(64));
+  assert.ok(other.keyIndex!.rangeRequests > repeat.keyIndex!.rangeRequests);
+  stale = true;
+  assert.equal((await lookup()).accessPath, 'scan');
 });
 
 test('a unique key opens only the file that holds it, whatever the length of the ID', async (t) => {

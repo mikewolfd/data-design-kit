@@ -27,7 +27,7 @@ import type { PageRanges } from 'hyparquet/src/types.js';
 import { parquetCompressors } from './parquet-compressors';
 import type { ExactObject, ExactValue } from '../domain/types';
 import type { CatalogReadOptions, ObjectByteStorePort } from './ports';
-import { ParquetWindowBudget, readParquetWindow } from './parquet-window';
+import { ParquetWindowBudget, readParquetWindow, singlePageRange } from './parquet-window';
 import { columnUse, markExactScalar, type ColumnKind } from './read-disclosure';
 import { fail, sha256HexWeb, ViewerError } from './shared';
 
@@ -1036,7 +1036,15 @@ abstract class RangeSession implements RangeReaderSession {
   }
 }
 
+// At most 2 MiB per isolate. Only pinned HTTP key indexes participate. A new
+// session must first receive a successful range with the same strong ETag.
+const indexRanges = new Map<string, Uint8Array>();
+const MAX_INDEX_RANGES = 32;
+const MAX_INDEX_RANGE_BYTES = 64 * 1024;
+
 class HttpRangeSession extends RangeSession {
+  private verifiedIndex?: string;
+
   private readonly pinnedEtagNorm: string | undefined;
   fileVersion?: string;
   private ifMatchHeader: string | undefined;
@@ -1054,6 +1062,7 @@ class HttpRangeSession extends RangeSession {
     /** Require a strong ETag on the first response, then If-Match on every later one. */
     private readonly strongEtag = liveFile !== undefined,
     budget?: SharedReadBudget,
+    private readonly indexDigest?: string,
   ) {
     super('Remote', maxRequests, maxBytesFetched, deadline, signal, budget);
     validateRemoteParquetUrl(url, allowInsecureHttp);
@@ -1114,8 +1123,29 @@ class HttpRangeSession extends RangeSession {
     }
   }
 
+  override async readRange(start: number, length: number, cache = true): Promise<Uint8Array> {
+    if (this.verifiedIndex && length <= MAX_INDEX_RANGE_BYTES && !this.signal?.aborted && Date.now() < this.deadline) {
+      const key = this.verifiedIndex + start + ':' + length;
+      const hit = indexRanges.get(key);
+      if (hit) {
+        indexRanges.delete(key);
+        indexRanges.set(key, hit);
+        return hit.slice();
+      }
+    }
+    return super.readRange(start, length, cache);
+  }
+
   protected async fetchSpan(start: number, endExcl: number): Promise<Uint8Array> {
-    return this.withTimeout((signal) => this.fetchRange(start, endExcl - 1, signal));
+    const bytes = await this.withTimeout((signal) => this.fetchRange(start, endExcl - 1, signal));
+    if (this.indexDigest && this.strongEtag && !this.liveFile && this.ifMatchHeader) {
+      this.verifiedIndex ??= JSON.stringify([this.url, this.fileSize, this.indexDigest, this.ifMatchHeader]) + ':';
+      if (bytes.length <= MAX_INDEX_RANGE_BYTES) {
+        indexRanges.set(this.verifiedIndex + start + ':' + bytes.length, bytes.slice());
+        if (indexRanges.size > MAX_INDEX_RANGES) indexRanges.delete(indexRanges.keys().next().value!);
+      }
+    }
+    return bytes;
   }
 
   private async fetchRange(start: number, endIncl: number, signal: AbortSignal): Promise<Uint8Array> {
@@ -1316,6 +1346,7 @@ const parquetFooterCache = new Map<string, CachedParquetFooter>();
 const latestEtagByUrl = new Map<string, { etag: string; byteSize: number }>();
 
 export function clearParquetFooterCache(): void {
+  indexRanges.clear();
   parquetFooterCache.clear();
   latestEtagByUrl.clear();
 }
@@ -1467,7 +1498,7 @@ export async function prefetchRowGroupSpans(
     const offEnd = Math.min(fileSize, offStart + offLen);
     const hasOffsetIndex =
       Number.isFinite(offStart) && Number.isFinite(offEnd) && offStart > 0 && offLen > 0 && offEnd > offStart;
-    if (hasOffsetIndex) {
+    if (hasOffsetIndex && !singlePageRange(col)) {
       indexSpans.push({ start: offStart, end: offEnd });
     }
     const meta = col.meta_data;
@@ -1603,6 +1634,7 @@ export function shardSession(
     : new HttpRangeSession(
         shard.url, byteSize, etag, maxRequests, maxBytes, options.deadline, options.signal,
         options.allowInsecureHttp ?? false, options.liveFile, shard.strongEtag, options.budget,
+        role === 'index' ? shard.sha256 : undefined,
       );
   session.trace = options.trace;
   session.role = role;

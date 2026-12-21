@@ -27,7 +27,7 @@ import {
   type RemoteReadOptions,
   type RemoteReadOutput,
 } from './hyparquet-shards';
-import { INITIAL_HEADER_PROBE, ParquetWindowBudget, reader, readParquetWindow, walkPages } from './parquet-window';
+import { INITIAL_HEADER_PROBE, ParquetWindowBudget, reader, readParquetWindow, singlePageRange, walkPages } from './parquet-window';
 import { LIMITS, ViewerError } from './shared';
 
 // A Worker has 128 MB for every request it is serving. Plan up to this many row groups together,
@@ -247,7 +247,7 @@ export async function readRowsAt(
     await prefetchRowGroupSpans(session, group, [...columns], bytesLeft(), session.fileSize, 0);
     await cancelOnReject(Promise.all(chunksOf(group, columns).map(async (column) => {
       const { indexed, walk } = chunkLayout(column, colByName.get(column.meta_data!.path_in_schema[0]!));
-      if (pagesOf.has(column)) return;
+      if (pagesOf.has(column) || (indexed && singlePageRange(column))) return;
       if (indexed) {
         const index = await session.readRange(Number(column.offset_index_offset), column.offset_index_length!);
         pagesOf.set(column, readOffsetIndex(reader(index)).page_locations);
@@ -270,7 +270,8 @@ export async function readRowsAt(
       const pages = pagesOf.get(column);
       if (!pages) {
         // The window reader finds its own way through a chunk too large to fetch whole.
-        if (end - start <= WHOLE_CHUNK_BYTES) spans.push({ start, end });
+        const span = singlePageRange(column) ?? { start, end };
+        if (span.end - span.start <= WHOLE_CHUNK_BYTES) spans.push(span);
         continue;
       }
       if (!pages.length) {
