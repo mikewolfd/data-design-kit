@@ -887,6 +887,8 @@ export class SharedReadBudget {
 
 /** What both kinds of file share: a budget, its counters, and the spans already read. */
 abstract class RangeSession implements RangeReaderSession {
+  trace?: CatalogReadOptions['trace'];
+  role: 'index' | 'source' = 'source';
   private spans: { start: number; endExcl: number; buf: Uint8Array }[] = [];
   private requests: { asked: number; got: number }[] = [];
   private pendingBytes = 0;
@@ -961,7 +963,7 @@ abstract class RangeSession implements RangeReaderSession {
   }
 
   /** Make one request within the budget and count it. */
-  protected async request<T>(asked: number, run: () => Promise<T>): Promise<T> {
+  protected async request<T>(asked: number, run: () => Promise<T>, start = 0): Promise<T> {
     this.checkLimits(asked);
     if (this.budget) {
       const file = this.kind === 'Remote' ? 'Remote Parquet' : this.kind;
@@ -971,12 +973,16 @@ abstract class RangeSession implements RangeReaderSession {
     this.requests.push(made);
     this.rangeRequests++;
     this.pendingBytes += asked;
+    const finish = this.trace?.range(this.role, this.kind === 'Remote' ? 'http' : 'object', start, asked);
+    let ok = false;
     try {
       const answer = await run();
+      ok = true;
       if (answer instanceof Uint8Array) made.got = answer.byteLength;
       this.bytesFetched += made.got;
       return answer;
     } finally {
+      finish?.(ok);
       this.pendingBytes -= asked;
       this.budget?.release(asked, made.got);
     }
@@ -1010,7 +1016,7 @@ abstract class RangeSession implements RangeReaderSession {
         return sp.buf.subarray(start - sp.start, endExcl - sp.start);
       }
     }
-    const buf = await this.request(endExcl - start, () => this.fetchSpan(start, endExcl));
+    const buf = await this.request(endExcl - start, () => this.fetchSpan(start, endExcl), start);
     if (cache) this.spans.push({ start, endExcl: start + buf.byteLength, buf });
     return buf;
   }
@@ -1580,15 +1586,16 @@ export function checkRequestedColumns(options: RemoteReadOptions): void {
 /** Start one file's session with what is left of the whole read's budget. */
 export function shardSession(
   shard: RemoteParquetShardInput,
-  options: Pick<RemoteReadOptions, 'objectStore' | 'deadline' | 'signal' | 'allowInsecureHttp' | 'liveFile' | 'budget'>,
+  options: Pick<RemoteReadOptions, 'objectStore' | 'deadline' | 'signal' | 'allowInsecureHttp' | 'liveFile' | 'budget' | 'trace'>,
   requestsLeft: number,
   bytesLeft: number,
+  role: 'index' | 'source' = 'source',
 ): RangeReaderSession {
   const byteSize = shard.liveExternal ? undefined : shard.byteSize;
   const etag = shard.liveExternal ? undefined : shard.etag;
   const maxRequests = Math.max(0, requestsLeft);
   const maxBytes = Math.max(0, bytesLeft);
-  return shard.objectKey && options.objectStore
+  const session = shard.objectKey && options.objectStore
     ? new ObjectStoreRangeSession(
         options.objectStore, shard.objectKey, byteSize, etag, maxRequests, maxBytes, options.deadline, options.signal,
         options.budget,
@@ -1597,6 +1604,9 @@ export function shardSession(
         shard.url, byteSize, etag, maxRequests, maxBytes, options.deadline, options.signal,
         options.allowInsecureHttp ?? false, options.liveFile, shard.strongEtag, options.budget,
       );
+  session.trace = options.trace;
+  session.role = role;
+  return session;
 }
 
 const footerCacheUrl = (shard: RemoteParquetShardInput) => shard.objectKey ? `r2:${shard.objectKey}` : shard.url;

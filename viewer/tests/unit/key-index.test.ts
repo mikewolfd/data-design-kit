@@ -7,6 +7,9 @@ import { join, resolve } from 'node:path';
 import test, { after, before, type TestContext } from 'node:test';
 import { parquetMetadata } from 'hyparquet';
 import { readOffsetIndex } from 'hyparquet/src/indexes.js';
+import { POST } from '../../src/pages/api/read';
+import { setTestPlatformContainer } from '../../src/server/container';
+import { ReadTrace } from '../../src/server/read-trace';
 import { CloudflareEdgeCatalogService, CloudflareR2ObjectStore } from '../../src/server/cloudflare-platform';
 import {
   clearParquetFooterCache,
@@ -230,7 +233,7 @@ async function mount(
   const [datasetId, versionId, representationId] = ['dataset:stations', 'stations:v1', 'stations:v1:json']
     .map((id) => `urn:ddk-viewer:fixture:watershed:${id}`);
   return {
-    read,
+    read, service, scope,
     /** Follow the link from a station to the observations with this owner. */
     follow: (owner: string, cursor?: string): Promise<any> => service.rowAction({
       catalogId: 'keys', catalogSha256, direction: 'reverse', targetCatalogId: 'keys', targetCatalogSha256: catalogSha256,
@@ -275,6 +278,48 @@ function assertAllRows(pages: any[], keep: (row: Row) => boolean, path = 'key-in
   assert.equal(pages.at(-1).total, expected.length);
   for (const page of pages) assert.equal(telemetry(page).accessPath, path, telemetry(page).keyIndex?.notUsed);
 }
+
+test('range timing is opt-in, per request and records only offsets and durations', async (t) => {
+  serve(t);
+  const { service, scope } = await mount(INDEXES());
+  setTestPlatformContainer({ catalogService: service } as any);
+  t.after(() => setTestPlatformContainer(undefined));
+  function post(traced: boolean, valid = true) {
+    const request = new Request('https://viewer.example/api/read', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(traced ? { 'X-DDK-Trace': 'ranges' } : {}) },
+      body: valid ? JSON.stringify({ ...scope, filters: [eq('id', rows[0]!.id)] }) : '{',
+    });
+    return POST({ request } as any) as Promise<Response>;
+  }
+  const [traced, plain] = await Promise.all([post(true), post(false)]);
+  const header = 'X-DDK-Range-Timing';
+  assert.equal(plain.headers.has(header), false);
+  assert.equal(plain.status, 200);
+  assert.deepEqual((await traced.json()).rows, (await plain.json()).rows);
+  const timing = JSON.parse(traced.headers.get(header)!);
+  assert.equal(timing.truncated, 0);
+  assert.deepEqual([...new Set(timing.ranges.map((r: any) => r.role))], ['index', 'source']);
+  for (const range of timing.ranges) {
+    assert.deepEqual(Object.keys(range).sort(), ['atMs', 'length', 'ms', 'ok', 'role', 'start', 'via']);
+    assert.ok(range.ok && range.ms >= 0 && range.atMs + range.ms <= timing.totalMs);
+    assert.equal(range.via, 'http');
+  }
+  const invalid = await post(true, false);
+  assert.equal(invalid.status, 400);
+  assert.deepEqual(JSON.parse(invalid.headers.get(header)!).ranges, []);
+});
+
+test('range timing caps long scans and marks failed requests', () => {
+  const trace = new ReadTrace();
+  for (let i = 0; i < 44; i++) trace.range('source', 'object', 0, 1)?.(false);
+  const headers = new Headers();
+  trace.write(headers);
+  const timing = JSON.parse(headers.get('X-DDK-Range-Timing')!);
+  assert.equal(timing.truncated, 12);
+  assert.equal(timing.ranges.length, 32);
+  assert.equal(timing.ranges[0].ok, false);
+});
 
 test('a unique key opens only the file that holds it, whatever the length of the ID', async (t) => {
   const opened = serve(t);

@@ -166,6 +166,7 @@ async function openIndexShard(
       { ...options, objectStore: candidate.objectStore },
       LOOKUP_BUDGET.maxRequests,
       LOOKUP_BUDGET.maxBytesFetched,
+      'index',
     );
     try {
       const opened = await openShard(session, candidate.shard, telemetry);
