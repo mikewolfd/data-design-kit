@@ -62,4 +62,3 @@ packages = ["src/ddk"]
 "conformance" = "ddk/resources/conformance"
 "implementation" = "ddk/resources/implementation"
 "examples" = "ddk/resources/examples"
-"deploy/spicygov/federation.json" = "ddk/resources/deploy/spicygov/federation.json"

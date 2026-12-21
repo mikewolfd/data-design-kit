@@ -430,6 +430,12 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     return this.selection?.ontology;
   }
 
+  isFederated(): boolean {
+    return Boolean(
+      this.selection || (this.defaultAudience === 'public' && usesFederation(this.registrations)),
+    );
+  }
+
   async list(signal?: AbortSignal): Promise<{ catalogs: any[]; unavailable: any[] }> {
     signal?.throwIfAborted();
     const catalogs = [...this.registrations.values()]

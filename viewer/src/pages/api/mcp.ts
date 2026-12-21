@@ -43,7 +43,7 @@ export interface McpDeps {
     availabilitySummary?: CatalogAccess['availabilitySummary'];
   };
   store: Pick<CatalogStore, 'list' | 'snapshot'> &
-    Partial<Pick<CatalogServicePort, 'verifiedCatalogId' | 'ontologySlices'>>;
+    Partial<Pick<CatalogServicePort, 'verifiedCatalogId' | 'ontologySlices' | 'isFederated'>>;
   searchEngine?: SearchEnginePort;
   signal?: AbortSignal;
   requestUrl?: string;

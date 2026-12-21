@@ -49,6 +49,7 @@ def test_built_wheel_moves_mcp_and_rdflib_to_optional_extras(tmp_path: Path) -> 
         metadata_names = [n for n in zf.namelist() if n.endswith(".dist-info/METADATA")]
         assert len(metadata_names) == 1
         msg = Parser().parsestr(zf.read(metadata_names[0]).decode("utf-8"))
+        assert not any("deploy/spicygov/federation.json" in name for name in zf.namelist())
 
     extras = set(msg.get_all("Provides-Extra") or ())
     assert {"mcp", "rdf", "federation", "s3", "all", "dev", "conformance"} <= extras

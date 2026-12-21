@@ -530,9 +530,12 @@ test('selected-federation validates derived concept iff derived, member pins, an
     await assert.rejects(() => bad.service.forRequest(), /federation failed verification/);
   }
 
-  // Older federations omitting manifest.ontology remain valid.
+  // Non-ontology federation routes remain valid if manifest.ontology is omitted,
+  // while federated mode is flagged so ontology requests fail closed without fallback.
   const legacy = makeSlicedFederation({ omitOntology: true });
+  assert.equal(legacy.service.isFederated(), true);
   const legacyReq = await legacy.service.forRequest();
+  assert.equal(legacyReq.isFederated(), true);
   assert.equal(legacyReq.ontologySlices(), undefined);
 });
 
@@ -835,7 +838,7 @@ test('P1-4: cross-artifact integrity, shard-count cap, byte budget, and LRU shar
   }
 });
 
-test('fallback path supports view=index (with registrationIds), concepts=, and textOrder parity with Python', async () => {
+test('local/non-federated aggregation path supports view=index (with registrationIds), concepts=, and textOrder parity with Python', async () => {
   const pin = fixturePins.find((row) => row.id === 'watershed')!;
   const snap: CatalogSnapshot = structuredClone(
     await new CatalogStore([
@@ -888,6 +891,140 @@ test('fallback path supports view=index (with registrationIds), concepts=, and t
     assert.deepEqual(idxBody.concepts[0].registrationIds, [snap.id]);
     assert.equal(idxBody.concepts[0].occurrenceCount, 2);
     assert.equal(idxBody.summary.occurrenceCount, 2);
+  } finally {
+    setTestPlatformContainer(undefined);
+  }
+});
+
+test('ddk-wpvl: federated Cloudflare deployments refuse full-catalog ontology fallback while local/non-federated mode still works', async () => {
+  // 1. Federated deployment omitting manifest.ontology fails closed (503 ontology_unavailable)
+  //    on both /api/ontology and MCP catalog_ontology with ZERO catalog.ddk.json fetches.
+  const missingSlices = makeSlicedFederation({ omitOntology: true });
+  const missingSlicesReq = await missingSlices.service.forRequest();
+  missingSlices.fetchedUrls.length = 0;
+
+  for (const store of [missingSlicesReq, missingSlices.service]) {
+    assert.equal(store.isFederated(), true);
+    setTestPlatformContainer({
+      provider: 'cloudflare',
+      searchHostProvider: 'local',
+      searchHost: {} as any,
+      catalogService: store,
+      searchEngine: { isConfigured: () => false } as any,
+    });
+    try {
+      for (const path of ['/api/ontology', '/api/ontology?view=index', '/api/ontology?concepts=urn:ddk:concept:agency-code']) {
+        const res = await ontologyGet({
+          url: new URL(`https://viewer.example.org${path}`),
+          locals: {},
+        } as any);
+        assert.equal(res.status, 503, `Expected 503 for ${path}`);
+        const body = (await res.json()) as any;
+        assert.equal(body.error.code, 'ontology_unavailable');
+      }
+
+      for (const args of [{}, { view: 'index' }]) {
+        const mcpRes = (await handleMcpRequest(
+          {
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: { name: 'catalog_ontology', arguments: args },
+          },
+          { access: {} as any, store },
+        )) as any;
+        assert.equal(mcpRes.result, undefined);
+        assert.equal(mcpRes.error.data.viewerCode, 'ontology_unavailable');
+        assert.equal(mcpRes.error.data.status, 503);
+      }
+      assert.deepEqual(missingSlices.fetchedUrls, []);
+    } finally {
+      setTestPlatformContainer(undefined);
+    }
+  }
+
+  // 2. Federated deployment with missing (404) ontology-index.json or shard fails closed with zero catalog fetches.
+  for (const missingPath of ['/ontology-index.json', '/ontology-concepts-000.json']) {
+    const missingObj = makeSlicedFederation({
+      fetchHook: async (url) =>
+        url.endsWith(missingPath) ? new Response('Not found', { status: 404 }) : undefined,
+    });
+    const reqService = await missingObj.service.forRequest();
+    missingObj.fetchedUrls.length = 0;
+
+    setTestPlatformContainer({
+      provider: 'cloudflare',
+      searchHostProvider: 'local',
+      searchHost: {} as any,
+      catalogService: reqService,
+      searchEngine: { isConfigured: () => false } as any,
+    });
+    try {
+      const res = await ontologyGet({
+        url: new URL('https://viewer.example.org/api/ontology?concepts=urn:ddk:concept:agency-code'),
+        locals: {},
+      } as any);
+      assert.equal(res.status, 404);
+      assert.equal(((await res.json()) as any).error.code, 'object_missing');
+      assert.ok(
+        missingObj.fetchedUrls.every((u) => !u.endsWith('/catalog.ddk.json') && !u.endsWith('/catalog.lock.json')),
+        'Must never fall back to full-catalog snapshot downloads on missing federated slices',
+      );
+    } finally {
+      setTestPlatformContainer(undefined);
+    }
+  }
+
+  // 3. Explicit local-mode CloudflareEdgeCatalogService (defaultAudience='local') and non-federated registrations
+  //    report isFederated() === false and still support local buildCrossStackOntology aggregation.
+  const fedRegs = Object.entries(profile.catalogs).map(([id, member]) => ({
+    id,
+    prefix: '',
+    publicBaseUrl: new URL(member.current).origin,
+    pointerKey: new URL(member.current).pathname.slice(1),
+  }));
+  const localAudService = new CloudflareEdgeCatalogService(
+    new CloudflareR2ObjectStore({ fetchImpl: async () => new Response('', { status: 404 }) }),
+    fedRegs,
+    'local',
+  );
+  assert.equal(localAudService.isFederated(), false);
+  assert.equal(await localAudService.forRequest(), localAudService);
+
+  const nonFedConfigs = [
+    { id: 'watershed', prefix: '', lockSha256: 'a'.repeat(64) },
+  ];
+  const nonFedEmptyService = new CloudflareEdgeCatalogService(
+    new CloudflareR2ObjectStore({ fetchImpl: async () => new Response('', { status: 404 }) }),
+    nonFedConfigs,
+    'public',
+  );
+  assert.equal(nonFedEmptyService.isFederated(), false);
+
+  const pin = fixturePins.find((row) => row.id === 'watershed')!;
+  const localSnap = await new CatalogStore([
+    { ...pin, mode: 'fixture', directory: resolve('fixtures/watershed') },
+  ]).snapshot(pin.id);
+  setTestPlatformContainer({
+    provider: 'cloudflare',
+    searchHostProvider: 'local',
+    searchHost: {} as any,
+    catalogService: {
+      isFederated: () => false,
+      list: async () => ({ catalogs: [{ id: localSnap.id }], unavailable: [] }),
+      snapshot: async () => localSnap,
+    } as any,
+    searchEngine: { isConfigured: () => false } as any,
+  });
+  try {
+    const okRes = await ontologyGet({
+      url: new URL('https://viewer.example.org/api/ontology'),
+      locals: {},
+    } as any);
+    assert.equal(okRes.status, 200);
+    const okBody = (await okRes.json()) as any;
+    assert.equal(okBody.status, 'ok');
+    assert.equal(okBody.summary.catalogCount, 1);
   } finally {
     setTestPlatformContainer(undefined);
   }
