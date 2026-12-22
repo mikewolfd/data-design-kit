@@ -28,6 +28,8 @@ const least = sizes.at(-1)!;
 /** Above this many columns, only the first few are opened and the rest wait until someone wants them. */
 const many = 60;
 const few = 40;
+/** The most columns one question may name. */
+const most = 256;
 const pageTooLarge = /^(result_budget|column_budget|browser_budget)$/;
 const codeOf = (error: unknown) =>
   error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
@@ -107,7 +109,7 @@ export async function openRows(
   ask: Ask,
   request: ReadRequest,
   { known, structured }: Table,
-  onto?: { asked?: string[]; limit: number; rows: number },
+  onto?: { asked?: string[]; limit: number; rows: number; order?: ReadResult['rowOrder'] },
 ): Promise<Opened> {
   const names = structured
     ? known.map((column) => column.name).filter((name) => name && name.length <= 128)
@@ -131,9 +133,12 @@ export async function openRows(
     const sorted = await sortBySize(ask, from, columns);
     for (let left = sorted.fits; left.length; left = left.slice(0, Math.floor(left.length / 2)))
       try {
-        return await opened({ ...from, columns: left }, sorted.large);
+        const fewer = await opened({ ...from, columns: left }, sorted.large);
+        /* Some readers keep one order for whole rows and another for chosen columns. Going on would repeat and miss rows. */
+        if (onto && fewer.result.rowOrder !== onto.order) throw error;
+        return fewer;
       } catch (again) {
-        if (!isTooLarge(again)) throw again;
+        if (again === error || !isTooLarge(again)) throw again;
       }
     throw error;
   }
@@ -165,7 +170,11 @@ export async function reopenRows(
   return { rows: found.slice(0, rows), limit: size };
 }
 
-/** One open row with all its columns, from one answer, and only if it is the row on screen. */
+/**
+ * One open row with all its columns, and only if it is the row on screen. It comes from one answer, unless the
+ * reader keeps chosen columns in a stated order of their own and there are more than one question may name. Then
+ * each answer has to hold every value on screen.
+ */
 export async function readWhole(
   ask: Ask,
   request: ReadRequest,
@@ -175,18 +184,40 @@ export async function readWhole(
     seen,
     missing,
     all,
-  }: { offset: number; seen: string[]; missing: string[]; all: boolean },
+    order,
+  }: {
+    offset: number;
+    seen: string[];
+    missing: string[];
+    all: boolean;
+    order?: ReadResult['rowOrder'];
+  },
 ): Promise<Row> {
-  const columns = [...seen, ...missing];
-  if (!all && columns.length > 256)
+  const one = async (columns?: string[]) => {
+    const result = await ask({ ...request, ...(columns ? { columns } : {}), offset, limit: 1 });
+    const whole = result.rows?.[0];
+    if (result.status !== 'ok' || !whole)
+      throw new RowsError('no_rows', result.error?.message ?? 'The row was not returned.');
+    return { result, whole };
+  };
+  const same = (whole: Row) => seen.every((name) => exactEqual(cell(whole, name), cell(row, name)));
+  if (all) {
+    const { result, whole } = await one();
+    if (same(whole)) return whole;
+    /* A reader that says it answered in another order is asked again the way the table was. */
+    if (!order || result.rowOrder === order)
+      throw new RowsError('row_moved', 'The source answered with a different row.');
+  }
+  const room = most - seen.length;
+  if (missing.length > room && (!all || room < 1))
     throw new RowsError('column_budget', 'The row has more columns than one answer can hold.');
-  const result = await ask({ ...request, ...(all ? {} : { columns }), offset, limit: 1 });
-  const whole = result.rows?.[0];
-  if (result.status !== 'ok' || !whole)
-    throw new RowsError('no_rows', result.error?.message ?? 'The row was not returned.');
-  if (!seen.every((name) => exactEqual(cell(whole, name), cell(row, name))))
-    throw new RowsError('row_moved', 'The source answered with a different row.');
-  return whole;
+  const found: Row = Object.create(null);
+  for (let at = 0; at === 0 || at < missing.length; at += room) {
+    const { whole } = await one([...seen, ...missing.slice(at, at + room)]);
+    if (!same(whole)) throw new RowsError('row_moved', 'The source answered with a different row.');
+    Object.assign(found, whole);
+  }
+  return found;
 }
 
 /** The columns a page of rows really has, with the catalog's names where it lists them. */

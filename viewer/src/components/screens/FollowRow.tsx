@@ -5,7 +5,7 @@ import { request } from '../../lib/client';
 import { available, lookup, type RecordPage } from '../../lib/record-navigation';
 import { screenHref } from '../../lib/screens/links';
 import { columnWords, count } from '../../lib/screens/names';
-import type { Row } from '../../lib/screens/rows';
+import { cell, type Row } from '../../lib/screens/rows';
 import { Values } from './OpenRow';
 
 type Props = {
@@ -77,12 +77,17 @@ export function FollowRow({ row, title, catalog, sha256, binding, onward }: Prop
       </p>
     );
   const open = links.links.filter((link) => available(row, link));
+  const unread = links.links.some((link) =>
+    link.sourceFields.some((name) => cell(row, name) === undefined),
+  );
   if (!open.length)
     return (
       <p className="follow quiet">
         {links.incomplete
           ? 'Some catalogs did not answer, so there may be links this page can’t show.'
-          : 'No stated link leads from this row to another dataset.'}
+          : unread
+            ? 'We couldn’t check every link, because some of this row’s values didn’t arrive.'
+            : 'No stated link leads from this row to another dataset.'}
       </p>
     );
   const first = found?.page?.records[0];

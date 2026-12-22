@@ -528,3 +528,21 @@ test('bars on a phone are as long as their numbers say', async ({ page }) => {
   expect(lengths[0]! / lengths[1]!).toBeCloseTo(2, 1);
   expect(lengths[0]! / lengths[2]!).toBeCloseTo(4, 1);
 });
+
+test('a link whose values did not arrive is said to be unchecked, not absent', async ({ page }) => {
+  await page.route('**/api/read', async (route) => {
+    if (route.request().postDataJSON().columns)
+      return route.fulfill({
+        status: 503,
+        json: { error: { code: 'server_busy', message: 'busy' } },
+      });
+    const response = await route.fetch();
+    const body = await response.json();
+    body.columns = body.columns.filter((name: string) => name !== 'station_code');
+    for (const row of body.rows) delete row.station_code;
+    await route.fulfill({ response, json: body });
+  });
+  await page.goto(`/follow?${observations}&row=${encodeURIComponent('{"station_code":"BIRCH"}')}`);
+  await expect(page.getByText('We couldn’t check')).toBeVisible();
+  await expect(page.getByText('No stated link leads on')).toHaveCount(0);
+});

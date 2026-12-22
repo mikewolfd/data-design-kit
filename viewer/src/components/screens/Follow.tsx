@@ -20,7 +20,13 @@ import { cell, type Row, type RowColumn } from '../../lib/screens/rows';
 import { Filings } from './Filings';
 import { Values } from './OpenRow';
 
-type Links = { links: RecordLink[]; incomplete: boolean; indexedFilings?: boolean };
+type Links = {
+  links: RecordLink[];
+  incomplete: boolean;
+  indexedFilings?: boolean;
+  /** Links left out because the values they match on could not be read. */
+  unread?: string[];
+};
 type Opened = { source: RowSource; row?: Row; columns: RowColumn[]; many: boolean };
 type Search =
   | { state: 'waiting' | 'looking' | 'none' | 'failed' }
@@ -283,6 +289,7 @@ function Pane({
           ),
         ].filter((name) => known.has(name) && cell(row, name) === undefined);
         let matching = row;
+        let unread = new Set(absent);
         if (absent.length && source.structured && !open.many) {
           const result = await request<ReadResult>('/api/read', abort.signal, {
             ...read,
@@ -294,13 +301,31 @@ function Pane({
             })),
             limit: 1,
           }).catch(() => undefined);
-          matching = { ...row, ...result?.rows?.[0] } as Row;
+          const more = result?.rows?.[0];
+          if (more) {
+            matching = { ...row, ...more } as Row;
+            unread = new Set(absent.filter((name) => cell(more, name) === undefined));
+          }
         }
         if (abort.signal.aborted) return;
         setMatching(matching);
         setLinks({
           ...answer,
           links: answer.links.filter((link) => available(matching, link)),
+          unread: [
+            ...new Set(
+              answer.links
+                .filter(
+                  (link) =>
+                    !available(matching, link) &&
+                    [
+                      ...link.sourceFields,
+                      ...whenClauses(link.when).map(({ field }) => field),
+                    ].some((name) => unread.has(name)),
+                )
+                .map((link) => link.datasetTitle),
+            ),
+          ],
         });
       } catch {
         if (!abort.signal.aborted) setLinks('failed');
@@ -470,9 +495,19 @@ function Pane({
             {links.indexedFilings && typeof proceeding === 'string' && ready?.source.read && (
               <Filings read={ready.source.read} proceeding={proceeding} />
             )}
-            {!links.links.length && !links.indexedFilings && !links.incomplete && (
+            {!links.links.length &&
+              !links.indexedFilings &&
+              !links.incomplete &&
+              !links.unread?.length && (
+                <p className="pane-none">
+                  No stated link leads on from this row. That doesn’t mean nothing else mentions it.
+                </p>
+              )}
+            {Boolean(links.unread?.length) && (
               <p className="pane-none">
-                No stated link leads on from this row. That doesn’t mean nothing else mentions it.
+                We couldn’t check {links.unread!.slice(0, 3).join(', ')}
+                {links.unread!.length > 3 ? ` and ${links.unread!.length - 3} more` : ''}, because
+                the values this row is matched on didn’t arrive.
               </p>
             )}
             {links.incomplete && (

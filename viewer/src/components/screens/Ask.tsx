@@ -3,6 +3,7 @@ import { Copy } from '../../../style-guide/src/components/Copy';
 import type { ExactValue } from '../../domain/types';
 import { readText } from '../../lib/client';
 import {
+  countName,
   filledSql,
   plainSql,
   valueOf,
@@ -440,7 +441,7 @@ export function Ask({ catalog, sha256, questions, plain, sql: canChange, labels,
               more={answer.more}
               total={answer.total}
               labels={labels}
-              bars={plainId === 'count' && !ran ? 'rows' : undefined}
+              bars={plainId === 'count' && !ran ? countName(pick.column) : undefined}
               end={
                 plainId === 'most' && !ran
                   ? { column: pick.column!, way: pick.way ?? 'highest' }

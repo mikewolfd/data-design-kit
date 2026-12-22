@@ -258,12 +258,18 @@ export function plainQuestions(snapshot: CatalogSnapshot, view: DatasetView): Pl
 const named = (name: string) => `"${name.replaceAll('"', '""')}"`;
 const quoted = (text: string) => `'${text.replaceAll("'", "''")}'`;
 
+/** What the count is called, so that it never shares a name with the column it counts. */
+export const countName = (column = ''): string =>
+  column.toLowerCase() === 'rows' ? 'row_count' : 'rows';
+
 /** The SQL behind a plain question. What a reader types is only ever a quoted value. */
 export function plainSql(plain: Plain, id: PlainId, pick: Choices): string {
   const table = named(plain.table);
   const column = named(pick.column ?? '');
-  if (id === 'count')
-    return `SELECT ${column}, count(*) AS "rows"\nFROM ${table}\nGROUP BY ${column}\nORDER BY "rows" DESC, ${column}`;
+  if (id === 'count') {
+    const rows = named(countName(pick.column));
+    return `SELECT ${column}, count(*) AS ${rows}\nFROM ${table}\nGROUP BY ${column}\nORDER BY ${rows} DESC, ${column}`;
+  }
   const shown = [...new Set([...plain.shown.slice(0, 1), pick.column!, ...plain.shown])]
     .map(named)
     .join(', ');
@@ -294,7 +300,10 @@ export function filledSql(sql: string, blanks: Blank[], pick: Choices): string {
         ? quoted(value)
         : typeof value === 'boolean'
           ? String(value)
-          : typed.trim();
+          : /* A minus after a minus would start a comment. */
+            typed.trim().startsWith('-')
+            ? `(${typed.trim()})`
+            : typed.trim();
   };
   let at = 0;
   return sql.replace(

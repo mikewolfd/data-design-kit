@@ -344,3 +344,65 @@ test('nothing more is read for a page that has already answered', async () => {
   /* Two questions can already be on their way. */
   assert.ok(asked.length <= before + 2, `${asked.length - before} more reads`);
 });
+
+/** A reader that keeps whole rows in the file's order, and chosen columns in an order of their own. */
+function twoOrders(widths: Record<string, number>, total = 60) {
+  const names = Object.keys(widths);
+  const asked: ReadRequest[] = [];
+  const ask = async (request: ReadRequest): Promise<ReadResult> => {
+    asked.push(request);
+    const columns = request.columns ?? names;
+    if (columns.length > 256 && request.columns)
+      throw Object.assign(new Error('too many'), { code: 'invalid_request' });
+    const from = request.offset ?? Number(request.cursor ?? 0);
+    const numbers = Array.from({ length: Math.min(request.limit!, total - from) }, (_, at) =>
+      request.columns ? total - 1 - from - at : from + at,
+    );
+    if (from > 0 && columns.reduce((sum, name) => sum + widths[name]!, 0) * numbers.length > 1e6)
+      throw Object.assign(new Error('too large'), { code: 'result_budget' });
+    return {
+      status: 'ok',
+      columns,
+      rows: numbers.map((n) => Object.fromEntries(columns.map((name) => [name, `${name} ${n}`]))),
+      rowOrder: request.columns ? 'query-result' : 'source-row',
+      hasMore: from + numbers.length < total,
+    } as unknown as ReadResult;
+  };
+  return { ask, asked, known: names.map(column) };
+}
+
+test('a row of a wide table opens in full when chosen columns come in another order', async () => {
+  for (const size of [100, 500]) {
+    const widths = Object.fromEntries(Array.from({ length: size }, (_, at) => [`c${at}`, 5]));
+    const { ask, known } = twoOrders(widths);
+    const { result, asked } = await openRows(ask, start, { known, structured: true });
+    const row = result.rows[7] as Row;
+    const whole = await readWhole(ask, start, row, {
+      offset: 7,
+      seen: asked!,
+      missing: known.map(({ name }) => name).filter((name) => !asked!.includes(name)),
+      all: true,
+      order: result.rowOrder!,
+    });
+    assert.equal(Object.keys(whole).length, size);
+    assert.deepEqual(
+      [cell(whole, 'c0'), cell(whole, `c${size - 1}`)],
+      ['c0 52', `c${size - 1} 52`],
+    );
+  }
+});
+
+test('a later page never goes on in another order, which would repeat and miss rows', async () => {
+  const { ask, known } = twoOrders({ title: 10, body: 3_000_000 });
+  const first = await openRows(ask, start, { known, structured: true });
+  assert.equal(first.result.rowOrder, 'source-row');
+  await assert.rejects(
+    openRows(
+      ask,
+      { ...start, offset: 25 },
+      { known, structured: true },
+      { limit: 25, rows: 25, order: first.result.rowOrder! },
+    ),
+    isTooLarge,
+  );
+});

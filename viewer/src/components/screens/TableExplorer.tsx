@@ -325,6 +325,7 @@ export function TableExplorer({
       seen: [...opened],
       missing,
       all: large.size === 0,
+      ...(loaded?.order ? { order: loaded.order } : {}),
     });
   const leftOut = largeWords(
     known.filter((column) => large.has(column.name)).map((column) => column.label),

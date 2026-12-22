@@ -46,6 +46,7 @@ test('choices are written into SQL as values, and quoted text and comments stay 
     "a = 'o''hara' AND b = 1.50 AND c::text = 1",
   );
   assert.equal(filledSql('b > ?', [blanks[1]!], { least: '1; DROP' }), 'b > ?');
+  assert.equal(filledSql('a -$1', [blanks[1]!], { least: '-5' }), 'a -(-5)');
 });
 
 test('a blank only takes the kind of value it asks for, and keeps every digit', () => {
@@ -69,6 +70,10 @@ test('a plain question quotes odd column names and what a reader types', () => {
   assert.equal(
     plainSql(plain, 'count', { column: 'a "b"' }),
     'SELECT "a ""b""", count(*) AS "rows"\nFROM "strikes"\nGROUP BY "a ""b"""\nORDER BY "rows" DESC, "a ""b"""',
+  );
+  assert.equal(
+    plainSql(plain, 'count', { column: 'Rows' }),
+    'SELECT "Rows", count(*) AS "row_count"\nFROM "strikes"\nGROUP BY "Rows"\nORDER BY "row_count" DESC, "Rows"',
   );
   assert.match(
     plainSql(plain, 'mention', { column: 'Name', text: "x') OR 1=1 --" }),
