@@ -4,7 +4,7 @@ Checks that were actually run, newest first. Each result covers only the source,
 
 ## December 22, 2026 codes for older Python errors
 
-Gives a code to 206 of the 251 plain `ValueError`s counted for rule C19 of the [code standard](standards/code.md). The other 45 report programming mistakes and stay as they are, listed with a reason in `tests/test_code_standard_proposed.py`. The baseline is now empty. Python 3.13 on Linux, without a DocSpec program.
+Gives a code to 205 of the 251 plain `ValueError`s counted for rule C19 of the [code standard](standards/code.md). The other 46 report programming mistakes and stay as they are, listed with a reason in `tests/test_code_standard_proposed.py`. The baseline is now empty. Python 3.13 on Linux, without a DocSpec program.
 
 | Check | Result |
 | --- | --- |
