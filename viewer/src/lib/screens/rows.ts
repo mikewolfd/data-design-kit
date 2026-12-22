@@ -539,6 +539,24 @@ function dateBins(rows: Row[], column: RowColumn): Filter | undefined {
   };
 }
 
+/** Rows as comma-separated text, every value exactly as the publisher wrote it. A missing value is left empty. */
+export function csvOf(rows: Row[], columns: RowColumn[]): string {
+  const quoted = (text: string) =>
+    /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+  const said = (value: unknown) =>
+    value === undefined || value === null || typeof value === 'string'
+      ? (value ?? '')
+      : typeof value === 'boolean'
+        ? String(value)
+        : valueText(value);
+  return [
+    columns.map((column) => quoted(column.name)),
+    ...rows.map((row) => columns.map((column) => quoted(said(cell(row, column.name))))),
+  ]
+    .map((line) => line.join(','))
+    .join('\r\n');
+}
+
 /** Up to four columns that split the loaded rows usefully. Every filter is also a small chart. */
 export function filtersOf(rows: Row[], columns: RowColumn[], room = 4): Filter[] {
   if (rows.length < 5) return [];

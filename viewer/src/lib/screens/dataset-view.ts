@@ -42,6 +42,8 @@ export type CheckLine = {
   rule: string;
   evaluator: string;
   record?: string;
+  /** The exact record, when this site can open it. */
+  full?: CatalogCheck['record'];
 };
 export type SourceLine = { title: string; url?: string; says?: string };
 export type Exact = { name: string; value: string };
@@ -57,6 +59,8 @@ export type DatasetView = PlainTitle & {
   usage?: string;
   otherNames: string[];
   columns: Column[];
+  /** The columns that name one row, when the publisher states them. */
+  keys: string[];
   /** The public copy leaves some definitions out. */
   partial: boolean;
   versions: Choice[];
@@ -83,6 +87,8 @@ export type DatasetView = PlainTitle & {
   downloads: Download[];
   canQuery: boolean;
   canSearchText: boolean;
+  /** An address that opens exactly this copy. */
+  link: string;
   citation: string;
   citationIsOurs: boolean;
   original?: string;
@@ -90,6 +96,18 @@ export type DatasetView = PlainTitle & {
 
 export function findDataset(snapshot: CatalogSnapshot, name: string): CatalogDataset | undefined {
   return snapshot.catalog.datasets.find((item) => item.alias === name || item.id === name);
+}
+
+function keysOf(snapshot: CatalogSnapshot, dataset: CatalogDataset): string[] {
+  for (const identity of snapshot.catalog.identities) {
+    if (identity.kind !== 'key' || ![dataset.id, dataset.alias].includes(identity.dataset))
+      continue;
+    const names = identity.fields.flatMap(({ path, virtual }) =>
+      !virtual && path.length === 1 && 'field' in path[0]! ? [path[0].field] : [],
+    );
+    if (names.length && names.length === identity.fields.length) return names;
+  }
+  return [];
 }
 
 function chosenVersion(snapshot: CatalogSnapshot, dataset: CatalogDataset, asked?: string) {
@@ -277,6 +295,7 @@ export function datasetView(
       ),
     ),
     columns,
+    keys: keysOf(snapshot, dataset),
     partial:
       snapshot.audience === 'public' &&
       objectOf(snapshot.catalog.extensions?.['urn:ddk:catalog:assembly'])
@@ -330,6 +349,7 @@ export function datasetView(
     downloads,
     canQuery: Boolean(canRead && (snapshot.capabilities.sql || snapshot.capabilities.query)),
     canSearchText: snapshot.capabilities.search === true,
+    link: exactLink.href,
     citation: given
       ? given.text
       : `${snapshot.title}. ${names.title}.${version ? ` Version ${version.id}.` : ''} ${exactLink.href}`,
@@ -348,6 +368,8 @@ export type SourcesView = {
   checks: CheckLine[];
   /** What the version's checks were run against, in the publisher's words. */
   checkedScope?: string;
+  /** The last recorded build that made this version. */
+  built?: { on: string; ended: boolean; inputs: boolean };
   exact: Exact[];
 };
 
@@ -385,6 +407,11 @@ export function sourcesView(
     missing: 'It was missing',
   };
   const subjects = new Set([version?.id, resource?.id].filter(Boolean));
+  const run = version
+    ? snapshot.catalog.runs
+        .filter((item) => item.outputs.includes(version.id))
+        .sort((a, b) => b.observedAt.localeCompare(a.observedAt))[0]
+    : undefined;
   const definition = dataset.definition;
   const terms: Record<string, string> = {
     data: 'For the data',
@@ -444,8 +471,18 @@ export function sourcesView(
         ...(check.record && safeLink(check.record.uri)
           ? { record: safeLink(check.record.uri)! }
           : {}),
+        ...(check.record && snapshot.capabilities.evidence ? { full: check.record } : {}),
       })),
     ...(version?.scope ? { checkedScope: version.scope } : {}),
+    ...(run
+      ? {
+          built: {
+            on: dayWords(typeof run.endedAt === 'string' ? run.endedAt : run.observedAt),
+            ended: run.outcome === 'succeeded',
+            inputs: run.inputCoverage.status === 'complete',
+          },
+        }
+      : {}),
     exact: facts.flatMap(([name, value]) => (value ? [{ name, value }] : [])),
   };
 }

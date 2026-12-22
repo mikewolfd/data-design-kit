@@ -1,9 +1,15 @@
 import { useState } from 'react';
 import type { Changes } from '../data/changes';
 import { mentioned } from '../data/changes';
-import { columnWords } from '../data/words';
+import { columnWords, typeWords } from '../data/words';
 
 type Props = { changes: Changes; example: string };
+
+/** A type inside a sentence: "Date and time" becomes "a date and time". */
+const kind = (type: string) => {
+  const said = typeWords(type).toLowerCase();
+  return /^(text|yes or no)/.test(said) ? said : `${/^[aeiou]/.test(said) ? 'an' : 'a'} ${said}`;
+};
 
 /** Paste what you wrote against the old layout and read what stops working. Nothing leaves the page. */
 export function BreakCheck({ changes, example }: Props) {
@@ -66,9 +72,8 @@ export function BreakCheck({ changes, example }: Props) {
               ))}
               {retyped.map((column) => (
                 <li key={column.name}>
-                  <b>{columnWords(column.name)}</b> is now{' '}
-                  {column.now === 'timestamp' ? 'a date and time' : column.now}, not text{' '}
-                  <span className="quiet">({column.name})</span>
+                  <b>{columnWords(column.name)}</b> is now {kind(column.now)}, not{' '}
+                  {kind(column.was)} <span className="quiet">({column.name})</span>
                 </li>
               ))}
               {fine.length > 0 && (

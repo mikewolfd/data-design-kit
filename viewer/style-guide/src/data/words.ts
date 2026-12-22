@@ -36,11 +36,11 @@ export const typeWords = (type: string) => kinds[type] ?? 'Not stated';
 /** A table name standing in for a title, such as core_eia__entity_plants. */
 export const looksLikeName = (title: string) => !/\s/.test(title) && /[_\d]/.test(title);
 
-/** The first sentence, so a long technical note never lands on the first screen. */
+/** The first sentence, so a long technical note never lands on the first screen. The points in "U.S." don't end one. */
 export function firstSentence(text: string): string {
   const line = (text.trim().split(/\n\s*\n/)[0] ?? '').replaceAll('`', '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/\s+/g, ' ').trim();
   if (/^\w+:/.test(line) && !/^One /.test(line)) return '';
-  const match = /^.*?[.!?](?=\s+[A-Z(]|$)/.exec(line);
+  const match = /^.*?(?<!\b[A-Z])[.!?](?=\s+[A-Z(]|$)/.exec(line);
   return match ? match[0] : line;
 }
 

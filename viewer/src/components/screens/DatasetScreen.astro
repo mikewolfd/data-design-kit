@@ -3,16 +3,20 @@ import Screen from '../../layouts/Screen.astro';
 import { nameGroups } from '../../../style-guide/src/data/map';
 import { screenHref } from '../../lib/screens/links';
 import { columnWords, count, typeWords } from '../../lib/screens/names';
+import { plainQuestions, questionsOf } from '../../lib/screens/ask';
+import { waysToUse } from '../../lib/screens/use';
 import type { DatasetPage } from '../../server/page';
 import { compactById, frontInTime } from '../../server/screens';
 import Caution from './Caution.astro';
 import { ColumnFinder } from './ColumnFinder';
-import { Citation } from './Citation';
+import DatasetBar from './DatasetBar.astro';
 import Notices from './Notices.astro';
 import { RowsFront } from './RowsFront';
+import { UseData } from './UseData';
 import Seat from './Seat.astro';
 interface Props { page: DatasetPage }
-const { view, container, snapshot } = Astro.props.page;
+const { page } = Astro.props;
+const { view, container, snapshot } = page;
 const { columns, place } = view;
 const known = columns.map(({ name, label, type }) => ({ name, label, type }));
 const front = view.read && (await frontInTime(container, view.read, { known, structured: view.structured }));
@@ -29,7 +33,6 @@ const shape = columns.slice(0, 10);
 
 const table = screenHref('table', place);
 const sources = screenHref('sources', place);
-const here = screenHref('dataset', { catalog: place.catalog, dataset: place.dataset! });
 const file = view.downloads.length === 1 ? view.downloads[0] : undefined;
 const main = view.read ? { href: table, says: 'Browse the rows' } : columns.length ? { href: '#columns', says: `See ${columns.length === 1 ? 'the column' : `all ${columns.length} columns`}` } : view.original ? { href: view.original, says: 'Open it at the publisher' } : undefined;
 const judged = [
@@ -38,9 +41,11 @@ const judged = [
 ].filter((part) => part.lines.length);
 const cautions = view.before.slice(0, 3);
 const moreCautions = view.before.slice(3);
+const asks = questionsOf(snapshot, place.dataset).length > 0 || plainQuestions(snapshot, view) !== undefined;
 const choices = view.versions.length > 1 || view.resources.length > 1;
 ---
 <Screen title={view.title} says={[view.lead, `From ${view.publisher}.`, columns.length && `${count(columns.length, 'column')}.`].filter(Boolean).join(' ')}>
+  <DatasetBar page={page} here="About" />
   <Notices view={view} screen="dataset" />
   <div class={size?.includes('longest') ? 'wrap front even' : 'wrap front'}>
     <h1 class={size}>{view.title}</h1>
@@ -88,14 +93,14 @@ const choices = view.versions.length > 1 || view.resources.length > 1;
 
   <section class="wrap section last" id="use">
     <div class="head"><h2>Use this data</h2></div>
-    <ul class="rules begin use-list">
+    {(view.read || file || view.downloads.length > 1 || asks || view.original) && <ul class="rules begin use-list">
       {view.read && <li><div><b>Browse and filter the rows</b><br /><span class="quiet">Download what you find as a small file</span></div><a class="link strong" href={table}>Open the table</a></li>}
       {file && <li><div><b>Download everything</b><br /><span class="quiet">{file.says}</span></div><a class="link strong" href={file.url}>Download</a></li>}
       {view.downloads.length > 1 && <li><div><b>Download everything</b><br /><span class="quiet">It comes in {view.downloads.length} files</span></div><details class="more cite"><summary>Show the files</summary><ul>{view.downloads.map((item, at) => <li><a href={item.url}>File {at + 1}</a>, <span class="quiet">{item.says}</span></li>)}</ul></details></li>}
-      {view.canQuery && <li><div><b>Ask it a question in SQL</b><br /><span class="quiet">SQL is a language for questioning tables. It opens in the expert tools</span></div><a class="link strong" href={screenHref('workbench', place, { tab: 'Query' })}>Open SQL</a></li>}
+      {asks && <li><div><b>Ask it a question</b><br /><span class="quiet">Fill in a sentence, read the answer, then change the SQL behind it</span></div><a class="link strong" href={screenHref('ask', place)}>Ask</a></li>}
       {view.original && <li><div><b>Go to the original</b><br /><span class="quiet">{new URL(view.original).hostname}</span></div><a class="link strong" href={view.original}>Open</a></li>}
-      <li><div><b>Cite it</b><br /><span class="quiet">{view.citationIsOurs ? 'The publisher gave no citation, so this one is built from the catalog and links to exactly what you see' : 'In the publisher’s own words'}</span></div><Citation client:visible text={view.citation} origin={Astro.url.origin} /></li>
-    </ul>
+    </ul>}
+    <div style="margin-top:32px"><UseData client:visible ways={waysToUse(view, view.link)} origin={Astro.url.origin} /></div>
     {!view.read && !file && !view.downloads.length && <p class="quiet" style="margin-top:12px">{view.noRows} This page can help you judge the data, but not fetch it.</p>}
     {choices && (
       <form action="/dataset" class="versions" style="margin-top:32px">
@@ -108,6 +113,5 @@ const choices = view.versions.length > 1 || view.resources.length > 1;
       </form>
     )}
     {view.editions.length > 0 && <p style="margin-top:24px">Other editions: {view.editions.map((item, at) => <>{at > 0 && ', '}{item.here ? <b aria-current="page">{item.label}</b> : <a href={screenHref('dataset', { catalog: place.catalog, dataset: item.key })}>{item.label}</a>}</>)}</p>}
-    <p style="margin-top:24px"><a class="link" href={screenHref('workbench', place, { tab: 'Overview' })}>Open this dataset in the expert tools</a></p>
   </section>
 </Screen>

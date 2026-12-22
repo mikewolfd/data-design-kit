@@ -11,6 +11,13 @@ const pages = [
   ['connections', '/connections'],
   ['one connection', `/connections?${observations}`],
   ['sources', `/sources?${observations}`],
+  ['every question', '/ask'],
+  ['one question', `/ask?${observations}&with.minimum_concentration=0.5`],
+  ['versions compared', `/changes?${observations}`],
+  [
+    'a followed row',
+    `/follow?${observations}&row=${encodeURIComponent('{"station_code":"ALDER"}')}`,
+  ],
   ['not here', '/dataset?catalog=watershed&dataset=nothing'],
 ] as const;
 const rules = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
@@ -390,4 +397,113 @@ test('a column called constructor hides no rows, and one long list is folded', a
   await expect(row.getByText('part 379')).toHaveCount(0);
   await row.getByRole('button', { name: 'Show all 380 items' }).click();
   await expect(row.getByText('part 379')).toBeVisible();
+});
+
+test('a question is answered first, and its SQL and link stay with it', async ({ page }) => {
+  await page.goto(`/ask?${observations}`);
+  const show = page.getByRole('button', { name: 'Show the answer' });
+  await expect(show).toBeDisabled();
+  await page.getByRole('textbox', { name: /Minimum concentration/ }).fill('0.5');
+  await show.click();
+  await expect(page.getByRole('region', { name: 'Answer', exact: true })).toContainText(
+    /\d+ rows?/,
+  );
+  await expect(page.getByRole('region', { name: 'SQL for this question' })).toContainText(
+    'concentration >= 0.5',
+  );
+  await expect(page).toHaveURL(/with\.minimum_concentration=0\.5/);
+  await page.reload();
+  await expect(page.getByRole('textbox', { name: /Minimum concentration/ })).toHaveValue('0.5');
+  await expect(page.getByRole('region', { name: 'Answer', exact: true })).toContainText(
+    /\d+ rows?/,
+  );
+});
+
+test('a question that got no answer is never shown as one with no rows', async ({ page }) => {
+  let status = 503;
+  const rows: unknown[] = [];
+  await page.route('**/api/query', (route) =>
+    status === 200
+      ? route.fulfill({
+          json: { status: 'ok', transport: 'ddk-exact-json-v1', columns: ['a'], rows, returned: 0 },
+        })
+      : route.fulfill({ status, json: { error: { code: 'server_busy', message: 'busy' } } }),
+  );
+  await page.goto(`/ask?${observations}&with.minimum_concentration=0.5`);
+  const answer = page.getByRole('region', { name: 'Answer', exact: true });
+  await expect(answer.getByRole('alert')).toContainText('We couldn’t finish working this out');
+  status = 200;
+  await answer.getByRole('button', { name: 'Try again' }).click();
+  await expect(answer).toContainText('did not say whether it finished looking');
+});
+
+test('one row opens the rows it leads to, and the address keeps the trail', async ({ page }) => {
+  await page.goto(`/table?${observations}`);
+  await page.getByRole('cell').getByRole('button', { name: 'ALDER' }).first().click();
+  await page.getByRole('link', { name: 'Follow this row from dataset to dataset' }).click();
+  await expect(page).toHaveURL(/\/follow\?/);
+  await page.locator('.pane').first().getByRole('listitem').getByRole('button').first().click();
+  await expect(page.locator('.pane')).toHaveCount(2);
+  await expect(page).toHaveURL(/then=/);
+  await page.reload();
+  await expect(page.locator('.pane')).toHaveCount(2);
+  await page.goBack();
+  await expect(page.locator('.pane')).toHaveCount(1);
+});
+
+test('rows that mention the words are kept apart, and a failed look inside is said', async ({
+  page,
+}) => {
+  await page.route('**/api/catalogs/watershed/entries', async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), searchable: true } });
+  });
+  let down = true;
+  await page.route('**/api/search?**', (route) =>
+    down
+      ? route.fulfill({ status: 503, json: { error: { code: 'server_busy', message: 'busy' } } })
+      : route.fulfill({
+          json: {
+            status: 'ok',
+            hasMore: false,
+            results: [
+              {
+                title: 'Alder creek reading',
+                snippet: { text: 'Near the <b>zebra</b> crossing', spans: [[12, 17]] },
+                locator: {
+                  catalogId: 'watershed',
+                  dataset: 'observations',
+                  primaryKey: { station_code: 'ALDER' },
+                },
+              },
+            ],
+          },
+        }),
+  );
+  await page.goto('/find?q=zebra+crossings');
+  await expect(page.getByText('We couldn’t look inside the rows of Watershed')).toBeVisible();
+  await expect(h1(page)).not.toHaveText('No dataset matches “zebra crossings”');
+  down = false;
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await expect(
+    page.getByRole('heading', { name: '1 row in Watershed observations' }),
+  ).toBeVisible();
+  await expect(page.getByText('Near the <b>zebra</b> crossing')).toBeVisible();
+  await page.getByRole('link', { name: 'Alder creek reading' }).click();
+  await expect(page).toHaveURL(/\/follow\?/);
+  await expect(page.locator('.pane')).toHaveCount(1);
+});
+
+test('versions that list the same columns are not said to be the same', async ({ page }) => {
+  await page.goto(`/changes?${observations}`);
+  await expect(page.getByText('Whether any rows changed')).toBeVisible();
+  await expect(page.getByText('Whether the columns changed')).toBeVisible();
+});
+
+test('the text for an AI assistant names every column and can be copied', async ({ page }) => {
+  await page.goto(`/dataset?${observations}`);
+  await page.getByRole('link', { name: 'Use this data' }).click();
+  const use = page.locator('#use');
+  await use.getByRole('button', { name: 'AI assistant' }).click();
+  await expect(use).toContainText('concentration');
 });

@@ -309,6 +309,8 @@ const catalog = (
   title: id,
   example: false,
   searchable: false,
+  asks: [],
+  askCount: 0,
   entries: names.map((name) => entry(`${id}/${name}`)),
   joins: [],
   outside: [],

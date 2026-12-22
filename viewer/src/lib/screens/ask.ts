@@ -1,0 +1,343 @@
+/** Questions about a dataset: the ones its publisher wrote, and three plain ones for any table that takes SQL. */
+import type {
+  CatalogRecipe,
+  CatalogSnapshot,
+  CatalogVersion,
+  ExactBinding,
+  ExactValue,
+} from '../../domain/types';
+import { exactEqual } from '../../domain/exact';
+import { publisherMetadata } from '../../features/publisher-metadata';
+import { isRecordResource } from '../content';
+import { jsonInput, objectOf, selectedVersion, versionsOf } from '../display';
+import { findDataset, type DatasetView } from './dataset-view';
+import { keyOf } from './links';
+import { columnWords, count, firstSentence, plainTitle, type Column } from './names';
+import { blankWords, cell, drawnNumber, shownText, type Row } from './rows';
+
+/** One word or number left for the reader to choose. */
+export type Blank = {
+  name: string;
+  label: string;
+  type: 'string' | 'integer' | 'number' | 'boolean';
+  says?: string;
+  /** What the publisher suggests, so the question opens with an answer. */
+  start: string;
+  options?: string[];
+  required: boolean;
+};
+export type Input = { name: string; key: string; title: string; version?: string };
+export type Question = {
+  id: string;
+  title: string;
+  says?: string;
+  /** What one row of the answer is. */
+  row?: string;
+  notes: string[];
+  blanks: Blank[];
+  inputs: Input[];
+  path: string;
+  /** Set when this site can work the answer out. */
+  run?: { bindings: Record<string, ExactBinding>; releaseId?: string };
+  /** Why it can't, in plain words. */
+  why?: string;
+  none?: string;
+};
+
+const kinds = ['string', 'integer', 'number', 'boolean'] as const;
+const written = (value: unknown): string =>
+  typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean'
+    ? String(value)
+    : typeof objectOf(value).$number === 'string'
+      ? String(objectOf(value).$number)
+      : '';
+
+function blanksOf(recipe: CatalogRecipe, given: Record<string, string>): Blank[] | undefined {
+  const fields = objectOf(recipe.parameters.properties);
+  const required = Array.isArray(recipe.parameters.required) ? recipe.parameters.required : [];
+  const order = [...new Set([...(recipe.parameterOrder ?? []), ...Object.keys(fields)])];
+  const blanks = order.map((name): Blank | undefined => {
+    const field = objectOf(fields[name]);
+    const type = kinds.find((kind) => kind === (field.type ?? 'string'));
+    if (!type) return undefined;
+    const examples = Array.isArray(field.examples) ? field.examples : [];
+    const options = Array.isArray(field.enum) ? field.enum.map(written) : undefined;
+    return {
+      name,
+      label: typeof field.title === 'string' ? field.title : columnWords(name),
+      type,
+      ...(typeof field.description === 'string' ? { says: field.description } : {}),
+      start: given[name] ?? (written(field.default ?? examples[0]) || options?.[0] || ''),
+      ...(options?.length ? { options } : {}),
+      required: required.includes(name),
+    };
+  });
+  return blanks.every((blank) => blank !== undefined) ? blanks : undefined;
+}
+
+type Bound = { bindings: Record<string, ExactBinding>; releaseId?: string };
+
+/** The exact copies a question reads: the publisher's choice, else the current version of each table. */
+function bind(snapshot: CatalogSnapshot, recipe: CatalogRecipe): Bound | undefined {
+  const { catalog } = snapshot;
+  const needed = catalog.relationships.filter((link) => recipe.relationships.includes(link.id));
+  if (
+    needed.length !== recipe.relationships.length ||
+    needed.some(
+      (link) =>
+        !['same_release', 'version_pair'].includes(link.scope) ||
+        link.target.external ||
+        link.target.catalog,
+    )
+  )
+    return undefined;
+  const together = (pick: (versions: CatalogVersion[]) => CatalogVersion | undefined) => {
+    const bindings: Record<string, ExactBinding> = {};
+    for (const [name, input] of Object.entries(recipe.inputs)) {
+      const dataset = typeof input === 'string' ? findDataset(snapshot, input) : undefined;
+      const version = dataset && pick(versionsOf(snapshot, dataset));
+      const file =
+        version &&
+        catalog.representations.find(
+          (item) =>
+            item.version === version.id &&
+            item.availability === 'available' &&
+            isRecordResource(snapshot, item),
+        );
+      if (!dataset || !version || !file) return undefined;
+      bindings[name] = {
+        datasetId: dataset.id,
+        versionId: version.id,
+        representationId: file.id,
+      };
+    }
+    return bindings;
+  };
+  if (needed.some((link) => link.scope === 'same_release')) {
+    const selected = new Set(catalog.selections.map((item) => item.release));
+    const releases = catalog.releases
+      .filter((release) => release.membership === 'complete')
+      .sort((a, b) => Number(selected.has(b.id)) - Number(selected.has(a.id)));
+    for (const release of releases) {
+      const bindings = together((versions) => {
+        const inside = versions.filter((version) => release.members.includes(version.id));
+        return inside.length === 1 ? inside[0] : undefined;
+      });
+      if (bindings) return { bindings, releaseId: release.id };
+    }
+    return undefined;
+  }
+  const bindings = together((versions) => {
+    const dataset = versions[0] && findDataset(snapshot, versions[0].dataset);
+    return (dataset && selectedVersion(snapshot, dataset)) ?? versions[0];
+  });
+  return bindings && { bindings };
+}
+
+/** Every question the publisher wrote, or only those that read or produce one dataset. */
+export function questionsOf(snapshot: CatalogSnapshot, alias?: string): Question[] {
+  const { capabilities } = snapshot;
+  const { workflows } = publisherMetadata(snapshot);
+  return snapshot.catalog.recipes.flatMap((recipe): Question[] => {
+    const about = findDataset(snapshot, recipe.resultDataset ?? '')?.alias;
+    const inputs = Object.entries(recipe.inputs).map(([name, input]): Input => {
+      const dataset = typeof input === 'string' ? findDataset(snapshot, input) : undefined;
+      return dataset
+        ? {
+            name,
+            key: keyOf(snapshot.id, dataset.alias),
+            title: plainTitle(snapshot, dataset).title,
+          }
+        : { name, key: '', title: typeof input === 'string' ? input : input.dataset };
+    });
+    if (
+      alias &&
+      about !== alias &&
+      !inputs.some((input) => input.key === keyOf(snapshot.id, alias))
+    )
+      return [];
+    const workflow = workflows.find((item) => item.recipeId === recipe.id);
+    const blanks = blanksOf(recipe, workflow?.defaults ?? {});
+    const able =
+      capabilities.query &&
+      (!capabilities.queryRecipeIds || capabilities.queryRecipeIds.includes(recipe.id));
+    const run =
+      able && blanks
+        ? workflow
+          ? { bindings: workflow.bindings }
+          : bind(snapshot, recipe)
+        : undefined;
+    return [
+      {
+        id: recipe.id,
+        title:
+          workflow?.title ||
+          recipe.title?.trim() ||
+          columnWords(recipe.id.split(/[:/#]/).at(-1) ?? recipe.id),
+        ...(workflow?.summary ? { says: workflow.summary } : {}),
+        ...(recipe.resultGrain ? { row: recipe.resultGrain } : {}),
+        notes: recipe.notes ?? [],
+        blanks: blanks ?? [],
+        inputs: inputs.map((input) => {
+          const version = run?.bindings[input.name]?.versionId;
+          return version ? { ...input, version } : input;
+        }),
+        path: recipe.sql,
+        ...(run
+          ? { run }
+          : {
+              why: !capabilities.query
+                ? 'This site can’t read the rows it needs, so copy it and run it on your own copy.'
+                : !able
+                  ? 'The publisher has not connected this question to its rows here. You can still copy it.'
+                  : 'This site can’t put together the exact copies it needs. You can still copy it.',
+            }),
+        ...(workflow?.emptyMessage ? { none: workflow.emptyMessage } : {}),
+      },
+    ];
+  });
+}
+
+/** What a table can be asked without anyone having written a question for it. */
+export type Plain = {
+  table: string;
+  title: string;
+  binding: ExactBinding;
+  counts: Column[];
+  amounts: Column[];
+  texts: Column[];
+  shown: string[];
+};
+export type PlainId = 'count' | 'most' | 'mention';
+export type Choices = Record<string, string>;
+
+const simple = /^(string|boolean|integer|number|date|timestamp|time)$/;
+const coded =
+  /(^|[_\s])(id|ids|key|code|hash|sha256|url|uri|uuid|number|num|no|zip|fips|lat|lon)$/i;
+const grouping =
+  /(^|_)(type|kind|status|state|category|party|agency|chamber|result|outcome|class|group|level|country|region|year|source|language|gender|sector)s?$/i;
+const naming = /(^|_)(title|name|subject|headline|description|summary|text|question|label)s?$/i;
+const first = (columns: Column[], test: RegExp) =>
+  [...columns].sort((a, b) => Number(test.test(b.name)) - Number(test.test(a.name)));
+
+export function plainQuestions(snapshot: CatalogSnapshot, view: DatasetView): Plain | undefined {
+  if (!snapshot.capabilities.sql || !view.read) return undefined;
+  const { datasetId, versionId, representationId, releaseId } = view.read;
+  const columns = view.columns.filter((column) => simple.test(column.type) && !column.inside);
+  const words = columns.filter((column) => column.type === 'string');
+  const plain = columns.filter((column) => !coded.test(column.name));
+  const found = {
+    table: /^[A-Za-z_][A-Za-z0-9_-]{0,127}$/.test(view.place.dataset ?? '')
+      ? view.place.dataset!
+      : 'data',
+    title: view.title,
+    binding: { datasetId, versionId, representationId, ...(releaseId ? { releaseId } : {}) },
+    counts: first(
+      plain.filter((column) => column.type !== 'number' && column.type !== 'timestamp'),
+      grouping,
+    ).slice(0, 100),
+    amounts: first(
+      plain.filter(
+        (column) => /^(integer|number)$/.test(column.type) && !/year/i.test(column.name),
+      ),
+      /total|amount/i,
+    ).slice(0, 100),
+    texts: first(words, naming).slice(0, 100),
+    shown: [
+      ...new Set([
+        ...first(words, naming)
+          .slice(0, 1)
+          .map((column) => column.name),
+        ...columns.slice(0, 6).map((column) => column.name),
+      ]),
+    ],
+  };
+  return found.counts.length || found.amounts.length || found.texts.length ? found : undefined;
+}
+
+const named = (name: string) => `"${name.replaceAll('"', '""')}"`;
+const quoted = (text: string) => `'${text.replaceAll("'", "''")}'`;
+
+/** The SQL behind a plain question. What a reader types is only ever a quoted value. */
+export function plainSql(plain: Plain, id: PlainId, pick: Choices): string {
+  const table = named(plain.table);
+  const column = named(pick.column ?? '');
+  if (id === 'count')
+    return `SELECT ${column}, count(*) AS "rows"\nFROM ${table}\nGROUP BY ${column}\nORDER BY "rows" DESC, ${column}`;
+  const shown = [...new Set([...plain.shown.slice(0, 1), pick.column!, ...plain.shown])]
+    .map(named)
+    .join(', ');
+  if (id === 'most')
+    return `SELECT ${shown}\nFROM ${table}\nWHERE ${column} IS NOT NULL\nORDER BY ${column} ${pick.way === 'lowest' ? 'ASC' : 'DESC'}`;
+  const text = quoted((pick.text ?? '').toLowerCase());
+  return `SELECT ${shown}\nFROM ${table}\nWHERE strpos(lower(${column}), ${text}) > 0`;
+}
+
+/** The value a blank stands for, or nothing when what was typed is not that kind of value. */
+export function valueOf(blank: Blank, typed: string): ExactValue | undefined {
+  try {
+    return jsonInput(blank.type === 'string' ? typed : typed.trim(), blank.type);
+  } catch {
+    return undefined;
+  }
+}
+
+/** The publisher's SQL with the reader's choices written in, ready to run elsewhere. Quoted text and comments stay as they are. */
+export function filledSql(sql: string, blanks: Blank[], pick: Choices): string {
+  const said = (blank: Blank | undefined, before: string) => {
+    const typed = blank && pick[blank.name];
+    if (!blank || typed === undefined || (typed === '' && !blank.required)) return before;
+    const value = valueOf(blank, typed);
+    return value === undefined
+      ? before
+      : typeof value === 'string'
+        ? quoted(value)
+        : typeof value === 'boolean'
+          ? String(value)
+          : typed.trim();
+  };
+  let at = 0;
+  return sql.replace(
+    /'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|\/\*[\s\S]*?\*\/|\$(\d+)\b|\$([A-Za-z_]\w*)|(?<![:\w]):([A-Za-z_]\w*)|\?/g,
+    (part, place?: string, dollar?: string, colon?: string) => {
+      if (/^['"/-]/.test(part)) return part;
+      if (part === '?') return said(blanks[at++], part);
+      if (place) return said(blanks[Number(place) - 1], part);
+      return said(
+        blanks.find((blank) => blank.name === (dollar ?? colon)),
+        part,
+      );
+    },
+  );
+}
+
+/** Questions grouped by the table they are mostly about, so a long list can be read. */
+export function shelvesOf(questions: Question[]): { title: string; questions: Question[] }[] {
+  const shelves = new Map<string, Question[]>();
+  for (const question of questions) {
+    const title = question.inputs[0]?.title ?? 'Other questions';
+    shelves.set(title, [...(shelves.get(title) ?? []), question]);
+  }
+  return [...shelves].map(([title, list]) => ({ title, questions: list }));
+}
+
+export const rowWords = (question: Question) => firstSentence(question.row ?? '');
+
+/** What a count for each value comes to. Values that tie are never told as one winner. */
+export function mostWords(
+  rows: Row[],
+  by: string,
+  bars: string,
+  more: boolean | undefined,
+): string {
+  const top = cell(rows[0]!, bars);
+  const tied = rows.filter((row) => exactEqual(cell(row, bars), top)).length;
+  const each = count(drawnNumber(top) ?? 0, 'row');
+  if (rows.length > 1 && tied === rows.length)
+    return `${more === false ? '' : 'At least '}${count(tied, 'value')}, each in ${each}`;
+  const value = cell(rows[0]!, by);
+  const name = blankWords(value) ? 'A blank' : shownText(value).slice(0, 80);
+  return tied > 1
+    ? `${name} and ${count(tied - 1, 'other')} have the most, with ${each} each`
+    : `${name} has the most, with ${each}`;
+}
