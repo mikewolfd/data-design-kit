@@ -200,10 +200,17 @@ test('a bill can be followed to a vote and on to a senator with the keyboard', a
   await expect(page.getByText('Voted no: 9')).toBeVisible();
   await page.getByRole('link', { name: /Kennedy/ }).or(page.getByRole('button', { name: /Kennedy/ })).first().press('Enter');
   await expect(page.getByText('4 votes read so far')).toBeVisible();
+  /* A copied link opens the same trail, and Back undoes one step. */
+  await expect(page).toHaveURL(/trail=bill%3Ahr11270%2Cvote%3A317%2Csenator%3AS\d+/);
   const address = page.url();
+  await page.goBack();
+  await expect(page.locator('.pane')).toHaveCount(2);
   await page.goto('/home.html');
   await page.goto(address);
+  await expect(page.locator('.pane')).toHaveCount(3);
   await expect(page.getByText('4 votes read so far')).toBeVisible();
+  await page.goto(address.replace('317', '9999'));
+  await expect(page.locator('.pane').first()).toContainText('H.R. 11270');
 });
 
 test('a bill number finds its rows and says which rows were not searched', async ({ page }) => {
@@ -228,5 +235,10 @@ test('each thing ticked leaves only datasets that carry them all', async ({ page
   await box.scrollIntoViewIfNeeded();
   await expect(page.locator('.both-says')).toContainText('5 datasets');
   await box.check();
+  await expect(page.locator('.both-says')).toContainText('1 dataset ');
+  const address = page.url();
+  await page.goto('/home.html');
+  await page.goto(address);
+  await expect(page.getByRole('checkbox', { name: /^Meeting/ })).toBeChecked();
   await expect(page.locator('.both-says')).toContainText('1 dataset ');
 });

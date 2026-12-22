@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { trail } from '../data/graph';
 import type { Join } from '../data/types';
 import { count } from '../data/words';
@@ -25,6 +25,21 @@ export function Both({ things, names, joins, links, start }: Props) {
       .filter((thing) => thing !== undefined)
       .map(key),
   );
+  useEffect(() => {
+    const asked = new URLSearchParams(location.search).getAll('mentions');
+    const known = asked.filter((item) => things.some((thing) => key(thing) === item));
+    if (known.length) setPicked(known);
+    // Only the address the page was opened with matters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const pick = (next: string[]) => {
+    const address = new URL(location.href);
+    address.searchParams.delete('mentions');
+    for (const item of next) address.searchParams.append('mentions', item);
+    address.hash = 'both';
+    history.replaceState(null, '', address);
+    setPicked(next);
+  };
   const chosen = things.filter((thing) => picked.includes(key(thing)));
   const has = (list: Shared[]) =>
     names.filter(
@@ -52,9 +67,7 @@ export function Both({ things, names, joins, links, start }: Props) {
                 type="checkbox"
                 checked={on}
                 onChange={() =>
-                  setPicked(
-                    on ? picked.filter((item) => item !== key(thing)) : [...picked, key(thing)],
-                  )
+                  pick(on ? picked.filter((item) => item !== key(thing)) : [...picked, key(thing)])
                 }
               />
               <span>

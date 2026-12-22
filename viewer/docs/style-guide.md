@@ -61,5 +61,6 @@ The two joins between Spicy Regs and Congressional Tech follow the `bill-id` and
 - No blind comparison with Hugging Face Datasets, Our World in Data or Kaggle has been run.
 - Accessibility was checked by axe and by browser tests. No screen reader was used.
 - Changed SQL does not run in the guide, and downloading a whole dataset is not connected. Copying code, the AI text and the citation works, and so does downloading an answer's rows.
+- Table filters, and the route between two datasets on Connections, are not kept in the address.
 - Docket numbers, FCC filings and asking an older version have no working example. The guide holds no such rows.
 - The viewer's own theme file still takes ten colors. Moving it to one color is separate work.

@@ -125,8 +125,22 @@ function pane(step: Step, before?: Step): Pane {
   };
 }
 
+/** A trail in the address, such as "bill:hr11270,vote:317,senator:S389". One unknown stop makes the whole trail unusable. */
+const written = (path: Step[]) =>
+  path.map(({ kind, id }) => `${kind}:${kind === 'bill' ? (billIn(id)?.key ?? id) : id}`).join(',');
+const stop = (text: string): Step | undefined => {
+  const [kind, id = ''] = text.split(':');
+  const bill = kind === 'bill' ? billIn(id)?.bill : undefined;
+  if (bill) return { kind: 'bill', id: bill };
+  if (kind === 'vote' && voteOf(Number(id))) return { kind, id };
+  if (kind === 'senator' && senators.some((item) => item.id === id)) return { kind, id };
+  return undefined;
+};
+
 const read = (): Step[] => {
   const asked = new URLSearchParams(location.search);
+  const trail = (asked.get('trail') ?? '').split(',').map(stop);
+  if (trail.every((item) => item !== undefined)) return trail;
   const bill = billIn(asked.get('bill') ?? '')?.bill;
   const vote = voteOf(Number(asked.get('vote')));
   const senator = senators.find((item) => item.id === asked.get('senator'));
@@ -145,8 +159,15 @@ export function Follow({ start, children }: { start: Step[]; children?: ReactNod
   const lane = useRef<HTMLOListElement>(null);
   const moved = useRef(false);
   useEffect(() => {
-    const asked = read();
-    if (asked.length) setPath(asked);
+    const open = () => {
+      const asked = read();
+      setPath(asked.length ? asked : start);
+    };
+    open();
+    addEventListener('popstate', open);
+    return () => removeEventListener('popstate', open);
+    // The example it starts from never changes on a page.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {
     if (!moved.current) return;
@@ -156,6 +177,10 @@ export function Follow({ start, children }: { start: Step[]; children?: ReactNod
   }, [path]);
   const go = (next: Step[]) => {
     moved.current = true;
+    const address = new URL(location.href);
+    for (const name of ['bill', 'vote', 'senator']) address.searchParams.delete(name);
+    address.searchParams.set('trail', written(next));
+    history.pushState(null, '', address);
     setPath(next);
   };
   const top = path[0] ? pane(path[0]) : undefined;
