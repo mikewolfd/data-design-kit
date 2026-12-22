@@ -1,5 +1,13 @@
 # DDK verification
 
+## December 22, 2026 backlog and status update
+
+The [backlog](work-backlog.md) now matches the ticket files at base commit `571b324`: 80 closed and one open. This change also corrects outdated status statements in the README, implementation plan, implementation status, cutover runbook, runtime plan, SpicyGov slice, product scope, catalog API and viewer guide. Dated historical results keep their original text and scope. It changes no ticket, schema, requirement, conformance case, code or test, and grants no release qualification.
+
+A local document check passed. Every relative link and anchor in the edited documents resolves, as do the links to backlog sections from other documents and tickets. Every DDK ticket named in the backlog exists. All are closed except [ddk-5hj2](../.tickets/ddk-5hj2.md), and the November table contains all 24 original tickets.
+
+The conformance and requirement-traceability tests are `not_run` for this change because the locked test dependencies were not available offline. Ticket status in other repositories is `unknown`. The check also found 219 absolute links in this record to local artifacts that are absent from this workspace. Those links are unchanged, so their retained evidence could not be reopened here.
+
 ## November 13, 2026 SpicyGov generic viewer slice
 
 The [bounded local slice](local-spicygov-slice.md) uses the existing generic viewer with an operator-selected theme, page search, a reading pane, original inspection and exact-input local SQL. SpicyGov's duplicate web implementation was removed. [Acceptance and source identities](/Users/mikewolfd/Work/artifacts/spicyregs-fresh-slice-20261113/ACCEPTANCE.md) retain 217 unchanged native/catalog test passes, 32 current query passes, 54 core traceability passes, 40 application passes, 124 viewer unit passes, 74 browser passes and three independent schema-admission passes, all with zero skips. Independent source and backend probes add 32 and 34 passing checks. Type checking and build passed. Historical Commerce replay is separate from fresh SpicyGov native/HTTP execution.

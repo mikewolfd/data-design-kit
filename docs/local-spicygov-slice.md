@@ -8,9 +8,9 @@ The new shared local capability admits an exact flat Parquet directory through `
 
 The independent nested-member case exposed a native limitation: the retained DocSpec reader can list nested members in its receipt while omitting their rows from a directory query. The bounded profile therefore refuses nested directories with `DOCSPEC-PARQUET-DIRECTORY-SCOPE`. This is an executed refusal, not a skipped test or nested-reading success. Preserve the original failing evidence and address complete nested/native/public reading under [ddk-citj](../.tickets/ddk-citj.md).
 
-This scope does not close the application epic or serving ticket. Fresh acquisition and updates, complete required source families, managed selection/recovery, remote publication, remote/public HTTP and MCP disclosure, corpus-wide coverage, and measured cold-read performance remain open. Hashing every selected file still makes this bounded local path unsuitable as proof of [ddk-eu0k](../.tickets/ddk-eu0k.md).
+This slice did not cover fresh acquisition and updates, complete required source families, managed selection/recovery, remote publication, remote/public HTTP and MCP disclosure, corpus-wide coverage, or measured cold-read performance. Later tickets took up that scope; the [backlog](work-backlog.md#completed-november-delivery) links their evidence. Hashing every selected file makes this bounded local path unsuitable as proof of [ddk-eu0k](../.tickets/ddk-eu0k.md).
 
-**User-directed stop:** pause after the vertical slice and show the site. Horizontal source implementation resumes only after the user continues the work. Federal Register discovery is retained outside the application and is not an implemented second family.
+**Pause ended.** The user asked for a pause after this slice to review the site, then lifted it on November 14, as [ddk-arnm](../.tickets/ddk-arnm.md) records. Federal Register discovery was retained outside the application and was not an implemented second family in this slice.
 
 ## Generic viewer integration
 
@@ -26,7 +26,7 @@ Query lab separates non-destructive **Insert table name** from explicit **Start 
 
 Operator configuration enables the local SQL adapter explicitly. Browser requests contain SQL and exact dataset/version/representation bindings; they never choose executables or filesystem roots. The shared Python API composes maintained native schema preparation and execution. Schema-only preparation, actual input admission, execution and retained evidence remain distinct.
 
-The bounded SQL output profile admits scalar text, integers, booleans and nulls. Native schema preparation refuses other output types before row execution: the retained native job JSON serializer can round decimals and collapse non-finite floats to null, including nested values. Explicit SQL casts to text preserve the full decimal text. Native typed row paging retains its separate exact-value transport. Complete typed SQL output remains under [ddk-citj](../.tickets/ddk-citj.md); no inaccurate value is admitted as a successful answer.
+The bounded SQL output profile in this slice admitted scalar text, integers, booleans and nulls. Native schema preparation refused other output types before row execution: the retained native job JSON serializer could round decimals and collapse non-finite floats to null, including nested values. Explicit SQL casts to text preserve the full decimal text. Native typed row paging retains its separate exact-value transport. The default SQL path has since gained exact decimal, floating-point, timestamp, list and struct outputs; the refusal now applies only to the older `exact_json=False` mode. [Catalog API](catalog-api.md) describes the current behavior.
 
 Catalog-wide original-source observations are inspectable by their exact URI and digest. They do not imply normalized-version lineage links absent from the native receipts. The UI keeps that limit visible.
 

@@ -1,8 +1,10 @@
 # DDK implementation status
 
-**Current source check, November 13, 2026.** The tested main commit is `93bfd2e`: 1,242 installed Python tests, 112 viewer unit tests, 65 browser tests and two additional historical replay checks passed with zero skips. Type checking and the viewer build passed. Python/resource bytes at that commit match the retained SDK4 wheel; the viewer uses the pinned current DocSpec executable. [Exact evidence and reuse](verification.md#november-13-2026-zero-skip-installed-and-viewer-checks).
+**Current state, December 22, 2026.** The package version is 0.3.4. CI passes at `571b324`. The hosted [DDK viewer](https://ddk.spicygov.ai) serves six catalogs. Full qualification of 0.3.4 is `not_run`. The last complete zero-skip qualification covers `0.1.0.dev7`: 1,420 Python tests, 166 viewer unit tests and 95 browser tests in each of two modes. [Exact scope and identities](verification.md#november-14-2026-wave-43-greenfield-qualification).
 
-The [prioritized backlog](work-backlog.md) owns current implementation and acceptance work. Greenfield applications develop alongside shared cold-read, isolation, acquisition, remote publication and serving work; coverage and original-source proof accompany real consumer journeys. Its release tickets reconcile the selected normative surface, current profile matrix, portable handoff and publication. These are planned outcomes: the November 13 suite does not establish their acceptance or restamp older profile claims.
+**Earlier source check, November 13, 2026.** The tested main commit was `93bfd2e`: 1,242 installed Python tests, 112 viewer unit tests, 65 browser tests and two additional historical replay checks passed with zero skips. Type checking and the viewer build passed. Python/resource bytes at that commit matched the retained SDK4 wheel; the viewer used the DocSpec executable pinned at that time. [Exact evidence and reuse](verification.md#november-13-2026-zero-skip-installed-and-viewer-checks).
+
+The [prioritized backlog](work-backlog.md) lists open work and known gaps. The November tickets for cold reads, owner isolation, acquisition, remote publication, serving, coverage, row actions and package release are closed. Each ticket keeps its own evidence and limits, and none of them restamps an older profile claim.
 
 ## Historical SDK3 qualification
 
@@ -12,7 +14,7 @@ The connected workflow passes ODPS/ODCS resolution, file staging, SQL and saved 
 
 ## Layered data-map source work
 
-Main includes the November 8–11 layered-map work: aggregator roots, shared imports, `layer-order`, `view-sources`, primary-key row identity, dataset origin, remote definition references, the DocSpec recipe SQL gate (DDK-CATALOG-011), job productions and ODCS SQL counters (DDK-CATALOG-012), and descriptive catalog fields. The original [source checks](verification.md#november-8-2026-layered-data-map-source-checks) retain their scope; the November 13 installed suite covers the current implementation. [WP-15](implementation-plan.md#wp-15--layered-data-map-extensions-specified-not-implemented) links its four remaining specified-only features to canonical tickets. [ADR-015](architecture-decisions.md#adr-015--keep-ddk-to-the-evidence-bound-catalog) freezes the earlier interface/design/compatibility/impact/intake paths and related commands. Catalog locks and managed qualification stay live. Run evidence binds to jobs as well as frozen components or designs.
+Main includes the November 8–11 layered-map work: aggregator roots, shared imports, `layer-order`, `view-sources`, primary-key row identity, dataset origin, remote definition references, the DocSpec recipe SQL gate (DDK-CATALOG-011), job productions and ODCS SQL counters (DDK-CATALOG-012), and descriptive catalog fields. The original [source checks](verification.md#november-8-2026-layered-data-map-source-checks) retain their scope; the November 13 installed suite covered the implementation at that date. Edition series, the status vocabulary, definitions-only qualification and ODCS schema deduplication followed on November 14. [WP-15](implementation-plan.md#wp-15--layered-data-map-extensions-specified-not-implemented) records the status of each item. [ADR-015](architecture-decisions.md#adr-015--keep-ddk-to-the-evidence-bound-catalog) freezes the earlier interface/design/compatibility/impact/intake paths and related commands. Catalog locks and managed qualification stay live. Run evidence binds to jobs as well as frozen components or designs.
 
 <a id="successor-work"></a>
 
@@ -36,7 +38,7 @@ Separate greybeard and ETL reviewers cover this runtime, the viewer and both app
 
 ## Working paths
 
-This table summarizes the recorded SDK3 qualification. Its native versions and limits are historical; the current source and November 13 test scope are described above.
+This table summarizes the recorded SDK3 qualification. Its native versions and limits are historical; the current state and later qualification are described above.
 
 | Capability | What is implemented | Evidence boundary |
 | --- | --- | --- |
@@ -53,11 +55,11 @@ The [SDK3 guide](local-release-integrated-3.md) binds its installed claims to so
 
 ## Commands
 
-Following the `ddk-aw0v` Phase 2 greenfield cutover ([greenfield-surface-map.md](greenfield-surface-map.md)), the CLI exposes `check`, `impact`, `catalog`, and `managed` (`build`, `test`, `lock`, `files`, `stage`, and `quality` are retired and fail with exit `64` / `CLI-USAGE`). `--format json` returns one report; exit codes are 0 passed, 1 failed, 2 incomplete, 3 operational error, and 64 invalid usage.
+Following the `ddk-aw0v` Phase 2 greenfield cutover ([greenfield-surface-map.md](greenfield-surface-map.md)), the CLI kept `check`, `impact`, `catalog`, and `managed`. It now also has `mcp`, `publish-external`, `federation`, and `indexed-read` (`build`, `test`, `lock`, `files`, `stage`, and `quality` are retired and fail with exit `64` / `CLI-USAGE`). `--format json` returns one report; exit codes are 0 passed, 1 failed, 2 incomplete, 3 operational error, and 64 invalid usage.
 
 Invoke the source checkout with its `src` directory on `PYTHONPATH`, or use the independently built local wheel. The offline environment needs the pinned JSON Schema libraries. Ordinary unlocked checks remain available. Native tools run in a separately selected environment through `--tool-python`; DocSpec requires `--docspec` and an explicit `--limits` file.
 
-The [current portable instructions](local-release-integrated-3.md#portable-package) use the bundled installer, captured dependency locks and a separate verified wheelhouse. The installer retains the wheel identity needed by catalog locks. The bundled native executables are qualified on macOS arm64 with Python 3.12.13; other platforms require separate builds and qualification.
+The [operator guide](greenfield-operator-guide.md#4-standalone-portable-bundle-operation) covers the latest portable package, `0.1.0.dev7`. The earlier [SDK3 portable instructions](local-release-integrated-3.md#portable-package) use the bundled installer, captured dependency locks and a separate verified wheelhouse. The installer retains the wheel identity needed by catalog locks. The bundled native executables are qualified on macOS arm64 with Python 3.12.13; other platforms require separate builds and qualification.
 
 ```sh
 ddk check examples/commerce/project.ddk.json --format json
@@ -82,4 +84,4 @@ On the dev5 small commerce fixture, three repetitions produced median times of 5
 
 File intake and fixture bindings remain bounded to flat scalar staging and one exact Parquet file per fixture input. Bounded SQL components expose one output; retained native jobs support multiple named outputs. Managed Build, based source-only Update, input reuse and producer prerequisites retain their explicit tested scope. Unsupported required mappings, missing checks, and unavailable adapters prevent a passing result. Extra Substrait consumers and independent standalone validation remain separate optional profiles. Public OpenLineage disclosure is unavailable in the initial adapter.
 
-Recorded tests establish the named cases on their exact source and dependency tuple. Production publication, remote evaluator authentication, arbitrary managed operations, and organization-wide consumer discovery remain unqualified. The SQL-only native executable has its own exact binary identity and Cargo dependency tree; a separate feature-specific software bill of materials remains `not_run`. The full SpicyRegs and congressional-tech replacements retain their separate requested scope and remain incomplete.
+Recorded tests establish the named cases on their exact source and dependency tuple. Remote evaluator authentication, arbitrary managed operations, and organization-wide consumer discovery remain unqualified. The `0.1.0.dev7` handoff added a separate software bill of materials for the SQL-only native executable. Application release acceptance is recorded in [ddk-x3uy](../.tickets/ddk-x3uy.md) and [ddk-8ror](../.tickets/ddk-8ror.md), and live bridge parity in [ddk-7kgq](../.tickets/ddk-7kgq.md). Retirement of the legacy pipelines is not recorded here.

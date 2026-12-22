@@ -229,6 +229,8 @@ To ensure seamless execution without architectural orphans (SFAR Finding 11), th
 
 ## 6. Gap Ownership and Traceability
 
+This table records the gaps and evidence as of the November 14 scope decision. Every DDK ticket it names has since closed. The status of the `dr-*` tickets was not checked. See the [backlog](work-backlog.md) for later evidence and remaining gaps.
+
 | Gap Identifier | Description | Owning Ticket | Primary Owner Role | Required Stage | Current Evidence |
 |---|---|---|---|---|---|
 | **GAP-SERV-01** | Whole public table remote browsing & member binding | `ddk-citj` | DDK / DocSpec Serving Owner | Implementation & Acceptance | Local flat Parquet directory reads verified; remote member resolution open. |

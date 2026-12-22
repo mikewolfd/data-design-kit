@@ -1,8 +1,8 @@
 # DDK Multi-Origin Shadow Parity & Domain Cutover Runbook
 
-**Status:** Shadow parity verified across Layers 1–3 (read-only); **domain cutover HOLD** pending `spicy-regs` upstream footer fix (`ss-ixig`)  
-**Ticket:** [ddk-7kgq](../.tickets/ddk-7kgq.md) (`status: open`)  
-**Blocking Upstream Ticket:** `/Users/mikewolfd/Work/spicy-stack/.tickets/ss-ixig.md` (`bill-family` Parquet footer budget exceeded in `spicy-regs`)
+**Status, December 22, 2026:** The strict parity gate passed across Layers 1–3 on December 4. **The data hosts have not been cut over.** On December 22, `/api/catalogs` returned 404 on `data.spicygov.ai` and `congressional-data.spicygov.ai`, and `mcp.spicygov.ai` redirected to `https://spicygov.ai/mcp/`. Re-run Section 3 and get owner approval before any route change.  
+**Ticket:** [ddk-7kgq](../.tickets/ddk-7kgq.md) (`status: closed`, December 4, 2026)  
+**Earlier blocker:** `ss-ixig` (`bill-family` Parquet footer budget exceeded in `spicy-regs`). The strict gate passed with all eight pilot families fresh. The upstream ticket status was not checked.
 
 ---
 
@@ -17,6 +17,8 @@ The shared DDK Viewer (`viewer/wrangler.jsonc`, Worker name `ddk-viewer`) mounts
 - **Search integration (`DDK_SERENEDB_URL`):** `https://spicyengine.45.55.61.191.sslip.io` (optional auth secrets via `wrangler secret put`: `DDK_SERENEDB_TOKEN`, `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET`); `searchSourceMap` maps virtual engine source IDs back to catalog datasets and disclosed snippet fields while keeping undisclosed fields redacted and omitting empty `identifier` values
 
 ### Multi-Origin `DDK_CATALOG_REGISTRATIONS` Payload
+
+This is the two-catalog payload used for the December 2 shadow run. The hosted viewer now serves six catalogs: `congressional-tech`, `spicygov`, `spicyregs`, `spicyentities`, `refspec` and `eavs-clc`. Use the deployed configuration for a cutover, not this example.
 
 ```json
 [
@@ -51,6 +53,8 @@ The shared DDK Viewer (`viewer/wrangler.jsonc`, Worker name `ddk-viewer`) mounts
 ---
 
 ## 2. Shadow-Mode Parity Receipts (Verified 2026-12-02)
+
+These are the first receipts, taken while `ss-ixig` still blocked the strict gate. The passing December 4 results, with their release identities, are in [ddk-7kgq](../.tickets/ddk-7kgq.md).
 
 ### Layer 1: Python Bridge, Iceberg v2, Legacy Manifest & Byte-Range Gate
 
@@ -131,7 +135,7 @@ NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost \
 
 ## 4. Mandatory Pre-Cutover Freshness Gate (`ss-ixig`)
 
-Do **not** cut over `data.spicygov.ai` or close `ddk-7kgq` until all of the following succeed:
+`ddk-7kgq` closed on December 4 after the strict gate passed with all eight families fresh, followed by Layers 2 and 3. That result covers the releases it names. Before cutting over `data.spicygov.ai`, confirm that all of the following hold for the current releases:
 
 1. **Fix `ss-ixig` in `spicy-stack/spicy-regs`:** Strip or externalize internal `source_columns.v2` checkpoints (`21.9–73.2 MiB`) from public `bill-family` Parquet footers while keeping DDK's 16 MiB (`src/ddk/catalog_access.py`) / 32 MiB (`viewer/src/server/hyparquet-shards.ts`) footer budgets intact.
 2. **Re-run `publish-ddk-bridge.yml` (`mode=publish`) in `mikewolfd/spicy-regs`:** Confirm clean publish across all 8 pilot families (`amendments`, `bill-family`, `committee-rosters`, `federal-register`, `members`, `nominations`, `roll-call-votes`, `rulemaking`).
