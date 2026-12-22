@@ -1,6 +1,6 @@
 {
   "scope": "Retained public catalog metadata and admitted companions only. No native data files, runtime stores, application controllers or source corpora copied.",
-  "sourceDirectory": "/Users/mikewolfd/Work/congressional-tech/.cache/archive-release/ddk-publisher-copy-20261106/congress-01/artifacts",
+  "sourceDirectory": "/Users/anonymous/Work/congressional-tech/.cache/archive-release/ddk-publisher-copy-20261106/congress-01/artifacts",
   "lockSha256": "26967938b6e9e5bb067f8be52f798deb38ef2288449498b6cdde1373eddc7801",
   "sourceLockUnchangedDuringCapture": true,
   "datasetCount": 24,
@@ -121,7 +121,7 @@
   ],
   "priorCapture": {
     "scope": "Retained public catalog metadata and admitted companions only. No native data files, runtime stores, application controllers or source corpora copied.",
-    "sourceDirectory": "/Users/mikewolfd/Work/congressional-tech/.cache/archive-release/ddk-replacement-20261106/checks-mcp-full-catalog-04/pytest/current-public0/release",
+    "sourceDirectory": "/Users/anonymous/Work/congressional-tech/.cache/archive-release/ddk-replacement-20261106/checks-mcp-full-catalog-04/pytest/current-public0/release",
     "lockSha256": "f34c92d4e2f4460ca043aa73fdd11fd6b9b04cee127c5f872cee7829807686f2",
     "sourceLockUnchangedDuringCapture": true,
     "datasetCount": 24,
@@ -244,7 +244,7 @@
   "publisherUpdate": {
     "date": "2026-11-06",
     "kind": "Regenerated standard metadata from maintained publisher definitions. Discovery-only capture; no native rows or native acceptance claimed.",
-    "originalCaptureDirectory": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/outputs/publisher-original-captures/congress",
-    "publisherReceipt": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/outputs/publisher-congress-result.json"
+    "originalCaptureDirectory": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/outputs/publisher-original-captures/congress",
+    "publisherReceipt": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/outputs/publisher-congress-result.json"
   }
 }

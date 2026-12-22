@@ -1,0 +1,37 @@
+{
+  "specVersion": "0.1",
+  "kind": "policy",
+  "id": "urn:example:layered:data-standard",
+  "version": "1.0.0",
+  "rules": [
+    {
+      "id": "source-readings-rows-are-identified",
+      "check": "row-identity",
+      "dataset": "/source/readings"
+    },
+    {
+      "id": "capture-station-files-rows-are-identified",
+      "check": "row-identity",
+      "dataset": "/capture/station-files"
+    },
+    {
+      "id": "resolved-stations-rows-are-identified",
+      "check": "row-identity",
+      "dataset": "/resolved/stations"
+    },
+    {
+      "id": "product-station-summary-rows-are-identified",
+      "check": "row-identity",
+      "dataset": "/product/station-summary"
+    },
+    {
+      "id": "no-changing-facts",
+      "check": "prose-no-decaying-facts"
+    },
+    {
+      "id": "known-status",
+      "check": "status-vocabulary",
+      "allowAbsent": false
+    }
+  ]
+}

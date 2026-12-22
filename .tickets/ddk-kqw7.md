@@ -16,13 +16,13 @@ DDK catalog_search on East Palestine returned eight different hits with the same
 
 On the public bridge, obtain a stable keyed locator and a usable passage or document action for two distinct hits, including Alan Shaw’s East Palestine testimony. Verify the real returned locator can be reopened; if inspect_row is unsupported, disclose that before offering it and give a working read route. Check the deployed congressional mapping alongside ddk-s0qv.
 
-Test the returned passage against the Congressional Tech original for that exact rail result. Reuse the owner’s reading and pass through its record and page identifiers. [Audit evidence](/Users/mikewolfd/Work/artifacts/civic-evidence-audit-20261204/evidence/rail-and-bridge.md)
+Test the returned passage against the Congressional Tech original for that exact rail result. Reuse the owner’s reading and pass through its record and page identifiers. [Audit evidence](/Users/anonymous/Work/artifacts/civic-evidence-audit-20261204/evidence/rail-and-bridge.md)
 
 ## Notes
 
 **2026-12-04T20:22:34Z**
 
-December 4 audit: /Users/mikewolfd/Work/artifacts/civic-evidence-audit-20261204/AUDIT.md. Reproduction and source comparisons in evidence/rail-and-bridge.md.
+December 4 audit: /Users/anonymous/Work/artifacts/civic-evidence-audit-20261204/AUDIT.md. Reproduction and source comparisons in evidence/rail-and-bridge.md.
 
 **2026-12-06T04:17:00Z**
 
