@@ -1,0 +1,457 @@
+/** Everything a dataset's screens say, worked out once from the catalog and sent as plain values. */
+import { exactToIntegralBigInt } from '../../domain/exact';
+import type {
+  CatalogCheck,
+  CatalogDataset,
+  CatalogRepresentation,
+  CatalogSnapshot,
+  CatalogVersion,
+  ReadRequest,
+} from '../../domain/types';
+import { contextScopes } from '../../features/dataset-context/scope';
+import { resourceRecordAccess } from '../../features/resource-details';
+import { datasetIntroduction, formatLabel, isRecordResource, recordAccess } from '../content';
+import { resolveCatalogSeries } from '../dataset-series';
+import { objectOf, releaseFor, safeLink, selectedVersion, versionsOf } from '../display';
+import {
+  columnsOf,
+  count,
+  dayWords,
+  firstSentence,
+  plainTitle,
+  sizeWords,
+  type Column,
+  type PlainTitle,
+} from './names';
+import type { Place } from './links';
+
+export type Asked = {
+  catalog: string;
+  dataset: string;
+  version?: string;
+  resource?: string;
+  release?: string;
+  snapshot?: string;
+};
+export type Choice = { id: string; label: string };
+export type Download = { url: string; says: string };
+export type CheckLine = {
+  says: string;
+  status: CatalogCheck['status'];
+  reason?: string;
+  rule: string;
+  evaluator: string;
+  record?: string;
+};
+export type SourceLine = { title: string; url?: string; says?: string };
+export type Exact = { name: string; value: string };
+
+export type DatasetView = PlainTitle & {
+  place: Place;
+  key: string;
+  publisher: string;
+  example?: string;
+  lead?: string;
+  row?: string;
+  about?: string;
+  usage?: string;
+  otherNames: string[];
+  columns: Column[];
+  /** The public copy leaves some definitions out. */
+  partial: boolean;
+  versions: Choice[];
+  version?: string;
+  /** A version was asked for that this catalog does not list. */
+  lostVersion: boolean;
+  /** The publisher has not said which version is current, so the first one is shown. */
+  guessedVersion: boolean;
+  /** The link was made for another copy of the catalog. */
+  otherCopy: boolean;
+  editions: { key: string; label: string; here: boolean }[];
+  resources: Choice[];
+  resource?: string;
+  read?: ReadRequest;
+  structured: boolean;
+  /** Links from one row to matching rows elsewhere can be followed. */
+  follows: boolean;
+  noRows: string;
+  rows?: string;
+  covers: string[];
+  leavesOut: string[];
+  before: { says: string; more?: string }[];
+  updated?: string;
+  downloads: Download[];
+  canQuery: boolean;
+  canSearchText: boolean;
+  citation: string;
+  citationIsOurs: boolean;
+  original?: string;
+};
+
+export function findDataset(snapshot: CatalogSnapshot, name: string): CatalogDataset | undefined {
+  return snapshot.catalog.datasets.find((item) => item.alias === name || item.id === name);
+}
+
+function chosenVersion(snapshot: CatalogSnapshot, dataset: CatalogDataset, asked?: string) {
+  const versions = versionsOf(snapshot, dataset);
+  const wanted = asked ? versions.find((item) => item.id === asked) : undefined;
+  if (asked) return { versions, version: wanted, lost: !wanted, guessed: false };
+  const selected = selectedVersion(snapshot, dataset);
+  return {
+    versions,
+    version: selected ?? versions[0],
+    lost: false,
+    guessed: !selected && versions.length > 1,
+  };
+}
+
+/** Positions name a place in the publisher's list, never which copy is newer. */
+function versionLabel(version: CatalogVersion, at: number, total: number): string {
+  const made = version.dates?.publishedAt ?? version.dates?.sourceUpdatedAt;
+  return `${total > 1 ? `Version ${at + 1} of ${total}` : 'The only version'}${made ? `, ${dayWords(made)}` : ''}`;
+}
+
+function rowTotal(
+  version: CatalogVersion | undefined,
+  resource: CatalogRepresentation | undefined,
+): string | undefined {
+  const observed = version?.coverage?.find(
+    (item) => /^(rows?|records?)$/i.test(item.unit) && (!item.stage || item.stage === 'published'),
+  )?.observed;
+  const total = resource?.rowCount ?? exactToIntegralBigInt(observed);
+  return total === undefined ? undefined : total.toLocaleString('en-US');
+}
+
+const unavailableRows: Record<string, string> = {
+  no_versions: 'This catalog describes the data but lists no copy of it to open.',
+  not_connected: 'This site describes the data but is not connected to its rows.',
+  withheld: 'The publisher keeps the location of these rows private.',
+  unavailable: 'The catalog says this version can no longer be opened.',
+  unknown: 'The catalog does not say whether this version can be opened.',
+  choose_version: 'Choose a version to see its rows.',
+};
+
+export function datasetView(
+  snapshot: CatalogSnapshot,
+  dataset: CatalogDataset,
+  asked: Asked,
+  origin: string,
+): DatasetView {
+  const names = plainTitle(snapshot, dataset);
+  const intro = datasetIntroduction(snapshot, dataset);
+  const { versions, version, lost, guessed } = chosenVersion(snapshot, dataset, asked.version);
+  const listed = version
+    ? snapshot.catalog.representations.filter((item) => item.version === version.id)
+    : [];
+  const readable = version
+    ? listed.filter(
+        (item) => resourceRecordAccess(snapshot, dataset, version, item) === 'available',
+      )
+    : [];
+  const resource =
+    listed.find((item) => item.id === asked.resource) ??
+    readable[0] ??
+    listed.find((item) => isRecordResource(snapshot, item)) ??
+    listed[0];
+  const release = asked.release || releaseFor(snapshot, version?.id)?.id;
+  const { scopes } = contextScopes({
+    snapshot,
+    dataset,
+    ...(version ? { version } : {}),
+    ...(resource ? { representation: resource } : {}),
+  });
+  const metadata = scopes.flatMap((scope) => (scope.metadata ? [scope.metadata] : []));
+  const lead = firstSentence(intro.rowMeaning ?? '') || firstSentence(intro.purpose ?? '');
+  const columns = columnsOf(snapshot.definitions?.[dataset.alias]?.properties);
+  const rows = rowTotal(version, resource);
+  const canRead = version && resource && readable.includes(resource);
+  const access = recordAccess(snapshot, dataset, version);
+
+  const covers: string[] = [];
+  const unticked = (line: string) => line.replaceAll('`', '');
+  const size = [
+    rows && `${rows} rows`,
+    columns.length > 0 && `${count(columns.length, 'column')}`,
+  ].filter(Boolean);
+  if (size.length) covers.push(`${size.join(', ')}.`);
+  for (const { coverage, coverageStatement } of metadata.map((item) => ({
+    coverage: item.coverage,
+    coverageStatement: 'coverageStatement' in item ? item.coverageStatement : undefined,
+  }))) {
+    if (coverageStatement) covers.push(coverageStatement);
+    if (coverage?.period?.start || coverage?.period?.end)
+      covers.push(
+        coverage.period.start && coverage.period.end
+          ? `From ${dayWords(coverage.period.start)} to ${dayWords(coverage.period.end)}.`
+          : coverage.period.start
+            ? `From ${dayWords(coverage.period.start)}. No end date is stated.`
+            : `Up to ${dayWords(coverage.period.end!)}. No start date is stated.`,
+      );
+    for (const said of [coverage?.geography, coverage?.population, coverage?.inclusion])
+      if (said) covers.push(said);
+  }
+  for (const item of version?.coverage ?? [])
+    if (item.bounds && item.kind !== 'not_a_range')
+      covers.push(
+        `${columnsOf([{ name: item.bounds.field }])[0]!.label} runs from ${String(typeof item.bounds.min === 'object' ? item.bounds.min.$number : item.bounds.min)} to ${String(typeof item.bounds.max === 'object' ? item.bounds.max.$number : item.bounds.max)}.`,
+      );
+  const leavesOut = [
+    ...metadata.flatMap((item) => (item.coverage?.exclusions ? [item.coverage.exclusions] : [])),
+    ...(intro.coverageNote ? [intro.coverageNote] : []),
+    ...metadata.flatMap((item) =>
+      (item.unknowns ?? []).map(
+        ({ fact, reason }) => `Not known: ${fact}${reason ? `. ${reason}` : ''}`,
+      ),
+    ),
+  ];
+  const context = dataset.context ?? dataset.contract?.context;
+  const before: { says: string; more?: string }[] = [
+    ...metadata.flatMap((item) =>
+      (item.cautions ?? []).map(({ summary, details }) => ({
+        says: summary,
+        ...(details ? { more: details } : {}),
+      })),
+    ),
+    ...(context?.constraints ?? []).map(({ constraint }) => ({ says: constraint })),
+  ];
+
+  const updated =
+    version?.dates?.sourceUpdatedAt ??
+    metadata.flatMap((item) => item.dates ?? []).find((date) => date.kind === 'dataUpdated')
+      ?.value ??
+    version?.dates?.publishedAt;
+  const downloads = listed.flatMap((item): Download[] => {
+    const url = item.location && safeLink(item.location);
+    if (
+      !url ||
+      item.kind !== 'file' ||
+      item.availability !== 'available' ||
+      version?.referenceDisclosure === 'withheld'
+    )
+      return [];
+    return [
+      {
+        url,
+        says: `${formatLabel(item.mediaType, item.kind)}${item.byteSize ? `, ${sizeWords(item.byteSize)}` : ''}`,
+      },
+    ];
+  });
+  const place: Place = {
+    catalog: snapshot.id,
+    dataset: dataset.alias,
+    ...(asked.version && version ? { version: version.id } : {}),
+    ...(asked.resource && resource ? { resource: resource.id } : {}),
+    ...(asked.release ? { release: asked.release } : {}),
+  };
+  const given = metadata
+    .map((item) => item.citation)
+    .filter((item) => item !== undefined)
+    .at(-1);
+  const exactLink = new URL('/dataset', origin);
+  for (const [key, value] of Object.entries({
+    catalog: snapshot.id,
+    dataset: dataset.alias,
+    version: version?.id ?? '',
+    snapshot: snapshot.identity.catalogSha256,
+  }))
+    if (value) exactLink.searchParams.set(key, value);
+  const series = resolveCatalogSeries(snapshot).seriesFor(dataset);
+
+  return {
+    ...names,
+    place,
+    key: `${snapshot.id}/${dataset.alias}`,
+    publisher: snapshot.title,
+    ...(snapshot.mode === 'fixture' || snapshot.exampleData === 'synthetic'
+      ? { example: 'Example data. These rows are made up to show how the site works.' }
+      : snapshot.exampleData
+        ? { example: 'Example data. These rows were written by hand and are not the live records.' }
+        : {}),
+    ...(lead ? { lead } : {}),
+    ...(intro.rowMeaning ? { row: intro.rowMeaning } : {}),
+    ...(intro.purpose && intro.purpose !== lead ? { about: intro.purpose } : {}),
+    ...(intro.usage ? { usage: intro.usage } : {}),
+    otherNames: metadata.flatMap((item) =>
+      (item.alternateNames ?? []).map(({ name, kind }) =>
+        kind === 'former' ? `Formerly “${name}”` : `Also called “${name}”`,
+      ),
+    ),
+    columns,
+    partial:
+      snapshot.audience === 'public' &&
+      objectOf(snapshot.catalog.extensions?.['urn:ddk:catalog:assembly'])
+        .disclosedDefinitionPaths !== undefined,
+    versions: versions.map((item, at) => ({
+      id: item.id,
+      label: versionLabel(item, at, versions.length),
+    })),
+    ...(version ? { version: version.id } : {}),
+    lostVersion: lost,
+    guessedVersion: guessed,
+    otherCopy: Boolean(asked.snapshot && asked.snapshot !== snapshot.identity.catalogSha256),
+    editions:
+      series && series.members.length > 1
+        ? series.members.map((member) => ({
+            key: member.dataset.alias,
+            label: `${String(member.edition)}${member.isLatest ? ' (latest)' : ''}`,
+            here: member.dataset.id === dataset.id,
+          }))
+        : [],
+    resources: listed.map((item, at) => ({
+      id: item.id,
+      label: `${formatLabel(item.mediaType, item.kind)}${listed.length > 1 ? `, file ${at + 1} of ${listed.length}` : ''}`,
+    })),
+    ...(resource ? { resource: resource.id } : {}),
+    ...(canRead
+      ? {
+          read: {
+            catalogId: snapshot.id,
+            catalogSha256: snapshot.identity.catalogSha256,
+            datasetId: dataset.id,
+            versionId: version.id,
+            representationId: resource.id,
+            ...(release ? { releaseId: release } : {}),
+          },
+        }
+      : {}),
+    structured: snapshot.capabilities.structuredRead === true,
+    follows: snapshot.capabilities.rowAction ?? snapshot.capabilities.read === true,
+    noRows: lost
+      ? 'This catalog does not list the version in your link.'
+      : (unavailableRows[access.state === 'available' ? 'unknown' : access.state] ?? access.detail),
+    ...(rows ? { rows } : {}),
+    covers: covers.map(unticked),
+    leavesOut: leavesOut.map(unticked),
+    before: before.map((item) => ({
+      says: unticked(item.says),
+      ...(item.more ? { more: unticked(item.more) } : {}),
+    })),
+    ...(updated ? { updated: dayWords(updated) } : {}),
+    downloads,
+    canQuery: Boolean(canRead && (snapshot.capabilities.sql || snapshot.capabilities.query)),
+    canSearchText: snapshot.capabilities.search === true,
+    citation: given
+      ? given.text
+      : `${snapshot.title}. ${names.title}.${version ? ` Version ${version.id}.` : ''} ${exactLink.href}`,
+    citationIsOurs: !given,
+    ...(dataset.contract?.canonicalUrls?.map(safeLink).find(Boolean)
+      ? { original: dataset.contract.canonicalUrls.map(safeLink).find(Boolean)! }
+      : {}),
+  };
+}
+
+export type SourcesView = {
+  sources: SourceLine[];
+  publishers: SourceLine[];
+  terms: SourceLine[];
+  help: SourceLine[];
+  checks: CheckLine[];
+  /** What the version's checks were run against, in the publisher's words. */
+  checkedScope?: string;
+  exact: Exact[];
+};
+
+export function sourcesView(
+  snapshot: CatalogSnapshot,
+  dataset: CatalogDataset,
+  view: DatasetView,
+): SourcesView {
+  const version = view.version
+    ? snapshot.catalog.versions.find((item) => item.id === view.version)
+    : undefined;
+  const resource = view.resource
+    ? snapshot.catalog.representations.find((item) => item.id === view.resource)
+    : undefined;
+  const { scopes } = contextScopes({
+    snapshot,
+    dataset,
+    ...(version ? { version } : {}),
+    ...(resource ? { representation: resource } : {}),
+  });
+  const metadata = scopes.flatMap((scope) => (scope.metadata ? [scope.metadata] : []));
+  const own = scopes[0]!.metadata;
+  const line = (title: string, url?: string, says?: string): SourceLine => {
+    const href = url && safeLink(url);
+    return { title, ...(href ? { url: href } : {}), ...(says ? { says } : {}) };
+  };
+  const once = (lines: SourceLine[]) =>
+    lines.filter(
+      (item, at) =>
+        lines.findIndex((other) => other.title === item.title && other.url === item.url) === at,
+    );
+  const outcome: Record<string, string> = {
+    retained: 'A copy was kept',
+    failed: 'Fetching it failed',
+    missing: 'It was missing',
+  };
+  const subjects = new Set([version?.id, resource?.id].filter(Boolean));
+  const definition = dataset.definition;
+  const terms: Record<string, string> = {
+    data: 'For the data',
+    portalText: 'For the descriptions',
+    derivedView: 'For derived tables',
+  };
+  const facts: [string, string | undefined][] = [
+    ['Dataset name', dataset.id],
+    ['Short name', dataset.alias],
+    ['Full supplied title', view.titleNote || view.madeFrom ? dataset.title : undefined],
+    ['Definition version', definition.version],
+    ['Definition fingerprint', definition.source.sha256],
+    ['Data version', version?.id],
+    ['Data fingerprint', fingerprint(version)],
+    ['Catalog', snapshot.catalog.id],
+    ['Catalog fingerprint', snapshot.identity.catalogSha256],
+  ];
+  return {
+    sources: snapshot.catalog.sources
+      .filter(({ id }) => version?.sources.includes(id))
+      .map((source) =>
+        line(
+          source.scope || source.id,
+          undefined,
+          outcome[source.outcome] ?? `Recorded outcome: ${source.outcome.replaceAll('_', ' ')}`,
+        ),
+      ),
+    publishers: once([
+      ...metadata.flatMap((item) =>
+        (item.publishers ?? []).map(({ name, url }) => line(name, url)),
+      ),
+      ...(own?.declaredPublishers ?? []).map(({ name, url, note }) => line(name, url, note)),
+      ...(own?.intendedSourceFamilies ?? []).map((name) =>
+        line(name, undefined, 'Intended source'),
+      ),
+    ]),
+    terms: once(
+      metadata.flatMap((item) =>
+        (item.terms ?? []).map(({ label, scope, url }) => line(label, url, terms[scope])),
+      ),
+    ),
+    help: once(
+      metadata.flatMap((item) =>
+        (item.support ?? []).map(({ label, url }) =>
+          url.startsWith('mailto:') ? { title: label, url } : line(label, url),
+        ),
+      ),
+    ),
+    checks: snapshot.catalog.checks
+      .filter((check) => subjects.has(check.subject))
+      .map((check) => ({
+        says: check.scope,
+        status: check.status,
+        ...(check.reason ? { reason: check.reason } : {}),
+        rule: `${check.rule.id} ${check.rule.version}`,
+        evaluator: `${check.evaluator.id} ${check.evaluator.version}`,
+        ...(check.record && safeLink(check.record.uri)
+          ? { record: safeLink(check.record.uri)! }
+          : {}),
+      })),
+    ...(version?.scope ? { checkedScope: version.scope } : {}),
+    exact: facts.flatMap(([name, value]) => (value ? [{ name, value }] : [])),
+  };
+}
+
+function fingerprint(version?: CatalogVersion): string | undefined {
+  if (!version || version.referenceDisclosure === 'withheld') return undefined;
+  const value = objectOf(version.reference?.value);
+  return typeof value.sha256 === 'string' ? value.sha256 : undefined;
+}

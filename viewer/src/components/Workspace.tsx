@@ -646,6 +646,9 @@ export default function Workspace({
       <a className="skip-link" href="#workspace">
         {isOntologyView ? 'Skip to ontology' : isDataMapView ? 'Skip to data map' : 'Skip to dataset'}
       </a>
+      <nav className="workbench-back" aria-label="Catalog">
+        <a href="/">Back to the catalog</a>
+      </nav>
       <div className={isDataMapView || isOntologyView ? 'app-layout is-datamap-view' : 'app-layout'}>
         {!isDataMapView && !isOntologyView && (
           <aside className="sidebar" aria-label="Dataset discovery">

@@ -34,7 +34,7 @@ test('descriptive choices retain exact version and representation request bindin
     reads.push(binding);
     await route.fulfill({ json: emptyRead(route) });
   });
-  await page.goto('/?catalog=watershed&tab=Data');
+  await page.goto('/workbench?catalog=watershed&tab=Data');
   const selector = page.getByRole('combobox', { name: 'Data version', exact: true });
   await expect(selector).toContainText(
     'Watershed observations · Version label not supplied · JSON file',
@@ -74,12 +74,12 @@ test('preview fallback selects a sole version while invalid routes stay invalid'
     reads++;
     return route.fulfill({ json: emptyRead(route) });
   });
-  await page.goto('/?catalog=watershed&tab=Data');
+  await page.goto('/workbench?catalog=watershed&tab=Data');
   await expect(
     page.getByText('Previewing snapshot (no publisher selection claimed)', { exact: true }),
   ).toBeVisible();
   await expect.poll(() => reads).toBeGreaterThanOrEqual(1);
-  await page.goto('/?catalog=watershed&tab=Data&version=not-a-listed-version');
+  await page.goto('/workbench?catalog=watershed&tab=Data&version=not-a-listed-version');
   await expect(page.getByText('The linked version is unavailable', { exact: true })).toBeVisible();
   expect(new URL(page.url()).searchParams.get('version')).toBe('not-a-listed-version');
   await expect(page.locator('.context-bar')).toContainText('Version label not supplied');
@@ -100,7 +100,7 @@ test('colliding descriptions use list numbers while representation switching tri
     reads.push(route.request().postDataJSON());
     return route.fulfill({ json: emptyRead(route) });
   });
-  await page.goto(`/?catalog=watershed&tab=Data&version=${encodeURIComponent(version.id)}`);
+  await page.goto(`/workbench?catalog=watershed&tab=Data&version=${encodeURIComponent(version.id)}`);
   const selector = page.getByRole('combobox', { name: 'File, table or service', exact: true });
   await expect(selector).toHaveValue(file.id);
   await expect(selector).toContainText('Watershed observations · JSON file · Available · Choice 2');
@@ -145,7 +145,7 @@ for (const denied of [false, true]) {
       });
     }, denied);
     await page.route('**/api/read', (route) => route.fulfill({ json: emptyRead(route) }));
-    await page.goto(`/?catalog=watershed&tab=Data&version=${encodeURIComponent(version.id)}`);
+    await page.goto(`/workbench?catalog=watershed&tab=Data&version=${encodeURIComponent(version.id)}`);
     await page.getByText('Data version identifiers', { exact: true }).click();
     const versionDetails = page.locator('.version-context details').first();
     await versionDetails
@@ -190,7 +190,7 @@ test('scalar release timestamps and nonhex identities remain exact details rathe
   });
   await page.route('**/api/catalogs/watershed', (route) => route.fulfill({ json: snapshot }));
   await page.route('**/api/read', (route) => route.fulfill({ json: emptyRead(route) }));
-  await page.goto('/?catalog=watershed');
+  await page.goto('/workbench?catalog=watershed');
   const selector = page.getByRole('combobox', { name: 'Data version', exact: true });
   await expect(selector).toContainText('Version label not supplied');
   for (const value of values) await expect(selector).not.toContainText(value);
@@ -240,7 +240,7 @@ test('a listed notification service opens its own description without a record r
     operations.push(route.request().url());
     return route.fulfill({ json: emptyRead(route) });
   });
-  await page.goto(`/?catalog=watershed&tab=Data&version=${encodeURIComponent(version.id)}`);
+  await page.goto(`/workbench?catalog=watershed&tab=Data&version=${encodeURIComponent(version.id)}`);
   await expect(
     page
       .getByRole('tabpanel', { name: 'View data' })

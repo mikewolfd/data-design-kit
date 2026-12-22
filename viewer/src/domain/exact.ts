@@ -9,13 +9,14 @@ export const isObject = (value: unknown): value is Record<string, any> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 export const isExactNumber = (value: unknown): value is ExactNumber =>
   isObject(value) &&
-  Object.keys(value).length === 1 &&
   typeof value.$number === 'string' &&
+  Object.keys(value).length === 1 &&
   validNumber(value.$number);
 export const isEscapedObject = (value: unknown): value is EscapedObject =>
   isObject(value) &&
-  Object.keys(value).length === 1 &&
+  // Checked before the keys are listed: every cell read asks this of its whole row.
   Array.isArray(value.$object) &&
+  Object.keys(value).length === 1 &&
   value.$object.every(
     (entry: unknown) => Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string',
   );

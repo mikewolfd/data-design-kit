@@ -1,0 +1,41 @@
+---
+/* The expert tools: SQL, history, comparison, lookups and every record. They share the site's colors, light and dark. */
+import Workspace from '../components/Workspace';
+import '../styles/workspace.css';
+import '../styles/datamap.css';
+import '../styles/query-lab.css';
+import '../styles/workflows.css';
+import '../features/prepared-view/prepared-view.css';
+import '../styles/workbench.css';
+import { paletteCss } from '../../style-guide/src/data/palettes';
+import { paletteOf, workbenchStyles } from '../lib/theme';
+import { configuredViewerTheme } from '../server/theme';
+interface Props { title: string; says: string; opening: string; view?: 'datamap' | 'ontology' }
+const { title, says, opening, view } = Astro.props;
+const theme = await configuredViewerTheme(Astro.locals);
+const { style, palette } = workbenchStyles(theme);
+const colors = palette ? paletteOf(theme) : undefined;
+---
+<!doctype html>
+<html lang="en" style={style} data-palette={colors?.id}>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content={says} />
+    {!colors && <meta name="color-scheme" content="light" />}
+    <title>{title} · {theme.brand.name}</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    {colors && <style is:inline set:html={paletteCss([colors])}></style>}
+    {colors && (
+      <script is:inline>
+        try { const mode = localStorage.getItem('ddk-mode'); if (mode === 'light' || mode === 'dark') document.documentElement.dataset.mode = mode; } catch { /* Storage can be blocked. The device setting still works. */ }
+      </script>
+    )}
+  </head>
+  <body>
+    {view
+      ? <Workspace theme={theme} defaultView={view} client:only="react"><p slot="fallback" class="boot" role="status">{opening}</p></Workspace>
+      : <Workspace theme={theme} client:only="react"><p slot="fallback" class="boot" role="status">{opening}</p></Workspace>}
+    <noscript>The expert tools need JavaScript. You can still <a href="/">browse the catalog</a>.</noscript>
+  </body>
+</html>

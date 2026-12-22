@@ -64,7 +64,7 @@ for (const [name, viewport] of [
     );
     await page.setViewportSize(viewport);
     await page.goto(
-      `/?${new URLSearchParams({
+      `/workbench?${new URLSearchParams({
         catalog: snapshot.id,
         dataset: version.dataset,
         version: version.id,

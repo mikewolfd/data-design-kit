@@ -1,0 +1,481 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { CSSProperties } from 'react';
+import type { ReadRequest } from '../../domain/types';
+import { downloadJson } from '../../lib/display';
+import { count } from '../../lib/screens/names';
+import type { Label } from '../../lib/screens/read';
+import {
+  cell,
+  filtersOf,
+  firstColumns,
+  nameColumn,
+  shownText,
+  type Filter,
+  type Row,
+} from '../../lib/screens/rows';
+import { ColumnPicker } from './ColumnPicker';
+import { FollowRow } from './FollowRow';
+import { OpenRow } from './OpenRow';
+import { RowsTable } from './RowsTable';
+import { useRows } from './useRows';
+
+type Props = {
+  read: ReadRequest;
+  known: Label[];
+  title: string;
+  catalogTitle: string;
+  /** Rows the publisher says the whole table has, when it says. */
+  total?: string | undefined;
+  structured: boolean;
+  follows: boolean;
+};
+type Picks = Record<string, string>;
+const page = 20;
+
+function BarFilter({
+  filter,
+  counts,
+  picked,
+  onPick,
+}: {
+  filter: Filter;
+  counts: number[];
+  picked: string | undefined;
+  onPick: (key: string) => void;
+}) {
+  const top = Math.max(...counts, 1);
+  return (
+    <div className="filter" role="group" aria-label={`Filter by ${filter.column.label}`}>
+      <h3>{filter.column.label}</h3>
+      <div className="bars">
+        {filter.bins.map((bin, at) => (
+          <button
+            key={bin.key}
+            type="button"
+            aria-pressed={picked === bin.key}
+            disabled={!counts[at] && picked !== bin.key}
+            title={`${bin.label}: ${count(counts[at]!, 'row')}`}
+            aria-label={`${bin.label}, ${count(counts[at]!, 'row')}`}
+            className={picked !== undefined && picked !== bin.key ? 'off' : ''}
+            onClick={() => onPick(bin.key)}
+          >
+            <i style={{ '--h': `${(counts[at]! / top) * 100}%` } as CSSProperties} />
+          </button>
+        ))}
+      </div>
+      <p className="range">
+        <span>{filter.low}</span>
+        <span>{filter.high}</span>
+      </p>
+    </div>
+  );
+}
+
+function ListFilter({
+  filter,
+  counts,
+  picked,
+  onPick,
+}: {
+  filter: Filter;
+  counts: number[];
+  picked: string | undefined;
+  onPick: (key: string) => void;
+}) {
+  const [all, setAll] = useState(false);
+  const top = Math.max(...counts, 1);
+  return (
+    <div className="filter" role="group" aria-label={`Filter by ${filter.column.label}`}>
+      <h3>{filter.column.label}</h3>
+      <div className="choices">
+        {(all ? filter.bins : filter.bins.slice(0, 4)).map((bin, at) => (
+          <button
+            key={bin.key}
+            type="button"
+            aria-pressed={picked === bin.key}
+            className={picked !== undefined && picked !== bin.key ? 'off' : ''}
+            onClick={() => onPick(bin.key)}
+          >
+            <span>{bin.label}</span>
+            <span>{counts[at]}</span>
+            <i style={{ '--w': `${Math.max(1, (counts[at]! / top) * 100)}%` } as CSSProperties} />
+          </button>
+        ))}
+      </div>
+      {filter.bins.length > 4 && (
+        <button
+          type="button"
+          className="link small"
+          aria-expanded={all}
+          onClick={() => setAll(!all)}
+        >
+          {all ? 'Show fewer' : `Show ${filter.bins.length - 4} more`}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** Every chart is a filter and every filter is a chart. Counts always say how many rows were looked at. */
+export function TableExplorer({
+  read,
+  known,
+  title,
+  catalogTitle,
+  total,
+  structured,
+  follows,
+}: Props) {
+  const { loaded, busy, failed, load } = useRows(read, known);
+  const [picks, setPicks] = useState<Picks>({});
+  /** Set once the whole table was asked for the chosen values, not just the rows on this page. */
+  const [whole, setWhole] = useState<{ read: ReadRequest; says: string }>();
+  const [chosen, setChosen] = useState<string[]>();
+  const [shown, setShown] = useState(page);
+  const [more, setMore] = useState(false);
+  const [open, setOpen] = useState<Row>();
+  const [problem, setProblem] = useState('');
+  const panel = useRef<HTMLElement>(null);
+  const opener = useRef<Element | null>(null);
+
+  const rows = loaded?.rows ?? [];
+  const columns = loaded?.columns ?? [];
+  const filters = useMemo(() => filtersOf(rows, columns), [loaded?.rows]);
+  const start = useMemo(() => (loaded ? firstColumns(rows, columns, 6) : []), [Boolean(loaded)]);
+  const name = useMemo(() => nameColumn(rows, columns), [loaded?.rows]);
+
+  useEffect(() => {
+    if (open) panel.current?.focus();
+  }, [open]);
+  /* A row chosen on the dataset page opens here as soon as it arrives. */
+  const wanted = useRef(true);
+  useEffect(() => {
+    if (!loaded || !wanted.current) return;
+    wanted.current = false;
+    const asked = new URLSearchParams(location.search).get('row');
+    if (asked && /^\d+$/.test(asked) && loaded.rows[Number(asked)])
+      setOpen(loaded.rows[Number(asked)]);
+  }, [loaded]);
+
+  const clear = () => {
+    setPicks({});
+    setOpen(undefined);
+    if (whole) {
+      setWhole(undefined);
+      void load(read);
+    }
+  };
+
+  if (!loaded)
+    return failed ? (
+      <div className="outcome" role="alert">
+        <h2>{whole ? 'We couldn’t finish looking' : 'The rows didn’t open'}</h2>
+        <p>
+          {whole
+            ? `Rows where ${whole.says} may still be there. This site could not get a clear answer.`
+            : 'The data may still be fine. This site could not read it just now.'}
+        </p>
+        <div className="actions">
+          <button type="button" className="main" onClick={() => void load(whole?.read ?? read)}>
+            Try again
+          </button>
+          {whole && (
+            <button type="button" className="link strong" onClick={clear}>
+              Go back to the first rows
+            </button>
+          )}
+        </div>
+      </div>
+    ) : (
+      <div className="waiting">
+        <p role="status">Opening the rows</p>
+      </div>
+    );
+  if (!rows.length && !whole)
+    return (
+      <div className="blank">
+        <p>
+          {loaded.end === 'whole'
+            ? 'This table opened and has no rows in it'
+            : 'No rows came back, and the source did not say whether there are any'}
+        </p>
+      </div>
+    );
+
+  /* An end nobody stated is never called the end. */
+  const ended = loaded.end === 'whole';
+  const passes = (row: Row, skip?: string) =>
+    filters.every((filter) => {
+      const key = picks[filter.column.name];
+      return (
+        key === undefined ||
+        filter.column.name === skip ||
+        filter.bins.find((bin) => bin.key === key)?.test(cell(row, filter.column.name))
+      );
+    });
+  const found = rows.filter((row) => passes(row));
+  const countsFor = (filter: Filter) => {
+    const left = rows.filter((row) => passes(row, filter.column.name));
+    return filter.bins.map(
+      (bin) => left.filter((row) => bin.test(cell(row, filter.column.name))).length,
+    );
+  };
+  const picked = filters.flatMap((filter) => {
+    const bin = filter.bins.find((item) => item.key === picks[filter.column.name]);
+    return bin ? [{ filter, bin }] : [];
+  });
+  const filtered = picked.length > 0;
+  const pick = (column: string, key: string) => {
+    setShown(page);
+    setOpen(undefined);
+    setPicks((now) => {
+      const next = { ...now };
+      if (now[column] === key) delete next[column];
+      else next[column] = key;
+      return next;
+    });
+  };
+  const canAskWhole =
+    structured &&
+    !ended &&
+    !whole &&
+    filtered &&
+    picked.every(({ bin }) => bin.exact !== undefined);
+  const askWhole = () => {
+    const next = {
+      ...read,
+      filters: picked.map(({ filter, bin }) => ({
+        column: filter.column.name,
+        op: 'eq' as const,
+        value: bin.exact,
+      })),
+    };
+    setWhole({
+      read: next,
+      says: picked.map(({ filter, bin }) => `${filter.column.label} is ${bin.label}`).join(' and '),
+    });
+    setPicks({});
+    setOpen(undefined);
+    void load(next);
+  };
+
+  const showing = chosen ?? start;
+  const toggle = (column: string) =>
+    setChosen(
+      showing.includes(column) ? showing.filter((item) => item !== column) : [...showing, column],
+    );
+  const table = showing.flatMap((item) => columns.find((column) => column.name === item) ?? []);
+  const nameOf = (row: Row) =>
+    name ? shownText(cell(row, name.name)) : `Row ${rows.indexOf(row) + 1}`;
+  const at = open ? found.indexOf(open) : -1;
+  const show = (row: Row) => {
+    opener.current = document.activeElement;
+    setOpen(row);
+  };
+  const bars = filters.filter((filter) => filter.shape === 'bars');
+  const lists = filters.filter((filter) => filter.shape === 'list');
+  const loadedWords = !ended
+    ? `first ${count(rows.length, whole ? 'match' : 'row', whole ? 'matches' : 'rows')}`
+    : whole
+      ? count(rows.length, 'match', 'matches')
+      : `${count(rows.length, 'row')}, which is the whole table`;
+  const download = () => {
+    try {
+      downloadJson(`${read.datasetId.replace(/[^\w.-]+/g, '-').slice(-60)}-rows.json`, {
+        note: 'Only the rows shown on this page, not the full dataset. Numbers are kept as exact text under $number.',
+        title,
+        catalog: { id: read.catalogId, sha256: read.catalogSha256, title: catalogTitle },
+        version: read.versionId,
+        ...(whole ? { filter: whole.says } : {}),
+        ...(filtered
+          ? { shownFilter: picked.map(({ filter, bin }) => `${filter.column.label}: ${bin.label}`) }
+          : {}),
+        rows: found,
+      });
+      setProblem('');
+    } catch {
+      setProblem(
+        'These rows are too large to download from the page. The full file, or a smaller filter, will work.',
+      );
+    }
+  };
+
+  return (
+    <>
+      {filters.length > 0 && (
+        <>
+          <div className={more ? 'filters' : 'filters fewer'}>
+            {[...bars, ...lists].map((filter) => {
+              const Shape = filter.shape === 'bars' ? BarFilter : ListFilter;
+              return (
+                <Shape
+                  key={filter.column.name}
+                  filter={filter}
+                  counts={countsFor(filter)}
+                  picked={picks[filter.column.name]}
+                  onPick={(key) => pick(filter.column.name, key)}
+                />
+              );
+            })}
+          </div>
+          {filters.length > 1 && (
+            <button
+              type="button"
+              className="link strong phone"
+              aria-expanded={more}
+              onClick={() => setMore(!more)}
+            >
+              {more
+                ? 'Fewer filters'
+                : `${filters.length - 1} more ${filters.length === 2 ? 'filter' : 'filters'}`}
+            </button>
+          )}
+        </>
+      )}
+      <div className="status">
+        <div role="status">
+          <p>
+            {whole && <>Where {whole.says}: </>}
+            {filtered ? (
+              <>
+                <b>{count(found.length, 'row')}</b> in the {loadedWords}
+              </>
+            ) : (
+              <>
+                Showing the <b>{loadedWords}</b>
+              </>
+            )}
+          </p>
+          {!ended && (
+            <p className="quiet small" style={{ fontSize: 'var(--size-small)' }}>
+              {loaded.end === 'unknown'
+                ? `The source did not say whether there are more ${whole ? 'matches' : 'rows'}.${total && !whole ? ` The publisher says the whole table has ${total}.` : ''}`
+                : whole
+                  ? 'More matches have not been opened yet.'
+                  : total
+                    ? `The whole table has ${total} rows. The rest are not counted here.`
+                    : 'The table has more rows, not counted here.'}
+            </p>
+          )}
+        </div>
+        <div className="actions">
+          {canAskWhole && (
+            <button type="button" className="link strong" onClick={askWhole}>
+              Look through the whole table
+            </button>
+          )}
+          {(filtered || whole) && (
+            <button type="button" className="link strong" onClick={clear}>
+              Clear filters
+            </button>
+          )}
+        </div>
+      </div>
+      {open && (
+        <OpenRow
+          box={panel}
+          row={open}
+          columns={columns}
+          title={nameOf(open)}
+          at={at}
+          of={found.length}
+          onMove={(by) => setOpen(found[at + by])}
+          onClose={() => {
+            setOpen(undefined);
+            (opener.current as HTMLElement | null)?.focus?.();
+          }}
+        >
+          {follows && (
+            <FollowRow
+              row={open}
+              title={title}
+              catalog={read.catalogId}
+              sha256={read.catalogSha256}
+              binding={{
+                datasetId: read.datasetId,
+                versionId: read.versionId,
+                representationId: read.representationId,
+                ...(read.releaseId ? { releaseId: read.releaseId } : {}),
+              }}
+            />
+          )}
+        </OpenRow>
+      )}
+      {found.length > 0 ? (
+        table.length ? (
+          <div className="scroll" tabIndex={0} role="region" aria-label="Rows, scrolls sideways">
+            <RowsTable
+              wide
+              rows={found.slice(0, shown)}
+              columns={table}
+              {...(at >= 0 ? { open: at } : {})}
+              onOpen={(index) => show(found[index]!)}
+              caption="Rows that match the filters above"
+            />
+          </div>
+        ) : (
+          <p>No columns chosen. Add one below.</p>
+        )
+      ) : (
+        <div className="outcome">
+          <h2>
+            {whole
+              ? ended
+                ? 'No row in the whole table matches'
+                : 'We couldn’t finish looking through the table'
+              : `None of the ${loadedWords} match`}
+          </h2>
+          {!ended && (
+            <p>
+              {whole
+                ? 'No match has turned up so far, but the source did not say it reached the end.'
+                : loaded.end === 'more'
+                  ? 'The other rows have not been looked at, so a match may be there.'
+                  : 'The source did not say whether there are more rows, so a match may still be there.'}
+            </p>
+          )}
+          <div className="actions">
+            <button type="button" className="main" onClick={clear}>
+              Clear filters
+            </button>
+          </div>
+        </div>
+      )}
+      <div className="actions" style={{ marginTop: 12 }}>
+        {found.length > shown && (
+          <button type="button" className="link strong" onClick={() => setShown(shown + page)}>
+            Show {Math.min(page, found.length - shown)} more
+          </button>
+        )}
+        {found.length <= shown && loaded.next && (
+          <button
+            type="button"
+            className="link strong"
+            disabled={busy}
+            onClick={() => {
+              setShown(shown + page);
+              void load(whole?.read ?? read, loaded);
+            }}
+          >
+            {busy ? 'Opening more rows' : `Open ${loaded.limit} more rows`}
+          </button>
+        )}
+        {found.length > 0 && (
+          <button type="button" className="link" onClick={download}>
+            Download these {found.length} rows
+          </button>
+        )}
+      </div>
+      <p role="alert">
+        {failed
+          ? 'The next rows didn’t open. The ones above are still good. You can try again.'
+          : problem}
+      </p>
+      {columns.length > 1 && (
+        <div className="section">
+          <ColumnPicker columns={columns} chosen={showing} onToggle={toggle} />
+        </div>
+      )}
+    </>
+  );
+}

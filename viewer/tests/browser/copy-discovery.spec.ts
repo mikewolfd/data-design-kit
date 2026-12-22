@@ -16,7 +16,7 @@ test('discovery preserves route IDs with visitor labels, document identity and s
   request,
 }) => {
   await capturedCatalog(page, request);
-  await page.goto('/?catalog=watershed');
+  await page.goto('/workbench?catalog=watershed');
   await expect(page).toHaveTitle('Watershed observations · Watershed observatory · Data catalog');
   await expect(page.getByRole('link', { name: 'ddk Data catalog home' })).toBeVisible();
   for (const name of [
@@ -47,7 +47,7 @@ test('catalog failure stays distinct from empty search and switching copy is exp
   request,
 }) => {
   await capturedCatalog(page, request);
-  await page.goto('/?catalog=watershed&snapshot=wrong');
+  await page.goto('/workbench?catalog=watershed&snapshot=wrong');
   await expect(page.getByText('Dataset list could not be loaded.')).toBeVisible();
   await expect(page.getByText('No datasets match these filters.')).toHaveCount(0);
   await expect(
@@ -68,7 +68,7 @@ test('record filter respects connected dataset scope and preserves unknown avail
   await capturedCatalog(page, request, (s) => {
     s.capabilities.readDatasetIds = [];
   });
-  await page.goto('/?catalog=watershed');
+  await page.goto('/workbench?catalog=watershed');
   await expect(
     page.getByRole('heading', { name: 'Watershed observations', exact: true }),
   ).toBeVisible();
@@ -92,7 +92,7 @@ test('duplicate titles show aliases, technical descriptions retain limits and or
     assembly.datasetDefinitions.observations.description =
       'Coverage limits:\nOnly retained observations.\nNullability basis:\nExact schema rationale.';
   });
-  await page.goto('/?catalog=watershed');
+  await page.goto('/workbench?catalog=watershed');
   await expect(page.locator('.dataset-nav')).toContainText('observations');
   await expect(page.locator('.dataset-nav')).toContainText('stations');
   await expect(page.locator('.dataset-heading')).toContainText(
@@ -122,7 +122,7 @@ test('unknown reads remain unknown in discovery and a source-labelled fixture is
     s.catalog.datasets[0].rowMeaning = 'One future fixture row';
     s.mode = 'application';
   });
-  await page.goto('/?catalog=watershed');
+  await page.goto('/workbench?catalog=watershed');
   await expect(
     page.getByRole('heading', { name: 'Future reader fixture', exact: true }),
   ).toBeVisible();
@@ -141,7 +141,7 @@ test('sharing without a selected version names only the dataset', async ({ page,
     delete s.catalog.currentSelection;
     s.catalog.versions = [];
   });
-  await page.goto('/?catalog=watershed');
+  await page.goto('/workbench?catalog=watershed');
   await page.getByRole('button', { name: 'Share & export' }).click();
   await expect(page.getByRole('button', { name: 'Copy dataset link', exact: true })).toBeVisible();
   await expect(page.locator('.share-panel')).toContainText(

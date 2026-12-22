@@ -1,0 +1,13 @@
+---
+import Screen from '../../layouts/Screen.astro';
+import FindForm from './FindForm.astro';
+interface Props { title: string; says: string; again: boolean }
+const { title, says, again } = Astro.props;
+---
+<Screen title={title} says={says} hidden>
+  <div class="wrap last" style="padding-top:clamp(24px,4vw,56px)">
+    <h1 class="long">{title}</h1>
+    <p class="lead" style="margin:16px 0 32px">{says}</p>
+    {again ? <p><a class="main" href={Astro.url.pathname + Astro.url.search}>Try again</a></p> : <FindForm />}
+  </div>
+</Screen>

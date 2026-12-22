@@ -31,7 +31,7 @@ for (const [name, viewport] of [
       version: version.id,
       tab: 'Activity',
     });
-    await page.goto(`/?${params}`);
+    await page.goto(`/workbench?${params}`);
     const acceptance = page.locator('.recorded-acceptance');
     await expect(
       acceptance.getByText('Recorded processing acceptance', { exact: true }),
