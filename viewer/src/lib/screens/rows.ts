@@ -460,22 +460,45 @@ function amountBins(rows: Row[], column: RowColumn): Filter | undefined {
   return { column, shape: 'bars', bins, low: short(low), high: short(high) };
 }
 
+const year = (time: number) => new Date(time).getUTCFullYear();
+
+/**
+ * The stretch of dates worth dividing. A stand-in such as 9999-12-31, or a few dates farther off than
+ * the rest are wide, would squeeze every other row into one bar, so those stay outside it.
+ */
+function usualDates(times: number[]): number[] {
+  const dates = times.filter((time) => year(time) > 1 && year(time) < 9999).sort((a, b) => a - b);
+  const few = Math.min(dates.length - 1, Math.max(1, Math.floor(dates.length / 10)));
+  const farther = (gap: number, wide: number) => gap > Math.max(wide, 2 * 366 * 86_400_000);
+  let [from, to] = [0, dates.length];
+  for (let cut = 1; cut <= few; cut += 1) {
+    const [low, high] = [dates[cut]!, dates.at(-1 - cut)!];
+    if (farther(low - dates[cut - 1]!, dates.at(-1 - few)! - low)) from = cut;
+    if (farther(dates.at(-cut)! - high, high - dates[few]!)) to = dates.length - cut;
+  }
+  return dates.slice(from, to);
+}
+
 function dateBins(rows: Row[], column: RowColumn): Filter | undefined {
   const times = rows.flatMap((row) => drawnTime(cell(row, column.name)) ?? []);
-  const from = new Date(Math.min(...times));
-  const to = new Date(Math.max(...times));
+  const usual = usualDates(times);
+  if (!usual.length) return undefined;
+  const from = new Date(usual[0]!);
+  const to = new Date(usual.at(-1)!);
   const months =
     (to.getUTCFullYear() - from.getUTCFullYear()) * 12 + to.getUTCMonth() - from.getUTCMonth() + 1;
   const step = Math.ceil(months / 12);
-  if (months < 2) return undefined;
+  const last = Math.ceil(months / step) - 1;
+  /* Minus one is earlier than the usual dates, and one past the last is later. */
   const at = (time: number) => {
     const date = new Date(time);
-    return Math.floor(
+    const bin = Math.floor(
       ((date.getUTCFullYear() - from.getUTCFullYear()) * 12 +
         date.getUTCMonth() -
         from.getUTCMonth()) /
         step,
     );
+    return Math.max(-1, Math.min(last + 1, bin));
   };
   /* Set by its parts, because a browser reads a year such as 1 as 1901. */
   const month = (index: number) => {
@@ -483,19 +506,37 @@ function dateBins(rows: Row[], column: RowColumn): Filter | undefined {
     first.setUTCFullYear(from.getUTCFullYear(), from.getUTCMonth() + index, 1);
     return `${monthName.format(first)} ${String(first.getUTCFullYear()).padStart(4, '0')}`;
   };
-  const bins = Array.from({ length: Math.ceil(months / step) }, (_, index): Bin => ({
+  const bin = (index: number, label: string): Bin => ({
     key: String(index),
-    label:
-      step === 1
-        ? month(index)
-        : `${month(index * step)} to ${month(Math.min(months, (index + 1) * step) - 1)}`,
+    label,
     count: times.filter((time) => at(time) === index).length,
     test: (value) => {
       const time = drawnTime(value);
       return time !== undefined && at(time) === index;
     },
-  }));
-  return { column, shape: 'bars', bins, low: month(0), high: month(months - 1) };
+  });
+  const earlier = bin(-1, `Before ${month(0)}`);
+  const later = bin(last + 1, `After ${month(months - 1)}`);
+  const bins = [
+    ...(earlier.count ? [earlier] : []),
+    ...Array.from({ length: last + 1 }, (_, index) =>
+      bin(
+        index,
+        step === 1
+          ? month(index)
+          : `${month(index * step)} to ${month(Math.min(months, (index + 1) * step) - 1)}`,
+      ),
+    ),
+    ...(later.count ? [later] : []),
+  ];
+  if (bins.length < 2) return undefined;
+  return {
+    column,
+    shape: 'bars',
+    bins,
+    low: earlier.count ? earlier.label : month(0),
+    high: later.count ? later.label : month(months - 1),
+  };
 }
 
 /** Up to four columns that split the loaded rows usefully. Every filter is also a small chart. */

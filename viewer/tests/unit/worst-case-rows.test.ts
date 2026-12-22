@@ -163,6 +163,36 @@ test('the largest numbers there are can still be sorted into bars with short nam
   );
 });
 
+test('a stand-in date does not squeeze the other dates into one bar', () => {
+  const bars = (dates: string[]) => {
+    const rows = dates.map((when) => ({ when })) as unknown as Row[];
+    const filter = filtersOf(rows, [column('when')])[0]!;
+    assert.equal(
+      filter.bins.reduce((sum, bin) => sum + bin.count, 0),
+      dates.length,
+      'every row stays in one bar',
+    );
+    for (const bin of filter.bins)
+      assert.equal(rows.filter((row) => bin.test(cell(row, 'when'))).length, bin.count);
+    return [filter.bins.length, filter.low, filter.high, filter.bins.at(-1)!.count];
+  };
+  const months = ['01', '02', '03', '04', '05', '06'].map((month) => `2024-${month}-10`);
+  assert.deepEqual(bars(months), [6, 'Jan 2024', 'Jun 2024', 1]);
+  assert.deepEqual(bars([...months, '9999-12-31']), [7, 'Jan 2024', 'After Jun 2024', 1]);
+  assert.deepEqual(
+    bars([...months, ...Array.from({ length: 20 }, () => '9999-12-31')]),
+    [7, 'Jan 2024', 'After Jun 2024', 20],
+    'also when most rows hold it',
+  );
+  assert.deepEqual(bars(['0001-01-01', ...months]), [7, 'Before Jan 2024', 'Jun 2024', 1]);
+  assert.deepEqual(bars([...months, '2099-01-01']), [7, 'Jan 2024', 'After Jun 2024', 1]);
+  assert.deepEqual(
+    bars([...months, '2025-01-10']),
+    [7, 'Jan 2024', 'Jan 2025', 1],
+    'a gap of months is ordinary',
+  );
+});
+
 test('a chart says when a few bars flatten the rest', () => {
   const marks = (amounts: number[]) => amounts.map((amount, row) => ({ row, amount }));
   assert.equal(towering(marks([1, 2, 3, 4, 5, 6, 7, 8, 9, 1000])), 1);
