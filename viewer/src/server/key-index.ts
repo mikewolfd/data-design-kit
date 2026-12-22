@@ -25,6 +25,7 @@ export const KEY_INDEX_EXT = 'urn:ddk:catalog:key-indexes';
 const FOOTER_KEY = 'ddk.key_index.v1';
 const ROW_POSITION = '__row_pos';
 const SHA256_HEX = /^[a-f0-9]{64}$/;
+const UNSEALED_LARGE_INDEX_ERROR = 'ddk.key_index.v1 index over 64 KiB requires footerSha256';
 // Finding a key costs a footer and a few pages.
 const LOOKUP_BUDGET = { maxRequests: 64, maxBytesFetched: 16 * 1024 * 1024 };
 // Shares of the read's own time limit, which a scan alone still gets in full. Finding the key and
@@ -188,7 +189,7 @@ async function openIndexShard(
 /** Find the candidate rows for one page. Throws when the index cannot be trusted or used. */
 async function locate({ index, answered }: Choice, options: RemoteReadOptions, telemetry = newReadTelemetry()) {
   if (index.byteSize > 65536 && !index.footerSha256) {
-    throw new Error('ddk.key_index.v1 index over 64 KiB requires footerSha256');
+    throw new Error(UNSEALED_LARGE_INDEX_ERROR);
   }
   const { shard, session, opened, objectStore } = await openIndexShard(index, options, telemetry);
   if (!coversFiles(opened.footer, index, options.shards)) {
@@ -196,6 +197,7 @@ async function locate({ index, answered }: Choice, options: RemoteReadOptions, t
     telemetry.bytesFetched += session.bytesFetched;
     throw new Error('the index was built for other files');
   }
+  session.promoteIndexRanges?.();
 
   const offset = options.offset ?? 0;
   const complete = answered.length === options.filters!.length;
@@ -285,19 +287,23 @@ export async function queryRemoteRows(options: RemoteRowsOptions): Promise<Remot
   let notUsed: string | undefined;
   let expected = false;
   let out: RemoteReadOutput | undefined;
-  const readingOptions = until(INDEX_TIME);
-  const source = positionSource(readingOptions, reading);
-  const located = await locate(choice, until(FIND_TIME), lookup).catch((error) => {
-    source.stop();
-    expected = error instanceof TooManyCandidates;
-    notUsed = isHttpErrorLike(error) ? error.code : error instanceof Error ? error.message : String(error);
-  });
-  if (located) {
-    out = await readRowsAt({
-      ...readingOptions, ...located, answered: choice.answered, pageUntil: started + timeoutMs * PAGE_TIME,
-    }, reading, source);
-    if (!out) notUsed = 'the index does not match the data';
-    else if (!canceled() && (out.outcome === 'incomplete' || out.outcome === 'interrupted')) notUsed = out.reason;
+  if (choice.index.byteSize > 65536 && !choice.index.footerSha256) {
+    notUsed = UNSEALED_LARGE_INDEX_ERROR;
+  } else {
+    const readingOptions = until(INDEX_TIME);
+    const source = positionSource(readingOptions, reading);
+    const located = await locate(choice, until(FIND_TIME), lookup).catch((error) => {
+      source.stop();
+      expected = error instanceof TooManyCandidates;
+      notUsed = isHttpErrorLike(error) ? error.code : error instanceof Error ? error.message : String(error);
+    });
+    if (located) {
+      out = await readRowsAt({
+        ...readingOptions, ...located, answered: choice.answered, pageUntil: started + timeoutMs * PAGE_TIME,
+      }, reading, source);
+      if (!out) notUsed = 'the index does not match the data';
+      else if (!canceled() && (out.outcome === 'incomplete' || out.outcome === 'interrupted')) notUsed = out.reason;
+    }
   }
   if (!out || notUsed) {
     if (canceled()) {

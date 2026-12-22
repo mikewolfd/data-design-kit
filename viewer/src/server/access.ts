@@ -102,6 +102,7 @@ export interface OwnerReader {
     pointLookup?: boolean;
     deadline: number;
     signal: AbortSignal;
+    trace?: CatalogReadOptions['trace'];
     onAttempt?: (record: RecordRef) => void;
   }): Promise<{
     rows: ExactObject[];
@@ -861,7 +862,7 @@ export class CatalogAccess {
   }
   async read(
     request: ExtendedReadRequest,
-    { link }: Pick<CatalogReadOptions, 'link'> = {},
+    { link, trace }: Pick<CatalogReadOptions, 'link' | 'trace'> = {},
   ): Promise<ReadResult & { outcome?: ReadOutcome }> {
     const deadline = Date.now() + this.deadlineMs;
     if (!isObject(request)) fail('invalid_request', 'A read request object is required.');
@@ -1068,6 +1069,7 @@ export class CatalogAccess {
                 ...(isPointLookup ? { pointLookup: true } : {}),
                 deadline,
                 signal,
+                ...(trace ? { trace } : {}),
                 onAttempt: (record) => {
                   attempt = record;
                 },

@@ -835,6 +835,7 @@ export interface RangeReaderSession {
   applyCachedEtag?(etag: string, rawEtag?: string): void;
   begin(requestsLeft: number, bytesLeft: number): void;
   readRange(start: number, length: number, cache?: boolean): Promise<Uint8Array>;
+  promoteIndexRanges?(): void;
   clearDataSpans(keepFromByte: number): void;
   asAsyncBuffer(): AsyncBuffer;
 }
@@ -909,7 +910,7 @@ abstract class RangeSession implements RangeReaderSession {
 
   protected cachedRange?(start: number, length: number): Uint8Array | undefined;
   protected abstract findSize(): Promise<number>;
-  protected abstract fetchSpan(start: number, endExcl: number): Promise<Uint8Array>;
+  protected abstract fetchSpan(start: number, endExcl: number, cache?: boolean): Promise<Uint8Array>;
 
   protected async withTimeout<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
     const ctrl = new AbortController();
@@ -1021,7 +1022,7 @@ abstract class RangeSession implements RangeReaderSession {
     }
     // A shared hit must also satisfy later subranges of this prefetch.
     const buf = this.cachedRange?.(start, endExcl - start) ??
-      await this.request(endExcl - start, () => this.fetchSpan(start, endExcl), start);
+      await this.request(endExcl - start, () => this.fetchSpan(start, endExcl, cache), start);
     if (cache) this.spans.push({ start, endExcl: start + buf.byteLength, buf });
     return buf;
   }
@@ -1047,8 +1048,16 @@ const indexRanges = new Map<string, Uint8Array>();
 const MAX_INDEX_RANGES = 32;
 const MAX_INDEX_RANGE_BYTES = 64 * 1024;
 
+function storeIndexRange(key: string, value: Uint8Array): void {
+  indexRanges.delete(key);
+  indexRanges.set(key, value);
+  if (indexRanges.size > MAX_INDEX_RANGES) indexRanges.delete(indexRanges.keys().next().value!);
+}
+
 class HttpRangeSession extends RangeSession {
-  private verifiedIndex?: string;
+  private indexCacheKey?: string;
+  private indexTrusted = false;
+  private pendingIndexRanges = new Map<string, Uint8Array>();
 
   private readonly pinnedEtagNorm: string | undefined;
   fileVersion?: string;
@@ -1068,6 +1077,7 @@ class HttpRangeSession extends RangeSession {
     private readonly strongEtag = liveFile !== undefined,
     budget?: SharedReadBudget,
     private readonly indexDigest?: string,
+    private readonly indexFooterSha256?: string,
   ) {
     super('Remote', maxRequests, maxBytesFetched, deadline, signal, budget);
     validateRemoteParquetUrl(url, allowInsecureHttp);
@@ -1129,8 +1139,8 @@ class HttpRangeSession extends RangeSession {
   }
 
   protected override cachedRange(start: number, length: number): Uint8Array | undefined {
-    if (!this.verifiedIndex || length > MAX_INDEX_RANGE_BYTES || this.signal?.aborted || Date.now() >= this.deadline) return;
-    const key = this.verifiedIndex + start + ':' + length;
+    if (!this.indexCacheKey || length > MAX_INDEX_RANGE_BYTES || this.signal?.aborted || Date.now() >= this.deadline) return;
+    const key = this.indexCacheKey + start + ':' + length;
     const hit = indexRanges.get(key);
     if (!hit) return;
     indexRanges.delete(key);
@@ -1138,13 +1148,30 @@ class HttpRangeSession extends RangeSession {
     return hit.slice();
   }
 
-  protected async fetchSpan(start: number, endExcl: number): Promise<Uint8Array> {
+  promoteIndexRanges(): void {
+    if (!this.indexDigest || !this.strongEtag || this.liveFile) return;
+    this.indexTrusted = true;
+    for (const [key, value] of this.pendingIndexRanges) storeIndexRange(key, value);
+    this.pendingIndexRanges.clear();
+  }
+
+  protected async fetchSpan(start: number, endExcl: number, cache = true): Promise<Uint8Array> {
     const bytes = await this.withTimeout((signal) => this.fetchRange(start, endExcl - 1, signal));
     if (this.indexDigest && this.strongEtag && !this.liveFile && this.ifMatchHeader) {
-      this.verifiedIndex ??= JSON.stringify([this.url, this.fileSize, this.indexDigest, this.ifMatchHeader]) + ':';
-      if (bytes.length <= MAX_INDEX_RANGE_BYTES) {
-        indexRanges.set(this.verifiedIndex + start + ':' + bytes.length, bytes.slice());
-        if (indexRanges.size > MAX_INDEX_RANGES) indexRanges.delete(indexRanges.keys().next().value!);
+      const cacheKey = this.indexCacheKey ??=
+        JSON.stringify([this.url, this.fileSize, this.indexDigest, this.indexFooterSha256 ?? null, this.ifMatchHeader]) + ':';
+      if (cache && bytes.length <= MAX_INDEX_RANGE_BYTES) {
+        const entryKey = cacheKey + start + ':' + bytes.length;
+        if (this.indexTrusted) {
+          storeIndexRange(entryKey, bytes.slice());
+        } else {
+          // Hold until openShard and coversFiles verify this index before promoting to isolate-global cache.
+          this.pendingIndexRanges.delete(entryKey);
+          this.pendingIndexRanges.set(entryKey, bytes.slice());
+          if (this.pendingIndexRanges.size > MAX_INDEX_RANGES) {
+            this.pendingIndexRanges.delete(this.pendingIndexRanges.keys().next().value!);
+          }
+        }
       }
     }
     return bytes;
@@ -1220,27 +1247,29 @@ class HttpRangeSession extends RangeSession {
         ...(this.liveFile ? { 'Accept-Encoding': 'identity' } : {}),
       };
       if (this.ifMatchHeader) headHeaders['If-Match'] = this.ifMatchHeader;
-      const resp = await this.request(0, () => this.withTimeout((signal) => fetch(this.url, {
-        method: 'HEAD',
-        headers: headHeaders,
-        redirect: 'manual',
-        signal,
-      }).catch((err: any) => {
-        if (err instanceof ViewerError) throw err;
-        throw new ViewerError('read_interrupted', `Remote HEAD interrupted: ${err?.message ?? err}`, 502);
-      })));
-      if (resp.status >= 300 && resp.status < 400) {
-        throw new ViewerError('remote_incomplete', 'Remote Parquet redirects are refused.', 409);
-      }
-      this.verifyResponseEtag(resp);
-      if (!resp.ok) {
-        throw new ViewerError('remote_incomplete', `Remote HEAD failed with HTTP ${resp.status}.`, 409);
-      }
-      const cl = resp.headers.get('content-length');
-      if (!cl || !/^\d+$/.test(cl) || Number(cl) < 12) {
-        throw new ViewerError('remote_incomplete', 'Remote Parquet lacks a valid Content-Length.', 409);
-      }
-      total = Number(cl);
+      total = await this.request(0, async () => {
+        const resp = await this.withTimeout((signal) => fetch(this.url, {
+          method: 'HEAD',
+          headers: headHeaders,
+          redirect: 'manual',
+          signal,
+        }).catch((err: any) => {
+          if (err instanceof ViewerError) throw err;
+          throw new ViewerError('read_interrupted', `Remote HEAD interrupted: ${err?.message ?? err}`, 502);
+        }));
+        if (resp.status >= 300 && resp.status < 400) {
+          throw new ViewerError('remote_incomplete', 'Remote Parquet redirects are refused.', 409);
+        }
+        this.verifyResponseEtag(resp);
+        if (!resp.ok) {
+          throw new ViewerError('remote_incomplete', `Remote HEAD failed with HTTP ${resp.status}.`, 409);
+        }
+        const cl = resp.headers.get('content-length');
+        if (!cl || !/^\d+$/.test(cl) || Number(cl) < 12) {
+          throw new ViewerError('remote_incomplete', 'Remote Parquet lacks a valid Content-Length.', 409);
+        }
+        return Number(cl);
+      });
       if (this.liveFile) {
         if (!Number.isSafeInteger(total))
           fail('file_version_unavailable', 'The live file lacks an exact byte size.', 409);
@@ -1637,6 +1666,7 @@ export function shardSession(
         shard.url, byteSize, etag, maxRequests, maxBytes, options.deadline, options.signal,
         options.allowInsecureHttp ?? false, options.liveFile, shard.strongEtag, options.budget,
         role === 'index' ? shard.sha256 : undefined,
+        role === 'index' ? shard.footerSha256 : undefined,
       );
   session.trace = options.trace;
   session.role = role;

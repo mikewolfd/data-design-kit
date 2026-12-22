@@ -3,7 +3,7 @@ import { resolveEffectiveSearchSources } from '../domain/search-source';
 import type { CatalogSnapshot } from '../domain/types';
 import { loadImpact } from './impact';
 import { impactPins } from './impact-pin';
-import type { CatalogServicePort, SearchEnginePort } from './ports';
+import type { CatalogReadOptions, CatalogServicePort, SearchEnginePort } from './ports';
 import { access, store, unavailableOwners } from './registry';
 
 export class NodeLocalCatalogService implements CatalogServicePort {
@@ -54,8 +54,8 @@ export class NodeLocalCatalogService implements CatalogServicePort {
     return await store.companion(id, catalogSha256, path);
   }
 
-  async read(body: unknown): Promise<unknown> {
-    return await access.read(body as any);
+  async read(body: unknown, options?: CatalogReadOptions): Promise<unknown> {
+    return await access.read(body as any, options);
   }
 
   async query(body: unknown): Promise<unknown> {
