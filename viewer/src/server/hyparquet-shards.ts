@@ -811,7 +811,7 @@ export function rowGroupMatchesStats(
   return true;
 }
 
-function buildHyparquetFilter(
+export function buildHyparquetFilter(
   filters: readonly RemoteFilterSpec[],
   colByName: ReadonlyMap<string, SchemaTree>,
 ): ParquetQueryFilter | undefined {
@@ -826,6 +826,8 @@ function buildHyparquetFilter(
       clauses.push({ [f.column]: { $in: converted } });
       continue;
     }
+    // Statistics leave NaN out, so a group whose bounds are both 5 can still hold a row that is not 5.
+    if (f.op === 'ne' && /^(FLOAT|DOUBLE)$/.test(node.element.type ?? '')) continue;
     const target = toHyparquetPushdownValue(node, f.value);
     if (target === undefined) continue;
     const opKey: '$eq' | '$ne' | '$lt' | '$lte' | '$gt' | '$gte' =

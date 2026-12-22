@@ -7,9 +7,10 @@ import {
   isTooLarge,
   largeWords,
   openRows,
-  readColumns,
   readFront,
   readRows,
+  readWhole,
+  reopenRows,
 } from '../../src/lib/screens/read';
 import {
   amountColumn,
@@ -20,7 +21,6 @@ import {
   drawnTime,
   filtersOf,
   groupLines,
-  joined,
   shownText,
   towering,
   valueText,
@@ -28,10 +28,12 @@ import {
 } from '../../src/lib/screens/rows';
 import { encodeExactOwnerValue } from '../../src/server/arrow-ipc-exact';
 import {
+  buildHyparquetFilter,
   parseFilterComparable,
   scalarMatchesFilter,
   toExactAndComparable,
 } from '../../src/server/hyparquet-shards';
+import { frontInTime } from '../../src/server/screens';
 
 const n = (value: number | string) => ({ $number: String(value) });
 const date = (days: number) => ({ type: 'date', days: n(days) });
@@ -112,6 +114,17 @@ test('the readers send NaN and the infinities by name', () => {
   );
 });
 
+test('a row group is never skipped by “not equal” when it could hold NaN', () => {
+  const of = (type: string) =>
+    new Map([
+      ['x', { element: { name: 'x', type }, children: [], count: 0, path: ['x'] } as never],
+    ]);
+  const not5 = [{ column: 'x', op: 'ne' as const, value: n(5) }];
+  assert.equal(buildHyparquetFilter(not5, of('DOUBLE')), undefined);
+  assert.equal(buildHyparquetFilter(not5, of('FLOAT')), undefined);
+  assert.deepEqual(buildHyparquetFilter(not5, of('INT32')), { x: { $ne: 5 } });
+});
+
 test('an unsigned whole number is never read as a negative one', () => {
   const of = (type: string, converted_type: string) =>
     ({
@@ -164,15 +177,6 @@ test('columns that read the same keep their stored names', () => {
     { name: 'age', label: 'Age' },
   ]).map((item) => item.label);
   assert.deepEqual(labels, ['name', 'Name', 'Age']);
-});
-
-test('joining the columns of one row keeps awkward names', () => {
-  const row = joined(
-    { $object: [['$number', 'a']] } as unknown as Row,
-    JSON.parse('{"__proto__":"b"}') as Row,
-  );
-  assert.equal(cell(row, '$number'), 'a');
-  assert.equal(cell(row, '__proto__'), 'b');
 });
 
 /** A table of `total` rows whose columns each hold a stated number of letters. */
@@ -255,8 +259,8 @@ test('a table with 500 columns opens with its first 40 in one question', async (
   const opened = await openRows(ask, start, { known, structured: true });
   assert.equal(asked.length, 1);
   assert.equal(opened.asked?.length, 40);
-  const more = await readColumns(ask, start, ['c499'], 30);
-  assert.deepEqual([more.length, cell(more[29]!, 'c499')], [30, 'c499 29']);
+  const { rows } = await reopenRows(ask, start, ['c0', 'c499'], 30);
+  assert.deepEqual(rows[29], { c0: 'c0 29', c499: 'c499 29' });
 });
 
 test('a catalog that lists columns the file lacks still opens the file', async () => {
@@ -270,6 +274,43 @@ test('a catalog that lists columns the file lacks still opens the file', async (
 
 test('added columns stop with an error when the table ends early', async () => {
   const { ask } = table({ a: 1 }, 3);
-  await assert.rejects(readColumns(ask, start, ['a'], 5));
+  await assert.rejects(reopenRows(ask, start, ['a'], 5));
   assert.equal((await readRows(ask, start)).result.rows.length, 3);
+});
+
+test('an open row is completed from one answer, and never from a different row', async () => {
+  const { ask, asked } = table({ a: 1, b: 1, c: 1 });
+  const row = { a: 'a 3' } as unknown as Row;
+  const rest = { seen: ['a'], missing: ['b', 'c'], all: true };
+  assert.deepEqual(await readWhole(ask, start, row, { ...rest, offset: 3 }), {
+    a: 'a 3',
+    b: 'b 3',
+    c: 'c 3',
+  });
+  assert.equal(asked.length, 1);
+  /* A reader that changes its order between two questions answers with another row. */
+  await assert.rejects(
+    readWhole(ask, start, row, { ...rest, offset: 4 }),
+    (error: { code?: string }) => error.code === 'row_moved',
+  );
+});
+
+test('nothing more is read for a page that has already answered', async () => {
+  const widths = Object.fromEntries(
+    Array.from({ length: 60 }, (_, at) => [`c${at}`, at % 2 ? 3_000_000 : 5]),
+  );
+  const { ask, asked, known } = table(widths);
+  const container = {
+    catalogService: {
+      read: async (request: ReadRequest) => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return ask(request);
+      },
+    },
+  } as never;
+  assert.equal(await frontInTime(container, start, { known, structured: true }, 150), undefined);
+  const before = asked.length;
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  /* Two questions can already be on their way. */
+  assert.ok(asked.length <= before + 2, `${asked.length - before} more reads`);
 });

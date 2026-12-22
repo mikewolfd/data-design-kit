@@ -5,7 +5,6 @@ import {
   cell,
   groupLines,
   isGroup,
-  joined,
   valueText,
   type Row,
   type RowColumn,
@@ -95,9 +94,9 @@ type Props = {
   row: Row;
   /** Every column the row should have. */
   columns: RowColumn[];
-  /** The columns not opened with the table, and how to get them for this row. */
+  /** The columns not opened with the table, and how to get the whole row. */
   missing: string[];
-  fill: (names: string[], signal: AbortSignal) => Promise<Row>;
+  fill: (row: Row, missing: string[], signal: AbortSignal) => Promise<Row>;
   /** What to say about columns that cannot be shown. */
   note?: string | undefined;
   title: string;
@@ -130,9 +129,9 @@ export function OpenRow({
     if (!missing.length) return;
     const abort = new AbortController();
     setFilled(undefined);
-    fill(missing, abort.signal).then(
-      (rest) => {
-        if (!abort.signal.aborted) setFilled({ row, whole: joined(row, rest) });
+    fill(row, missing, abort.signal).then(
+      (whole) => {
+        if (!abort.signal.aborted) setFilled({ row, whole });
       },
       () => {
         if (!abort.signal.aborted) setFilled({ row });

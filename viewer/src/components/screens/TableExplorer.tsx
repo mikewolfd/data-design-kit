@@ -4,12 +4,11 @@ import type { ReadRequest, ReadResult } from '../../domain/types';
 import { downloadJson } from '../../lib/display';
 import { count } from '../../lib/screens/names';
 import { request } from '../../lib/client';
-import { largeWords, type Label } from '../../lib/screens/read';
+import { largeWords, readWhole, type Label } from '../../lib/screens/read';
 import {
   cell,
   filtersOf,
   firstColumns,
-  joined,
   nameColumn,
   shownText,
   type Filter,
@@ -307,24 +306,14 @@ export function TableExplorer({
     opener.current = document.activeElement;
     setOpen(rows.indexOf(row));
   };
-  /** The columns of one row that were not opened with the table. */
-  const fill = async (names: string[], signal: AbortSignal): Promise<Row> => {
-    const parts: string[][] = [];
-    for (let from = 0; from < names.length; from += 200) parts.push(names.slice(from, from + 200));
-    const answers = await Promise.all(
-      parts.map((columns) =>
-        request<ReadResult>('/api/read', signal, {
-          ...(whole?.read ?? read),
-          columns,
-          offset: open,
-          limit: 1,
-        }),
-      ),
-    );
-    if (answers.some((answer) => answer.status !== 'ok' || answer.rows.length !== 1))
-      throw new RangeError('The row did not come back.');
-    return answers.map((answer) => answer.rows[0]!).reduce(joined);
-  };
+  /** One row with the columns that were not opened with the table. */
+  const fill = (row: Row, missing: string[], signal: AbortSignal) =>
+    readWhole((body) => request<ReadResult>('/api/read', signal, body), whole?.read ?? read, row, {
+      offset: rows.indexOf(row),
+      seen: [...opened],
+      missing,
+      all: large.size === 0,
+    });
   const leftOut = largeWords(
     known.filter((column) => large.has(column.name)).map((column) => column.label),
   );

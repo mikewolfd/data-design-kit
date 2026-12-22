@@ -1,7 +1,8 @@
 /** Opens a page of rows, asking for fewer rows or columns when the page would be too large. */
 import type { ReadRequest, ReadResult } from '../../domain/types';
+import { exactEqual } from '../../domain/exact';
 import { apart, columnWords } from './names';
-import { frontOf, type End, type Front, type RowColumn } from './rows';
+import { cell, frontOf, type End, type Front, type Row, type RowColumn } from './rows';
 
 export type Ask = (request: ReadRequest) => Promise<ReadResult>;
 export type Label = { name: string; label: string; type: string };
@@ -138,13 +139,16 @@ export async function openRows(
   }
 }
 
-/** More columns for rows that are already open, asked for in the same order. */
-export async function readColumns(
+/**
+ * The first `rows` rows again, with these columns. Every value of a row comes from one answer. Not every reader
+ * promises the same order twice, so columns from two answers are never put together by position.
+ */
+export async function reopenRows(
   ask: Ask,
   request: ReadRequest,
   columns: string[],
   rows: number,
-): Promise<ReadResult['rows']> {
+): Promise<{ rows: ReadResult['rows']; limit: number }> {
   const found: ReadResult['rows'] = [];
   let size = sizes[0]!;
   while (found.length < rows) {
@@ -158,7 +162,31 @@ export async function readColumns(
     found.push(...result.rows);
     size = limit;
   }
-  return found.slice(0, rows);
+  return { rows: found.slice(0, rows), limit: size };
+}
+
+/** One open row with all its columns, from one answer, and only if it is the row on screen. */
+export async function readWhole(
+  ask: Ask,
+  request: ReadRequest,
+  row: Row,
+  {
+    offset,
+    seen,
+    missing,
+    all,
+  }: { offset: number; seen: string[]; missing: string[]; all: boolean },
+): Promise<Row> {
+  const columns = [...seen, ...missing];
+  if (!all && columns.length > 256)
+    throw new RowsError('column_budget', 'The row has more columns than one answer can hold.');
+  const result = await ask({ ...request, ...(all ? {} : { columns }), offset, limit: 1 });
+  const whole = result.rows?.[0];
+  if (result.status !== 'ok' || !whole)
+    throw new RowsError('no_rows', result.error?.message ?? 'The row was not returned.');
+  if (!seen.every((name) => exactEqual(cell(whole, name), cell(row, name))))
+    throw new RowsError('row_moved', 'The source answered with a different row.');
+  return whole;
 }
 
 /** The columns a page of rows really has, with the catalog's names where it lists them. */

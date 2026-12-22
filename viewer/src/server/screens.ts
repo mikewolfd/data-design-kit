@@ -138,7 +138,12 @@ export async function frontInTime(
   table: Table,
   budgetMs = 1200,
 ): Promise<Front | undefined> {
-  const ask = (wanted: ReadRequest) => container.catalogService.read(wanted) as Promise<ReadResult>;
+  const ends = Date.now() + budgetMs;
+  /* Once the page has answered, the browser asks for itself, so nothing more is read for it here. */
+  const ask = async (wanted: ReadRequest) => {
+    if (Date.now() >= ends) throw new RangeError('The page has already answered.');
+    return (await container.catalogService.read(wanted)) as ReadResult;
+  };
   return Promise.race([
     readFront(ask, request, table).catch(() => undefined),
     wait(budgetMs).then(() => undefined),

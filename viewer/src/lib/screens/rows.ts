@@ -5,7 +5,6 @@ import {
   exactObjectField,
   exactStringify,
   formatExactValue,
-  isEscapedObject,
   isExactNumber,
   isNonFinite,
   isObject,
@@ -25,13 +24,6 @@ export type Row = ExactObject;
 export type End = 'more' | 'whole' | 'unknown';
 
 export const cell = (row: Row, column: string): unknown => exactObjectField(row, column);
-
-/** The same row with more of its columns. */
-export function joined(row: Row, more: Row): Row {
-  if (!isEscapedObject(row) && !isEscapedObject(more)) return { ...row, ...more };
-  const entries = new Map([...exactObjectEntries(row), ...exactObjectEntries(more)]);
-  return { $object: [...entries] } as unknown as Row;
-}
 
 /** Text that prints as nothing is named, so it never looks like a missing value. */
 const unseen = /^[\s\p{Cf}\u115F\u1160\u2800\u3164\uFFA0]+$/u;

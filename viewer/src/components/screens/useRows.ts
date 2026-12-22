@@ -6,10 +6,10 @@ import {
   endOf,
   isTooLarge,
   openRows,
-  readColumns,
+  reopenRows,
   type Table,
 } from '../../lib/screens/read';
-import { joined, type End, type Row, type RowColumn } from '../../lib/screens/rows';
+import { type End, type Row, type RowColumn } from '../../lib/screens/rows';
 
 export type Loaded = {
   rows: Row[];
@@ -94,16 +94,18 @@ export function useRows(read: ReadRequest, table: Table) {
       const { signal, ask } = begin();
       setState({ busy: true, loaded: onto });
       try {
-        const more = await readColumns(ask, wanted, names, onto.rows.length);
+        const asked = [...(onto.asked ?? onto.columns.map((column) => column.name)), ...names];
+        const { rows, limit } = await reopenRows(ask, wanted, asked, onto.rows.length);
         if (signal.aborted) return true;
         const labels = new Map(table.known.map((column) => [column.name, column]));
         setState({
           busy: false,
           loaded: {
             ...onto,
-            rows: onto.rows.map((row, at) => joined(row, more[at]!)),
+            rows,
+            limit,
             columns: [...onto.columns, ...names.flatMap((name) => labels.get(name) ?? [])],
-            asked: [...(onto.asked ?? onto.columns.map((column) => column.name)), ...names],
+            asked,
             ...(onto.next ? { next: { offset: onto.rows.length } } : {}),
           },
         });
