@@ -6,13 +6,24 @@ export function Citation({ text: given, origin }: { text: string; origin: string
   const [said, setSaid] = useState('');
   useEffect(() => setText(given.replace(origin, location.origin)), [given, origin]);
   const copy = async () => {
-    try { await navigator.clipboard.writeText(text); setSaid('Copied'); }
-    catch { setSaid('Your browser blocked copying. Select the text and copy it.'); }
+    try {
+      await navigator.clipboard.writeText(text);
+      setSaid('Copied');
+    } catch {
+      setSaid('Your browser blocked copying. Select the text and copy it.');
+    }
   };
   return (
     <div className="citation">
       <p className="cite small">{text}</p>
-      <p className="actions"><button type="button" className="link strong" onClick={() => void copy()}>Copy citation</button><span role="status" className="quiet">{said}</span></p>
+      <p className="actions">
+        <button type="button" className="link strong" onClick={() => void copy()}>
+          Copy citation
+        </button>
+        <span role="status" className="quiet">
+          {said}
+        </span>
+      </p>
     </div>
   );
 }

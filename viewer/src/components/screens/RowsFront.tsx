@@ -9,9 +9,14 @@ import { RowsChart, lookedAt } from './RowsChart';
 import { RowsTable } from './RowsTable';
 
 type Props = {
-  read: ReadRequest; known: Label[]; front?: Front | undefined; tableHref: string; rows?: string | undefined;
+  read: ReadRequest;
+  known: Label[];
+  front?: Front | undefined;
+  tableHref: string;
+  rows?: string | undefined;
   /** On the front page: the picture alone, with the dataset it came from. */
-  from?: { title: string; href: string }; tall?: string;
+  from?: { title: string; href: string };
+  tall?: string;
 };
 const room = 5;
 
@@ -26,46 +31,127 @@ export function RowsFront({ read, known, front: given, tableHref, rows, from, ta
     const abort = new AbortController();
     setFailed(false);
     readFront((body) => request<ReadResult>('/api/read', abort.signal, body), read, known)
-      .then((next) => { if (!abort.signal.aborted) setFront(next); })
-      .catch(() => { if (!abort.signal.aborted) setFailed(true); });
+      .then((next) => {
+        if (!abort.signal.aborted) setFront(next);
+      })
+      .catch(() => {
+        if (!abort.signal.aborted) setFailed(true);
+      });
     return () => abort.abort();
   }, [turn]);
 
   if (!front)
     return (
       <div className="waiting">
-        {failed
-          ? <div role="alert"><p><b>The rows didn’t open.</b> The data may still be fine. This site could not read it just now.</p><p style={{ marginTop: 12 }}><button type="button" className="link strong" onClick={() => setTurn(turn + 1)}>Try again</button></p></div>
-          : <p role="status">Opening the rows</p>}
+        {failed ? (
+          <div role="alert">
+            <p>
+              <b>The rows didn’t open.</b> The data may still be fine. This site could not read it
+              just now.
+            </p>
+            <p style={{ marginTop: 12 }}>
+              <button type="button" className="link strong" onClick={() => setTurn(turn + 1)}>
+                Try again
+              </button>
+            </p>
+          </div>
+        ) : (
+          <p role="status">Opening the rows</p>
+        )}
       </div>
     );
   const { picture } = front;
-  const link = from && <>From <a href={from.href}>{from.title}</a></>;
-  if (!front.rows.length) return <div className="blank"><p>This table opened and has no rows in it</p></div>;
+  const link = from && (
+    <>
+      From <a href={from.href}>{from.title}</a>
+    </>
+  );
+  if (!front.rows.length)
+    return (
+      <div className="blank">
+        <p>This table opened and has no rows in it</p>
+      </div>
+    );
 
   const chart = 'marks' in picture ? picture : undefined;
-  const place = chart ? Math.min(at ?? Math.round((chart.marks.length - 1) * 0.8), chart.marks.length - 1) : 0;
+  const place = chart
+    ? Math.min(at ?? Math.round((chart.marks.length - 1) * 0.8), chart.marks.length - 1)
+    : 0;
   const current = chart?.marks[place]?.row;
   /* Rows beside the chosen bar, in the chart's own order. */
   const start = chart ? Math.max(0, Math.min(place - 2, chart.marks.length - room)) : 0;
-  const near = chart ? chart.marks.slice(start, start + room).map((mark) => mark.row) : front.rows.slice(0, room).map((_, index) => index);
-  const narrow = [front.columns[0]?.name, ...(chart ? [chart.amount.name, chart.against?.name] : [picture.kind === 'kinds' ? picture.column.name : front.columns[1]?.name])].filter((name): name is string => Boolean(name));
+  const near = chart
+    ? chart.marks.slice(start, start + room).map((mark) => mark.row)
+    : front.rows.slice(0, room).map((_, index) => index);
+  const narrow = [
+    front.columns[0]?.name,
+    ...(chart
+      ? [chart.amount.name, chart.against?.name]
+      : [picture.kind === 'kinds' ? picture.column.name : front.columns[1]?.name]),
+  ].filter((name): name is string => Boolean(name));
   const top = picture.kind === 'kinds' ? Math.max(...picture.tallies.map((item) => item.count)) : 1;
-  const open = (index: number) => { if (chart) setAt(start + index); else location.assign(`${tableHref}&row=${near[index]}`); };
+  const open = (index: number) => {
+    if (chart) setAt(start + index);
+    else location.assign(`${tableHref}&row=${near[index]}`);
+  };
   return (
     <>
-      {chart && <RowsChart front={front} picture={chart} at={place} onPick={setAt} {...(tall ? { tall } : {})}>{link}</RowsChart>}
+      {chart && (
+        <RowsChart
+          front={front}
+          picture={chart}
+          at={place}
+          onPick={setAt}
+          {...(tall ? { tall } : {})}
+        >
+          {link}
+        </RowsChart>
+      )}
       {picture.kind === 'kinds' && (
         <>
-          <div className="picture-says"><p>{lookedAt(front)}, counted by <b className="yes">{picture.column.label}</b>.</p>{link && <p>{link}</p>}</div>
-          <ul className="names">{picture.tallies.map((item) => <li key={item.value}><b>{item.value}</b><i aria-hidden="true" style={{ '--w': `${(item.count / top) * 100}%` } as CSSProperties} /><span>{count(item.count, 'row')}</span></li>)}</ul>
+          <div className="picture-says">
+            <p>
+              {lookedAt(front)}, counted by <b className="yes">{picture.column.label}</b>.
+            </p>
+            {link && <p>{link}</p>}
+          </div>
+          <ul className="names">
+            {picture.tallies.map((item) => (
+              <li key={item.value}>
+                <b>{item.value}</b>
+                <i
+                  aria-hidden="true"
+                  style={{ '--w': `${(item.count / top) * 100}%` } as CSSProperties}
+                />
+                <span>{count(item.count, 'row')}</span>
+              </li>
+            ))}
+          </ul>
         </>
       )}
-      {picture.kind === 'rows' && <div className="picture-says"><p>{lookedAt(front)}.</p>{link && <p>{link}</p>}</div>}
+      {picture.kind === 'rows' && (
+        <div className="picture-says">
+          <p>{lookedAt(front)}.</p>
+          {link && <p>{link}</p>}
+        </div>
+      )}
       {(!from || picture.kind === 'rows') && (
         <div style={{ marginTop: picture.kind === 'rows' ? 0 : 36 }}>
-          <RowsTable rows={near.map((index) => front.rows[index]!)} columns={front.columns} {...(chart ? { open: near.indexOf(current!) } : {})} onOpen={open} narrow={narrow} caption={chart ? 'Rows around the one marked on the chart' : 'The first rows'} />
-          {!from && <p style={{ marginTop: 12 }}><a className="link strong" href={tableHref}>{rows ? `Browse all ${rows} rows` : 'Browse the rows'}</a></p>}
+          <RowsTable
+            rows={near.map((index) => front.rows[index]!)}
+            columns={front.columns}
+            {...(chart ? { open: near.indexOf(current!) } : {})}
+            onOpen={open}
+            narrow={narrow}
+            caption={chart ? 'Rows around the one marked on the chart' : 'The first rows'}
+          />
+          {!from && (
+            <p style={{ marginTop: 12 }}>
+              <a className="link strong" href={tableHref}>
+                {rows ? `Browse all ${rows} rows` : 'Browse the rows'}
+              </a>
+            </p>
+          )}
         </div>
       )}
     </>

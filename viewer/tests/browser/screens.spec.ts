@@ -3,24 +3,49 @@ import { expect, test, type Page } from '@playwright/test';
 
 const observations = 'catalog=watershed&dataset=observations';
 const pages = [
-  ['home', '/'], ['search', '/find?q=water'], ['no match', '/find?q=zebra+crossings'], ['dataset', `/dataset?${observations}`], ['table', `/table?${observations}`],
-  ['connections', '/connections'], ['one connection', `/connections?${observations}`], ['sources', `/sources?${observations}`], ['not here', '/dataset?catalog=watershed&dataset=nothing'],
+  ['home', '/'],
+  ['search', '/find?q=water'],
+  ['no match', '/find?q=zebra+crossings'],
+  ['dataset', `/dataset?${observations}`],
+  ['table', `/table?${observations}`],
+  ['connections', '/connections'],
+  ['one connection', `/connections?${observations}`],
+  ['sources', `/sources?${observations}`],
+  ['not here', '/dataset?catalog=watershed&dataset=nothing'],
 ] as const;
 const rules = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 
 for (const [name, url] of pages)
-  test(`${name} is accessible in light and dark and never scrolls sideways`, async ({ browser, baseURL }) => {
-    for (const [width, colorScheme] of [[1440, 'light'], [1440, 'dark'], [390, 'dark'], [320, 'light']] as const) {
-      const context = await browser.newContext({ baseURL: baseURL!, viewport: { width, height: 900 }, colorScheme, reducedMotion: 'reduce' });
+  test(`${name} is accessible in light and dark and never scrolls sideways`, async ({
+    browser,
+    baseURL,
+  }) => {
+    for (const [width, colorScheme] of [
+      [1440, 'light'],
+      [1440, 'dark'],
+      [390, 'dark'],
+      [320, 'light'],
+    ] as const) {
+      const context = await browser.newContext({
+        baseURL: baseURL!,
+        viewport: { width, height: 900 },
+        colorScheme,
+        reducedMotion: 'reduce',
+      });
       const page = await context.newPage();
       const errors: string[] = [];
       page.on('pageerror', (error) => errors.push(error.message));
       await page.goto(url);
       await page.waitForLoadState('networkidle');
       expect(errors).toEqual([]);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), `sideways at ${width}`).toBeLessThanOrEqual(0);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth - innerWidth),
+        `sideways at ${width}`,
+      ).toBeLessThanOrEqual(0);
       const { violations } = await new AxeBuilder({ page }).withTags(rules).analyze();
-      expect(violations.map((item) => `${width} ${colorScheme} ${item.id}: ${item.nodes[0]?.html}`)).toEqual([]);
+      expect(
+        violations.map((item) => `${width} ${colorScheme} ${item.id}: ${item.nodes[0]?.html}`),
+      ).toEqual([]);
       await context.close();
     }
   });
@@ -33,7 +58,9 @@ test('nothing found and not finished never look alike', async ({ page }) => {
   await expect(page.getByRole('button', { name: /again/ })).toHaveCount(0);
 
   let down = true;
-  await page.route('**/api/catalogs/watershed/entries', (route) => (down ? route.fulfill({ status: 500, body: '{}' }) : route.continue()));
+  await page.route('**/api/catalogs/watershed/entries', (route) =>
+    down ? route.fulfill({ status: 500, body: '{}' }) : route.continue(),
+  );
   await page.goto('/find?q=zebra+crossings');
   await expect(h1(page)).toHaveText('We couldn’t finish looking for “zebra crossings”');
   await expect(page.getByText('No dataset matches')).toHaveCount(0);
@@ -78,19 +105,42 @@ async function largeTable(page: Page, asked: Record<string, any>[] = []) {
     const start = body.cursor ? 100 : 0;
     const whole = body.filters?.length;
     const rows = Array.from({ length: whole ? 3 : body.limit }, (_, at) => ({
-      title: `Record ${start + at} about something`, day: `2026-0${(at % 9) + 1}-04`, state: whole ? body.filters[0].value : ['Open', 'Closed', 'Closed'][at % 3], amount: { $number: `${start + at}.10` },
+      title: `Record ${start + at} about something`,
+      day: `2026-0${(at % 9) + 1}-04`,
+      state: whole ? body.filters[0].value : ['Open', 'Closed', 'Closed'][at % 3],
+      amount: { $number: `${start + at}.10` },
       ...Object.fromEntries(Array.from({ length: 500 }, (_, extra) => [`extra_${extra}`, 'x'])),
     }));
-    await route.fulfill({ json: { status: 'ok', transport: 'ddk-exact-json-v1', binding: { datasetId: body.datasetId, versionId: body.versionId, representationId: body.representationId }, columns: Object.keys(rows[0]!), rows, returned: rows.length, ...(whole ? {} : { total: 5000 }), ...(!whole && !body.cursor ? { nextCursor: 'next' } : {}) } });
+    await route.fulfill({
+      json: {
+        status: 'ok',
+        transport: 'ddk-exact-json-v1',
+        binding: {
+          datasetId: body.datasetId,
+          versionId: body.versionId,
+          representationId: body.representationId,
+        },
+        columns: Object.keys(rows[0]!),
+        rows,
+        returned: rows.length,
+        ...(whole ? {} : { total: 5000 }),
+        ...(!whole && !body.cursor ? { nextCursor: 'next' } : {}),
+      },
+    });
   });
 }
 
-test('filters say how many rows were looked at, and the whole table can be asked', async ({ page }) => {
+test('filters say how many rows were looked at, and the whole table can be asked', async ({
+  page,
+}) => {
   const asked: Record<string, any>[] = [];
   await largeTable(page, asked);
   await page.goto(`/table?${observations}`);
   await expect(page.getByText('Showing the first 100 rows')).toBeVisible();
-  await page.getByRole('group', { name: 'Filter by State' }).getByRole('button', { name: /Open/ }).click();
+  await page
+    .getByRole('group', { name: 'Filter by State' })
+    .getByRole('button', { name: /Open/ })
+    .click();
   await expect(page.getByText('34 rows in the first 100 rows')).toBeVisible();
   await page.getByRole('button', { name: 'Look through the whole table' }).click();
   await expect(page.getByText('Where State is Open')).toBeVisible();
@@ -99,7 +149,9 @@ test('filters say how many rows were looked at, and the whole table can be asked
   await expect(page.getByText('Showing the first 100 rows')).toBeVisible();
 });
 
-test('a row opens with every exact value, and 500 columns stay out of the way until asked for', async ({ page }) => {
+test('a row opens with every exact value, and 500 columns stay out of the way until asked for', async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await largeTable(page);
   await page.goto(`/table?${observations}`);
@@ -111,14 +163,20 @@ test('a row opens with every exact value, and 500 columns stay out of the way un
   const row = page.getByRole('region', { name: 'Record 1 about something' });
   await expect(row).toBeFocused();
   await expect(row.getByText('1.10', { exact: true })).toBeVisible();
-  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth - innerWidth),
+  ).toBeLessThanOrEqual(0);
   await row.getByRole('button', { name: 'Close this row' }).click();
   await expect(page.getByRole('button', { name: 'Record 1 about something' })).toBeFocused();
 });
 
 test('rows that fail to open are never shown as an empty table', async ({ page }) => {
   let down = true;
-  await page.route('**/api/read', (route) => (down ? route.fulfill({ status: 503, json: { error: { code: 'server_busy', message: 'busy' } } }) : route.continue()));
+  await page.route('**/api/read', (route) =>
+    down
+      ? route.fulfill({ status: 503, json: { error: { code: 'server_busy', message: 'busy' } } })
+      : route.continue(),
+  );
   await page.goto(`/table?${observations}`);
   await expect(page.getByRole('alert').getByRole('heading')).toHaveText('The rows didn’t open');
   await expect(page.getByText('has no rows')).toHaveCount(0);
@@ -134,7 +192,9 @@ test('one row leads to its match in another dataset', async ({ page }) => {
   await expect(page.getByText('1 matching row')).toBeVisible();
 });
 
-test('old links open the screen that took their place, and lost versions are said out loud', async ({ page }) => {
+test('old links open the screen that took their place, and lost versions are said out loud', async ({
+  page,
+}) => {
   await page.goto(`/?${observations}&tab=Data`);
   await expect(page).toHaveURL(/\/table\?catalog=watershed&dataset=observations/);
   await page.goto('/?catalog=watershed&tab=Query');
@@ -146,7 +206,9 @@ test('old links open the screen that took their place, and lost versions are sai
   expect((await page.goto('/dataset?catalog=nowhere&dataset=x'))!.status()).toBe(404);
 });
 
-test('a reader’s light or dark choice holds on every screen and in the expert tools', async ({ page }) => {
+test('a reader’s light or dark choice holds on every screen and in the expert tools', async ({
+  page,
+}) => {
   await page.emulateMedia({ colorScheme: 'light' });
   await page.goto('/');
   await page.getByRole('radio', { name: 'Dark' }).check();
@@ -156,7 +218,9 @@ test('a reader’s light or dark choice holds on every screen and in the expert 
   expect(await ground()).toBe(dark);
   await page.goto('/workbench?catalog=watershed');
   await expect(page.locator('html')).toHaveAttribute('data-mode', 'dark');
-  expect(await page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor)).toBe(dark);
+  expect(
+    await page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor),
+  ).toBe(dark);
 });
 
 test('unchecked is never called passed', async ({ page }) => {
@@ -168,16 +232,32 @@ test('unchecked is never called passed', async ({ page }) => {
 for (const name of ['covid19', 'ncei-0086075', 'ncei-0315508', 'core-eia860-scd-generators'])
   test(`awkward real metadata stays readable: ${name}`, async ({ browser, baseURL, request }) => {
     const { catalogs } = await (await request.get('/api/catalogs')).json();
-    test.skip(!catalogs.some((item: { id: string }) => item.id === 'hard-cases'), 'the hard-cases catalog is not configured on this server');
-    for (const [width, colorScheme] of [[1440, 'light'], [390, 'dark'], [320, 'light']] as const) {
-      const context = await browser.newContext({ baseURL: baseURL!, viewport: { width, height: 900 }, colorScheme });
+    test.skip(
+      !catalogs.some((item: { id: string }) => item.id === 'hard-cases'),
+      'the hard-cases catalog is not configured on this server',
+    );
+    for (const [width, colorScheme] of [
+      [1440, 'light'],
+      [390, 'dark'],
+      [320, 'light'],
+    ] as const) {
+      const context = await browser.newContext({
+        baseURL: baseURL!,
+        viewport: { width, height: 900 },
+        colorScheme,
+      });
       const page = await context.newPage();
       for (const screen of ['dataset', 'table', 'connections', 'sources']) {
         await page.goto(`/${screen}?catalog=hard-cases&dataset=${name}`);
         await expect(h1(page)).toBeVisible();
-        expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), `${screen} ${width}`).toBeLessThanOrEqual(0);
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth - innerWidth),
+          `${screen} ${width}`,
+        ).toBeLessThanOrEqual(0);
         const { violations } = await new AxeBuilder({ page }).withTags(rules).analyze();
-        expect(violations.map((item) => `${screen} ${width} ${item.id}: ${item.nodes[0]?.html}`)).toEqual([]);
+        expect(
+          violations.map((item) => `${screen} ${width} ${item.id}: ${item.nodes[0]?.html}`),
+        ).toEqual([]);
       }
       await context.close();
     }

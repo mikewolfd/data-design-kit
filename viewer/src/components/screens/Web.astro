@@ -1,7 +1,7 @@
 ---
 /* Everything one dataset shares, and with whom. */
 import { branches } from '../../../style-guide/src/data/graph';
-import type { Atlas, Entry } from '../../lib/screens/compact';
+import { fromElsewhere, type Atlas, type Entry } from '../../lib/screens/compact';
 import { datasetHref } from '../../lib/screens/links';
 import { columnWords, count, thingOf } from '../../lib/screens/names';
 interface Props { atlas: Atlas; id: string }
@@ -12,7 +12,7 @@ const list = branches(atlas.joins, id);
 const first = 8;
 const sources = (atlas.builtFrom.get(id) ?? []).filter((source) => atlas.entries.has(source)).map((source) => ({ source: find(source), others: [...atlas.builtFrom].filter(([other, from]) => other !== id && from.includes(source)).length }));
 const byTitle = (keys: string[]) => keys.map(find).sort((a, b) => a.title.localeCompare(b.title));
-const from = (other: Entry) => (other.publisher === here.publisher ? '' : `, from ${other.publisher}`);
+const from = (other: Entry) => { const says = fromElsewhere(here, other); return says && `, ${says}`; };
 /* A shared match rate is only shown when every link in the group was measured the same way. */
 const measured = (hub: string, columns: string[]) => [...new Set(atlas.joins.filter((join) => join.to === hub && join.toColumns.join() === columns.join() && (join.from === id || hub === id)).map((join) => join.measured))];
 ---
