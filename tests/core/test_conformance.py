@@ -10,7 +10,17 @@ from xml.etree import ElementTree
 
 import pytest
 
-from ddk.conformance import FIRST_RELEASE_PROFILES, PROFILES, _catalog, _pytest_outcomes, _selector_status, qualify_release, verify_reference_workflow
+from ddk.conformance import (
+    FIRST_RELEASE_PROFILES,
+    PROFILES,
+    _catalog,
+    _pytest_outcomes,
+    _selector_status,
+    expected_catalog_check_ids,
+    missing_catalog_check_ids,
+    qualify_release,
+    verify_reference_workflow,
+)
 from ddk.documents import REPOSITORY, json_dumps, read_json, schema_registry, validate_document
 from ddk.results import CORE_GROUPS, exit_code
 
@@ -485,5 +495,209 @@ def test_greenfield_conformance_surface_reduction_and_zero_unexercised(capsys):
         assert main([dropped, "--format", "json"]) == 64
         out = json.loads(capsys.readouterr().out)
         assert out["operationalErrors"][0]["code"] == "CLI-USAGE"
+
+
+def test_expected_catalog_check_ids_covers_artifacts_relationships_and_imports():
+    project = {
+        "artifacts": {"votes": {}, "counties": {}},
+        "catalog": {
+            "relationships": [{"id": "by-county"}],
+            "imports": {"peer": {"id": "urn:example:peer:catalog"}},
+        },
+    }
+    assert expected_catalog_check_ids(project) == {
+        "core.documents/DDK-SYNTAX-002/votes",
+        "core.documents/DDK-SYNTAX-002/counties",
+        "catalog.relationships/DDK-CATALOG-004/by-county",
+        "catalog.imports/DDK-CATALOG-015/import/peer",
+    }
+
+    assert expected_catalog_check_ids({"artifacts": {"votes": {}}}) == {
+        "core.documents/DDK-SYNTAX-002/votes",
+    }
+    assert expected_catalog_check_ids({"artifacts": {"votes": {}}, "catalog": None}) == {
+        "core.documents/DDK-SYNTAX-002/votes",
+    }
+    assert expected_catalog_check_ids({"artifacts": {"votes": {}}, "catalog": {}}) == {
+        "core.documents/DDK-SYNTAX-002/votes",
+    }
+    assert expected_catalog_check_ids(
+        {"artifacts": {"votes": {}}, "catalog": {"relationships": [], "imports": {}}}
+    ) == {"core.documents/DDK-SYNTAX-002/votes"}
+    assert expected_catalog_check_ids(
+        {"artifacts": {"votes": {}}, "catalog": {"relationships": None, "imports": None}}
+    ) == {"core.documents/DDK-SYNTAX-002/votes"}
+    assert expected_catalog_check_ids({"artifacts": {}, "catalog": {"relationships": [{"id": "r1"}]}}) == {
+        "catalog.relationships/DDK-CATALOG-004/r1",
+    }
+    assert expected_catalog_check_ids({"artifacts": {}}) == set()
+
+    for bad_project, exc in (
+        ([], TypeError),
+        ({}, TypeError),
+        ({"artifacts": []}, TypeError),
+        ({"artifacts": {"": {}}}, ValueError),
+        ({"artifacts": {}, "catalog": []}, TypeError),
+        ({"artifacts": {}, "catalog": {"relationships": "by-county"}}, TypeError),
+        ({"artifacts": {}, "catalog": {"relationships": bytearray()}}, TypeError),
+        ({"artifacts": {}, "catalog": {"relationships": memoryview(b"")}}, TypeError),
+        ({"artifacts": {}, "catalog": {"relationships": {}}}, TypeError),
+        ({"artifacts": {}, "catalog": {"relationships": ["by-county"]}}, TypeError),
+        ({"artifacts": {}, "catalog": {"relationships": [{}]}}, ValueError),
+        ({"artifacts": {}, "catalog": {"relationships": [{"id": ""}]}}, ValueError),
+        ({"artifacts": {}, "catalog": {"relationships": [{"id": 123}]}}, ValueError),
+        ({"artifacts": {}, "catalog": {"imports": ["peer"]}}, TypeError),
+        ({"artifacts": {}, "catalog": {"imports": {"": {}}}}, ValueError),
+    ):
+        with pytest.raises(exc):
+            expected_catalog_check_ids(bad_project)
+
+
+def test_missing_catalog_check_ids_catches_duplicates_and_non_passed_statuses():
+    project = {
+        "artifacts": {"votes": {}},
+        "catalog": {
+            "relationships": [{"id": "by-county"}],
+            "imports": {"peer": {"id": "urn:example:peer:catalog"}},
+        },
+    }
+    artifact = {"id": "core.documents/DDK-SYNTAX-002/votes", "status": "passed"}
+    relationship = {"id": "catalog.relationships/DDK-CATALOG-004/by-county", "status": "passed"}
+    peer_import = {"id": "catalog.imports/DDK-CATALOG-015/import/peer", "status": "passed"}
+    extra = {"id": "catalog.assembly/DDK-CATALOG-007/scope", "status": "passed"}
+    all_checks = [artifact, relationship, peer_import]
+
+    assert missing_catalog_check_ids(project, all_checks) == set()
+    assert missing_catalog_check_ids(project, (c for c in all_checks)) == set()
+    assert missing_catalog_check_ids(project, {"checks": [*all_checks, extra]}) == set()
+
+    for missing, substitute in (
+        (artifact, relationship),
+        (relationship, peer_import),
+        (peer_import, artifact),
+    ):
+        others = [c for c in all_checks if c is not missing]
+        duplicated = [*others, substitute]
+        assert len(duplicated) == len(all_checks)
+        assert missing_catalog_check_ids(project, duplicated) == {missing["id"]}
+        assert missing_catalog_check_ids(project, {"checks": duplicated}) == {missing["id"]}
+
+        for status in ("failed", "unknown", "not_run", "skipped", "error", None, True):
+            non_passed = {**missing, "status": status}
+            assert missing_catalog_check_ids(project, [*others, non_passed]) == {missing["id"]}
+
+        # A conflicting non-passed entry must not be masked by a passed duplicate in either order.
+        assert missing_catalog_check_ids(
+            project, [*all_checks, {**missing, "status": "failed"}]
+        ) == {missing["id"]}
+        assert missing_catalog_check_ids(
+            project, [{**missing, "status": "failed"}, *all_checks]
+        ) == {missing["id"]}
+        assert missing_catalog_check_ids(
+            project, [*others, {"id": 123, "status": "passed"}, {"id": "", "status": "passed"}]
+        ) == {missing["id"]}
+
+    for bad_input in (
+        {},
+        {"checks": "not-a-list"},
+        {"checks": bytearray()},
+        {"checks": memoryview(b"")},
+        {"checks": {}},
+        {"checks": [None]},
+        "not-checks",
+        bytearray(),
+        memoryview(b""),
+        {"id": artifact["id"], "status": "passed"},
+    ):
+        with pytest.raises(TypeError):
+            missing_catalog_check_ids(project, bad_input)
+
+
+def test_missing_catalog_check_ids_against_real_cli_and_catalog_outputs(tmp_path, capsys):
+    from ddk.catalog import assemble_catalog
+    from ddk.catalog_output import public_report
+    from ddk.cli import main
+
+    # 1. Real `ddk check` output on a project without catalog relationships.
+    check_dir = tmp_path / "check-proj"
+    shutil.copytree(REPOSITORY / "examples/nested", check_dir)
+    check_project_path = check_dir / "project.ddk.json"
+    check_project = json.loads(check_project_path.read_text(encoding="utf-8"))
+    check_project["requiredChecks"] = list(CORE_GROUPS)
+    check_project.pop("catalog", None)
+    check_project_path.write_text(json.dumps(check_project), encoding="utf-8")
+
+    assert main(["check", str(check_project_path), "--format", "json"]) == 0
+    check_report = json.loads(capsys.readouterr().out)
+    assert check_report["decision"] == "passed"
+    assert missing_catalog_check_ids(check_project, check_report) == set()
+    art_id = "core.documents/DDK-SYNTAX-002/register"
+    other_art = next(c for c in check_report["checks"] if c["id"] == "core.documents/DDK-SYNTAX-002/register-product")
+    dup_checks = [other_art if c["id"] == art_id else c for c in check_report["checks"]]
+    assert len(dup_checks) == len(check_report["checks"])
+    assert missing_catalog_check_ids(check_project, dup_checks) == {art_id}
+    failed_checks = [{**c, "status": "failed"} if c["id"] == art_id else c for c in check_report["checks"]]
+    assert missing_catalog_check_ids(check_project, {"checks": failed_checks}) == {art_id}
+
+    # 2. Real `ddk catalog` output on examples/nested (artifacts + relationships).
+    nested_path = REPOSITORY / "examples/nested/project.ddk.json"
+    nested_project = json.loads(nested_path.read_text(encoding="utf-8"))
+    cat_out = tmp_path / "nested-cat"
+    assert main(["catalog", str(nested_path), "--output", str(cat_out), "--format", "json"]) == 0
+    cat_report = json.loads(capsys.readouterr().out)
+    assert cat_report["decision"] == "passed"
+    assert missing_catalog_check_ids(nested_project, cat_report) == set()
+    assert missing_catalog_check_ids(nested_project, cat_report["checks"]) == set()
+
+    rel_id = f"catalog.relationships/DDK-CATALOG-004/{nested_project['catalog']['relationships'][0]['id']}"
+    art_check = next(c for c in cat_report["checks"] if c["id"] == art_id)
+    rel_check = next(c for c in cat_report["checks"] if c["id"] == rel_id)
+    dup_missing_rel = [art_check if c["id"] == rel_id else c for c in cat_report["checks"]]
+    assert len(dup_missing_rel) == len(cat_report["checks"])
+    assert missing_catalog_check_ids(nested_project, dup_missing_rel) == {rel_id}
+    dup_missing_art = [rel_check if c["id"] == art_id else c for c in cat_report["checks"]]
+    assert len(dup_missing_art) == len(cat_report["checks"])
+    assert missing_catalog_check_ids(nested_project, dup_missing_art) == {art_id}
+    failed_rel = [{**c, "status": "failed"} if c["id"] == rel_id else c for c in cat_report["checks"]]
+    assert missing_catalog_check_ids(nested_project, {"checks": failed_rel}) == {rel_id}
+
+    # Redacted public reports rewrite check IDs to catalog-check-N.
+    redacted = public_report(cat_report)
+    assert missing_catalog_check_ids(nested_project, redacted) == expected_catalog_check_ids(nested_project)
+
+    # 3. Real `assemble_catalog` with catalog.imports expects DDK-CATALOG-015/import/<alias>.
+    consumer_dir = tmp_path / "consumer"
+    shutil.copytree(REPOSITORY / "examples/nested", consumer_dir)
+    consumer_path = consumer_dir / "project.ddk.json"
+    consumer_project = json.loads(consumer_path.read_text(encoding="utf-8"))
+    peer_lock_sha = sha256((cat_out / "catalog.lock.json").read_bytes()).hexdigest()
+    consumer_project["id"] = "urn:example:consumer:project"
+    consumer_project["catalog"]["id"] = "urn:example:consumer:catalog"
+    consumer_project["catalog"]["imports"] = {
+        "register-peer": {
+            "id": nested_project["catalog"]["id"],
+            "audience": "local",
+            "lockSha256": peer_lock_sha,
+        }
+    }
+    consumer_path.write_text(json.dumps(consumer_project), encoding="utf-8")
+
+    unbound_res = assemble_catalog(consumer_path)
+    assert unbound_res.local_report["decision"] == "incomplete"
+    assert missing_catalog_check_ids(consumer_project, unbound_res.local_report) == {
+        "catalog.imports/DDK-CATALOG-015/import/register-peer"
+    }
+
+    bound_res = assemble_catalog(consumer_path, peer_catalogs={"register-peer": cat_out})
+    assert bound_res.local_report["decision"] == "passed"
+    assert missing_catalog_check_ids(consumer_project, bound_res.local_report) == set()
+    imp_id = "catalog.imports/DDK-CATALOG-015/import/register-peer"
+    bound_checks = bound_res.local_report["checks"]
+    bound_art = next(c for c in bound_checks if c["id"] == art_id)
+    dup_missing_imp = [bound_art if c["id"] == imp_id else c for c in bound_checks]
+    assert len(dup_missing_imp) == len(bound_checks)
+    assert missing_catalog_check_ids(consumer_project, dup_missing_imp) == {imp_id}
+    failed_imp = [{**c, "status": "failed"} if c["id"] == imp_id else c for c in bound_checks]
+    assert missing_catalog_check_ids(consumer_project, {"checks": failed_imp}) == {imp_id}
 
 
