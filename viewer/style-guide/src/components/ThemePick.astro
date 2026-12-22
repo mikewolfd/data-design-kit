@@ -1,0 +1,8 @@
+---
+/* Guide only: lets a reader see every screen in each theme. A real site picks one. */
+import { palettes } from '../data/palettes';
+---
+<fieldset class="theme-pick">
+  <legend>Theme</legend>
+  {palettes.map((item, at) => <label><input type="radio" name="palette" value={item.id} checked={at === 0} /><i aria-hidden="true" style={`background:linear-gradient(90deg,${item.plane.plane} 50%,${item.light.against} 50%)`}></i>{item.name}</label>)}
+</fieldset>

@@ -7,11 +7,7 @@
 @font-face{font-family:'Franklin Fallback';src:local('Arial');size-adjust:102%}
 
 :root{
-  color-scheme:light;
-  /* Color */
-  --ground:#ffffff;--ink:#21122b;--quiet:#66586f;--divide:#ddd5e2;--edge:#8a7b94;--soft:#f8f4fa;--picked:#f8ecf2;--mark:#43185f;--mark-off:#cdbfd6;--against:#cf3673;--against-ink:#b82a63;--caution:#a3341a;
-  /* The publisher's color, and the two inks that sit on it */
-  --plane:#43185f;--on-plane:#ffffff;--on-plane-quiet:#dccbe8;
+  /* Colors come from src/data/palettes.ts: one theme for the site, in light and dark. */
   /* Type */
   --serif:'Newsreader','Newsreader Fallback',Georgia,serif;--sans:'Libre Franklin','Franklin Fallback',Arial,sans-serif;
   --size-title:clamp(2.75rem,6.1vw,5.5rem);--size-title-long:clamp(2rem,3.4vw,3.25rem);
@@ -26,12 +22,4 @@
   /* Motion */
   --quick:120ms;--move:240ms;--ease:cubic-bezier(.2,.7,.2,1);
 }
-:root[data-theme=dark],.night{
-  color-scheme:dark;
-  --ground:#17101d;--ink:#f5eef8;--quiet:#b9abc3;--divide:#40324b;--edge:#8f7f9b;--soft:#1f1627;--picked:#2f1c38;--mark:#d5b2f2;--mark-off:#5d4a6a;--against:#e8659b;--against-ink:#ff8db6;--caution:#ff9e80;
-}
-@media(prefers-color-scheme:dark){:root:not([data-theme=light]){
-  color-scheme:dark;
-  --ground:#17101d;--ink:#f5eef8;--quiet:#b9abc3;--divide:#40324b;--edge:#8f7f9b;--soft:#1f1627;--picked:#2f1c38;--mark:#d5b2f2;--mark-off:#5d4a6a;--against:#e8659b;--against-ink:#ff8db6;--caution:#ff9e80;
-}}
 @media(prefers-reduced-motion:reduce){:root{--quick:0ms;--move:0ms}}

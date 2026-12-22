@@ -9,13 +9,16 @@ npm run guide:build   # static files in work/style-guide
 npm run guide:test    # accessibility, reflow and behaviour, against the build
 ```
 
+A site starts from one of four themes: Plum (the default), Harbor, Grove or Newsprint. The first in `palettes.ts` is the default. The guide ships all four and adds a switch in the footer; a real site ships one. Add `?theme=harbor` to any page to open it in that theme.
+
 Set `CHROMIUM_PATH` to test with a browser that is already installed.
 
 ## Where things are
 
 | Part | File |
 | --- | --- |
-| Color, type, space, line and motion tokens | `src/styles/tokens.css` |
+| Themes: every color, in light and dark | `src/data/palettes.ts` |
+| Type, space, line and motion tokens | `src/styles/tokens.css` |
 | Layout and component styles | `src/styles/base.css` |
 | Components | `src/components/` |
 | Rules for turning metadata into words | `src/data/words.ts` |
@@ -27,7 +30,7 @@ Set `CHROMIUM_PATH` to test with a browser that is already installed.
 ## Rules that matter most
 
 1. Lead every dataset with one large picture. Use the first that the data allows: rows over time, its place on the map, how its column names begin, or what one row holds. With none of those, say what is missing. Never make up an example.
-2. Purple draws the data and the links. Pink appears only against it, and position always says the same thing.
+2. One color draws the data and the links. A second appears only against it, and position always says the same thing.
 3. Lines carry meaning. Thin divides, medium begins, thick connects, dotted stops.
 4. “No matches” appears only when every catalog answered. Otherwise the page says it could not finish, names who was silent and offers to ask again.
 5. Draw only links that a publisher has stated. Say when nobody has measured how many rows match.

@@ -7,13 +7,15 @@ import { VoteFront } from '../components/VoteChart';
 import { Strand } from '../components/Strand';
 import { ThemeTry } from '../components/ThemeTry';
 import { TrailFinder } from '../components/TrailFinder';
+import { palettes } from '../data/palettes';
 import { datasets, joins } from '../data/catalogs';
 import { links, nameOf } from '../data/screens';
 import { votes } from '../data/votes';
 
 const names = datasets.map((item) => nameOf(item.id)).sort((a, b) => a.title.localeCompare(b.title));
 const slim = joins.map(({ from, to, fromColumns, toColumns }) => ({ from, to, fromColumns, toColumns }));
-const toc = [['screens', 'Screens'], ['color', 'Color'], ['type', 'Type'], ['lines', 'Lines, space and motion'], ['picture', 'The lead picture'], ['charts', 'Tables and charts'], ['connections', 'Connections'], ['states', 'States'], ['voice', 'Voice'], ['theming', 'Publisher theming'], ['limits', 'What is not proven yet']];
+const mini = votes.slice(0, 44).reverse();
+const toc = [['themes', 'Themes'], ['screens', 'Screens'], ['color', 'Color'], ['type', 'Type'], ['lines', 'Lines, space and motion'], ['picture', 'The lead picture'], ['charts', 'Tables and charts'], ['connections', 'Connections'], ['states', 'States'], ['voice', 'Voice'], ['theming', 'Publisher theming'], ['limits', 'What is not proven yet']];
 const screens = [
   { name: 'Home', href: 'home.html', job: 'Search, or start from a bill, an agency or a plant', more: [] },
   { name: 'Search', href: 'search.html', job: 'Say what one row of each result holds', more: [['No matches', 'search-none.html'], ['Couldn’t finish', 'search-unfinished.html'], ['Very long titles', 'search-long.html']] },
@@ -58,10 +60,25 @@ const voice = [
   <div class="wrap front">
     <h1>Lead with the picture</h1>
     <div class="front-side"><p class="lead">The DDK style guide. Every dataset opens on one large picture drawn from its own data, then says what it covers and where it leads.</p>
-    <div class="actions"><a class="main" href="dataset.html">See the dataset page</a><a class="link" href="#screens">All six screens</a></div></div>
+    <div class="actions"><a class="main" href="dataset.html">See the dataset page</a><a class="link" href="#screens">All six screens</a><a class="link" href="#themes">Themes</a></div></div>
   </div>
   <section class="wrap picture" aria-label="The Senate’s newest votes"><VoteFront client:load votes={votes} start={23} tall="clamp(220px,25vw,350px)" /></section>
   <nav class="wrap" aria-label="In this guide" style="padding-top:32px"><ul class="toc">{toc.map(([id, name]) => <li><a class="link" href={`#${id}`}>{name}</a></li>)}</ul></nav>
+
+  <section class="wrap section" id="themes">
+    <div class="head"><h2>Four themes to start from</h2><p class="quiet">Choose one and it follows you through every screen</p></div>
+    <div class="themes">
+      {palettes.map((item, at) => (
+        <div class="theme" data-palette={item.id}>
+          <h3 class="serif">{item.name}</h3>
+          <p class="small quiet">{item.says}</p>
+          <div class="plot" aria-hidden="true" style="--tall:120px"><svg viewBox={`0 0 ${mini.length} 200`} preserveAspectRatio="none"><path class="up" d={mini.map((vote, x) => `M${x} 100h.84v-${vote.yes}h-.84z`).join('')}></path><path class="down" d={mini.map((vote, x) => `M${x} 100h.84v${vote.no}h-.84z`).join('')}></path></svg></div>
+          <button type="button" class="main" data-pick={item.id} aria-pressed={at === 0 ? 'true' : 'false'}><span class="off">Use {item.name}</span><span class="on">{item.name} is in use</span></button>
+        </div>
+      ))}
+    </div>
+    <p class="read" style="margin-top:20px">The site’s owner picks one of these. It sets every color in light and dark, and nothing else: type, spacing, lines and layout stay the same. A publisher can still add one color of its own on top. <a href="#theming">See publisher theming</a></p>
+  </section>
 
   <section class="wrap section" id="screens">
     <div class="head"><h2>Six screens, one job each</h2><p class="quiet">Built from {datasets.length} real datasets</p></div>
@@ -71,7 +88,7 @@ const voice = [
   </section>
 
   <section class="section" id="color">
-    <div class="wrap head"><h2>White, deep ink and one strong color</h2><p class="quiet">Purple draws the data and the links. Pink appears only against it</p></div>
+    <div class="wrap head"><h2>A calm page, deep ink and one strong color</h2><p class="quiet">One color draws the data and the links. A second appears only against it</p></div>
     {['', 'night'].map((mode) => (
       <div class={mode}><div class="wrap" style="padding-block:24px">
         <h3 style="margin-bottom:12px">{mode ? 'Dark' : 'Light, or as your device is set'}</h3>

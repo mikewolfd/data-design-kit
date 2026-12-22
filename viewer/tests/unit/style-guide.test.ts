@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { branches, reach, trail } from '../../style-guide/src/data/graph';
 import { mapOf, nameGroups } from '../../style-guide/src/data/map';
+import { palettes } from '../../style-guide/src/data/palettes';
 import { contrast, planeTheme } from '../../style-guide/src/data/theme';
 import { columnWords, firstSentence, sharedThing, splitTitle } from '../../style-guide/src/data/words';
 
@@ -70,4 +71,22 @@ test('a publisher color is shifted until charts can be read on both pages', () =
     assert.ok(contrast(answer.theme.light, '#ffffff') >= 5.5 && contrast(answer.theme.dark, '#17101d') >= 5.5, color);
   }
   assert.equal(planeTheme('#fdf6e3').ok, false);
+});
+
+test('every theme stays readable in light and dark', () => {
+  for (const { id, plane, light, dark } of palettes) {
+    assert.ok(contrast(plane.plane, plane.onPlane) >= 7 && contrast(plane.plane, plane.onPlaneQuiet) >= 4.5, `${id} plane`);
+    for (const [mode, shade] of [['light', light], ['dark', dark]] as const) {
+      const grounds = [shade.ground, shade.soft, shade.picked];
+      const least = (color: string) => Math.min(...grounds.map((ground) => contrast(color, ground)));
+      const at = `${id} ${mode}`;
+      assert.ok(least(shade.ink) >= 7, `${at} ink`);
+      assert.ok(least(shade.quiet) >= 4.5, `${at} quiet`);
+      assert.ok(least(shade.mark) >= 7, `${at} mark`);
+      assert.ok(contrast(shade.against, shade.ground) >= 4.5, `${at} against`);
+      assert.ok(contrast(shade.againstInk, shade.ground) >= 4.5, `${at} against ink`);
+      assert.ok(contrast(shade.edge, shade.ground) >= 3, `${at} edge`);
+      assert.ok(contrast(shade.caution, shade.ground) >= 4.5, `${at} caution`);
+    }
+  }
 });

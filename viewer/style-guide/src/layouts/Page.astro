@@ -1,6 +1,8 @@
 ---
 import '../styles/tokens.css';
 import '../styles/base.css';
+import ThemePick from '../components/ThemePick.astro';
+import { paletteCss, palettes } from '../data/palettes';
 interface Props { title: string; here?: 'find' | 'connections'; says: string }
 const { title, here, says } = Astro.props;
 ---
@@ -14,6 +16,15 @@ const { title, here, says } = Astro.props;
     <meta name="description" content={says} />
     <link rel="preload" href="/fonts/newsreader-display-latin.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="/fonts/libre-franklin-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <style is:inline set:html={paletteCss(palettes)}></style>
+    <script is:inline define:vars={{ ids: palettes.map((item) => item.id) }}>
+      /* Runs before the first paint, so a chosen theme never flashes. */
+      const asked = new URLSearchParams(location.search).get('theme');
+      let kept = null;
+      try { kept = localStorage.getItem('ddk-guide-theme'); } catch { /* Storage can be blocked. The default still works. */ }
+      const theme = [asked, kept].find((id) => ids.includes(id));
+      if (theme) document.documentElement.dataset.palette = theme;
+    </script>
     <slot name="head" />
   </head>
   <body>
@@ -29,6 +40,23 @@ const { title, here, says } = Astro.props;
     <footer class="wrap foot">
       <span>Data stays with its publishers. This site shows it.</span>
       <a href="index.html">DDK style guide</a>
+      <ThemePick />
     </footer>
+    <script>
+      const picks = [...document.querySelectorAll<HTMLInputElement>('input[name=palette]')];
+      const buttons = [...document.querySelectorAll<HTMLButtonElement>('button[data-pick]')];
+      const show = (id: string) => {
+        picks.forEach((pick) => { pick.checked = pick.value === id; });
+        buttons.forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.pick === id)));
+      };
+      const choose = (id: string) => {
+        document.documentElement.dataset.palette = id;
+        try { localStorage.setItem('ddk-guide-theme', id); } catch { /* The choice then lasts for this page. */ }
+        show(id);
+      };
+      show(document.documentElement.dataset.palette ?? picks[0]?.value ?? '');
+      picks.forEach((pick) => pick.addEventListener('change', () => choose(pick.value)));
+      buttons.forEach((button) => button.addEventListener('click', () => choose(button.dataset.pick ?? '')));
+    </script>
   </body>
 </html>

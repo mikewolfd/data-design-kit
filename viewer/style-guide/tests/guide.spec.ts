@@ -127,3 +127,30 @@ test('a publisher color that would be hard to read is refused', async ({ page })
   await page.locator('#theme-color').fill('#0f5c4a');
   await expect(page.getByText('This color works.')).toBeVisible();
 });
+
+for (const theme of ['harbor', 'grove', 'newsprint']) {
+  test(`the ${theme} theme is readable on every kind of screen, light and dark`, async ({ browser }) => {
+    for (const colorScheme of ['light', 'dark'] as const) {
+      const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme, reducedMotion: 'reduce' });
+      const page = await context.newPage();
+      for (const name of ['index', 'home', 'search', 'search-unfinished', 'dataset', 'dataset-wide', 'table', 'connections', 'sources']) {
+        await page.goto(`/${name}.html?theme=${theme}`);
+        await page.waitForLoadState('networkidle');
+        const found = await new AxeBuilder({ page }).withRules(['color-contrast']).analyze();
+        expect(found.violations.flatMap((item) => item.nodes.map((node) => `${name} ${colorScheme}: ${node.html}`))).toEqual([]);
+      }
+      await context.close();
+    }
+  });
+}
+
+test('a chosen theme follows the reader from screen to screen', async ({ page }) => {
+  await page.goto('/index.html');
+  await page.getByRole('button', { name: 'Use Harbor' }).click();
+  await expect(page.getByRole('radio', { name: 'Harbor' })).toBeChecked();
+  await page.goto('/dataset.html');
+  await expect(page.locator('html')).toHaveAttribute('data-palette', 'harbor');
+  await page.getByRole('radio', { name: 'Grove' }).check();
+  await page.goto('/home.html');
+  await expect(page.getByRole('radio', { name: 'Grove' })).toBeChecked();
+});
