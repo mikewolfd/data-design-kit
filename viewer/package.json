@@ -15,7 +15,10 @@
     "preview": "HOST=127.0.0.1 PORT=4321 node dist/server/entry.mjs",
     "check": "astro check",
     "test": "tsx --test tests/unit/*.test.ts",
-    "test:browser": "playwright test"
+    "test:browser": "playwright test",
+    "guide:dev": "astro dev --root style-guide --port 4330",
+    "guide:build": "astro build --root style-guide",
+    "guide:test": "playwright test --config style-guide/playwright.config.ts"
   },
   "dependencies": {
     "@astrojs/cloudflare": "^14.4.9",

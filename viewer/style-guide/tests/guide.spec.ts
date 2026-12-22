@@ -1,0 +1,178 @@
+import AxeBuilder from '@axe-core/playwright';
+import { expect, test } from '@playwright/test';
+
+const pages = [
+  'index', 'home', 'search', 'search-none', 'search-unfinished', 'search-long', 'dataset', 'dataset-bills', 'dataset-plain', 'dataset-undescribed',
+  'dataset-long-title', 'dataset-wide', 'dataset-generators', 'table', 'table-wide', 'connections', 'connections-source', 'sources', 'sources-checked',
+];
+const rules = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
+
+for (const name of pages) {
+  test(`${name} is accessible and never scrolls sideways`, async ({ browser }) => {
+    for (const [width, colorScheme] of [[1440, 'light'], [1440, 'dark'], [390, 'light'], [390, 'dark'], [320, 'light']] as const) {
+      const context = await browser.newContext({ viewport: { width, height: 900 }, colorScheme, reducedMotion: 'reduce' });
+      const page = await context.newPage();
+      const errors: string[] = [];
+      page.on('pageerror', (error) => errors.push(error.message));
+      await page.goto(`/${name}.html`);
+      await page.waitForLoadState('networkidle');
+      expect(errors, 'script errors').toEqual([]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), `sideways scroll at ${width}`).toBeLessThanOrEqual(0);
+      const found = await new AxeBuilder({ page }).withTags(rules).analyze();
+      expect(found.violations.map((item) => `${width} ${colorScheme} ${item.id}: ${item.nodes[0]?.html}`)).toEqual([]);
+      await context.close();
+    }
+  });
+}
+
+test('every link between pages leads to a page and a section that exist', async ({ page, request }) => {
+  const seen = new Set<string>();
+  for (const name of pages) {
+    await page.goto(`/${name}.html`);
+    for (const href of await page.locator('a[href]').evaluateAll((links) => links.map((link) => link.getAttribute('href') ?? ''))) if (!/^https?:/.test(href)) seen.add(href.startsWith('#') ? `${name}.html${href}` : href);
+  }
+  for (const href of seen) {
+    const [file, id] = href.split('#');
+    const response = await request.get(`/${file}`);
+    expect(response.status(), href).toBe(200);
+    if (id) expect(await response.text(), href).toContain(`id="${id}"`);
+  }
+});
+
+test('nothing found and not finished never look alike', async ({ page }) => {
+  await page.goto('/search-none.html');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('No dataset matches “bridge inspection bills”');
+  await expect(page.locator('.looked .stop')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /again/ })).toHaveCount(0);
+
+  await page.goto('/search-unfinished.html');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('We couldn’t finish looking for “bridge inspection bills”');
+  await expect(page.locator('.looked .stop')).toHaveCount(1);
+  await expect(page.getByText('No dataset matches')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Try Spicy Regs again' }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('No dataset matches “bridge inspection bills”');
+});
+
+test('search from home finds datasets and results stay partial when a publisher is silent', async ({ page }) => {
+  await page.goto('/home.html');
+  await page.getByRole('searchbox', { name: 'Find data' }).fill('docket comments');
+  await page.getByRole('button', { name: 'Find data' }).click();
+  await expect(page).toHaveURL(/search\.html\?q=docket/);
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('for “docket comments”');
+  await expect(page.locator('.answer').first()).toBeVisible();
+
+  await page.route('**/catalog-spicy-regs.json', (route) => route.abort());
+  await page.goto('/search.html?q=bills');
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('so far');
+});
+
+test('the chart, its words and the table move together', async ({ page }) => {
+  await page.goto('/dataset.html');
+  await expect(page.locator('.readout')).toContainText('Look for H.R. 11270 in');
+  await page.getByRole('button', { name: 'Newer vote' }).click();
+  await expect(page.locator('.readout')).toContainText('Joseph Patrick Falvey');
+  await expect(page.locator('.readout')).toContainText('names no bill');
+  await expect(page.locator('tr[aria-current]')).toContainText('Joseph Patrick Falvey');
+  const slider = page.getByRole('slider', { name: 'Choose a vote, oldest to newest' });
+  await slider.focus();
+  await page.keyboard.press('ArrowLeft');
+  await expect(page.locator('.readout')).toContainText('H.R. 11270');
+  await expect(slider).toHaveAttribute('aria-valuetext', /88 yes, 9 no/);
+  await page.keyboard.press('End');
+  await expect(page.getByRole('button', { name: 'Newer vote' })).toBeDisabled();
+});
+
+test('a dataset without rows leads with the best picture its metadata allows', async ({ page }) => {
+  for (const [name, words] of [['bills', /Joins straight to \d+ other datasets/], ['generators', /Joins straight to/], ['wide', 'What the 700 column names begin with'], ['plain', 'What one row holds'], ['undescribed', 'The publisher has not listed the columns']] as const) {
+    await page.goto(`/dataset-${name}.html`);
+    await expect(page.locator('.picture')).toContainText(words);
+    await expect(page.locator('.plot')).toHaveCount(0);
+  }
+});
+
+test('filters count only the rows that were read', async ({ page }) => {
+  await page.goto('/table.html');
+  await page.getByRole('button', { name: /^80 to 89 yes votes/ }).click();
+  await expect(page.locator('.status')).toContainText('in the newest 132 from the Senate');
+  await expect(page.locator('.status')).toContainText('30,606 other rows are not counted here');
+  await page.locator('tbody .open').first().click();
+  await expect(page.locator('.opened')).toBeVisible();
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+  await expect(page.locator('.status')).toContainText('Showing the newest 132');
+});
+
+test('700 columns can be searched, added and removed', async ({ page }) => {
+  await page.goto('/table-wide.html');
+  await page.getByRole('searchbox', { name: 'Find a column' }).fill('population density');
+  await page.getByRole('checkbox', { name: 'Population density' }).check();
+  await expect(page.locator('.chosen')).toContainText('Population density');
+  await page.getByRole('button', { name: 'Remove Date' }).click();
+  await expect(page.getByText('5 of 700 columns showing')).toBeVisible();
+});
+
+test('a trail crosses publishers, and says so when there is none', async ({ page }) => {
+  await page.goto('/connections.html');
+  await page.locator('#trail-to').scrollIntoViewIfNeeded();
+  await page.locator('#trail-to').selectOption('congressional-tech/bills');
+  await expect(page.getByText('You can get there in 2 steps')).toBeVisible();
+  await page.locator('#trail-to').selectOption('hard-cases/penguins');
+  await expect(page.getByText('No publisher has stated a way between these two.')).toBeVisible();
+});
+
+test('a publisher color that would be hard to read is refused', async ({ page }) => {
+  await page.goto('/index.html');
+  await page.locator('#theme-color').scrollIntoViewIfNeeded();
+  await page.locator('#theme-color').fill('#fdf6e3');
+  await expect(page.getByText('This color is refused.')).toBeVisible();
+  await page.locator('#theme-color').fill('#0f5c4a');
+  await expect(page.getByText('This color works.')).toBeVisible();
+});
+
+for (const theme of ['plum', 'harbor', 'newsprint']) {
+  test(`the ${theme} theme is readable on every kind of screen, light and dark`, async ({ browser }) => {
+    for (const colorScheme of ['light', 'dark'] as const) {
+      const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme, reducedMotion: 'reduce' });
+      const page = await context.newPage();
+      for (const name of ['index', 'home', 'search', 'search-unfinished', 'dataset', 'dataset-wide', 'table', 'connections', 'sources']) {
+        await page.goto(`/${name}.html?theme=${theme}`);
+        await page.waitForLoadState('networkidle');
+        const found = await new AxeBuilder({ page }).withRules(['color-contrast']).analyze();
+        expect(found.violations.flatMap((item) => item.nodes.map((node) => `${name} ${colorScheme}: ${node.html}`))).toEqual([]);
+      }
+      await context.close();
+    }
+  });
+}
+
+test('a chosen theme follows the reader from screen to screen', async ({ page }) => {
+  await page.goto('/index.html');
+  await page.getByRole('button', { name: 'Use Harbor' }).click();
+  await expect(page.getByRole('radio', { name: 'Harbor' })).toBeChecked();
+  await page.goto('/dataset.html');
+  await expect(page.locator('html')).toHaveAttribute('data-palette', 'harbor');
+  await page.getByRole('radio', { name: 'Grove' }).check();
+  await page.goto('/home.html');
+  await expect(page.getByRole('radio', { name: 'Grove' })).toBeChecked();
+});
+
+test('light can be chosen on a device set to dark, in every theme, and it stays chosen', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: 'dark' });
+  const page = await context.newPage();
+  const ground = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  await page.goto('/index.html');
+  expect(await ground()).toBe('rgb(14, 24, 20)');
+  await page.locator('#themes').getByRole('radio', { name: 'Light' }).check();
+  await expect(page.locator('footer').getByRole('radio', { name: 'Light' })).toBeChecked();
+  /* A page that embeds this one may say it is dark. The reader's choice still wins. */
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+  expect(await ground()).toBe('rgb(255, 255, 255)');
+  for (const [theme, color] of [['plum', 'rgb(255, 255, 255)'], ['harbor', 'rgb(255, 255, 255)'], ['grove', 'rgb(255, 255, 255)'], ['newsprint', 'rgb(251, 247, 238)']] as const) {
+    await page.goto(`/dataset.html?theme=${theme}`);
+    expect(await ground(), theme).toBe(color);
+    expect((await new AxeBuilder({ page }).withRules(['color-contrast']).analyze()).violations, theme).toEqual([]);
+  }
+  await page.getByRole('radio', { name: 'Match my device' }).check();
+  await page.goto('/dataset.html');
+  expect(await ground()).toBe('rgb(14, 24, 20)');
+  await context.close();
+});

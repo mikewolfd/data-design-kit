@@ -64,6 +64,8 @@ The bundled `spicy-regs` and `congress` entries are captured metadata from Novem
 
 The viewer does not execute pipelines, schedule work, choose releases or publish data. An available file does not mean a reader is connected, and a successful read does not show that the data passed its checks.
 
+The [style guide](docs/style-guide.md) shows the visual direction for the viewer as working pages. It is separate from the running viewer.
+
 ## Follow a record in either direction
 
 In **Data**, select a record number and expand **Related records**. Choose a

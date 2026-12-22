@@ -1,0 +1,13 @@
+---
+import Page from '../layouts/Page.astro';
+import { TableExplorer } from '../components/TableExplorer';
+import { votes } from '../data/votes';
+---
+<Page title="Rows of roll-call votes" says="Table page of a public data catalog. Browse real Senate votes and filter them by clicking the small charts above each column.">
+  <div class="wrap last" style="padding-top:clamp(16px,2vw,32px)">
+    <p><a href="dataset.html">House and Senate roll-call votes</a></p>
+    <h1 class="long" style="margin:8px 0 4px">Browse the votes</h1>
+    <p class="quiet" style="margin-bottom:20px">Choose a bar to narrow the rows.</p>
+    <TableExplorer client:load votes={votes} total={30738} />
+  </div>
+</Page>

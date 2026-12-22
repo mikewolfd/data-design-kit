@@ -1,0 +1,10 @@
+---
+import Page from '../layouts/Page.astro';
+import { SearchScreen } from '../components/SearchScreen';
+import { links, places } from '../data/screens';
+/* One catalog points at a file that is not there, so the failure on this page is a real one. Trying again asks the right address. */
+const some = places().map((place, index) => index === 0 ? { ...place, file: 'catalog-not-there.json', fallback: place.file } : place);
+---
+<Page title="Search that could not finish" here="find" says="Search page of a public data catalog in the state where one publisher did not answer, so the search could not finish.">
+  <div class="wrap last searching" style="padding-top:24px"><SearchScreen client:load places={some} start="bridge inspection bills" links={links} fixed /></div>
+</Page>
