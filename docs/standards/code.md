@@ -15,7 +15,7 @@ The [specification](../specification.md) says what DDK must do, and [AGENTS.md](
 | C3 | Add an interface only for a use that exists today. | Review |
 | C4 | Never turn missing evidence into a pass. Keep `passed`, `failed`, `unknown` and `not_run` separate through every layer. [DDK-RESULT-001][] | Conformance cases |
 | C5 | Every read, loop over outside input and external call must have a limit. Reaching it is an error, never a shortened result shown as complete. [DDK-SAFE-003][] | Tests, review |
-| C6 | Every error a user or caller can meet must have a stable code and a message that says what to do next. Never reuse a code for another meaning. [DDK-RESULT-005][] | Tests, review |
+| C6 | Every error a user or caller can meet must have a stable code and a message that says what to do next. Never reuse a code for another meaning. [DDK-RESULT-005][] | `tests/test_diagnostic_families.py` for the families, tests, review |
 | C7 | Never put secrets, private paths or signed addresses in code, fixtures, logs or errors. [DDK-SAFE-002][] | `tests/test_code_standard.py` finds private paths and common key formats; review for the rest |
 | C8 | Numbers must stay exact. Do not pass identifiers, decimals or large integers through floating point. [DDK-SYNTAX-004][] | Tests |
 | C9 | **New.** New and changed code must meet this page. Do not reformat or clean up unrelated code in the same change. | Review |

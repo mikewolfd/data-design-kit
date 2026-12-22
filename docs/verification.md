@@ -2,6 +2,16 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 22, 2026 error code families
+
+Adds eight families that the code already uses to DDK-RESULT-005: `ACTION`, `AVAILABILITY`, `CLI`, `DOCSPEC`, `GAP`, `QUALITY`, `SQL` and `TEST`. No code changed. Python 3.13 on Linux.
+
+| Check | Result |
+| --- | --- |
+| `tests/test_diagnostic_families.py` | Passed; failed against the old text, naming the same eight families |
+| `tests/core/test_conformance.py` | Passed |
+| Whole suites | `not_run` here; continuous integration runs them |
+
 ## December 22, 2026 example catalogs and the data standard
 
 Adds `tests/test_data_standard.py` for ten rules of the [data standard](standards/data.md) and fills the gaps it found in the commerce, layered and nested examples. The hard cases are unchanged. Python 3.13 on Linux, without a DocSpec program.
