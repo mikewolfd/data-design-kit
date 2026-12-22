@@ -10,7 +10,7 @@ The [specification](../specification.md) defines the records. The [viewer design
 
 ## What DDK covers
 
-DDK answers questions about data: what exists, what a row means, where it came from, what it connects to and whether it can be trusted. It stops there. A page about one bill, one person or one agency belongs to spicydashboard, which also owns search across records, analytics and insights. DDK may link to it when the operator supplies an address.
+DDK answers questions about data: what exists, what a row means, where it came from, what it connects to and whether it can be trusted. It stops there. A page about one bill, one person or one agency belongs to spicydashboard, which also owns analytics, insights and ranked search across records. DDK search may look inside rows to show which data mentions something. It says which rows it did not search, and it never ranks or sums up what it finds. DDK may link to spicydashboard when the operator supplies an address.
 
 ## The things and where they sit
 

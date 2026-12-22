@@ -1,6 +1,11 @@
 import type { Column } from './types';
 
-export type Changes = { gone: Column[]; arrived: Column[]; retyped: { name: string; was: string; now: string }[]; same: Column[] };
+export type Changes = {
+  gone: Column[];
+  arrived: Column[];
+  retyped: { name: string; was: string; now: string }[];
+  same: Column[];
+};
 
 /** Compares two published lists of columns. It says nothing about rows, because neither list does. */
 export function compare(before: Column[], now: Column[]): Changes {
@@ -9,7 +14,12 @@ export function compare(before: Column[], now: Column[]): Changes {
   return {
     gone: before.filter((column) => !next.has(column.name)),
     arrived: now.filter((column) => !old.has(column.name)),
-    retyped: now.flatMap((column) => { const was = old.get(column.name)?.type; return was !== undefined && was !== column.type ? [{ name: column.name, was, now: column.type }] : []; }),
+    retyped: now.flatMap((column) => {
+      const was = old.get(column.name)?.type;
+      return was !== undefined && was !== column.type
+        ? [{ name: column.name, was, now: column.type }]
+        : [];
+    }),
     same: now.filter((column) => old.get(column.name)?.type === column.type),
   };
 }

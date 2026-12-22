@@ -193,6 +193,8 @@ test('changing a question changes its answer, its SQL and its address', async ({
 
 test('a bill can be followed to a vote and on to a senator with the keyboard', async ({ page }) => {
   await page.goto('/follow.html?bill=hr11270');
+  /* The page arrives showing its example. It is ready once the address's own trail, one bill, has replaced it. */
+  await expect(page.getByText('4 votes read so far')).toHaveCount(0);
   await expect(page.getByText('3 votes on it')).toBeVisible();
   await page.getByRole('link', { name: /88 to 9/ }).or(page.getByRole('button', { name: /88 to 9/ })).first().press('Enter');
   await expect(page.getByText('Voted no: 9')).toBeVisible();

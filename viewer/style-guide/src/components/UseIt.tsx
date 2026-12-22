@@ -9,11 +9,30 @@ export function UseIt({ ways }: { ways: Way[] }) {
   const way = ways[at] as Way;
   return (
     <div className="use">
-      <div role="group" aria-label="Where you will use it" className="use-ways">{ways.map((item, index) => <button key={item.name} type="button" aria-pressed={index === at} onClick={() => setAt(index)}>{item.name}</button>)}</div>
+      <div role="group" aria-label="Where you will use it" className="use-ways">
+        {ways.map((item, index) => (
+          <button
+            key={item.name}
+            type="button"
+            aria-pressed={index === at}
+            onClick={() => setAt(index)}
+          >
+            {item.name}
+          </button>
+        ))}
+      </div>
       <div>
         <p style={{ marginBottom: 12 }}>{way.says}</p>
-        <pre className={way.prose ? 'code prose' : 'code'} tabIndex={0} aria-label={`${way.name} text to copy`}><code>{way.text}</code></pre>
-        <div className="actions" style={{ marginTop: 12 }}><Copy key={way.name} main text={way.text} label="Copy" /></div>
+        <pre
+          className={way.prose ? 'code prose' : 'code'}
+          tabIndex={0}
+          aria-label={`${way.name} text to copy`}
+        >
+          <code>{way.text}</code>
+        </pre>
+        <div className="actions" style={{ marginTop: 12 }}>
+          <Copy key={way.name} main text={way.text} label="Copy" />
+        </div>
       </div>
     </div>
   );
