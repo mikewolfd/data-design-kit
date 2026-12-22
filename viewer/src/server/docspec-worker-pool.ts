@@ -1,6 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { fail, ViewerError } from './catalog-store';
 
+/** Time allowed for a worker to start and open its catalog. */
+export const WORKER_START_MS = 30_000;
 export const MAX_WORKER_STDOUT_LINE = 8 * 1024 * 1024;
 
 /** Single long-lived `docspec owner-worker` child process with serialized JSON-line RPC calls. */
@@ -203,7 +205,7 @@ export class DocSpecNativeWorker {
     });
   }
 
-  async init(deadline = Date.now() + 30_000): Promise<any> {
+  async init(deadline = Date.now() + WORKER_START_MS): Promise<any> {
     return this.ensureStarted(deadline);
   }
 
@@ -273,7 +275,7 @@ export class DocSpecNativeWorkerPool {
     this.maxWorkers = Math.max(1, Math.min(16, maxConcurrent));
   }
 
-  async init(deadline = Date.now() + 30_000): Promise<any> {
+  async init(deadline = Date.now() + WORKER_START_MS): Promise<any> {
     if (this.closed) fail('owner_unavailable', 'DocSpecCatalogOwner is closed.', 503);
     if (this.slots.length > 0) {
       return await this.slots[0]!.worker.init(deadline);

@@ -4,7 +4,7 @@ import { resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isObject, parseExactData, parseMetadata } from '../domain/exact';
 import type { EvidenceResult, RecordRef } from '../domain/types';
-import { fail, sha256, type CatalogRegistration } from './catalog-store';
+import { fail, LIMITS, sha256, type CatalogRegistration } from './catalog-store';
 import {
   createDocSpecCatalogOwner,
   DEFAULT_DOCSPEC_BINARY,
@@ -55,7 +55,7 @@ async function loadCommerceCapture(): Promise<CaptureMetadata> {
     captureCache = (async () => {
       const bytes = await readBoundedBytes(
         resolve(CAPTURE, 'capture.json'),
-        Date.now() + 5000,
+        Date.now() + LIMITS.deadlineMs,
         undefined,
         1024 * 1024,
       );
@@ -129,7 +129,7 @@ export async function readCommerceEvidence(
     fail('evidence_refused', 'An exact registered evidence URI and digest are required.', 400);
   if (!/^[a-f0-9]{64}$/.test(record.sha256))
     fail('evidence_refused', 'An exact registered evidence URI and digest are required.', 400);
-  const deadline = options.deadline ?? Date.now() + 5000;
+  const deadline = options.deadline ?? Date.now() + LIMITS.deadlineMs;
   const capture = await loadCommerceCapture();
   const entry =
     capture.entries.get(evidenceMapKey(record)) ??
