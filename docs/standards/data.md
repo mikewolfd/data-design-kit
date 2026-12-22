@@ -6,6 +6,8 @@ The [specification](../specification.md) and [schemas](../../schemas/0.1/) defin
 
 **Must** is required. **Should** is the default; give a reason when you do otherwise. "Checked by" names what catches a mistake. "Policy" means your project can turn the check on, and nothing checks it until you do. Rules marked **new** start with this page.
 
+`tests/test_data_standard.py` checks this repository's own examples for rules D3, D7 to D10, D14 to D16, D22 and D25. It does not look at your catalog. The [hard cases](../../examples/hard-cases/README.md) are left out because they copy real publishers' gaps on purpose.
+
 ## The minimum for a published dataset
 
 A dataset is ready to publish when a stranger can answer these questions from its metadata alone.

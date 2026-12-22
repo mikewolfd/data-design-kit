@@ -19,6 +19,7 @@
       "properties": [
         {
           "name": "station_code",
+          "description": "Code of the resolved station, one for each physical site.",
           "logicalType": "string",
           "physicalType": "VARCHAR",
           "required": true,
@@ -27,6 +28,7 @@
         },
         {
           "name": "site_name",
+          "description": "Name of the physical site. Null when no name is known.",
           "logicalType": "string",
           "physicalType": "VARCHAR"
         }
