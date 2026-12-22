@@ -37,7 +37,7 @@ Integrated [user-value review](/Users/mikewolfd/Work/artifacts/ddk-user-value-re
 
 ## November 13 bounded vertical progress
 
-The local SpicyGov probe uses explicit source/member/native/result limits and records source/receipt bytes, retained bytes and stage timings. These are measured small-cohort costs and chosen probe limits; production p95, physical I/O, aggregate process memory, freshness and remote costs remain unmeasured. See the vertical evidence; do not close performance acceptance from the local result. [Scope and evidence](../docs/local-spicygov-slice.md).
+The local SpicyGov probe uses explicit source/member/native/result limits and records source/receipt bytes, retained bytes and stage timings. These are measured small-cohort costs and chosen probe limits; production p95, physical I/O, aggregate process memory, freshness and remote costs remain unmeasured. See the vertical evidence; do not close performance acceptance from the local result. [Scope and evidence](../docs/archive/local-spicygov-slice.md).
 
 ## Generic viewer handoff
 

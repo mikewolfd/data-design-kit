@@ -16,7 +16,7 @@ User outcome: Users obtain fresh, useful regulatory-data answers through SpicyGo
 
 Create the fresh implementation from source selections, definitions, domain SQL, source-specific checks and product configuration. Reconcile required regulatory/federal families and consumer questions from publisher and upstream evidence. Work alongside shared capability owners; never wait for a complete generic platform before beginning. Reuse qualified components and exact source evidence without resuming the stopped replacement architecture. This epic stays ready while linked implementation work proceeds.
 
-Sources: [Greenfield requirements](/Users/mikewolfd/Work/artifacts/ddk-lessons-review-2026-11-13/REVIEW.md), [independent examples](../docs/replacement-runtime-plan.md#independent-acceptance-examples).
+Sources: [Greenfield requirements](/Users/mikewolfd/Work/artifacts/ddk-lessons-review-2026-11-13/REVIEW.md), [independent examples](../docs/archive/replacement-runtime-plan.md#independent-acceptance-examples).
 
 Greenfield scope, priorities and evidence: [work backlog](/Users/mikewolfd/Work/data-design-kit/docs/work-backlog.md#greenfield-delivery).
 
@@ -38,7 +38,7 @@ Integrated [user-value review](/Users/mikewolfd/Work/artifacts/ddk-user-value-re
 
 ## November 13 vertical slice checkpoint
 
-The fresh application is `/Users/mikewolfd/Work/spicygov`. [Local vertical scope and evidence](../docs/local-spicygov-slice.md) cover one historical docket, one rule and two comments, exact multi-file query access, source links, quality checks and the local browser. The user requested a pause after vertical validation to review the site. Horizontal source implementation has not started. This epic remains open for its full selected scope and release acceptance.
+The fresh application is `/Users/mikewolfd/Work/spicygov`. [Local vertical scope and evidence](../docs/archive/local-spicygov-slice.md) cover one historical docket, one rule and two comments, exact multi-file query access, source links, quality checks and the local browser. The user requested a pause after vertical validation to review the site. Horizontal source implementation has not started. This epic remains open for its full selected scope and release acceptance.
 
 ## Generic viewer handoff
 

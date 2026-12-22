@@ -69,27 +69,19 @@ If the publisher cannot provide a strong tag, the viewer returns
 
 ## Local SQL and originals
 
-The optional `localSql` field on an operator owner registration enables `OwnerSql` and the generic Query lab. A configuration fragment is:
+Query lab runs read-only `SELECT` or `WITH` SQL in the native `docspec owner-worker`, the same worker that reads records and runs recipes. It needs a working DocSpec executable and depends on the audience:
 
-```json
-{
-  "localSql": {
-    "python": "/absolute/path/to/environment/bin/python",
-    "pythonPath": ["/absolute/path/to/data-design-kit/src"],
-    "evidenceDirectory": "/absolute/path/to/query-evidence",
-    "maxInputBytes": 16777216,
-    "maxMembers": 128
-  }
-}
-```
+- **Local mode:** on by default when the entry sets `permittedRoots` or `localSql`.
+- **Public mode on the Node server:** off by default. Set `"enablePublicSql": true` on the entry to accept SQL from visitors.
+- **Cloudflare build:** always refused.
 
-The Python environment needs DDK's native adapter dependencies, including PyArrow. The bridge preserves the configured virtual environment launcher. All paths come from the operator file; browser requests contain only catalog identity, named exact dataset/version/representation bindings, SQL and a limit. Quote aliases containing hyphens in SQL. Public audience mode does not expose this local SQL path. Loopback Host and same-origin checks apply to local requests.
+`enablePublicSql` controls custom SQL only. Record reads and the catalog's own recipes work in public mode without it, whenever a public owner is attached. That happens when the entry sets `enablePublicOwner`, or when it has no `pairedLocalDirectory` and its catalog lists an available file that visitors may read. A local file also needs `permittedRoots`. The setting does not attach an owner by itself.
 
-The bridge starts one Python worker per admitted attempt and uses the pinned DocSpec binary. It verifies all input members and their digests, reads bounded Arrow schemas, and requires identical schemas and metadata across directory members. Native preparation determines the output schema before execution. Scalar text, integer, boolean and null output fields are supported. Decimal, floating-point, nested, binary and temporal output fields refuse with `stage: output_type_admission` and preparation `execution: not_run`; these are not successful empty results. Authored casts to text preserve exact decimal text. Record paging retains its separate native typed-value path.
+Public queries see only disclosed columns, and a dataset with none is refused. When SQL is off, Query lab says it is not connected, and `/api/sql` and the MCP `catalog_query` tool refuse SQL text.
 
-The request's SQL remains unchanged, including ordering; the answer limit is enforced after bounded native collection. Input defaults and ceilings are 16 MiB and 128 members. HTTP requests default to 25 rows and allow at most 100. Flat directories only are admitted; unexpected or nested members refuse before payload hashing. Reading exact schemas adds work before execution; this is a bounded local acceptance path, not a measured cold-read performance claim.
+A request names the catalog, its exact input versions, the SQL and a row limit. It cannot supply a file path or executable. Bind between 1 and 32 table names, and quote any that contain hyphens. Every input must be local Parquet; remote files are refused here even when record paging supports them. Pages default to 25 rows and allow 100. Results use the same exact number format as record reads, and carry a receipt with the SQL digest and input versions.
 
-The bridge retains the submitted request, worker output, preparation and execution evidence in the external attempt directory. Preparation and execution remain distinct. Cancellation or timeout terminates the worker process group, retains uncertain native outcomes, and occupies one of two active slots until reaped. Parameter-free recipes use this bridge when configured; parameterized recipes keep the existing native worker route.
+Older configurations may still have a `localSql` object from the retired Python bridge. The loader checks that its paths are absolute, but only `maxInputBytes` has an effect. It limits the size of a file whose digest is verified, up to the default of 4 GiB. `python`, `pythonPath`, `evidenceDirectory` and `maxMembers` do nothing.
 
 The generic source inspector reads only original URI/digest pairs declared by the pinned catalog, within permitted roots and byte limits. A known URI with a different digest refuses. Catalog-wide captured originals do not imply a link to every displayed row or version; missing version-level lineage stays explicit.
 
