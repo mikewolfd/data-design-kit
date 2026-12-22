@@ -1,6 +1,6 @@
 # DDK style guide
 
-The guide is a small Astro and React app in `style-guide/`. It holds the tokens, components, states, voice rules and publisher theming, and it proves them on nine working screens: home, search, dataset, table, ask, follow, connections, changes and sources. `whole.html` shows how they fit together and where each tool of the old viewer went. The guide does not change the running viewer, and the nine-screen design is a proposal until the project owner agrees to it.
+The guide is a small Astro and React app in `style-guide/`. It holds the tokens, components, states, voice rules and publisher theming, and it proves them on nine working screens: home, search, dataset, table, ask, follow, connections, changes and sources. `whole.html` shows how they fit together and where each tool of the old viewer went. The guide does not change the running viewer. The nine-screen design was agreed on December 22, 2026; building it in the viewer is separate work.
 
 ```sh
 cd viewer
