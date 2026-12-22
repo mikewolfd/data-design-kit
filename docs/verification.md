@@ -2,6 +2,16 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 22, 2026 home folder path removed
+
+Replaces a real home folder path with `/Users/anonymous` in every tracked file, including captured conformance and viewer records. The new name has the same length, so file sizes stay the same. The 27 SHA-256 digests that depended on the changed bytes were recomputed from the new files, and every place that pins them was updated. These records therefore no longer match the bytes of the original runs. Their results are unchanged. Git history still holds the old path.
+
+| Check | Result |
+| --- | --- |
+| `tests/test_code_standard.py`, which now reads every tracked file | Passed |
+| Whole Python suite and viewer unit tests | The same tests fail or cannot start as before the change, because no DocSpec program is present; no other failure |
+| Tests that run DocSpec, and browser tests | `not_run` here; continuous integration runs them |
+
 ## December 22, 2026 example catalogs and the data standard
 
 Adds `tests/test_data_standard.py` for ten rules of the [data standard](standards/data.md) and fills the gaps it found in the commerce, layered and nested examples. The hard cases are unchanged. Python 3.13 on Linux, without a DocSpec program.

@@ -47,7 +47,7 @@
         "passedTests": 615,
         "skippedTests": 7,
         "scope": "Source core/catalog/type/adapter controls including seventeen release-disclosure cases; optional evaluator/native execution remains separate.",
-        "evidence": "/Users/mikewolfd/.codex/worktrees/a8e8/spicy-stack/docs/ddk-replacement/evidence/full-stack/release-disclosure/revision-01/invocation.json",
+        "evidence": "/Users/anonymous/.codex/worktrees/a8e8/spicy-stack/docs/ddk-replacement/evidence/full-stack/release-disclosure/revision-01/invocation.json",
         "evidenceSha256": "a0f3b43f59476443eedfeffb8d96b2a6b3b661051c2de66e752cc3b73f1e909c"
       },
       {

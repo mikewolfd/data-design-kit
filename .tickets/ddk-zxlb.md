@@ -16,9 +16,9 @@ User outcome: Users get predictable query latency, refresh freshness and resourc
 
 Choose workloads and numerical targets before consequential experiments; measure the real fresh application while it is built. Cover acquisition, unchanged/small/full refresh, native checks, remote transfer, startup and cold/warm queries. Keep the old 1,000-artifact/10,000-relationship and five-second/256-MiB catalog targets as historical proposals until selected and measured. They do not stand in for data-serving performance.
 
-Sources: [Review priorities](/Users/mikewolfd/Work/artifacts/ddk-lessons-review-2026-11-13/REVIEW.md#governing-intent-performance-quality-transparency), [performance acceptance](../docs/implementation-plan.md#8-performance-and-resource-acceptance).
+Sources: [Review priorities](/Users/anonymous/Work/artifacts/ddk-lessons-review-2026-11-13/REVIEW.md#governing-intent-performance-quality-transparency), [performance acceptance](../docs/implementation-plan.md#8-performance-and-resource-acceptance).
 
-Greenfield scope, priorities and evidence: [work backlog](/Users/mikewolfd/Work/data-design-kit/docs/work-backlog.md#greenfield-delivery).
+Greenfield scope, priorities and evidence: [work backlog](/Users/anonymous/Work/data-design-kit/docs/work-backlog.md#greenfield-delivery).
 
 ## Acceptance Criteria
 
@@ -33,7 +33,7 @@ Greenfield scope, priorities and evidence: [work backlog](/Users/mikewolfd/Work/
 - Measure compact availability/inventory reads and summary computation/refresh against a page-open corpus scan. For repeatedly consumed answers such as docket/day comment counts, compare a small SQL-derived output before adding stored layouts or indexes.
 - For selected record-content search, compare a bounded SQL route with the maintained search owner using independently selected relevance examples, exact hit identities, cold/warm latency, client bytes, indexing/refresh time and retained disk. Record actual evidence before selecting infrastructure.
 
-Integrated [user-value review](/Users/mikewolfd/Work/artifacts/ddk-user-value-review-2026-11-13/REPORT.md) on November 13, 2026. These are planned acceptance requirements; the static review supplies no runtime or performance qualification.
+Integrated [user-value review](/Users/anonymous/Work/artifacts/ddk-user-value-review-2026-11-13/REPORT.md) on November 13, 2026. These are planned acceptance requirements; the static review supplies no runtime or performance qualification.
 
 ## November 13 bounded vertical progress
 

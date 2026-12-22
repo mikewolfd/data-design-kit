@@ -203,7 +203,7 @@ test(`${runNative ? 'real DocSpec execution' : 'retained DocSpec responses'}: re
   await page.getByRole('button', { name: 'View saved check evidence', exact: true }).click();
   const quality = await (await qualityRead).json();
   expect(quality.record.sha256).toBe(
-    'be9652b1676abef804ebef83d2ce5cca8ebefbccecab5c9a00a626233569aea7',
+    '3de11b947f91348af18ad2612e9573cda4f77a0bb9460617dc3ff7bbe43e08de',
   );
   expect(JSON.stringify(quality.document)).toContain(resultSha);
   await page.screenshot({ path: `${captures}/viewer-native-evidence.png` });

@@ -16,13 +16,13 @@ On the same disclosed grants artifact (11f94a441ddd04369bc6e4b890982770758abd03c
 
 Reproduce the narrow and wider projections against the same published pin. Return the grant’s identifying fields within budget or offer an explicit, successful route to the same evidence. Preserve unknown/incomplete if reads exhaust the budget.
 
-Use CMS-RHT-26-001 as the Grants.gov opportunity control. Reopen that opportunity with its own amount definition. Use FAIN RHTCMS332065 when the question instead calls for an actual award or federal transaction. [Audit evidence](/Users/mikewolfd/Work/artifacts/civic-evidence-audit-20261204/AWARD-SOURCE-DECISIONS.md)
+Use CMS-RHT-26-001 as the Grants.gov opportunity control. Reopen that opportunity with its own amount definition. Use FAIN RHTCMS332065 when the question instead calls for an actual award or federal transaction. [Audit evidence](/Users/anonymous/Work/artifacts/civic-evidence-audit-20261204/AWARD-SOURCE-DECISIONS.md)
 
 ## Notes
 
 **2026-12-04T20:22:35Z**
 
-December 4 audit: /Users/mikewolfd/Work/artifacts/civic-evidence-audit-20261204/AUDIT.md. Reproduction and source comparisons in evidence/iowa.md.
+December 4 audit: /Users/anonymous/Work/artifacts/civic-evidence-audit-20261204/AUDIT.md. Reproduction and source comparisons in evidence/iowa.md.
 
 **2026-12-07T02:55:00Z**
 

@@ -18,7 +18,7 @@ Publish the source owner's disclosed inventory and acquisition/processing/public
 
 Bring the date/category and field-availability portion of ss-u3v6 into active P1 delivery. Publisher SQL computes small summaries bound to exact selected versions. General distribution/statistics features remain in the optional register. Observed distributions alone cannot establish source completeness.
 
-Sources: [Source-gap approach](/Users/mikewolfd/Work/artifacts/ddk-user-value-review-2026-11-13/REPORT.md#4-explain-what-we-lack-including-sources-with-no-published-dataset), [availability summaries](/Users/mikewolfd/Work/artifacts/ddk-user-value-review-2026-11-13/REPORT.md#3-make-missing-dates-and-fields-visible-without-scanning-on-page-open), [original proposal](/Users/mikewolfd/Work/spicy-stack/.tickets/ss-u3v6.md), [source owner](/Users/mikewolfd/Work/spicy-stack/spicy-regs/docs/shared-source-catalog.md).
+Sources: [Source-gap approach](/Users/anonymous/Work/artifacts/ddk-user-value-review-2026-11-13/REPORT.md#4-explain-what-we-lack-including-sources-with-no-published-dataset), [availability summaries](/Users/anonymous/Work/artifacts/ddk-user-value-review-2026-11-13/REPORT.md#3-make-missing-dates-and-fields-visible-without-scanning-on-page-open), [original proposal](/Users/anonymous/Work/spicy-stack/.tickets/ss-u3v6.md), [source owner](/Users/anonymous/Work/spicy-stack/spicy-regs/docs/shared-source-catalog.md).
 
 ## Acceptance Criteria
 
