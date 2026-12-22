@@ -1,5 +1,8 @@
 """Strict JSON and the pinned, local-only schema registry."""
 
+from __future__ import annotations
+
+from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
@@ -8,6 +11,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+from typing import Any, TYPE_CHECKING
 import re
 import stat
 from urllib.parse import urlsplit
@@ -15,6 +19,9 @@ from urllib.parse import urlsplit
 from jsonschema import Draft201909Validator, Draft202012Validator, FormatChecker, validators
 from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT201909, DRAFT202012
+
+if TYPE_CHECKING:
+    from jsonschema.protocols import Validator
 
 _PACKAGE = Path(__file__).resolve().parent
 REPOSITORY = _PACKAGE / "resources" if (_PACKAGE / "resources").is_dir() else _PACKAGE.parents[1]
@@ -49,11 +56,11 @@ FORMAT_CHECKER = FormatChecker()
 URI = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:[^\s\x00-\x1f]*$")
 
 
-def json_pointer(parts):
+def json_pointer(parts: Iterable[Any]) -> str:
     return "".join("/" + str(part).replace("~", "~0").replace("/", "~1") for part in parts)
 
 
-def pointer_get(value, pointer):
+def pointer_get(value: Any, pointer: str) -> Any:
     if pointer == "":
         return value
     if not pointer.startswith("/") or re.search(r"~(?![01])", pointer):
@@ -112,7 +119,7 @@ class _FrozenList(list):
         return [deepcopy(value, memo) for value in self]
 
 
-def freeze_json(value):
+def freeze_json(value: Any) -> Any:
     if isinstance(value, dict):
         return _FrozenDict((key, freeze_json(member)) for key, member in value.items())
     if isinstance(value, list):
@@ -120,7 +127,12 @@ def freeze_json(value):
     return value
 
 
-def parse_json(data: bytes, *, max_nesting=DEFAULT_LIMITS["maxNesting"], preserve_integral_decimals=False):
+def parse_json(
+    data: bytes,
+    *,
+    max_nesting: int = DEFAULT_LIMITS["maxNesting"],
+    preserve_integral_decimals: bool = False,
+) -> Any:
     def reject_nonfinite(_value):
         raise DocumentError("DOC-NONFINITE-NUMBER", "JSON numbers must be finite.")
 
@@ -200,7 +212,7 @@ def _json_dumps_decimal(value, *, sort_keys=True, compact=False):
     return json.dumps(value, ensure_ascii=not compact, allow_nan=False)
 
 
-def json_dumps(value, *, sort_keys=True, compact=False):
+def json_dumps(value: Any, *, sort_keys: bool = True, compact: bool = False) -> str:
     """Serialize JSON without turning exact decimals into strings or floats."""
     try:
         return json.dumps(
@@ -214,7 +226,7 @@ def json_dumps(value, *, sort_keys=True, compact=False):
 @dataclass(frozen=True)
 class Document:
     path: Path
-    value: object
+    value: Any
     sha256: str
     data: bytes
 
@@ -290,7 +302,11 @@ def reconstruct_odcs_pinned_bytes(release_bytes: bytes = None, patch_text: str =
     return reconstructed
 
 
-def odcs_release_schema(*, max_nesting=DEFAULT_LIMITS["maxNesting"], preserve_integral_decimals=False) -> Document:
+def odcs_release_schema(
+    *,
+    max_nesting: int = DEFAULT_LIMITS["maxNesting"],
+    preserve_integral_decimals: bool = False,
+) -> Document:
     """Return the reconstructed ODCS v3.2.0 published release-tag schema document."""
     data = reconstruct_odcs_release_bytes()
     path = REPOSITORY / ODCS_RELEASE_SCHEMA
@@ -299,7 +315,7 @@ def odcs_release_schema(*, max_nesting=DEFAULT_LIMITS["maxNesting"], preserve_in
                     ODCS_RELEASE_DIGEST, data)
 
 
-def verify_upstream_artifacts(repo_root=None) -> list[dict]:
+def verify_upstream_artifacts(repo_root: Path | str | None = None) -> list[dict]:
     """Verify all upstream artifacts recorded in docs/upstream-artifacts.json against their digests."""
     root = Path(repo_root).resolve() if repo_root is not None else REPOSITORY
     manifest_path = root / "docs" / "upstream-artifacts.json"
@@ -333,8 +349,13 @@ def verify_upstream_artifacts(repo_root=None) -> list[dict]:
     return verified
 
 
-def read_json(path, *, max_bytes=DEFAULT_LIMITS["maxDocumentBytes"], max_nesting=DEFAULT_LIMITS["maxNesting"],
-              preserve_integral_decimals=False):
+def read_json(
+    path: Path | str,
+    *,
+    max_bytes: int = DEFAULT_LIMITS["maxDocumentBytes"],
+    max_nesting: int = DEFAULT_LIMITS["maxNesting"],
+    preserve_integral_decimals: bool = False,
+) -> Document:
     path = Path(path).resolve()
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
@@ -362,7 +383,7 @@ def read_json(path, *, max_bytes=DEFAULT_LIMITS["maxDocumentBytes"], max_nesting
                     sha256(data).hexdigest(), data)
 
 
-def resolve_path(document_path, reference, permitted_roots):
+def resolve_path(document_path: Path, reference: str, permitted_roots: Iterable[Path | str]) -> Path:
     try:
         parts = urlsplit(reference)
     except ValueError as exc:
@@ -416,7 +437,7 @@ def _uri(value):
 
 
 @lru_cache(maxsize=1)
-def schema_registry():
+def schema_registry() -> tuple[Registry, dict[str, dict[str, Any]], dict[str, str]]:
     paths = sorted(SCHEMA_ROOT.glob("*.schema.json"))
     paths += [REPOSITORY / path for path in (ODCS_SCHEMA, ODPS_SCHEMA, OPENLINEAGE_SCHEMA, OPENLINEAGE_VERSION_FACET)]
     schemas = {}
@@ -455,14 +476,14 @@ class SchemaIssue:
     pointer: str
 
 
-def schema_validator(schema, *, resource_registry=None, resolver=None):
+def schema_validator(schema: Any, *, resource_registry: Registry | None = None, resolver: Any = None) -> Validator:
     dialect = Exact201909 if isinstance(schema, dict) and "2019-09" in schema.get("$schema", "") else Exact202012
     kwargs = {"_resolver": resolver} if resolver is not None else {}
     return dialect(schema, registry=resource_registry if resource_registry is not None else schema_registry()[0],
                    format_checker=FORMAT_CHECKER, **kwargs)
 
 
-def validate_document(value, kind=None):
+def validate_document(value: Any, kind: str | None = None) -> list[SchemaIssue]:
     registry, schemas, _ = schema_registry()
     if kind is None and isinstance(value, dict):
         kind = {"DataContract": "dataset", "DataProduct": "product"}.get(value.get("kind"), value.get("kind"))

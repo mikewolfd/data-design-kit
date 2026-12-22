@@ -1,9 +1,13 @@
 """Component arguments and bounded JSON Schema containment."""
 
+from __future__ import annotations
+
+from collections.abc import Iterable
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 from fractions import Fraction
 from pathlib import Path
 from re import search
+from typing import Any, TYPE_CHECKING
 from urllib.parse import unquote, urldefrag, urljoin, urlsplit
 
 from jsonschema import Draft202012Validator
@@ -14,6 +18,10 @@ from referencing.jsonschema import DRAFT202012
 
 from .documents import DocumentError, ResourceLimit, json_pointer, resolve_path, schema_validator
 from .results import diagnostic, location
+
+if TYPE_CHECKING:
+    from jsonschema.protocols import Validator
+    from .inventory import Artifact, ProjectInventory
 
 ANNOTATIONS = {
     "$schema", "$id", "$comment", "$defs", "title", "description", "default", "examples",
@@ -35,7 +43,7 @@ SCHEMA_VALUES = {
 }
 
 
-def json_equal(left, right):
+def json_equal(left: Any, right: Any) -> bool:
     if isinstance(left, bool) or isinstance(right, bool):
         return type(left) is type(right) and left == right
     if isinstance(left, list) and isinstance(right, list):
@@ -45,7 +53,7 @@ def json_equal(left, right):
     return left == right
 
 
-def json_contains(values, value):
+def json_contains(values: Iterable[Any], value: Any) -> bool:
     return any(json_equal(value, member) for member in values)
 
 
@@ -142,7 +150,7 @@ def _finite_atom_covered(atom, bounds, allowed):
     return False
 
 
-def schema_containment(source, target):
+def schema_containment(source: dict[str, Any], target: dict[str, Any]) -> str:
     """Return whether the source admits a subset of the target's JSON values."""
     if source is False or target is True or target == {}:
         return "passed"
@@ -242,7 +250,7 @@ def _schema_references(inventory, artifact, schema):
     return schema_validator(schema, resource_registry=registry, resolver=registry.resolver(base_uri))
 
 
-def check_interface(inventory, artifact):
+def check_interface(inventory: ProjectInventory, artifact: Artifact) -> Validator | None:
     schema = artifact.value["parameters"]
     kwargs = {"path": inventory.display_path(artifact.path), "pointer": "/parameters"}
     subject = artifact.alias
@@ -283,7 +291,15 @@ def check_interface(inventory, artifact):
     return validator
 
 
-def check_arguments(inventory, design, step, call, component, validator, design_validator):
+def check_arguments(
+    inventory: ProjectInventory,
+    design: Artifact,
+    step: int,
+    call: dict[str, Any],
+    component: Artifact,
+    validator: Validator | None,
+    design_validator: Validator | None,
+) -> None:
     report = inventory.report
     subject = f"{design.alias}/step/{step}"
     path = inventory.display_path(design.path)
@@ -368,7 +384,7 @@ def check_arguments(inventory, design, step, call, component, validator, design_
         report.add("DDK-CALL-006", "core.calls", subject, "passed")
 
 
-def interface_compatibility(base, candidate):
+def interface_compatibility(base: dict[str, Any], candidate: dict[str, Any]) -> str:
     """Compare acceptance of an entire base argument object by the candidate."""
     if set(candidate.get("required", [])) - set(base.get("required", [])):
         return "failed"

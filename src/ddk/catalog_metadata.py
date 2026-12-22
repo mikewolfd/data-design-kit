@@ -1,14 +1,20 @@
 """Map admitted owner records to exact catalog observations without opening data files."""
 
+from __future__ import annotations
+
 from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
+from typing import Any, TYPE_CHECKING
 import re
 
 from .catalog_access import CatalogError
 from .documents import FORMAT_CHECKER, json_dumps, resolve_path
 from .docspec_file_inputs import DIRECTORY_SCHEME, parquet_directory_members
 from .quality import dataset_rules
+
+if TYPE_CHECKING:
+    from .documents import Document
 
 SECTIONS = ("versions", "sources", "representations", "releases", "selections", "runs", "checks")
 AUXILIARY = ("productionObservations", "lineage", "qualification", "publications", "executions", "managedExecutions", "quality", "staging")
@@ -22,11 +28,11 @@ LOCAL_ADAPTER = {"id": "ddk.metadata.local", "version": "0.2.0"}
 EXAMPLE_ADAPTER = {"id": "ddk.metadata.example", "version": "0.1.0"}
 
 
-def stable_id(kind, *parts):
+def stable_id(kind: str, *parts: Any) -> str:
     return f"urn:ddk:{kind}:{sha256(json_dumps(parts).encode()).hexdigest()}"
 
 
-def check_report(check):
+def check_report(check: dict[str, Any]) -> dict[str, Any] | None:
     """The retained native report behind a passed or failed check, or None. Executed evidence needs one."""
     record = check.get("record", {})
     if check["status"] in {"passed", "failed"} and record.get("sha256"):
@@ -35,7 +41,7 @@ def check_report(check):
     return None
 
 
-def owner_record(document):
+def owner_record(document: Document) -> dict[str, Any]:
     return {"uri": document.path.as_uri(), "sha256": document.sha256}
 
 
@@ -139,7 +145,7 @@ class LocalMetadata:
         self.operational_errors = []
         self.illustrative = False
 
-    def read_owner(self, origin, path, expected=None):
+    def read_owner(self, origin: Document, path: str, expected: str | None = None) -> Document:
         if not isinstance(path, str):
             raise CatalogError("CATALOG-METADATA-SHAPE", "Expected a local owner-record path.")
         roots = (*self.inventory.permitted_roots, self.document.path.parent)
@@ -150,13 +156,13 @@ class LocalMetadata:
         self.records[target] = document
         return document
 
-    def read_pinned_owner(self, origin, reference, context):
+    def read_pinned_owner(self, origin: Document, reference: dict[str, Any], context: str) -> Document:
         reference = _need(reference, {"path", "sha256"}, context)
         if not _digest(reference["sha256"]):
             raise CatalogError("CATALOG-OWNER-DIGEST", f"The {context} needs an exact SHA-256 digest.")
         return self.read_owner(origin, reference["path"], reference["sha256"])
 
-    def read(self):
+    def read(self) -> LocalMetadata:
         raw = _need(self.document.value, set(), "local metadata")
         unexpected = raw.keys() - {*SECTIONS, *AUXILIARY, "illustrative"}
         if unexpected:
@@ -527,7 +533,7 @@ class LocalMetadata:
         self.limits.add("The local DocSpec receipt supplies a terminal observation without a native START event.")
         self._run_job_quality_queries(alias, raw.get("queries", ()), output_versions_by_alias, tool, record)
 
-    def execution(self, entry):
+    def execution(self, entry: dict[str, Any]) -> None:
         _need(entry, {"path", "production"}, "execution mapping")
         alias = entry["production"]
         if not isinstance(alias, str):
@@ -680,7 +686,7 @@ class LocalMetadata:
             previous.append(tool)
         return tool
 
-    def staging(self, entry):
+    def staging(self, entry: dict[str, Any]) -> None:
         _need(entry, {"path", "dataset"}, "dlt staging mapping")
         document = self.read_owner(self.document, entry["path"], entry.get("sha256"))
         receipt = _need(document.value, {"sourceFiles", "files", "loadIds", "request", "tool", "nativeReport"},
@@ -794,7 +800,7 @@ class LocalMetadata:
         if declared != expected:
             raise CatalogError("CATALOG-STAGING-LOAD", "Staged paths, load IDs, or sizes disagree with native dlt job metrics.")
 
-    def quality(self, entry):
+    def quality(self, entry: dict[str, Any]) -> None:
         _need(entry, {"path", "dataset", "scope"}, "quality mapping")
         document = self.read_owner(self.document, entry["path"], entry.get("sha256"))
         receipt = _need(document.value, {"evaluator", "target", "request", "rules", "requiredCheckIds", "checks", "nativeReport", "status"},
@@ -947,7 +953,7 @@ class LocalMetadata:
                                status="unknown")
         return versions[0]["id"]
 
-    def publication(self, entry):
+    def publication(self, entry: dict[str, Any]) -> None:
         _need(entry, {"id", "authority", "purpose", "observedAt", "members"}, "publisher selection")
         record = owner_record(self.document)
         members = _need(entry["members"], set(), "release membership")

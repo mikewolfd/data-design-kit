@@ -1,5 +1,8 @@
 """Opt-in subprocess transport for separately installed native Python tools."""
 
+from __future__ import annotations
+
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from hashlib import file_digest, sha256
 import json
@@ -12,17 +15,19 @@ import signal
 import stat
 import subprocess
 import tempfile
+import threading
 from time import monotonic
+from typing import Any
 
 from ddk.documents import DocumentError, ResourceLimit, json_dumps, parse_json
 
 
-def file_sha256(path):
+def file_sha256(path: Path | str) -> str:
     with Path(path).open("rb") as stream:
         return file_digest(stream, "sha256").hexdigest()
 
 
-def write_json(path, value):
+def write_json(path: Path | str, value: Any) -> dict[str, Any]:
     data = (json_dumps(value, sort_keys=True) + "\n").encode()
     with Path(path).open("xb") as stream:
         stream.write(data)
@@ -47,12 +52,12 @@ class SecretRedaction:
     def __bool__(self):
         return bool(self.values)
 
-    def text(self, value):
+    def text(self, value: str) -> str:
         for spelling in self.spellings:
             value = value.replace(spelling, "[REDACTED]")
         return value
 
-    def data(self, value):
+    def data(self, value: Any) -> Any:
         if isinstance(value, str):
             return self.text(value)
         if isinstance(value, dict):
@@ -61,12 +66,12 @@ class SecretRedaction:
             return [self.data(member) for member in value]
         return value
 
-    def captured(self, value):
+    def captured(self, value: bytes) -> bytes:
         return self.text(value.decode("utf-8", errors="replace")).encode("utf-8") if self else value
 
 
 @contextmanager
-def request_transport(folder, request, retained_path, redaction):
+def request_transport(folder: Path, request: Any, retained_path: Path, redaction: SecretRedaction) -> Iterator[Path]:
     if not redaction:
         yield retained_path
         return
@@ -111,8 +116,16 @@ def _public_response(value, redaction, changed):
         return [_public_response(item, redaction, changed) for item in value]
     return redaction.data(value)
 
-def run_bounded(arguments, *, timeout, limit, env=None, stop_on_stdout_limit=False,
-                new_process_group=True, cancel_event=None):
+def run_bounded(
+    arguments: list[str],
+    *,
+    timeout: float,
+    limit: int,
+    env: Mapping[str, str] | None = None,
+    stop_on_stdout_limit: bool = False,
+    new_process_group: bool = True,
+    cancel_event: threading.Event | None = None,
+) -> dict[str, Any]:
     """Bound process time and capture, with optional caller cancellation."""
     if not math.isfinite(timeout) or timeout <= 0 or type(limit) is not int or limit <= 0:
         raise ValueError("Native timeout and capture limit must be positive")
@@ -274,7 +287,7 @@ class NativeTools:
         self.capture_bytes = capture_bytes
         self.redaction = SecretRedaction(secret_values)
 
-    def invoke(self, action, request):
+    def invoke(self, action: str, request: Mapping[str, Any]) -> dict[str, Any]:
         folder = Path(tempfile.mkdtemp(prefix=action + "-", dir=self.output))
         request_path = folder / "request.json"
         request_ref = write_json(request_path, self.redaction.data(request) if self.redaction else request)

@@ -1,6 +1,9 @@
 """Relationship semantics and checked access to catalog versions."""
 
+from __future__ import annotations
+
 import base64
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_FLOOR, Context, Decimal, InvalidOperation
@@ -19,7 +22,7 @@ import re
 import secrets
 import ssl
 import stat
-from typing import Any
+from typing import Any, TYPE_CHECKING
 from urllib.parse import unquote, urlsplit
 
 from . import __version__
@@ -27,6 +30,10 @@ from .documents import (
     DEFAULT_LIMITS, DocumentError, ResourceLimit, json_dumps, parse_json,
     read_json, resolve_path, schema_validator, validate_document,
 )
+
+if TYPE_CHECKING:
+    from .adapters.docspec import DocSpecAdapter
+    from .catalog_delivery import CatalogArtifacts
 
 DEFAULT_HTTP_USER_AGENT = f"data-design-kit/{__version__}"
 
@@ -81,7 +88,7 @@ def project_record_by_field_paths(record: dict[str, Any], paths: list[list[dict[
     return {} if projected is _MISSING else projected
 
 
-def field_at(schema, path):
+def field_at(schema: dict[str, Any], path: Iterable[Mapping[str, Any]]) -> dict[str, Any] | None:
     field = schema
     for segment in path:
         if "each" in segment:
@@ -96,7 +103,7 @@ def field_at(schema, path):
     return field
 
 
-def row_identity_paths(schema):
+def row_identity_paths(schema: dict[str, Any]) -> list[list[dict[str, Any]]] | None:
     """Read the one ordered ODCS row identity for catalog and data-check owners."""
     declared = [item for item in schema.get("customProperties", ())
                 if item.get("vendor") == "ddk" and item.get("property") == "rowIdentity"]
@@ -113,7 +120,7 @@ def row_identity_paths(schema):
     return paths
 
 
-def row_identity_names(schema):
+def row_identity_names(schema: dict[str, Any]) -> list[str] | None:
     """The object's ordered row identity: its DDK rowIdentity annotation, else its ODCS primaryKey properties."""
     paths = row_identity_paths(schema)
     if paths is not None:
@@ -127,7 +134,7 @@ def row_identity_names(schema):
     return [field["name"] for field in sorted(primary, key=lambda field: field.get("primaryKeyPosition", -1))]
 
 
-def is_binary_field(field):
+def is_binary_field(field: dict[str, Any]) -> bool:
     physical = (field.get("physicalType") or "").strip().lower()
     if physical.endswith("[]") or field.get("logicalType") == "array" or field.get("items") is not None:
         return False
@@ -136,7 +143,7 @@ def is_binary_field(field):
     ))
 
 
-def decode_exact_binary(value):
+def decode_exact_binary(value: dict[str, Any]) -> bytes:
     if (not isinstance(value, dict) or set(value) != {"type", "encoding", "value"}
             or value["type"] != "binary" or value["encoding"] != "base64"
             or not isinstance(value["value"], str)):
@@ -147,7 +154,7 @@ def decode_exact_binary(value):
     return decoded
 
 
-def field_type(field):
+def field_type(field: dict[str, Any]) -> str | None:
     """The initial equality profile recognizes only native bytes and supported logical scalars."""
     logical = field.get("logicalType")
     physical = field.get("physicalType", "").lower()
@@ -165,7 +172,12 @@ def field_type(field):
     return None
 
 
-def compare_equal(source_key, target_key, types, nulls):
+def compare_equal(
+    source_key: Sequence[Any],
+    target_key: Sequence[Any],
+    types: Sequence[str],
+    nulls: str,
+) -> dict[str, Any]:
     """Compare one ordered key pair under the shared exact equality rule."""
     if not types or len(source_key) != len(target_key) or len(source_key) != len(types):
         raise CatalogError("CATALOG-KEY-INCOMPLETE", "Both keys must supply every ordered component.")
@@ -183,7 +195,7 @@ def compare_equal(source_key, target_key, types, nulls):
     return {"status": "passed", "matched": tuple(source_key) == tuple(target_key)}
 
 
-def endpoint_when_predicates(when):
+def endpoint_when_predicates(when: dict[str, Any] | None) -> tuple[dict[str, Any], ...]:
     """Normalize an endpoint ``when`` discriminator to a tuple of ``{"field", "equals"}`` clauses."""
     if not when:
         return ()
@@ -197,7 +209,7 @@ def endpoint_when_predicates(when):
     return ()
 
 
-def endpoint_matches_row(endpoint, row):
+def endpoint_matches_row(endpoint: dict[str, Any], row: dict[str, Any]) -> bool:
     """Return True when *row* satisfies an endpoint's optional ``when`` discriminator."""
     when = endpoint.get("when") if isinstance(endpoint, dict) else None
     clauses = endpoint_when_predicates(when)
@@ -238,7 +250,12 @@ def _same_value(value, expected):
         return False
 
 
-def relationship_keys(row, paths, *, when=None):
+def relationship_keys(
+    row: dict[str, Any],
+    paths: dict[str, Any] | list[list[Any]],
+    *,
+    when: dict[str, Any] | None = None,
+) -> list[tuple[Any, ...]]:
     """Return keys with list positions so components from separate occurrences remain distinguishable."""
     if isinstance(paths, dict):
         if when is None:
@@ -275,7 +292,13 @@ def relationship_keys(row, paths, *, when=None):
     return keys
 
 
-def match_relationship_rows(relationship, source_rows, target_rows, *, types=None):
+def match_relationship_rows(
+    relationship: dict[str, Any],
+    source_rows: list[dict[str, Any]],
+    target_rows: list[dict[str, Any]],
+    *,
+    types: Sequence[str] | None = None,
+) -> list[dict[str, Any]]:
     """Match *source_rows* to *target_rows* under ``relationship``, honoring ``when`` on source and target."""
     source = relationship["source"]
     target = relationship["target"]
@@ -398,7 +421,15 @@ def _version_binding(catalog, aliases, *, release=None, selection=None, versions
     return deepcopy(result)
 
 
-def resolve_relationship(catalog, relationship_id, *, release=None, selection=None, versions=None, peer_catalogs=None):
+def resolve_relationship(
+    catalog: dict[str, Any],
+    relationship_id: str,
+    *,
+    release: str | None = None,
+    selection: dict[str, Any] | None = None,
+    versions: dict[str, str] | None = None,
+    peer_catalogs: Mapping[str, CatalogArtifacts | Path | str] | None = None,
+) -> dict[str, Any]:
     relationship = _record(catalog["relationships"], relationship_id, "relationship")
     if "external" in relationship["target"] or relationship["scope"] == "declared":
         raise CatalogError("CATALOG-BINDING-UNRESOLVED", "This relationship needs a project-specific scope resolver.",
@@ -414,8 +445,16 @@ def resolve_relationship(catalog, relationship_id, *, release=None, selection=No
                             peer_catalogs=peer_catalogs)
 
 
-def resolve_query(catalog, recipe_id, *, release=None, selection=None, versions=None, parameters=None,
-                  peer_catalogs=None):
+def resolve_query(
+    catalog: dict[str, Any],
+    recipe_id: str,
+    *,
+    release: str | None = None,
+    selection: dict[str, Any] | None = None,
+    versions: dict[str, str] | None = None,
+    parameters: dict[str, Any] | None = None,
+    peer_catalogs: Mapping[str, CatalogArtifacts | Path | str] | None = None,
+) -> dict[str, Any]:
     recipe = _record(catalog["recipes"], recipe_id, "query recipe")
     parameters = {} if parameters is None else parameters
     errors = list(schema_validator(recipe["parameters"]).iter_errors(parameters))
@@ -434,7 +473,12 @@ def resolve_query(catalog, recipe_id, *, release=None, selection=None, versions=
             **({"parameterOrder": list(recipe["parameterOrder"])} if "parameterOrder" in recipe else {}), **binding}
 
 
-def run_checked_query(catalog_path, recipe_id, reader, **binding_args):
+def run_checked_query(
+    catalog_path: CatalogArtifacts | Path | str,
+    recipe_id: str,
+    reader: Callable[..., Any],
+    **binding_args: Any,
+) -> dict[str, Any]:
     """Use a path or one externally pinned CatalogArtifacts capture for the read."""
     from .catalog_delivery import CatalogArtifacts
 
@@ -528,7 +572,7 @@ def _canonical_scope_bytes(scope: dict) -> bytes:
     return json_dumps(scope, sort_keys=True).encode("utf-8")
 
 
-def bind_continuation_cursor(scope: dict, *, offset: int, last_key=None, secret: bytes | None = None) -> str:
+def bind_continuation_cursor(scope: dict, *, offset: int, last_key: Any = None, secret: bytes | None = None) -> str:
     """Create an HMAC-bound continuation token tied to exact query/read scope."""
     key = secret or _SHARED_CURSOR_SECRET
     payload = {
@@ -1306,7 +1350,7 @@ def _normalize_arrow_table_rows(table):
     return rows
 
 
-def resolve_catalog_dataset(catalog, dataset_ref):
+def resolve_catalog_dataset(catalog: dict[str, Any], dataset_ref: str) -> dict[str, Any]:
     """Resolve a dataset record by exact catalog ``id`` or human-friendly ``alias``."""
     if not isinstance(dataset_ref, str) or not dataset_ref.strip():
         raise CatalogError("CATALOG-BINDING-MISMATCH", "Dataset identifier or alias is required")
@@ -1323,7 +1367,11 @@ def resolve_catalog_dataset(catalog, dataset_ref):
     raise CatalogError("CATALOG-BINDING-MISMATCH", f"Unknown dataset {dataset_ref!r}")
 
 
-def resolve_active_dataset_version(catalog, dataset_alias, version_id=None):
+def resolve_active_dataset_version(
+    catalog: dict[str, Any],
+    dataset_alias: str,
+    version_id: str | None = None,
+) -> dict[str, Any]:
     """Resolve explicit ``version_id`` or auto-select from the active selection / sole release / sole version."""
     all_versions = [v for v in catalog.get("versions", ()) if isinstance(v, dict)]
     versions_by_id = {v["id"]: v for v in all_versions if "id" in v}
@@ -1371,7 +1419,14 @@ def resolve_active_dataset_version(catalog, dataset_alias, version_id=None):
     )
 
 
-def serve_catalog_browse(directory, *, expected_lock_sha256, audience=None, dataset=None, query=None):
+def serve_catalog_browse(
+    directory: Path | str,
+    *,
+    expected_lock_sha256: str,
+    audience: str | None = None,
+    dataset: str | None = None,
+    query: str | None = None,
+) -> dict[str, Any]:
     """Browse datasets, disclosed definitions/columns, versions, representations and recipes."""
     from .catalog_delivery import load_catalog_artifacts
     from .catalog_query import disclosed_dataset_columns
@@ -2099,12 +2154,30 @@ def _read_parquet_representation(sources, *, requested_cols, norm_filters, norm_
     return "ok", page_rows, proj_cols, total_matched, telemetry
 
 
-def serve_catalog_read(directory, *, expected_lock_sha256, dataset_id=None, dataset=None,
-                       version_id=None, representation_id=None,
-                       columns=None, filters=None, sort=None, limit=25, offset=0, cursor=None,
-                       point_lookup=False, cursor_secret=None, audience=None, permitted_roots=(),
-                       max_requests=64, max_bytes_fetched=16 << 20, timeout=15.0,
-                       allow_insecure_http=False, link=None):
+def serve_catalog_read(
+    directory: Path | str,
+    *,
+    expected_lock_sha256: str,
+    dataset_id: str | None = None,
+    dataset: str | None = None,
+    version_id: str | None = None,
+    representation_id: str | None = None,
+    columns: list[str] | None = None,
+    filters: list[dict[str, Any]] | None = None,
+    sort: list[dict[str, Any]] | None = None,
+    limit: int = 25,
+    offset: int = 0,
+    cursor: str | None = None,
+    point_lookup: bool = False,
+    cursor_secret: bytes | None = None,
+    audience: str | None = None,
+    permitted_roots: Iterable[Path | str] = (),
+    max_requests: int = 64,
+    max_bytes_fetched: int = 16 << 20,
+    timeout: float = 15.0,
+    allow_insecure_http: bool = False,
+    link: list[str] | None = None,
+) -> dict[str, Any]:
     """Bounded shared read / compound-key remote lookup / typed filtering / deterministic paging.
 
     ``link`` names the followed relationship a cursor belongs to, so it cannot continue another one.
@@ -2257,10 +2330,23 @@ def serve_catalog_read(directory, *, expected_lock_sha256, dataset_id=None, data
     }
 
 
-def follow_catalog_relationship(directory, *, expected_lock_sha256, relationship_id, source_row,
-                                target_version_id=None, target_representation_id=None,
-                                columns=None, limit=25, audience=None, permitted_roots=(),
-                                allow_insecure_http=False, peer_catalogs=None, cursor=None, cursor_secret=None):
+def follow_catalog_relationship(
+    directory: Path | str,
+    *,
+    expected_lock_sha256: str,
+    relationship_id: str,
+    source_row: dict[str, Any],
+    target_version_id: str | None = None,
+    target_representation_id: str | None = None,
+    columns: list[str] | None = None,
+    limit: int = 25,
+    audience: str | None = None,
+    permitted_roots: Iterable[Path | str] = (),
+    allow_insecure_http: bool = False,
+    peer_catalogs: Mapping[str, CatalogArtifacts | Path | str] | None = None,
+    cursor: str | None = None,
+    cursor_secret: bytes | None = None,
+) -> dict[str, Any]:
     """Follow a declared catalog relationship from ``source_row``, honoring ``when`` discriminators and peers.
 
     To continue, pass the ``nextCursor`` of the last page with the same row and arguments.
@@ -2387,11 +2473,26 @@ def _resolve_bindings_or_aliases(catalog, raw_bindings):
     return resolved
 
 
-def serve_catalog_query(directory, *, expected_lock_sha256, adapter, scratch, permitted_roots,
-                        sql=None, recipe_id=None, bindings=None, parameters=None,
-                        columns_by_binding=None, limit=100, audience=None,
-                        admitted_version=False, explain=False, max_input_bytes=4 << 30,
-                        max_members=128, peer_catalogs=None):
+def serve_catalog_query(
+    directory: Path | str,
+    *,
+    expected_lock_sha256: str,
+    adapter: DocSpecAdapter,
+    scratch: Path | str,
+    permitted_roots: Iterable[Path | str],
+    sql: str | None = None,
+    recipe_id: str | None = None,
+    bindings: dict[str, Any] | None = None,
+    parameters: dict[str, Any] | None = None,
+    columns_by_binding: dict[str, Any] | None = None,
+    limit: int = 100,
+    audience: str | None = None,
+    admitted_version: bool = False,
+    explain: bool = False,
+    max_input_bytes: int = 4 << 30,
+    max_members: int = 128,
+    peer_catalogs: Mapping[str, CatalogArtifacts | Path | str] | None = None,
+) -> dict[str, Any]:
     """Unified shared query handler for both prepared recipes and bounded read-only SELECT/WITH SQL."""
     from .catalog_delivery import CatalogArtifacts, load_catalog_artifacts
     from .catalog_query import execute_catalog_sql

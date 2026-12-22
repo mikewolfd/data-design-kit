@@ -4,10 +4,14 @@ The native job remains complete even when the catalog includes fewer datasets.
 Every input and output outside that catalog scope has an explicit disposition.
 """
 
+from __future__ import annotations
+
 import base64
+from collections.abc import Callable
 from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
+from typing import Any, TYPE_CHECKING
 
 from .catalog_access import CatalogError, field_at, row_identity_paths
 from .arrow_observation import MANAGED_SCHEMA_PROFILES
@@ -19,6 +23,11 @@ from .documents import json_dumps
 from .catalog_native_rules import (
     read_native_rule_pin, rule_context, select_native_rule_profile, verify_native_rule_artifact,
 )
+
+if TYPE_CHECKING:
+    from .catalog import CatalogResult
+    from .catalog_metadata import LocalMetadata
+    from .catalog_native_rules import NativeRuleProfile
 
 DEFINITION_SCHEME = "urn:ddk:managed-production:sha256"
 NATIVE_TABLE_CATALOG_SCHEME = "urn:ddk:catalog:docspec-native-table:1"
@@ -45,8 +54,16 @@ def _definition_identity(production, datasets, schemas, sources, entry, schema_p
     return f"{DEFINITION_SCHEME}:{sha256(json_dumps(binding).encode()).hexdigest()}"
 
 
-def managed_job_definition(catalog_result, *, production, inputs, outputs, out_of_catalog,
-                           native_rules=None, native_rule_profile=None):
+def managed_job_definition(
+    catalog_result: CatalogResult,
+    *,
+    production: str,
+    inputs: dict[str, Any],
+    outputs: dict[str, Any],
+    out_of_catalog: dict[str, Any],
+    native_rules: dict[str, Any] | None = None,
+    native_rule_profile: NativeRuleProfile | None = None,
+) -> str:
     """Bind native prepare.definition to one admitted definition capture.
 
     Source custody and resolved definitions qualify interpretation. This opaque
@@ -103,7 +120,15 @@ def _current_definition(metadata, production, entry):
     return identity, schemas
 
 
-def managed_job_metadata(*, receipt, production, inputs, outputs, out_of_catalog, native_rules=None):
+def managed_job_metadata(
+    *,
+    receipt: dict[str, Any],
+    production: str,
+    inputs: dict[str, Any],
+    outputs: dict[str, Any],
+    out_of_catalog: dict[str, Any],
+    native_rules: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Return explicit local metadata for the maintained catalog assembler.
 
     ``inputs`` and ``outputs`` map exact native names to registered DDK dataset
@@ -142,7 +167,12 @@ def _mapping(entry, section, names, permitted):
     return mapping
 
 
-def managed_execution(metadata, entry, *, witness_reader=None):
+def managed_execution(
+    metadata: LocalMetadata,
+    entry: dict[str, Any],
+    *,
+    witness_reader: Callable[..., Any] | None = None,
+) -> None:
     """Admit one managedExecutions entry using LocalMetadata's existing owners.
 
     Only metadata owner records are read. The complete native receipt keeps the
@@ -563,8 +593,14 @@ def _unresolved(metadata, result, context, observed_at, record, entry, definitio
                                                status="not_run" if status == "pending" else "unknown"))
 
 
-def managed_job_publication_inputs(receipt_or_result, *, authority=None, witness_reader=None,
-                                   expected_epoch=None, expected_selection_revision=None):
+def managed_job_publication_inputs(
+    receipt_or_result: Any,
+    *,
+    authority: dict[str, Any] | None = None,
+    witness_reader: Callable[..., Any] | None = None,
+    expected_epoch: int | None = None,
+    expected_selection_revision: int | None = None,
+) -> dict[str, Any]:
     """Extract and verify exact publication-ready pins from a completed/selected managed job."""
     if isinstance(receipt_or_result, dict) and "operationContext" in receipt_or_result and "result" in receipt_or_result:
         context = receipt_or_result["operationContext"]

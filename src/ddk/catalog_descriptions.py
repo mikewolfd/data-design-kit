@@ -8,7 +8,9 @@ context entries keep plain values without element names, links, identifiers
 or custom properties.
 """
 
+from collections.abc import Container
 from copy import deepcopy
+from typing import Any
 
 from .definitions import PINNED_STATUS_SET, PINNED_STATUSES, STATUS_DEFINITIONS, enum_values
 from .policies import ddk_annotations
@@ -25,7 +27,12 @@ ORIGINS = ("publisher", "third_party", "rule", "human", "model")
 MODEL_FIELDS = ("id", "version", "configurationSha256", "review")
 
 
-def origin_gap(dataset, *, audience="local", unknown_origins=()):
+def origin_gap(
+    dataset: dict[str, Any],
+    *,
+    audience: str | None = "local",
+    unknown_origins: Container[str] = (),
+) -> tuple[str, str] | None:
     """(code, reason) when a dataset's declared origin leaves its evidence unknown, else None."""
     if dataset.get("origin") == "derived":
         return "CATALOG-ORIGIN-DETAIL", ("Origin `derived` does not say whether a rule or a person derived the "
@@ -42,7 +49,7 @@ def origin_gap(dataset, *, audience="local", unknown_origins=()):
     return None
 
 
-def method_origins(prop):
+def method_origins(prop: dict[str, Any]) -> tuple[dict[str, str], str | None]:
     """The origin of each value a method column declares, and a failure reason when invalid (else None).
 
     A method column must declare a non-empty `enum`. Each value is an origin, or a finer method that one
@@ -97,7 +104,7 @@ def _compact(record):
     return {key: value for key, value in record.items() if value not in (None, [], {})}
 
 
-def product_facts(value):
+def product_facts(value: dict[str, Any]) -> dict[str, Any]:
     """Return the ODPS product's descriptive facts."""
     return _compact({
         "name": value.get("name"), "type": value.get("type"), "domain": value.get("domain"),
@@ -122,7 +129,7 @@ def _sla_applies(element, selected):
     return True if True in found else False
 
 
-def dataset_facts(contract, selected):
+def dataset_facts(contract: dict[str, Any], selected: dict[str, Any]) -> tuple[dict[str, Any], list[int]]:
     """Return (record fields, uninterpretable SLA indices) for one selected ODCS object."""
     default = contract.get("slaDefaultElement")
     sla, unknown = [], []
@@ -163,7 +170,7 @@ def _public_sla(entry):
     return {key: deepcopy(value) for key, value in entry.items() if key in PUBLIC_SLA}
 
 
-def public_product(product, policy):
+def public_product(product: dict[str, Any], policy: dict[str, Any]) -> None:
     if not policy["descriptions"]:
         for key in PRODUCT_TEXT:
             product.pop(key, None)
@@ -173,7 +180,7 @@ def public_product(product, policy):
             product["context"] = context
 
 
-def public_dataset(dataset, policy):
+def public_dataset(dataset: dict[str, Any], policy: dict[str, Any]) -> None:
     """Withhold free text without a descriptions grant, and structural names and links within it."""
     # A model method record names models, configurations and reviewers, and a method column names a field:
     # neither has a disclosure grant.

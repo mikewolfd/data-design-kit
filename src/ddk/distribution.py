@@ -9,6 +9,7 @@ owned installed distribution nor an archive identity and retain their code versi
 
 from importlib import metadata
 from pathlib import Path
+from typing import Any
 import re
 from urllib.parse import urlsplit
 
@@ -40,7 +41,7 @@ def _build_record(installed):
         return {}
 
 
-def distribution_identity():
+def distribution_identity() -> dict[str, Any]:
     """Return available local records without hashing wheels or trusting env vars.
 
     Metadata for another installation, editable installs, and a shadowing source

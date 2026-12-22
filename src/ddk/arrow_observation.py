@@ -3,8 +3,12 @@
 The mapper owns representation meaning. This observer checks those type facts,
 retains independent value obligations, and never reads rows or runs a rule.
 """
+
+from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass
+from types import ModuleType
+from typing import Any
 import re
 
 from .arrow_mapping import DECLARATION_PROFILE, EXACT_PROFILE, MappingUnavailable, map_declaration, pyarrow_schema
@@ -23,7 +27,13 @@ class SchemaInterpretation:
     obligations: tuple
 
 
-def observe_declaration(schema, declaration, pa, *, profile=DECLARATION_PROFILE):
+def observe_declaration(
+    schema: Any,
+    declaration: dict[str, Any],
+    pa: ModuleType,
+    *,
+    profile: str = DECLARATION_PROFILE,
+) -> SchemaInterpretation:
     """Interpret canonical v2 types once, without converting observed values."""
     findings, fields, obligations = [], [], []
     reason = "Authored values require their own exact evidence; Arrow metadata does not evaluate them."

@@ -1,11 +1,18 @@
 """Bind released adapter claims to declarations captured with the tested source."""
 
+from __future__ import annotations
+
 from copy import deepcopy
+from pathlib import Path
+from typing import Any, TYPE_CHECKING
 import re
 
 from .documents import DocumentError, ResourceLimit, read_json, validate_document
 from .evidence_locations import evidence_path
 from .interfaces import json_equal
+
+if TYPE_CHECKING:
+    from .evidence_locations import EvidenceDirectory
 
 
 def _document(reference, root):
@@ -30,7 +37,10 @@ def _support(manifest):
     return result
 
 
-def admit_release_capabilities(evidence, root):
+def admit_release_capabilities(
+    evidence: dict[str, Any],
+    root: EvidenceDirectory | Path,
+) -> tuple[list[dict[str, Any]], list[str]]:
     """Return exact qualified manifest identities, or errors that block release.
 
     The caller admits runner outcomes separately. This checks that capability

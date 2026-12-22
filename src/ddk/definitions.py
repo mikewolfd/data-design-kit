@@ -1,12 +1,19 @@
 """Bounded local ODCS definition resolution with source-level provenance."""
 
+from __future__ import annotations
+
+from collections.abc import Iterable
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, TYPE_CHECKING
 from urllib.parse import unquote, urlsplit
 
 from .documents import DocumentError, ResourceLimit, json_pointer, parse_json, resolve_path, validate_document
 from .results import location
+
+if TYPE_CHECKING:
+    from .documents import Document
 
 # Local interpretation of the Data Contract CLI 34b12923 behavior. DDK owns
 # path admission, strict JSON, exact values, resolution bounds and provenance.
@@ -27,7 +34,7 @@ STATUS_DEFINITIONS = {
 }
 
 
-def remote_reference(reference):
+def remote_reference(reference: str) -> bool:
     """True when Data Contract CLI would fetch the link rather than read a local file."""
     try:
         url = urlsplit(reference)
@@ -37,13 +44,17 @@ def remote_reference(reference):
         not url.fragment and Path(url.path).suffix.lower() not in LOCAL_SUFFIXES)
 
 
-def inline_references(document):
+def inline_references(document: Document) -> bool:
     """A document opts its remote links into resolution, like Data Contract CLI's --inline-references."""
     return any(entry.get("vendor") == "ddk" and entry.get("property") == "inlineReferences" and entry.get("value") is True
                for entry in document.value.get("customProperties", ()))
 
 
-def select_named(values, wanted, code="REF-DATASET"):
+def select_named(
+    values: Iterable[dict[str, Any]],
+    wanted: str,
+    code: str = "REF-DATASET",
+) -> tuple[int, dict[str, Any]]:
     matches = [(index, value) for index, value in enumerate(values) if value.get("id") == wanted]
     if not matches:
         matches = [(index, value) for index, value in enumerate(values) if value.get("name") == wanted]
@@ -54,7 +65,7 @@ def select_named(values, wanted, code="REF-DATASET"):
     return matches[0]
 
 
-def fragment_property(document, fragment):
+def fragment_property(document: dict[str, Any], fragment: str) -> tuple[dict[str, Any], tuple[str | int, ...]]:
     """Resolve the upstream named fragment to its original JSON Pointer."""
     parts = [unquote(part) for part in fragment.split("/") if part]
     if len(parts) < 4 or parts[0] != "schema":
@@ -77,7 +88,10 @@ def fragment_property(document, fragment):
     return node, pointer
 
 
-def duplicate_properties(properties, pointer):
+def duplicate_properties(
+    properties: Iterable[dict[str, Any]],
+    pointer: tuple[str | int, ...],
+) -> list[tuple[str, str, tuple[str | int, ...]]]:
     """Find ambiguous names and IDs within each interpreted property list."""
     diagnostics = []
     ids = set()
@@ -99,7 +113,7 @@ def duplicate_properties(properties, pointer):
     return diagnostics
 
 
-def enum_values(prop):
+def enum_values(prop: dict[str, Any]) -> list[Any] | None:
     if prop.get("enum"):
         return [entry["value"] for entry in prop["enum"] if entry["value"] is not None]
     legacy = (prop.get("logicalTypeOptions") or {}).get("enum")
@@ -133,7 +147,7 @@ class DefinitionSource:
     pointer: str
     fragment: str = ""
 
-    def record(self):
+    def record(self) -> dict[str, Any]:
         return {"path": str(self.path), "sha256": self.sha256, "pointer": self.pointer,
                 **({"fragment": self.fragment} if self.fragment else {})}
 
@@ -156,7 +170,13 @@ class DefinitionResolver:
         self.max_depth = max_depth
         self.cache = {}
 
-    def resolve(self, prop, document, parts, active=()):
+    def resolve(
+        self,
+        prop: dict[str, Any],
+        document: Document,
+        parts: tuple[str | int, ...],
+        active: tuple[tuple[Path, str], ...] = (),
+    ) -> EffectiveProperty:
         """Resolve one property. Relative sources retain their declaring file."""
         source = (document.path, json_pointer(parts))
         if source in active:

@@ -12,6 +12,7 @@ import re
 import shutil
 from tempfile import TemporaryDirectory
 from threading import Lock
+from typing import Any
 import time
 from urllib.parse import unquote, urlsplit
 
@@ -524,15 +525,15 @@ def _reuse_link(iri, edge, fp, prior_state):
 
 
 def probe_records(
-    graph,
-    profile,
-    files,
+    graph: dict[str, Any],
+    profile: dict[str, Any],
+    files: Any,
     *,
-    prior_checks=None,
-    old_graph=None,
-    prior_release_id=None,
-    federation_id=None,
-):
+    prior_checks: dict[str, Any] | None = None,
+    old_graph: dict[str, Any] | None = None,
+    prior_release_id: str | None = None,
+    federation_id: str | None = None,
+) -> dict[str, Any]:
     """Check federation and cross-catalog edges, plus both independently seeded example directions."""
     nodes = graph["nodes"]
     edges = {e["id"]: e for e in graph["edges"]}

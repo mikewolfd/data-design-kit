@@ -2,6 +2,18 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 22, 2026 types for older Python code
+
+Adds argument and result types to the 369 older public functions counted for rule C18 of the [code standard](standards/code.md), so its baseline is now empty. Types come from recorded calls in the test suite and from reading the code. Python 3.13 on Linux, without a DocSpec program.
+
+| Check | Result |
+| --- | --- |
+| Syntax trees of every changed source file, with types and typing imports removed | Identical before and after, so behavior is unchanged |
+| `tests/test_code_standard.py` and `tests/test_code_standard_proposed.py` | 50 passed |
+| Whole Python suite | The same 71 tests fail or cannot start as before the change, because no DocSpec program is present; no other failure |
+| `mypy --check-untyped-defs src/ddk` (not a project check) | 531 findings, against 358 before. Wrong annotations it exposed were corrected; the remaining new ones were not each investigated |
+| Tests that run DocSpec | `not_run` here; continuous integration runs them |
+
 ## December 22, 2026 checks for the proposed code rules
 
 Adds checks for the proposed rules C18, C19 and the `any` part of C26 in the [code standard](standards/code.md). Older code is counted in baseline files, not changed: 369 public functions without full types, 251 plain `ValueError`s in 98 places, and 213 uses of `any` in 30 files. Python 3.13 and Node 22 on Linux.

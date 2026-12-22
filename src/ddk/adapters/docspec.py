@@ -11,8 +11,10 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import threading
 from uuid import uuid4
 from time import monotonic
+from typing import Any
 
 from ddk.adapters.native import SecretRedaction, file_sha256, request_transport, run_bounded, write_json
 from ddk.adapters.docspec_schema import (
@@ -91,11 +93,17 @@ class DocSpecAdapter:
             self.tool["commit"] = source_commit
         self._executable_stat = _binary_identity(self.executable)
 
-    def prepare(self, request):
+    def prepare(self, request: Mapping[str, Any]) -> dict[str, Any]:
         """Infer a schema and optionally produce Substrait bytes without input rows."""
         return self._invoke("job-plan", request)
 
-    def inspect_version(self, workspace, version, *, cancel_event=None):
+    def inspect_version(
+        self,
+        workspace: Path | str,
+        version: dict[str, Any],
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
         """Admit one exact protected source schema without a calculation or export.
 
         The maintained native job input path checks the unchanged VersionRef,
@@ -112,7 +120,7 @@ class DocSpecAdapter:
             "steps": [], "outputs": [], "queries": [],
         }, cancel_event=cancel_event)
 
-    def prepare_job(self, request):
+    def prepare_job(self, request: Mapping[str, Any]) -> dict[str, Any]:
         """Prepare an exact complete JobSpec through the native schema-only profile.
 
         The native result retains inferred schemas and explicit not-run input
@@ -120,7 +128,15 @@ class DocSpecAdapter:
         """
         return self._invoke("prepare-job", request)
 
-    def execute(self, request, *, input_digests=None, semantic_profile=None, cancel_event=None, spec_path=None):
+    def execute(
+        self,
+        request: Mapping[str, Any],
+        *,
+        input_digests: Mapping[str, str] | None = None,
+        semantic_profile: str | None = None,
+        cancel_event: threading.Event | None = None,
+        spec_path: Path | str | None = None,
+    ) -> dict[str, Any]:
         """Run a bounded job and preserve exact source and partial output identities.
 
         Flat Parquet directories require a named job. Pin their native inventory
@@ -130,7 +146,15 @@ class DocSpecAdapter:
         return self._invoke("job", request, input_digests=input_digests, semantic_profile=semantic_profile,
                             cancel_event=cancel_event, spec_path=spec_path)
 
-    def managed(self, workspace, request, *, prior=None, backend="local-iceberg", cancel_event=None):
+    def managed(
+        self,
+        workspace: Path | str,
+        request: Mapping[str, Any],
+        *,
+        prior: dict[str, Any] | None = None,
+        backend: str = "local-iceberg",
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
         """Submit or reconcile the original local managed Build or Update."""
         if self.redaction:
             raise ValueError("Managed reconciliation requires its original native request")
@@ -147,8 +171,16 @@ class DocSpecAdapter:
             operation_context=operation_context, prior=previous_operation, refusal=refusal, cancel_event=cancel_event,
         )
 
-    def managed_job(self, workspace, request, *, prior=None, backend="local", snapshot_source=None,
-                    cancel_event=None):
+    def managed_job(
+        self,
+        workspace: Path | str,
+        request: Mapping[str, Any],
+        *,
+        prior: dict[str, Any] | None = None,
+        backend: str = "local",
+        snapshot_source: Path | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
         """Call the explicit retained whole-job protocol with its original identity.
 
         Native phases, prerequisite admission, evidence acceptance and selection
@@ -179,7 +211,15 @@ class DocSpecAdapter:
             refusal=refusal, cancel_event=cancel_event,
         )
 
-    def publication_intent(self, workspace, request, *, prior=None, backend="local", cancel_event=None):
+    def publication_intent(
+        self,
+        workspace: Path | str,
+        request: Mapping[str, Any],
+        *,
+        prior: dict[str, Any] | None = None,
+        backend: str = "local",
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
         """Freeze or inspect native publication metadata without external effects.
 
         Keep the private request and evidence directory for cold reconciliation.
@@ -205,8 +245,15 @@ class DocSpecAdapter:
             original_request=original, refusal=refusal, cancel_event=cancel_event,
         )
 
-    def read_job_witness(self, workspace, witness, *, verify_only=False, max_witness_bytes=None,
-                         new_process_group=None):
+    def read_job_witness(
+        self,
+        workspace: Path | str,
+        witness: Mapping[str, Any],
+        *,
+        verify_only: bool = False,
+        max_witness_bytes: int | None = None,
+        new_process_group: bool | None = None,
+    ) -> bytes | dict[str, Any]:
         """Stream or verify a native externalized JobArtifactWitness via docspec read-job-witness."""
         workspace = Path(workspace).resolve(strict=True)
         cap = max(self.metadata_bytes, 64 << 20) if max_witness_bytes is None else max_witness_bytes
@@ -263,7 +310,14 @@ class DocSpecAdapter:
         finally:
             shutil.rmtree(folder, ignore_errors=True)
 
-    def remote_publication(self, workspace, request, *, secret_env=None, cancel_event=None):
+    def remote_publication(
+        self,
+        workspace: Path | str,
+        request: Mapping[str, Any],
+        *,
+        secret_env: Mapping[str, str] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
         """Execute shared remote publication, CAS pointer swap, reconciliation, restore, or readback."""
         workspace = Path(workspace).resolve(strict=True)
         payload = deepcopy(request)
@@ -273,8 +327,14 @@ class DocSpecAdapter:
             env_overrides=env_overrides, cancel_event=cancel_event,
         )
 
-    def read_version(self, workspace, version, *, max_ipc_bytes=DEFAULT_CAPTURE_BYTES,
-                     new_process_group=None):
+    def read_version(
+        self,
+        workspace: Path | str,
+        version: dict[str, Any],
+        *,
+        max_ipc_bytes: int = DEFAULT_CAPTURE_BYTES,
+        new_process_group: bool | None = None,
+    ) -> dict[str, Any]:
         """Read protected IPC, inheriting process placement unless overridden."""
         if not isinstance(max_ipc_bytes, int) or max_ipc_bytes <= 0:
             raise ValueError("Native Arrow IPC limit must be a positive byte count")
@@ -325,7 +385,14 @@ class DocSpecAdapter:
             }
         return {"status": "succeeded", "ipc": ipc, **observed_result}
 
-    def export_nquads(self, input_path, output_path, *, column="nquad", new_process_group=None):
+    def export_nquads(
+        self,
+        input_path: Path | str,
+        output_path: Path | str,
+        *,
+        column: str = "nquad",
+        new_process_group: bool | None = None,
+    ) -> dict[str, Any]:
         """Stream a Parquet string column to an atomic N-Quads (.nq) file in native Rust."""
         input_resolved = Path(input_path).resolve(strict=True)
         output_resolved = Path(output_path).resolve()
@@ -409,7 +476,13 @@ class DocSpecAdapter:
             response["error"] = error
         return response
 
-    def inspect_dataset(self, workspace, dataset, *, work_dir=None):
+    def inspect_dataset(
+        self,
+        workspace: Path | str,
+        dataset: str,
+        *,
+        work_dir: Path | str | None = None,
+    ) -> dict[str, Any] | None:
         """Inspect retained native authority metadata for one dataset via ``docspec inspect``."""
         if _binary_identity(self.executable) != self._executable_stat:
             raise ValueError("Selected DocSpec executable changed after adapter initialization")
@@ -945,7 +1018,7 @@ def _job_request(request):
     return {**request, "inputs": inputs}, native_versions
 
 
-def native_version(workspace, reference):
+def native_version(workspace: Path | str, reference: dict[str, Any]) -> dict[str, Any]:
     """Wrap the runtime's unchanged VersionRef using the local profile."""
     return {
         "runtime": RUNTIME, "scheme": VERSION_SCHEME, "schemeVersion": "1",
@@ -981,7 +1054,7 @@ _LOGICAL_TYPES = {
 }
 
 
-def arrow_type_to_odcs(dtype):
+def arrow_type_to_odcs(dtype: Any) -> dict[str, Any] | None:
     """Recursively map a DocSpec JSON Arrow data_type to an ODCS logical shape."""
     if isinstance(dtype, str):
         if dtype in _LOGICAL_TYPES:

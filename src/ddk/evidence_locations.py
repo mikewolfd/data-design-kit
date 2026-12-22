@@ -1,5 +1,7 @@
 """Explicitly locate a copied evidence tree without changing captured records."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,11 +22,11 @@ class EvidenceDirectory:
             object.__setattr__(self, "captured_root", captured)
 
 
-def evidence_directory(root):
+def evidence_directory(root: EvidenceDirectory | Path) -> Path:
     return root.root if isinstance(root, EvidenceDirectory) else Path(root).resolve()
 
 
-def evidence_path(root, value):
+def evidence_path(root: EvidenceDirectory | Path, value: Path | str) -> Path:
     """Admit relative or exactly remapped captured paths under one directory."""
     directory = evidence_directory(root)
     path = Path(value)

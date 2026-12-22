@@ -1,6 +1,8 @@
 """Publish verified federation metadata through the same conditional storage port as catalogs."""
 
+from collections.abc import Callable
 from hashlib import sha256
+from typing import Any
 from urllib.parse import urlsplit
 
 from .catalog_access import CatalogError
@@ -39,7 +41,14 @@ def _select(storage, key, data, etag):
     _require(storage.get_bytes(key) == data, "Selected pointer readback failed")
 
 
-def publish_federation(profile, peers, *, storage: ObjectStoragePort, expected_pointer: ExpectedPointer, read_public):
+def publish_federation(
+    profile: dict[str, Any],
+    peers: dict[str, Any],
+    *,
+    storage: ObjectStoragePort,
+    expected_pointer: ExpectedPointer,
+    read_public: Callable[[str], bytes],
+) -> dict[str, Any]:
     """Publish immutable objects first. read_public(url) returns anonymous HTTPS response bytes."""
     return _publish_files(profile["id"], build_federation(profile, peers), storage=storage,
                           expected_pointer=expected_pointer, read_public=read_public)
@@ -91,8 +100,8 @@ def _publish_files(base, files, *, storage, expected_pointer, read_public, befor
     return selected
 
 
-def link_member(current_url, federation_url, *, storage: ObjectStoragePort,
-                expected_pointer: ExpectedPointer, read_public):
+def link_member(current_url: str, federation_url: str, *, storage: ObjectStoragePort,
+                expected_pointer: ExpectedPointer, read_public: Callable[[str], bytes]) -> dict[str, Any]:
     """Add discovery to a selected member only when the public federation pins its exact catalog."""
     _require(isinstance(expected_pointer, ExpectedPointer) and expected_pointer.kind == "present",
              "Expected the exact existing catalog pointer")
