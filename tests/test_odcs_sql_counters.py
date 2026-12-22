@@ -388,3 +388,98 @@ def test_compile_relationship_join_metrics_queries_builds_small_target_left_and_
         "matched_rows": 2,
         "unmatched_rows": 1,
     }
+
+
+def test_compile_odcs_quality_counters_supports_datafusion_and_duckdb_dialects():
+    df = compile_odcs_quality_counters(SCHEMA_OBJECT, "daily_revenue", query_name="counters")
+    df_explicit = compile_odcs_quality_counters(
+        SCHEMA_OBJECT, "daily_revenue", query_name="counters", dialect="datafusion"
+    )
+    assert df == df_explicit
+    assert df["dialect"] == "datafusion"
+
+    # DataFusion dialect SQL stays unchanged (regexp_like + array_distinct)
+    df_agg_sql = next(q["sql"] for q in df["queries"] if q["name"] == "counters")
+    assert "regexp_like(" in df_agg_sql
+    assert "array_distinct(" in df_agg_sql
+    assert "regexp_matches(" not in df_agg_sql
+    assert "list_distinct(" not in df_agg_sql
+
+    # Property quality[].pattern also switches between regexp_like and regexp_matches
+    prop_pat_schema = {
+        "name": "codes",
+        "properties": [
+            {
+                "name": "code",
+                "logicalType": "string",
+                "quality": [
+                    {"id": "prop-pat", "pattern": "^C[0-9]+$", "mustBe": 0},
+                ],
+            }
+        ],
+    }
+    df_prop = compile_odcs_quality_counters(prop_pat_schema, "codes", query_name="q", dialect="datafusion")
+    dk_prop = compile_odcs_quality_counters(prop_pat_schema, "codes", query_name="q", dialect="duckdb")
+    assert "regexp_like(" in df_prop["queries"][0]["sql"]
+    assert "regexp_matches(" in dk_prop["queries"][0]["sql"]
+
+    dk = compile_odcs_quality_counters(
+        SCHEMA_OBJECT, "daily_revenue", query_name="counters", table_schema=None, dialect="duckdb"
+    )
+    assert dk["dialect"] == "duckdb"
+    assert dk["tableSchema"] is None
+    dk_agg_sql = next(q["sql"] for q in dk["queries"] if q["name"] == "counters")
+    assert "regexp_matches(" in dk_agg_sql
+    assert "list_distinct(" in dk_agg_sql
+    assert "character_length(" in dk_agg_sql
+    assert "array_length(" in dk_agg_sql
+    assert "regexp_like(" not in dk_agg_sql
+    assert "array_distinct(" not in dk_agg_sql
+
+    for bad_dialect in ("postgres", "sqlite", "DUCKDB", "", None, 123, True):
+        with pytest.raises(ValueError, match="Unsupported SQL dialect"):
+            compile_odcs_quality_counters(SCHEMA_OBJECT, "daily_revenue", dialect=bad_dialect)
+
+
+def test_compile_relationship_join_metrics_queries_supports_datafusion_and_duckdb_dialects():
+    catalog = {
+        "datasets": [
+            {"alias": "orders", "id": "urn:ex:dataset:orders"},
+            {"alias": "customers", "id": "urn:ex:dataset:customers"},
+        ],
+        "relationships": [
+            {
+                "id": "urn:ex:relationship:order-customer",
+                "match": "equal",
+                "nulls": "skip",
+                "source": {
+                    "dataset": "orders",
+                    "paths": [[{"field": "customer_id"}]],
+                    "when": {"field": "status", "equals": "active"},
+                },
+                "target": {
+                    "dataset": "customers",
+                    "paths": [[{"field": "customer_id"}]],
+                    "when": {"field": "verified", "equals": True},
+                },
+            }
+        ],
+    }
+    df_default = compile_relationship_join_metrics_queries(catalog, table_schema=None)
+    df_explicit = compile_relationship_join_metrics_queries(
+        catalog, table_schema=None, dialect="datafusion"
+    )
+    assert df_default == df_explicit
+    assert df_default["dialect"] == "datafusion"
+    assert "RIGHT ANTI JOIN" in df_default["queries"][0]["sql"]
+
+    dk = compile_relationship_join_metrics_queries(catalog, table_schema=None, dialect="duckdb")
+    assert dk["dialect"] == "duckdb"
+    dk_sql = dk["queries"][0]["sql"]
+    assert "RIGHT ANTI JOIN" not in dk_sql
+    assert ") AS _src ANTI JOIN (" in dk_sql
+    assert ") AS _tgt ON " in dk_sql
+
+    for bad_dialect in ("postgres", "spark", "", None, False):
+        with pytest.raises(ValueError, match="Unsupported SQL dialect"):
+            compile_relationship_join_metrics_queries(catalog, dialect=bad_dialect)

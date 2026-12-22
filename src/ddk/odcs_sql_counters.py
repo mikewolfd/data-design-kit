@@ -2,9 +2,21 @@
 
 from hashlib import sha256
 import re
+from typing import Any, Literal
 
 from .catalog_access import CatalogError
 from .documents import json_dumps
+
+_SUPPORTED_SQL_DIALECTS = frozenset({"datafusion", "duckdb"})
+
+
+def _validate_dialect(dialect: Any) -> Literal["datafusion", "duckdb"]:
+    """Validate that *dialect* is an explicitly supported SQL compiler target."""
+    if type(dialect) is not str or dialect not in _SUPPORTED_SQL_DIALECTS:
+        raise ValueError(
+            f"Unsupported SQL dialect {dialect!r} (expected 'datafusion' or 'duckdb')."
+        )
+    return dialect  # type: ignore[return-value]
 
 
 def quote_sql_ident(name):
@@ -76,12 +88,23 @@ def _is_number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def compile_odcs_quality_counters(schema_obj, table_name, *, query_name=None, table_schema="outputs"):
-    """Lower standard ODCS 3.x quality rules on an object/properties into DocSpec SQL zero-counters.
+def compile_odcs_quality_counters(
+    schema_obj,
+    table_name,
+    *,
+    query_name=None,
+    table_schema="outputs",
+    dialect: Literal["datafusion", "duckdb"] = "datafusion",
+):
+    """Lower standard ODCS 3.x quality rules on an object/properties into SQL zero-counters.
 
     Every uniqueness check lowers to a spill-capable ``GROUP BY ... HAVING COUNT(*) > 1`` subquery
     rather than ``COUNT(DISTINCT ...)`` so datasets with multiple unique columns never trigger
-    multi-distinct planner failures or unbounded in-memory hash sets in DataFusion.
+    multi-distinct planner failures or unbounded in-memory hash sets.
+
+    Supported dialects:
+      - ``"datafusion"`` (default): emits DocSpec DataFusion SQL (``regexp_like``, ``array_distinct``).
+      - ``"duckdb"``: emits native DuckDB SQL (``regexp_matches``, ``list_distinct``).
 
     By default ``table_schema="outputs"`` targets the exported ``outputs.<table_name>`` relation
     registered by ``docspec`` after Parquet materialization. Pass ``table_schema=None`` only when
@@ -90,14 +113,19 @@ def compile_odcs_quality_counters(schema_obj, table_name, *, query_name=None, ta
     Returns a dictionary containing:
       - ``table``: target table/view name in the JobSpec
       - ``tableSchema``: target SQL schema (``"outputs"`` or ``None``)
+      - ``dialect``: target SQL dialect (``"datafusion"`` or ``"duckdb"``)
       - ``rules``: ordered list of compiled rule descriptors
-      - ``queries``: ordered list of ``{"name": ..., "sql": ...}`` DocSpec query objects
+      - ``queries``: ordered list of ``{"name": ..., "sql": ...}`` query objects
       - ``unmapped``: list of ODCS rules outside the zero-counter SQL profile
     """
+    dialect = _validate_dialect(dialect)
     if not isinstance(schema_obj, dict):
         raise ValueError("Expected an ODCS schema object dictionary.")
     if not isinstance(table_name, str) or not table_name.strip():
         raise ValueError("Expected a non-empty SQL table/view name.")
+
+    regex_fn = "regexp_matches" if dialect == "duckdb" else "regexp_like"
+    array_distinct_fn = "list_distinct" if dialect == "duckdb" else "array_distinct"
 
     quoted_table = _format_table_ref(table_name, table_schema)
     table_slug = _safe_query_suffix(table_name)
@@ -236,7 +264,7 @@ def compile_odcs_quality_counters(schema_obj, table_name, *, query_name=None, ta
             add_scalar_counter(
                 f"{prop_name}:pattern",
                 "pattern",
-                f"COUNT(CASE WHEN {col} IS NOT NULL AND NOT regexp_like({col}, {pat_lit}) THEN 1 END)",
+                f"COUNT(CASE WHEN {col} IS NOT NULL AND NOT {regex_fn}({col}, {pat_lit}) THEN 1 END)",
                 f"Property {prop_name!r} must match regex {pattern!r}.",
             )
 
@@ -263,7 +291,7 @@ def compile_odcs_quality_counters(schema_obj, table_name, *, query_name=None, ta
                 "unique_items",
                 (
                     f"COUNT(CASE WHEN {col} IS NOT NULL AND "
-                    f"COALESCE(array_length({col}), 0) <> COALESCE(array_length(array_distinct({col})), 0) "
+                    f"COALESCE(array_length({col}), 0) <> COALESCE(array_length({array_distinct_fn}({col})), 0) "
                     f"THEN 1 END)"
                 ),
                 f"Property {prop_name!r} must contain no duplicate array items.",
@@ -386,7 +414,7 @@ def compile_odcs_quality_counters(schema_obj, table_name, *, query_name=None, ta
                 add_scalar_counter(
                     raw_id,
                     "pattern",
-                    f"COUNT(CASE WHEN {col} IS NOT NULL AND NOT regexp_like({col}, {pat_lit}) THEN 1 END)",
+                    f"COUNT(CASE WHEN {col} IS NOT NULL AND NOT {regex_fn}({col}, {pat_lit}) THEN 1 END)",
                     desc,
                 )
                 continue
@@ -535,24 +563,33 @@ def compile_odcs_quality_counters(schema_obj, table_name, *, query_name=None, ta
     return {
         "table": table_name,
         "tableSchema": table_schema,
+        "dialect": dialect,
         "rules": rules,
         "queries": queries,
         "unmapped": unmapped,
     }
 
 
-def compile_relationship_join_metrics_queries(catalog, *, table_schema="outputs", dataset_tables=None):
-    """Compile DataFusion SQL join-metrics queries for declared dataset-to-dataset relationships.
+def compile_relationship_join_metrics_queries(
+    catalog,
+    *,
+    table_schema="outputs",
+    dataset_tables=None,
+    dialect: Literal["datafusion", "duckdb"] = "datafusion",
+):
+    """Compile SQL join-metrics queries for declared dataset-to-dataset relationships.
 
-    Every generated query places deduplicated target keys on the LEFT side of a ``RIGHT ANTI JOIN``
-    so DataFusion builds the hash table on the small target key domain and streams the source table
-    without ``COUNT(DISTINCT ...)`` sets or multi-reference CTE re-planning.
+    In ``"datafusion"`` dialect (default), places deduplicated target keys on the LEFT side of a
+    ``RIGHT ANTI JOIN`` so DataFusion builds the hash table on the small target key domain. In
+    ``"duckdb"`` dialect, emits native DuckDB ``_src ANTI JOIN _tgt``.
 
     Returns a dictionary containing:
+      - ``dialect``: target SQL dialect (``"datafusion"`` or ``"duckdb"``)
       - ``relationships``: list of ``{"relationshipId", "query", "source", "target", "sql"}``
-      - ``queries``: list of ``{"name": ..., "sql": ...}`` DocSpec query objects
+      - ``queries``: list of ``{"name": ..., "sql": ...}`` query objects
       - ``skipped``: list of ``{"relationshipId", "reason"}`` for non-local/non-equality links
     """
+    dialect = _validate_dialect(dialect)
     if not isinstance(catalog, dict):
         raise ValueError("Expected an assembled DDK catalog dictionary.")
 
@@ -655,6 +692,19 @@ def compile_relationship_join_metrics_queries(catalog, *, table_schema="outputs"
             suffix += 1
         seen_q_names.add(q_name)
 
+        if dialect == "duckdb":
+            anti_join_sql = (
+                f"(SELECT {src_cols_sql} FROM {src_ref}{src_where}) AS _src "
+                f"ANTI JOIN (SELECT {tgt_cols_sql} FROM {tgt_ref}{tgt_where} GROUP BY {tgt_cols_sql}) AS _tgt "
+                f"ON {join_cond}"
+            )
+        else:
+            anti_join_sql = (
+                f"(SELECT {tgt_cols_sql} FROM {tgt_ref}{tgt_where} GROUP BY {tgt_cols_sql}) AS _tgt "
+                f"RIGHT ANTI JOIN (SELECT {src_cols_sql} FROM {src_ref}{src_where}) AS _src "
+                f"ON {join_cond}"
+            )
+
         sql = (
             "SELECT "
             "s.source_row_count, "
@@ -666,9 +716,7 @@ def compile_relationship_join_metrics_queries(catalog, *, table_schema="outputs"
             f"FROM {src_ref}{s_where}) AS s "
             "CROSS JOIN ("
             "SELECT COUNT(*) AS unmatched_rows "
-            f"FROM (SELECT {tgt_cols_sql} FROM {tgt_ref}{tgt_where} GROUP BY {tgt_cols_sql}) AS _tgt "
-            f"RIGHT ANTI JOIN (SELECT {src_cols_sql} FROM {src_ref}{src_where}) AS _src "
-            f"ON {join_cond}"
+            f"FROM {anti_join_sql}"
             ") AS u"
         )
         queries.append({"name": q_name, "sql": sql})
@@ -681,6 +729,7 @@ def compile_relationship_join_metrics_queries(catalog, *, table_schema="outputs"
         })
 
     return {
+        "dialect": dialect,
         "relationships": compiled_rels,
         "queries": queries,
         "skipped": skipped,
