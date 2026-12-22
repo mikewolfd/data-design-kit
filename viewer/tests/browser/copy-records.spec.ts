@@ -16,7 +16,9 @@ test('withheld and unknown resources show distinct states without requesting a r
     [':unresolved', 'Record availability is unknown. No read request has been made.'],
   ]) {
     const version = snapshot.catalog.versions.find((v: { id: string }) => v.id.endsWith(suffix));
-    await page.goto(`/workbench?catalog=watershed&tab=Data&version=${encodeURIComponent(version.id)}`);
+    await page.goto(
+      `/workbench?catalog=watershed&tab=Data&version=${encodeURIComponent(version.id)}`,
+    );
     await expect(page.getByText(notice, { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Open records', exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Retry read', exact: true })).toHaveCount(0);
