@@ -1,5 +1,10 @@
 /** Words the new screens show in place of publisher and storage names. Exact names stay one step away. */
-import { columnWords, looksLikeName, sharedThing, splitTitle } from '../../../style-guide/src/data/words';
+import {
+  columnWords,
+  looksLikeName,
+  sharedThing,
+  splitTitle,
+} from '../../../style-guide/src/data/words';
 import type { CatalogDataset, CatalogField, CatalogSnapshot } from '../../domain/types';
 
 export { columnWords, count, firstSentence, typeWords } from '../../../style-guide/src/data/words';
@@ -15,11 +20,15 @@ export type PlainTitle = {
 /** The publisher's own title, in full. A missing one falls back to its product, then to its name in words. */
 export function plainTitle(snapshot: CatalogSnapshot, dataset: CatalogDataset): PlainTitle {
   const given =
-    dataset.title?.trim() || snapshot.definitions?.[dataset.alias]?.businessName?.trim() || dataset.alias;
+    dataset.title?.trim() ||
+    snapshot.definitions?.[dataset.alias]?.businessName?.trim() ||
+    dataset.alias;
   if (!looksLikeName(given)) return splitTitle(given);
   const alone = snapshot.catalog.products.find(
     (product) =>
-      product.name?.trim() && product.ports.length === 1 && product.ports[0]!.dataset === dataset.alias,
+      product.name?.trim() &&
+      product.ports.length === 1 &&
+      product.ports[0]!.dataset === dataset.alias,
   );
   return { title: alone?.name?.trim() || columnWords(given), madeFrom: given };
 }
@@ -27,7 +36,10 @@ export function plainTitle(snapshot: CatalogSnapshot, dataset: CatalogDataset): 
 /** What two datasets share when they join. A column called only "code" is named by the side that says more. */
 export function thingOf(fromColumns: string[], toColumns: string[], listTitle: string): string {
   const vague = /^(id|key|code|name|number|value)$/i;
-  const columns = toColumns.length === 1 && vague.test(toColumns[0]!) && !vague.test(fromColumns[0] ?? 'id') ? fromColumns : toColumns;
+  const columns =
+    toColumns.length === 1 && vague.test(toColumns[0]!) && !vague.test(fromColumns[0] ?? 'id')
+      ? fromColumns
+      : toColumns;
   const said = sharedThing(columns, listTitle);
   const plain = said.replace(/ (id|key|uuid)$/i, '');
   return vague.test(plain) ? `${plain} in ${listTitle}` : plain;

@@ -6,10 +6,15 @@ import { frontOf, type Front, type RowColumn } from './rows';
 export type Ask = (request: ReadRequest) => Promise<ReadResult>;
 const sizes = [100, 25, 5];
 const tooLarge = /^(result_budget|column_budget|browser_budget|file_budget)$/;
-const codeOf = (error: unknown) => (error && typeof error === 'object' && 'code' in error ? String(error.code) : '');
+const codeOf = (error: unknown) =>
+  error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
 
 /** A page of rows, and the page size that worked so the next page can ask for the same. */
-export async function readRows(ask: Ask, request: ReadRequest, start = sizes[0]!): Promise<{ result: ReadResult; limit: number }> {
+export async function readRows(
+  ask: Ask,
+  request: ReadRequest,
+  start = sizes[0]!,
+): Promise<{ result: ReadResult; limit: number }> {
   for (const limit of sizes.filter((size) => size <= start)) {
     try {
       const result = await ask({ ...request, limit });
@@ -33,7 +38,8 @@ export function columnsIn(result: ReadResult, known: Label[]): RowColumn[] {
   });
 }
 
-export const moreAfter = (result: ReadResult) => Boolean(result.nextCursor) || result.hasMore === true || (result.total ?? 0) > result.rows.length;
+export const moreAfter = (result: ReadResult) =>
+  Boolean(result.nextCursor) || result.hasMore === true || (result.total ?? 0) > result.rows.length;
 
 export async function readFront(ask: Ask, request: ReadRequest, known: Label[]): Promise<Front> {
   const { result } = await readRows(ask, request);

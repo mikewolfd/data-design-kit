@@ -1,7 +1,13 @@
 import { viewerLinks } from '../../deployments/spicygov';
 import type { CatalogSnapshot, ReadRequest, ReadResult } from '../domain/types';
 import { matchesCatalogPin } from '../lib/catalog-pin';
-import { atlasOf, compactCatalog, type Atlas, type CompactCatalog, type Silent } from '../lib/screens/compact';
+import {
+  atlasOf,
+  compactCatalog,
+  type Atlas,
+  type CompactCatalog,
+  type Silent,
+} from '../lib/screens/compact';
 import { readFront, type Label } from '../lib/screens/read';
 import type { Front } from '../lib/screens/rows';
 import { resolveRequestContainer } from './container';
@@ -14,7 +20,9 @@ const kept = new WeakMap<object, Map<string, Kept>>();
 const edgeLifeMs = 60_000;
 
 function compact(snapshot: CatalogSnapshot): CompactCatalog {
-  const links = (snapshot.federation?.links ?? viewerLinks).filter((link) => matchesCatalogPin(link.source.pin, snapshot));
+  const links = (snapshot.federation?.links ?? viewerLinks).filter((link) =>
+    matchesCatalogPin(link.source.pin, snapshot),
+  );
   return compactCatalog(snapshot, links);
 }
 
@@ -31,16 +39,22 @@ async function snapshotWhenFree(service: CatalogServicePort, id: string): Promis
     }
 }
 
-export async function compactById(container: ViewerPlatformContainer, id: string): Promise<CompactCatalog> {
+export async function compactById(
+  container: ViewerPlatformContainer,
+  id: string,
+): Promise<CompactCatalog> {
   const { catalogService: service } = container;
   const views = kept.get(service) ?? new Map<string, Kept>();
   kept.set(service, views);
   const known = views.get(id);
-  if (known && (container.provider === 'node-local' || Date.now() - known.at < edgeLifeMs)) return known.view;
+  if (known && (container.provider === 'node-local' || Date.now() - known.at < edgeLifeMs))
+    return known.view;
   const view = snapshotWhenFree(service, id).then(compact);
   views.set(id, { at: Date.now(), view });
   /* A failure is never remembered, so asking again really asks. */
-  view.catch(() => { if (views.get(id)?.view === view) views.delete(id); });
+  view.catch(() => {
+    if (views.get(id)?.view === view) views.delete(id);
+  });
   return view;
 }
 
@@ -53,7 +67,9 @@ export async function listing(container: ViewerPlatformContainer): Promise<Listi
   return {
     catalogs: catalogs.slice(0, LIMITS.catalogs).map(({ id, title }) => ({ id, title })),
     /* A catalog that failed before is still listed and gets asked again. One that is only in the failures is not. */
-    silent: unavailable.filter((entry) => !named.has(entry.id)).map(({ id }) => ({ id, title: id })),
+    silent: unavailable
+      .filter((entry) => !named.has(entry.id))
+      .map(({ id }) => ({ id, title: id })),
   };
 }
 
@@ -83,14 +99,33 @@ export async function openCatalog(locals: unknown, id: string): Promise<Opened |
     return { container, snapshot: await snapshotWhenFree(container.catalogService, id) };
   } catch (error) {
     if (isHttpErrorLike(error) && error.status === 404)
-      return { status: 404, title: 'This site has no catalog by that name', says: 'The link may be old, or the catalog may have moved.', again: false };
-    if (!(error instanceof ViewerError)) console.error('screen: catalog could not be opened', error);
-    return { status: 503, title: 'We couldn’t open this catalog', says: 'It may be a short problem. The data itself is with its publisher and has not changed.', again: true };
+      return {
+        status: 404,
+        title: 'This site has no catalog by that name',
+        says: 'The link may be old, or the catalog may have moved.',
+        again: false,
+      };
+    if (!(error instanceof ViewerError))
+      console.error('screen: catalog could not be opened', error);
+    return {
+      status: 503,
+      title: 'We couldn’t open this catalog',
+      says: 'It may be a short problem. The data itself is with its publisher and has not changed.',
+      again: true,
+    };
   }
 }
 
 /** Rows for the first paint. A slow answer is left behind and the page asks again from the browser. */
-export async function frontInTime(container: ViewerPlatformContainer, request: ReadRequest, known: Label[], budgetMs = 1200): Promise<Front | undefined> {
+export async function frontInTime(
+  container: ViewerPlatformContainer,
+  request: ReadRequest,
+  known: Label[],
+  budgetMs = 1200,
+): Promise<Front | undefined> {
   const ask = (wanted: ReadRequest) => container.catalogService.read(wanted) as Promise<ReadResult>;
-  return Promise.race([readFront(ask, request, known).catch(() => undefined), wait(budgetMs).then(() => undefined)]);
+  return Promise.race([
+    readFront(ask, request, known).catch(() => undefined),
+    wait(budgetMs).then(() => undefined),
+  ]);
 }

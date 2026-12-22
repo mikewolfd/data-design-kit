@@ -9,7 +9,11 @@ export const GET: APIRoute = ({ params, locals }) =>
     const view = await compactById(await resolveRequestContainer(locals), params.id ?? '');
     const near = new Map<string, Set<string>>();
     for (const { from, to } of view.joins)
-      for (const [one, other] of [[from, to], [to, from]] as const) near.set(one, (near.get(one) ?? new Set()).add(other));
+      for (const [one, other] of [
+        [from, to],
+        [to, from],
+      ] as const)
+        near.set(one, (near.get(one) ?? new Set()).add(other));
     return json({
       publisher: view.title,
       searchable: view.searchable,
