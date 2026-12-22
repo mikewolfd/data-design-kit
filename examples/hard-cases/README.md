@@ -2,7 +2,7 @@
 
 Forty real public datasets whose published metadata is awkward to display. Use it to check that a screen built from metadata still works when a title runs to 431 characters, a table has 700 columns, or nobody wrote a description. Nothing was shortened, padded or tidied: typos, markup and gaps are the publishers' own.
 
-The catalog holds metadata only. It has no rows, versions, runs or check results, so a reader must show those as absent.
+The catalog holds metadata only. It has no rows, versions, runs or check results, so a reader must show those as absent. To test pages on messy values, serve it [with rows](#rows).
 
 | Case | Where to look |
 | --- | --- |
@@ -47,6 +47,45 @@ Two limits follow from these sources:
 - `ncei-0086075` has no description in its OpenAlex record. NCEI's own page has one.
 
 Titles, descriptions, column names, column types, required flags, primary keys, foreign keys, tags, licences and dates are copied. Contract, product and dataset IDs are ours, as are product names that combine sources, the wording of each relationship, and the `1.0.0` version on NCEI datasets. PUDL's allowed-value lists are left out. Its units are kept as custom properties, which the public catalog withholds.
+
+## Rows
+
+`viewer/tests/hard_rows.py` serves this catalog with rows, on your computer only. Nothing it builds is kept.
+
+**Real rows** are unchanged excerpts of U.S. government data from the same `vega-datasets` archive. `vega-datasets` lists all three as public domain.
+
+| File in `rows/` | What it holds | What is awkward |
+| --- | --- | --- |
+| `budget.json` | All 237 rows, from the Office of Management and Budget | 72 columns, amounts typed as text such as `-566,000`, names up to 116 characters |
+| `birdstrikes.json` | First 300 of 10,000 rows, from the Federal Aviation Administration | Missing speeds, the word `None` as a value |
+| `earthquakes.json` | First 300 of 1,707 events, from the U.S. Geological Survey, without their map points | Mostly empty columns, times in milliseconds, negative sizes, lists typed as `,ci,` |
+
+The `birdstrikes.csv` in the archive does not match the digest its own `datapackage.json` gives. The other two files do. When served, birdstrike numbers and dates get the types their contract declares, and an empty speed becomes a missing one. The earthquake file has no published column list, so the served copy lists the column names it found.
+
+**Made-up rows** cover what those files do not. Every such title starts with "Made-up".
+
+| Dataset | What it tests |
+| --- | --- |
+| `made-up-blanks` | Null, empty text, spaces, `N/A`, empty lists, an all-blank column |
+| `made-up-long-text`, `made-up-huge-text` | 40,000 and 3 million characters in one value, words with no spaces |
+| `made-up-odd-dates` | Impossible, placeholder and ancient dates, a daylight-saving change |
+| `made-up-odd-numbers`, `made-up-not-a-number` | Integers past 2^53, 38-digit decimals, extreme outliers, NaN and infinity |
+| `made-up-odd-text` | Markup, scripts, right-to-left text, emoji, unsafe links, column names such as `constructor` |
+| `made-up-nested` | Long lists, groups eight levels deep, bytes |
+| `made-up-500-columns` | Exactly 500 columns, mostly blank |
+| `made-up-same-rows`, `made-up-one-row`, `made-up-no-rows` | Nothing to compare, one row, an empty table |
+| `made-up-missing-file`, `made-up-damaged-file` | Rows that cannot be read, which must not look like an empty table |
+| `made-up-many-rows` | 3 million rows. The value `rare` is in row 41 and the last row only |
+
+To open the viewer on them:
+
+```sh
+cd viewer
+npm run build:node
+../.venv/bin/python tests/hard_rows.py node dist/server/entry.mjs
+```
+
+`viewer/tests/unit/hard-rows.test.ts` reads them the way the viewer does.
 
 ## Rebuild the catalog
 

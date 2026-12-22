@@ -20,7 +20,8 @@ catalystcoop.pudl 2025.12.1 (MIT, Copyright 2017-2022 Catalyst Cooperative;
 license in examples/hard-cases/licenses), vega-datasets 3.3.1 (BSD-3-Clause,
 https://opensource.org/license/bsd-3-clause), TensorFlow Datasets 4.9.10
 (Apache License 2.0, Copyright The TensorFlow Datasets Authors) and OpenAlex
-(CC0). Sources and hashes are in examples/hard-cases/README.md.
+(CC0). examples/hard-cases/rows copies rows of U.S. government data from
+vega-datasets 3.3.1. Sources and hashes are in examples/hard-cases/README.md.
 
 This independent project is not affiliated with or endorsed by W3C, Bitol,
 the Apache Software Foundation, or the maintainers of the integrated tools.

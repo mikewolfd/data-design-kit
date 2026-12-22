@@ -50,7 +50,7 @@ Each entry pins an `id`, a catalog `directory` and its `lockSha256`. Add `permit
 | `DDK_SERENEDB_URL` | Full-text search service. Without it, record search is not configured |
 | `DDK_CATALOG_REGISTRATIONS` | Catalog list for the Cloudflare build |
 
-The bundled `spicy-regs` and `congress` entries are captured metadata from November 2026 with no data files. `hard-cases` is real metadata chosen because it is hard to display, such as 700 columns or a 431-character title; its [guide](../examples/hard-cases/README.md) lists which dataset shows each case. `commerce-native` and `congress-authored` are saved examples that need extra local files; see the [Commerce](docs/owner-commerce.md) and [Congress](docs/owner-congress.md) guides.
+The bundled `spicy-regs` and `congress` entries are captured metadata from November 2026 with no data files. `hard-cases` is real metadata chosen because it is hard to display, such as 700 columns or a 431-character title; its [guide](../examples/hard-cases/README.md) lists which dataset shows each case, and how to open it with messy rows, including 3 million in one table. `commerce-native` and `congress-authored` are saved examples that need extra local files; see the [Commerce](docs/owner-commerce.md) and [Congress](docs/owner-congress.md) guides.
 
 ## What you can do
 

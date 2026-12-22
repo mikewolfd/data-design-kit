@@ -20,7 +20,7 @@ The catalog additions use independently authored commerce definitions, metadata,
 
 The root `LICENSE` contains the standard Apache License 2.0 text. The original public license text is not a project-specific implementation.
 
-`examples/hard-cases/` copies published metadata for 40 public datasets from three released packages and five OpenAlex records. It contains no dataset rows. Its [README](examples/hard-cases/README.md#where-the-metadata-came-from) lists each version, archive digest and licence, and separates copied facts from ours. The catalog in `viewer/fixtures/applications/hard-cases/` is generated from it.
+`examples/hard-cases/` copies published metadata for 40 public datasets from three released packages and five OpenAlex records. Its `rows/` folder holds excerpts of three U.S. government datasets, listed as public domain by `vega-datasets`. Its [README](examples/hard-cases/README.md#where-the-metadata-came-from) lists each version, archive digest and licence, and separates copied facts from ours. The catalog in `viewer/fixtures/applications/hard-cases/` is generated from it.
 
 ## Requirements for future contributions
 
