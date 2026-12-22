@@ -1,7 +1,7 @@
 /** Opens a page of rows, asking for fewer when the page would be too large. */
 import type { ReadRequest, ReadResult } from '../../domain/types';
 import { columnWords } from './names';
-import { frontOf, type Front, type RowColumn } from './rows';
+import { frontOf, type End, type Front, type RowColumn } from './rows';
 
 export type Ask = (request: ReadRequest) => Promise<ReadResult>;
 const sizes = [100, 25, 5];
@@ -18,6 +18,9 @@ export async function readRows(
   for (const limit of sizes.filter((size) => size <= start)) {
     try {
       const result = await ask({ ...request, limit });
+      /* Several rows matched where one was expected, and none was sent. That is not the same as no match. */
+      if (result.outcome === 'ambiguous')
+        throw new Error(result.reason ?? 'The answer was unclear.');
       if (result.status === 'ok' && Array.isArray(result.rows)) return { result, limit };
       if (tooLarge.test(result.error?.code ?? '') && limit !== sizes.at(-1)) continue;
       throw new Error(result.error?.message ?? result.reason ?? 'The rows were not returned.');
@@ -38,10 +41,20 @@ export function columnsIn(result: ReadResult, known: Label[]): RowColumn[] {
   });
 }
 
-export const moreAfter = (result: ReadResult) =>
-  Boolean(result.nextCursor) || result.hasMore === true || (result.total ?? 0) > result.rows.length;
+/** Whether a page of rows is the last one. Only a reader that says so can make a table whole. */
+export function endOf(result: ReadResult, before = 0): End {
+  const seen = before + result.rows.length;
+  if (result.nextCursor || result.hasMore === true || result.continuation === 'more') return 'more';
+  if (result.total !== undefined && result.total > seen) return 'more';
+  if (result.continuation === 'unknown') return 'unknown';
+  return result.continuation === 'complete' ||
+    result.hasMore === false ||
+    result.total !== undefined
+    ? 'whole'
+    : 'unknown';
+}
 
 export async function readFront(ask: Ask, request: ReadRequest, known: Label[]): Promise<Front> {
   const { result } = await readRows(ask, request);
-  return frontOf(result.rows, columnsIn(result, known), moreAfter(result), result.total);
+  return frontOf(result.rows, columnsIn(result, known), endOf(result), result.total);
 }

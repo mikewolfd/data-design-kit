@@ -185,6 +185,76 @@ test('rows that fail to open are never shown as an empty table', async ({ page }
   await expect(page.getByText('14 rows, which is the whole table')).toBeVisible();
 });
 
+/** Answers every read the way a reader might, with a hundred rows unless told otherwise. */
+async function answers(page: Page, said: (body: Record<string, any>) => Record<string, any>) {
+  await page.route('**/api/read', async (route) => {
+    const body = route.request().postDataJSON();
+    const rows = Array.from({ length: 100 }, (_, at) => ({
+      title: `Record ${at} about something`,
+      state: ['Open', 'Closed', 'Closed'][at % 3],
+    }));
+    await route.fulfill({
+      json: {
+        status: 'ok',
+        transport: 'ddk-exact-json-v1',
+        binding: {
+          datasetId: body.datasetId,
+          versionId: body.versionId,
+          representationId: body.representationId,
+        },
+        columns: ['title', 'state'],
+        rows,
+        returned: 100,
+        ...said(body),
+      },
+    });
+  });
+}
+
+test('an end the source did not state is never called the whole table', async ({ page }) => {
+  await answers(page, (body) =>
+    body.cursor || body.filters
+      ? { continuation: 'unknown', ...(body.filters ? { rows: [], returned: 0 } : {}) }
+      : { continuation: 'more', hasMore: true, nextCursor: 'next' },
+  );
+  await page.goto(`/table?${observations}`);
+  for (let turn = 0; turn < 4; turn += 1)
+    await page
+      .getByRole('button', { name: /^Show \d+ more$/ })
+      .last()
+      .click();
+  await page.getByRole('button', { name: 'Open 100 more rows' }).click();
+  await expect(page.getByText('Showing the first 200 rows')).toBeVisible();
+  await expect(page.getByText('did not say whether there are more rows')).toBeVisible();
+  await expect(page.getByText('which is the whole table')).toHaveCount(0);
+
+  const states = page.getByRole('group', { name: 'Filter by State' });
+  await states.getByRole('button', { name: /Open/ }).click();
+  await page.getByRole('button', { name: 'Look through the whole table' }).click();
+  await expect(
+    page.getByRole('heading', { name: 'We couldn’t finish looking through the table' }),
+  ).toBeVisible();
+  await expect(page.getByText('No row in the whole table matches')).toHaveCount(0);
+});
+
+test('an unclear answer is not shown as no match, and there is a way back', async ({ page }) => {
+  await answers(page, (body) =>
+    body.filters
+      ? { outcome: 'ambiguous', rows: [], returned: 0, total: 2, continuation: 'complete' }
+      : { continuation: 'more', hasMore: true, nextCursor: 'next' },
+  );
+  await page.goto(`/table?${observations}`);
+  const states = page.getByRole('group', { name: 'Filter by State' });
+  await states.getByRole('button', { name: /Open/ }).click();
+  await page.getByRole('button', { name: 'Look through the whole table' }).click();
+  await expect(page.getByRole('alert').getByRole('heading')).toHaveText(
+    'We couldn’t finish looking',
+  );
+  await expect(page.getByText('No row in the whole table matches')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Go back to the first rows' }).click();
+  await expect(page.getByText('Showing the first 100 rows')).toBeVisible();
+});
+
 test('one row leads to its match in another dataset', async ({ page }) => {
   await page.goto(`/table?${observations}`);
   await page.getByRole('cell').getByRole('button', { name: 'ALDER' }).first().click();

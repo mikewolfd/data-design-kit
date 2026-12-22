@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReadRequest, ReadResult } from '../../domain/types';
 import { request } from '../../lib/client';
-import { columnsIn, moreAfter, readRows, type Label } from '../../lib/screens/read';
-import type { Row, RowColumn } from '../../lib/screens/rows';
+import { columnsIn, endOf, readRows, type Label } from '../../lib/screens/read';
+import type { End, Row, RowColumn } from '../../lib/screens/rows';
 
 type Loaded = {
   rows: Row[];
   columns: RowColumn[];
   total?: number;
   next?: string;
-  more: boolean;
+  end: End;
   limit: number;
   page: { request: ReadRequest; result: ReadResult };
 };
@@ -41,7 +41,7 @@ export function useRows(read: ReadRequest, known: Label[], wait = false) {
             rows: [...(onto?.rows ?? []), ...result.rows],
             columns: onto?.columns ?? columnsIn(result, known),
             limit,
-            more: result.nextCursor ? true : onto ? false : moreAfter(result),
+            end: endOf(result, onto?.rows.length),
             ...(result.nextCursor ? { next: result.nextCursor } : {}),
             ...(result.total === undefined
               ? onto?.total === undefined

@@ -157,15 +157,33 @@ export function TableExplorer({
       setOpen(loaded.rows[Number(asked)]);
   }, [loaded]);
 
+  const clear = () => {
+    setPicks({});
+    setOpen(undefined);
+    if (whole) {
+      setWhole(undefined);
+      void load(read);
+    }
+  };
+
   if (!loaded)
     return failed ? (
       <div className="outcome" role="alert">
-        <h2>The rows didn’t open</h2>
-        <p>The data may still be fine. This site could not read it just now.</p>
+        <h2>{whole ? 'We couldn’t finish looking' : 'The rows didn’t open'}</h2>
+        <p>
+          {whole
+            ? `Rows where ${whole.says} may still be there. This site could not get a clear answer.`
+            : 'The data may still be fine. This site could not read it just now.'}
+        </p>
         <div className="actions">
           <button type="button" className="main" onClick={() => void load(whole?.read ?? read)}>
             Try again
           </button>
+          {whole && (
+            <button type="button" className="link strong" onClick={clear}>
+              Go back to the first rows
+            </button>
+          )}
         </div>
       </div>
     ) : (
@@ -176,10 +194,16 @@ export function TableExplorer({
   if (!rows.length && !whole)
     return (
       <div className="blank">
-        <p>This table opened and has no rows in it</p>
+        <p>
+          {loaded.end === 'whole'
+            ? 'This table opened and has no rows in it'
+            : 'No rows came back, and the source did not say whether there are any'}
+        </p>
       </div>
     );
 
+  /* An end nobody stated is never called the end. */
+  const ended = loaded.end === 'whole';
   const passes = (row: Row, skip?: string) =>
     filters.every((filter) => {
       const key = picks[filter.column.name];
@@ -211,17 +235,9 @@ export function TableExplorer({
       return next;
     });
   };
-  const clear = () => {
-    setPicks({});
-    setOpen(undefined);
-    if (whole) {
-      setWhole(undefined);
-      void load(read);
-    }
-  };
   const canAskWhole =
     structured &&
-    loaded.more &&
+    !ended &&
     !whole &&
     filtered &&
     picked.every(({ bin }) => bin.exact !== undefined);
@@ -258,7 +274,7 @@ export function TableExplorer({
   };
   const bars = filters.filter((filter) => filter.shape === 'bars');
   const lists = filters.filter((filter) => filter.shape === 'list');
-  const loadedWords = loaded.more
+  const loadedWords = !ended
     ? `first ${count(rows.length, whole ? 'match' : 'row', whole ? 'matches' : 'rows')}`
     : whole
       ? count(rows.length, 'match', 'matches')
@@ -330,13 +346,15 @@ export function TableExplorer({
               </>
             )}
           </p>
-          {loaded.more && (
+          {!ended && (
             <p className="quiet small" style={{ fontSize: 'var(--size-small)' }}>
-              {whole
-                ? 'More matches have not been opened yet.'
-                : total
-                  ? `The whole table has ${total} rows. The rest are not counted here.`
-                  : 'The table has more rows, not counted here.'}
+              {loaded.end === 'unknown'
+                ? `The source did not say whether there are more ${whole ? 'matches' : 'rows'}.${total && !whole ? ` The publisher says the whole table has ${total}.` : ''}`
+                : whole
+                  ? 'More matches have not been opened yet.'
+                  : total
+                    ? `The whole table has ${total} rows. The rest are not counted here.`
+                    : 'The table has more rows, not counted here.'}
             </p>
           )}
         </div>
@@ -401,10 +419,20 @@ export function TableExplorer({
       ) : (
         <div className="outcome">
           <h2>
-            {whole ? 'No row in the whole table matches' : `None of the ${loadedWords} match`}
+            {whole
+              ? ended
+                ? 'No row in the whole table matches'
+                : 'We couldn’t finish looking through the table'
+              : `None of the ${loadedWords} match`}
           </h2>
-          {loaded.more && !whole && (
-            <p>The other rows have not been looked at, so a match may be there.</p>
+          {!ended && (
+            <p>
+              {whole
+                ? 'No match has turned up so far, but the source did not say it reached the end.'
+                : loaded.end === 'more'
+                  ? 'The other rows have not been looked at, so a match may be there.'
+                  : 'The source did not say whether there are more rows, so a match may still be there.'}
+            </p>
           )}
           <div className="actions">
             <button type="button" className="main" onClick={clear}>
