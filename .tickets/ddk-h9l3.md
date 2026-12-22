@@ -16,7 +16,7 @@ User outcome: Users obtain fresh, useful Congress answers through a small applic
 
 Create the fresh implementation from source selections, definitions, domain SQL, source-specific checks and product configuration. Reconcile required congressional model/export/reader behaviors and source checks; earlier G01-G10 and the old table inventory supply evidence, not a mandatory old layout. Work alongside shared capability owners; never wait for a complete generic platform before beginning. Reuse qualified components and exact source evidence without resuming the stopped replacement architecture. This epic stays ready while linked implementation work proceeds.
 
-Sources: [Greenfield requirements](/Users/mikewolfd/Work/artifacts/ddk-lessons-review-2026-11-13/REVIEW.md), [independent examples](../docs/replacement-runtime-plan.md#independent-acceptance-examples).
+Sources: [Greenfield requirements](/Users/mikewolfd/Work/artifacts/ddk-lessons-review-2026-11-13/REVIEW.md), [independent examples](../docs/archive/replacement-runtime-plan.md#independent-acceptance-examples).
 
 Greenfield scope, priorities and evidence: [work backlog](/Users/mikewolfd/Work/data-design-kit/docs/work-backlog.md#greenfield-delivery).
 

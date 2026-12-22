@@ -22,7 +22,7 @@ DDK reads transformations rather than authoring them: project SQL runs as DocSpe
 
 This is a new engineering proposal. It follows the organization and conformance discipline of W3C technical reports but is not a W3C publication. It carries no W3C, Bitol, or Apache endorsement. No runtime behavior is implemented by publishing this draft.
 
-The [local release record](local-release.md) identifies an independently implemented prerelease and the exact profile claims supported by its executed evidence. This document remains a draft.
+The [local release record](archive/local-releases.md#010-dev2-november-6) identifies an independently implemented prerelease and the exact profile claims supported by its executed evidence. This document remains a draft.
 
 Examples and conformance expectations were written independently for this project. Public upstream artifacts retain their own provenance. See [PROVENANCE.md](../PROVENANCE.md).
 
@@ -741,7 +741,7 @@ When intake or ingestion is claimed, the workflow MUST pass the exact staged fil
 
 ### 18.1 Reference workflow scope (informative)
 
-The [adopted build strategy](build-strategy-without-pilots.md) defines the local commerce workflow, a companion nested-data fixture, and the separate managed demonstration. [Deferred pilot notes](pilot-adoption-notes.md) retain future adoption work outside the current build.
+The [adopted build strategy](archive/early-build-plans.md#build-strategy-without-pilots) defines the local commerce workflow, a companion nested-data fixture, and the separate managed demonstration. [Deferred pilot notes](archive/early-build-plans.md#deferred-pilot-adoption-notes) retain future adoption work outside the current build.
 
 <a id="catalog"></a>
 ## 19. Data product catalogs

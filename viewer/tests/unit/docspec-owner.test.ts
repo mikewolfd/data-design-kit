@@ -1492,3 +1492,191 @@ test('DocSpecCatalogOwner startup refuses missing or digest-mismatched executabl
     delete process.env.DDK_VIEWER_DOCSPEC_BINARY;
   }
 });
+
+/** Stand-in for `docspec owner-worker`: it logs each call and answers `run_sql` with one fixed row. */
+async function writeStandInDocspec(dir: string): Promise<{ binary: string; calls: () => Promise<any[]> }> {
+  const log = join(dir, 'calls.jsonl');
+  const worker = join(dir, 'stand-in-worker.mjs');
+  const binary = join(dir, 'docspec');
+  await writeFile(
+    worker,
+    `import { appendFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { createInterface } from 'node:readline';
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method, params } = JSON.parse(line);
+  appendFileSync(${JSON.stringify(log)}, JSON.stringify({ method, params }) + '\\n');
+  const result = method === 'init'
+    ? { runtime: 'stand-in' }
+    : {
+        rows: [{ bioguide_id: 'X000001' }],
+        columns: ['bioguide_id'],
+        hasMore: false,
+        sqlSha256: createHash('sha256').update(String(params.sql)).digest('hex'),
+      };
+  process.stdout.write(JSON.stringify({ id, ok: true, result }) + '\\n');
+}
+`,
+  );
+  await writeFile(binary, `#!/bin/sh\nexec '${process.execPath}' '${worker}' "$@"\n`, { mode: 0o755 });
+  return {
+    binary,
+    calls: async () =>
+      existsSync(log)
+        ? (await readFile(log, 'utf8')).trim().split('\n').map((line) => JSON.parse(line))
+        : [],
+  };
+}
+
+test('public owner config accepts custom SQL only with enablePublicSql; local mode needs no setting', async () => {
+  const tmp = await mkdtemp(join(tmpdir(), 'ddk-owner-public-sql-'));
+  try {
+    const catDir = join(tmp, 'catalog');
+    execFileSync('mkdir', ['-p', catDir]);
+    const dataDir = resolve('fixtures/congress-data');
+    const parquetPath = join(dataDir, 'members.parquet');
+    const parquetSha = sha256(await readFile(parquetPath));
+    const record = { uri: 'urn:test:public-sql:record', sha256: '7'.repeat(64) };
+
+    const { lockSha256 } = await writeCatalogArtifacts(catDir, {
+      specVersion: '0.1',
+      kind: 'catalog',
+      id: 'urn:test:public-sql:catalog',
+      version: '1.0.0',
+      audience: 'public',
+      project: { id: 'urn:test:public-sql:project', version: '1.0.0' },
+      sourceInventory: [],
+      adapters: [],
+      products: [],
+      datasets: [
+        {
+          id: 'urn:test:public-sql:dataset:members',
+          alias: 'members',
+          definition: {
+            contractId: 'urn:test:public-sql:contract:members',
+            object: 'members',
+            version: '1.0.0',
+            source: { uri: 'urn:test:def:members', sha256: '1'.repeat(64) },
+          },
+        },
+      ],
+      identities: [],
+      relationships: [],
+      recipes: [],
+      versions: [
+        {
+          id: 'urn:test:public-sql:version:members',
+          dataset: 'members',
+          reference: {
+            scheme: 'urn:ddk:version:local-file-sha256',
+            authority: 'urn:ddk:local-file',
+            value: { location: pathToFileURL(parquetPath).href, sha256: parquetSha },
+          },
+          retention: 'present',
+          scope: 'Exact synthetic test file.',
+          record,
+          sources: [],
+          coverage: [],
+        },
+      ],
+      sources: [],
+      representations: [
+        {
+          id: 'urn:test:public-sql:rep:members',
+          version: 'urn:test:public-sql:version:members',
+          kind: 'file',
+          availability: 'available',
+          mediaType: 'application/vnd.apache.parquet',
+          location: pathToFileURL(parquetPath).href,
+          record,
+        },
+      ],
+      releases: [],
+      selections: [],
+      productions: [],
+      checks: [],
+      extensions: {
+        'urn:ddk:catalog:assembly': {
+          disclosedDefinitionPaths: { members: [[{ field: 'bioguide_id' }]] },
+          datasetDefinitions: {
+            members: { name: 'members', properties: [{ name: 'bioguide_id', logicalType: 'string' }] },
+          },
+        },
+      },
+    });
+
+    const attempt = async (audience: 'public' | 'local', settings: Record<string, unknown>) => {
+      const dir = await mkdtemp(join(tmp, 'run-'));
+      const standIn = await writeStandInDocspec(dir);
+      const configPath = join(dir, 'owners.json');
+      await writeFile(
+        configPath,
+        JSON.stringify([
+          {
+            id: 'public-sql',
+            directory: catDir,
+            lockSha256,
+            docspecBinary: standIn.binary,
+            permittedRoots: [catDir, dataDir],
+            ...settings,
+          },
+        ]),
+      );
+      const loaded = await loadOperatorOwnerConfig(configPath, audience);
+      try {
+        assert.deepEqual([...loaded.unavailableOwners], []);
+        const access = new CatalogAccess(
+          new CatalogStore(loaded.registrations, audience),
+          loaded.owners,
+        );
+        const snapshot = await access.snapshot('public-sql');
+        const answer = await access.sql({
+          catalogId: 'public-sql',
+          catalogSha256: snapshot.identity.catalogSha256,
+          bindings: {
+            members: {
+              datasetId: 'urn:test:public-sql:dataset:members',
+              versionId: 'urn:test:public-sql:version:members',
+              representationId: 'urn:test:public-sql:rep:members',
+            },
+          },
+          sql: 'SELECT bioguide_id FROM members',
+          limit: 5,
+        });
+        const sqlCalls = (await standIn.calls()).filter(({ method }) => method === 'run_sql');
+        return { capabilities: snapshot.capabilities, answer, sqlCalls };
+      } finally {
+        for (const owner of loaded.owners.values()) await owner.close();
+      }
+    };
+
+    // Attaching a public owner, automatically or explicitly, serves records and recipes but not SQL.
+    for (const settings of [{}, { enablePublicOwner: true }, { enablePublicSql: false }]) {
+      const { capabilities, answer, sqlCalls } = await attempt('public', settings);
+      assert.equal(capabilities.read, true);
+      assert.equal(capabilities.query, true);
+      assert.equal(capabilities.sql, undefined);
+      assert.equal(answer.status, 'refused');
+      assert.deepEqual(answer.rows, []);
+      assert.deepEqual(sqlCalls, []);
+    }
+
+    const optedIn = await attempt('public', { enablePublicSql: true });
+    assert.equal(optedIn.capabilities.sql, true);
+    assert.equal(optedIn.answer.status, 'ok');
+    assert.deepEqual(optedIn.answer.rows, [{ bioguide_id: 'X000001' }]);
+    assert.equal(optedIn.sqlCalls.length, 1);
+    assert.deepEqual(optedIn.sqlCalls[0].params.inputs.members.columns, ['bioguide_id']);
+
+    const local = await attempt('local', {});
+    assert.equal(local.capabilities.sql, true);
+    assert.equal(local.answer.status, 'ok');
+
+    await assert.rejects(
+      attempt('public', { enablePublicSql: 'true' }),
+      (err: any) => err?.code === 'invalid_registration' && /enablePublicSql/.test(err.message),
+    );
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});

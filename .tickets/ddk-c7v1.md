@@ -16,7 +16,7 @@ User outcome: A user can install and operate the supported stack without this de
 
 Package the qualified current tuple using maintained external build controls. Reconcile installation, native-owner configuration and evidence-reading instructions with the current Rust reader and retained-replay behavior. Keep generated archives, environments and build scripts outside this deliverables repository.
 
-Sources: [WP-11](../docs/implementation-plan.md#wp-11--release-qualification-and-handoff), [viewer adapter guide](../viewer/docs/adapters.md), [historical portable evidence](../docs/local-release-integrated-3.md#portable-package).
+Sources: [WP-11](../docs/implementation-plan.md#wp-11--release-qualification-and-handoff), [viewer adapter guide](../viewer/docs/adapters.md), [historical portable evidence](../docs/archive/local-releases.md#sdk3-portable-package).
 
 Priority order and deferred scope: [work backlog](../docs/work-backlog.md).
 

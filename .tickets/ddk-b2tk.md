@@ -16,7 +16,7 @@ User outcome: Users know exactly which installed features and dependency combina
 
 Select the supported greenfield surface after the normative scope reconciliation. Reuse SDK4 and later evidence only where byte identity, requirements and scope match; rebuild changed deliverables as needed. Reconcile the current source/resources, package, native binary, profile/case matrix and adapter manifests. The SDK3 profile claim and SDK4 test counts retain their original identities; registered profiles are not automatically qualified profiles.
 
-Sources: [Latest test evidence](../docs/verification.md#november-13-2026-zero-skip-installed-and-viewer-checks), [WP-11](../docs/implementation-plan.md#wp-11--release-qualification-and-handoff), DDK-VERSION-003.
+Sources: [Latest test evidence](../docs/archive/verification-2026-11.md#november-13-2026-zero-skip-installed-and-viewer-checks), [WP-11](../docs/implementation-plan.md#wp-11--release-qualification-and-handoff), DDK-VERSION-003.
 
 Priority order and deferred scope: [work backlog](../docs/work-backlog.md).
 

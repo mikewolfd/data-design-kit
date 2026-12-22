@@ -32,7 +32,7 @@ Delivery order: carry source identity and locator mapping alongside each selecte
 
 ## November 13 bounded vertical progress
 
-The local SpicyGov cohort follows each selected comment through exact rule/docket keys and original JSON, preserving source version, digest and receipt pointer. Independent review added changed-version, changed-receipt and changed-inventory refusals. The subsequent shared-viewer workflow repair implements configured row actions for this text-key journey; other selected application journeys remain open. [Scope and evidence](../docs/local-spicygov-slice.md).
+The local SpicyGov cohort follows each selected comment through exact rule/docket keys and original JSON, preserving source version, digest and receipt pointer. Independent review added changed-version, changed-receipt and changed-inventory refusals. The subsequent shared-viewer workflow repair implements configured row actions for this text-key journey; other selected application journeys remain open. [Scope and evidence](../docs/archive/local-spicygov-slice.md).
 
 ## Generic viewer handoff
 
