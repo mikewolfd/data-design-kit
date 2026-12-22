@@ -1533,9 +1533,8 @@ async function writeMembersCatalog(
   catDir: string,
   columns: string[],
   identities: Catalog['identities'] = [],
+  parquetPath = resolve('fixtures/congress-data/members.parquet'),
 ) {
-  const dataDir = resolve('fixtures/congress-data');
-  const parquetPath = join(dataDir, 'members.parquet');
   const parquetSha = sha256(await readFile(parquetPath));
   const record = { uri: 'urn:test:public-sql:record', sha256: '7'.repeat(64) };
 
@@ -1694,13 +1693,26 @@ test('public owner config accepts custom SQL only with enablePublicSql; local mo
   }
 });
 
-test('an unsorted local read asks the engine for a fixed order, so pages cannot repeat or miss a row', async () => {
+test('an unsorted read of a large local table asks the engine for a fixed order, so pages cannot repeat or miss a row', async () => {
   const tmp = await mkdtemp(join(tmpdir(), 'ddk-owner-fixed-order-'));
   try {
-    const ordered = async (name: string, identities: Catalog['identities'], extra: Record<string, unknown> = {}) => {
+    const large = join(tmp, 'large.parquet');
+    execFileSync(TEST_PARQUET_WRITER_PYTHON, [
+      '-c',
+      'import sys, pyarrow as pa, pyarrow.parquet as pq\n' +
+        'n = [str(i) for i in range(2000)]\n' +
+        'pq.write_table(pa.table({"bioguide_id": n, "name": n}), sys.argv[1])',
+      large,
+    ]);
+    const ordered = async (
+      name: string,
+      identities: Catalog['identities'],
+      extra: Record<string, unknown> = {},
+      file?: string,
+    ) => {
       const catDir = join(tmp, name);
       execFileSync('mkdir', ['-p', catDir]);
-      const { lockSha256 } = await writeMembersCatalog(catDir, ['bioguide_id', 'name'], identities);
+      const { lockSha256 } = await writeMembersCatalog(catDir, ['bioguide_id', 'name'], identities, file);
       const standIn = await writeStandInDocspec(catDir);
       const configPath = join(catDir, 'owners.json');
       await writeFile(
@@ -1711,7 +1723,7 @@ test('an unsorted local read asks the engine for a fixed order, so pages cannot 
             directory: catDir,
             lockSha256,
             docspecBinary: standIn.binary,
-            permittedRoots: [catDir, resolve('fixtures/congress-data')],
+            permittedRoots: [tmp, resolve('fixtures/congress-data')],
           },
         ]),
       );
@@ -1742,13 +1754,15 @@ test('an unsorted local read asks the engine for a fixed order, so pages cannot 
       meaning: 'One member.',
       fields: [{ path: [{ field: 'bioguide_id' }], virtual: false, physicalType: 'STRING' }],
     };
-    assert.deepEqual(await ordered('keyed', [key]), {
+    assert.deepEqual(await ordered('keyed', [key], {}, large), {
       order: '"bioguide_id" ASC',
       said: 'query-result',
     });
     // With no key, every disclosed scalar column takes part, also those not asked for.
-    const keyless = await ordered('keyless', []);
+    const keyless = await ordered('keyless', [], {}, large);
     assert.deepEqual(new Set(keyless.order!.split(', ')), new Set(['"bioguide_id" ASC', '"name" ASC']));
+    // A few rows in one file cannot change places, so they keep the publisher's order.
+    assert.equal((await ordered('small', [key])).order, undefined);
     const sorted = await ordered('sorted', [key], { sort: [{ column: 'name', direction: 'desc' }] });
     assert.equal(sorted.order, '"name" DESC, "bioguide_id" ASC');
   } finally {

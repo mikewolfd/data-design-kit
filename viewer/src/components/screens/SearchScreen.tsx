@@ -197,6 +197,9 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
     .map((shelf) => shelf.title);
   const { inside, look } = useRowHits(searchable, query);
   const hits = hitsIn(inside);
+  /* The rows are part of the search, so nothing is ruled out until every search inside them has ended. */
+  const inRows = (state: 'looking' | 'failed') =>
+    searchable.some((shelf) => inside[shelf.id] === state);
   const titles = new Map(entries.map((entry) => [entry.id, entry.title]));
 
   return (
@@ -244,6 +247,10 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
             <>
               No dataset is about “{query}”, but {hits === 1 ? 'a row mentions' : 'rows mention'} it
             </>
+          ) : query && inRows('looking') ? (
+            <>Looking{said}</>
+          ) : query && inRows('failed') ? (
+            <>We couldn’t finish looking{said}</>
           ) : (
             <>No dataset {query ? `matches “${query}”` : 'is listed here yet'}</>
           )}

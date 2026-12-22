@@ -482,7 +482,7 @@ test('rows that mention the words are kept apart, and a failed look inside is sa
   );
   await page.goto('/find?q=zebra+crossings');
   await expect(page.getByText('We couldn’t look inside the rows of Watershed')).toBeVisible();
-  await expect(h1(page)).not.toHaveText('No dataset matches “zebra crossings”');
+  await expect(h1(page)).toHaveText('We couldn’t finish looking for “zebra crossings”');
   down = false;
   await page.getByRole('button', { name: 'Try again' }).click();
   await expect(

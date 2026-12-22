@@ -115,6 +115,17 @@ async function checkLocalWholeColumns(
   return first;
 }
 
+/** A reader takes this many rows of one group in one piece, so they cannot change places. */
+const ONE_PIECE = 1024;
+
+/** One small group of rows in one file arrives in the publisher's own order, which is kept. */
+async function arrivesInOrder(shards: readonly PinnedParquetShard[]): Promise<boolean> {
+  if (shards.length !== 1) return false;
+  const { bytes } = await readLocalParquetFooter(shards[0]!.path, shards[0]!.byteSize);
+  const { row_groups: groups, num_rows: rows } = parquetMetadata(bytes);
+  return groups.length <= 1 && Number(rows) <= ONE_PIECE;
+}
+
 /** Every disclosed scalar column that all files hold, for a fixed order when a table states no key. */
 async function localScalarColumns(
   shards: readonly PinnedParquetShard[],
@@ -417,7 +428,7 @@ function buildLocalStructuredReadSql(options: {
   filters?: readonly StructuredFilterSpec[];
   sort?: readonly StructuredSortSpec[];
   tieBreakerColumns?: readonly string[];
-  /** The order of an unsorted read. The engine promises none, so pages could repeat or miss a row. */
+  /** The order of an unsorted read. The engine promises none for a large table, so pages could repeat or miss a row. */
   fixedOrder?: readonly string[];
   limit: number;
   offset: number;
@@ -963,7 +974,7 @@ export async function createDocSpecCatalogOwner(
                 }
               }
               /* Rows alike in every scalar column can still change places, and those look the same. */
-              const fixedOrder = sort?.length || pointLookup ? []
+              const fixedOrder = sort?.length || pointLookup || (await arrivesInOrder(resolved.shards)) ? []
                 : tieBreakerColumns.length ? tieBreakerColumns : await localScalarColumns(resolved.shards, paths);
               const { sql, fetchLimit } = buildLocalStructuredReadSql({
                 tableAlias,
