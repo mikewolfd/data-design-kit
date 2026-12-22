@@ -675,15 +675,29 @@ def _connected_check(report, reference, root, verified):
           None if passed else "The supplied reports do not connect the generated catalog reader to the exact quality-checked saved-plan output.")
 
 
-def verify_reference_workflow(reference, *, evidence_root, claimed_profiles=(), captured_root=None):
+def verify_reference_workflow(
+    reference: dict[str, Any],
+    *,
+    evidence_root: Path,
+    claimed_profiles: Iterable[str] = (),
+    captured_root: Path | None = None,
+) -> dict[str, Any]:
     report = ReportBuilder("urn:ddk:reference-workflow", ("release.profiles",))
     root = EvidenceDirectory(evidence_root, captured_root)
     _connected_check(report, reference, root, {})
     return report.build()
 
 
-def qualify_release(claim, evidence, *, cases=None, previous_diagnostics=None, job_schema=None, evidence_root=None,
-                    captured_root=None):
+def qualify_release(
+    claim: dict[str, Any],
+    evidence: dict[str, Any],
+    *,
+    cases: dict[str, Any] | None = None,
+    previous_diagnostics: dict[str, Any] | None = None,
+    job_schema: dict[str, Any] | None = None,
+    evidence_root: Path | None = None,
+    captured_root: Path | None = None,
+) -> dict[str, Any]:
     """Validate claimed scope and existing evidence without running product workloads."""
     report = ReportBuilder("urn:ddk:release", RELEASE_GROUPS)
     report.tools = tool_identities()

@@ -11,6 +11,8 @@ import re
 from urllib.parse import urlsplit
 from uuid import UUID
 from pathlib import Path
+from types import ModuleType
+from typing import Any
 
 from ddk.documents import json_dumps
 
@@ -24,7 +26,7 @@ MAX_INDEX_BYTES = 2 << 20
 _PRIMITIVES = {"Boolean", "Int32", "Int64", "Float32", "Float64", "Utf8", "LargeBinary", "Date32"}
 
 
-def validate_physical_snapshot(value):
+def validate_physical_snapshot(value: dict[str, Any] | None) -> None:
     """Check an optional native observation without opening its metadata.
 
     The logical version and its schema remain separate from the physical
@@ -68,7 +70,7 @@ def _metadata(value):
     return value
 
 
-def source_schema_index(schema):
+def source_schema_index(schema: dict[str, Any]) -> list[dict[str, Any]]:
     """Validate the complete source-only profile and index all field/item nodes.
 
     Unsupported types, absent IDs and incomplete children refuse the complete
@@ -154,7 +156,7 @@ def source_schema_index(schema):
     return index
 
 
-def source_native_read(version, receipt):
+def source_native_read(version: dict[str, Any], receipt: dict[str, Any]) -> dict[str, Any]:
     """Describe the complete public source view using the explicit v2 shape."""
     if type(receipt["schema_id"]) is not int or not 0 <= receipt["schema_id"] < 1 << 31:
         raise ValueError("Invalid native source schema ID")
@@ -171,7 +173,7 @@ def source_native_read(version, receipt):
     }
 
 
-def source_arrow_schema(schema, pa):
+def source_arrow_schema(schema: dict[str, Any], pa: ModuleType) -> Any:
     """Decode only the validated canonical profile for exact IPC comparison.
 
     PyArrow is supplied by the runtime; neither the DDK core nor declaration
@@ -206,7 +208,7 @@ def source_arrow_schema(schema, pa):
     return pa.schema([field(value) for value in schema["fields"]], metadata=schema["metadata"])
 
 
-def observed_source_schema(schema, pa):
+def observed_source_schema(schema: Any, pa: ModuleType) -> dict[str, Any]:
     """Admit an IPC schema before reading batches, using the same v2 type rules."""
     primitives = {pa.bool_(): "Boolean", pa.int32(): "Int32", pa.int64(): "Int64",
                   pa.float32(): "Float32", pa.float64(): "Float64", pa.string(): "Utf8",

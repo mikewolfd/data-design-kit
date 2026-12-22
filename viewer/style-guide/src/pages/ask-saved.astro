@@ -1,0 +1,41 @@
+---
+/* Questions a publisher wrote for a catalog whose rows this site cannot read. */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import Page from '../layouts/Page.astro';
+import { Copy } from '../components/Copy';
+import { congress } from '../data/catalogs';
+import { columnWords } from '../data/words';
+type Recipe = { id: string; title: string; notes: string[]; sql: string; resultGrain: string; inputs: Record<string, string>; parameters: { properties?: Record<string, { examples?: (string | number)[] }> } };
+const recipes = (congress.raw.recipes as Recipe[]).map((item) => ({
+  ...item,
+  text: readFileSync(join(process.cwd(), 'fixtures/applications/congress-authored', item.sql), 'utf8').trim(),
+  asks: Object.entries(item.parameters.properties ?? {}).map(([name, value]) => ({ name: columnWords(name), example: value.examples?.[0] })),
+}));
+const groups = [['Bills', /^(bill_)/], ['Hearings', /^(hearing_|meeting_|recording_|coverage_)/], ['Witnesses', /^witness_/], ['Nominations', /^nomination_/], ['Committees, videos and documents', /./]] as const;
+const left = new Set(recipes);
+const shelves = groups.map(([name, test]) => { const items = [...left].filter((item) => test.test(item.id.split(':').at(-1) ?? '')); items.forEach((item) => left.delete(item)); return { name, items }; });
+---
+<Page title="Questions for Congressional Tech" says="Question page of a public data catalog for a publisher whose rows this site cannot read. Lists the questions the publisher wrote, what each needs and the SQL to run elsewhere.">
+  <section class="wrap" style="padding-top:clamp(20px,3vw,44px)">
+    <h1 class="long">{recipes.length} questions, written by the publisher</h1>
+    <p class="lead" style="margin-top:12px;max-width:54ch">Congressional Tech wrote these to go with its data. This site can’t read its rows, so copy a question and run it on your own copy.</p>
+  </section>
+  {shelves.map((shelf, at) => (
+    <section class={at === shelves.length - 1 ? 'wrap section last' : 'wrap section'}>
+      <div class="head"><h2>{shelf.name}</h2></div>
+      <ul class="rules begin">
+        {shelf.items.map((item) => (
+          <li><h3>{item.title}</h3>
+            <p class="quiet">{item.asks.length > 0 && `Give it: ${item.asks.map((ask) => `${ask.name.toLowerCase()}${ask.example === undefined ? '' : `, such as ${ask.example}`}`).join('; ')}`}</p>
+            <details class="more"><summary>See the SQL</summary>
+              {item.notes.length > 0 && <div class="read" style="margin-bottom:12px"><b>The publisher’s notes</b>{item.notes.map((note) => <p class="quiet">{note}</p>)}</div>}
+              <pre class="code" tabindex="0" aria-label={`SQL for ${item.title}`}><code>{item.text}</code></pre>
+              <Copy client:visible text={item.text} label="Copy the SQL" />
+            </details>
+          </li>
+        ))}
+      </ul>
+    </section>
+  ))}
+</Page>

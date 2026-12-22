@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join as path } from 'node:path';
-import type { CatalogFile, Dataset, Join } from './types';
+import type { CatalogFile, Column, Dataset, Join } from './types';
 import { columnWords, firstSentence, looksLikeName, splitTitle } from './words';
 
 /* Build time only. Reads the catalog captures already held as viewer fixtures; nothing here invents metadata. */
@@ -72,6 +72,12 @@ export const hard = load({
 });
 export const catalogs = [spicy, congress, hard];
 export const builtFrom = new Map(catalogs.flatMap((catalog) => [...catalog.builtFrom]));
+
+/** The columns a dataset had in the layout its publisher kept from before. */
+export function columnsBefore(alias: string): Column[] {
+  const definition = spicy.raw.extensions[assembly].datasetDefinitions[`legacy-${alias}`];
+  return definition.properties.map((column: any) => ({ name: column.name, type: column.logicalType ?? '', ...(column.description ? { says: column.description } : {}) }));
+}
 
 /** Joins between publishers. The federation profile lists these identifiers and the table that anchors each. */
 const across: Join[] = [

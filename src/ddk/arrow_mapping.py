@@ -5,10 +5,14 @@ describes Arrow storage and fixture conversion; value constraints still require
 the maintained quality evaluator. Neither profile establishes native execution.
 """
 
+from __future__ import annotations
+
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import date, time
 from decimal import Decimal
+from types import ModuleType
+from typing import Any
 import math
 import re
 import struct
@@ -232,7 +236,7 @@ def _scalar_schema(dataset):
     return {"fields": fields, "metadata": {}}, coverage
 
 
-def pyarrow_schema(schema, pa):
+def pyarrow_schema(schema: dict[str, Any], pa: ModuleType) -> Any:
     """Construct a declared Arrow schema; PyArrow is injected only by execution."""
     def dtype(value):
         if isinstance(value, str):
@@ -387,16 +391,16 @@ class DeclarationMapping:
     schema: dict
     coverage: list
 
-    def require_physical(self):
+    def require_physical(self) -> None:
         if any(item["status"] != "exact" and item.get("meaning") != "validation-needed" for item in self.coverage):
             raise MappingUnavailable("Unsupported Arrow declaration mapping; inspect mappingCoverage")
 
-    def rows(self, rows):
+    def rows(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         self.require_physical()
         return [_row(row, self.dataset["properties"], self.schema["fields"], self.profile != SCALAR_PROFILE) for row in rows]
 
 
-def map_declaration(dataset, *, profile=SCALAR_PROFILE):
+def map_declaration(dataset: dict[str, Any], *, profile: Any = SCALAR_PROFILE) -> DeclarationMapping:
     """Capture one selected mapping; constraints remain separate data obligations."""
     original = deepcopy(dataset)
     if profile == SCALAR_PROFILE:
@@ -408,11 +412,20 @@ def map_declaration(dataset, *, profile=SCALAR_PROFILE):
     return DeclarationMapping(original, profile, schema, coverage)
 
 
-def arrow_schema(dataset, *, profile=SCALAR_PROFILE):
+def arrow_schema(
+    dataset: dict[str, Any],
+    *,
+    profile: str = SCALAR_PROFILE,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     mapping = map_declaration(dataset, profile=profile)
     return mapping.schema, mapping.coverage
 
 
-def typed_rows(rows, dataset, *, profile=SCALAR_PROFILE):
+def typed_rows(
+    rows: list[dict[str, Any]],
+    dataset: dict[str, Any],
+    *,
+    profile: str = SCALAR_PROFILE,
+) -> list[dict[str, Any]]:
     """Convert fixture literals exactly; this is not whole-data rule validation."""
     return map_declaration(dataset, profile=profile).rows(rows)

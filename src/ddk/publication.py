@@ -10,8 +10,10 @@ One product-agnostic publication layer for any DDK catalog and DocSpec managed j
 - never stores cloud credentials in configs, requests, or retained receipts.
 """
 
+from __future__ import annotations
+
 import base64
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from copy import deepcopy
@@ -27,6 +29,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import tempfile
+import threading
 from tempfile import TemporaryDirectory
 import time
 from types import MappingProxyType
@@ -351,7 +354,13 @@ def _safe_rel_path(path_str, *, allow_equals=True):
     return path_str
 
 
-def default_partition_remote_rel_key(table_name, partition_keys, partition_values, *, filename="part.parquet"):
+def default_partition_remote_rel_key(
+    table_name: str,
+    partition_keys: Sequence[str],
+    partition_values: Mapping[str, Any],
+    *,
+    filename: str = "part.parquet",
+) -> str:
     """Build deterministic Hive-style remote member path under tables/<table_name>/."""
     _need(_SAFE_KEY_PART.fullmatch(table_name or ""), f"Invalid logical table name: {table_name!r}")
     _need(_SAFE_KEY_PART.fullmatch(filename or ""), f"Invalid member filename: {filename!r}")
@@ -473,7 +482,7 @@ class RemoteDestination:
         if self.properties.get("provider") == "cloudflare-r2":
             _validate_bucket_scoped_keys(self.owned_prefix, self.release_prefix, self.pointer_key)
 
-    def to_payload(self):
+    def to_payload(self) -> dict[str, Any]:
         return {
             "owned_prefix": self.owned_prefix,
             "properties": dict(self.properties),
@@ -533,18 +542,18 @@ class ExpectedPointer:
     size: int | None = None
 
     @classmethod
-    def absent(cls):
+    def absent(cls) -> ExpectedPointer:
         return cls(kind="absent")
 
     @classmethod
-    def present(cls, etag, sha256_hex, size):
+    def present(cls, etag: str, sha256_hex: str, size: int) -> ExpectedPointer:
         _need(isinstance(etag, str) and bool(etag), "Expected CAS pointer requires nonempty etag")
         _need(isinstance(sha256_hex, str) and bool(_HEX64.fullmatch(sha256_hex)),
               "Expected CAS pointer requires 64-hex sha256")
         _need(type(size) is int and size > 0, "Expected CAS pointer requires positive integer size")
         return cls(kind="present", etag=etag, sha256=sha256_hex, size=size)
 
-    def to_payload(self):
+    def to_payload(self) -> dict[str, Any]:
         if self.kind == "absent":
             return {"kind": "absent"}
         if self.kind == "present":
@@ -596,8 +605,15 @@ class IcebergTableSnapshotSpec:
             object.__setattr__(self, "metadata_bytes", raw)
 
     @classmethod
-    def from_metadata(cls, metadata_json_bytes_or_path, *, metadata_location=None,
-                      table_name=None, remote_rel_key=None, include_bytes=False):
+    def from_metadata(
+        cls,
+        metadata_json_bytes_or_path: Path | bytes | str,
+        *,
+        metadata_location: str | None = None,
+        table_name: str | None = None,
+        remote_rel_key: str | None = None,
+        include_bytes: bool = False,
+    ) -> IcebergTableSnapshotSpec:
         raw = _read_iceberg_metadata_bytes(metadata_json_bytes_or_path)
         inspected = inspect_iceberg_table_metadata(raw)
         loc = metadata_location or inspected.get("location")
@@ -621,7 +637,7 @@ class IcebergTableSnapshotSpec:
             remote_rel_key=remote_rel_key,
         )
 
-    def to_catalog_dict(self):
+    def to_catalog_dict(self) -> dict[str, Any]:
         return {
             **({"tableUuid": self.table_uuid} if self.table_uuid else {}),
             "metadataLocation": self.metadata_location,
@@ -631,7 +647,7 @@ class IcebergTableSnapshotSpec:
             "manifestList": self.manifest_list,
         }
 
-    def to_lock_dict(self, *, remote_key=None):
+    def to_lock_dict(self, *, remote_key: str | None = None) -> dict[str, Any]:
         return {
             **({"tableName": self.table_name} if self.table_name else {}),
             **({"tableUuid": self.table_uuid} if self.table_uuid else {}),
@@ -643,7 +659,7 @@ class IcebergTableSnapshotSpec:
             **({"remoteKey": remote_key} if remote_key else {}),
         }
 
-    def to_manifest_dict(self, *, remote_key=None):
+    def to_manifest_dict(self, *, remote_key: str | None = None) -> dict[str, Any]:
         return {
             **({"table_name": self.table_name} if self.table_name else {}),
             **({"table_uuid": self.table_uuid} if self.table_uuid else {}),
@@ -669,7 +685,7 @@ def _read_iceberg_metadata_bytes(metadata_json_bytes_or_path) -> bytes:
     raise CatalogError("CATALOG-PUBLICATION", "Iceberg metadata must be bytes, JSON text, or a file Path")
 
 
-def inspect_iceberg_table_metadata(metadata_json_bytes_or_path) -> dict:
+def inspect_iceberg_table_metadata(metadata_json_bytes_or_path: Path | bytes | str) -> dict:
     """Parse standard Apache Iceberg v2 ``metadata.json`` and extract snapshot & schema pins."""
     raw = _read_iceberg_metadata_bytes(metadata_json_bytes_or_path)
     doc = parse_json(raw)
@@ -749,7 +765,10 @@ def inspect_iceberg_table_metadata(metadata_json_bytes_or_path) -> dict:
     }
 
 
-def bind_iceberg_snapshots_to_lock(lock_doc_or_bytes, snapshots):
+def bind_iceberg_snapshots_to_lock(
+    lock_doc_or_bytes: bytes | dict[str, Any],
+    snapshots: Iterable[IcebergTableSnapshotSpec],
+) -> bytes | dict[str, Any]:
     """Bind one or more ``IcebergTableSnapshotSpec`` pins into ``catalog.lock.json``."""
     from .documents import validate_document
 
@@ -921,7 +940,7 @@ def _resolve_plan_member_schema_source(
     )
 
 
-def federation_link(url):
+def federation_link(url: str) -> dict[str, Any]:
     """A discovery link only. Catalog selection is always pinned by release_manifest."""
     _need(isinstance(url, str) and url == url.strip() and not any(ord(c) < 32 for c in url)
           and not any(c in url for c in ("*", "[", "]", "%", "\\")), "Expected literal federation URL")
@@ -934,28 +953,28 @@ def federation_link(url):
 
 def build_remote_publication_plan(
     *,
-    job_inputs,
-    catalog_release,
-    logical_tables,
-    destination,
-    operation,
-    expected_pointer,
-    iceberg_snapshots=(),
-    private_outputs=(),
-    expected_epoch=None,
-    expected_selection_revision=None,
-    artifact_staging_dir=None,
-    release_id=None,
-    compact_pointer=True,
-    federation_url=None,
-    pointer_cache_control=DEFAULT_POINTER_CACHE_CONTROL,
-    authority=None,
-    witness_reader=None,
+    job_inputs: Mapping[str, Any],
+    catalog_release: FrozenCatalogRelease,
+    logical_tables: Sequence[Any],
+    destination: RemoteDestination,
+    operation: str,
+    expected_pointer: ExpectedPointer,
+    iceberg_snapshots: Iterable[IcebergTableSnapshotSpec] = (),
+    private_outputs: Iterable[Any] = (),
+    expected_epoch: int | None = None,
+    expected_selection_revision: int | None = None,
+    artifact_staging_dir: Path | str | None = None,
+    release_id: str | None = None,
+    compact_pointer: bool = True,
+    federation_url: str | None = None,
+    pointer_cache_control: str = DEFAULT_POINTER_CACHE_CONTROL,
+    authority: dict[str, Any] | None = None,
+    witness_reader: Callable[..., Any] | None = None,
     declared_schemas: Mapping[str, Any] | None = None,
     member_paths: Mapping[str, Path | str] | None = None,
     schema_check_order: bool = True,
     schema_check_nullability: bool = False,
-):
+) -> RemotePublicationPlan:
     """Assemble and validate one deterministic `docspec remote-publication` publish plan."""
     if not (isinstance(job_inputs, Mapping) and "completed_outputs" in job_inputs
             and "accepted_qualification" in job_inputs and "candidate" in job_inputs):
@@ -1389,7 +1408,13 @@ class RemotePublisher:
 
         return validate_remote_publication_receipt(action, response)
 
-    def publish(self, plan, *, secret_env=None, cancel_event=None):
+    def publish(
+        self,
+        plan: RemotePublicationPlan | dict[str, Any],
+        *,
+        secret_env: Mapping[str, str] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
         if isinstance(plan, RemotePublicationPlan):
             if plan.external_member_keys:
                 raise CatalogError(
@@ -1410,7 +1435,15 @@ class RemotePublisher:
             )
         return self._run("publish", cmd, secret_env=secret_env, cancel_event=cancel_event)
 
-    def reconcile(self, dataset, operation, destination, *, secret_env=None, cancel_event=None):
+    def reconcile(
+        self,
+        dataset: str,
+        operation: str,
+        destination: RemoteDestination | dict[str, Any],
+        *,
+        secret_env: Mapping[str, str] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
         dest_payload = destination.to_payload() if isinstance(destination, RemoteDestination) else destination
         _validate_destination(dest_payload)
         return self._run(
@@ -1420,24 +1453,24 @@ class RemotePublisher:
             cancel_event=cancel_event,
         )
 
-    def inspect(self, dataset, operation):
+    def inspect(self, dataset: str, operation: str) -> dict[str, Any]:
         return self._run("inspect", {"action": "inspect", "dataset": dataset, "operation": operation})
 
     def restore(
         self,
         *,
-        dataset,
-        operation,
-        source_operation,
-        destination,
-        release_id,
-        expected_epoch,
-        expected_pointer,
-        pointer_bytes,
-        cache_control=DEFAULT_POINTER_CACHE_CONTROL,
-        secret_env=None,
-        cancel_event=None,
-    ):
+        dataset: str,
+        operation: str,
+        source_operation: str,
+        destination: RemoteDestination | dict[str, Any],
+        release_id: str,
+        expected_epoch: int,
+        expected_pointer: ExpectedPointer | dict[str, Any],
+        pointer_bytes: bytes,
+        cache_control: str = DEFAULT_POINTER_CACHE_CONTROL,
+        secret_env: Mapping[str, str] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
         dest_payload = destination.to_payload() if isinstance(destination, RemoteDestination) else destination
         _validate_destination(dest_payload)
         exp_payload = expected_pointer.to_payload() if isinstance(expected_pointer, ExpectedPointer) else expected_pointer
@@ -1462,8 +1495,15 @@ class RemotePublisher:
             cancel_event=cancel_event,
         )
 
-    def verify_readback(self, destination, *, expected_etag=None, expected_release_id=None,
-                        secret_env=None, cancel_event=None):
+    def verify_readback(
+        self,
+        destination: RemoteDestination | dict[str, Any],
+        *,
+        expected_etag: str | None = None,
+        expected_release_id: str | None = None,
+        secret_env: Mapping[str, str] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
         dest_payload = destination.to_payload() if isinstance(destination, RemoteDestination) else destination
         _validate_destination(dest_payload)
         cmd = {"action": "verify_readback", "destination": dest_payload}
@@ -1473,8 +1513,17 @@ class RemotePublisher:
             cmd["expected_release_id"] = expected_release_id
         return self._run("verify_readback", cmd, secret_env=secret_env, cancel_event=cancel_event)
 
-    def prune_orphans(self, dataset, destination, candidate_keys, *, apply=False, refuse_protected=True,
-                      secret_env=None, cancel_event=None):
+    def prune_orphans(
+        self,
+        dataset: str,
+        destination: RemoteDestination | dict[str, Any],
+        candidate_keys: Iterable[str],
+        *,
+        apply: bool = False,
+        refuse_protected: bool = True,
+        secret_env: Mapping[str, str] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
         dest_payload = destination.to_payload() if isinstance(destination, RemoteDestination) else destination
         _validate_destination(dest_payload)
         return self._run(
@@ -1646,15 +1695,15 @@ def _detect_live_external_tables(
 
 
 def verify_http_consumer_readback(
-    fetch_object,
-    destination,
+    fetch_object: Callable[..., Any],
+    destination: RemoteDestination | dict[str, Any],
     *,
-    expected_etag=None,
-    expected_release_id=None,
-    expected_lock_sha256=None,
-    verify_member_bytes=False,
-    staged_pointer_bytes=None,
-    allow_insecure_http=False,
+    expected_etag: str | None = None,
+    expected_release_id: str | None = None,
+    expected_lock_sha256: str | None = None,
+    verify_member_bytes: bool = False,
+    staged_pointer_bytes: bytes | None = None,
+    allow_insecure_http: bool = False,
     declared_schemas: Mapping[str, Any] | None = None,
     schema_check_order: bool = True,
     schema_check_nullability: bool = False,
@@ -1663,7 +1712,7 @@ def verify_http_consumer_readback(
     timeout: float = 15.0,
     verify_member_head: bool = True,
     max_workers: int = 8,
-):
+) -> dict[str, Any]:
     """Independently read and verify the live (or staged) pointer, frozen catalog, lock, and Parquet members."""
     _validate_max_workers(max_workers)
     if schema_readback_mode not in {"auto", "full", "range"}:
@@ -1790,7 +1839,9 @@ def verify_http_consumer_readback(
                     calls_custom = not _callable_is_thread_safe(fetch_object)
                 byte_tasks.append((table["table_name"], member, mode, target, calls_custom))
 
-        def _verify_bytes_task(task: tuple[str, Mapping[str, Any], str, str, bool]) -> tuple[str, bytes | None, int, dict[str, Any]]:
+        def _verify_bytes_task(
+            task: tuple[str, Mapping[str, Any], str, str, bool],
+        ) -> tuple[str, bytes | None, int, dict[str, Any]]:
             table_name, member, mode, target, _ = task
             if mode == "fetch_key":
                 raw, etag = fetch_object(target)
@@ -1863,7 +1914,9 @@ def verify_http_consumer_readback(
                     )
                 range_tasks.append((table["table_name"], member, member_url, is_live))
 
-        def _verify_range_task(task: tuple[str, Mapping[str, Any], str, bool]) -> tuple[str, Any, int, dict[str, Any] | None]:
+        def _verify_range_task(
+            task: tuple[str, Mapping[str, Any], str, bool],
+        ) -> tuple[str, Any, int, dict[str, Any] | None]:
             table_name, member, member_url, is_live = task
             arrow_schema, bytes_fetched, verified_entry = _probe_http_range_parquet_member(
                 member_url,
@@ -1964,7 +2017,9 @@ def verify_http_consumer_readback(
                     calls_custom = False
                 head_tasks.append((table["table_name"], member, mode, target, calls_custom, is_live))
 
-        def _verify_head_task(task: tuple[str, Mapping[str, Any], str, str | None, bool, bool]) -> tuple[int, dict[str, Any]]:
+        def _verify_head_task(
+            task: tuple[str, Mapping[str, Any], str, str | None, bool, bool],
+        ) -> tuple[int, dict[str, Any]]:
             table_name, member, mode, target, _, is_live = task
             if mode == "live_http_range":
                 import pyarrow.parquet as pq
@@ -3951,7 +4006,11 @@ def _normalize_product_alias(name: Any, *, context: str = "External product") ->
     return cleaned
 
 
-def _normalize_external_products(raw_products: Any, *, context: str = "External generation 'products'") -> list[tuple[str, dict[str, Any]]]:
+def _normalize_external_products(
+    raw_products: Any,
+    *,
+    context: str = "External generation 'products'",
+) -> list[tuple[str, dict[str, Any]]]:
     """Normalize multi-product inputs (mapping of alias -> ODPS doc, or sequence of ODPS product specs)."""
     entries: list[tuple[str, dict[str, Any]]] = []
     seen_aliases: set[str] = set()
@@ -6059,7 +6118,9 @@ def _verify_bundle_tables_schema_parity(
         import pyarrow as _pa  # noqa: F401
         import pyarrow.parquet as _pq  # noqa: F401
 
-    def _check_member(task: tuple[ExternalTableSpec, ExternalParquetObjectSpec, dict[str, Any], bool]) -> dict[str, Any]:
+    def _check_member(
+        task: tuple[ExternalTableSpec, ExternalParquetObjectSpec, dict[str, Any], bool],
+    ) -> dict[str, Any]:
         t, m, schema_obj, use_http = task
         is_live = t.source_mode == "live_external"
         return verify_parquet_schema_parity(

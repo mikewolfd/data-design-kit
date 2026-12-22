@@ -4,15 +4,15 @@ import type { Vote } from '../data/types';
 import { VoteChart } from './VoteChart';
 import { VoteTable } from './VoteTable';
 
-type Props = { votes: Vote[]; start: number; rows: string; billDatasets: number; children: ReactNode };
+type Props = { votes: Vote[]; start: number; rows: string; children: ReactNode };
 
 /** The dataset page's live part: the chart and the rows behind it share one choice. */
-export function VoteDataset({ votes, start, rows, billDatasets, children }: Props) {
+export function VoteDataset({ votes, start, rows, children }: Props) {
   const [at, setAt] = useState(start);
   const vote = votes[at] as Vote;
   const first = Math.max(0, Math.min(at - 2, votes.length - 8));
   const leads = vote.bill
-    ? <><a href="connections.html">Look for {vote.bill} in {billDatasets + 1} more datasets</a></>
+    ? <><a href={`follow.html?bill=${encodeURIComponent(vote.bill)}`}>Follow {vote.bill} through the data</a></>
     : vote.kind === 'Nomination' ? 'A nomination, so it leads to no bill' : 'This vote names no bill';
   return (
     <>

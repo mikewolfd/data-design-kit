@@ -1,14 +1,21 @@
 """Compare the scope, declarations, and observed facts in generated catalogs."""
 
+from __future__ import annotations
+
 from collections import defaultdict, deque
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from hashlib import sha256
+from pathlib import Path
+from typing import Any, TYPE_CHECKING
 
 from .documents import DEFAULT_LIMITS, DocumentError, ResourceLimit, json_dumps, read_json, schema_registry, schema_validator, validate_document
 from .interfaces import json_equal
 from .locks import tool_identities
 from .results import ReportBuilder, diagnostic
+
+if TYPE_CHECKING:
+    from .catalog_delivery import CatalogArtifacts
 
 GROUP = "impact.catalog"
 DETAILS = "urn:ddk:catalog:assembly"
@@ -278,7 +285,7 @@ class Snapshot:
                 self.unevidenced_rules.add(identity)
                 self.unresolved.add(identity)
 
-    def relationship_semantics(self, details):
+    def relationship_semantics(self, details: Any) -> None:
         profile = details.get("relationshipProfile")
         assessments = details.get("relationshipAssessments", [])
         assessment_scope = details.get("relationshipAssessmentScope")
@@ -325,14 +332,21 @@ class Snapshot:
             # domain computation or qualification effects outside this inventory.
             self.unresolved.add(record_id)
 
-    def add(self, kind, key, identity, value, revision=None):
+    def add(self, kind: str, key: str, identity: str, value: Any, revision: str | None = None) -> tuple[str, str]:
         node = (kind, key)
         if node in self.records:
             raise DocumentError("CATALOG-IMPACT-IDENTITY", f"The catalog repeats a {kind} comparison identity.")
         self.records[node] = Record(identity, value, revision)
         return node
 
-    def link(self, source, target, subject, *, contextual=False):
+    def link(
+        self,
+        source: tuple[str, str] | None,
+        target: tuple[str, str] | None,
+        subject: str,
+        *,
+        contextual: bool = False,
+    ) -> None:
         if source is None or target is None:
             self.unresolved.add(subject)
         else:
@@ -472,9 +486,20 @@ def _scope(report, old, new, excluded, require_complete):
                ])
 
 
-def compare_catalogs(base_catalog, candidate_catalog, *, required_groups=(), require_complete_scope=False,
-                     excluded_consumers=(), base_rules=None, candidate_rules=None, base_reuse_records=(),
-                     candidate_reuse_records=(), limits=None, peer_catalogs=None):
+def compare_catalogs(
+    base_catalog: Path | dict[str, Any] | str,
+    candidate_catalog: Path | dict[str, Any] | str,
+    *,
+    required_groups: Iterable[str] = (),
+    require_complete_scope: bool = False,
+    excluded_consumers: Iterable[str] = (),
+    base_rules: list[dict[str, Any]] | None = None,
+    candidate_rules: list[dict[str, Any]] | None = None,
+    base_reuse_records: Iterable[dict[str, Any]] = (),
+    candidate_reuse_records: Iterable[dict[str, Any]] = (),
+    limits: Mapping[str, int] | None = None,
+    peer_catalogs: Mapping[str, CatalogArtifacts | Path | str] | None = None,
+) -> dict[str, Any]:
     """Compare explicit local snapshots and preserve runtime-issued identities."""
     limits = {**DEFAULT_LIMITS, **(limits or {})}
     report = ReportBuilder("urn:ddk:catalog-impact", [GROUP, *required_groups])

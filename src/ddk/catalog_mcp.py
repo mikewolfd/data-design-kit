@@ -9,11 +9,12 @@ Parquet representation) and recipe IDs alongside explicit version/representation
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from hashlib import sha256
 import inspect
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 from . import __version__
 from .catalog_access import (
@@ -38,6 +39,9 @@ from .row_actions import (
     SUPPORTED_PARAMETER_TYPES,
     bind_row_action_parameters,
 )
+
+if TYPE_CHECKING:
+    from .adapters.docspec import DocSpecAdapter
 
 
 ONTOLOGY_RESULT_BYTES = 512 * 1024
@@ -107,7 +111,7 @@ class CatalogMcpServer:
                 search_engine = SereneDbSearchAdapter(cfg)
         self.search_engine = search_engine
 
-    def list_tools(self):
+    def list_tools(self) -> list[dict[str, Any]]:
         if self.search_engine is not None:
             return [*MCP_TOOLS, *SEARCH_MCP_TOOLS]
         return list(MCP_TOOLS)
@@ -292,7 +296,7 @@ class CatalogMcpServer:
             "boundKey": {k: _encode_exact_json_value(v) if not isinstance(v, dict) else v for k, v in bound.items()},
         }
 
-    def call_tool(self, name, arguments=None):
+    def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
         args = dict(arguments or {})
         if name == "catalog_browse":
             aud = args.get("audience", self.audience)
@@ -661,7 +665,7 @@ class CatalogMcpServer:
 
         raise CatalogError("CATALOG-MCP-UNKNOWN-TOOL", f"Unknown MCP tool {name!r}")
 
-    def handle_rpc(self, request):
+    def handle_rpc(self, request: Mapping[str, Any]) -> dict[str, Any] | None:
         if isinstance(request, (bytes, str)):
             raw = request.encode("utf-8") if isinstance(request, str) else request
             request = parse_json(raw)
@@ -711,18 +715,18 @@ def _require_mcp(purpose: str):
 
 
 def create_mcp_server(
-    catalog_dir,
+    catalog_dir: Path | str,
     *,
     expected_lock_sha256: str | None = None,
-    permitted_roots=(),
-    adapter=None,
-    scratch=None,
-    audience=None,
-    cursor_secret=None,
-    allow_insecure_http=False,
-    search_engine=None,
+    permitted_roots: Iterable[Path | str] = (),
+    adapter: DocSpecAdapter | None = None,
+    scratch: Path | str | None = None,
+    audience: str | None = None,
+    cursor_secret: bytes | None = None,
+    allow_insecure_http: bool = False,
+    search_engine: Any | None = None,
     server_name: str = "ddk-catalog-mcp",
-):
+) -> Any:
     """Create an official ``mcp.server.Server`` bound to an admitted DDK catalog directory."""
     mcp, types, Server = _require_mcp("Creating an official MCP SDK server")
 

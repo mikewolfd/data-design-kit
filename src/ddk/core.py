@@ -1,6 +1,9 @@
 """Offline checking of project declarations."""
 
 from collections import defaultdict
+from collections.abc import Iterable, Mapping
+from pathlib import Path
+from typing import Any
 
 from .capabilities import discover_capabilities
 from .documents import DocumentError, RegistryError, ResourceLimit, json_pointer, resolve_path, schema_registry
@@ -103,7 +106,11 @@ def _resource_error(inventory, exc):
                          reason=str(exc), diagnostics=[record])
 
 
-def load_project(path, permitted_roots=(), limits=None):
+def load_project(
+    path: Path | str,
+    permitted_roots: Iterable[Path | str] = (),
+    limits: Mapping[str, int] | None = None,
+) -> ProjectInventory:
     inventory = ProjectInventory(path, permitted_roots, limits)
     try:
         schema_registry.cache_clear()
@@ -206,8 +213,17 @@ def _inventory_unavailable(inventory, handled_groups):
         )
 
 
-def check_inventory(inventory, required_groups=(), *, selection=None, handled_groups=(), lock=None, locked=False,
-                    adapter_manifests=(), verified_release=None):
+def check_inventory(
+    inventory: ProjectInventory,
+    required_groups: Iterable[str] = (),
+    *,
+    selection: str | None = None,
+    handled_groups: Iterable[str] = (),
+    lock: Path | dict[str, Any] | str | None = None,
+    locked: bool = False,
+    adapter_manifests: Iterable[Path | str] = (),
+    verified_release: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Check one freshly loaded inventory. Adapters can fill explicitly handled groups."""
     report = inventory.report
     from .locks import tool_identities
@@ -248,8 +264,18 @@ def check_inventory(inventory, required_groups=(), *, selection=None, handled_gr
     return report.build()
 
 
-def check_project(path, required_groups=(), permitted_roots=(), lock=None, locked=False, selection=None, limits=None,
-                  *, adapter_manifests=(), verified_release=None):
+def check_project(
+    path: Path | str,
+    required_groups: Iterable[str] = (),
+    permitted_roots: Iterable[Path | str] = (),
+    lock: Path | dict[str, Any] | str | None = None,
+    locked: bool = False,
+    selection: str | None = None,
+    limits: Mapping[str, int] | None = None,
+    *,
+    adapter_manifests: Iterable[Path | str] = (),
+    verified_release: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     inventory = load_project(path, permitted_roots, limits)
     return check_inventory(inventory, required_groups, selection=selection, lock=lock, locked=locked,
                            adapter_manifests=adapter_manifests, verified_release=verified_release)

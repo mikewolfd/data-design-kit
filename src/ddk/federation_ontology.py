@@ -2,6 +2,8 @@
 
 import json
 import re
+from collections.abc import Callable
+from typing import Any
 
 from .documents import json_dumps
 
@@ -469,7 +471,7 @@ def build_ontology_slices(
     catalogs: dict[str, dict],
     members: dict[str, dict],
     graph: dict,
-    asset,
+    asset: Callable[..., Any],
     *,
     target_bytes: int = TARGET_SLICE_BYTES,
 ) -> dict:

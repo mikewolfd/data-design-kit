@@ -1,0 +1,5 @@
+---
+import DatasetNav from './DatasetNav.astro';
+interface Props { here: string }
+---
+<DatasetNav name="Roll-call votes" home="dataset.html" here={Astro.props.here} places={[['About', 'dataset.html'], ['Rows', 'table.html'], ['Ask', 'ask.html'], ['Connections', 'connections.html'], ['Sources', 'sources.html']]} />

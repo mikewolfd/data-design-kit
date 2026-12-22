@@ -1,10 +1,13 @@
 """Resolve published members into a checked, reproducible federation candidate."""
 
-from collections.abc import Iterable, Mapping
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Mapping
 from hashlib import sha256
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
+from typing import Any, TYPE_CHECKING
 from urllib.parse import urljoin, urlsplit
 from urllib.request import Request, build_opener
 
@@ -14,8 +17,12 @@ from .federation import _bytes, _https, _require, build_federation, write_federa
 from .federation_publish import _key, _publish_files, _verify
 from .publication import ExpectedPointer, POINTER_SCHEMA_VERSION, _NoRedirectHttpHandler, _safe_rel_path
 
+if TYPE_CHECKING:
+    from .indexed_view import PublicFiles
+    from .platform import ObjectStoragePort
 
-def read_public(url, limit=64 << 20):
+
+def read_public(url: str, limit: int = 64 << 20) -> bytes:
     """Read anonymous HTTPS bytes without permitting a redirect or an unbounded response."""
     request = Request(_https(url), headers={"User-Agent": "DDK-Federation/1.0", "Accept-Encoding": "identity"})
     with build_opener(_NoRedirectHttpHandler()).open(request, timeout=60) as response:
@@ -126,7 +133,13 @@ def _url_origin(url):
     return f"https://{host}" if port in (None, 443) else f"https://{host}:{port}"
 
 
-def load_published_profile(federation_url, *, fetch=read_public, allowed_origins=None, fallback_profile=None):
+def load_published_profile(
+    federation_url: str,
+    *,
+    fetch: Callable[[str], bytes] = read_public,
+    allowed_origins: Iterable[str] | None = None,
+    fallback_profile: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Load and verify the reviewed declarative federation profile from a published release."""
     try:
         profile, _, _, _ = _load_published_profile_state(
@@ -262,17 +275,17 @@ def _load_prior_checks(prior_checks):
 
 
 def refresh_published_federation(
-    federation_url,
-    output,
+    federation_url: str,
+    output: Path | str,
     *,
-    fetch=read_public,
-    storage=None,
-    public_files=None,
-    allowed_origins=None,
-    fallback_profile=None,
+    fetch: Callable[[str], bytes] = read_public,
+    storage: ObjectStoragePort | None = None,
+    public_files: PublicFiles | None = None,
+    allowed_origins: Iterable[str] | None = None,
+    fallback_profile: dict[str, Any] | None = None,
     allow_removed_joins: set[str] | None = None,
-    prior_checks=None,
-):
+    prior_checks: dict[str, Any] | Path | str | None = None,
+) -> dict[str, Any]:
     """Discover the reviewed profile from a published federation release and refresh it."""
     try:
         loaded_prior_checks = _load_prior_checks(prior_checks)
@@ -296,8 +309,16 @@ def refresh_published_federation(
         raise ValueError(f"Invalid federation input: {exc}") from exc
 
 
-def refresh_federation(profile, output, *, fetch=read_public, storage=None, public_files=None,
-                       allow_removed_joins: set[str] | None = None, prior_checks=None):
+def refresh_federation(
+    profile: dict[str, Any],
+    output: Path | str,
+    *,
+    fetch: Callable[[str], bytes] = read_public,
+    storage: ObjectStoragePort | None = None,
+    public_files: PublicFiles | None = None,
+    allow_removed_joins: set[str] | None = None,
+    prior_checks: dict[str, Any] | Path | str | None = None,
+) -> dict[str, Any]:
     """Dry run unless an explicit storage adapter is supplied. Only refresh an existing selection."""
     try:
         loaded_prior_checks = _load_prior_checks(prior_checks)

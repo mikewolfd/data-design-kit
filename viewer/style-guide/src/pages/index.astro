@@ -16,13 +16,16 @@ import { votes } from '../data/votes';
 const names = datasets.map((item) => nameOf(item.id)).sort((a, b) => a.title.localeCompare(b.title));
 const slim = joins.map(({ from, to, fromColumns, toColumns }) => ({ from, to, fromColumns, toColumns }));
 const mini = votes.slice(0, 44).reverse();
-const toc = [['themes', 'Themes'], ['screens', 'Screens'], ['color', 'Color'], ['type', 'Type'], ['lines', 'Lines, space and motion'], ['picture', 'The lead picture'], ['charts', 'Tables and charts'], ['connections', 'Connections'], ['states', 'States'], ['voice', 'Voice'], ['theming', 'Publisher theming'], ['limits', 'What is not proven yet']];
+const toc = [['themes', 'Themes'], ['screens', 'Screens'], ['whole', 'How it fits together'], ['color', 'Color'], ['type', 'Type'], ['lines', 'Lines, space and motion'], ['picture', 'The lead picture'], ['charts', 'Tables and charts'], ['connections', 'Connections'], ['states', 'States'], ['voice', 'Voice'], ['theming', 'Publisher theming'], ['limits', 'What is not proven yet']];
 const screens = [
   { name: 'Home', href: 'home.html', job: 'Search, or start from a bill, an agency or a plant', more: [] },
-  { name: 'Search', href: 'search.html', job: 'Say what one row of each result holds', more: [['No matches', 'search-none.html'], ['Couldn’t finish', 'search-unfinished.html'], ['Very long titles', 'search-long.html']] },
-  { name: 'Dataset', href: 'dataset.html', job: 'Lead with one picture, then say what the data can’t tell you', more: [['No dates or counts', 'dataset-bills.html'], ['No links', 'dataset-plain.html'], ['No description', 'dataset-undescribed.html'], ['431-character title', 'dataset-long-title.html'], ['700 columns', 'dataset-wide.html'], ['No title', 'dataset-generators.html']] },
+  { name: 'Search', href: 'search.html', job: 'Say what one row of each result holds', more: [['No matches', 'search-none.html'], ['Couldn’t finish', 'search-unfinished.html'], ['A bill number', 'search-id.html'], ['Rows only', 'search-rows.html'], ['Very long titles', 'search-long.html']] },
+  { name: 'Dataset', href: 'dataset.html', job: 'Lead with one picture, then say what the data can’t tell you', more: [['No dates or counts', 'dataset-bills.html'], ['No links', 'dataset-plain.html'], ['Two pages only', 'dataset-matches.html'], ['No description', 'dataset-undescribed.html'], ['431-character title', 'dataset-long-title.html'], ['700 columns', 'dataset-wide.html'], ['No title', 'dataset-generators.html']] },
   { name: 'Table', href: 'table.html', job: 'Narrow the rows by choosing a bar', more: [['700 columns', 'table-wide.html']] },
+  { name: 'Ask', href: 'ask.html', job: 'Fill in a question, read the answer, then change the SQL', more: [['Rows can’t be read', 'ask-saved.html']] },
   { name: 'Connections', href: 'connections.html', job: 'Show what a dataset shares, and the way to any other', more: [['Shared sources', 'connections-source.html']] },
+  { name: 'Follow', href: 'follow.html', job: 'Go from a bill to a vote to a senator, one row at a time', more: [['Start from a senator', 'follow.html?senator=S389']] },
+  { name: 'Changes', href: 'changes.html', job: 'Say what left and what arrived, and check your code against it', more: [] },
   { name: 'Sources', href: 'sources.html', job: 'Say who counted, then who checked', more: [['With check reports', 'sources-checked.html']] },
 ];
 const colors = [
@@ -61,7 +64,7 @@ const voice = [
   <div class="wrap front">
     <h1>Lead with the picture</h1>
     <div class="front-side"><p class="lead">The DDK style guide. Every dataset opens on one large picture drawn from its own data, then says what it covers and where it leads.</p>
-    <div class="actions"><a class="main" href="dataset.html">See the dataset page</a><a class="link" href="#screens">All six screens</a><a class="link" href="#themes">Themes</a></div></div>
+    <div class="actions"><a class="main" href="dataset.html">See the dataset page</a><a class="link" href="#screens">All nine screens</a><a class="link" href="#themes">Themes</a></div></div>
   </div>
   <section class="wrap picture" aria-label="The Senate’s newest votes"><VoteFront client:load votes={votes} start={23} tall="clamp(220px,25vw,350px)" /></section>
   <nav class="wrap" aria-label="In this guide" style="padding-top:32px"><ul class="toc">{toc.map(([id, name]) => <li><a class="link" href={`#${id}`}>{name}</a></li>)}</ul></nav>
@@ -83,10 +86,16 @@ const voice = [
   </section>
 
   <section class="wrap section" id="screens">
-    <div class="head"><h2>Six screens, one job each</h2><p class="quiet">Built from {datasets.length} real datasets</p></div>
+    <div class="head"><h2>Nine screens, one job each</h2><p class="quiet">Built from {datasets.length} real datasets</p></div>
     <ul class="screens" style="border-top:var(--line-begin)">
       {screens.map((screen) => <li><a class="go" href={screen.href}>{screen.name}</a><p>{screen.job}</p><p class="actions" style="gap:0 20px">{screen.more.map(([name, href]) => <a class="link" href={href}>{name}</a>)}</p></li>)}
     </ul>
+  </section>
+
+  <section class="wrap section" id="whole">
+    <div class="head"><h2>How it fits together</h2></div>
+    <p class="read">People arrive with a topic, a number, a question or code that stopped working. One page shows where each of them goes, where the old viewer’s tools went, and what was left out.</p>
+    <p style="margin-top:12px"><a class="link strong" href="whole.html">See the whole design</a></p>
   </section>
 
   <section class="section" id="color">
@@ -186,9 +195,9 @@ const voice = [
     <ul class="rules begin read">
       <li><b>Newcomers.</b> Nobody outside the project has been timed on the two-minute test</li>
       <li><b>Side-by-side reviews.</b> No blind comparison with Hugging Face, Our World in Data or Kaggle has been run</li>
-      <li><b>Rows.</b> Only the vote data has real rows here: {votes.length} Senate votes read from senate.gov, with shortened titles. Other datasets show their real columns and links</li>
+      <li><b>Rows.</b> Only the vote data has real rows here: {votes.length} Senate votes read from senate.gov, with shortened titles, and how each senator voted in four of them. Other datasets show their real columns and links</li>
       <li><b>Rows without dates.</b> A picture for data that has rows but no dates is not designed yet. Such a dataset falls back to its map or columns</li>
-      <li><b>Actions.</b> Download, SQL and citation are drawn on the dataset page and do nothing</li>
+      <li><b>Actions.</b> The download is not connected, and changed SQL does not run in this guide</li>
     </ul>
   </section>
 </Page>

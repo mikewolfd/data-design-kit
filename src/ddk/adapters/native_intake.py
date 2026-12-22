@@ -1,6 +1,9 @@
 """Table Schema mapping and typed Arrow fixture materialization."""
 
+from collections.abc import Mapping
 from importlib import metadata
+from pathlib import Path
+from typing import Any
 
 from ddk.arrow_mapping import SCALAR_PROFILE, map_declaration, pyarrow_schema
 from ddk.definitions import enum_values
@@ -9,7 +12,11 @@ from .native import file_sha256
 TYPE_MAP = {"string": "string", "integer": "integer", "number": "number", "boolean": "boolean", "date": "date"}
 
 
-def table_schema(dataset, *, missing_values=None):
+def table_schema(
+    dataset: dict[str, Any],
+    *,
+    missing_values: list[str] | None = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     missing = [""] if missing_values is None else missing_values
     fields, coverage = [], []
     for prop in dataset["properties"]:
@@ -53,7 +60,7 @@ def table_schema(dataset, *, missing_values=None):
     return schema, coverage
 
 
-def fixture_files(request, folder):
+def fixture_files(request: Mapping[str, Any], folder: Path) -> dict[str, Any]:
     import pyarrow as pa
     import pyarrow.parquet as pq
     outputs = []

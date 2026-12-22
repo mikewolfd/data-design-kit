@@ -1,8 +1,9 @@
 """Check records and the decision reducer shared by all DDK profiles."""
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from copy import deepcopy
 from pathlib import Path
+from typing import Any
 from . import __version__
 
 import re
@@ -22,11 +23,19 @@ def _document_version(value):
 VERSION = _document_version(__version__)
 
 
-def location(path, pointer=""):
+def location(path: Path | str, pointer: str = "") -> dict[str, Any]:
     return {"path": str(path), "pointer": pointer}
 
 
-def diagnostic(code, message, *, path=None, pointer="", related=(), severity="error"):
+def diagnostic(
+    code: str,
+    message: str,
+    *,
+    path: Path | str | None = None,
+    pointer: str = "",
+    related: Iterable[dict[str, Any]] = (),
+    severity: str = "error",
+) -> dict[str, Any]:
     record = {
         "code": code,
         "severity": severity,
@@ -38,12 +47,12 @@ def diagnostic(code, message, *, path=None, pointer="", related=(), severity="er
     return record
 
 
-def diagnostic_key(record):
+def diagnostic_key(record: dict[str, Any]) -> tuple[str, str, str, str]:
     source = record["location"]
     return (Path(source["path"]).as_posix(), source["pointer"], record["code"], record["message"])
 
 
-def decision(report):
+def decision(report: dict[str, Any]) -> str:
     if report.get("operationalErrors"):
         return "error"
     statuses = {
@@ -57,11 +66,11 @@ def decision(report):
     return "passed"
 
 
-def exit_code(report):
+def exit_code(report: dict[str, Any]) -> int:
     return {"passed": 0, "failed": 1, "incomplete": 2, "error": 3}[decision(report)]
 
 
-def stable_report(report):
+def stable_report(report: dict[str, Any]) -> dict[str, Any]:
     """Return the report content independent of explicitly marked observations."""
     stable = deepcopy(report)
     metadata = stable.get("metadata", {})
@@ -96,8 +105,21 @@ class ReportBuilder:
         self._diagnostic_count = 0
         self._diagnostic_limit_hit = False
 
-    def add(self, requirement, group, subject, status, *, required=None, applicable=True,
-            evidence="declared", reason=None, diagnostics=(), evidence_records=(), id=None):
+    def add(
+        self,
+        requirement: str,
+        group: str,
+        subject: str,
+        status: str,
+        *,
+        required: bool | None = None,
+        applicable: bool = True,
+        evidence: str = "declared",
+        reason: str | None = None,
+        diagnostics: Iterable[dict[str, Any]] = (),
+        evidence_records: Iterable[dict[str, Any]] = (),
+        id: str | None = None,
+    ) -> dict[str, Any]:
         if status not in {"passed", "failed", "unknown", "not_run"}:
             raise ValueError(f"Unrecognized check status {status!r}")
         if not applicable and status != "not_run":
@@ -131,10 +153,10 @@ class ReportBuilder:
         self.checks.append(item)
         return item
 
-    def error(self, record):
+    def error(self, record: dict[str, Any]) -> None:
         self.operational_errors.append(record)
 
-    def build(self, **extra):
+    def build(self, **extra: Any) -> dict[str, Any]:
         report = {
             "specVersion": "0.1",
             "kind": "report",

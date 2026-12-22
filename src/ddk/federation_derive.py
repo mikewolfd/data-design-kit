@@ -1,6 +1,8 @@
 """Opt-in cross-catalog join derivation from declared identifier concepts and single-column primary keys."""
 
+from collections.abc import Mapping
 from hashlib import sha256
+from typing import Any
 
 from .documents import json_dumps
 
@@ -30,7 +32,7 @@ def _parse_endpoint_dict(item, label, *, require_field=False):
     return (item["catalog"], item["dataset"], item["field"]) if "field" in item else (item["catalog"], item["dataset"])
 
 
-def parse_derivation_config(profile):
+def parse_derivation_config(profile: dict[str, Any]) -> tuple[Any, ...]:
     """Validate opt-in join derivation settings on a federation profile."""
     derive = profile.get("deriveJoins", False)
     _require(type(derive) is bool, "deriveJoins must be a boolean")
@@ -110,7 +112,17 @@ def _dataset_property_names(catalog, canonical_alias):
     return {p["name"] for p in props if isinstance(p, dict) and isinstance(p.get("name"), str)}
 
 
-def _resolve_validated_ref(catalog_name, dataset_ref, field_name, catalogs, index, known_catalogs, label, *, require_indexed=False):
+def _resolve_validated_ref(
+    catalog_name,
+    dataset_ref,
+    field_name,
+    catalogs,
+    index,
+    known_catalogs,
+    label,
+    *,
+    require_indexed=False,
+):
     """Fail-closed validation of a {catalog, dataset[, field]} reference against registered catalogs."""
     _require(catalog_name in known_catalogs, f"Unknown catalog '{catalog_name}' in {label}")
     if catalog_name not in catalogs:
@@ -238,14 +250,20 @@ def _existing_endpoint_pairs(nodes, edges):
     return pairs
 
 
-def derived_edge_id(concept, left, right):
+def derived_edge_id(concept: str, left: tuple[str, str, str], right: tuple[str, str, str]) -> str:
     """Compute deterministic URN for a canonicalized derived cross-catalog edge."""
     payload = {"concept": concept, "source": list(left), "target": list(right)}
     digest = sha256(json_dumps(payload, compact=True).encode("utf-8")).hexdigest()[:16]
     return f"urn:ddk:federation:derived:{digest}"
 
 
-def derive_cross_catalog_joins(catalogs, index, existing_nodes, existing_edges, profile):
+def derive_cross_catalog_joins(
+    catalogs: dict[str, Any],
+    index: Mapping[Any, Any],
+    existing_nodes: list[dict[str, Any]],
+    existing_edges: list[dict[str, Any]],
+    profile: dict[str, Any],
+) -> list[tuple[Any, ...]]:
     """Derive opt-in anchor-bridged cross-catalog joins with strict precedence and opt-outs."""
     (
         derive,

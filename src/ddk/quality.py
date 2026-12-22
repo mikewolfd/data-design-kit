@@ -1,9 +1,16 @@
 """Application-level quality requests without importing a native engine."""
 
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, fields
 from decimal import Decimal
+from typing import Any, TYPE_CHECKING
 import math
+
+if TYPE_CHECKING:
+    from .inventory import Artifact
 
 
 class QualityOperationalError(RuntimeError):
@@ -50,11 +57,11 @@ class QualityResources:
             elif type(value) is not int or value < (0 if item.name == "scratchBytes" else 1):
                 raise ValueError(f"{item.name} has no valid finite byte allocation")
 
-    def record(self):
+    def record(self) -> dict[str, Any]:
         return {item.name: getattr(self, item.name) for item in fields(self)}
 
     @classmethod
-    def from_request(cls, request):
+    def from_request(cls, request: Mapping[str, Any]) -> tuple[QualityResources, str]:
         if "resources" in request:
             if "maxBytes" in request:
                 raise ValueError("Use resources or legacy maxBytes, not both")
@@ -72,7 +79,7 @@ class QualityResources:
                    maxDecodedBatchBytes=maximum), "legacy-maxBytes"
 
 
-def dataset_rules(artifact):
+def dataset_rules(artifact: Artifact) -> dict[str, Any]:
     if artifact.kind != "dataset" or artifact.definition_status != "passed":
         raise ValueError("Quality requires a completely resolved dataset definition")
     original = artifact.document.value
@@ -89,11 +96,20 @@ class QualityEvaluator:
     def __init__(self, tools):
         self.tools = tools
 
-    def plan(self, artifact, *, required_check_ids=()):
+    def plan(self, artifact: Artifact, *, required_check_ids: Iterable[str] = ()) -> dict[str, Any]:
         return self.tools.invoke("quality-plan", {**dataset_rules(artifact), "requiredCheckIds": list(required_check_ids)})
 
-    def evaluate(self, artifact, target, *, required_check_ids=(), max_bytes=None, resources=None,
-                 expected_rows=None, comparison=None):
+    def evaluate(
+        self,
+        artifact: Artifact,
+        target: dict[str, Any],
+        *,
+        required_check_ids: Iterable[str] = (),
+        max_bytes: int | None = None,
+        resources: QualityResources | dict[str, Any] | None = None,
+        expected_rows: list[dict[str, Any]] | None = None,
+        comparison: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         if resources is not None and max_bytes is not None:
             raise ValueError("Use resources or legacy max_bytes, not both")
         allocation = ({"resources": resources.record() if isinstance(resources, QualityResources) else resources}

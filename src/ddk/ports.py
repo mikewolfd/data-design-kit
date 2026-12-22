@@ -1,12 +1,20 @@
 """ODPS port resolution shared by catalog assembly and layer-order policies."""
 
+from __future__ import annotations
+
 from collections import defaultdict
+from typing import Any, TYPE_CHECKING
 
 from .catalog_access import CatalogError
 from .documents import FORMAT_CHECKER
 
+if TYPE_CHECKING:
+    from .inventory import Artifact, ProjectInventory
 
-def product_ports(inventory):
+
+def product_ports(
+    inventory: ProjectInventory,
+) -> list[tuple[Artifact, list[tuple[str, dict[str, Any], str, Artifact]]]]:
     """Resolve each participating ODPS port to one registered ODCS object.
 
     Returns ``[(product, [(direction, port, version, dataset), ...]), ...]`` in

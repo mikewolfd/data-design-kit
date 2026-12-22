@@ -3,7 +3,10 @@
 Indexing is explicit data access, separate from offline federation discovery.
 Adapters own row semantics. This module owns snapshots, ordering, cache and paging.
 """
+
+from __future__ import annotations
 from collections import Counter
+from collections.abc import Container
 from copy import deepcopy
 import fcntl
 import hashlib
@@ -12,6 +15,7 @@ import os
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
+from typing import Any
 import urllib.request
 
 from .catalog_access import _HttpRangeParquetFile
@@ -33,7 +37,7 @@ def _sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def source_files(node, catalog, fields):
+def source_files(node: dict[str, Any], catalog: dict[str, Any], fields: Container[str]) -> dict[str, Any]:
     """Keep catalog member order. A partition inventory digest never identifies a data file."""
     src = {k: node[k] for k in ("catalogSha256", "binding")}
     if "members" in node:
@@ -82,17 +86,17 @@ def _sources(profile, peers, adapter):
 class PublicFiles:
     """Only reads public URLs from the supplied locked catalogs. Refuse redirects."""
 
-    def head(self, url):
+    def head(self, url: str) -> Any:
         return _no_redirect_http_head(url, user_agent=_AGENT)
 
-    def open(self, source):
+    def open(self, source: dict[str, Any]) -> Any:
         headers = {"User-Agent": _AGENT, "Accept-Encoding": "identity"}
         if "etag" in source:
             headers["If-Match"] = source["etag"]
         request = urllib.request.Request(source["location"], headers=headers)
         return urllib.request.build_opener(_NoRedirectHttpHandler()).open(request, timeout=30)
 
-    def ranges(self, source, **limits):
+    def ranges(self, source: dict[str, Any], **limits: Any) -> _HttpRangeParquetFile:
         """Read parts of one file. Every range must carry the same strong ETag, and the pinned one if there is one."""
         return _HttpRangeParquetFile(source["location"], expected_byte_size=source.get("byteSize"),
                                      expected_sha256=source.get("sha256"), expected_etag=source.get("etag"),
@@ -221,7 +225,15 @@ def _footer_ok(path, index):
         _require(_sha(stream.read(size)) == index["footerSha256"], "Index footer mismatch")
 
 
-def prepare_index(profile, peers, adapter, output, *, files=None, max_bytes=_MAX_SOURCE):
+def prepare_index(
+    profile: dict[str, Any],
+    peers: dict[str, Any],
+    adapter: Any,
+    output: Path | str,
+    *,
+    files: PublicFiles | None = None,
+    max_bytes: int = _MAX_SOURCE,
+) -> tuple[dict[str, Any], bool]:
     """Return (manifest, rebuilt). Resolve a hit before opening any source body."""
     files = files or PublicFiles()
     sources = adapter.sources if hasattr(adapter, "sources") else _sources(profile, peers, adapter)
@@ -263,7 +275,15 @@ def prepare_index(profile, peers, adapter, output, *, files=None, max_bytes=_MAX
         os.close(fd)
 
 
-def read_index(output, doc, key, *, offset=0, limit=10, version=None):
+def read_index(
+    output: Path | str,
+    doc: dict[str, Any],
+    key: str,
+    *,
+    offset: int = 0,
+    limit: int = 10,
+    version: str | None = None,
+) -> dict[str, Any]:
     """Read the intersecting row groups only. A page cannot enter the next key."""
     import pyarrow.parquet as pq
 
