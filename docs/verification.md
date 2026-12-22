@@ -2,6 +2,16 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 22, 2026 example catalogs and the data standard
+
+Adds `tests/test_data_standard.py` for ten rules of the [data standard](standards/data.md) and fills the gaps it found in the commerce, layered and nested examples. The hard cases are unchanged. Python 3.13 on Linux, without a DocSpec program.
+
+| Check | Result |
+| --- | --- |
+| `tests/test_data_standard.py` | 41 passed |
+| Whole Python suite | The same 71 tests fail or cannot start as before the change, because no DocSpec program is present; no other failure |
+| Tests that run DocSpec, and viewer tests | `not_run` here; continuous integration runs them |
+
 ## December 22, 2026 viewer code standard checks
 
 Adds `viewer/tests/unit/code-standard.test.ts` for rules C20 to C24, C26, C28 and C34 of the [code standard](standards/code.md), and changes the code that broke C23, C24 and C34. Node 22 on Linux, without a DocSpec program.

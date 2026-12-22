@@ -18,6 +18,7 @@
       "properties": [
         {
           "name": "file_sha256",
+          "description": "SHA-256 fingerprint of the file's exact bytes, in lowercase hexadecimal.",
           "logicalType": "string",
           "physicalType": "VARCHAR",
           "required": true,
@@ -26,12 +27,14 @@
         },
         {
           "name": "network_code",
+          "description": "Code of the network that published the file, exactly as the network writes it.",
           "logicalType": "string",
           "physicalType": "VARCHAR",
           "required": true
         },
         {
           "name": "retrieved_on",
+          "description": "Calendar day the file was retrieved. No time of day or time zone is recorded.",
           "logicalType": "date",
           "physicalType": "DATE",
           "required": true
