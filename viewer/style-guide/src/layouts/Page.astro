@@ -28,7 +28,7 @@ const { title, here, says } = Astro.props;
       const theme = [asked, kept].find((id) => ids.includes(id));
       if (theme) document.documentElement.dataset.palette = theme;
       const mode = [askedMode, keptMode].find((id) => ['light', 'dark', 'auto'].includes(id));
-      if (mode && mode !== 'auto') document.documentElement.dataset.theme = mode;
+      if (mode && mode !== 'auto') document.documentElement.dataset.mode = mode;
     </script>
     <slot name="head" />
   </head>
@@ -63,11 +63,11 @@ const { title, here, says } = Astro.props;
       show(document.documentElement.dataset.palette ?? picks[0]?.value ?? '');
       const modes = [...document.querySelectorAll<HTMLInputElement>('input[data-mode]')];
       const showMode = (id: string) => modes.forEach((mode) => { mode.checked = mode.dataset.mode === id; });
-      showMode(document.documentElement.dataset.theme ?? 'auto');
+      showMode(document.documentElement.dataset.mode ?? 'auto');
       modes.forEach((mode) => mode.addEventListener('change', () => {
         const id = mode.dataset.mode ?? 'auto';
-        if (id === 'auto') delete document.documentElement.dataset.theme;
-        else document.documentElement.dataset.theme = id;
+        if (id === 'auto') delete document.documentElement.dataset.mode;
+        else document.documentElement.dataset.mode = id;
         try { localStorage.setItem('ddk-guide-mode', id); } catch { /* The choice then lasts for this page. */ }
         showMode(id);
       }));

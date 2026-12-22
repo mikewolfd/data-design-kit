@@ -163,6 +163,9 @@ test('light can be chosen on a device set to dark, in every theme, and it stays 
   expect(await ground()).toBe('rgb(23, 16, 29)');
   await page.locator('#themes').getByRole('radio', { name: 'Light' }).check();
   await expect(page.locator('footer').getByRole('radio', { name: 'Light' })).toBeChecked();
+  /* A page that embeds this one may say it is dark. The reader's choice still wins. */
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+  expect(await ground()).toBe('rgb(255, 255, 255)');
   for (const [theme, color] of [['plum', 'rgb(255, 255, 255)'], ['harbor', 'rgb(255, 255, 255)'], ['grove', 'rgb(255, 255, 255)'], ['newsprint', 'rgb(251, 247, 238)']] as const) {
     await page.goto(`/dataset.html?theme=${theme}`);
     expect(await ground(), theme).toBe(color);

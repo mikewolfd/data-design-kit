@@ -39,13 +39,17 @@ const names: Record<keyof (Shade & Plane), string> = {
 };
 const say = (colors: Partial<Shade & Plane>) => Object.entries(colors).map(([key, value]) => `${names[key as keyof typeof names]}:${value}`).join(';');
 
+/** The reader's own choice (data-mode) wins over a page that embeds this one (data-theme), which wins over the device. */
+const forced = [':root[data-mode=dark]', ':root[data-theme=dark]:not([data-mode])'];
+const device = ':root:not([data-theme=light]):not([data-mode])';
+
 /** A site ships only the theme it uses. The guide ships all of them, so people can switch. The first is the default. */
 export function paletteCss(list: Palette[]): string {
   return list.map(({ id, plane, light, dark }, at) => {
     const own = `[data-palette=${id}]`;
     const roots = at === 0 ? [':root', own] : [own];
-    const nights = [`${own}.night`, `${own} .night`, `:root[data-theme=dark]${own}`, `:root[data-theme=dark] ${own}`, ...(at === 0 ? ['.night', ':root[data-theme=dark]:not([data-palette])'] : [])];
-    const auto = [`:root:not([data-theme=light])${own}`, `:root:not([data-theme=light]) ${own}`, ...(at === 0 ? [':root:not([data-theme=light]):not([data-palette])'] : [])];
+    const nights = [`${own}.night`, `${own} .night`, ...forced.flatMap((root) => [`${root}${own}`, `${root} ${own}`]), ...(at === 0 ? ['.night', ...forced.map((root) => `${root}:not([data-palette])`)] : [])];
+    const auto = [`${device}${own}`, `${device} ${own}`, ...(at === 0 ? [`${device}:not([data-palette])`] : [])];
     return `${roots.join()}{color-scheme:light;${say({ ...light, ...plane })}}\n${nights.join()}{color-scheme:dark;${say(dark)}}\n@media(prefers-color-scheme:dark){${auto.join()}{color-scheme:dark;${say(dark)}}}`;
   }).join('\n');
 }
