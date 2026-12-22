@@ -109,9 +109,9 @@ function catalogPath(id: string) {
   return `/api/catalogs/${encodeURIComponent(id)}`;
 }
 
-function UseInAI({ catalogId }: { catalogId: string }) {
+export function UseInAI({ catalogId }: { catalogId: string }) {
   const [status, setStatus] = useState<'idle' | 'copied' | 'manual'>('idle');
-  const link = new URL(`${catalogPath(catalogId)}?compact=1`, window.location.origin).href;
+  const link = new URL(`${catalogPath(catalogId)}?mode=ai`, window.location.origin).href;
 
   useEffect(() => {
     if (status !== 'copied') return;
@@ -152,7 +152,7 @@ function UseInAI({ catalogId }: { catalogId: string }) {
         {status === 'copied' ? 'Link copied' : 'Use in AI'}
       </button>
       {status === 'manual' && (
-        <label>
+        <label className="ai-link-fallback">
           Copy catalog link{' '}
           <input
             readOnly

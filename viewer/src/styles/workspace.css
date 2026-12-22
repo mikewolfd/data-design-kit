@@ -239,6 +239,18 @@ main:focus {
 .catalog-ai button {
   min-width: 114px;
 }
+.ai-link-fallback {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+}
+.ai-link-fallback input {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
 .sidebar-heading .catalog-ai {
   display: none;
 }
@@ -1546,9 +1558,22 @@ a.button {
   .sidebar-heading .catalog-ai {
     display: contents;
   }
-  .sidebar-heading .catalog-ai label {
+  .sidebar-heading .catalog-ai label,
+  .sidebar-heading .catalog-ai .ai-link-fallback {
     grid-column: 1 / -1;
-    padding-left: 16px;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    max-width: 100%;
+    min-width: 0;
+    padding: 0 0 8px 16px;
+    box-sizing: border-box;
+  }
+  .ai-link-fallback input {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
   }
   .sidebar + .workspace .catalog-ai {
     display: none;
