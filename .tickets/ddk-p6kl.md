@@ -16,9 +16,9 @@ User outcome: Fresh products acquire and refresh selected sources with little ap
 
 F5: compose existing source readers, retained acquisition records, declared inputs and native jobs. Source libraries own publisher pagination/parsing; products select scope and domain interpretation. Use an existing scheduler and native recovery. Reuse retained originals by exact identity and admit resource use before effects.
 
-Sources: [F5](/Users/mikewolfd/Work/artifacts/ddk-lessons-review-2026-11-13/REVIEW.md#f5--blocker-to-readiness-source-acquisition-and-refresh-have-not-been-demonstrated-as-a-complete-shared-workflow), [source modes](/Users/mikewolfd/Work/spicy-stack/spicy-docs/docs/source-workflows.md).
+Sources: [F5](/Users/anonymous/Work/artifacts/ddk-lessons-review-2026-11-13/REVIEW.md#f5--blocker-to-readiness-source-acquisition-and-refresh-have-not-been-demonstrated-as-a-complete-shared-workflow), [source modes](/Users/anonymous/Work/spicy-stack/spicy-docs/docs/source-workflows.md).
 
-Greenfield scope, priorities and evidence: [work backlog](/Users/mikewolfd/Work/data-design-kit/docs/work-backlog.md#greenfield-delivery).
+Greenfield scope, priorities and evidence: [work backlog](/Users/anonymous/Work/data-design-kit/docs/work-backlog.md#greenfield-delivery).
 
 ## Acceptance Criteria
 

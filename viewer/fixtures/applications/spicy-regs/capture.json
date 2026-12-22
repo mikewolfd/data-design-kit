@@ -1,6 +1,6 @@
 {
   "scope": "Retained public catalog metadata and admitted companions only. No native data files, runtime stores, application controllers or source corpora copied.",
-  "sourceDirectory": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-layer1-open-fields-20261108/catalog",
+  "sourceDirectory": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-layer1-open-fields-20261108/catalog",
   "lockSha256": "7d9073510323146c61a87d77d0caf4b47cf498538b0eb6da0832063756713d83",
   "sourceLockUnchangedDuringCapture": true,
   "datasetCount": 389,
@@ -25,7 +25,7 @@
   ],
   "priorCapture": {
     "scope": "Retained public catalog metadata and admitted companions only. No native data files, runtime stores, application controllers or source corpora copied.",
-    "sourceDirectory": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-full-meaning-review-20261108/catalog",
+    "sourceDirectory": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-full-meaning-review-20261108/catalog",
     "lockSha256": "49cc1c23983e122e61ca0815c89fa527d38f411b050b6c035d5c81652d57ac86",
     "sourceLockUnchangedDuringCapture": true,
     "datasetCount": 389,
@@ -50,7 +50,7 @@
     ],
     "priorCapture": {
       "scope": "Retained public catalog metadata and admitted companions only. No native data files, runtime stores, application controllers or source corpora copied.",
-      "sourceDirectory": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-meaning-followup-20261107/catalog",
+      "sourceDirectory": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-meaning-followup-20261107/catalog",
       "lockSha256": "0ad2236bac18e9941ddf3b435af363401d6ceec8a2dca101a9caef3083252b1a",
       "sourceLockUnchangedDuringCapture": true,
       "datasetCount": 389,
@@ -75,7 +75,7 @@
       ],
       "priorCapture": {
         "scope": "Retained public catalog metadata and admitted companions only. No native data files, runtime stores, application controllers or source corpora copied.",
-        "sourceDirectory": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-resume-20261106/catalog",
+        "sourceDirectory": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-resume-20261106/catalog",
         "lockSha256": "d2bae6877c2047e9d867a2b496f42a3057ae6cb36cc8a861c14c11d59533d7d2",
         "sourceLockUnchangedDuringCapture": true,
         "datasetCount": 389,
@@ -100,7 +100,7 @@
         ],
         "priorCapture": {
           "scope": "Retained public catalog metadata and admitted companions only. No native data files, runtime stores, application controllers or source corpora copied.",
-          "sourceDirectory": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-official-docs-20261106/catalog-final",
+          "sourceDirectory": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-official-docs-20261106/catalog-final",
           "lockSha256": "d7cac836f87f4194894fd78fca11ce137ab859c08e1c90fe104ad7657817776d",
           "sourceLockUnchangedDuringCapture": true,
           "datasetCount": 389,
@@ -125,7 +125,7 @@
           ],
           "priorCapture": {
             "scope": "Retained public catalog metadata and admitted companions only. No native data files, runtime stores, application controllers or source corpora copied.",
-            "sourceDirectory": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-official-docs-20261106/catalog",
+            "sourceDirectory": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-official-docs-20261106/catalog",
             "lockSha256": "8f03dc56d03772ccc868dfbd4c22d873e6c3fe79aa76c24a3869f564e902f1f6",
             "sourceLockUnchangedDuringCapture": true,
             "datasetCount": 389,
@@ -150,7 +150,7 @@
             ],
             "priorCapture": {
               "scope": "Retained public catalog metadata and admitted companions only. No native data files, runtime stores, application controllers or source corpora copied.",
-              "sourceDirectory": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-field-trace-20261106/catalog",
+              "sourceDirectory": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-field-trace-20261106/catalog",
               "lockSha256": "2ee1cd29a0f0e2ac2e17447cb2531fb07eaffd173ff8b4a22faeed0960abdbbe",
               "sourceLockUnchangedDuringCapture": true,
               "datasetCount": 389,
@@ -175,7 +175,7 @@
               ],
               "priorCapture": {
                 "scope": "Retained public catalog metadata and admitted companions only. No native data files, runtime stores, application controllers or source corpora copied.",
-                "sourceDirectory": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/outputs/publisher-spicy-catalog-20261106-final",
+                "sourceDirectory": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/outputs/publisher-spicy-catalog-20261106-final",
                 "lockSha256": "26eb4397346e056f26d511e4ccc647e59b137a15c33a6dbf9c2d98a7600b82b8",
                 "sourceLockUnchangedDuringCapture": true,
                 "datasetCount": 389,
@@ -200,7 +200,7 @@
                 ],
                 "priorCapture": {
                   "scope": "Retained public catalog metadata and admitted companions only. No native data files, runtime stores, application controllers or source corpora copied.",
-                  "sourceDirectory": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/work/application-snapshots/spicy-regs/c7b5f8a50a4679822282fb2b04e621e0f1175a2afe33bf51fd08dbfb60f4021d",
+                  "sourceDirectory": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/work/application-snapshots/spicy-regs/c7b5f8a50a4679822282fb2b04e621e0f1175a2afe33bf51fd08dbfb60f4021d",
                   "lockSha256": "c7b5f8a50a4679822282fb2b04e621e0f1175a2afe33bf51fd08dbfb60f4021d",
                   "sourceLockUnchangedDuringCapture": true,
                   "datasetCount": 389,
@@ -225,7 +225,7 @@
                   ],
                   "priorCapture": {
                     "scope": "Read-only capture of the standard public output set. No row payloads or application controls copied; no native data qualification claimed.",
-                    "source": "/Users/mikewolfd/.codex/worktrees/a8e8/spicy-stack/spicy-regs/src/spicy_regs/catalog_data",
+                    "source": "/Users/anonymous/.codex/worktrees/a8e8/spicy-stack/spicy-regs/src/spicy_regs/catalog_data",
                     "lockSha256": "c7b5f8a50a4679822282fb2b04e621e0f1175a2afe33bf51fd08dbfb60f4021d",
                     "previousRegisteredLockSha256": "a2834a5787016046b3d7cc502984181139b80e13aeddcac3535a19e13e36e12c",
                     "sourceDrift": "The active source replaced its dev3 set during implementation; the reader correctly refused the earlier pin. This is an explicitly retained new dev4 capture.",
@@ -286,51 +286,51 @@
                 "publisherUpdate": {
                   "date": "2026-11-06",
                   "kind": "Regenerated standard metadata from maintained publisher definitions. Discovery-only capture; no native rows or native acceptance claimed.",
-                  "originalCaptureDirectory": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/outputs/publisher-original-captures/spicy-regs",
-                  "publisherReceipt": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/outputs/publisher-spicy-result.json"
+                  "originalCaptureDirectory": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/outputs/publisher-original-captures/spicy-regs",
+                  "publisherReceipt": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/outputs/publisher-spicy-result.json"
                 }
               },
               "publisherUpdate": {
                 "date": "2026-11-06",
                 "kind": "Regenerated public metadata after tracing all originally missing field meanings. Discovery-only capture; no native-row qualification.",
-                "originalCaptureDirectory": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-field-trace-20261106/prior-viewer-capture",
-                "publisherReceipt": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-field-trace-20261106/source-update.json",
-                "fieldTrace": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-field-trace-20261106/field-trace.json",
-                "remainingUnknowns": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-field-trace-20261106/remaining-unknowns.json"
+                "originalCaptureDirectory": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-field-trace-20261106/prior-viewer-capture",
+                "publisherReceipt": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-field-trace-20261106/source-update.json",
+                "fieldTrace": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-field-trace-20261106/field-trace.json",
+                "remainingUnknowns": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-field-trace-20261106/remaining-unknowns.json"
               }
             },
             "publisherUpdate": {
               "date": "2026-11-06",
               "kind": "Official-source review of 35 partial and 5 unknown field meanings; 26 existing descriptions revised.",
-              "originalCaptureDirectory": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-official-docs-20261106/prior-viewer-capture",
-              "publisherReceipt": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-official-docs-20261106/source-update.json",
-              "fieldDecisions": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-official-docs-20261106/field-decisions.json",
-              "fieldTrace": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-official-docs-20261106/field-trace.json",
-              "remainingMeaningGaps": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-official-docs-20261106/remaining-meaning-gaps.json",
-              "remainingUnknowns": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-official-docs-20261106/remaining-unknowns.json",
+              "originalCaptureDirectory": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-official-docs-20261106/prior-viewer-capture",
+              "publisherReceipt": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-official-docs-20261106/source-update.json",
+              "fieldDecisions": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-official-docs-20261106/field-decisions.json",
+              "fieldTrace": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-official-docs-20261106/field-trace.json",
+              "remainingMeaningGaps": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-official-docs-20261106/remaining-meaning-gaps.json",
+              "remainingUnknowns": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-official-docs-20261106/remaining-unknowns.json",
               "qualification": "Metadata only; no native records, historical capture validation, publication or deployment."
             }
           },
           "publisherUpdate": {
             "date": "2026-11-06",
             "kind": "Official-source review of 35 partial and 5 unknown field meanings; 26 reviewed field descriptions and three related lobbying scope statements revised.",
-            "originalCaptureDirectory": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-official-docs-20261106/prior-viewer-capture",
-            "publisherReceipt": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-official-docs-20261106/source-update.json",
-            "fieldDecisions": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-official-docs-20261106/field-decisions.json",
-            "fieldTrace": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-official-docs-20261106/field-trace.json",
-            "supplementalDecisions": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-official-docs-20261106/supplemental-decisions.json",
-            "remainingMeaningGaps": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-official-docs-20261106/remaining-meaning-gaps.json",
-            "remainingUnknowns": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-official-docs-20261106/remaining-unknowns.json",
+            "originalCaptureDirectory": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-official-docs-20261106/prior-viewer-capture",
+            "publisherReceipt": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-official-docs-20261106/source-update.json",
+            "fieldDecisions": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-official-docs-20261106/field-decisions.json",
+            "fieldTrace": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-official-docs-20261106/field-trace.json",
+            "supplementalDecisions": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-official-docs-20261106/supplemental-decisions.json",
+            "remainingMeaningGaps": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-official-docs-20261106/remaining-meaning-gaps.json",
+            "remainingUnknowns": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-official-docs-20261106/remaining-unknowns.json",
             "qualification": "Metadata only; no native records, historical capture validation, publication or deployment."
           }
         },
         "publisherUpdate": {
           "date": "2026-11-06",
           "kind": "One Unified Agenda field description refined from exact official XML schema documentation. Built from isolated recorded publisher source inputs.",
-          "publisherReceipt": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-resume-20261106/source-update.json",
-          "fieldDecisions": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-resume-20261106/field-decisions.json",
-          "remainingUnknowns": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-resume-20261106/remaining-unknowns.json",
-          "sourcePatch": "/Users/mikewolfd/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-resume-20261106/publisher-description.patch",
+          "publisherReceipt": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-resume-20261106/source-update.json",
+          "fieldDecisions": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-resume-20261106/field-decisions.json",
+          "remainingUnknowns": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-resume-20261106/remaining-unknowns.json",
+          "sourcePatch": "/Users/anonymous/Documents/Codex/2026-11-06/ddk-viewer/outputs/spicy-resume-20261106/publisher-description.patch",
           "qualification": "Metadata only; external publisher checkout remains read-only. No native records, historical capture validation, publication or deployment."
         }
       },

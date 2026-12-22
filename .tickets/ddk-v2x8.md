@@ -16,9 +16,9 @@ User outcome: Users understand values and joins without invented meanings or dup
 
 Continue evidence-backed field research and consolidate ss-k7jw here. Choose fresh shared identities from publisher-native identifiers and declared scope; old spellings, Parquet copies and schema patches need no compatibility layer. Reuse valid research but recheck its applicable source/version. Required question-specific meanings belong in application acceptance; unresolved long-tail meanings remain explicit.
 
-Sources: [Prior field handoff](dv-bpgi.md), [key task](/Users/mikewolfd/Work/spicy-stack/.tickets/ss-k7jw.md), [content guide](../viewer/docs/content-guide.md).
+Sources: [Prior field handoff](dv-bpgi.md), [key task](/Users/anonymous/Work/spicy-stack/.tickets/ss-k7jw.md), [content guide](../viewer/docs/content-guide.md).
 
-Greenfield scope, priorities and evidence: [work backlog](/Users/mikewolfd/Work/data-design-kit/docs/work-backlog.md#greenfield-delivery).
+Greenfield scope, priorities and evidence: [work backlog](/Users/anonymous/Work/data-design-kit/docs/work-backlog.md#greenfield-delivery).
 
 ## Acceptance Criteria
 
