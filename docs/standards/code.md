@@ -16,7 +16,7 @@ The [specification](../specification.md) says what DDK must do, and [AGENTS.md](
 | C4 | Never turn missing evidence into a pass. Keep `passed`, `failed`, `unknown` and `not_run` separate through every layer. [DDK-RESULT-001][] | Conformance cases |
 | C5 | Every read, loop over outside input and external call must have a limit. Reaching it is an error, never a shortened result shown as complete. [DDK-SAFE-003][] | Tests, review |
 | C6 | Every error a user or caller can meet must have a stable code and a message that says what to do next. Never reuse a code for another meaning. [DDK-RESULT-005][] | Tests, review |
-| C7 | Never put secrets, private paths or signed addresses in code, fixtures, logs or errors. [DDK-SAFE-002][] | Review |
+| C7 | Never put secrets, private paths or signed addresses in code, fixtures, logs or errors. [DDK-SAFE-002][] | `tests/test_code_standard.py` finds private paths and common key formats; review for the rest |
 | C8 | Numbers must stay exact. Do not pass identifiers, decimals or large integers through floating point. [DDK-SYNTAX-004][] | Tests |
 | C9 | **New.** New and changed code must meet this page. Do not reformat or clean up unrelated code in the same change. | Review |
 
@@ -25,15 +25,17 @@ The [specification](../specification.md) says what DDK must do, and [AGENTS.md](
 | ID | Rule | Checked by |
 | --- | --- | --- |
 | C10 | The core must work offline and must not import an adapter. [DDK-CONF-002][] | `tests/test_cli.py` |
-| C11 | Import an optional package (`mcp`, `rdflib`, `duckdb`, `boto3`) inside the function that needs it. If it is missing, the error must name the extra to install. | `tests/test_optional_extras.py` |
-| C12 | Do not add another module-level import from `ddk.adapters` outside `src/ddk/adapters/`. Import inside the function that assembles the service. | Review |
-| C13 | Read and write JSON with `parse_json` and `json_dumps` from `ddk.documents`. They keep exact decimals and refuse duplicate keys and `NaN`. | Tests, review |
+| C11 | Import an optional package (`mcp`, `rdflib`, `duckdb`, `boto3`) inside the function that needs it. If it is missing, the error must name the extra to install. | `tests/test_code_standard.py`, `tests/test_optional_extras.py` |
+| C12 | Do not import from `ddk.adapters` at module level outside `src/ddk/adapters/`. Import inside the function that assembles the service. | `tests/test_code_standard.py` |
+| C13 | Read and write JSON with `parse_json` and `json_dumps` from `ddk.documents`. They keep exact decimals and refuse duplicate keys and `NaN`. | `tests/test_code_standard.py` |
 | C14 | Replace a file with `write_json_atomic` from `ddk.locks`, or the same steps: temporary file, flush, replace. | Review |
-| C15 | Run other programs with a list of arguments, a time limit and limited output. Never use `shell=True`. | Review |
-| C16 | Data records should be frozen dataclasses. | Review |
-| C17 | Pass observed times in as arguments, so the same input gives the same output. | Review |
+| C15 | Run other programs with a list of arguments, a time limit and limited output. Never use `shell=True`. | `tests/test_code_standard.py` |
+| C16 | Data records should be frozen dataclasses. | `tests/test_code_standard.py` |
+| C17 | Pass observed times in as arguments, so the same input gives the same output. | `tests/test_code_standard.py` |
 | C18 | **New.** New public functions must have type annotations for arguments and results. | Review |
 | C19 | **New.** Raise `DocumentError`, `CatalogError` or another coded error for bad input. Keep plain `ValueError` for programming mistakes. | Review |
+
+`tests/test_code_standard.py` lists every function that is allowed to break C13, C15, C16 or C17, with the reason. Add to a list only when the rule cannot apply. An entry that nothing uses fails the test.
 
 ## Viewer
 
@@ -58,7 +60,7 @@ The [specification](../specification.md) says what DDK must do, and [AGENTS.md](
 | C31 | A test for a refusal must check the error code and the decision, not only that something failed. | Review |
 | C32 | A new or changed requirement must have a conformance case and evidence in `conformance/`. | `tests/core/test_conformance.py` |
 | C33 | A new screen must be tested with the [hard cases](../../examples/hard-cases/README.md), in light and dark, on a wide and a narrow screen, and with automated accessibility checks. | `npm run test:browser` once the test is written |
-| C34 | Do not skip or loosen a test to make it pass. A test that needs something missing must report itself as skipped, with the reason. | Review |
+| C34 | Do not skip or loosen a test to make it pass. A test that needs something missing must report itself as skipped, with the reason. | `tests/test_code_standard.py` finds a missing reason in Python; review for the rest |
 
 ## Making a change
 

@@ -272,6 +272,9 @@ def test_unknown_denominator_refuses_continuous_coverage_claim():
     assert gaps[0].expected_count is None
     assert gaps[0].is_denominator_unknown is True
 
+    dated = compute_source_gaps([valid_unknown], [], observation_time="2026-11-14T10:00:00Z")
+    assert dated[0].observation_time == "2026-11-14T10:00:00Z"
+
 
 def test_min_max_dates_refuses_continuous_coverage_claim():
     """Earliest and latest dates cannot establish continuous or release-wide coverage."""

@@ -312,7 +312,7 @@ def verify_upstream_artifacts(repo_root=None) -> list[dict]:
                 manifest_path = candidate
                 root = candidate.parent.parent
                 break
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest = parse_json(manifest_path.read_bytes())
     verified = []
     for item in manifest:
         if "reconstructs" in item:
