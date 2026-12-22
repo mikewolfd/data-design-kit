@@ -2,6 +2,7 @@
 
 - This is a new implementation effort based on public standards and independently written requirements. Do not copy or import dcval/CareSet code, schemas, tests, examples, or documentation.
 - Read `docs/specification.md` and the relevant implementation-plan work package before implementation.
+- Follow the standards for [code](docs/standards/code.md), [data](docs/standards/data.md) and [information architecture](docs/standards/information-architecture.md). The specification and this file win where they differ.
 - Keep document validation, declared compatibility, inferred plan properties, and executed tests distinct. A declaration is an assumption until stronger evidence exists.
 - Preserve explicit `unknown` and `not_run` results. Required checks without sufficient evidence must prevent an overall passing result.
 - Core checks must work offline without importing implementation modules, reading production rows, or selecting an execution engine.
