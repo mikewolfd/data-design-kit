@@ -1,5 +1,7 @@
 # Greenfield Release Surface Map & Framework Retirement Plan
 
+> **Archived.** A November 2026 record, kept as written. See [implementation status](../implementation-status.md) and the [backlog](../work-backlog.md) for the current state.
+
 **Date:** November 14, 2026  
 **Status:** Executed Greenfield Release Cutover (`ddk-aw0v` Phase 2)  
 **Governing Context:** Lessons Review Finding F7, ADR-015, SFAR Findings 1 & 2  

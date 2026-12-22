@@ -1,5 +1,13 @@
 # Using an assembled catalog
 
+This guide is for Python code that builds, reads or queries a catalog. To use the command line, see the [operator guide](operator-guide.md). For the viewer, see [connecting a catalog owner](../viewer/docs/adapters.md).
+
+- [Results of an assembly](#using-an-assembled-catalog) and [local SQL](#bounded-local-sql-consumers)
+- [Recipes and definitions](#recipes-and-definitions)
+- [Relationship profiles](#application-relationship-reasoning)
+- [Public views and disclosure](#public-views)
+- [Managed job catalogs](#managed-job-catalogs)
+
 `ddk.catalog.assemble_catalog` gives an application the catalog, check report, and exact companion bytes from one assembly. It lets discovery and preparation use supported definitions while preserving unresolved qualification. It also supplies complete output files when the requested checks pass.
 
 ```python
@@ -37,7 +45,9 @@ For a service that must keep native storage references private, request `include
 
 The response preserves the catalog pin, version bindings, SQL digest and native receipt. A successful empty result has `rows: []`. More than the configured result limit produces an explicit refusal with no admitted `rows`; missing, changed or uncertain inputs cannot produce a successful answer. The default admission is 16 MiB, 128 members and 100 rows; native memory, scratch, metadata and timeout limits remain the adapter's responsibility.
 
-This is a trusted local composition API. Public/partially disclosed catalogs, remote services, protected native-version references and managed release selection require their maintained profiles and are refused here. It grants no publication or data-quality claim. Its file hashing is not a cold-read optimization. The [SpicyGov slice](local-spicygov-slice.md) supplies an actual browser consumer and the remaining scope.
+DocSpec prepares the query schema natively from exact selected Parquet member schemas. Every member must share the same Arrow schema. By default, query results keep exact decimal, floating-point, timestamp, list and struct values; `NaN` and `Infinity` are returned as text. The older `exact_json=False` mode admits only scalar text, integer, boolean and null fields and refuses other output types before execution, because its serializer loses decimal precision and non-finite float distinctions. An explicit authored cast to `VARCHAR` is available when exact text is the intended result. Preparation evidence stays separate from execution evidence.
+
+This is a trusted local composition API. Public/partially disclosed catalogs, remote services, protected native-version references and managed release selection require their maintained profiles and are refused here. It grants no publication or data-quality claim. Its file hashing is not a cold-read optimization.
 
 ## Recipes and definitions
 
@@ -59,7 +69,7 @@ The assembly details at `extensions["urn:ddk:catalog:assembly"]` retain resolved
 
 ## Application relationship reasoning
 
-The [qualified dev4 package](local-release-dev4.md) adds an explicit `relationship_profile` argument to `assemble_catalog` and `build_catalog`. A profile supplies `identity`, an optional local `source` file, and `assess(ResolvedRelationship) -> RelationshipAssessment` from `ddk.catalog_semantics`.
+`assemble_catalog` and `build_catalog` accept an explicit `relationship_profile` argument. A profile supplies `identity`, an optional local `source` file, and `assess(ResolvedRelationship) -> RelationshipAssessment` from `ddk.catalog_semantics`.
 
 The identity uses the existing tool-identity shape: an absolute `id`, exact `version`, and optional `commit` or `distributionSha256`. Supply a source file or an exact source/distribution pin. A source file must be within the permitted roots and document byte limit; the assembler reads its original bytes once for provenance. This records the supplied source, not a verified callable-to-source binding or its complete dependencies.
 
@@ -133,7 +143,7 @@ Public output retains the granted profile identity and redacted source provenanc
 
 Use `report` for public responses, including early and incomplete failures. `local_report` and `local_catalog` can contain paths and private details and must stay internal.
 
-## Required candidate integration
+## Managed job catalogs
 
 `run_checked_query` accepts the `CatalogArtifacts` object returned by
 `load_catalog_artifacts`, as well as its existing path argument. A captured read
@@ -148,25 +158,25 @@ request's scope before using its private capture.
 
 Use admitted definitions and companions to prepare the native request. Execute through DocSpec and retain its exact candidate and diagnostics. Accept the required evidence against that candidate, then assemble the qualified catalog from the accepted owner records. Finalize complete controls and select or publish through the existing authorities.
 
-The successor source adds `ddk.catalog_managed_jobs.managed_job_definition` and `managed_job_metadata`. Capture the admitted production, resolved dataset definitions and original source identities before native preparation. Map every native input and output to a catalog dataset or an explicit out-of-catalog reason. Pass the captured definition identity to DocSpec unchanged. It binds interpretation and is not a native computation or reuse key.
+For managed jobs, use `ddk.catalog_managed_jobs.managed_job_definition` and `managed_job_metadata`. Capture the admitted production, resolved dataset definitions and original source identities before native preparation. Map every native input and output to a catalog dataset or an explicit out-of-catalog reason. Pass the captured definition identity to DocSpec unchanged. It binds interpretation and is not a native computation or reuse key.
 
 The mapper verifies retained native request, completion, policy and accepted-qualification records. Changed definitions leave the binding unresolved and do not attach an old run to the current production. Incomplete native observations also leave that production link unresolved while preserving known outputs and the original operation. Complete admitted input membership does not establish complete row consumption. Catalog assembly reads metadata only; DocSpec retains payload custody and selection authority. Finalization must compare catalog versions and representations with the exact native candidate and output set.
 
 ### Native-table catalog observations
 
-The successor source maps a completed version 2 `native_table` input to the catalog-only scheme `urn:ddk:catalog:docspec-native-table:1`. Its authority is `urn:uuid:<table_uuid>`, the witnessed source-table namespace. This namespace does not identify a publisher or grant permission to resolve or protect data. The exact reference value contains six fields: `metadata_location`, `table_uuid`, `snapshot`, `schema_id`, `metadata_sha256`, and `metadata_size`. Preserve the original location without normalization and retain an explicitly null snapshot.
+The catalog maps a completed version 2 `native_table` input to the catalog-only scheme `urn:ddk:catalog:docspec-native-table:1`. Its authority is `urn:uuid:<table_uuid>`, the witnessed source-table namespace. This namespace does not identify a publisher or grant permission to resolve or protect data. The exact reference value contains six fields: `metadata_location`, `table_uuid`, `snapshot`, `schema_id`, `metadata_sha256`, and `metadata_size`. Preserve the original location without normalization and retain an explicitly null snapshot.
 
 The source-version identity excludes input aliases, operation IDs, retained paths, custody grants and observed Arrow schema bytes. Repeated observations of the same source version retain their separate owner records. `managedExecutions.inputObservations` links each input name, dataset and catalog version to its observed `schemaSha256`. The enclosing pinned receipt retains the complete original selector, Arrow schema and field IDs, custody and original-copy operation IDs. Native admission artifacts remain DocSpec-owned.
 
-These versions have unknown current retention and no inferred representation or reader. Input consumption coverage remains unknown. Earlier unpinned selectors remain only in their original evidence. Existing disclosure rules withhold native references and private run details unless explicitly granted. DCAT supplies discovery without an access distribution; OpenLineage uses its existing opaque catalog-version fallback. This mapping adds no runtime `nativeReferenceSchemes` support and does not qualify producer provenance. The [source checks](verification.md#november-6-2026-native-table-catalog-mapping) are separate from installed qualification.
+These versions have unknown current retention and no inferred representation or reader. Input consumption coverage remains unknown. Earlier unpinned selectors remain only in their original evidence. Existing disclosure rules withhold native references and private run details unless explicitly granted. DCAT supplies discovery without an access distribution; OpenLineage uses its existing opaque catalog-version fallback. This mapping adds no runtime `nativeReferenceSchemes` support and does not qualify producer provenance. The [source checks](archive/verification-2026-11.md#november-6-2026-native-table-catalog-mapping) are separate from installed qualification.
 
 ### Native producer evidence in local catalogs
 
 For verified version 3 receipts, `extensions["urn:ddk:catalog:assembly"].managedExecutions[].producerEvidence` preserves the original native `producer_evidence` object. It contains the adoption reference, proof/model role and evidence reference; a model also retains its exact original prerequisite. Native field names and values remain unchanged. The original pinned receipt holds the full witness bytes and private descriptor details.
 
-This field describes the recorded native check. `acceptedQualification` remains separate and can be null; producer references do not make missing acceptance pass. Catalog refresh establishes neither historical writer execution nor current proof availability and opens no referenced payloads. Existing disclosure rules withhold the local execution details from public output. [Focused source checks](verification.md#november-7-2026-local-producer-catalog-traces) cover these boundaries; native producer execution and installed qualification remain separate.
+This field describes the recorded native check. `acceptedQualification` remains separate and can be null; producer references do not make missing acceptance pass. Catalog refresh establishes neither historical writer execution nor current proof availability and opens no referenced payloads. Existing disclosure rules withhold the local execution details from public output. [Focused source checks](archive/verification-2026-11.md#november-7-2026-local-producer-catalog-traces) cover these boundaries; native producer execution and installed qualification remain separate.
 
-A verifier-confirmed proof has a complete empty export set. With native acceptance, complete input membership and matching captured definitions, it can produce an ordinary locked evidence catalog containing the source version and proof run. It adds no output version, field-rule success or selection. Missing acceptance and changed definitions still prevent catalog admission. An explicit request for `catalog.qualification` still needs version-bound quality obligations; excluding every output of another job still leaves its scope unknown. [Proof-only catalog checks](verification.md#november-7-2026-proof-only-catalog-scope).
+A verifier-confirmed proof has a complete empty export set. With native acceptance, complete input membership and matching captured definitions, it can produce an ordinary locked evidence catalog containing the source version and proof run. It adds no output version, field-rule success or selection. Missing acceptance and changed definitions still prevent catalog admission. An explicit request for `catalog.qualification` still needs version-bound quality obligations; excluding every output of another job still leaves its scope unknown. [Proof-only catalog checks](archive/verification-2026-11.md#november-7-2026-proof-only-catalog-scope).
 
 ### Authored field rules and native reports
 
@@ -208,11 +218,6 @@ The supported DocSpec ordered-export interpretation can establish `key_unique` w
 
 Public assembly requires an explicit identifier grant for the selected native-rule profile, just as for a relationship profile. Source locations follow the evidence disclosure policy. Generator identity and the native evaluator remain distinct in provenance.
 
-These APIs passed installed metadata/translation qualification in the [dev6 catalog package](local-release-dev6.md). The retained native workflow, concrete application generators and their release tuples require separate qualification; the [verification record](verification.md) identifies their focused development evidence and remaining gaps.
+The [dev6 record](archive/local-releases.md#010-dev6-catalog-api) covers the first installed qualification of these APIs. Each application still qualifies its own generators and native workflow.
 
-Static relationship support and executed data checks answer different questions. A native invariant does not make an unsupported comparison rule interpretable. Missing rule support and missing candidate evidence remain separate incomplete results. The [replacement plan](replacement-runtime-plan.md) tracks the additional relationship and multi-output profiles needed by the applications.
-
-
-The local SQL consumer also prepares the query schema natively from exact selected Parquet member schemas. Every member must share the same Arrow schema. By default, query results keep exact decimal, floating-point, timestamp, list and struct values; `NaN` and `Infinity` are returned as text. The older `exact_json=False` mode admits only scalar text, integer, boolean and null fields and refuses other output types before execution, because its serializer loses decimal precision and non-finite float distinctions. An explicit authored cast to `VARCHAR` is available when exact text is the intended result. Preparation evidence stays separate from execution evidence.
-
-The generic viewer can opt into this consumer with operator `localSql` configuration. Its `/api/sql` route binds the displayed catalog digest and explicit input versions. Branding and layout use an independent [theme configuration](../viewer/docs/themes.md); domain-specific HTTP servers are unnecessary.
+Static relationship support and executed data checks answer different questions. A native invariant does not make an unsupported comparison rule interpretable. Missing rule support and missing candidate evidence remain separate incomplete results.

@@ -702,6 +702,9 @@ pq.write_table(pa.table({
     );
     const loadedPublic = await loadOperatorOwnerConfig(cfgPath, 'public');
     assert.equal(loadedPublic.owners.size, 1);
+    const defaultPublicOwner = loadedPublic.owners.get('citj-public')!;
+    assert.ok(defaultPublicOwner.reader && defaultPublicOwner.query);
+    assert.equal(defaultPublicOwner.sql, undefined, 'Public SQL needs enablePublicSql');
 
     // Use allowInsecureRemoteHttp ONLY for local loopback test HTTP Range server on direct owner
     const owner = await createDocSpecCatalogOwner({

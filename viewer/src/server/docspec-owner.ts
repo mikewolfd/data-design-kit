@@ -280,6 +280,8 @@ export interface OperatorCatalogOwnerEntry {
   description?: string;
   enableEvidence?: boolean;
   enablePublicOwner?: boolean;
+  /** Accept custom SQL in public mode. Recipes and record reads do not need it; local mode ignores it. */
+  enablePublicSql?: boolean;
   allowInsecureRemoteHttp?: boolean;
   maxConcurrent?: number;
   localSql?: LocalSqlConfig;
@@ -1514,6 +1516,8 @@ export async function loadOperatorOwnerConfig(
     if (entry.retainReceiptsDir !== undefined &&
       (typeof entry.retainReceiptsDir !== 'string' || !isAbsolute(entry.retainReceiptsDir)))
       fail('invalid_registration', 'retainReceiptsDir must be an absolute directory path.');
+    if (entry.enablePublicSql !== undefined && typeof entry.enablePublicSql !== 'boolean')
+      fail('invalid_registration', 'enablePublicSql must be true or false.');
     if (seenIds.has(entry.id))
       fail('invalid_registration', `Duplicate catalog id in owner config: ${entry.id}`);
     seenIds.add(entry.id);
@@ -1673,6 +1677,7 @@ export async function loadOperatorOwnerConfig(
           ...(entry.supportedRecipeIds ? { supportedRecipeIds: entry.supportedRecipeIds } : {}),
           ...(entry.description ? { description: entry.description } : {}),
           enableEvidence: entry.enableEvidence ?? true,
+          ...(audience === 'public' ? { enableSql: entry.enablePublicSql === true } : {}),
           ...(entry.retainReceiptsDir ? { retainReceiptsDir: entry.retainReceiptsDir } : {}),
         });
         owners.set(entry.id, owner);

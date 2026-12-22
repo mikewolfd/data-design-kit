@@ -400,7 +400,7 @@
     ]
   },
   "buildStrategy": {
-    "document": "docs/build-strategy-without-pilots.md",
+    "document": "docs/archive/early-build-plans.md",
     "requiredWorkPackages": [
       "WP-11",
       "WP-12"
@@ -412,7 +412,7 @@
     "version": "0.1.0-dev.2",
     "packageVersion": "0.1.0.dev2",
     "scope": "Installed local qualification and portable acceptance passed on macOS 26.6 arm64 and recorded dependencies; publication and downstream replacements remain incomplete.",
-    "record": "docs/local-release.md",
+    "record": "docs/archive/local-releases.md#010-dev2-november-6",
     "implementationCommit": "8e9a53e81ec6258f2068557ff5e4788c80c32995",
     "docspecCommit": "b1270b2e964becc5844bb6ca95ee5d605c7a3d79",
     "wheelSha256": "b705e81c15636522c4e0e41f202ee3717d264800cdf0984c91f76ab925b4cd0e",
@@ -446,7 +446,7 @@
     {
       "date": "2026-11-05",
       "scope": "Historical 0.1.0-dev.1 local capture on its recorded source and supported dependencies.",
-      "record": "docs/local-release-dev1.md",
+      "record": "docs/archive/local-releases.md#010-dev1-november-5",
       "implementationCommit": "d86a3384ff7fe17101f34f92dda5422bb986864e",
       "docspecCommit": "b1270b2e964becc5844bb6ca95ee5d605c7a3d79",
       "installedTests": {

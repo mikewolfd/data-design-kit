@@ -5,7 +5,7 @@ The optional `commerce-native` catalog proves a bounded consumer journey through
 ## Use the flow
 
 ```sh
-npm run build
+npm run build:node
 DDK_VIEWER_AUDIENCE=local DDK_VIEWER_APPLICATIONS=spicy-regs,congress,commerce-native npm run preview
 ```
 

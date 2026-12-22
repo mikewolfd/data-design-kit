@@ -1,6 +1,6 @@
 # Adapter Profiles
 
-**Draft, November 4, 2026.** This document elaborates [Section 15 of the specification](specification.md#integrations). Numbered DDK requirements in that specification are normative. Local integrations are implemented and undergoing conformance qualification; [implementation status](implementation-status.md) separates tested behavior from remaining claims.
+What each integration does, needs and leaves out. The numbered DDK requirements in [Section 15 of the specification](specification.md#integrations) are normative; this page explains them. Upstream pull requests and versions were observed in November 2026 and may have moved. See [implementation status](implementation-status.md) for tested behavior.
 
 ## 1. Adapter boundary
 

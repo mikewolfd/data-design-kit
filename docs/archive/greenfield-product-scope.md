@@ -1,5 +1,7 @@
 # Greenfield Product Scope: Fresh SpicyGov and Fresh Congress
 
+> **Archived.** A November 2026 record, kept as written. See [implementation status](../implementation-status.md) and the [backlog](../work-backlog.md) for the current state.
+
 **Date:** November 14, 2026  
 **Status:** Canonical Greenfield Scope Decision (`ddk-arnm`)  
 **Context:** Wave 1 Delivery for Data Design Kit (DDK), DocSpec, SpicyGov, and Congress  
@@ -229,7 +231,7 @@ To ensure seamless execution without architectural orphans (SFAR Finding 11), th
 
 ## 6. Gap Ownership and Traceability
 
-This table records the gaps and evidence as of the November 14 scope decision. Every DDK ticket it names has since closed. The status of the `dr-*` tickets was not checked. See the [backlog](work-backlog.md) for later evidence and remaining gaps.
+This table records the gaps and evidence as of the November 14 scope decision. Every DDK ticket it names has since closed. The status of the `dr-*` tickets was not checked. See the [backlog](../work-backlog.md) for later evidence and remaining gaps.
 
 | Gap Identifier | Description | Owning Ticket | Primary Owner Role | Required Stage | Current Evidence |
 |---|---|---|---|---|---|
