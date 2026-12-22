@@ -14,11 +14,11 @@ Owner role: SpicyRegs product/release owner using the shared DocSpec publication
 
 User outcome: SpicyRegs users see coherent releases and dependable recovery without a product-specific publishing implementation.
 
-Validate the configured new-product destination, authority and complete required membership through [ddk-5svu](/Users/mikewolfd/Work/data-design-kit/.tickets/ddk-5svu.md). This is fresh application acceptance, not an instruction to retain an old publisher or migrate its journals. Preserve useful source evidence and valid release guarantees. Implementation can proceed with the application epic; final acceptance needs the shared path and exact candidate ready.
+Validate the configured new-product destination, authority and complete required membership through [ddk-5svu](/Users/anonymous/Work/data-design-kit/.tickets/ddk-5svu.md). This is fresh application acceptance, not an instruction to retain an old publisher or migrate its journals. Preserve useful source evidence and valid release guarantees. Implementation can proceed with the application epic; final acceptance needs the shared path and exact candidate ready.
 
-Sources: [Shared publisher](/Users/mikewolfd/Work/data-design-kit/.tickets/ddk-5svu.md), [application](ddk-z8mp.md).
+Sources: [Shared publisher](/Users/anonymous/Work/data-design-kit/.tickets/ddk-5svu.md), [application](ddk-z8mp.md).
 
-Greenfield scope, priorities and evidence: [work backlog](/Users/mikewolfd/Work/data-design-kit/docs/work-backlog.md#greenfield-delivery).
+Greenfield scope, priorities and evidence: [work backlog](/Users/anonymous/Work/data-design-kit/docs/work-backlog.md#greenfield-delivery).
 
 ## Acceptance Criteria
 
@@ -30,4 +30,4 @@ Greenfield scope, priorities and evidence: [work backlog](/Users/mikewolfd/Work/
 
 ## Reconciliation
 
-November 14, 2026: Accepted fresh SpicyGov release (`8873598444c8bee9dab6a8b3308f6fa843550982` on `codex/fresh-vertical-slice`, `66 passed, 0 failed, 0 skipped`) through shared `ddk.publication` / `docspec remote-publication` (`b7db534f6e2b73afff6c066e3c133cdb212e71f889c76da9e2ee6afa7365bcc2`). Verified pre-effect binding, failure before activation, lost-ACK + cold fresh-process reconciliation, intervening successor `remote_conflict` refusal, live HTTP/API/`/api/mcp`/generic viewer readback + `urn:ddk:source-gaps`/`urn:ddk:availability` disclosure, and deliberate guarded restore with publication observations kept outside frozen release bytes (`/Users/mikewolfd/Work/artifacts/ddk-release-20261114/acceptance/x3uy/acceptance-report.json`).
+November 14, 2026: Accepted fresh SpicyGov release (`8873598444c8bee9dab6a8b3308f6fa843550982` on `codex/fresh-vertical-slice`, `66 passed, 0 failed, 0 skipped`) through shared `ddk.publication` / `docspec remote-publication` (`b7db534f6e2b73afff6c066e3c133cdb212e71f889c76da9e2ee6afa7365bcc2`). Verified pre-effect binding, failure before activation, lost-ACK + cold fresh-process reconciliation, intervening successor `remote_conflict` refusal, live HTTP/API/`/api/mcp`/generic viewer readback + `urn:ddk:source-gaps`/`urn:ddk:availability` disclosure, and deliberate guarded restore with publication observations kept outside frozen release bytes (`/Users/anonymous/Work/artifacts/ddk-release-20261114/acceptance/x3uy/acceptance-report.json`).

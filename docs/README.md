@@ -15,6 +15,12 @@
 - [Workload budgets](workload-budgets.md): performance targets and November measurements.
 - [Research and references](references.md): upstream sources, versions and licensing.
 
+## Standards
+
+- [Code standard](standards/code.md): how to write, test and change the Python package and the viewer.
+- [Data standard](standards/data.md): how to name, describe, connect and publish a dataset.
+- [Information architecture standard](standards/information-architecture.md): how publishers, datasets, columns and sources are organized, linked and shown.
+
 ## Design
 
 - [Architecture decisions](architecture-decisions.md): the decisions in force and the alternatives considered.

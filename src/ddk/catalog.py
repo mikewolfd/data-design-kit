@@ -31,7 +31,7 @@ from .policies import ddk_annotations
 from .ports import product_ports
 from .documents import (
     OPENLINEAGE_SCHEMA, OPENLINEAGE_VERSION_FACET, ODCS_SCHEMA, ODPS_SCHEMA, REPOSITORY,
-    DocumentError, ResourceLimit, json_dumps, resolve_path, schema_registry, validate_document,
+    DocumentError, ResourceLimit, json_dumps, parse_json, resolve_path, schema_registry, validate_document,
 )
 from .results import VERSION, diagnostic, location
 
@@ -691,7 +691,7 @@ class Assembly:
         uses = defaultdict(list)
         for alias in sorted(self.datasets):
             for path, definition in sorted(self.field_definitions(alias).items()):
-                uses[definition].append({"dataset": alias, "path": json.loads(path)})
+                uses[definition].append({"dataset": alias, "path": parse_json(path.encode("utf-8"))})
         seen_concepts = {}
         resolved_kinds = {}
         valid_templates = {}
@@ -2151,7 +2151,6 @@ def assemble_catalog(project_path, *, metadata=None, metadata_adapter=None, expo
                     private_catalog, private_files, result, profiles,
                     assembly.metadata.adapter if assembly.metadata else None, inventory,
                 )
-                from .documents import parse_json
 
                 private_lock = parse_json(private_prepared["catalog.lock.json"][1])
                 private_lock["extensions"][PAIRED_VIEW] = paired_view_record(

@@ -13,7 +13,7 @@ import type {
 } from 'hyparquet/src/types.js';
 import type { FileMetaData } from 'hyparquet';
 import { MAX_PAGE_BYTES, parquetCompressors, readZstdPrefix } from './parquet-compressors';
-import { ViewerError } from './shared';
+import { fail, ViewerError } from './shared';
 
 type ReadRange = (start: number, length: number) => Promise<Uint8Array>;
 
@@ -29,11 +29,11 @@ const LARGE_LEAF_UNCOMPRESSED_BYTES = 4 * 1024 * 1024;
 const SMALL_PAGE_RANGE = 512 * 1024;
 
 function budget(unit: string): never {
-  throw new ViewerError('remote_budget', `Parquet ${unit} exceeds the bounded read budget.`, 413);
+  fail('remote_budget', `Parquet ${unit} exceeds the bounded read budget.`, 413);
 }
 
 function incomplete(message: string): never {
-  throw new ViewerError('remote_incomplete', `Parquet ${message}.`, 409);
+  fail('remote_incomplete', `Parquet ${message}.`, 409);
 }
 
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });

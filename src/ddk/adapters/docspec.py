@@ -4,7 +4,6 @@ from collections.abc import Mapping
 from copy import deepcopy
 from datetime import datetime, timezone
 from hashlib import sha256
-import json
 import math
 import os
 import re
@@ -21,7 +20,7 @@ from ddk.adapters.docspec_schema import (
 )
 from ddk.docspec_file_inputs import parquet_directory_identity, parquet_directory_members
 from ddk.docspec_job_evidence import JobEvidenceError, active_witness_reader
-from ddk.documents import ResourceLimit, parse_json
+from ddk.documents import ResourceLimit, json_dumps, parse_json
 
 
 RUNTIME = "docspec"
@@ -83,7 +82,7 @@ class DocSpecAdapter:
             else Path(tempfile.mkdtemp(prefix="ddk-docspec-")).resolve()
         )
         self.evidence_dir.mkdir(parents=True, exist_ok=True)
-        self.limits = dict(limits) if isinstance(limits, Mapping) else json.loads(
+        self.limits = dict(limits) if isinstance(limits, Mapping) else parse_json(
             Path(limits).read_bytes()
         )
         self.tool = {"id": RUNTIME, "version": "0.1.0",
@@ -306,7 +305,7 @@ class DocSpecAdapter:
                 "DOCSPEC-NATIVE-UNAVAILABLE", "Native runtime refused or could not finish the exact read",
             ), "diagnostics": str(folder / "stderr.log")}
         data = receipt_path.read_bytes()
-        receipt = json.loads(data)
+        receipt = parse_json(data)
         if receipt["version"] != reference or receipt["ipc_sha256"] != sha256(ipc).hexdigest():
             return {"status": "unknown", "error": _error(
                 "DOCSPEC-NATIVE-READ-IDENTITY", "The read receipt does not match the requested version and observed stream",
@@ -367,8 +366,8 @@ class DocSpecAdapter:
             error = _error("DOCSPEC-TIMEOUT", "Native N-Quads export exceeded time or receipt limit")
         else:
             try:
-                parsed = json.loads(stdout)
-            except (ValueError, UnicodeError):
+                parsed = parse_json(stdout)
+            except (ValueError, ResourceLimit):
                 parsed = None
             if transport["exitCode"] == 0 and isinstance(parsed, dict):
                 status = "succeeded"
@@ -422,7 +421,7 @@ class DocSpecAdapter:
         else:
             folder = Path(tempfile.mkdtemp(prefix=f"inspect-{safe_ds}-", dir=self.evidence_dir))
             limits_path = folder / "limits.json"
-        limits_path.write_text(json.dumps(self.limits, sort_keys=True) + "\n", encoding="utf-8")
+        limits_path.write_text(json_dumps(self.limits) + "\n", encoding="utf-8")
         transport = run_bounded(
             [
                 str(self.executable),
@@ -862,7 +861,7 @@ def _directory_input(name, root, *, metadata_bytes, expected_members=None):
                 if expected_members is not None and str(path) not in expected_members:
                     raise ValueError(f"Unexpected Parquet directory member for {name}")
                 item = {"path": str(path), "sha256": "0" * 64, "bytes": before[2]}
-                observed_bytes += len(json.dumps(item, ensure_ascii=False).encode())
+                observed_bytes += len(json_dumps(item).encode())
                 if observed_bytes > metadata_bytes:
                     raise ValueError("Parquet directory inventory exceeds the adapter metadata byte limit")
                 candidates.append((path, before, item))

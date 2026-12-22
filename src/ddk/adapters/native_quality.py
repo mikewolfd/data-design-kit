@@ -10,14 +10,13 @@ from contextlib import nullcontext
 from copy import deepcopy
 from hashlib import sha256
 from importlib import metadata
-import json
 import math
 from pathlib import Path
 import re
 import stat
 import tempfile
 
-from ddk.documents import REPOSITORY, ODCS_SCHEMA, json_dumps
+from ddk.documents import REPOSITORY, ODCS_SCHEMA, ResourceLimit, json_dumps, parse_json
 from ddk.quality import QualityOperationalError, QualityResources
 from .native import file_sha256, write_json
 from .docspec_stream import ExactVersionStream, NativeStreamError, StreamLimits
@@ -57,8 +56,8 @@ def _distribution_metadata(name: str) -> dict:
         raw_direct = None
     if raw_direct:
         try:
-            direct = json.loads(raw_direct)
-        except ValueError:
+            direct = parse_json(raw_direct.encode("utf-8"))
+        except (ValueError, ResourceLimit):
             direct = None
         if isinstance(direct, dict):
             url = direct.get("url")

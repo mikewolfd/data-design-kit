@@ -5,6 +5,8 @@ import { formatExactValue } from '../../domain/exact';
 
 export type RowColumn = { name: string; label: string; type: string };
 export type Row = ExactObject;
+/** After the rows in hand: more are known to follow, none do, or the reader did not say. */
+export type End = 'more' | 'whole' | 'unknown';
 
 export const cell = (row: Row, column: string): unknown => exactObjectField(row, column);
 
@@ -240,13 +242,13 @@ export type Front = {
   name?: string;
   rows: Row[];
   total?: number;
-  more: boolean;
+  end: End;
 };
 
 const clipped = (value: unknown): unknown =>
   typeof value === 'string' && value.length > 400 ? `${value.slice(0, 400)}…` : value;
 
-export function frontOf(rows: Row[], columns: RowColumn[], more: boolean, total?: number): Front {
+export function frontOf(rows: Row[], columns: RowColumn[], end: End, total?: number): Front {
   const picture = pictureOf(rows, columns);
   const name = nameColumn(rows, columns)?.name;
   const drawn =
@@ -267,7 +269,7 @@ export function frontOf(rows: Row[], columns: RowColumn[], more: boolean, total?
   ];
   return {
     picture,
-    more,
+    end,
     ...(name ? { name } : {}),
     ...(total === undefined ? {} : { total }),
     columns: wanted.flatMap((item) => columns.find((column) => column.name === item) ?? []),

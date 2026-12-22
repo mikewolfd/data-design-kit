@@ -1,7 +1,7 @@
 import { createReadStream } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseMetadata } from '../domain/exact';
-import { fail, sha256, type CatalogStore } from './catalog-store';
+import { fail, LIMITS, sha256, type CatalogStore } from './catalog-store';
 export const MAX_ARTIFACT_BYTES = 16 * 1024 * 1024;
 export type ImpactRegistration = { catalogId: string; directory: string; bindingSha256: string };
 async function readPinned(path: string, digest: string, deadline: number) {
@@ -33,7 +33,7 @@ export async function loadImpact(
   catalogId: string,
   catalogSha256: string,
 ) {
-  const deadline = Date.now() + 5000;
+  const deadline = Date.now() + LIMITS.deadlineMs;
   const { snapshot } = await store.load(catalogId, deadline);
   if (snapshot.identity.catalogSha256 !== catalogSha256)
     fail('snapshot_mismatch', 'The comparison request names another catalog snapshot.', 409);

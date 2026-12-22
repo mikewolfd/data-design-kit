@@ -16,9 +16,9 @@ User outcome: Large tables open predictably and read only the data needed for th
 
 F3: use authoritative immutable native versions for already-admitted data and an explicit admission path for external files. Reuse maintained readers and storage identity. A larger digest cap alone does not solve repeated whole-file work. Coordinate selected-page decoding with the existing dr-agq0 task; measure hashing and decoding separately.
 
-Sources: [F3](/Users/mikewolfd/Work/artifacts/ddk-lessons-review-2026-11-13/REVIEW.md#f3--concern-cold-reads-still-perform-full-file-work), [selected-page task](/Users/mikewolfd/Work/spicy-stack/docspec-rs/.tickets/dr-agq0.md).
+Sources: [F3](/Users/anonymous/Work/artifacts/ddk-lessons-review-2026-11-13/REVIEW.md#f3--concern-cold-reads-still-perform-full-file-work), [selected-page task](/Users/anonymous/Work/spicy-stack/docspec-rs/.tickets/dr-agq0.md).
 
-Greenfield scope, priorities and evidence: [work backlog](/Users/mikewolfd/Work/data-design-kit/docs/work-backlog.md#greenfield-delivery).
+Greenfield scope, priorities and evidence: [work backlog](/Users/anonymous/Work/data-design-kit/docs/work-backlog.md#greenfield-delivery).
 
 ## Acceptance Criteria
 
@@ -30,7 +30,7 @@ Greenfield scope, priorities and evidence: [work backlog](/Users/mikewolfd/Work/
 
 - Exercise point lookup and filtered/ordered paging on the whole-table path in ddk-citj. Measure candidate-file pruning, requests, bytes and decoded pages separately; removing the viewer single-file guard alone is insufficient because native recipe inputs also bind one path.
 
-Integrated [user-value review](/Users/mikewolfd/Work/artifacts/ddk-user-value-review-2026-11-13/REPORT.md) on November 13, 2026. These are planned acceptance requirements; the static review supplies no runtime or performance qualification.
+Integrated [user-value review](/Users/anonymous/Work/artifacts/ddk-user-value-review-2026-11-13/REPORT.md) on November 13, 2026. These are planned acceptance requirements; the static review supplies no runtime or performance qualification.
 
 
 ## Wave 2 closure note (2026-11-14)

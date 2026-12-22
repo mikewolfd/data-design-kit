@@ -8,21 +8,23 @@ owned installed distribution nor an archive identity and retain their code versi
 """
 
 from importlib import metadata
-import json
 from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
 from . import __version__
+from .documents import DocumentError, ResourceLimit, parse_json
 
 _PACKAGE = "data-design-kit"
 _BUILD_RECORD = "ddk/_build.json"
 
 
 def _json_object(value):
+    if not isinstance(value, str):
+        return {}
     try:
-        record = json.loads(value)
-    except (TypeError, ValueError):
+        record = parse_json(value.encode("utf-8"))
+    except (DocumentError, ResourceLimit, UnicodeError):
         return {}
     return record if isinstance(record, dict) else {}
 

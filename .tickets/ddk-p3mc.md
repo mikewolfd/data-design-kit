@@ -16,9 +16,9 @@ User outcome: One unavailable dataset owner does not disable unrelated discovery
 
 F4 is reproduced in local owner-enabled startup. Resolve owners on demand or retain per-owner availability through the maintained registry. Preserve configuration validation and accurate unavailable outcomes; add no fallback data or parallel registry.
 
-Sources: [Reproduction](/Users/mikewolfd/Work/artifacts/ddk-lessons-response-20261113/registry-result.json), [registry](../viewer/src/server/registry.ts).
+Sources: [Reproduction](/Users/anonymous/Work/artifacts/ddk-lessons-response-20261113/registry-result.json), [registry](../viewer/src/server/registry.ts).
 
-Greenfield scope, priorities and evidence: [work backlog](/Users/mikewolfd/Work/data-design-kit/docs/work-backlog.md#greenfield-delivery).
+Greenfield scope, priorities and evidence: [work backlog](/Users/anonymous/Work/data-design-kit/docs/work-backlog.md#greenfield-delivery).
 
 ## Acceptance Criteria
 

@@ -159,6 +159,26 @@ test('I24: a dataset with no stated connection never says that nothing connects'
   await expect(main(page)).toContainText('That does not mean none exists.');
 });
 
+test('I26: search finds a dataset by its title, its row, its publisher and its columns', async ({
+  page,
+  request,
+}) => {
+  const { catalogs } = await (await request.get('/api/catalogs')).json();
+  const words = {
+    title: 'Watershed observations',
+    row: 'synthetic instrument observation',
+    publisher: catalogs.find((item: { id: string }) => item.id === 'watershed').title,
+    column: 'station_code',
+  };
+  for (const [part, word] of Object.entries(words)) {
+    await page.goto(`/find?q=${encodeURIComponent(word)}`);
+    await expect(
+      main(page).getByRole('link', { name: 'Watershed observations' }).first(),
+      `${part}: ${word}`,
+    ).toBeVisible();
+  }
+});
+
 test('I29: a count says what was counted', async ({ page }) => {
   await page.goto(`/table?${observations}`);
   await expect(page.getByText('14 rows, which is the whole table')).toBeVisible();

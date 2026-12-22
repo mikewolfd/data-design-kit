@@ -23,5 +23,6 @@ const publishers = atlas.catalogs.map((catalog) => ({ id: catalog.id, title: cat
     </ul>
   )}
   {atlas.silent.length > 0 && <p class="read" style="margin-top:16px">{atlas.silent.map(({ title }) => title).join(' and ')} did not answer just now, so {atlas.silent.length === 1 ? 'its data is' : 'their data is'} missing from this page.</p>}
-  {!publishers.length && !atlas.silent.length && <p class="read">No catalog is connected to this site yet.</p>}
+  {atlas.unlisted && <p class="read">We couldn’t open the list of catalogs just now, so this page can’t show what is here. <a href={Astro.url.pathname}>Try again</a></p>}
+  {!publishers.length && !atlas.silent.length && !atlas.unlisted && <p class="read">No catalog is connected to this site yet.</p>}
 </section>

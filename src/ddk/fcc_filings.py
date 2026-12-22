@@ -2,13 +2,13 @@
 from collections import defaultdict
 from contextlib import closing
 from datetime import datetime
-import json
 import re
 import sqlite3
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from .documents import json_dumps, parse_json
 from .federation import _require
 
 name = "fcc-filings"
@@ -64,7 +64,7 @@ def _references(src, row):
     elif row["proceeding_names_json"] is not None:
         raw = row["proceeding_names_json"]
         _require(isinstance(raw, str), "Expected proceeding names as JSON")
-        names = json.loads(raw)
+        names = parse_json(raw.encode("utf-8"))
         _require(isinstance(names, list), "Expected a JSON array of proceeding names")
         for item in names:
             by_name[_key(item)].append(None)
@@ -93,11 +93,11 @@ def _stage(db, files, src, counts):
         counts[f"{src}_filings"] += 1
         counts[f"{src}_unlinked"] += int(not refs)
         db.execute("INSERT INTO filings VALUES (?, ?, ?, ?, ?, ?, ?)",
-                   (ident, src, member, pos, date, kind, json.dumps(sorted(refs))))
+                   (ident, src, member, pos, date, kind, json_dumps(sorted(refs))))
         for docket, ids in refs.items():
             counts[f"{src}_occurrences"] += len(ids)
             db.execute("INSERT INTO mentions VALUES (?, ?, ?, ?, ?)",
-                       (docket, ident, src, len(ids), json.dumps(ids) if src == "spicygov" else None))
+                       (docket, ident, src, len(ids), json_dumps(ids) if src == "spicygov" else None))
     return directory
 
 
@@ -147,7 +147,7 @@ def rows(files, scratch, counts):
                 notes.append("Missing proceeding directory entry")
             elif left != right:
                 notes.append("Directories disagree on proceeding ID")
-            if inline and any(i is not None and i != left for i in json.loads(inline)):
+            if inline and any(i is not None and i != left for i in parse_json(inline.encode("utf-8"))):
                 notes.append("Filing and directory IDs differ")
             if membership:
                 notes.append("Sources list different proceedings")

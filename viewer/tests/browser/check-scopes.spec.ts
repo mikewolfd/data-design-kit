@@ -24,7 +24,7 @@ for (const [name, viewport] of [
           {
             id: 'commerce-check-metadata',
             directory: resolve('fixtures/applications/commerce-native'),
-            lockSha256: 'efd61cc7f5de0fec81fec7f4750805030e21dbfa6d6ffeb7393dc56bc4504f82',
+            lockSha256: '75a23f8eca17ae78e092a83ac247f26d824918a65fe44600a12754ae9126ee16',
             mode: 'application',
             exampleData: 'synthetic',
           },

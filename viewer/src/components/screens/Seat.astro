@@ -18,7 +18,7 @@ const silent = atlas.silent.map(({ title }) => title).join(' and ');
     <Map atlas={atlas} id={id} />
   </> : <>
     <div class="head"><h2>What it connects to</h2></div>
-    <p class="read">{silent ? 'We found no stated link so far.' : 'No publisher here has linked this data to any other. That does not mean no link exists.'}</p>
+    <p class="read">{atlas.unlisted ? 'We couldn’t open the list of catalogs just now, so links from this data can’t be shown.' : silent ? 'We found no stated link so far.' : 'No publisher here has linked this data to any other. That does not mean no link exists.'}</p>
   </>}
   {silent && <p class="read" style="margin-top:12px">{silent} did not answer, so links to {atlas.silent.length === 1 ? 'its' : 'their'} data may be missing.</p>}
 </section>
