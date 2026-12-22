@@ -332,3 +332,62 @@ for (const name of ['covid19', 'ncei-0086075', 'ncei-0315508', 'core-eia860-scd-
       await context.close();
     }
   });
+
+test('a column too large to show is left out by name, and the other columns open', async ({
+  page,
+}) => {
+  let large: string | undefined;
+  await page.route('**/api/read', async (route) => {
+    const body = route.request().postDataJSON();
+    const columns: string[] | undefined = body.columns;
+    large ??= columns?.[0];
+    if (!columns || columns.includes(large!))
+      return route.fulfill({
+        status: 413,
+        json: { error: { code: 'result_budget', message: 'too large' } },
+      });
+    const rows = Array.from({ length: Math.min(body.limit, 12) }, (_, at) =>
+      Object.fromEntries(columns.map((name) => [name, `${name} ${at}`])),
+    );
+    await route.fulfill({
+      json: {
+        status: 'ok',
+        transport: 'ddk-exact-json-v1',
+        columns,
+        rows,
+        returned: rows.length,
+        total: 12,
+        continuation: body.limit < 12 ? 'more' : 'complete',
+      },
+    });
+  });
+  await page.goto(`/table?${observations}`);
+  await expect(page.getByText('12 rows, which is the whole table')).toBeVisible();
+  await expect(
+    page.getByText('is left out because its values are too large to show here'),
+  ).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
+});
+
+test('a column called constructor hides no rows, and one long list is folded', async ({ page }) => {
+  await answers(page, () => ({
+    columns: ['title', 'constructor', 'day', 'parts'],
+    rows: Array.from({ length: 30 }, (_, at) => ({
+      title: `Record ${at} about something`,
+      constructor: ['a', 'b'][at % 2],
+      day: { type: 'date', days: { $number: String(20000 + at) } },
+      parts: Array.from({ length: 380 }, (_, part) => `part ${part}`),
+    })),
+    returned: 30,
+    total: 30,
+  }));
+  await page.goto(`/table?${observations}`);
+  await expect(page.getByText('30 rows, which is the whole table')).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'Oct 4, 2024' })).toBeVisible();
+  await page.getByRole('button', { name: 'Record 0 about something' }).click();
+  const row = page.getByRole('region', { name: 'Record 0 about something' });
+  await expect(row.getByText('2024-10-04')).toBeVisible();
+  await expect(row.getByText('part 379')).toHaveCount(0);
+  await row.getByRole('button', { name: 'Show all 380 items' }).click();
+  await expect(row.getByText('part 379')).toBeVisible();
+});

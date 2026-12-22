@@ -23,7 +23,7 @@ for (const entry of wanted.length ? wanted : joined ? [] : readable.slice(0, 2))
   if ('status' in opened) continue;
   const dataset = findDataset(opened.snapshot, place.dataset);
   const view = dataset && datasetView(opened.snapshot, dataset, place, Astro.url.origin);
-  const front = view?.read && (await frontInTime(opened.container, view.read, view.columns));
+  const front = view?.read && (await frontInTime(opened.container, view.read, { known: view.columns, structured: view.structured }));
   if (!view || !front?.rows.length) continue;
   shown ??= { view, front, id: entry.id };
   if (front.picture.kind !== 'rows') { shown = { view, front, id: entry.id }; break; }
@@ -32,7 +32,7 @@ const known = shown?.view.columns.map(({ name, label, type }) => ({ name, label,
 ---
 {shown && (
   <section class="wrap picture" aria-label="Rows from one dataset here">
-    <RowsFront client:load read={shown.view.read!} known={known} front={shown.front} tableHref={screenHref('table', shown.view.place)} from={{ title: shown.view.title, href: datasetHref(shown.id) }} tall="clamp(220px,23vw,330px)" />
+    <RowsFront client:load read={shown.view.read!} known={known} structured={shown.view.structured} front={shown.front} tableHref={screenHref('table', shown.view.place)} from={{ title: shown.view.title, href: datasetHref(shown.id) }} tall="clamp(220px,23vw,330px)" />
     {shown.view.example && <p class="note" style="margin-top:8px">{shown.view.example}</p>}
   </section>
 )}

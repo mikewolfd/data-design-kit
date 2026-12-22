@@ -170,7 +170,7 @@ export function datasetView(
   const covers: string[] = [];
   const unticked = (line: string) => line.replaceAll('`', '');
   const size = [
-    rows && `${rows} rows`,
+    rows && `${rows} ${rows === '1' ? 'row' : 'rows'}`,
     columns.length > 0 && `${count(columns.length, 'column')}`,
   ].filter(Boolean);
   if (size.length) covers.push(`${size.join(', ')}.`);

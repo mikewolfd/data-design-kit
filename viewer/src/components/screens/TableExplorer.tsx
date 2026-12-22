@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import type { ReadRequest } from '../../domain/types';
+import type { ReadRequest, ReadResult } from '../../domain/types';
 import { downloadJson } from '../../lib/display';
 import { count } from '../../lib/screens/names';
-import type { Label } from '../../lib/screens/read';
+import { request } from '../../lib/client';
+import { largeWords, readWhole, type Label } from '../../lib/screens/read';
 import {
   cell,
   filtersOf,
@@ -29,7 +30,7 @@ type Props = {
   structured: boolean;
   follows: boolean;
 };
-type Picks = Record<string, string>;
+type Picks = ReadonlyMap<string, string>;
 const page = 20;
 
 function BarFilter({
@@ -126,14 +127,16 @@ export function TableExplorer({
   structured,
   follows,
 }: Props) {
-  const { loaded, busy, failed, load } = useRows(read, known);
-  const [picks, setPicks] = useState<Picks>({});
+  const table = useMemo(() => ({ known, structured }), [known, structured]);
+  const { loaded, busy, failed, load, add } = useRows(read, table);
+  const [picks, setPicks] = useState<Picks>(new Map());
   /** Set once the whole table was asked for the chosen values, not just the rows on this page. */
   const [whole, setWhole] = useState<{ read: ReadRequest; says: string }>();
   const [chosen, setChosen] = useState<string[]>();
   const [shown, setShown] = useState(page);
   const [more, setMore] = useState(false);
-  const [open, setOpen] = useState<Row>();
+  /** The open row, by its place among the rows that are loaded. */
+  const [open, setOpen] = useState<number>();
   const [problem, setProblem] = useState('');
   const panel = useRef<HTMLElement>(null);
   const opener = useRef<Element | null>(null);
@@ -145,7 +148,7 @@ export function TableExplorer({
   const name = useMemo(() => nameColumn(rows, columns), [loaded?.rows]);
 
   useEffect(() => {
-    if (open) panel.current?.focus();
+    if (open !== undefined) panel.current?.focus();
   }, [open]);
   /* A row chosen on the dataset page opens here as soon as it arrives. */
   const wanted = useRef(true);
@@ -153,12 +156,29 @@ export function TableExplorer({
     if (!loaded || !wanted.current) return;
     wanted.current = false;
     const asked = new URLSearchParams(location.search).get('row');
-    if (asked && /^\d+$/.test(asked) && loaded.rows[Number(asked)])
-      setOpen(loaded.rows[Number(asked)]);
+    if (asked && /^\d+$/.test(asked) && loaded.rows[Number(asked)]) setOpen(Number(asked));
   }, [loaded]);
 
+  const showing = chosen ?? start;
+  const opened = new Set(columns.map((column) => column.name));
+  const large = new Set(loaded?.large);
+  /* A table opened with only some of its columns still offers all of them. */
+  const all = loaded?.asked ? known.filter((column) => !large.has(column.name)) : columns;
+  const waiting = all.filter((column) => showing.includes(column.name) && !opened.has(column.name));
+  useEffect(() => {
+    if (busy || !loaded || !waiting.length) return;
+    const names = waiting.map((column) => column.name);
+    void add(whole?.read ?? read, loaded, names).then((arrived) => {
+      if (arrived) return;
+      setChosen((now) => (now ?? start).filter((name) => !names.includes(name)));
+      setProblem(`${waiting.map((column) => column.label).join(', ')} didn’t open.`);
+    });
+    // Asks again only when the choice of columns or the rows change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [busy, loaded, chosen]);
+
   const clear = () => {
-    setPicks({});
+    setPicks(new Map());
     setOpen(undefined);
     if (whole) {
       setWhole(undefined);
@@ -169,16 +189,26 @@ export function TableExplorer({
   if (!loaded)
     return failed ? (
       <div className="outcome" role="alert">
-        <h2>{whole ? 'We couldn’t finish looking' : 'The rows didn’t open'}</h2>
+        <h2>
+          {whole
+            ? 'We couldn’t finish looking'
+            : failed === 'large'
+              ? 'These rows are too large to show here'
+              : 'The rows didn’t open'}
+        </h2>
         <p>
           {whole
             ? `Rows where ${whole.says} may still be there. This site could not get a clear answer.`
-            : 'The data may still be fine. This site could not read it just now.'}
+            : failed === 'large'
+              ? 'The data itself is fine, but even a few rows are more than this page can open. The original file has all of it.'
+              : 'The data may still be fine. This site could not read it just now.'}
         </p>
         <div className="actions">
-          <button type="button" className="main" onClick={() => void load(whole?.read ?? read)}>
-            Try again
-          </button>
+          {(failed !== 'large' || whole) && (
+            <button type="button" className="main" onClick={() => void load(whole?.read ?? read)}>
+              Try again
+            </button>
+          )}
           {whole && (
             <button type="button" className="link strong" onClick={clear}>
               Go back to the first rows
@@ -206,7 +236,7 @@ export function TableExplorer({
   const ended = loaded.end === 'whole';
   const passes = (row: Row, skip?: string) =>
     filters.every((filter) => {
-      const key = picks[filter.column.name];
+      const key = picks.get(filter.column.name);
       return (
         key === undefined ||
         filter.column.name === skip ||
@@ -221,7 +251,7 @@ export function TableExplorer({
     );
   };
   const picked = filters.flatMap((filter) => {
-    const bin = filter.bins.find((item) => item.key === picks[filter.column.name]);
+    const bin = filter.bins.find((item) => item.key === picks.get(filter.column.name));
     return bin ? [{ filter, bin }] : [];
   });
   const filtered = picked.length > 0;
@@ -229,9 +259,9 @@ export function TableExplorer({
     setShown(page);
     setOpen(undefined);
     setPicks((now) => {
-      const next = { ...now };
-      if (now[column] === key) delete next[column];
-      else next[column] = key;
+      const next = new Map(now);
+      if (now.get(column) === key) next.delete(column);
+      else next.set(column, key);
       return next;
     });
   };
@@ -254,24 +284,40 @@ export function TableExplorer({
       read: next,
       says: picked.map(({ filter, bin }) => `${filter.column.label} is ${bin.label}`).join(' and '),
     });
-    setPicks({});
+    setPicks(new Map());
     setOpen(undefined);
     void load(next);
   };
 
-  const showing = chosen ?? start;
-  const toggle = (column: string) =>
+  const toggle = (column: string) => {
+    setProblem('');
     setChosen(
       showing.includes(column) ? showing.filter((item) => item !== column) : [...showing, column],
     );
-  const table = showing.flatMap((item) => columns.find((column) => column.name === item) ?? []);
+  };
+  const shownColumns = showing.flatMap(
+    (item) => columns.find((column) => column.name === item) ?? [],
+  );
   const nameOf = (row: Row) =>
     name ? shownText(cell(row, name.name)) : `Row ${rows.indexOf(row) + 1}`;
-  const at = open ? found.indexOf(open) : -1;
+  const openRow = open === undefined ? undefined : rows[open];
+  const at = openRow ? found.indexOf(openRow) : -1;
   const show = (row: Row) => {
     opener.current = document.activeElement;
-    setOpen(row);
+    setOpen(rows.indexOf(row));
   };
+  /** One row with the columns that were not opened with the table. */
+  const fill = (row: Row, missing: string[], signal: AbortSignal) =>
+    readWhole((body) => request<ReadResult>('/api/read', signal, body), whole?.read ?? read, row, {
+      offset: rows.indexOf(row),
+      seen: [...opened],
+      missing,
+      all: large.size === 0,
+    });
+  const leftOut = largeWords(
+    known.filter((column) => large.has(column.name)).map((column) => column.label),
+  );
+  const some = all.length > columns.length;
   const bars = filters.filter((filter) => filter.shape === 'bars');
   const lists = filters.filter((filter) => filter.shape === 'list');
   const loadedWords = !ended
@@ -283,6 +329,9 @@ export function TableExplorer({
     try {
       downloadJson(`${read.datasetId.replace(/[^\w.-]+/g, '-').slice(-60)}-rows.json`, {
         note: 'Only the rows shown on this page, not the full dataset. Numbers are kept as exact text under $number.',
+        ...(some || leftOut
+          ? { columns: `${columns.length} of the ${known.length} columns the catalog lists` }
+          : {}),
         title,
         catalog: { id: read.catalogId, sha256: read.catalogSha256, title: catalogTitle },
         version: read.versionId,
@@ -312,7 +361,7 @@ export function TableExplorer({
                   key={filter.column.name}
                   filter={filter}
                   counts={countsFor(filter)}
-                  picked={picks[filter.column.name]}
+                  picked={picks.get(filter.column.name)}
                   onPick={(key) => pick(filter.column.name, key)}
                 />
               );
@@ -353,7 +402,7 @@ export function TableExplorer({
                 : whole
                   ? 'More matches have not been opened yet.'
                   : total
-                    ? `The whole table has ${total} rows. The rest are not counted here.`
+                    ? `The whole table has ${total} ${total === '1' ? 'row' : 'rows'}. The rest are not counted here.`
                     : 'The table has more rows, not counted here.'}
             </p>
           )}
@@ -371,50 +420,55 @@ export function TableExplorer({
           )}
         </div>
       </div>
-      {open && (
+      {openRow && (
         <OpenRow
           box={panel}
-          row={open}
-          columns={columns}
-          title={nameOf(open)}
+          row={openRow}
+          columns={all}
+          missing={all.flatMap((column) => (opened.has(column.name) ? [] : [column.name]))}
+          fill={fill}
+          note={leftOut}
+          title={nameOf(openRow)}
           at={at}
           of={found.length}
-          onMove={(by) => setOpen(found[at + by])}
+          onMove={(by) => setOpen(rows.indexOf(found[at + by]!))}
           onClose={() => {
             setOpen(undefined);
             (opener.current as HTMLElement | null)?.focus?.();
           }}
         >
-          {follows && (
-            <FollowRow
-              row={open}
-              title={title}
-              catalog={read.catalogId}
-              sha256={read.catalogSha256}
-              binding={{
-                datasetId: read.datasetId,
-                versionId: read.versionId,
-                representationId: read.representationId,
-                ...(read.releaseId ? { releaseId: read.releaseId } : {}),
-              }}
-            />
-          )}
+          {(whole) =>
+            follows && (
+              <FollowRow
+                row={whole}
+                title={title}
+                catalog={read.catalogId}
+                sha256={read.catalogSha256}
+                binding={{
+                  datasetId: read.datasetId,
+                  versionId: read.versionId,
+                  representationId: read.representationId,
+                  ...(read.releaseId ? { releaseId: read.releaseId } : {}),
+                }}
+              />
+            )
+          }
         </OpenRow>
       )}
       {found.length > 0 ? (
-        table.length ? (
+        shownColumns.length ? (
           <div className="scroll" tabIndex={0} role="region" aria-label="Rows, scrolls sideways">
             <RowsTable
               wide
               rows={found.slice(0, shown)}
-              columns={table}
+              columns={shownColumns}
               {...(at >= 0 ? { open: at } : {})}
               onOpen={(index) => show(found[index]!)}
               caption="Rows that match the filters above"
             />
           </div>
         ) : (
-          <p>No columns chosen. Add one below.</p>
+          <p>{waiting.length ? 'Opening the columns' : 'No columns chosen. Add one below.'}</p>
         )
       ) : (
         <div className="outcome">
@@ -462,18 +516,25 @@ export function TableExplorer({
         )}
         {found.length > 0 && (
           <button type="button" className="link" onClick={download}>
-            Download these {found.length} rows
+            Download {found.length === 1 ? 'this row' : `these ${found.length} rows`}
+            {some && `, ${columns.length} of ${all.length} columns`}
           </button>
         )}
       </div>
+      {leftOut && <p className="quiet">{leftOut}</p>}
+      <p role="status">
+        {waiting.length > 0 && shownColumns.length > 0
+          ? `Opening ${waiting.length === 1 ? waiting[0]!.label : `${waiting.length} columns`}`
+          : ''}
+      </p>
       <p role="alert">
         {failed
           ? 'The next rows didn’t open. The ones above are still good. You can try again.'
           : problem}
       </p>
-      {columns.length > 1 && (
+      {all.length > 1 && (
         <div className="section">
-          <ColumnPicker columns={columns} chosen={showing} onToggle={toggle} />
+          <ColumnPicker columns={all} chosen={showing} onToggle={toggle} />
         </div>
       )}
     </>

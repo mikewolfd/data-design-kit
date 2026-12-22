@@ -73,11 +73,14 @@ test('Congress transport uses owner temporal markers and preserves submillisecon
     { type: 'date', days: { $number: '-719162' } },
     { type: 'timestamp', unit: 'ns', value: { $number: '1762452000000000001' } },
   ]);
-  for (const value of [NaN, Infinity, undefined])
-    assert.throws(
-      () => encodeCongressValue(value, noMarkers),
-      (error: any) => error.code === 'owner_unsupported_type',
-    );
+  assert.deepEqual(encodeCongressValue([NaN, -Infinity], noMarkers), [
+    { type: 'float', value: 'NaN' },
+    { type: 'float', value: '-Infinity' },
+  ]);
+  assert.throws(
+    () => encodeCongressValue(undefined, noMarkers),
+    (error: any) => error.code === 'owner_unsupported_type',
+  );
 });
 
 test('DocSpecCatalogOwner Congress adapter reads all 17 retained materialized datasets with exact page evidence', async () => {

@@ -99,7 +99,9 @@ export function ColumnFinder({ columns, partial }: { columns: Column[]; partial:
         <p role="status" style={{ fontSize: 'var(--size-lead)' }}>
           <b>
             {found.length === columns.length
-              ? `All ${count(columns.length, 'column')}`
+              ? columns.length === 1
+                ? 'The only column'
+                : `All ${count(columns.length, 'column')}`
               : `${found.length} of ${count(columns.length, 'column')}`}
           </b>
         </p>

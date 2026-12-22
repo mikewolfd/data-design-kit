@@ -3,7 +3,7 @@ import type { CSSProperties } from 'react';
 import type { ReadRequest, ReadResult } from '../../domain/types';
 import { request } from '../../lib/client';
 import { count } from '../../lib/screens/names';
-import { readFront, type Label } from '../../lib/screens/read';
+import { isTooLarge, largeWords, readFront, type Label } from '../../lib/screens/read';
 import type { Front } from '../../lib/screens/rows';
 import { RowsChart, lookedAt } from './RowsChart';
 import { RowsTable } from './RowsTable';
@@ -11,6 +11,7 @@ import { RowsTable } from './RowsTable';
 type Props = {
   read: ReadRequest;
   known: Label[];
+  structured: boolean;
   front?: Front | undefined;
   tableHref: string;
   rows?: string | undefined;
@@ -21,21 +22,33 @@ type Props = {
 const room = 5;
 
 /** A dataset's first rows, drawn the best way they allow, with some of them written out underneath. */
-export function RowsFront({ read, known, front: given, tableHref, rows, from, tall }: Props) {
+export function RowsFront({
+  read,
+  known,
+  structured,
+  front: given,
+  tableHref,
+  rows,
+  from,
+  tall,
+}: Props) {
   const [front, setFront] = useState(given);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<'large' | 'other'>();
   const [turn, setTurn] = useState(0);
   const [at, setAt] = useState<number>();
   useEffect(() => {
     if (front) return;
     const abort = new AbortController();
-    setFailed(false);
-    readFront((body) => request<ReadResult>('/api/read', abort.signal, body), read, known)
+    setFailed(undefined);
+    readFront((body) => request<ReadResult>('/api/read', abort.signal, body), read, {
+      known,
+      structured,
+    })
       .then((next) => {
         if (!abort.signal.aborted) setFront(next);
       })
-      .catch(() => {
-        if (!abort.signal.aborted) setFailed(true);
+      .catch((error: unknown) => {
+        if (!abort.signal.aborted) setFailed(isTooLarge(error) ? 'large' : 'other');
       });
     return () => abort.abort();
   }, [turn]);
@@ -43,7 +56,12 @@ export function RowsFront({ read, known, front: given, tableHref, rows, from, ta
   if (!front)
     return (
       <div className="waiting">
-        {failed ? (
+        {failed === 'large' ? (
+          <p role="alert">
+            <b>These rows are too large to show here.</b> The data itself is fine. The original file
+            has all of it.
+          </p>
+        ) : failed ? (
           <div role="alert">
             <p>
               <b>The rows didn’t open.</b> The data may still be fine. This site could not read it
@@ -149,10 +167,19 @@ export function RowsFront({ read, known, front: given, tableHref, rows, from, ta
             narrow={narrow}
             caption={chart ? 'Rows around the one marked on the chart' : 'The first rows'}
           />
+          {front.large && (
+            <p className="note" style={{ marginTop: 8 }}>
+              {largeWords(front.large)}
+            </p>
+          )}
           {!from && (
             <p style={{ marginTop: 12 }}>
               <a className="link strong" href={tableHref}>
-                {rows ? `Browse all ${rows} rows` : 'Browse the rows'}
+                {rows === '1'
+                  ? 'Open the only row'
+                  : rows
+                    ? `Browse all ${rows} rows`
+                    : 'Browse the rows'}
               </a>
             </p>
           )}

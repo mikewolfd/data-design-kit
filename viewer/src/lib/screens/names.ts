@@ -66,8 +66,18 @@ function inner(field: CatalogField, depth = 0): string[] {
   ];
 }
 
+/** Columns such as `name` and `Name` read the same in words, so they keep the names they are stored under. */
+export function apart<T extends { name: string; label: string }>(columns: T[]): T[] {
+  const uses = new Map<string, number>();
+  for (const { label } of columns)
+    uses.set(label.toLowerCase(), (uses.get(label.toLowerCase()) ?? 0) + 1);
+  return columns.map((column) =>
+    uses.get(column.label.toLowerCase())! > 1 ? { ...column, label: column.name } : column,
+  );
+}
+
 export function columnsOf(fields: CatalogField[] | undefined): Column[] {
-  return (fields ?? []).map((field) => {
+  const columns = (fields ?? []).map((field): Column => {
     const inside = inner(field);
     const says = field.description?.replaceAll('`', '').trim();
     const given = field.businessName?.trim();
@@ -79,6 +89,7 @@ export function columnsOf(fields: CatalogField[] | undefined): Column[] {
       ...(inside.length ? { inside } : {}),
     };
   });
+  return apart(columns);
 }
 
 const day = new Intl.DateTimeFormat('en-US', { dateStyle: 'long', timeZone: 'UTC' });

@@ -35,6 +35,21 @@ export function dateText(value: unknown): unknown {
     : new Date(at).toISOString().split('T')[0];
 }
 
+/** A reader's own timestamp in words, with every digit it carries. The reader names no time zone, so neither does this. */
+export function timestampText(value: unknown): string | undefined {
+  if (!isObject(value)) return undefined;
+  const instant = exactInstant(value);
+  if (!instant) return undefined;
+  const { ticks, perSecond } = instant;
+  const rest = ((ticks % perSecond) + perSecond) % perSecond;
+  const at = Number((ticks - rest) / perSecond) * 1000;
+  if (Math.abs(at) > 8.64e15) return `${ticks} ${value.unit} from 1970`;
+  const fraction = String(rest)
+    .padStart(String(perSecond).length - 1, '0')
+    .replace(/0+$/, '');
+  return `${new Date(at).toISOString().split('.')[0]!.replace('T', ' ')}${fraction && `.${fraction}`}`;
+}
+
 /** Read a timestamp exactly, as `ticks` of 1/`perSecond` second since 1970. */
 function exactInstant(value: unknown): { ticks: bigint; perSecond: bigint } | undefined {
   if (isObject(value)) {
@@ -45,7 +60,8 @@ function exactInstant(value: unknown): { ticks: bigint; perSecond: bigint } | un
   }
   const match = typeof value === 'string' && value.length <= 64 && ISO_INSTANT.exec(value.trim());
   if (!match) return undefined;
-  const [, date, hhStr = '00', mmStr = '00', ssStr = '00', fraction = '', , offHStr, offMStr] = match;
+  const [, date, hhStr = '00', mmStr = '00', ssStr = '00', fraction = '', , offHStr, offMStr] =
+    match;
   const days = parseIsoDateDays(date!);
   if (days === undefined) return undefined;
   const [hh, mm, ss] = [Number(hhStr), Number(mmStr), Number(ssStr)];

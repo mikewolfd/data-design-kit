@@ -12,6 +12,17 @@ export const isExactNumber = (value: unknown): value is ExactNumber =>
   typeof value.$number === 'string' &&
   Object.keys(value).length === 1 &&
   validNumber(value.$number);
+/** NaN and the infinities have no JSON number, so they travel by name and are never read as a number or as text. */
+export type NonFinite = { type: 'float'; value: 'NaN' | 'Infinity' | '-Infinity' };
+export const nonFinite = (value: number): NonFinite => ({
+  type: 'float',
+  value: String(value) as NonFinite['value'],
+});
+export const isNonFinite = (value: unknown): value is NonFinite =>
+  isObject(value) &&
+  value.type === 'float' &&
+  /^(NaN|-?Infinity)$/.test(String(value.value)) &&
+  Object.keys(value).length === 2;
 export const isEscapedObject = (value: unknown): value is EscapedObject =>
   isObject(value) &&
   // Checked before the keys are listed: every cell read asks this of its whole row.

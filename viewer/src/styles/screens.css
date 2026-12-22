@@ -44,7 +44,8 @@ h1.name {
   line-height: 1.35;
   vertical-align: middle;
 }
-.rows .cut {
+.rows .cut,
+.choices button span:first-child {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -138,14 +139,14 @@ h1.name {
   color: var(--quiet);
 }
 
-.use > li {
+.use-list > li {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 4px 32px;
   align-items: center;
 }
-.use .citation,
-.use .cite {
+.use-list .citation,
+.use-list .cite {
   grid-column: 1/-1;
 }
 .cite {
@@ -191,7 +192,7 @@ h1.name {
   .values {
     grid-template-columns: minmax(0, 1fr);
   }
-  .use > li {
+  .use-list > li {
     grid-template-columns: minmax(0, 1fr);
   }
   .versions {

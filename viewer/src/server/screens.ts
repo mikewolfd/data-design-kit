@@ -8,7 +8,7 @@ import {
   type CompactCatalog,
   type Silent,
 } from '../lib/screens/compact';
-import { readFront, type Label } from '../lib/screens/read';
+import { readFront, type Table } from '../lib/screens/read';
 import type { Front } from '../lib/screens/rows';
 import { resolveRequestContainer } from './container';
 import type { CatalogServicePort, ViewerPlatformContainer } from './ports';
@@ -135,12 +135,17 @@ export async function openCatalog(locals: unknown, id: string): Promise<Opened |
 export async function frontInTime(
   container: ViewerPlatformContainer,
   request: ReadRequest,
-  known: Label[],
+  table: Table,
   budgetMs = 1200,
 ): Promise<Front | undefined> {
-  const ask = (wanted: ReadRequest) => container.catalogService.read(wanted) as Promise<ReadResult>;
+  const ends = Date.now() + budgetMs;
+  /* Once the page has answered, the browser asks for itself, so nothing more is read for it here. */
+  const ask = async (wanted: ReadRequest) => {
+    if (Date.now() >= ends) throw new RangeError('The page has already answered.');
+    return (await container.catalogService.read(wanted)) as ReadResult;
+  };
   return Promise.race([
-    readFront(ask, request, known).catch(() => undefined),
+    readFront(ask, request, table).catch(() => undefined),
     wait(budgetMs).then(() => undefined),
   ]);
 }

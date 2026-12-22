@@ -4,6 +4,7 @@ import { count } from '../../lib/screens/names';
 import {
   cell,
   shownText,
+  towering,
   valueText,
   type Front,
   type Mark,
@@ -58,6 +59,7 @@ export function RowsChart({ front, picture, at, onPick, tall, children }: Props)
   const [said, setSaid] = useState('');
   const { marks, amount, against } = picture;
   const last = marks.length - 1;
+  const giants = towering(marks);
   const mark = marks[at]!;
   const row = front.rows[mark.row]!;
   const lows = !against && marks.some((item) => item.amount < 0);
@@ -207,6 +209,12 @@ export function RowsChart({ front, picture, at, onPick, tall, children }: Props)
           </button>
         </div>
       </div>
+      {giants > 0 && (
+        <p className="note" style={{ marginTop: 8 }}>
+          {giants === 1 ? 'One value is' : `${giants} values are`} so much larger than the rest that
+          the other bars look flat. Choose any bar to read its number.
+        </p>
+      )}
       {picture.left > 0 && (
         <p className="note" style={{ marginTop: 8 }}>
           {count(picture.left, 'row')} had nothing to draw and {picture.left === 1 ? 'is' : 'are'}{' '}

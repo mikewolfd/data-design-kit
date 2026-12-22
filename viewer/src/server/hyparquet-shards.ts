@@ -5,6 +5,7 @@ import {
   encodeBase64Bytes,
   exactToIntegralBigInt,
   isExactNumber,
+  nonFinite,
   validNumber,
 } from '../domain/exact';
 import { dateText, exactDateDays, parseIsoDateDays, timestampTick } from '../domain/temporal';
@@ -270,6 +271,14 @@ export function decimalScaleOf(el: SchemaElement | undefined): number {
   return el.scale ?? 0;
 }
 
+function isUnsigned(el: SchemaElement | undefined, bits: 32 | 64): boolean {
+  const logical = el?.logical_type;
+  return (
+    el?.converted_type === `UINT_${bits}` ||
+    (logical?.type === 'INTEGER' && !logical.isSigned && logical.bitWidth === bits)
+  );
+}
+
 function isListTree(node: SchemaTree | undefined): boolean {
   if (!node) return false;
   const { element } = node;
@@ -394,13 +403,16 @@ export function toExactAndComparable(
   }
   if (typeof raw === 'boolean') return { exact: raw, comp: raw };
   if (typeof raw === 'string') return { exact: raw, comp: raw };
-  if (typeof raw === 'bigint') return { exact: { $number: raw.toString() }, comp: raw };
+  if (typeof raw === 'bigint') {
+    // The Parquet library leaves unsigned values signed in some pages and in statistics.
+    const whole = raw < 0n && isUnsigned(el, 64) ? BigInt.asUintN(64, raw) : raw;
+    return { exact: { $number: whole.toString() }, comp: whole };
+  }
   if (typeof raw === 'number') {
-    if (!Number.isFinite(raw)) {
-      fail('owner_unsupported_type', 'Remote Parquet contains non-finite float values.', 422);
-    }
-    const lexeme = Object.is(raw, -0) ? '-0' : String(raw);
-    return { exact: { $number: lexeme }, comp: raw };
+    if (!Number.isFinite(raw)) return { exact: markExactScalar(nonFinite(raw)), comp: raw };
+    const whole = raw < 0 && isUnsigned(el, 32) ? raw + 2 ** 32 : raw;
+    const lexeme = Object.is(whole, -0) ? '-0' : String(whole);
+    return { exact: { $number: lexeme }, comp: whole };
   }
   if (raw instanceof Uint8Array) {
     const view = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
@@ -517,14 +529,18 @@ export function parseFilterComparable(node: SchemaTree | undefined, rawVal: unkn
   if (el.type === 'BOOLEAN') return Boolean(val);
   if (el.type === 'INT32') {
     const integral = exactToIntegralBigInt(val);
-    if (integral === undefined || integral < -2147483648n || integral > 2147483647n) {
+    const [low, high] = isUnsigned(el, 32) ? [0n, 4294967295n] : [-2147483648n, 2147483647n];
+    if (integral === undefined || integral < low || integral > high) {
       fail('invalid_parameters', `Invalid integer filter value for ${el.name}.`, 400);
     }
     return Number(integral);
   }
   if (el.type === 'INT64') {
     const integral = exactToIntegralBigInt(val);
-    if (integral === undefined || integral < -9223372036854775808n || integral > 9223372036854775807n) {
+    const [low, high] = isUnsigned(el, 64)
+      ? [0n, 18446744073709551615n]
+      : [-9223372036854775808n, 9223372036854775807n];
+    if (integral === undefined || integral < low || integral > high) {
       fail('invalid_parameters', `Invalid integer filter value for ${el.name}.`, 400);
     }
     return integral;
@@ -564,7 +580,11 @@ function compareValues(
   if (b instanceof BetweenTicks) return a instanceof BetweenTicks ? 0 : (a as bigint) <= b.after ? -1 : 1;
   if (a instanceof BetweenTicks) return -compareValues(b, a);
   if (typeof a === 'bigint' && typeof b === 'bigint') return a < b ? -1 : a > b ? 1 : 0;
-  if (typeof a === 'number' && typeof b === 'number') return a < b ? -1 : a > b ? 1 : 0;
+  if (typeof a === 'number' && typeof b === 'number') {
+    // NaN sorts after every number, so an order never depends on where it was found.
+    if (Number.isNaN(a) || Number.isNaN(b)) return Number(Number.isNaN(a)) - Number(Number.isNaN(b));
+    return a < b ? -1 : a > b ? 1 : 0;
+  }
   if (typeof a === 'bigint' && typeof b === 'number') {
     const nb = BigInt(Math.trunc(b));
     if (a !== nb) return a < nb ? -1 : 1;
@@ -598,6 +618,8 @@ export function scalarMatchesFilter(
     return false;
   }
   if (target === null) return filter.op === 'ne';
+  // NaN is no amount: it is different from every number and neither above nor below one.
+  if (typeof comp === 'number' && Number.isNaN(comp)) return filter.op === 'ne';
   const cmp = compareValues(comp, target);
   if (filter.op === 'eq') return cmp === 0;
   if (filter.op === 'ne') return cmp !== 0;
@@ -618,6 +640,8 @@ function toHyparquetPushdownValue(
   const el = node.element;
   if (
     isDecimalElement(el) ||
+    isUnsigned(el, 32) ||
+    isUnsigned(el, 64) ||
     el.converted_type === 'DATE' ||
     el.logical_type?.type === 'DATE' ||
     el.converted_type === 'TIMESTAMP_MILLIS' ||
@@ -787,7 +811,7 @@ export function rowGroupMatchesStats(
   return true;
 }
 
-function buildHyparquetFilter(
+export function buildHyparquetFilter(
   filters: readonly RemoteFilterSpec[],
   colByName: ReadonlyMap<string, SchemaTree>,
 ): ParquetQueryFilter | undefined {
@@ -802,6 +826,8 @@ function buildHyparquetFilter(
       clauses.push({ [f.column]: { $in: converted } });
       continue;
     }
+    // Statistics leave NaN out, so a group whose bounds are both 5 can still hold a row that is not 5.
+    if (f.op === 'ne' && /^(FLOAT|DOUBLE)$/.test(node.element.type ?? '')) continue;
     const target = toHyparquetPushdownValue(node, f.value);
     if (target === undefined) continue;
     const opKey: '$eq' | '$ne' | '$lt' | '$lte' | '$gt' | '$gte' =

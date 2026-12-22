@@ -496,6 +496,8 @@ export type ReadRequest = ExactBinding & {
   catalogId: string;
   catalogSha256: string;
   cursor?: string;
+  /** Where to start when there is no cursor for this exact request. */
+  offset?: number;
   limit?: number;
   columns?: string[];
   filters?: { column: string; op: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte' | 'in'; value: unknown }[];

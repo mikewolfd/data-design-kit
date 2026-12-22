@@ -15,7 +15,7 @@ interface Props { page: DatasetPage }
 const { view, container, snapshot } = Astro.props.page;
 const { columns, place } = view;
 const known = columns.map(({ name, label, type }) => ({ name, label, type }));
-const front = view.read && (await frontInTime(container, view.read, known));
+const front = view.read && (await frontInTime(container, view.read, { known, structured: view.structured }));
 const size = view.title.length > 160 ? 'long longest' : view.title.length > 48 ? 'long' : undefined;
 
 /* Without rows, this catalog's own links decide the picture. Links from other catalogs join the map later. */
@@ -53,7 +53,7 @@ const choices = view.versions.length > 1 || view.resources.length > 1;
   {view.example && <p class="wrap note" style="padding-top:20px"><b>{view.example}</b></p>}
   {picture === 'map' ? <Seat id={view.key} place={place} lead /> : (
     <section class="wrap picture" aria-label={picture === 'rows' ? 'The first rows' : undefined}>
-      {picture === 'rows' && <RowsFront client:load read={view.read!} known={known} {...(front ? { front } : {})} tableHref={table} {...(view.rows ? { rows: view.rows } : {})} />}
+      {picture === 'rows' && <RowsFront client:load read={view.read!} known={known} structured={view.structured} {...(front ? { front } : {})} tableHref={table} {...(view.rows ? { rows: view.rows } : {})} />}
       {picture === 'names' && <>
         <div class="picture-says"><h2 class="lead" style="font-family:var(--sans);letter-spacing:0;max-width:none">What the {columns.length} column names <b class="yes">begin with</b></h2></div>
         <ul class="names">{groups.map((group) => <li><b>{columnWords(group.word)}</b><i aria-hidden="true" style={`--w:${(group.count / most) * 100}%`}></i><span>{count(group.count, 'column')}</span></li>)}</ul>
@@ -88,7 +88,7 @@ const choices = view.versions.length > 1 || view.resources.length > 1;
 
   <section class="wrap section last" id="use">
     <div class="head"><h2>Use this data</h2></div>
-    <ul class="rules begin use">
+    <ul class="rules begin use-list">
       {view.read && <li><div><b>Browse and filter the rows</b><br /><span class="quiet">Download what you find as a small file</span></div><a class="link strong" href={table}>Open the table</a></li>}
       {file && <li><div><b>Download everything</b><br /><span class="quiet">{file.says}</span></div><a class="link strong" href={file.url}>Download</a></li>}
       {view.downloads.length > 1 && <li><div><b>Download everything</b><br /><span class="quiet">It comes in {view.downloads.length} files</span></div><details class="more cite"><summary>Show the files</summary><ul>{view.downloads.map((item, at) => <li><a href={item.url}>File {at + 1}</a>, <span class="quiet">{item.says}</span></li>)}</ul></details></li>}
