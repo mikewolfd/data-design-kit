@@ -27,7 +27,7 @@ import type { PageRanges } from 'hyparquet/src/types.js';
 import { parquetCompressors } from './parquet-compressors';
 import type { ExactObject, ExactValue } from '../domain/types';
 import type { CatalogReadOptions, ObjectByteStorePort } from './ports';
-import { ParquetWindowBudget, readParquetWindow } from './parquet-window';
+import { ParquetWindowBudget, readParquetWindow, singlePageRange } from './parquet-window';
 import { columnUse, markExactScalar, type ColumnKind } from './read-disclosure';
 import { fail, sha256HexWeb, ViewerError } from './shared';
 
@@ -887,6 +887,8 @@ export class SharedReadBudget {
 
 /** What both kinds of file share: a budget, its counters, and the spans already read. */
 abstract class RangeSession implements RangeReaderSession {
+  trace?: CatalogReadOptions['trace'];
+  role: 'index' | 'source' = 'source';
   private spans: { start: number; endExcl: number; buf: Uint8Array }[] = [];
   private requests: { asked: number; got: number }[] = [];
   private pendingBytes = 0;
@@ -905,6 +907,7 @@ abstract class RangeSession implements RangeReaderSession {
     private readonly budget?: SharedReadBudget,
   ) {}
 
+  protected cachedRange?(start: number, length: number): Uint8Array | undefined;
   protected abstract findSize(): Promise<number>;
   protected abstract fetchSpan(start: number, endExcl: number): Promise<Uint8Array>;
 
@@ -938,7 +941,9 @@ abstract class RangeSession implements RangeReaderSession {
   /** Read the end of the file. A session opened early already knows the size and holds these bytes. */
   async initTail(): Promise<{ tailBuf: Uint8Array; tailStart: number }> {
     this.fileSize ||= await this.findSize();
-    const tailLen = Math.min(65536, this.fileSize);
+    // Compact key indexes put page bounds just before the footer. An extra
+    // 8 KiB covers the 67,571-byte suffix in the million-row NPI index.
+    const tailLen = Math.min((this.role === 'index' ? 72 : 64) * 1024, this.fileSize);
     const tailStart = this.fileSize - tailLen;
     return { tailBuf: await this.readRange(tailStart, tailLen), tailStart };
   }
@@ -961,7 +966,7 @@ abstract class RangeSession implements RangeReaderSession {
   }
 
   /** Make one request within the budget and count it. */
-  protected async request<T>(asked: number, run: () => Promise<T>): Promise<T> {
+  protected async request<T>(asked: number, run: () => Promise<T>, start = 0): Promise<T> {
     this.checkLimits(asked);
     if (this.budget) {
       const file = this.kind === 'Remote' ? 'Remote Parquet' : this.kind;
@@ -971,12 +976,16 @@ abstract class RangeSession implements RangeReaderSession {
     this.requests.push(made);
     this.rangeRequests++;
     this.pendingBytes += asked;
+    const finish = this.trace?.range(this.role, this.kind === 'Remote' ? 'http' : 'object', start, asked);
+    let ok = false;
     try {
       const answer = await run();
+      ok = true;
       if (answer instanceof Uint8Array) made.got = answer.byteLength;
       this.bytesFetched += made.got;
       return answer;
     } finally {
+      finish?.(ok);
       this.pendingBytes -= asked;
       this.budget?.release(asked, made.got);
     }
@@ -1010,7 +1019,9 @@ abstract class RangeSession implements RangeReaderSession {
         return sp.buf.subarray(start - sp.start, endExcl - sp.start);
       }
     }
-    const buf = await this.request(endExcl - start, () => this.fetchSpan(start, endExcl));
+    // A shared hit must also satisfy later subranges of this prefetch.
+    const buf = this.cachedRange?.(start, endExcl - start) ??
+      await this.request(endExcl - start, () => this.fetchSpan(start, endExcl), start);
     if (cache) this.spans.push({ start, endExcl: start + buf.byteLength, buf });
     return buf;
   }
@@ -1030,7 +1041,15 @@ abstract class RangeSession implements RangeReaderSession {
   }
 }
 
+// At most 2 MiB per isolate. Only pinned HTTP key indexes participate. A new
+// session must first receive a successful range with the same strong ETag.
+const indexRanges = new Map<string, Uint8Array>();
+const MAX_INDEX_RANGES = 32;
+const MAX_INDEX_RANGE_BYTES = 64 * 1024;
+
 class HttpRangeSession extends RangeSession {
+  private verifiedIndex?: string;
+
   private readonly pinnedEtagNorm: string | undefined;
   fileVersion?: string;
   private ifMatchHeader: string | undefined;
@@ -1048,6 +1067,7 @@ class HttpRangeSession extends RangeSession {
     /** Require a strong ETag on the first response, then If-Match on every later one. */
     private readonly strongEtag = liveFile !== undefined,
     budget?: SharedReadBudget,
+    private readonly indexDigest?: string,
   ) {
     super('Remote', maxRequests, maxBytesFetched, deadline, signal, budget);
     validateRemoteParquetUrl(url, allowInsecureHttp);
@@ -1108,8 +1128,26 @@ class HttpRangeSession extends RangeSession {
     }
   }
 
+  protected override cachedRange(start: number, length: number): Uint8Array | undefined {
+    if (!this.verifiedIndex || length > MAX_INDEX_RANGE_BYTES || this.signal?.aborted || Date.now() >= this.deadline) return;
+    const key = this.verifiedIndex + start + ':' + length;
+    const hit = indexRanges.get(key);
+    if (!hit) return;
+    indexRanges.delete(key);
+    indexRanges.set(key, hit);
+    return hit.slice();
+  }
+
   protected async fetchSpan(start: number, endExcl: number): Promise<Uint8Array> {
-    return this.withTimeout((signal) => this.fetchRange(start, endExcl - 1, signal));
+    const bytes = await this.withTimeout((signal) => this.fetchRange(start, endExcl - 1, signal));
+    if (this.indexDigest && this.strongEtag && !this.liveFile && this.ifMatchHeader) {
+      this.verifiedIndex ??= JSON.stringify([this.url, this.fileSize, this.indexDigest, this.ifMatchHeader]) + ':';
+      if (bytes.length <= MAX_INDEX_RANGE_BYTES) {
+        indexRanges.set(this.verifiedIndex + start + ':' + bytes.length, bytes.slice());
+        if (indexRanges.size > MAX_INDEX_RANGES) indexRanges.delete(indexRanges.keys().next().value!);
+      }
+    }
+    return bytes;
   }
 
   private async fetchRange(start: number, endIncl: number, signal: AbortSignal): Promise<Uint8Array> {
@@ -1310,6 +1348,7 @@ const parquetFooterCache = new Map<string, CachedParquetFooter>();
 const latestEtagByUrl = new Map<string, { etag: string; byteSize: number }>();
 
 export function clearParquetFooterCache(): void {
+  indexRanges.clear();
   parquetFooterCache.clear();
   latestEtagByUrl.clear();
 }
@@ -1461,7 +1500,7 @@ export async function prefetchRowGroupSpans(
     const offEnd = Math.min(fileSize, offStart + offLen);
     const hasOffsetIndex =
       Number.isFinite(offStart) && Number.isFinite(offEnd) && offStart > 0 && offLen > 0 && offEnd > offStart;
-    if (hasOffsetIndex) {
+    if (hasOffsetIndex && !singlePageRange(col)) {
       indexSpans.push({ start: offStart, end: offEnd });
     }
     const meta = col.meta_data;
@@ -1580,15 +1619,16 @@ export function checkRequestedColumns(options: RemoteReadOptions): void {
 /** Start one file's session with what is left of the whole read's budget. */
 export function shardSession(
   shard: RemoteParquetShardInput,
-  options: Pick<RemoteReadOptions, 'objectStore' | 'deadline' | 'signal' | 'allowInsecureHttp' | 'liveFile' | 'budget'>,
+  options: Pick<RemoteReadOptions, 'objectStore' | 'deadline' | 'signal' | 'allowInsecureHttp' | 'liveFile' | 'budget' | 'trace'>,
   requestsLeft: number,
   bytesLeft: number,
+  role: 'index' | 'source' = 'source',
 ): RangeReaderSession {
   const byteSize = shard.liveExternal ? undefined : shard.byteSize;
   const etag = shard.liveExternal ? undefined : shard.etag;
   const maxRequests = Math.max(0, requestsLeft);
   const maxBytes = Math.max(0, bytesLeft);
-  return shard.objectKey && options.objectStore
+  const session = shard.objectKey && options.objectStore
     ? new ObjectStoreRangeSession(
         options.objectStore, shard.objectKey, byteSize, etag, maxRequests, maxBytes, options.deadline, options.signal,
         options.budget,
@@ -1596,7 +1636,11 @@ export function shardSession(
     : new HttpRangeSession(
         shard.url, byteSize, etag, maxRequests, maxBytes, options.deadline, options.signal,
         options.allowInsecureHttp ?? false, options.liveFile, shard.strongEtag, options.budget,
+        role === 'index' ? shard.sha256 : undefined,
       );
+  session.trace = options.trace;
+  session.role = role;
+  return session;
 }
 
 const footerCacheUrl = (shard: RemoteParquetShardInput) => shard.objectKey ? `r2:${shard.objectKey}` : shard.url;

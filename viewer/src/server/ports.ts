@@ -128,6 +128,7 @@ export interface SearchEnginePort {
 
 /** Internal options. HTTP request bodies cannot enable a live file pin. */
 export interface CatalogReadOptions {
+  trace?: import('./read-trace').ReadTrace;
   signal?: AbortSignal;
   /** Observe one live HTTP file, optionally requiring a previously observed version. */
   liveFile?: { expectedVersion?: string };

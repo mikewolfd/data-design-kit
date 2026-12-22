@@ -73,20 +73,30 @@ export function reader(bytes: Uint8Array): DataReader {
   return { view: new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), offset: 0 };
 }
 
+// A small chunk with a single data page is already located by the footer. Its
+// offset index cannot skip anything, even when the requested row is not first.
+export function singlePageRange(column: ColumnChunk) {
+  const meta = column.meta_data!;
+  const pages = meta.encoding_stats?.filter(({ page_type }) =>
+    page_type === 'DATA_PAGE' || page_type === 'DATA_PAGE_V2');
+  if (pages?.length !== 1 || pages[0]!.count !== 1) return;
+  const chunkStart = Number(meta.dictionary_page_offset || meta.data_page_offset);
+  const start = pages[0]!.encoding.endsWith('_DICTIONARY') ? chunkStart : Number(meta.data_page_offset);
+  const end = chunkStart + Number(meta.total_compressed_size);
+  if (Number.isSafeInteger(start) && start >= 0 && Number.isSafeInteger(end) &&
+      end > start && end - start <= SMALL_PAGE_RANGE) return { start, end };
+}
+
 function pageRange(column: ColumnChunk) {
   const meta = column.meta_data!;
   const startByte = Number(meta.dictionary_page_offset || meta.data_page_offset);
   const endByte = startByte + Number(meta.total_compressed_size);
-  let first = startByte;
   if (column.offset_index_offset && column.offset_index_length) {
-    // Preserve index-based skipping unless every window needs the same data page.
-    const pages = meta.encoding_stats?.filter(({ page_type }) =>
-      page_type === 'DATA_PAGE' || page_type === 'DATA_PAGE_V2');
-    if (pages?.length !== 1 || pages[0]!.count !== 1) return [];
-    if (!pages[0]!.encoding.endsWith('_DICTIONARY')) first = Number(meta.data_page_offset);
+    const span = singlePageRange(column);
+    return span ? [{ startByte: span.start, endByte: span.end }] : [];
   }
-  return Number.isSafeInteger(first) && first >= 0 && Number.isSafeInteger(endByte) &&
-    endByte > first && endByte - first <= SMALL_PAGE_RANGE ? [{ startByte: first, endByte }] : [];
+  return Number.isSafeInteger(startByte) && startByte >= 0 && Number.isSafeInteger(endByte) &&
+    endByte > startByte && endByte - startByte <= SMALL_PAGE_RANGE ? [{ startByte, endByte }] : [];
 }
 
 async function readHeader(
@@ -373,7 +383,7 @@ async function readLeaf(
     return false;
   };
   let indexed: Iterator<PageLocation> | undefined;
-  if ((start > 0 || only) && column.offset_index_offset && column.offset_index_length) {
+  if ((start > 0 || only) && column.offset_index_offset && column.offset_index_length && !singlePageRange(column)) {
     if (column.offset_index_length > MAX_PAGE_BYTES) budget('offset index');
     const index = await read(Number(column.offset_index_offset), column.offset_index_length);
     // An offset index guarantees each page starts at a row boundary.

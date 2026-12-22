@@ -15,7 +15,7 @@ import {
   type RemoteReadTelemetry,
 } from './hyparquet-shards';
 import type { ObjectByteStorePort } from './ports';
-import { readRowsAt } from './parquet-positions';
+import { positionSource, readRowsAt } from './parquet-positions';
 import { isHttpErrorLike, ViewerError } from './shared';
 
 // A catalog release can name key indexes for its datasets. Each is a Parquet file of a dataset's key
@@ -166,6 +166,7 @@ async function openIndexShard(
       { ...options, objectStore: candidate.objectStore },
       LOOKUP_BUDGET.maxRequests,
       LOOKUP_BUDGET.maxBytesFetched,
+      'index',
     );
     try {
       const opened = await openShard(session, candidate.shard, telemetry);
@@ -201,21 +202,27 @@ async function locate({ index, answered }: Choice, options: RemoteReadOptions, t
   // Equal full keys are sorted by position, so one page can be read alone. Other candidates
   // are in key order or still need filtering, so take them all.
   const inOrder = complete && answered.length === index.columns.length;
-  const found = await queryRemoteParquetShards({
-    shards: [shard],
-    objectStore,
-    preopened: { session, opened },
-    columns: [ROW_POSITION],
-    filters: answered,
-    offset: inOrder ? offset : 0,
-    limit: inOrder ? options.limit : MAX_CANDIDATES,
-    deadline: options.deadline,
-    signal: options.signal,
-    allowInsecureHttp: options.allowInsecureHttp,
-    ...LOOKUP_BUDGET,
-  });
-  telemetry.rangeRequests += found.telemetry.rangeRequests;
-  telemetry.bytesFetched += found.telemetry.bytesFetched;
+  // The single preopened index session owns every lookup request. Count even
+  // rejected If-Match reads when a change of version forces a scan.
+  let found: RemoteReadOutput;
+  try {
+    found = await queryRemoteParquetShards({
+      shards: [shard],
+      objectStore,
+      preopened: { session, opened },
+      columns: [ROW_POSITION],
+      filters: answered,
+      offset: inOrder ? offset : 0,
+      limit: inOrder ? options.limit : MAX_CANDIDATES,
+      deadline: options.deadline,
+      signal: options.signal,
+      allowInsecureHttp: options.allowInsecureHttp,
+      ...LOOKUP_BUDGET,
+    });
+  } finally {
+    telemetry.rangeRequests += session.rangeRequests;
+    telemetry.bytesFetched += session.bytesFetched;
+  }
   if (found.reason) throw new Error(found.reason);
   if (!inOrder && found.hasMore) throw new TooManyCandidates(`the key matches over ${MAX_CANDIDATES} rows`);
 
@@ -278,14 +285,17 @@ export async function queryRemoteRows(options: RemoteRowsOptions): Promise<Remot
   let notUsed: string | undefined;
   let expected = false;
   let out: RemoteReadOutput | undefined;
+  const readingOptions = until(INDEX_TIME);
+  const source = positionSource(readingOptions, reading);
   const located = await locate(choice, until(FIND_TIME), lookup).catch((error) => {
+    source.stop();
     expected = error instanceof TooManyCandidates;
     notUsed = isHttpErrorLike(error) ? error.code : error instanceof Error ? error.message : String(error);
   });
   if (located) {
     out = await readRowsAt({
-      ...until(INDEX_TIME), ...located, answered: choice.answered, pageUntil: started + timeoutMs * PAGE_TIME,
-    }, reading);
+      ...readingOptions, ...located, answered: choice.answered, pageUntil: started + timeoutMs * PAGE_TIME,
+    }, reading, source);
     if (!out) notUsed = 'the index does not match the data';
     else if (!canceled() && (out.outcome === 'incomplete' || out.outcome === 'interrupted')) notUsed = out.reason;
   }

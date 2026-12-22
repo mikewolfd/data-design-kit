@@ -169,6 +169,23 @@ Exact numeric transport uses `ddk-exact-json-v1`. Every data number is represent
 
 The UI uses semantic HTML, manual-activation keyboard tabs, a skip link, live status messages, visible focus, local table scrolling and reduced motion. The task hypotheses and information architecture are in [docs/design.md](docs/design.md). No user research or screen-reader certification is claimed.
 
+## Timing a remote read
+
+Send `X-DDK-Trace: ranges` on `POST /api/read` to get `Server-Timing` and
+`X-DDK-Range-Timing` response headers. The JSON timing header reports the
+handler duration (`totalMs`), request setup (`containerMs`), catalog loading
+(`catalogMs` when available) and the first 32 remote requests. Each entry
+identifies the index or source, byte offset and requested length (zero for
+HEAD), start time relative to the handler and elapsed milliseconds. A pending
+prefetch has no final duration. `truncated` counts omitted requests.
+Concurrent ranges can overlap. Measure connection setup and end-to-end time
+at the client.
+
+For pinned HTTP key indexes, each Worker can reuse up to 32 ranges of at most
+64 KiB each. Reuse requires a successful range response in the current read
+with the same strong ETag, URL, file size and index file digest. Source rows still
+come from the selected data file.
+
 ## Verification
 
 ```sh

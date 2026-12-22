@@ -7,12 +7,16 @@ import { join, resolve } from 'node:path';
 import test, { after, before, type TestContext } from 'node:test';
 import { parquetMetadata } from 'hyparquet';
 import { readOffsetIndex } from 'hyparquet/src/indexes.js';
+import { POST } from '../../src/pages/api/read';
+import { setTestPlatformContainer } from '../../src/server/container';
+import { ReadTrace } from '../../src/server/read-trace';
 import { CloudflareEdgeCatalogService, CloudflareR2ObjectStore } from '../../src/server/cloudflare-platform';
 import {
   clearParquetFooterCache,
   getCachedParquetFooter,
   queryRemoteParquetShards,
   setCachedParquetFooter,
+  shardSession,
   type CachedParquetFooter,
 } from '../../src/server/hyparquet-shards';
 import { KEY_INDEX_EXT, datasetKeyIndexes, queryRemoteRows, type KeyIndex } from '../../src/server/key-index';
@@ -101,6 +105,9 @@ def dataset(name, columns, key, types=None, index_types=None, swap=None, **layou
     if index_types: entries = [([k[0] * 1000], at) for k, at in entries]
     write_index(name + '-index', [key], entries, len(keys), found, index_types, 16_384, 1_024)
 
+# Small dictionary-encoded chunks, one page per group, and a key index larger than the tail read.
+dataset('compact', [{'key': ['k%05d' % i for i in range(48_000)], 'n': list(range(48_000))}], 'key',
+        row_group_size=8_000, write_page_index=True)
 # One key on more rows than are held as candidates.
 dataset('crowd', [{'all': ['k'] * 10_500, 'n': list(range(10_500))}], 'all')
 # The same instants in different units: equal numbers mean different times.
@@ -230,7 +237,7 @@ async function mount(
   const [datasetId, versionId, representationId] = ['dataset:stations', 'stations:v1', 'stations:v1:json']
     .map((id) => `urn:ddk-viewer:fixture:watershed:${id}`);
   return {
-    read,
+    read, service, scope,
     /** Follow the link from a station to the observations with this owner. */
     follow: (owner: string, cursor?: string): Promise<any> => service.rowAction({
       catalogId: 'keys', catalogSha256, direction: 'reverse', targetCatalogId: 'keys', targetCatalogSha256: catalogSha256,
@@ -275,6 +282,130 @@ function assertAllRows(pages: any[], keep: (row: Row) => boolean, path = 'key-in
   assert.equal(pages.at(-1).total, expected.length);
   for (const page of pages) assert.equal(telemetry(page).accessPath, path, telemetry(page).keyIndex?.notUsed);
 }
+
+test('range timing is opt-in, per request and records only offsets and durations', async (t) => {
+  serve(t);
+  const { service, scope } = await mount(INDEXES());
+  setTestPlatformContainer({ catalogService: service } as any);
+  t.after(() => setTestPlatformContainer(undefined));
+  function post(traced: boolean, valid = true) {
+    const request = new Request('https://viewer.example/api/read', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(traced ? { 'X-DDK-Trace': 'ranges' } : {}) },
+      body: valid ? JSON.stringify({ ...scope, filters: [eq('id', rows[0]!.id)] }) : '{',
+    });
+    return POST({ request } as any) as Promise<Response>;
+  }
+  const [traced, plain] = await Promise.all([post(true), post(false)]);
+  const header = 'X-DDK-Range-Timing';
+  assert.equal(plain.headers.has(header), false);
+  assert.equal(plain.status, 200);
+  assert.deepEqual((await traced.json()).rows, (await plain.json()).rows);
+  const timing = JSON.parse(traced.headers.get(header)!);
+  assert.equal(timing.truncated, 0);
+  assert.deepEqual([...new Set(timing.ranges.map((r: any) => r.role))], ['index', 'source']);
+  for (const range of timing.ranges) {
+    assert.deepEqual(Object.keys(range).sort(), ['atMs', 'length', 'ms', 'ok', 'role', 'start', 'via']);
+    assert.ok(range.ok && range.ms >= 0 && range.atMs + range.ms <= timing.totalMs);
+    assert.equal(range.via, 'http');
+  }
+  const invalid = await post(true, false);
+  assert.equal(invalid.status, 400);
+  assert.deepEqual(JSON.parse(invalid.headers.get(header)!).ranges, []);
+});
+
+test('range timing caps long scans and marks failed requests', () => {
+  const trace = new ReadTrace();
+  for (let i = 0; i < 44; i++) trace.range('source', 'object', 0, 1)?.(false);
+  const headers = new Headers();
+  trace.write(headers);
+  const timing = JSON.parse(headers.get('X-DDK-Range-Timing')!);
+  assert.equal(timing.truncated, 12);
+  assert.equal(timing.ranges.length, 32);
+  assert.equal(timing.ranges[0].ok, false);
+});
+
+test('a reused index span serves its subranges and stays isolated from callers', async (t) => {
+  const opened = serve(t);
+  const index = { ...keyIndex('compact-index', ['key']), strongEtag: true };
+  const open = () => {
+    const session = shardSession(index, { deadline: Date.now() + 5_000 }, 10, 1000, 'index');
+    session.fileSize = index.byteSize;
+    return session;
+  };
+  const first = open();
+  const bytes = await first.readRange(20, 200);
+  const expected = bytes.slice(5, 10);
+  bytes.fill(0);
+  const second = open();
+  await second.readRange(0, 4); // Verify this response's strong ETag.
+  await second.readRange(20, 200);
+  assert.deepEqual(await second.readRange(25, 5), expected);
+  assert.equal(opened.length, 2);
+});
+
+function compactIndex() {
+  const bytes = files.get('compact-index')!;
+  const footer = bytes.subarray(bytes.length - 8 - bytes.readUInt32LE(bytes.length - 8), bytes.length - 8);
+  return { ...keyIndex('compact-index', ['key']), rows: 48_000, footerSha256: sha256(footer) };
+}
+
+test('one source file opens alongside its index even for an absent key', async (t) => {
+  const opened = serve(t);
+  const fetchRange = globalThis.fetch;
+  const first = new Set<string>();
+  const ready = Promise.withResolvers<void>();
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    const file = new URL(url).pathname.slice(1);
+    first.add(file);
+    if (first.size === 2) ready.resolve();
+    await ready.promise;
+    return fetchRange(url, init);
+  });
+  const index = compactIndex();
+  const trace = new ReadTrace();
+  const pending = query('compact', [index.rows], 'key', 'missing', { columns: ['key'], keyIndexes: [index], trace });
+  // Fail a serial opener without leaving the first fetch pending.
+  await new Promise((resolve) => setImmediate(resolve));
+  const parallel = first.size;
+  ready.resolve();
+  const result = await pending;
+  assert.equal(parallel, 2);
+  assert.equal(result.telemetry.accessPath, 'key-index');
+  assert.deepEqual(result.rows, []);
+  assert.equal(result.telemetry.rangeRequests, opened.length);
+  const headers = new Headers();
+  trace.write(headers);
+  const { ranges } = JSON.parse(headers.get('X-DDK-Range-Timing')!);
+  assert.equal(ranges.find((r: any) => r.role === 'source').length, 64 * 1024);
+  assert.equal(ranges.find((r: any) => r.role === 'index').length, 72 * 1024);
+});
+
+test('repeated lookups revalidate the index and still read the one source page', async (t) => {
+  let stale = false;
+  const opened = serve(t, (name) => {
+    if (stale && name === 'compact-index') return new Response(null, { status: 412 });
+  });
+  const index = compactIndex();
+  const lookup = async (digest = index.sha256) => {
+    opened.length = 0;
+    const result = await query('compact', [index.rows], 'key', 'k00042', {
+      columns: ['key'], keyIndexes: [{ ...index, sha256: digest }],
+    });
+    assert.deepEqual(result.rows, [{ key: 'k00042' }]);
+    assert.equal(result.telemetry.rangeRequests, opened.length);
+    return result.telemetry;
+  };
+  await lookup(); // Parse the footers.
+  const repeat = await lookup();
+  assert.equal(repeat.accessPath, 'key-index');
+  assert.equal(opened.filter((file) => file === 'compact0').length, 1);
+  assert.ok(repeat.keyIndex!.rangeRequests > 0);
+  const other = await lookup('a'.repeat(64));
+  assert.ok(other.keyIndex!.rangeRequests > repeat.keyIndex!.rangeRequests);
+  stale = true;
+  assert.equal((await lookup()).accessPath, 'scan');
+});
 
 test('a unique key opens only the file that holds it, whatever the length of the ID', async (t) => {
   const opened = serve(t);

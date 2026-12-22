@@ -844,7 +844,10 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     }
     const req = body as Record<string, any>;
     const pinnedCatalogSha = typeof req.catalogSha256 === 'string' ? req.catalogSha256 : undefined;
+    const trace = options?.trace;
+    const start = trace?.elapsed() ?? 0;
     const bundle = await this.loadBundle(body.catalogId, pinnedCatalogSha, options?.signal);
+    if (trace) trace.catalogMs = trace.elapsed() - start;
     const snapshot = bundle.snapshot;
     const reg = this.registrations.get(body.catalogId)!;
     const store = this.storeFor(reg);
@@ -999,6 +1002,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       timeoutMs: edgeReadDeadlineMs(),
       signal: options?.signal,
       liveFile: options?.liveFile,
+      trace,
       allowInsecureHttp: reg.allowInsecureRemoteHttp === true,
     });
 
