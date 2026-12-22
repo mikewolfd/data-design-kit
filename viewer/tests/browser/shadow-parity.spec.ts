@@ -44,14 +44,14 @@ test.describe('Shadow-mode live R2 + SereneDB parity (opt-in)', () => {
     expect(searchJson.results[0].locator?.dataset).toBe('detail');
 
     // Congressional Tech Overview + Data + Download + Axe
-    await page.goto('/?catalog=congressional-tech');
+    await page.goto('/workbench?catalog=congressional-tech');
     await expect(page.locator('#catalog-choice option')).toHaveCount(2);
     await expect(page.locator('.nav-label span[aria-live="polite"]')).toHaveText('35');
 
     const ctReadPromise = page.waitForResponse(
       (res) => res.url().endsWith('/api/read') && res.request().method() === 'POST',
     );
-    await page.goto('/?catalog=congressional-tech&dataset=meetings&tab=Data');
+    await page.goto('/workbench?catalog=congressional-tech&dataset=meetings&tab=Data');
     const ctReadRes = await ctReadPromise;
     expect(ctReadRes.ok()).toBe(true);
     const ctReadJson = await ctReadRes.json();
@@ -74,7 +74,7 @@ test.describe('Shadow-mode live R2 + SereneDB parity (opt-in)', () => {
     const srReadPromise = page.waitForResponse(
       (res) => res.url().endsWith('/api/read') && res.request().method() === 'POST',
     );
-    await page.goto('/?catalog=spicy-regs&dataset=federal-register&tab=Data');
+    await page.goto('/workbench?catalog=spicy-regs&dataset=federal-register&tab=Data');
     const srReadRes = await srReadPromise;
     expect(srReadRes.ok()).toBe(true);
     const srReadJson = await srReadRes.json();

@@ -23,7 +23,7 @@ test('search explains the retained selection and puts supplied variant purpose o
   page.on('request', (r) => {
     if (/\/api\/(read|query)$/.test(r.url())) reads.push(r.url());
   });
-  await page.goto('/?catalog=spicy-regs&q=Public%20comments');
+  await page.goto('/workbench?catalog=spicy-regs&q=Public%20comments');
   const notice = page.getByText('The open dataset is outside these results', { exact: true });
   await expect(notice).toBeVisible();
   const results = page.getByRole('navigation', { name: 'Datasets' });
@@ -70,7 +70,7 @@ test('version choices show scoped counts and both share routes carry explicit id
       },
     });
   });
-  await page.goto('/?catalog=grants');
+  await page.goto('/workbench?catalog=grants');
   const selector = page.getByRole('combobox', { name: 'Data version', exact: true });
   await expect(
     selector.getByRole('option', { name: /3 rows observed \(Authored sample rows only\)/ }),
@@ -109,7 +109,7 @@ test('schema-only datasets hide dead-end data tabs and keep source and related-d
   page.on('request', (r) => {
     if (/\/api\/(read|query)$/.test(r.url())) reads++;
   });
-  await page.goto('/?catalog=spicy-regs&dataset=current-comments&tab=Data');
+  await page.goto('/workbench?catalog=spicy-regs&dataset=current-comments&tab=Data');
   await expect(page.getByText('Schema & lineage only', { exact: true })).toBeVisible();
   await expect(page.getByRole('tab', { name: 'View data', exact: true })).toHaveCount(0);
   await expect(page.getByRole('tab', { name: 'Query lab', exact: true })).toHaveCount(0);
@@ -135,7 +135,7 @@ test('mobile keyboard reaches the actual page summary without another record req
     if (r.url().endsWith('/api/read')) reads++;
   });
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/?catalog=watershed&tab=Data');
+  await page.goto('/workbench?catalog=watershed&tab=Data');
   const jump = page.getByRole('button', { name: 'View page summary', exact: true });
   await expect(jump).toBeVisible();
   await jump.focus();

@@ -5,7 +5,7 @@ import type { RecordLink } from '../../src/domain/types';
 test('a measurement opens its station and matching measurements in the same release', async ({
   page,
 }) => {
-  await page.goto('/?catalog=watershed&dataset=observations&tab=Data');
+  await page.goto('/workbench?catalog=watershed&dataset=observations&tab=Data');
   await page.getByRole('button', { name: 'Inspect record 01', exact: true }).click();
   const inspector = page.getByRole('region', { name: 'Record detail', exact: true });
   await inspector.getByText('Related records', { exact: true }).click();
@@ -59,7 +59,7 @@ test('path finder loads on demand and verifies the return trip instead of replay
     const record = direction === 'forward' ? { station: row.code } : { code: row.station };
     await route.fulfill({ json: { status: 'singular', records: [record] } });
   });
-  await page.goto('/?catalog=watershed&dataset=observations&tab=Data');
+  await page.goto('/workbench?catalog=watershed&dataset=observations&tab=Data');
   await page.getByRole('button', { name: 'Inspect record 01', exact: true }).click();
   const box = page.locator('details.record-links');
   await box.getByText('Related records', { exact: true }).click();
@@ -109,7 +109,7 @@ test('next and previous match cross an index page with the original key', async 
       },
     });
   });
-  await page.goto('/?catalog=watershed&dataset=observations&tab=Data');
+  await page.goto('/workbench?catalog=watershed&dataset=observations&tab=Data');
   await page.getByRole('button', { name: 'Inspect record 01', exact: true }).click();
   const links = page.locator('details.record-links');
   await links.getByText('Related records', { exact: true }).click();
@@ -143,7 +143,7 @@ test('Next match loads the next page with the original key, by keyboard, without
     const more = at + 1 < sizes.length && { cursor: 'page-' + (at + 1) };
     await route.fulfill({ json: { status: 'multiple', records, ...more, ...(cursor && { continued: true }) } });
   });
-  await page.goto('/?catalog=watershed&dataset=observations&tab=Data');
+  await page.goto('/workbench?catalog=watershed&dataset=observations&tab=Data');
   await page.getByRole('button', { name: 'Inspect record 01', exact: true }).click();
   const links = page.locator('details.record-links');
   await links.getByText('Related records', { exact: true }).click();
@@ -182,7 +182,7 @@ test('a page that cannot be continued says so and keeps the match on screen', as
       ? route.fulfill({ status: 409, json: { error: { code: 'cursor_mismatch', message: 'stale' } } })
       : route.fulfill({ json: { status: 'multiple', records: [{ code: 'kept' }], cursor: ignored ? 'other' : 'old' } }),
   );
-  await page.goto('/?catalog=watershed&dataset=observations&tab=Data');
+  await page.goto('/workbench?catalog=watershed&dataset=observations&tab=Data');
   await page.getByRole('button', { name: 'Inspect record 01', exact: true }).click();
   const links = page.locator('details.record-links');
   await links.getByText('Related records', { exact: true }).click();
@@ -221,7 +221,7 @@ async function openLinks(page: Page, incoming: number, sameTable = false) {
     }
     await route.fulfill({ response, json: { ...answer, links: [peer, out, ...local] } });
   });
-  await page.goto('/?catalog=watershed&dataset=observations&tab=Data');
+  await page.goto('/workbench?catalog=watershed&dataset=observations&tab=Data');
   await page.getByRole('button', { name: 'Inspect record 01', exact: true }).click();
   const links = page.locator('details.record-links');
   await links.getByText('Related records', { exact: true }).click();

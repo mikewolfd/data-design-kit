@@ -224,7 +224,7 @@ export function OntologyExplorer({
     const params = new URLSearchParams({ catalog: catalogId, dataset, snapshot: catalogSha256, tab: 'Data' });
     return (
       <>
-        <a href={`/?${params}`}>{catalogTitleById.get(catalogId) ?? catalogId} · {title}</a>
+        <a href={`/workbench?${params}`}>{catalogTitleById.get(catalogId) ?? catalogId} · {title}</a>
         {fields && fields.length > 0 && (
           <>
             {' '}
@@ -450,7 +450,7 @@ export function OntologyExplorer({
                         {canNavigate ? (
                           <a
                             className="peer-catalog-jump"
-                            href={`/?catalog=${encodeURIComponent(occ.catalogId)}&dataset=${encodeURIComponent(occ.datasetId ?? occ.dataset)}&tab=Overview${occ.catalogSha256 ? `&snapshot=${encodeURIComponent(occ.catalogSha256)}` : ''}`}
+                            href={`/workbench?catalog=${encodeURIComponent(occ.catalogId)}&dataset=${encodeURIComponent(occ.datasetId ?? occ.dataset)}&tab=Overview${occ.catalogSha256 ? `&snapshot=${encodeURIComponent(occ.catalogSha256)}` : ''}`}
                             onClick={(e) => {
                               e.preventDefault();
                               onNavigateCatalog(

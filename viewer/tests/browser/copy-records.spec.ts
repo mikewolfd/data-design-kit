@@ -16,7 +16,9 @@ test('withheld and unknown resources show distinct states without requesting a r
     [':unresolved', 'Record availability is unknown. No read request has been made.'],
   ]) {
     const version = snapshot.catalog.versions.find((v: { id: string }) => v.id.endsWith(suffix));
-    await page.goto(`/?catalog=watershed&tab=Data&version=${encodeURIComponent(version.id)}`);
+    await page.goto(
+      `/workbench?catalog=watershed&tab=Data&version=${encodeURIComponent(version.id)}`,
+    );
     await expect(page.getByText(notice, { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Open records', exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Retry read', exact: true })).toHaveCount(0);
@@ -43,7 +45,7 @@ test('expired cursor recovery starts the first page and keeps selected version a
       });
     } else await route.continue();
   });
-  await page.goto('/?catalog=watershed&tab=Data');
+  await page.goto('/workbench?catalog=watershed&tab=Data');
   await expect(page.locator('.data-table tbody tr')).toHaveCount(10);
   await page.getByRole('button', { name: 'Next →', exact: true }).click();
   await expect(page.getByText('This page link is no longer valid', { exact: true })).toBeVisible();
@@ -61,7 +63,7 @@ test('quota and response size errors recommend only supported recovery', async (
       json: { error: { code: 'native_quota', message: 'Original quota diagnostic' } },
     }),
   );
-  await page.goto('/?catalog=watershed&tab=Data');
+  await page.goto('/workbench?catalog=watershed&tab=Data');
   await expect(page.getByRole('alert')).toContainText('until the operator resolves the limit');
   await expect(page.getByRole('button', { name: 'Retry read', exact: true })).toHaveCount(0);
   await expect(page.locator('.result-bar [role="status"]')).toHaveText('Records were not loaded.');
@@ -89,7 +91,7 @@ test('query inputs have a short name and separate help and downloads describe ex
   page.on('request', (operation) => {
     if (/\/api\/(read|query)$/.test(operation.url())) operations.push(operation.url());
   });
-  await page.goto('/?catalog=watershed&tab=Connections');
+  await page.goto('/workbench?catalog=watershed&tab=Connections');
   const input = page.getByRole('textbox', {
     name: 'Minimum concentration (mg/L) (required)',
     exact: true,
@@ -140,7 +142,7 @@ test('an unknown request outcome does not invent unknown catalog availability', 
     };
     return route.fulfill({ json: unknown });
   });
-  await page.goto('/?catalog=watershed&tab=Data');
+  await page.goto('/workbench?catalog=watershed&tab=Data');
   await expect(page.getByText('Request outcome is unknown', { exact: true })).toBeVisible();
   await expect(page.getByText('Record availability is unknown', { exact: true })).toHaveCount(0);
   await expect(page.locator('.result-bar [role="status"]')).toHaveText('Records were not loaded.');
@@ -165,7 +167,7 @@ test('saved request safety errors preserve the mapped recovery without claiming 
       },
     }),
   );
-  await page.goto('/?catalog=watershed&tab=Data');
+  await page.goto('/workbench?catalog=watershed&tab=Data');
   await expect(page.getByRole('alert')).toContainText('operator checks its saved request records');
   await expect(page.getByRole('alert')).not.toContainText('request limit');
   await expect(page.getByRole('button', { name: 'Retry read', exact: true })).toHaveCount(0);
@@ -177,7 +179,7 @@ test('publisher question counts only the returned page and both downloads keep i
 }) => {
   const snapshot = await (await request.get('/api/catalogs/watershed')).json();
   const reading = page.waitForResponse((response) => response.url().endsWith('/api/read'));
-  await page.goto('/?catalog=watershed&tab=Data');
+  await page.goto('/workbench?catalog=watershed&tab=Data');
   const question = page.getByRole('heading', {
     name: 'How many returned observations refer to each station code?',
     exact: true,
@@ -243,7 +245,7 @@ test('an otherwise successful response with a different resource is refused befo
     result.binding.representationId = 'urn:example:wrong-resource';
     await route.fulfill({ response, json: result });
   });
-  await page.goto('/?catalog=watershed&tab=Data');
+  await page.goto('/workbench?catalog=watershed&tab=Data');
   await expect(page.getByRole('alert')).toContainText(
     'The response does not match this catalog, version and resource.',
   );

@@ -373,7 +373,7 @@ function Recipe({
                     </Badge>{' '}
                     {peerCatalog ? (
                       <a
-                        href={`/?catalog=${encodeURIComponent(peerCatalog.id)}&dataset=${encodeURIComponent(spec.dataset)}&tab=Overview&snapshot=${encodeURIComponent(peerCatalog.catalogSha256)}`}
+                        href={`/workbench?catalog=${encodeURIComponent(peerCatalog.id)}&dataset=${encodeURIComponent(spec.dataset)}&tab=Overview&snapshot=${encodeURIComponent(peerCatalog.catalogSha256)}`}
                         onClick={(e) => {
                           if (onNavigateCatalog) {
                             e.preventDefault();
@@ -857,7 +857,7 @@ export function Connections({
                       {peerInfo?.peerCatalog && r.target.dataset ? (
                         <a
                           className="peer-catalog-jump"
-                          href={`/?catalog=${encodeURIComponent(peerInfo.peerCatalog.id)}&dataset=${encodeURIComponent(r.target.dataset)}&tab=Overview&snapshot=${encodeURIComponent(peerInfo.peerCatalog.catalogSha256)}`}
+                          href={`/workbench?catalog=${encodeURIComponent(peerInfo.peerCatalog.id)}&dataset=${encodeURIComponent(r.target.dataset)}&tab=Overview&snapshot=${encodeURIComponent(peerInfo.peerCatalog.catalogSha256)}`}
                           onClick={(e) => {
                             if (onNavigateCatalog) {
                               e.preventDefault();
@@ -1131,7 +1131,7 @@ export function Connections({
                           {peerCatalog ? (
                             <a
                               className="peer-catalog-jump"
-                              href={`/?catalog=${encodeURIComponent(peerCatalog.id)}&dataset=${encodeURIComponent(field.dataset)}&tab=Overview&snapshot=${encodeURIComponent(peerCatalog.catalogSha256)}`}
+                              href={`/workbench?catalog=${encodeURIComponent(peerCatalog.id)}&dataset=${encodeURIComponent(field.dataset)}&tab=Overview&snapshot=${encodeURIComponent(peerCatalog.catalogSha256)}`}
                               onClick={(e) => {
                                 if (onNavigateCatalog) {
                                   e.preventDefault();
@@ -1183,7 +1183,7 @@ export function Connections({
                           {occ.resolved && occ.catalogSha256 ? (
                             <a
                               className="peer-catalog-jump"
-                              href={`/?catalog=${encodeURIComponent(occ.catalogId)}&dataset=${encodeURIComponent(occ.datasetId ?? occ.dataset)}&tab=Connections${occ.catalogSha256 ? `&snapshot=${encodeURIComponent(occ.catalogSha256)}` : ''}`}
+                              href={`/workbench?catalog=${encodeURIComponent(occ.catalogId)}&dataset=${encodeURIComponent(occ.datasetId ?? occ.dataset)}&tab=Connections${occ.catalogSha256 ? `&snapshot=${encodeURIComponent(occ.catalogSha256)}` : ''}`}
                               onClick={(e) => {
                                 if (onNavigateCatalog) {
                                   e.preventDefault();

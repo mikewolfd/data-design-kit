@@ -46,7 +46,7 @@ test('record page, page search and selection survive evidence and another datase
   page.on('request', (request) => {
     if (request.url().endsWith('/api/read')) reads++;
   });
-  await page.goto('/?catalog=watershed&tab=Data');
+  await page.goto('/workbench?catalog=watershed&tab=Data');
   await page.getByRole('button', { name: 'Next →', exact: true }).click();
   await page
     .getByRole('searchbox', { name: 'Search this page', exact: true })
@@ -90,7 +90,7 @@ test('SQL draft, selected exact input, answer and selected record survive tab an
     queries++;
     return answer(route);
   });
-  await page.goto(`/?catalog=watershed&tab=Query&version=${encodeURIComponent(version.id)}`);
+  await page.goto(`/workbench?catalog=watershed&tab=Query&version=${encodeURIComponent(version.id)}`);
   const draft = 'SELECT * FROM observations WHERE concentration > 0 ORDER BY id LIMIT 1';
   await page.getByRole('textbox', { name: 'SQL query', exact: true }).fill(draft);
   await expect(page.getByRole('button', { name: 'Run SQL query' })).toBeEnabled();
@@ -131,7 +131,7 @@ test('table insertion preserves authored clauses and bindings; explicit replacem
   request,
 }) => {
   const { dataset, version } = await context(page, request);
-  await page.goto(`/?catalog=watershed&tab=Query&version=${encodeURIComponent(version.id)}`);
+  await page.goto(`/workbench?catalog=watershed&tab=Query&version=${encodeURIComponent(version.id)}`);
   const editor = page.getByRole('textbox', { name: 'SQL query', exact: true });
   const draft = 'SELECT * FROM observations WHERE concentration > 0 ORDER BY id';
   await editor.fill(draft);
@@ -170,7 +170,7 @@ test('leaving a pending SQL request keeps its draft, cancels waiting and ignores
   await page.route('**/api/sql', (route) => {
     pending = route;
   });
-  await page.goto(`/?catalog=watershed&tab=Query&version=${encodeURIComponent(version.id)}`);
+  await page.goto(`/workbench?catalog=watershed&tab=Query&version=${encodeURIComponent(version.id)}`);
   await page
     .getByRole('textbox', { name: 'SQL query', exact: true })
     .fill('SELECT * FROM observations');
@@ -212,7 +212,7 @@ for (const viewport of [
       snapshot.catalog.versions.push({ ...version, id: `urn:test:${alias}:v1`, dataset: alias });
     }
     await page.route('**/api/sql', (route) => answer(route, 'A completed bounded answer'));
-    await page.goto('/?catalog=watershed&tab=Query');
+    await page.goto('/workbench?catalog=watershed&tab=Query');
     const picker = page.locator('.query-table-list');
     await expect(picker).toBeVisible();
     await expect
@@ -253,7 +253,7 @@ test('a different exact version gets a separate draft and a changed catalog inva
   request,
 }) => {
   const { snapshot, dataset, version } = await context(page, request);
-  await page.goto(`/?catalog=watershed&tab=Query&version=${encodeURIComponent(version.id)}`);
+  await page.goto(`/workbench?catalog=watershed&tab=Query&version=${encodeURIComponent(version.id)}`);
   await page
     .getByLabel('SQL query', { exact: true })
     .fill('SELECT * FROM observations WHERE id = 1');
@@ -287,7 +287,7 @@ test('retained task views have a fixed budget and explain when an older view mus
     snapshot.catalog.versions.push({ ...version, id: `urn:test:extra-version:${i}` });
   const versions = snapshot.catalog.versions.filter((item) => item.dataset === dataset.alias);
   expect(versions).toHaveLength(7);
-  await page.goto(`/?catalog=watershed&tab=Query&version=${encodeURIComponent(version.id)}`);
+  await page.goto(`/workbench?catalog=watershed&tab=Query&version=${encodeURIComponent(version.id)}`);
   await page
     .getByRole('textbox', { name: 'SQL query', exact: true })
     .fill('SELECT * FROM observations');
@@ -310,7 +310,7 @@ test('an unrelated resource in the URL never becomes a query binding', async ({
 }) => {
   const { version } = await context(page, request);
   await page.goto(
-    `/?catalog=watershed&tab=Query&version=${encodeURIComponent(version.id)}&resource=urn:unrelated:resource`,
+    `/workbench?catalog=watershed&tab=Query&version=${encodeURIComponent(version.id)}&resource=urn:unrelated:resource`,
   );
   await page
     .getByRole('textbox', { name: 'SQL query', exact: true })

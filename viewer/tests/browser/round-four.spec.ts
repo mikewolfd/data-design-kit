@@ -36,8 +36,8 @@ test('Connections pins peer links and Workspace checks changed pins on the same 
   });
   await page.route('**/api/ontology*', (route) => route.fulfill({ json: ontology }));
 
-  await page.goto(`/?catalog=watershed&dataset=${dataset.alias}&tab=Connections&snapshot=${source.identity.catalogSha256}`);
-  const peerLinks = page.getByRole('link').and(page.locator('a[href^="/?catalog=peer-registration"]'));
+  await page.goto(`/workbench?catalog=watershed&dataset=${dataset.alias}&tab=Connections&snapshot=${source.identity.catalogSha256}`);
+  const peerLinks = page.getByRole('link').and(page.locator('a[href^="/workbench?catalog=peer-registration"]'));
   await expect(peerLinks).toHaveCount(4);
   for (const link of await peerLinks.all()) {
     const href = new URL((await link.getAttribute('href'))!, 'https://viewer.example');
@@ -72,7 +72,7 @@ test('SearchPanel sends the selected native source when the current dataset is u
   await page.route('**/api/search?*', (route) => route.fulfill({ json: { recencySources: ['archive_'] } }));
   await page.route('**/api/search', (route) => route.fulfill({ json: { status: 'succeeded', results: [], hasMore: false } }));
   await page.route('**/api/facets', (route) => route.fulfill({ json: { status: 'succeeded', facets: {} } }));
-  await page.goto(`/?catalog=watershed&dataset=stations&tab=Search&snapshot=${snapshot.identity.catalogSha256}`);
+  await page.goto(`/workbench?catalog=watershed&dataset=stations&tab=Search&snapshot=${snapshot.identity.catalogSha256}`);
   const scope = page.getByRole('combobox', { name: 'Scope', exact: true });
   await expect(scope).toHaveValue('archive_');
   await expect(scope.getByRole('option')).toHaveCount(2);
@@ -102,7 +102,7 @@ test('DataPanel hides composite presets and returns the filtered readings in des
     { id: 'composite-filter', dataset: 'observations', title: 'Filter by array', filters: [{ column: 'readings', op: 'eq', value: [] }] },
   ];
   await page.route('**/api/catalogs/watershed', (route) => route.fulfill({ json: snapshot }));
-  await page.goto(`/?catalog=watershed&dataset=observations&tab=Data&snapshot=${snapshot.identity.catalogSha256}`);
+  await page.goto(`/workbench?catalog=watershed&dataset=observations&tab=Data&snapshot=${snapshot.identity.catalogSha256}`);
   const presets = page.getByRole('group', { name: 'Starter read presets' });
   await expect(presets.getByRole('button', { name: 'Alder readings' })).toBeVisible();
   await expect(presets.getByRole('button', { name: /by array/ })).toHaveCount(0);

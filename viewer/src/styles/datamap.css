@@ -1312,9 +1312,9 @@
   border-radius: 4px;
   font-size: 10.5px;
   font-weight: 620;
-  background: #f9f3e3;
-  color: #784919;
-  border: 1px dashed #d9bf9c;
+  background: var(--stratum-l0-bg);
+  color: var(--stratum-l0-ink);
+  border: 1px dashed var(--stratum-l0-border);
   text-align: left;
 }
 

@@ -1,26 +1,19 @@
 ---
-import Workspace from '../components/Workspace';
-import '../styles/workspace.css';
-import '../styles/datamap.css';
-import '../styles/query-lab.css';
-import '../styles/workflows.css';
-import '../features/prepared-view/prepared-view.css';
-import { configuredViewerTheme } from '../server/theme';
-import { themeStyles } from '../lib/theme';
-const theme = await configuredViewerTheme(Astro.locals);
+import Screen from '../layouts/Screen.astro';
+import FindForm from '../components/screens/FindForm.astro';
+import HomeBody from '../components/screens/HomeBody.astro';
+import { oldLinkTarget } from '../lib/screens/links';
+/* Links shared before these screens existed all began here. */
+const moved = oldLinkTarget(Astro.url.searchParams);
+if (moved) return Astro.redirect(moved, 302);
 ---
-<!doctype html>
-<html lang="en" style={themeStyles(theme)}>
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="description" content="Explore public records and legislative datasets, inspect live records, and verify primary sources." />
-    <meta name="color-scheme" content="light" />
-    <title>{theme.brand.name} · {theme.brand.tagline}</title>
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-  </head>
-  <body>
-    <Workspace theme={theme} client:only="react"><p slot="fallback" class="boot" role="status">Opening the catalog…</p></Workspace>
-    <noscript>JavaScript is required to browse this catalog.</noscript>
-  </body>
-</html>
+<Screen title="Find public data" says="Search public datasets, see what one row of each holds, and follow what connects them before you download anything.">
+  <div class="wrap front">
+    <h1>Find public data and see what’s in it</h1>
+    <div class="front-side">
+      <p class="lead">See what a dataset holds, who made it and what it connects to before you download anything.</p>
+      <FindForm example="A subject, a place or a column" />
+    </div>
+  </div>
+  <HomeBody />
+</Screen>

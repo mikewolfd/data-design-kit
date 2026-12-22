@@ -40,7 +40,7 @@ test('query lab requires explicit versions and preserves exact results in the re
       },
     });
   });
-  await page.goto('/?catalog=watershed&tab=Query');
+  await page.goto('/workbench?catalog=watershed&tab=Query');
   await page
     .getByRole('combobox', { name: `Data version for ${dataset.alias}`, exact: true })
     .selectOption('');
@@ -92,7 +92,7 @@ for (const outcome of ['empty', 'refused', 'unknown', 'wrong-sql', 'wrong-bindin
         },
       });
     });
-    await page.goto('/?catalog=watershed&tab=Query');
+    await page.goto('/workbench?catalog=watershed&tab=Query');
     await page
       .getByLabel('SQL query', { exact: true })
       .fill('SELECT * FROM observations WHERE false');
@@ -151,7 +151,7 @@ test('source inventory inspects only the pinned original and rejects a mismatche
       },
     });
   });
-  await page.goto('/?catalog=watershed&tab=Evidence');
+  await page.goto('/workbench?catalog=watershed&tab=Evidence');
   await expect(
     page.getByRole('heading', { name: 'Captured sources in this catalog' }),
   ).toBeVisible();
@@ -167,7 +167,7 @@ test('source inventory inspects only the pinned original and rejects a mismatche
 test('dataset and reading panels keep readable contrast throughout their entrance motion', async ({
   page,
 }) => {
-  await page.goto('/?catalog=watershed&tab=Overview');
+  await page.goto('/workbench?catalog=watershed&tab=Overview');
   await expect(
     page.getByRole('heading', { name: 'Watershed observations', exact: true }),
   ).toBeVisible();

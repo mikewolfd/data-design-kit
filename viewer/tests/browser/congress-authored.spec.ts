@@ -34,7 +34,7 @@ function binding(snapshot: any, alias: string) {
 function route(alias: string, version?: string) {
   const params = new URLSearchParams({ catalog: catalogId, dataset: alias, tab: 'Data' });
   if (version) params.set('version', version);
-  return `/?${params}`;
+  return `/workbench?${params}`;
 }
 
 test('Congress auto-previews the sole version and keeps native provenance outside standard release selection', async ({
