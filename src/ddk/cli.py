@@ -3,6 +3,7 @@
 import argparse
 import re
 from pathlib import Path
+from typing import NoReturn
 import sys
 import tempfile
 
@@ -18,7 +19,7 @@ class UsageError(ValueError):
 
 
 class Parser(argparse.ArgumentParser):
-    def error(self, message):
+    def error(self, message: str) -> NoReturn:
         raise UsageError(message)
 
 
@@ -621,7 +622,7 @@ def _indexed_read(args):
     return results if args.all else results[0]
 
 
-def main(argv=None):
+def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     code = None
     severities = ()

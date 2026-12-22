@@ -3,13 +3,14 @@
 from hashlib import sha256
 import json
 from pathlib import Path
+from typing import Any
 import re
 
 
 DIRECTORY_SCHEME = "urn:ddk:version:docspec-parquet-directory-sha256"
 
 
-def parquet_directory_members(observation):
+def parquet_directory_members(observation: dict[str, Any]) -> list[dict[str, Any]]:
     """Validate a native directory inventory and return catalog member records.
 
     DocSpec hashes compact UTF-8 JSON tuples of relative path, SHA-256 and byte
@@ -51,7 +52,7 @@ def parquet_directory_members(observation):
     return members
 
 
-def parquet_directory_identity(path, files):
+def parquet_directory_identity(path: Path | str, files: list[dict[str, Any]]) -> dict[str, Any]:
     """Return the native inventory digest and size for already observed files."""
     root = Path(path)
     canonical = [[Path(item["path"]).relative_to(root).as_posix(), item["sha256"], item["bytes"]]

@@ -1,10 +1,13 @@
 """Bidirectional indexes for the scalar equality links in a DDK federation."""
 from base64 import b64encode
 from bisect import bisect_left
+from collections import Counter
+from collections.abc import Iterator, Sequence
 from contextlib import closing
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from typing import Any
 import re
 import sqlite3
 
@@ -136,10 +139,10 @@ class EqualityJoin:
                                    columns=columns, select=ref.get("select"))
             self.sources[side] = source_files(node, catalogs[catalog], columns)
 
-    def validate(self, values):
+    def validate(self, values: Sequence[Any]) -> None:
         _key(values, self.join["source"], self.join["nulls"])
 
-    def rows(self, files, scratch, counts):
+    def rows(self, files: dict[str, Any], scratch: Path, counts: Counter) -> Iterator[tuple[Any, ...]]:
         # Keep the linear set of occurrences on disk. Only the requested page
         # ever expands a many-to-many key into individual pairs.
         with closing(sqlite3.connect(scratch / "join.sqlite")) as db:
@@ -180,7 +183,7 @@ class EqualityJoin:
                 yield hit
 
 
-def resolve_joins(profile, peers, relationship=None):
+def resolve_joins(profile: dict[str, Any], peers: dict[str, Any], relationship: str | None = None) -> list[Any]:
     """Resolve an existing relationship by ID or prepare all supplemental declarations."""
     _require(isinstance(profile, dict) and isinstance(profile.get("catalogs"), dict), "Expected a federation profile")
     try:
@@ -224,7 +227,15 @@ def _locate(reader, index, key):
     return group * index["group"] + i, page.column(1)[i].as_py(), page.column(2)[i].as_py()
 
 
-def read_pairs(output, doc, values, *, offset=0, limit=10, version=None):
+def read_pairs(
+    output: Path | str,
+    doc: dict[str, Any],
+    values: Sequence[Any],
+    *,
+    offset: int = 0,
+    limit: int = 10,
+    version: str | None = None,
+) -> dict[str, Any]:
     """Return an inner join page ordered by source position then target position."""
     _validate(doc)
     _require(_compatible(offset, "integer") and offset >= 0

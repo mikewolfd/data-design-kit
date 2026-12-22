@@ -1,5 +1,7 @@
 """Disclosure and complete local output-set replacement."""
 
+from __future__ import annotations
+
 import ctypes
 from collections import defaultdict
 from copy import deepcopy
@@ -12,12 +14,17 @@ import re
 from shutil import rmtree
 import sys
 from tempfile import mkdtemp
+from typing import Any, TYPE_CHECKING
 
 from .catalog_access import CatalogError, endpoint_when_predicates, field_at
 from .catalog_descriptions import origin_gap, public_dataset, public_product
 from .documents import json_dumps, read_json, schema_registry, schema_validator, validate_document
 from .locks import build_lock
 from .results import VERSION
+
+if TYPE_CHECKING:
+    from .documents import Document
+    from .inventory import ProjectInventory
 
 MANIFEST = "urn:ddk:catalog:output-set"
 POLICY_LISTS = {"identifiers", "aliases", "locations", "evidence", "recipes", "nativeReferences"}
@@ -27,7 +34,7 @@ TYPE_DETAIL_GRANTS = {"definitionPhysicalTypes": "physicalType", "definitionLogi
 NAME_SEPARATORS = re.compile(r"[/:#\s]+")
 
 
-def read_disclosure(document):
+def read_disclosure(document: Document) -> dict[str, Any]:
     value = document.value
     registry, schemas, _ = schema_registry()
     validator = schema_validator({"$ref": f"{schemas['catalog']['$id']}#/$defs/disclosurePolicy"}, resource_registry=registry)
@@ -190,7 +197,7 @@ def _public_concepts(concepts, aliases, disclosed_paths, policy, catalog_id, pee
     return view
 
 
-def public_view(catalog, policy, details_key):
+def public_view(catalog: dict[str, Any], policy: dict[str, Any], details_key: str) -> tuple[dict[str, Any], list[str]]:
     """Retain explicitly admitted identifiers, locations and SQL, and close visible references."""
     view = deepcopy(catalog)
     ids = policy["identifiers"]
@@ -543,7 +550,7 @@ def _data(value):
     return (json_dumps(value) + "\n").encode("utf-8")
 
 
-def public_report(report, catalog=None):
+def public_report(report: dict[str, Any], catalog: dict[str, Any] | None = None) -> dict[str, Any]:
     """Keep check outcomes while withholding local diagnostics and input scope."""
     public = deepcopy(report)
     catalog_id = catalog["id"] if catalog is not None else "urn:ddk:catalog:withheld"
@@ -659,7 +666,14 @@ def _lock(inventory, catalog, exports, metadata_adapter, generated):
     return lock
 
 
-def prepare_output_set(catalog, companions, report, exports, metadata_adapter, inventory):
+def prepare_output_set(
+    catalog: dict[str, Any],
+    companions: dict[str, Any],
+    report: dict[str, Any],
+    exports: list[str],
+    metadata_adapter: dict[str, Any] | None,
+    inventory: ProjectInventory,
+) -> dict[str, Any]:
     """Prepare the standard control files from admitted in-memory inputs."""
     files = dict(companions)
     if catalog["audience"] == "public":
@@ -677,7 +691,17 @@ def prepare_output_set(catalog, companions, report, exports, metadata_adapter, i
     return files
 
 
-def write_output_set(output, catalog, companions, report, exports, metadata_adapter, inventory, *, prepared=None):
+def write_output_set(
+    output: Path | str,
+    catalog: dict[str, Any],
+    companions: dict[str, Any],
+    report: dict[str, Any],
+    exports: list[str],
+    metadata_adapter: dict[str, Any] | None,
+    inventory: ProjectInventory,
+    *,
+    prepared: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
     output = Path(output).absolute()
     if output.resolve() == inventory.path.parent:
         raise CatalogError("CATALOG-OUTPUT-UNOWNED", "The project directory cannot be the generated output set.")

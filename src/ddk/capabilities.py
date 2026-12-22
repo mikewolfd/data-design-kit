@@ -1,13 +1,21 @@
 """Discover adapter capabilities from explicitly admitted manifest data."""
 
+from __future__ import annotations
+
+from collections.abc import Iterable
 from pathlib import Path
+from typing import Any, TYPE_CHECKING
 
 from .documents import DocumentError, read_json, resolve_path, validate_document
 from .interfaces import json_equal
 from .results import diagnostic
 
+if TYPE_CHECKING:
+    from .documents import Document
+    from .inventory import ProjectInventory
 
-def read_capability_manifests(paths):
+
+def read_capability_manifests(paths: Iterable[Path | str]) -> tuple[Document, ...]:
     """Read explicitly selected manifest files without importing executable code."""
     manifests = []
     for path in sorted(set(map(str, paths))):
@@ -19,7 +27,11 @@ def read_capability_manifests(paths):
     return tuple(manifests)
 
 
-def discover_capabilities(inventory, manifests, verified_release=None):
+def discover_capabilities(
+    inventory: ProjectInventory,
+    manifests: Iterable[Path | str],
+    verified_release: dict[str, Any] | None = None,
+) -> None:
     report = inventory.report
     verified_release = verified_release or {}
     tested_tools = verified_release.get("metadata", {}).get("testedTools", {})

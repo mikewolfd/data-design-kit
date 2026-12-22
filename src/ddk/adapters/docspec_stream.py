@@ -22,6 +22,7 @@ import subprocess
 import tempfile
 import threading
 from time import monotonic
+from typing import Any
 from uuid import UUID
 
 from ddk.documents import ResourceLimit, parse_json
@@ -376,7 +377,7 @@ class ExactVersionStream:
             self._fail("DOCSPEC-STREAM-IDENTITY", "Native field IDs must be positive and distinct")
         return mapping
 
-    def finish(self):
+    def finish(self) -> dict[str, Any]:
         if self.result is not None:
             return self.result
         if self.process is None or self._closed or not self._eos:
@@ -423,7 +424,7 @@ class ExactVersionStream:
         self.result = result
         return result
 
-    def close(self):
+    def close(self) -> None:
         if self._closed:
             return
         self._closed = True

@@ -1,20 +1,26 @@
 """Project, artifact and followed-input inventory."""
 
+from __future__ import annotations
+
 from collections import defaultdict, deque
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from pathlib import Path
 import re
 from types import MappingProxyType
+from typing import Any, TYPE_CHECKING
 
 from .definitions import DefinitionResolver, RemoteDefinition, duplicate_properties, select_named
 from .documents import DEFAULT_LIMITS, Document, DocumentError, ResourceLimit, freeze_json, json_pointer, read_json, resolve_path, validate_document
 from .results import CORE_GROUPS, ReportBuilder, diagnostic, location
 
+if TYPE_CHECKING:
+    from .definitions import DefinitionSource
+
 ARTIFACT_REFERENCE = re.compile(r"/?[a-z][a-z0-9-]*(?:/[a-z][a-z0-9-]*)*")
 
 
-def scoped_alias(reference, namespace):
+def scoped_alias(reference: str, namespace: str) -> str:
     if not ARTIFACT_REFERENCE.fullmatch(reference):
         raise DocumentError("REF-ARTIFACT-INVALID", "Invalid artifact alias.")
     if reference.startswith("/"):
@@ -41,11 +47,11 @@ class Artifact:
     definition_sources: tuple = ()
 
     @property
-    def value(self):
+    def value(self) -> dict[str, Any]:
         return self.document.value
 
     @property
-    def path(self):
+    def path(self) -> Path:
         return self.document.path
 
 
@@ -57,7 +63,7 @@ class InputFile:
     selection: str = ""
     identity: str = ""
 
-    def record(self):
+    def record(self) -> dict[str, Any]:
         result = {"path": self.path, "sha256": self.sha256, "role": self.role}
         if self.selection:
             result["selection"] = self.selection
@@ -100,7 +106,7 @@ class ProjectInventory:
         )
 
     @property
-    def scope(self):
+    def scope(self) -> dict[str, Any]:
         selected = self.registrations if self.selected_aliases is None else self.selected_aliases
         return {
             "projects": [f"{namespace}={doc.value['id']}" if namespace else doc.value["id"]
@@ -112,7 +118,7 @@ class ProjectInventory:
             "excludedConsumers": [],
         }
 
-    def display_path(self, path):
+    def display_path(self, path: Path) -> str:
         if path.is_relative_to(self.path.parent):
             return path.relative_to(self.path.parent).as_posix()
         for index, root in enumerate(self.permitted_roots[1:], start=1):
@@ -120,7 +126,7 @@ class ProjectInventory:
                 return f"@root-{index}/{path.relative_to(root).as_posix()}"
         return str(path)
 
-    def read(self, path):
+    def read(self, path: Path | str) -> Document:
         path = Path(path).resolve()
         if path not in self.documents:
             try:
@@ -137,21 +143,29 @@ class ProjectInventory:
             raise document
         return document
 
-    def add_file(self, document, role, *, selection="", identity="", owner=""):
+    def add_file(
+        self,
+        document: DefinitionSource | Document,
+        role: str,
+        *,
+        selection: str = "",
+        identity: str = "",
+        owner: str = "",
+    ) -> None:
         entry = InputFile(self.display_path(document.path), document.sha256, role, selection, identity)
         self._files.add(entry)
         self.file_owners[entry].add(owner)
 
     @property
-    def files(self):
+    def files(self) -> frozenset[InputFile]:
         return frozenset(self._files)
 
-    def dependency(self, owner, prerequisite, path=None, pointer=""):
+    def dependency(self, owner: str, prerequisite: str, path: Path | None = None, pointer: str = "") -> None:
         self.dependencies[owner].add(prerequisite)
         if path is not None:
             self.dependency_locations[(owner, prerequisite)] = location(self.display_path(path), pointer)
 
-    def resolve(self, reference, namespace="", kind=None):
+    def resolve(self, reference: str, namespace: str = "", kind: str | None = None) -> Artifact:
         alias = self.scoped(reference, namespace)
         artifact = self.artifacts.get(alias)
         if artifact is None:
@@ -206,7 +220,7 @@ class ProjectInventory:
             return False
         return True
 
-    def canonical(self, alias, *, whole=False):
+    def canonical(self, alias: str, *, whole: bool = False) -> str:
         """Replace the longest aliased import-namespace prefix until none remains.
 
         An artifact alias's last segment names the artifact, so only its
@@ -223,10 +237,10 @@ class ProjectInventory:
             alias = "/".join(filter(None, (self.import_aliases["/".join(parts[:prefix])], *parts[prefix:])))
         raise ResourceLimit(f"Import namespace aliases exceed depth {self.limits['maxReferenceDepth']}.")
 
-    def scoped(self, reference, namespace="", *, whole=False):
+    def scoped(self, reference: str, namespace: str = "", *, whole: bool = False) -> str:
         return self.canonical(scoped_alias(reference, namespace), whole=whole)
 
-    def visit(self, root):
+    def visit(self, root: Path) -> None:
         """Load each project file once, at its shortest import path from the root.
 
         Breadth-first order over sorted aliases makes the first occurrence the
@@ -309,7 +323,7 @@ class ProjectInventory:
                 chain.append(target)
                 stack.append(iter(imports.get(target, ())))
 
-    def index(self, alias, namespace, project, entry):
+    def index(self, alias: str, namespace: str, project: Document, entry: dict[str, Any]) -> None:
         kind = entry["kind"]
         try:
             path = resolve_path(project.path, entry["path"], self.permitted_roots)
@@ -358,7 +372,7 @@ class ProjectInventory:
         self.add_file(doc, "definition" if kind == "definition" else "artifact",
                       selection=selection or "", identity=identity, owner=alias)
 
-    def resolve_definitions(self):
+    def resolve_definitions(self) -> None:
         by_file = defaultdict(list)
         for alias, artifact in self.artifacts.items():
             if artifact.kind == "definition":
@@ -395,6 +409,6 @@ class ProjectInventory:
             if result.references:
                 self.report.add("DDK-REF-004", "core.references", alias, "passed")
 
-    def freeze_inputs(self):
+    def freeze_inputs(self) -> None:
         self.projects = MappingProxyType(self.projects)
         self.artifacts = MappingProxyType(self.artifacts)

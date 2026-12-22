@@ -1,7 +1,12 @@
 """Change analysis across explicitly supplied project snapshots."""
 
+from __future__ import annotations
+
 from collections import defaultdict, deque
+from collections.abc import Iterable, Mapping
 from hashlib import sha256
+from pathlib import Path
+from typing import Any, TYPE_CHECKING
 
 from .catalog_impact import GROUP as CATALOG_IMPACT, compare_catalogs
 from .core import check_inventory, load_project
@@ -10,6 +15,9 @@ from .definitions import enum_values
 from .documents import DocumentError, ResourceLimit, json_pointer
 from .interfaces import interface_compatibility, json_equal, schema_containment
 from .results import diagnostic, location
+
+if TYPE_CHECKING:
+    from .catalog_delivery import CatalogArtifacts
 
 CONSUMERS = "impact.consumers"
 COMPATIBILITY = "impact.compatibility"
@@ -315,9 +323,21 @@ def _project_record(inventory):
     return {"id": inventory.root.value["id"], "version": inventory.root.value["version"]}
 
 
-def impact_projects(base, candidate, *, required_groups=(), permitted_roots=(), non_weakening=False, selection=None,
-                    limits=None, excluded_consumers=(), base_catalog=None, candidate_catalog=None,
-                    require_complete_scope=False, peer_catalogs=None):
+def impact_projects(
+    base: Path | str,
+    candidate: Path | str,
+    *,
+    required_groups: Iterable[str] = (),
+    permitted_roots: Iterable[Path | str] = (),
+    non_weakening: bool = False,
+    selection: str | None = None,
+    limits: Mapping[str, int] | None = None,
+    excluded_consumers: Iterable[str] = (),
+    base_catalog: Path | dict[str, Any] | str | None = None,
+    candidate_catalog: Path | dict[str, Any] | str | None = None,
+    require_complete_scope: bool = False,
+    peer_catalogs: Mapping[str, CatalogArtifacts | Path | str] | None = None,
+) -> dict[str, Any]:
     if (base_catalog is None) != (candidate_catalog is None):
         raise ValueError("Catalog impact requires both base and candidate catalogs.")
     if require_complete_scope and base_catalog is None:

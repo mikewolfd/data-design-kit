@@ -1,9 +1,13 @@
 """Exact input locks and atomic writes."""
 
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
 from hashlib import sha256
 from importlib.metadata import version
 import os
 from pathlib import Path
+from typing import Any, TYPE_CHECKING
 import re
 import stat
 import sys
@@ -13,6 +17,9 @@ from .documents import DocumentError, ResourceLimit, json_dumps, parse_json, rea
 from .distribution import distribution_identity
 from .interfaces import json_equal
 from .results import VERSION, ReportBuilder, diagnostic
+
+if TYPE_CHECKING:
+    from .inventory import ProjectInventory
 
 STANDARDS = {
     "ddk": "0.1",
@@ -25,7 +32,7 @@ STANDARDS = {
 }
 
 
-def tool_identities():
+def tool_identities() -> dict[str, Any]:
     resolver = Path(__file__).with_name("definitions.py")
     tools = {
         "ddk": distribution_identity(),
@@ -61,7 +68,15 @@ def _missing_development_identity(identity):
     return []
 
 
-def build_lock(inventory, *, tools=None, native_inputs=(), reuse_records=(), extra_files=(), catalog_options=None):
+def build_lock(
+    inventory: ProjectInventory,
+    *,
+    tools: dict[str, Any] | None = None,
+    native_inputs: Iterable[dict[str, Any]] = (),
+    reuse_records: Iterable[dict[str, Any]] = (),
+    extra_files: Iterable[dict[str, Any]] = (),
+    catalog_options: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Build a lock from admitted bytes and caller-supplied native records."""
     if inventory.root is None:
         raise ValueError("A lock requires a valid root project.")
@@ -95,8 +110,17 @@ def build_lock(inventory, *, tools=None, native_inputs=(), reuse_records=(), ext
     return lock
 
 
-def verify_lock(inventory, lock, *, locked=True, tools=None, native_inputs=(), reuse_records=(),
-                extra_files=(), catalog_options=None):
+def verify_lock(
+    inventory: ProjectInventory,
+    lock: Path | dict[str, Any] | str | None,
+    *,
+    locked: bool = True,
+    tools: dict[str, Any] | None = None,
+    native_inputs: Iterable[dict[str, Any]] = (),
+    reuse_records: Iterable[dict[str, Any]] = (),
+    extra_files: Iterable[dict[str, Any]] = (),
+    catalog_options: dict[str, Any] | None = None,
+) -> bool:
     report = inventory.report
     if lock is None and not locked:
         return False
@@ -163,7 +187,7 @@ def verify_lock(inventory, lock, *, locked=True, tools=None, native_inputs=(), r
     return not details
 
 
-def evidence_sha256(path, *, max_bytes=1 << 30):
+def evidence_sha256(path: Path | str, *, max_bytes: int = 1 << 30) -> str:
     """Hash a retained local artifact without copying or opening a stream device."""
     digest = sha256()
     descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
@@ -182,8 +206,16 @@ def evidence_sha256(path, *, max_bytes=1 << 30):
     return digest.hexdigest()
 
 
-def verify_execution_inputs(receipt_path, *, current_inputs=None, expected_tool=None, permitted_roots=(),
-                            current_native_reads=None, expected_semantics=None, max_file_bytes=1 << 30):
+def verify_execution_inputs(
+    receipt_path: Path | str,
+    *,
+    current_inputs: list[dict[str, Any]] | None = None,
+    expected_tool: dict[str, Any] | None = None,
+    permitted_roots: Iterable[Path | str] = (),
+    current_native_reads: Any = None,
+    expected_semantics: Any = None,
+    max_file_bytes: int = 1 << 30,
+) -> dict[str, Any]:
     """Revalidate captured local input bytes before a caller reuses executed evidence."""
     group = "runtime.inputs"
     report = ReportBuilder("urn:ddk:execution-inputs", (group,))
@@ -259,7 +291,7 @@ def verify_execution_inputs(receipt_path, *, current_inputs=None, expected_tool=
     return report.build()
 
 
-def write_json_atomic(path, value):
+def write_json_atomic(path: Path | str, value: Any) -> None:
     path = Path(path)
     temporary = None
     try:
@@ -274,7 +306,15 @@ def write_json_atomic(path, value):
             temporary.unlink(missing_ok=True)
 
 
-def lock_project(path, output=None, *, permitted_roots=(), limits=None, required_groups=(), adapter_manifests=()):
+def lock_project(
+    path: Path | str,
+    output: Path | str | None = None,
+    *,
+    permitted_roots: Iterable[Path | str] = (),
+    limits: Mapping[str, int] | None = None,
+    required_groups: Iterable[str] = (),
+    adapter_manifests: Iterable[Path | str] = (),
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Check before producing a lock and preserve existing output on failure."""
     from .core import check_inventory, load_project
 
@@ -301,7 +341,12 @@ def lock_project(path, output=None, *, permitted_roots=(), limits=None, required
     return result, lock
 
 
-def verify_remote_release_lock_pin(lock_bytes, release_manifest, *, expected_lock_sha256=None):
+def verify_remote_release_lock_pin(
+    lock_bytes: bytes,
+    release_manifest: dict[str, Any],
+    *,
+    expected_lock_sha256: str | None = None,
+) -> dict[str, Any]:
     """Verify downloaded catalog.lock.json bytes against schema, manifest, and companion pins."""
     try:
         from blake3 import blake3

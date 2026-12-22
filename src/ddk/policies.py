@@ -1,7 +1,11 @@
 """Explicit project rules over declared values and field dependencies."""
 
+from __future__ import annotations
+
 from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
+from typing import Any, TYPE_CHECKING
 import re
 
 from .catalog_access import CatalogError, row_identity_names
@@ -10,6 +14,9 @@ from .documents import DocumentError, json_pointer, pointer_get
 from .interfaces import json_contains
 from .ports import product_ports
 from .results import diagnostic, location
+
+if TYPE_CHECKING:
+    from .inventory import Artifact, ProjectInventory
 
 KNOWN_RULES = {
     "fields-exist", "row-identity", "quality-fields", "vocabulary",
@@ -24,7 +31,7 @@ DECAYING_PROSE_PATTERNS = (
 )
 
 
-def ddk_annotations(value, key):
+def ddk_annotations(value: dict[str, Any], key: str) -> list[Any]:
     """Values of the ODCS custom properties that carry a DDK convention (`vendor: ddk`)."""
     return [entry.get("value") for entry in value.get("customProperties", [])
             if entry.get("vendor") == "ddk" and entry.get("property") == key]
@@ -46,7 +53,7 @@ def _quality_rules(value, parts=(), containing=None):
         yield from _quality_rules(value["items"], (*parts, "items"), containing)
 
 
-def check_policy(inventory, artifact):
+def check_policy(inventory: ProjectInventory, artifact: Artifact) -> None:
     report = inventory.report
     path = inventory.display_path(artifact.path)
     rules = artifact.value["rules"]
@@ -176,7 +183,7 @@ def _quality(report, requirement, subject, target, fields, where, related, displ
                    reason="The selected definition has no quality rules.")
 
 
-def record_definition_uses(inventory, aliases):
+def record_definition_uses(inventory: ProjectInventory, aliases: Iterable[str]) -> None:
     consumers = {}
     for alias in sorted(aliases):
         artifact = inventory.artifacts.get(alias)

@@ -12,7 +12,7 @@ from ddk.quality import QualityOperationalError
 from .docspec_stream import NativeStreamError
 
 
-def main():
+def main() -> int:
     action, path, directory, *allocation = sys.argv[1:]
     folder = Path(directory)
     try:

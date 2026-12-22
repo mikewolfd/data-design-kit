@@ -6,12 +6,14 @@ and executor directly, with a narrow version pin; it does not implement rules.
 """
 
 from collections import defaultdict
+from collections.abc import Mapping
 from contextlib import nullcontext
 from copy import deepcopy
 from hashlib import sha256
 from importlib import metadata
 import math
 from pathlib import Path
+from typing import Any
 import re
 import stat
 import tempfile
@@ -190,7 +192,7 @@ def _lint_status(result):
     return {"warning": "unknown", "skipped": "not_run"}.get(result, result)
 
 
-def lint(request, folder):
+def lint(request: Mapping[str, Any], folder: Path) -> dict[str, Any]:
     from datacontract.data_contract import DataContract
     schema_path = REPOSITORY / ODCS_SCHEMA
     schema = {"path": str(schema_path), "sha256": file_sha256(schema_path)}
@@ -242,7 +244,7 @@ def lint(request, folder):
             "schema": schema, "evaluator": evaluator, "native": native}
 
 
-def versions(request, folder):
+def versions(request: Mapping[str, Any], folder: Path) -> dict[str, Any]:
     from datacontract.data_contract import DataContract
     perspective = request["perspective"]
     if perspective not in ("consumer", "producer"):
@@ -518,7 +520,13 @@ def _fixture_readback(connection, name, request, target, folder, resources):
     return result
 
 
-def evaluate(request, folder, *, plan_only=False, scratch=None):
+def evaluate(
+    request: Mapping[str, Any],
+    folder: Path,
+    *,
+    plan_only: bool = False,
+    scratch: Path | str | None = None,
+) -> dict[str, Any]:
     import duckdb
     import ibis
     from datacontract.data_contract import DataContract

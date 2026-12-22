@@ -1,11 +1,19 @@
 """Declared tabular ODCS compatibility, independent of runtime types."""
 
+from __future__ import annotations
+
+from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, TYPE_CHECKING
 
 from .definitions import enum_values
 from .documents import json_pointer
 from .interfaces import json_contains
 from .results import diagnostic, location
+
+if TYPE_CHECKING:
+    from .inventory import Artifact, ProjectInventory
 
 SCALARS = {"string", "integer", "number", "boolean", "date", "time", "timestamp", "binary"}
 UNSUPPORTED_OPTIONS = {"enum"}
@@ -18,7 +26,15 @@ class Compatibility:
     fields: tuple
 
 
-def compare_datasets(available, required, allow_additional, *, path, pointer, display_path=str):
+def compare_datasets(
+    available: Artifact | None,
+    required: Artifact | None,
+    allow_additional: bool,
+    *,
+    path: Path | str,
+    pointer: str,
+    display_path: Callable[[Any], str] = str,
+) -> Compatibility:
     """Compare actual declaration to a consumer's requirements by name."""
     if available is None or required is None:
         return Compatibility("not_run", (), ())
@@ -88,8 +104,17 @@ def compare_datasets(available, required, allow_additional, *, path, pointer, di
     return Compatibility("failed" if failed else "unknown" if unknown else "passed", tuple(diagnostics), tuple(fields))
 
 
-def record_comparison(inventory, subject, available, required, allow_additional, path, pointer,
-                      *, export=False):
+def record_comparison(
+    inventory: ProjectInventory,
+    subject: str,
+    available: Artifact | None,
+    required: Artifact | None,
+    allow_additional: bool,
+    path: Path | str,
+    pointer: str,
+    *,
+    export: bool = False,
+) -> None:
     result = compare_datasets(available, required, allow_additional, path=path, pointer=pointer,
                               display_path=inventory.display_path)
     diagnostics = list(result.diagnostics)

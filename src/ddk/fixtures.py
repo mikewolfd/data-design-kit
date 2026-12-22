@@ -1,8 +1,10 @@
 """Independent expected-row comparison; it never computes business expectations."""
 
 from collections import Counter
+from collections.abc import Sequence
 from decimal import Decimal
 from math import isfinite
+from typing import Any
 
 
 def _number(value):
@@ -35,7 +37,13 @@ def _close(expected, actual, absolute, relative):
     return type(expected) is type(actual) and expected == actual
 
 
-def compare_rows(expected, actual, comparison=None, *, max_rows=10_000):
+def compare_rows(
+    expected: Sequence[dict[str, Any]],
+    actual: Sequence[dict[str, Any]],
+    comparison: dict[str, Any] | None = None,
+    *,
+    max_rows: int = 10_000,
+) -> dict[str, Any]:
     settings = {"rows": "unordered-multiset", "absoluteTolerance": 0,
                 "relativeTolerance": 0, **(comparison or {})}
     absolute, relative = (Decimal(str(settings[key])) for key in ("absoluteTolerance", "relativeTolerance"))

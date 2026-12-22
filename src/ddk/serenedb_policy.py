@@ -1,6 +1,6 @@
 """Pure admission and result disclosure for native SereneDB search."""
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from copy import deepcopy
 import math
 import re
@@ -158,7 +158,7 @@ def _catalog_key_identities(catalog, alias):
     return keys
 
 
-def ordered_search_key(catalog, alias, schema):
+def ordered_search_key(catalog: dict[str, Any], alias: str, schema: dict[str, Any]) -> list[str]:
     identities = _catalog_key_identities(catalog, alias)
     if len(identities) == 1 and identities[0]:
         return identities[0]
@@ -168,7 +168,12 @@ def ordered_search_key(catalog, alias, schema):
         return []
 
 
-def resolve_key_disclosure(evidence, target, allowed, key_column):
+def resolve_key_disclosure(
+    evidence: tuple[Any, ...] | None,
+    target: Mapping[str, Any],
+    allowed: set[str] | None,
+    key_column: str | None,
+) -> tuple[bool, list[tuple[str, str | None]], list[str]]:
     fallback, identities, props, withheld = evidence or ([], [], None, set())
     ordered = target.get("keyFields", fallback)
     valid = (
@@ -212,7 +217,7 @@ def normalize_serenedb_source_id(dataset_alias: str) -> str:
     return cleaned
 
 
-def unique_serenedb_source_ids(aliases):
+def unique_serenedb_source_ids(aliases: Iterable[str]) -> dict[str, str]:
     sources = {}
     for alias in aliases:
         sid = normalize_serenedb_source_id(alias)
@@ -412,7 +417,7 @@ def _non_empty_string_list(value):
     return isinstance(value, list) and bool(value) and all(isinstance(item, str) and item.strip() for item in value)
 
 
-def parse_search_source_target(raw):
+def parse_search_source_target(raw: Any) -> Mapping[str, Any] | None:
     entry = {"dataset": raw} if isinstance(raw, str) else raw
     if not isinstance(entry, Mapping) or not isinstance(entry.get("dataset"), str) or not entry["dataset"].strip():
         return None
@@ -440,7 +445,7 @@ def parse_search_source_target(raw):
     return entry
 
 
-def validate_search_source_map(value):
+def validate_search_source_map(value: Any) -> dict[str, Any]:
     if not isinstance(value, Mapping):
         raise CatalogError("CATALOG-PUBLICATION", f"{SEARCH_SOURCE_MAP} must be an object.")
     for sid, raw in value.items():
@@ -449,7 +454,11 @@ def validate_search_source_map(value):
     return deepcopy(dict(value))
 
 
-def resolve_effective_search_sources(catalog, audience, registration_map=None):
+def resolve_effective_search_sources(
+    catalog: dict[str, Any],
+    audience: str | None,
+    registration_map: dict[str, Any] | None = None,
+) -> tuple[dict[str, dict[str, Any]], bool]:
     """Use explicit source mappings for public search and derive source IDs for local catalogs."""
     datasets = [d for d in (catalog.get("datasets") or ()) if isinstance(d, dict) and isinstance(d.get("alias"), str)]
     targets: dict[str, dict[str, Any]] = {}
@@ -941,7 +950,13 @@ def _release_disclosures(catalog: dict[str, Any] | None) -> dict[str, Any]:
         disclosures["availability"] = deepcopy(ext["urn:ddk:availability"])
     return disclosures
 
-def is_snippet_source_disclosed(source, allowed, target, meta, withheld=None):
+def is_snippet_source_disclosed(
+    source: str,
+    allowed: set[str],
+    target: Mapping[str, Any],
+    meta: Mapping[str, Any],
+    withheld: set[str] | None = None,
+) -> bool:
     if withheld and source in withheld:
         return False
     constituents = target.get("snippetSourceFields") or {}
@@ -952,7 +967,12 @@ def is_snippet_source_disclosed(source, allowed, target, meta, withheld=None):
     )
 
 
-def public_search_field_scope(allowed, target, meta, withheld=None):
+def public_search_field_scope(
+    allowed: set[str] | None,
+    target: Mapping[str, Any],
+    meta: Mapping[str, Any],
+    withheld: set[str] | None = None,
+) -> dict[str, Any] | None:
     if allowed is None or not meta:
         return None
     prepared = meta.get("preparedFields") or {}
@@ -1012,7 +1032,7 @@ def _flat_search_field_scopes_match(expected: Mapping[str, Any], observed: Any) 
     )
 
 
-def search_field_scopes_match(expected, observed):
+def search_field_scopes_match(expected: Mapping[str, Any], observed: Mapping[str, Any] | None) -> bool:
     if not expected or not isinstance(observed, Mapping):
         return False
     exp_by = expected.get("by_source") if isinstance(expected, Mapping) else None
@@ -1357,7 +1377,13 @@ def sanitize_search_hit(
         safe_hit["locator"] = locator
     return safe_hit
 
-def indexed_field_disclosed(field, allowed, target, meta, withheld=None):
+def indexed_field_disclosed(
+    field: str,
+    allowed: set[str],
+    target: Mapping[str, Any],
+    meta: Mapping[str, Any],
+    withheld: set[str] | None = None,
+) -> bool:
     # Prepared values with declared constituents require grants for each source column.
     if withheld and field in withheld:
         return False
@@ -1372,9 +1398,18 @@ def indexed_field_disclosed(field, allowed, target, meta, withheld=None):
 
 
 def sanitize_search_record(
-    raw_data, sid, member_key, allowed, allowed_paths, target, pk_disclosed, withheld_key_fields, locator, meta,
-    withheld=None,
-):
+    raw_data: dict[str, Any],
+    sid: str,
+    member_key: str,
+    allowed: set[str] | None,
+    allowed_paths: list[list[Any]] | None,
+    target: Mapping[str, Any],
+    pk_disclosed: bool,
+    withheld_key_fields: list[str],
+    locator: dict[str, Any] | None,
+    meta: Mapping[str, Any],
+    withheld: set[str] | None = None,
+) -> dict[str, Any]:
     if allowed_paths is None:
         out = deepcopy(raw_data)
         if locator is not None:
@@ -1474,7 +1509,15 @@ def sanitize_search_record(
     return safe_out
 
 
-def sanitize_search_results(raw_results, source_id, target_alias, maps, scoped, meta, score_verified: bool = False):
+def sanitize_search_results(
+    raw_results: list[dict[str, Any]],
+    source_id: str,
+    target_alias: str | None,
+    maps: dict[str, Any],
+    scoped: bool,
+    meta: Mapping[str, Any],
+    score_verified: bool = False,
+) -> list[dict[str, Any]]:
     redacted_hits: list[dict[str, Any]] = []
     allowed = _get_allowed(maps, target_alias, meta) if scoped else None
     for raw_hit in raw_results or ():
@@ -1515,7 +1558,13 @@ def sanitize_search_results(raw_results, source_id, target_alias, maps, scoped, 
 MAX_FACET_FIELDS = 16
 
 
-def admitted_facet_fields(request, explicit_field, allowed, meta, target=None):
+def admitted_facet_fields(
+    request: Mapping[str, Any],
+    explicit_field: str | None,
+    allowed: set[str] | None,
+    meta: Mapping[str, Any],
+    target: Mapping[str, Any] | None = None,
+) -> list[str]:
     def facet_allowed(field: str) -> bool:
         kind = "date" if any(
             field == entry["name"] for entry in meta.get("dateFields", ())
@@ -1534,7 +1583,7 @@ def admitted_facet_fields(request, explicit_field, allowed, meta, target=None):
     ))[:MAX_FACET_FIELDS]
 
 
-def resolve_record_scope(record_id, catalog, audience):
+def resolve_record_scope(record_id: str, catalog: dict[str, Any] | None, audience: str) -> tuple[Any, ...]:
     if not _SOURCE_ID_RE.fullmatch(record_id.partition(":")[0]) or ":" not in record_id:
         raise CatalogError("CATALOG-SEARCH-RECORD-ID", "SereneDB record ID must have shape 'source_id:member_key'.")
     sid = record_id.partition(":")[0]
@@ -1547,13 +1596,21 @@ def resolve_record_scope(record_id, catalog, audience):
     return allowed, allowed_paths, alias, maps, sid
 
 
-def record_key_disclosure(scope, meta):
+def record_key_disclosure(
+    scope: tuple[Any, ...],
+    meta: Mapping[str, Any],
+) -> tuple[bool, list[tuple[str, str | None]], list[str]]:
     allowed, _, alias, maps, sid = scope
     target = maps["source_targets"].get(sid, {})
     return resolve_key_disclosure(maps["key_evidence"].get(alias), target, allowed, (meta.get("preparedFields") or {}).get("key"))
 
 
-def project_search_record(data, scope, key, meta):
+def project_search_record(
+    data: dict[str, Any],
+    scope: tuple[Any, ...],
+    key: tuple[bool, list[tuple[str, str | None]], list[str]],
+    meta: Mapping[str, Any],
+) -> dict[str, Any]:
     allowed, allowed_paths, alias, maps, sid = scope
     target = maps["source_targets"].get(sid, {})
     pk_disclosed, key_fields, withheld_key_fields = key

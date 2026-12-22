@@ -1,18 +1,25 @@
 """Deterministic ODCS 3.x -> DocSpec SQL zero-counter and join-metrics compiler (Decision 3A / S3a)."""
 
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Mapping
 from hashlib import sha256
+from typing import Any, TYPE_CHECKING
 import re
 
 from .catalog_access import CatalogError
 from .documents import json_dumps
 
+if TYPE_CHECKING:
+    from .inventory import Artifact, ProjectInventory
 
-def quote_sql_ident(name):
+
+def quote_sql_ident(name: str) -> str:
     """Quote a SQL identifier using standard double-quote escaping."""
     return '"' + str(name).replace('"', '""') + '"'
 
 
-def format_sql_literal(value, logical_type=None):
+def format_sql_literal(value: Any, logical_type: str | None = None) -> str:
     """Format a scalar Python value as a deterministic DataFusion SQL literal."""
     if isinstance(value, bool):
         return "TRUE" if value else "FALSE"
@@ -76,7 +83,13 @@ def _is_number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def compile_odcs_quality_counters(schema_obj, table_name, *, query_name=None, table_schema="outputs"):
+def compile_odcs_quality_counters(
+    schema_obj: dict[str, Any],
+    table_name: str,
+    *,
+    query_name: str | None = None,
+    table_schema: str = "outputs",
+) -> dict[str, Any]:
     """Lower standard ODCS 3.x quality rules on an object/properties into DocSpec SQL zero-counters.
 
     Every uniqueness check lowers to a spill-capable ``GROUP BY ... HAVING COUNT(*) > 1`` subquery
@@ -541,7 +554,12 @@ def compile_odcs_quality_counters(schema_obj, table_name, *, query_name=None, ta
     }
 
 
-def compile_relationship_join_metrics_queries(catalog, *, table_schema="outputs", dataset_tables=None):
+def compile_relationship_join_metrics_queries(
+    catalog: dict[str, Any],
+    *,
+    table_schema: str = "outputs",
+    dataset_tables: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
     """Compile DataFusion SQL join-metrics queries for declared dataset-to-dataset relationships.
 
     Every generated query places deduplicated target keys on the LEFT side of a ``RIGHT ANTI JOIN``
@@ -734,16 +752,16 @@ def _expected_query_sql(selected_rules, table_name, *, table_schema="outputs"):
 
 def evaluate_job_quality_queries(
     *,
-    job_artifact,
-    job_spec,
-    native_queries,
-    output_versions_by_alias,
-    datasets,
-    inventory,
-    evaluator,
-    record,
-    stable_id_fn,
-):
+    job_artifact: Artifact,
+    job_spec: dict[str, Any],
+    native_queries: Iterable[dict[str, Any]],
+    output_versions_by_alias: dict[str, Any],
+    datasets: dict[str, Any],
+    inventory: ProjectInventory,
+    evaluator: dict[str, Any],
+    record: dict[str, Any],
+    stable_id_fn: Callable[..., str],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Bind DocSpec JobResult ``queries`` to ODCS S3a zero-counter checks and qualification obligations."""
     declared_bindings = job_artifact.value.get("qualityQueries") or {}
     if not declared_bindings:

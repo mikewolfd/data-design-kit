@@ -4,6 +4,8 @@ This module reads metadata only. A passed delivery check establishes the exact
 artifact set, not data quality, row authorization, or native availability.
 """
 
+from __future__ import annotations
+
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
@@ -12,6 +14,7 @@ import os
 from pathlib import Path, PurePosixPath
 import stat
 from types import MappingProxyType
+from typing import Any
 
 from blake3 import blake3
 
@@ -105,9 +108,16 @@ def _discover_pinned_generation(directory, expected_lock_sha256, max_lock_bytes)
     return None
 
 
-def load_catalog_artifacts(directory, *, expected_lock_sha256=None, audience=None,
-                           max_artifact_bytes=64 << 20, max_total_bytes=128 << 20,
-                           max_lock_bytes=2 << 20, max_files=4096):
+def load_catalog_artifacts(
+    directory: Path | str,
+    *,
+    expected_lock_sha256: str | None = None,
+    audience: str | None = None,
+    max_artifact_bytes: int = 64 << 20,
+    max_total_bytes: int = 128 << 20,
+    max_lock_bytes: int = 2 << 20,
+    max_files: int = 4096,
+) -> CatalogArtifacts:
     """Capture one exact output set without reopening definitions or data.
 
     An external lock pin remains mandatory for data access or pairing. Optional
@@ -172,7 +182,11 @@ def load_catalog_artifacts(directory, *, expected_lock_sha256=None, audience=Non
                             expected_lock_sha256 is not None)
 
 
-def paired_view_record(public_catalog, local_catalog, public_lock_bytes):
+def paired_view_record(
+    public_catalog: dict[str, Any],
+    local_catalog: dict[str, Any],
+    public_lock_bytes: bytes,
+) -> dict[str, Any]:
     """Record the exact public output belonging to this admitted local view.
 
     Call only within shared assembly, before any private output is delivered.
@@ -195,7 +209,7 @@ def paired_view_record(public_catalog, local_catalog, public_lock_bytes):
             "datasets": datasets}
 
 
-def verify_catalog_pair(public, local):
+def verify_catalog_pair(public: CatalogArtifacts, local: CatalogArtifacts) -> dict[str, Any]:
     """Verify the two externally pinned views; return explicit alias bindings.
 
     Consumers must separately enforce public field authorization against the
@@ -421,8 +435,13 @@ def _artifact_content_type(name, overrides=None):
     return _DEFAULT_ARTIFACT_CONTENT_TYPES.get(suffix, "application/octet-stream")
 
 
-def export_frozen_catalog_release(directory_or_artifacts, *, expected_lock_sha256=None, audience=None,
-                                  content_types=None):
+def export_frozen_catalog_release(
+    directory_or_artifacts: CatalogArtifacts | Path | str,
+    *,
+    expected_lock_sha256: str | None = None,
+    audience: str | None = None,
+    content_types: Mapping[str, str] | None = None,
+) -> FrozenCatalogRelease:
     """Pin an exact delivered catalog directory into immutable remote-release artifact specs."""
     if isinstance(directory_or_artifacts, CatalogArtifacts):
         captured = directory_or_artifacts

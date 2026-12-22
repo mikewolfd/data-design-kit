@@ -1,7 +1,10 @@
 """FCC proceeding → submissions. Keep source membership even when directories disagree."""
-from collections import defaultdict
+from collections import Counter, defaultdict
+from collections.abc import Iterator
 from contextlib import closing
 from datetime import datetime
+from pathlib import Path
+from typing import Any
 import re
 import sqlite3
 
@@ -125,7 +128,7 @@ ORDER BY p.docket, received_at DESC, p.id
 """
 
 
-def rows(files, scratch, counts):
+def rows(files: dict[str, Any], scratch: Path, counts: Counter) -> Iterator[tuple[Any, ...]]:
     """Sort out of core. Source offsets are zero based within the exact captured files."""
     with closing(sqlite3.connect(scratch / "join.sqlite")) as db:
         db.executescript("""
