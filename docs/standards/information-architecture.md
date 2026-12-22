@@ -6,8 +6,6 @@ The [specification](../specification.md) defines the records. The [viewer design
 
 **Must** is required. **Should** is the default; say why in the pull request when you do otherwise. Rules marked **new** start with this page.
 
-> **Depends on pull request 48.** The pages at `/find`, `/dataset`, `/table`, `/connections`, `/sources` and `/workbench` arrive with [pull request 48](https://github.com/mikewolfd/data-design-kit/pull/48), which was open on December 22, 2026. Until it merges, the viewer has one workspace at `/`, plus `/datamap` and `/ontology`. Rules I8 to I16 describe the pages in that pull request. Remove this note when it merges.
-
 ## What DDK covers
 
 DDK answers questions about data: what exists, what a row means, where it came from, what it connects to and whether it can be trusted. It stops there. A page about one bill, one person or one agency belongs to spicydashboard, which also owns search across records, analytics and insights. DDK may link to it when the operator supplies an address.
@@ -113,6 +111,6 @@ Before adding one, write down its parent, its one home, its address, which conne
 
 ## How this is checked
 
-Browser tests in `viewer/tests/browser/` cover accessibility, page width and the empty and unfinished states. Pull request 48 adds them for the six pages. `ddk check` and `ddk catalog` test declared relationships, as the [data standard](data.md#connections) lists. The rest needs a person to review it.
+Browser tests in `viewer/tests/browser/screens.spec.ts` cover accessibility, page width and the empty and unfinished states on the six public pages. `ddk check` and `ddk catalog` test declared relationships, as the [data standard](data.md#connections) lists. The rest needs a person to review it.
 
 Nobody has yet watched a newcomer use these pages. Treat the page order and names as a well-reasoned guess until that happens.

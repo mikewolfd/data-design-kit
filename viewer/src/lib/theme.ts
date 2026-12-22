@@ -1,6 +1,11 @@
+import { palettes } from '../../style-guide/src/data/palettes';
+
 /** Presentation only. Catalog facts and adapter capabilities never come from a theme. */
 export type ViewerTheme = {
   brand: { name: string; mark: string; tagline: string };
+  /** One of the ready-made themes in the style guide. It sets every color, in light and dark. */
+  palette: string;
+  /** The workbench only. Left at the defaults, the workbench takes its colors from the palette. */
   colors: {
     accent: string;
     accentHover: string;
@@ -19,6 +24,7 @@ export type ViewerTheme = {
 
 const defaults: ViewerTheme = {
   brand: { name: 'Data catalog', mark: 'ddk', tagline: 'Data Design Kit' },
+  palette: palettes[0].id,
   colors: {
     accent: '#a33e24',
     accentHover: '#86331e',
@@ -52,7 +58,7 @@ function object(value: unknown, keys: readonly string[], path: string) {
 
 /** Accept bounded text, hex colors and known font choices, never arbitrary CSS or HTML. */
 export function parseViewerTheme(input: unknown = {}): ViewerTheme {
-  const source = object(input, ['brand', 'colors', 'fonts', 'layout'], 'configuration');
+  const source = object(input, ['brand', 'palette', 'colors', 'fonts', 'layout'], 'configuration');
   const theme = structuredClone(defaults);
   if (source.brand !== undefined) {
     const brand = object(source.brand, ['name', 'mark', 'tagline'], 'brand');
@@ -69,6 +75,13 @@ export function parseViewerTheme(input: unknown = {}): ViewerTheme {
         throw new Error(`Invalid viewer theme: brand.${key} must be 1–${limit} characters.`);
       theme.brand[key] = value.trim();
     }
+  }
+  if (source.palette !== undefined) {
+    if (!palettes.some((item) => item.id === source.palette))
+      throw new Error(
+        `Invalid viewer theme: palette must be ${palettes.map((item) => item.id).join(', ')}.`,
+      );
+    theme.palette = source.palette as string;
   }
   if (source.colors !== undefined) {
     const colors = object(source.colors, Object.keys(defaults.colors), 'colors');
@@ -129,4 +142,31 @@ export function themeStyles(theme: ViewerTheme): string {
   return Object.entries(values)
     .map(([key, value]) => `${key}: ${value}`)
     .join('; ');
+}
+
+export const paletteOf = (theme: ViewerTheme) =>
+  palettes.find((item) => item.id === theme.palette) ?? palettes[0];
+
+const fromPalette: Partial<Record<keyof ViewerTheme['colors'], string>> = {
+  accent: 'var(--mark)',
+  accentHover: 'var(--ink)',
+  muted: 'var(--quiet)',
+  line: 'var(--divide)',
+  paper: 'var(--ground)',
+  sidebar: 'var(--soft)',
+  surface: 'var(--ground)',
+  selected: 'var(--picked)',
+};
+
+/** The workbench keeps an operator's own colors. Without them it follows the palette, so it has a dark version too. */
+export function workbenchStyles(theme: ViewerTheme): { style: string; palette: boolean } {
+  const palette = JSON.stringify(theme.colors) === JSON.stringify(defaults.colors);
+  const styles = themeStyles(theme);
+  if (!palette) return { style: styles, palette };
+  const kept = styles.split('; ').filter((line) => !Object.values(defaults.colors).some((color) => line.endsWith(`: ${color}`)));
+  /* --ink and --soft have the same names in both, so the palette's own values already apply. */
+  const mapped = Object.entries(fromPalette).map(
+    ([key, value]) => `--${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}: ${value}`,
+  );
+  return { style: [...kept, ...mapped].join('; '), palette };
 }

@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 
-const root = '/?catalog=watershed';
+const root = '/workbench?catalog=watershed';
 async function open(page: any, tab = 'Overview') {
   await page.goto(`${root}&tab=${tab}`);
   await expect(
@@ -324,7 +324,7 @@ test('real application catalogs preserve discovery-only scope', async ({ page, r
       !list.catalogs.some((c: any) => c.id === id),
       'Application fixture not enabled for this preview',
     );
-    await page.goto(`/?catalog=${id}&tab=Data`);
+    await page.goto(`/workbench?catalog=${id}&tab=Data`);
     await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
     const data = await snapshot(request, id);
     expect(data.mode).toBe('application');

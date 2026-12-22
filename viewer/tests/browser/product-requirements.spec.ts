@@ -7,7 +7,7 @@ if (dedicatedPreview) test.use({ baseURL: dedicatedPreview });
 const observationId = 'urn:ddk-viewer:fixture:watershed:dataset:observations';
 const stationsId = 'urn:ddk-viewer:fixture:watershed:dataset:stations';
 const v1 = 'urn:ddk-viewer:fixture:watershed:observations:v1';
-const watershedUrl = `/?${new URLSearchParams({ catalog: 'watershed', dataset: observationId, version: v1 })}`;
+const watershedUrl = `/workbench?${new URLSearchParams({ catalog: 'watershed', dataset: observationId, version: v1 })}`;
 const assemblyKey = 'urn:ddk:catalog:assembly';
 const discoveryKey = 'urn:ddk:publisher:discovery';
 
@@ -80,7 +80,7 @@ test('Spicy search cards show distinctions and access before opening the selecte
 }) => {
   const snapshot = await admittedSpicy(request);
   const dataset = snapshot.catalog.datasets.find(({ alias }) => alias === 'current-cftc-comments')!;
-  await page.goto('/?catalog=spicy-regs');
+  await page.goto('/workbench?catalog=spicy-regs');
   const search = page.getByRole('searchbox', { name: 'Search this catalog' });
   await search.fill('public comments');
   const results = page.getByRole('navigation', { name: 'Datasets' });
@@ -125,7 +125,7 @@ test('Spicy unknown publisher facet and scoped publisher code/field limits remai
   request,
 }) => {
   await admittedSpicy(request);
-  await page.goto('/?catalog=spicy-regs&dataset=current-comment-attributes');
+  await page.goto('/workbench?catalog=spicy-regs&dataset=current-comment-attributes');
   await page.locator('.sidebar-filters > summary').click();
   await page.getByText('More filters', { exact: true }).click();
   const publisher = page.getByRole('combobox', { name: 'Declared source publisher' });
@@ -154,7 +154,7 @@ test('Spicy unknown publisher facet and scoped publisher code/field limits remai
     }),
   ).toBeVisible();
 
-  await page.goto('/?catalog=spicy-regs&dataset=current-comments');
+  await page.goto('/workbench?catalog=spicy-regs&dataset=current-comments');
   const field = section(page, 'What each field means')
     .locator('li.field')
     .filter({

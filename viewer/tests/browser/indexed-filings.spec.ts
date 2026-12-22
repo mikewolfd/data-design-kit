@@ -38,7 +38,7 @@ test('an indexed list opens on demand and keeps the proceeding and version when 
       },
     });
   });
-  await page.goto('/?catalog=watershed&dataset=stations&tab=Data');
+  await page.goto('/workbench?catalog=watershed&dataset=stations&tab=Data');
   await page
     .getByRole('button', { name: /Inspect record/ })
     .first()

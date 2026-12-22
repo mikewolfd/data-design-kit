@@ -20,7 +20,7 @@ test('UseInAI copies slim ?mode=ai link on desktop, resets after 2500ms, and mou
 }) => {
   await page.clock.install();
   await installClipboard(page, false);
-  await page.goto('/?catalog=watershed');
+  await page.goto('/workbench?catalog=watershed');
   await expect(
     page.getByRole('heading', { name: 'Watershed observations', exact: true }),
   ).toBeVisible();
@@ -50,7 +50,7 @@ test('UseInAI shows manual fallback input when clipboard rejects and bounds it o
 }) => {
   // Desktop manual fallback and blur reset.
   await installClipboard(page, true);
-  await page.goto('/?catalog=watershed');
+  await page.goto('/workbench?catalog=watershed');
   const desktopButton = page.locator('.workspace-topbar .catalog-ai button');
   await expect(desktopButton).toBeVisible();
   await desktopButton.click();

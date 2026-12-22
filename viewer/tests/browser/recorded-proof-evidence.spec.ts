@@ -74,7 +74,7 @@ test('accepted proof history preserves an input-only catalog without record acce
     }),
   );
   await page.goto(
-    `/?${new URLSearchParams({
+    `/workbench?${new URLSearchParams({
       catalog: snapshot.id,
       dataset: version.dataset,
       version: version.id,

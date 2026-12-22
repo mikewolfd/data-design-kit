@@ -86,7 +86,7 @@ test('adaptive browse defaults to top L4 spotlight, keeps L1-L3 product groups v
   await page.route('**/api/read', (route) => route.abort('blockedbyclient'));
   await page.route('**/api/query', (route) => route.abort('blockedbyclient'));
 
-  await page.goto('/?catalog=watershed');
+  await page.goto('/workbench?catalog=watershed');
   // P1-4: Initial load opens on top L4 flagship rather than datasets[0] (Court Opinions).
   await expect(page.getByRole('heading', { name: 'Agency Scoreboard', exact: true })).toBeVisible();
 
@@ -190,7 +190,7 @@ test('P1-4 & P2-2: series-only catalog defaults to latest edition and truncated 
   await page.route('**/api/read', (route) => route.abort('blockedbyclient'));
   await page.route('**/api/query', (route) => route.abort('blockedbyclient'));
 
-  await page.goto('/?catalog=watershed');
+  await page.goto('/workbench?catalog=watershed');
   // P1-4: Initial load opens on latest edition (2026), not older datasets[0] (2024).
   await expect(page.getByRole('heading', { name: 'EAVS Survey (2026)', exact: true })).toBeVisible();
   // P2-2: Group header shows "Showing 41 of 44" (40 visible entries = 2 folded series editions + 39 standalone tables).

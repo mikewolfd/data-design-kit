@@ -10,7 +10,7 @@ const versionId =
   'urn:ddk:file-version:667e1cdb71e36ebef8639a894100bcc50d3ab83bc4c02f18ab2e3f9a6f71eb24';
 const resultSha = 'ff0efd8f35eb3b64e23a2f195cbfd2c9989173020b4681ae783bc0f2301ba4c6';
 const sqlSha = 'ca01fbd8506181c0f7a4766c61712613a32f8882007b2a941247b13703183670';
-const root = `/?catalog=commerce-native&dataset=daily-revenue&version=${encodeURIComponent(versionId)}`;
+const root = `/workbench?catalog=commerce-native&dataset=daily-revenue&version=${encodeURIComponent(versionId)}`;
 const byGrain = (rows: any[]) =>
   [...rows].sort((a, b) =>
     `${a.order_day}\0${a.region}`.localeCompare(`${b.order_day}\0${b.region}`),
@@ -249,7 +249,7 @@ test('connected commerce preserves unsupported controls and all-view accessibili
     await route.fulfill({ json: retained.read });
   });
   await page.goto(
-    `/?catalog=commerce-native&dataset=customers&version=${encodeURIComponent(customerVersion)}&tab=Data`,
+    `/workbench?catalog=commerce-native&dataset=customers&version=${encodeURIComponent(customerVersion)}&tab=Data`,
   );
   await expect(
     page.getByText('Records for this dataset are not connected', { exact: true }),

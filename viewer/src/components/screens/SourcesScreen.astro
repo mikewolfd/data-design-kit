@@ -1,0 +1,91 @@
+---
+import Screen from '../../layouts/Screen.astro';
+import Exact from '../../../style-guide/src/components/Exact.astro';
+import { Strand, type Node } from '../../../style-guide/src/components/Strand';
+import { sourcesView, type CheckLine } from '../../lib/screens/dataset-view';
+import { datasetHref, screenHref } from '../../lib/screens/links';
+import { count } from '../../lib/screens/names';
+import type { DatasetPage } from '../../server/page';
+import { compactById } from '../../server/screens';
+import { Citation } from './Citation';
+import Notices from './Notices.astro';
+interface Props { page: DatasetPage }
+const { view, container, snapshot, dataset } = Astro.props.page;
+const said = sourcesView(snapshot, dataset, view);
+const own = await compactById(container, snapshot.id);
+const titles = new Map(own.entries.map((entry) => [entry.id, entry.title]));
+const made = own.builtFrom.find(([to]) => to === view.key)?.[1] ?? [];
+
+/* Who made it, who lists it here, and this site. A stop is only drawn when the catalog names it. */
+const makers = said.publishers.slice(0, 2).map((item) => item.title);
+const others = said.publishers.length - makers.length;
+const inputs = made.length ? { kind: 'Built from', title: made.length === 1 ? titles.get(made[0]!)! : count(made.length, 'dataset'), says: made.length > 1 ? 'Listed below' : 'Also in this catalog' }
+  : said.sources.length ? { kind: 'Taken from', title: said.sources.length === 1 ? said.sources[0]!.title : count(said.sources.length, 'source'), says: said.sources.length > 1 ? 'Listed below' : said.sources[0]!.says ?? '' } : undefined;
+const nodes: Node[] = [
+  ...(inputs ? [inputs] : []),
+  ...(makers.length ? [{ kind: 'Who publishes', title: `${makers.join(' and ')}${others > 0 ? ` and ${others} more` : ''}`, ...(inputs ? { tie: 'used by' } : {}) }] : []),
+  { kind: makers.length ? 'Who lists it' : 'Who publishes the catalog', title: view.publisher, here: true, ...(inputs || makers.length ? { tie: makers.length ? 'listed by' : 'used by' } : {}) },
+  { kind: 'Where you are', title: 'This site', says: view.read ? 'Shows the rows and changes nothing' : 'Shows the description only', tie: 'shown by' },
+];
+
+const words: Record<CheckLine['status'], string> = { passed: 'Passed', failed: 'Failed', unknown: 'Result not known', not_run: 'Not run' };
+const tally = (status: CheckLine['status']) => said.checks.filter((check) => check.status === status).length;
+const [passed, failed, unknown, notRun] = [tally('passed'), tally('failed'), tally('unknown'), tally('not_run')];
+const verdict = !said.checks.length ? undefined
+  : failed ? `${failed} of ${count(said.checks.length, 'check')} failed`
+  : passed === said.checks.length ? (passed === 1 ? 'The one check passed' : `All ${passed} checks passed`)
+  : !passed ? (said.checks.length === 1 ? 'Its one check has no clear result' : `None of its ${said.checks.length} checks has a clear result`)
+  : `${passed} of ${count(said.checks.length, 'check')} passed`;
+const left = [unknown && `${unknown} ended without a clear result`, notRun && `${notRun} ${notRun === 1 ? 'was' : 'were'} not run`].filter(Boolean).join(' and ');
+const order: CheckLine['status'][] = ['failed', 'unknown', 'not_run', 'passed'];
+const groups = [...Map.groupBy([...said.checks].sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status)), (check) => `${check.status}|${check.says}`).values()];
+---
+<Screen title={`Sources of ${view.title}`} says={`Where ${view.title} came from, whether anyone has checked it, and how to credit it.`}>
+  <Notices view={view} screen="sources" />
+  <section class="wrap crumb">
+    <p><a href={screenHref('dataset', view.place)}>{view.title}</a></p>
+    <h1 style="margin:4px 0 16px;max-width:18ch">Where this data came from</h1>
+    <p class="lead" style="max-width:48ch">{makers.length ? `Published by ${makers.join(' and ')}${others > 0 ? ` and ${others} more` : ''}. ` : `The catalog names no publisher other than ${view.publisher}. `}{said.checks.length ? `${verdict}.` : 'No check reports have been released for it.'}</p>
+    {view.example && <p class="note" style="margin-top:12px"><b>{view.example}</b></p>}
+    <div style="margin-top:clamp(28px,4vw,56px)"><Strand label="How the data got here" nodes={nodes} /></div>
+  </section>
+
+  {(made.length > 0 || said.sources.length > 0 || said.publishers.length > 0) && <section class="wrap section">
+    <div class="head"><h2>Every source named</h2></div>
+    <ul class="rules begin">
+      {made.map((id) => <li><b><a href={datasetHref(id)}>{titles.get(id)}</a></b><br /><span class="quiet">Used to build this dataset</span></li>)}
+      {said.sources.map((item) => <li><b>{item.title}</b>{item.says && <><br /><span class="quiet">{item.says}</span></>}</li>)}
+      {said.publishers.map((item) => <li><b>{item.url ? <a href={item.url}>{item.title}</a> : item.title}</b><br /><span class="quiet">{item.says ?? 'Named as a publisher'}</span></li>)}
+    </ul>
+  </section>}
+
+  <section class="wrap section" id="checks">
+    <div class="head"><h2>Has anyone checked it?</h2></div>
+    {said.checks.length ? <>
+      <p class="read"><b>{verdict}.</b> {passed > 0 && left && `${left.charAt(0).toUpperCase()}${left.slice(1)}. `}These checks look at how the file was built. They do not show that every fact in it is true.</p>
+      <ul class="rules begin" style="margin-top:16px">
+        {groups.map((items) => (
+          <li><b>{items[0]!.says}</b><br /><span class={items[0]!.status === 'failed' ? 'state' : 'quiet'}>{words[items[0]!.status]}{items.length > 1 && `, ${count(items.length, 'check')}`}</span>{items[0]!.reason && <p class="quiet">{items[0]!.reason}</p>}
+            <details class="more"><summary>Who ran it</summary>{items.map((item) => <p class="quiet small"><code>{item.rule}</code>, run by <code>{item.evaluator}</code>{item.record && <>. <a href={item.record}>Read the report</a></>}</p>)}</details>
+          </li>
+        ))}
+      </ul>
+      {said.checkedScope && <p class="quiet read" style="margin-top:12px">What this version covers, in the publisher’s words: {said.checkedScope}</p>}
+    </> : <p class="read">The publisher has not released any check reports for this data. That is not a sign of a problem. To confirm a value, compare it with the original source.</p>}
+  </section>
+
+  <section class="wrap section">
+    <div class="head"><h2>Terms and credit</h2></div>
+    {said.terms.length ? <ul class="rules begin">{said.terms.map((item) => <li><b>{item.url ? <a href={item.url}>{item.title}</a> : item.title}</b>{item.says && <><br /><span class="quiet">{item.says}</span></>}</li>)}</ul> : <p class="read">The catalog states no terms of use for this data. Check with the publisher before you republish it.</p>}
+    <div style="margin-top:20px"><Citation client:visible text={view.citation} origin={Astro.url.origin} /></div>
+    {said.help.length > 0 && <p style="margin-top:16px" class="actions">{said.help.map((item) => <a class="link" href={item.url}>{item.title}</a>)}</p>}
+  </section>
+
+  <section class="wrap section last">
+    <details class="more"><summary>Exact names and fingerprints</summary>
+      <p class="quiet read" style="margin-bottom:16px">A fingerprint (SHA-256) changes if even one character of a file does. Use it to prove two copies are the same.</p>
+      <Exact items={said.exact} />
+    </details>
+    <p style="margin-top:12px"><a class="link" href={screenHref('workbench', view.place, { tab: 'Evidence' })}>Open every record in the expert tools</a></p>
+  </section>
+</Screen>

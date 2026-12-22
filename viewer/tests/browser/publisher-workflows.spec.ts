@@ -281,7 +281,7 @@ test('fresh entry offers a bounded docket lookup and keeps its answer through da
   request,
 }) => {
   const { commentBinding, queries } = await fixture(page, request);
-  await page.goto('/');
+  await page.goto('/workbench');
   await expect(
     page.getByRole('heading', { name: 'Start with a question', exact: true }),
   ).toBeVisible();
@@ -335,7 +335,7 @@ for (const [key, heading, message] of [
 ])
   test(`docket lookup keeps ${key} distinct from a known answer`, async ({ page, request }) => {
     const { queries } = await fixture(page, request);
-    await page.goto('/');
+    await page.goto('/workbench');
     await findComments(page, key);
     await expect(page.getByText(heading, { exact: true })).toBeVisible();
     await expect(page.getByText(message, { exact: true })).toBeVisible();
@@ -352,7 +352,7 @@ test('a catalog search miss leads to an explicit record lookup using the searche
   request,
 }) => {
   const { comments, queries } = await fixture(page, request);
-  await page.goto(`/?catalog=watershed&dataset=${encodeURIComponent(comments.id)}`);
+  await page.goto(`/workbench?catalog=watershed&dataset=${encodeURIComponent(comments.id)}`);
   await page.getByRole('searchbox', { name: 'Search this catalog', exact: true }).fill('DEMO-42');
   await expect(page.getByText('No datasets match these filters.', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Try record lookups', exact: true }).click();
@@ -371,7 +371,7 @@ test('record presentation escapes readable text, retains raw text, and opens onl
   request,
 }) => {
   const { snapshot, evidenceRequests } = await fixture(page, request);
-  await page.goto('/');
+  await page.goto('/workbench');
   const detail = await firstComment(page);
   await expect(detail.locator('.readable-record > p')).toHaveText(readableComment);
   await expect(detail.locator('img, script, .readable-record b')).toHaveCount(0);
@@ -402,7 +402,7 @@ test('a related rule lookup uses the complete configured key and returns to the 
   request,
 }) => {
   const { ruleBinding, queries } = await fixture(page, request);
-  await page.goto('/');
+  await page.goto('/workbench');
   const detail = await firstComment(page);
   const trigger = detail.getByRole('button', { name: 'View the related rule', exact: true });
   await trigger.click();
@@ -426,7 +426,7 @@ test('a related rule lookup uses the complete configured key and returns to the 
 
 test('moving to the next record closes its related lookup without querying the new row implicitly', async ({ page, request }) => {
   const { queries } = await fixture(page, request);
-  await page.goto('/');
+  await page.goto('/workbench');
   const detail = await firstComment(page);
   await detail.getByRole('button', { name: 'View the related rule', exact: true }).click();
   await expect(page.getByRole('region', { name: 'Related record lookup' }).getByRole('cell', { name: 'RULE-9', exact: true })).toBeVisible();
@@ -444,7 +444,7 @@ for (const variant of [
 ] as const)
   test(`row actions do not broaden the ${variant} target`, async ({ page, request }) => {
     const { evidenceRequests, queries } = await fixture(page, request, variant);
-    await page.goto('/');
+    await page.goto('/workbench');
     const detail = await firstComment(page);
     if (variant === 'changed-version') {
       await expect(
