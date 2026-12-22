@@ -1,0 +1,8 @@
+---
+import Page from '../layouts/Page.astro';
+import { SearchScreen } from '../components/SearchScreen';
+import { links, places } from '../data/screens';
+---
+<Page title="Search with no matches" here="find" says="Search page of a public data catalog in the state where every publisher answered and nothing matched.">
+  <div class="wrap last searching" style="padding-top:24px"><SearchScreen client:load places={places()} start="bridge inspection bills" links={links} fixed /></div>
+</Page>

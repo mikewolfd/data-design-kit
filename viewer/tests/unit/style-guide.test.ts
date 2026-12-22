@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { branches, reach, trail } from '../../style-guide/src/data/graph';
+import { columnWords, firstSentence, sharedThing, splitTitle } from '../../style-guide/src/data/words';
+
+const joins = [
+  { from: 'positions', to: 'votes', fromColumns: ['vote_id'], toColumns: ['vote_id'] },
+  { from: 'votes', to: 'bills', fromColumns: ['bill_id'], toColumns: ['bill_id'] },
+  { from: 'laws', to: 'bills', fromColumns: ['bill_id'], toColumns: ['bill_id'] },
+];
+
+test('a trail follows joins in either direction and is null when none exists', () => {
+  assert.deepEqual(trail(joins, 'positions', 'laws')?.map((stop) => stop.id), ['positions', 'votes', 'bills', 'laws']);
+  assert.equal(trail(joins, 'positions', 'weather'), null);
+  assert.deepEqual([...reach(joins, 'laws')], [['bills', 1], ['votes', 2], ['positions', 3]]);
+});
+
+test('branches name the shared column, the list it belongs to and who else uses it', () => {
+  assert.deepEqual(branches(joins, 'votes'), [
+    { ways: [['vote_id']], hub: 'votes', hubColumns: ['vote_id'], others: ['positions'] },
+    { ways: [['bill_id']], hub: 'bills', hubColumns: ['bill_id'], others: ['laws'] },
+  ]);
+});
+
+test('several columns that point at one list stay on one line', () => {
+  const codes = ['code_1', 'code_2'].map((name) => ({ from: 'plants', to: 'fuels', fromColumns: [name], toColumns: ['code'] }));
+  assert.deepEqual(branches(codes, 'plants'), [{ ways: [['code_1'], ['code_2']], hub: 'fuels', hubColumns: ['code'], others: [] }]);
+});
+
+test('only known build wording is moved off a title', () => {
+  assert.deepEqual(splitTitle('Public comments — native output definition'), { title: 'Public comments', titleNote: 'native output definition' });
+  assert.deepEqual(splitTitle('Rates — by county'), { title: 'Rates — by county' });
+});
+
+test('names become words without inventing meaning', () => {
+  assert.equal(columnWords('fec_committee_id'), 'FEC committee ID');
+  assert.equal(sharedThing(['bill_id']), 'bill');
+  assert.equal(columnWords('core_eia860__scd_plants'), 'Core EIA 860 scd plants');
+  assert.equal(sharedThing(['plant_id_eia', 'generator_id', 'report_date']), 'generator and report date');
+  assert.equal(sharedThing(['code'], 'Core EIA codes energy sources'), 'energy source');
+  assert.equal(sharedThing(['odd_code']), 'odd code');
+  assert.equal(firstSentence('Processing:\n  Data was cleaned.'), '');
+  assert.equal(firstSentence('Records from 344 [penguins](https://x.test/a)  across\nthree islands. More.'), 'Records from 344 penguins across three islands.');
+  assert.equal(firstSentence("One row per roll call: the publisher's own tally. The four tally columns are"), "One row per roll call: the publisher's own tally.");
+});

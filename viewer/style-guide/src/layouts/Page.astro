@@ -1,0 +1,33 @@
+---
+import '../styles/tokens.css';
+import '../styles/base.css';
+interface Props { title: string; here?: 'find' | 'connections'; says: string }
+const { title, here, says } = Astro.props;
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="claude:search" content={says} />
+    <meta name="description" content={says} />
+    <link rel="preload" href="/fonts/schibsted-grotesk-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <slot name="head" />
+  </head>
+  <body>
+    <a class="skip" href="#content">Skip to content</a>
+    <header class="wrap top">
+      <a class="brand" href="home.html">Data Design Kit</a>
+      <nav aria-label="Main">
+        <a href="search.html" aria-current={here === 'find' ? 'page' : undefined}>Find data</a>
+        <a href="connections.html" aria-current={here === 'connections' ? 'page' : undefined}>Connections</a>
+      </nav>
+    </header>
+    <main id="content"><slot /></main>
+    <footer class="wrap foot">
+      <span>Data stays with its publishers. This site shows it.</span>
+      <a href="index.html">DDK style guide</a>
+    </footer>
+  </body>
+</html>

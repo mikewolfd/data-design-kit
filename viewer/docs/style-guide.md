@@ -1,0 +1,49 @@
+# DDK style guide
+
+The guide is a small Astro and React app in `style-guide/`. It holds the tokens, components, states, voice rules and publisher theming, and it proves them on six working screens: home, search, dataset, table, connections and sources. It does not change the running viewer.
+
+```sh
+cd viewer
+npm run guide:dev     # http://127.0.0.1:4330
+npm run guide:build   # static files in work/style-guide
+npm run guide:test    # accessibility, reflow and behaviour, against the build
+```
+
+Set `CHROMIUM_PATH` to test with a browser that is already installed.
+
+## Where things are
+
+| Part | File |
+| --- | --- |
+| Color, type, space, line and motion tokens | `src/styles/tokens.css` |
+| Layout and component styles | `src/styles/base.css` |
+| Components | `src/components/` |
+| Rules for turning metadata into words | `src/data/words.ts` |
+| Joins, trails and shared things | `src/data/graph.ts` |
+| Which publisher colors are accepted | `src/data/theme.ts` |
+| Screens | `src/pages/` |
+
+## Rules that matter most
+
+1. Open one real row before any table. Where no rows are connected, show the shape of a row. Never make up an example.
+2. The marigold plane marks what the reader opened.
+3. Lines carry meaning. Thin divides, medium begins, thick connects, dotted stops.
+4. “No matches” appears only when every catalog answered. Otherwise the page says it could not finish, names who was silent and offers to ask again.
+5. Draw only links that a publisher has stated. Say when nobody has measured how many rows match.
+6. Warn only when it could change someone's decision.
+
+## Data in the guide
+
+Pages are built from the catalog captures in `fixtures/applications`: `spicy-regs` (its 223 current definitions), `congress-authored` and `hard-cases`. A build note at the end of a title, such as “native output definition”, is dropped from display. A table name standing in for a title is shown in words, with the exact name beside the columns.
+
+`src/data/votes.json` is the only row data: 132 U.S. Senate votes, numbers 209 to 340 of 2026, read from the vote menu on senate.gov on December 22, 2026. The vote titles are shortened. The catalog fixtures hold no real rows, so this is a labelled sample and not a reader.
+
+The two joins between Spicy Regs and Congressional Tech follow the `bill-id` and `bioguide-id` identifiers listed in `deploy/spicygov/federation.json`.
+
+## Not proven yet
+
+- No newcomer has been timed on the two-minute test.
+- No blind comparison with Hugging Face Datasets, Our World in Data or Kaggle has been run.
+- Accessibility was checked by axe and by browser tests. No screen reader was used.
+- Download, SQL and citation are drawn and do nothing.
+- The viewer's own theme file still takes ten colors. Moving it to one color is separate work.

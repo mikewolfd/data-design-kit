@@ -1,0 +1,8 @@
+---
+import Page from '../layouts/Page.astro';
+import { SearchScreen } from '../components/SearchScreen';
+import { links, places } from '../data/screens';
+---
+<Page title="Search with very long titles" here="find" says="Search page of a public data catalog showing real titles of up to 431 characters, with the shared start made quiet so the differences stand out.">
+  <div class="wrap last searching" style="padding-top:24px"><SearchScreen client:load places={places()} start="dissolved inorganic carbon" links={links} fixed /></div>
+</Page>

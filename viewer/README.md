@@ -4,6 +4,8 @@ A data catalog for finding datasets, understanding their fields and limits, and 
 
 **November 13, 2026 generic viewer validation:** 124 unit tests and 74 browser tests passed with zero skips; type checking and build passed. [SpicyGov slice scope and evidence](../docs/verification.md#november-13-2026-spicygov-generic-viewer-slice) distinguish fresh native/HTTP checks from historical Commerce replay. The [earlier installed and viewer milestone](../docs/verification.md#november-13-2026-zero-skip-installed-and-viewer-checks) retains its original source and native identities. Work is tracked in the repository-root [.tickets](../.tickets/) store and [prioritized backlog](../docs/work-backlog.md); `tk` finds that store from this directory. The later `0.1.0.dev7` qualification passed 166 viewer unit tests and 95 browser tests in each of two modes; the [portable handoff](../.tickets/ddk-c7v1.md) is complete.
 
+The [style guide](docs/style-guide.md) shows the visual direction for the viewer as working pages. It is separate from the running viewer.
+
 ## Follow a record in either direction
 
 In **Data**, select a record number and expand **Related records**. Choose a

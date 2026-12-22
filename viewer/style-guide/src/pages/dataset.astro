@@ -1,0 +1,44 @@
+---
+import Page from '../layouts/Page.astro';
+import Columns from '../components/Columns.astro';
+import { ColumnFinder } from '../components/ColumnFinder';
+import { VoteDataset } from '../components/VoteDataset';
+import { find, joins } from '../data/catalogs';
+import { firstSentence } from '../data/words';
+import { votes } from '../data/votes';
+const data = find('spicy-regs/current-roll-call-votes');
+const withBills = new Set(joins.filter((join) => join.to === 'spicy-regs/current-congress-bills' && join.from !== data.id).map((join) => join.from));
+---
+<Page title={data.title} says="Dataset page of a public data catalog. Opens on one real Senate vote, says what the data covers and what it cannot tell you, and shows which other datasets each vote leads to.">
+  <VoteDataset client:load votes={votes} start={23} rows="30,738" billDatasets={withBills.size}>
+    <h1>House and Senate <span style="white-space:nowrap">roll-call</span> votes</h1>
+    <p class="lead">{firstSentence(data.row ?? '')}</p>
+    <dl class="facts">
+      <dt>Covers</dt><dd>House votes from 1990 and Senate votes, up to 2026</dd>
+      <dt>Size</dt><dd>30,738 votes, {data.columns.length} columns</dd>
+      <dt>From</dt><dd>{data.publisher}, using House, Senate and Congress.gov records</dd>
+    </dl>
+    <div class="actions"><a class="main" href="#use">Use this data</a><a class="link" href="sources.html">See the sources</a></div>
+  </VoteDataset>
+  <section class="wrap section">
+    <div class="head"><h2>Is it right for your work?</h2></div>
+    <div class="two">
+      <div><h3 class="begin">It can tell you</h3><ul class="rules"><li>How many voted yes, no or present, and how many did not vote</li><li>Which bill a vote was about</li><li>Whether a Senate vote needed a simple majority, three-fifths or two-thirds</li></ul></div>
+      <div><h3 class="begin">You will need something else for</h3><ul class="rules"><li>How each member voted. Use <a href="connections.html">Member vote positions</a></li><li>Senate totals by party. The Senate’s files do not state them</li><li>Elections for Speaker. Yes and no are blank, and candidate totals sit in their own column</li></ul></div>
+    </div>
+  </section>
+  <section class="wrap section">
+    <div class="head"><h2>What each column holds</h2><p class="quiet">Charts show the newest {votes.length} Senate votes</p></div>
+    <Columns />
+    <details class="more" style="margin-top:12px"><summary>Show all {data.columns.length} columns</summary><div style="padding-top:16px"><ColumnFinder client:visible columns={data.columns} /></div></details>
+  </section>
+  <section class="wrap section last" id="use">
+    <div class="head"><h2>Use this data</h2></div>
+    <ul class="rules begin">
+      <li><b>Download everything</b><br /><span class="quiet">Parquet file, 1.9 MB. Opens in Python, R and DuckDB</span></li>
+      <li><b>Ask it a question in SQL</b><br /><span class="quiet">SQL is a language for questioning tables. It runs in your browser</span></li>
+      <li><b>Cite it</b><br /><span class="quiet">Names the exact version you saw, so others can find the same rows</span></li>
+    </ul>
+    <p class="quiet small" style="margin-top:12px">These three are drawn in this guide and do nothing yet.</p>
+  </section>
+</Page>

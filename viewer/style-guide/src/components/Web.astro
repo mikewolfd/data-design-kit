@@ -1,0 +1,49 @@
+---
+import { branches } from '../data/graph';
+import { builtFrom, find, joins } from '../data/catalogs';
+import { links } from '../data/screens';
+import { columnWords, count, sharedThing } from '../data/words';
+interface Props { id: string }
+const here = find(Astro.props.id);
+const list = branches(joins, here.id);
+const first = 8;
+const sources = (builtFrom.get(here.id) ?? []).map((id) => ({ source: find(id), others: [...builtFrom].filter(([other, from]) => other !== here.id && from.includes(id)).length }));
+---
+<div class="web">
+  <div class="web-here plane">
+    <p class="quiet small">Start here</p>
+    <h2>{here.title}</h2>
+    {here.row && <p>{here.row}</p>}
+    <p class="quiet small" style="margin-top:12px">From {here.publisher}</p>
+  </div>
+  <ul class="web-lines">
+    {list.map((branch) => {
+      const hub = find(branch.hub);
+      const mine = branch.hub === here.id;
+      const thing = sharedThing(branch.hubColumns, hub.title);
+      const others = branch.others.map(find).sort((a, b) => a.title.localeCompare(b.title));
+      return (
+        <li>
+          <h3>Same {thing}</h3>
+          <p class="web-hub">
+            {mine
+              ? <>This dataset keeps the list. {count(others.length, 'other dataset')} {others.length === 1 ? 'points' : 'point'} to it.</>
+              : <>{links[hub.id] ? <a href={links[hub.id]}><b>{hub.title}</b></a> : <b>{hub.title}</b>} keeps the list{hub.publisher !== here.publisher && `, from ${hub.publisher}`}.{others.length > 0 && ` ${count(others.length, 'more dataset')} ${others.length === 1 ? 'uses' : 'use'} it.`}</>}
+          </p>
+          {others.length > 0 && (
+            <ul class="web-list">
+              {others.slice(0, first).map((other) => <li>{other.title}{other.publisher !== here.publisher && <span class="quiet small">, from {other.publisher}</span>}</li>)}
+            </ul>
+          )}
+          {others.length > first && (
+            <details class="more"><summary>Show {others.length - first} more</summary><ul class="web-list">{others.slice(first).map((other) => <li>{other.title}{other.publisher !== here.publisher && <span class="quiet small">, from {other.publisher}</span>}</li>)}</ul></details>
+          )}
+          <details class="more"><summary>Columns to match</summary><p>{branch.ways.length > 1 && `Any of ${branch.ways.length}: `}{branch.ways.map((way) => way.map(columnWords).join(' and ')).join('; ')} <span class="quiet">({branch.ways.map((way) => way.join(' + ')).join(', ')})</span>. The publisher states this link. How many rows match has not been measured.</p></details>
+        </li>
+      );
+    })}
+    {sources.map(({ source, others }) => (
+      <li><h3>Same source</h3><p class="web-hub"><b>{source.title}</b>, from {source.publisher}. {others > 0 ? `${count(others, 'more dataset')} ${others === 1 ? 'was' : 'were'} built from it.` : 'Nothing else here was built from it.'}</p></li>
+    ))}
+  </ul>
+</div>

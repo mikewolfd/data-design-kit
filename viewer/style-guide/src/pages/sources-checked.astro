@@ -1,0 +1,51 @@
+---
+import Page from '../layouts/Page.astro';
+import Exact from '../components/Exact.astro';
+import { congress, find } from '../data/catalogs';
+import { count } from '../data/words';
+const data = find('congressional-tech/bills');
+type Check = { subject: string; status: string; scope: string; evaluator: { id: string; version: string }; rule: { id: string } };
+const version = congress.raw.versions.find((item: { dataset: string }) => item.dataset === 'bills');
+const file = congress.raw.representations.find((item: { version: string }) => item.version === version.id);
+const checks: Check[] = congress.raw.checks.filter((item: Check) => item.subject === version.id || item.subject === file.id);
+const passed = checks.filter((item) => item.status === 'passed').length;
+const groups = [...Map.groupBy(checks, (item) => item.scope)];
+/* Plain reading of each check's own scope text. An unfamiliar check keeps the publisher's words. */
+const plain: [string, string][] = [
+  ['rejects duplicate', 'No two rows are complete copies of each other'],
+  ['Arrow schema', 'Every column has the type the publisher says it has'],
+  ['nonnull', 'The columns that identify a row are never blank'],
+  ['prepare definition', 'The file was made with the stated recipe'],
+  ['whole-candidate', 'The file is the one the publisher accepted'],
+  ['Authored row obligation', 'Counts the publisher promised match the file'],
+];
+const say = (scope: string) => plain.find(([start]) => scope.includes(start))?.[1] ?? scope;
+---
+<Page title="Check reports for referenced bills" says="Sources page of a public data catalog for a dataset with check reports. Says in plain words what was tested, with exact reports and fingerprints one step deeper.">
+  <section class="wrap" style="padding-top:clamp(16px,2vw,32px)">
+    <p>{data.title}, from {data.publisher}</p>
+    <h1 style="margin:8px 0 16px;max-width:18ch">{passed === checks.length ? `All ${checks.length} checks passed` : `${passed} of ${checks.length} checks passed`}</h1>
+    <p class="lead" style="max-width:48ch">The checks test how the file was built. They do not test whether each bill’s details are true.</p>
+    <p class="quiet" style="margin-top:12px">This report covers a test file with {count(file.rowCount, 'row')}, not the full dataset.</p>
+  </section>
+  <section class="wrap section">
+    <div class="head"><h2>What was tested</h2></div>
+    <ul class="rules begin">
+      {groups.map(([scope, items]) => (
+        <li><b>{say(scope)}</b><br /><span class="quiet">{items.every((item) => item.status === 'passed') ? 'Passed' : 'Not all passed'}{items.length > 1 && `, ${count(items.length, 'check')}`}</span>
+          <details class="more"><summary>Publisher’s wording and report</summary><p class="read">{scope}</p>{items.map((item) => <p class="quiet small"><code>{item.rule.id}</code>, run by <code>{item.evaluator.id} {item.evaluator.version}</code></p>)}</details>
+        </li>
+      ))}
+    </ul>
+  </section>
+  <section class="wrap section last">
+    <div class="caution"><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 3 2.5 20.5h19zM12 9.5v5M12 17v1.6"></path></svg><p><b>Amendments cover the 119th Congress only.</b> Counting amendments across earlier years will come up short.</p></div>
+    <details class="more" style="margin-top:24px"><summary>Exact names and fingerprints</summary>
+      <Exact items={[
+        { name: 'File fingerprint', value: file.sha256 ?? version.reference.value.sha256 },
+        { name: 'Version', value: version.id },
+        { name: 'Catalog', value: congress.raw.id },
+      ]} />
+    </details>
+  </section>
+</Page>

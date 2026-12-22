@@ -1,0 +1,38 @@
+---
+import Page from '../layouts/Page.astro';
+import { OpenVote } from '../components/OpenVote';
+import { SearchBox } from '../components/SearchBox';
+import { datasets } from '../data/catalogs';
+import { count } from '../data/words';
+import { totals } from '../data/screens';
+import Things from '../components/Things.astro';
+import { votes } from '../data/votes';
+const publishers = [...Map.groupBy(datasets, (item) => item.publisher)].map(([name, items]) => [name, items.length] as const).sort((a, b) => b[1] - a[1]);
+const newest = votes[0]!;
+---
+<Page title="Find public data" says="Home page of a public data catalog. Search for a dataset, open the newest real row, or start from a bill, a member of Congress or an agency and see which datasets mention it.">
+  <div class="hero">
+    <div class="hero-words" style="justify-content:center">
+      <h1>Find public data and see what’s in it</h1>
+      <p class="lead">{totals.datasets} datasets from {totals.publishers} publishers. See what a row holds before you download anything.</p>
+      <SearchBox client:load label="Find data" example="Try “roll call votes”" />
+    </div>
+    <div class="plane" style="display:flex;flex-direction:column">
+      <OpenVote vote={newest} heading="The newest Senate vote" steps={false} />
+      <p style="padding:0 clamp(20px,4vw,64px) clamp(24px,3.4vw,52px)"><a class="link strong" href="dataset.html">From House and Senate roll-call votes</a></p>
+    </div>
+  </div>
+  <section class="wrap section">
+    <div class="head"><h2>Start from something you know</h2><p class="quiet">Datasets that mention each one</p></div>
+    <Things show={8} />
+    <p style="margin-top:12px"><a class="link strong" href="connections.html">See how it all connects</a></p>
+  </section>
+  <section class="wrap section last">
+    <div class="head"><h2>Who publishes here</h2></div>
+    <ul class="rules begin">
+      {publishers.map(([name, n]) => (
+        <li style="display:flex;justify-content:space-between;gap:24px;align-items:baseline"><b style="font-size:var(--size-item)">{name}</b><span class="quiet num">{count(n, 'dataset')}</span></li>
+      ))}
+    </ul>
+  </section>
+</Page>
