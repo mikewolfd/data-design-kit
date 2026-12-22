@@ -1,0 +1,160 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Looked, type Look } from '../../../style-guide/src/components/Looked';
+import { search, words, type Match } from '../../../style-guide/src/data/search';
+import type { Entry } from '../../lib/screens/compact';
+import { datasetHref } from '../../lib/screens/links';
+import { count } from '../../lib/screens/names';
+
+export type Shelf = { id: string; title: string };
+type Props = { shelves: Shelf[]; start: string; only?: string | undefined };
+type Answer = { entries: Entry[]; searchable: boolean };
+const page = 10;
+
+function Marked({ text, query }: { text: string; query: string }) {
+  const wanted = words(query).filter((word) => word.length > 2);
+  if (!wanted.length) return text;
+  const parts = text.split(new RegExp(`(\\b(?:${wanted.map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\\w*)`, 'gi'));
+  return parts.map((part, index) => (index % 2 ? <mark key={index}>{part}</mark> : part));
+}
+
+/** Where long titles start the same way, the shared start goes quiet so the difference can be seen. */
+function sharedStart(title: string, others: string[]): number {
+  let longest = 0;
+  for (const other of others) {
+    if (other === title) continue;
+    let at = 0;
+    while (at < title.length && title[at] === other[at]) at += 1;
+    longest = Math.max(longest, title.lastIndexOf(' ', at));
+  }
+  return longest >= 60 ? longest : 0;
+}
+
+function Found({ match, query, others }: { match: Match; query: string; others: string[] }) {
+  const entry = match.entry as Entry;
+  const at = sharedStart(entry.title, others);
+  const title = at ? <><span className="same">{entry.title.slice(0, at)}</span>{entry.title.slice(at)}</> : <Marked text={entry.title} query={query} />;
+  return (
+    <li className="answer">
+      <div>
+        <h2 className={entry.title.length > 160 ? 'title very' : 'title'}><a href={datasetHref(entry.id)}>{title}</a></h2>
+        <p style={{ marginTop: 6 }}>{entry.row?.toLowerCase().includes(entry.title.slice(0, 40).toLowerCase()) && entry.title.length > 40 ? <span className="quiet">The description repeats the title.</span> : entry.row ? <Marked text={entry.row} query={query} /> : <span className="quiet">The publisher has not described this data.</span>}</p>
+      </div>
+      <div className="why quiet">
+        <p>From {entry.publisher}</p>
+        <p>{entry.columns.length ? count(entry.columns.length, 'column') : 'Columns not listed'}{entry.joins > 0 && `, connects to ${count(entry.joins, 'dataset')}`}</p>
+        <p>{entry.rows ? 'Rows open here' : 'Description only, no rows here'}</p>
+        {match.why && <p>{match.why}</p>}
+      </div>
+    </li>
+  );
+}
+
+function List({ matches, query }: { matches: Match[]; query: string }) {
+  const [shown, setShown] = useState(page);
+  const others = matches.map((item) => item.entry.title);
+  return (
+    <>
+      <ol style={{ borderTop: 'var(--line-begin)', marginTop: 16 }}>{matches.slice(0, shown).map((match) => <Found key={match.entry.id} match={match} query={query} others={others} />)}</ol>
+      {matches.length > shown && <button type="button" className="link strong" style={{ marginTop: 12 }} onClick={() => setShown(shown + page)}>Show {Math.min(page, matches.length - shown)} more</button>}
+    </>
+  );
+}
+
+/** Finished with nothing, and not finished, are two different answers. They never share a heading, a line or a button. */
+export function SearchScreen({ shelves, start, only: startOnly }: Props) {
+  const [query, setQuery] = useState(start);
+  const [only, setOnly] = useState(startOnly ?? '');
+  const [rowsOnly, setRowsOnly] = useState(false);
+  const [found, setFound] = useState<Record<string, Answer | 'failed'>>({});
+
+  const ask = useCallback(async (shelf: Shelf) => {
+    setFound((now) => { const next = { ...now }; delete next[shelf.id]; return next; });
+    let answer: Answer | 'failed' = 'failed';
+    /* Two tries, because a busy server often answers a moment later. */
+    for (let turn = 0; turn < 2 && answer === 'failed'; turn += 1)
+      try {
+        const response = await fetch(`/api/catalogs/${encodeURIComponent(shelf.id)}/entries`, { signal: AbortSignal.timeout(15_000) });
+        if (response.ok) answer = (await response.json()) as Answer;
+        else if (response.status !== 503) break;
+      } catch { break; }
+    setFound((now) => ({ ...now, [shelf.id]: answer }));
+  }, []);
+  useEffect(() => { for (const shelf of shelves) void ask(shelf); }, [ask, shelves]);
+  useEffect(() => {
+    const back = () => { const at = new URLSearchParams(location.search); setQuery(at.get('q') ?? ''); setOnly(at.get('catalog') ?? ''); };
+    addEventListener('popstate', back);
+    return () => removeEventListener('popstate', back);
+  }, []);
+
+  const go = (nextQuery: string, nextOnly = only) => {
+    setQuery(nextQuery);
+    setOnly(nextOnly);
+    const at = new URLSearchParams({ ...(nextQuery ? { q: nextQuery } : {}), ...(nextOnly ? { catalog: nextOnly } : {}) });
+    history.pushState(null, '', at.size ? `?${at}` : location.pathname);
+  };
+
+  const asked = shelves.filter((shelf) => !only || shelf.id === only);
+  const answers = asked.flatMap((shelf) => { const answer = found[shelf.id]; return answer && answer !== 'failed' ? [answer] : []; });
+  const looks: Look[] = asked.map((shelf) => {
+    const answer = found[shelf.id];
+    return answer === undefined ? { publisher: shelf.title, state: 'looking' } : answer === 'failed' ? { publisher: shelf.title, state: 'failed' } : { publisher: shelf.title, state: 'done', datasets: answer.entries.length };
+  });
+  const entries = answers.flatMap((answer) => answer.entries).filter((entry) => !rowsOnly || entry.rows);
+  const inOrder = (list: Entry[]): Match[] => [...list].sort((a, b) => Number(b.rows) - Number(a.rows) || b.joins - a.joins || a.title.localeCompare(b.title)).map((entry) => ({ entry, score: 0 }));
+  const matches = query ? search(entries, query) : inOrder(entries);
+  const main = matches.filter((match) => !(match.entry as Entry).kept);
+  const older = matches.filter((match) => (match.entry as Entry).kept);
+  const looking = looks.some((look) => look.state === 'looking');
+  const missing = asked.filter((shelf) => found[shelf.id] === 'failed');
+  const names = missing.map((shelf) => shelf.title).join(' and ');
+  const total = answers.reduce((sum, answer) => sum + answer.entries.length, 0);
+  const near = matches.length || looking || missing.length || !query ? [] : words(query).map((word) => ({ word, n: search(entries, word).length })).filter((item) => item.n > 0);
+  const whose = only ? shelves.find((shelf) => shelf.id === only)?.title : undefined;
+  const said = query ? ` for “${query}”` : whose ? ` from ${whose}` : '';
+  const some = answers.some((answer) => answer.entries.some((entry) => entry.rows));
+  const none = answers.some((answer) => answer.entries.some((entry) => !entry.rows));
+  const textual = asked.find((shelf) => { const answer = found[shelf.id]; return answer && answer !== 'failed' && answer.searchable; });
+
+  return (
+    <>
+      <form role="search" action="/find" className="find-form" onSubmit={(event) => { event.preventDefault(); go(String(new FormData(event.currentTarget).get('q') ?? '').trim()); }}>
+        <label className="field"><span className="sr">Find data</span><input key={query} id="find" name="q" type="search" defaultValue={query} autoComplete="off" /></label>
+        <button type="submit" className="main">Find data</button>
+      </form>
+      <Looked looks={looks} />
+      <div role="status" style={{ marginTop: 24 }}>
+        <h1 className="long">
+          {looking && !matches.length ? <>Looking{said}</>
+            : matches.length > 0 ? <>{count(matches.length, 'dataset')}{said}{looking || missing.length > 0 ? ' so far' : ''}</>
+              : missing.length > 0 ? <>We couldn’t finish looking{said}</>
+                : rowsOnly && total ? <>No dataset{said || ' here'} has rows you can open</> : <>No dataset {query ? `matches “${query}”` : 'is listed here yet'}</>}
+        </h1>
+      </div>
+      <div className="actions">
+        {some && none && <label className="tick"><input type="checkbox" checked={rowsOnly} onChange={(event) => setRowsOnly(event.target.checked)} /><span>Only datasets with rows you can open here</span></label>}
+        {whose && shelves.length > 1 && <button type="button" className="link" onClick={() => go(query, '')}>Look in every catalog, not only {whose}</button>}
+      </div>
+
+      {!looking && missing.length > 0 && (
+        <div className="outcome" style={{ borderTop: 0, paddingTop: 12, paddingBottom: 24 }}>
+          <p>{names} did not answer, so {missing.length === 1 ? 'its datasets' : 'their datasets'} went unread. {main.length + older.length === 0 && 'What you want may be there.'}</p>
+          <div className="actions"><button type="button" className="main" onClick={() => { for (const shelf of missing) void ask(shelf); }}>Try {names} again</button></div>
+        </div>
+      )}
+      {!looking && missing.length === 0 && matches.length === 0 && query && (
+        <div className="outcome" style={{ borderTop: 0, paddingTop: 12 }}>
+          <p>We read the title, row meaning and column names of {total === 1 ? 'the one dataset' : `all ${total} datasets`}. {near.length > 0 ? 'Fewer words find more:' : 'Try a broader word, or start from something the data would mention.'}</p>
+          {near.length > 0 && <div className="actions">{near.map((item) => <button key={item.word} type="button" className="link strong" onClick={() => go(item.word)}>{item.word} ({item.n})</button>)}</div>}
+        </div>
+      )}
+      {main.length > 0 && <List key={`${query}|${only}|${rowsOnly}`} matches={main} query={query} />}
+      {older.length > 0 && (main.length === 0 ? <List key={`old|${query}|${only}|${rowsOnly}`} matches={older} query={query} /> : (
+        <details className="more" style={{ marginTop: 24 }}><summary>{count(older.length, 'supporting or earlier dataset')}</summary>
+          <p className="quiet read">The publisher keeps these in the catalog without offering them as finished data.</p>
+          <List key={`old|${query}|${only}|${rowsOnly}`} matches={older} query={query} />
+        </details>
+      ))}
+      {query && textual && !looking && <p style={{ marginTop: 32 }}><a className="link strong" href={`/workbench?${new URLSearchParams({ catalog: textual.id, tab: 'Search', q: query })}`}>Look for “{query}” inside the records of {textual.title}</a></p>}
+    </>
+  );
+}

@@ -1,0 +1,27 @@
+---
+/* Reads every catalog, so it follows the heading and search box, which are already on screen. */
+import { loadAtlas } from '../../server/screens';
+import { count } from '../../lib/screens/names';
+import HomeFront from './HomeFront.astro';
+import Things from './Things.astro';
+const atlas = await loadAtlas(Astro.locals);
+const publishers = atlas.catalogs.map((catalog) => ({ id: catalog.id, title: catalog.title, example: catalog.example, n: catalog.entries.filter((entry) => !entry.kept).length })).sort((a, b) => Number(a.example) - Number(b.example) || b.n - a.n);
+---
+<HomeFront atlas={atlas} />
+{atlas.joins.length > 0 && (
+  <section class="wrap section">
+    <div class="head"><h2>Start from something you know</h2><p class="quiet">Datasets that mention each one</p></div>
+    <Things atlas={atlas} show={8} />
+    <p style="margin-top:12px"><a class="link strong" href="/connections">See how it all connects</a></p>
+  </section>
+)}
+<section class="wrap section last">
+  <div class="head"><h2>Who publishes here</h2></div>
+  {publishers.length > 0 && (
+    <ul class="rules begin publishers">
+      {publishers.map(({ id, title, example, n }) => <li><span><a href={`/find?${new URLSearchParams({ catalog: id })}`}>{title}</a>{example && <span class="quiet small"> Example data</span>}</span><span class="quiet num">{count(n, 'dataset')}</span></li>)}
+    </ul>
+  )}
+  {atlas.silent.length > 0 && <p class="read" style="margin-top:16px">{atlas.silent.map(({ title }) => title).join(' and ')} did not answer just now, so {atlas.silent.length === 1 ? 'its data is' : 'their data is'} missing from this page.</p>}
+  {!publishers.length && !atlas.silent.length && <p class="read">No catalog is connected to this site yet.</p>}
+</section>
