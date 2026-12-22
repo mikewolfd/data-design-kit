@@ -1,0 +1,18 @@
+{
+  "apiVersion": "v1.1.0",
+  "kind": "DataProduct",
+  "id": "urn:example:hard-cases:product:covid-19-open-data",
+  "version": "4.9.10",
+  "name": "COVID-19 Open Data",
+  "status": "active",
+  "description": {
+    "purpose": "The joined table as defined in TensorFlow Datasets."
+  },
+  "outputPorts": [
+    {
+      "name": "covid19",
+      "contractId": "urn:example:hard-cases:contract:covid19",
+      "version": "4.9.10"
+    }
+  ]
+}

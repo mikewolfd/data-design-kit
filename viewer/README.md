@@ -122,6 +122,8 @@ DDK_VIEWER_APPLICATIONS=spicy-regs,congress npm run preview
 
 The allowlist in `src/server/registry.ts` pins each local directory and lock digest. Missing or changed sources refuse safely; no “latest” discovery or fallback data is used. These optional registrations use retained public metadata under `fixtures/applications/`. SpicyRegs is a public definition-only catalog regenerated from its maintained publisher definitions. Congress is a public application metadata fixture with 24 datasets and 16 recipes; its tiny physical reader fixtures do not establish full native candidate quality. The viewer opens neither application's row files. Their live data/query capabilities remain unavailable until an explicit owner adapter is registered.
 
+Use `DDK_VIEWER_APPLICATIONS=hard-cases` to check screens against difficult real metadata: 700 columns, titles over 400 characters, missing descriptions, and datasets with many connections or none. The [example guide](../examples/hard-cases/README.md) lists which dataset shows each case.
+
 To register any local or paired DDK catalog and optional startup-pinned `DocSpecCatalogOwner` without editing code, point `DDK_VIEWER_OWNER_CONFIG` at an operator JSON file:
 
 ```sh

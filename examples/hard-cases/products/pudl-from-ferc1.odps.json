@@ -1,0 +1,31 @@
+{
+  "apiVersion": "v1.1.0",
+  "kind": "DataProduct",
+  "id": "urn:example:hard-cases:product:pudl-from-ferc1",
+  "version": "2025.12.1",
+  "name": "PUDL tables from FERC Form 1 -- Annual Report of Major Electric Utilities",
+  "status": "active",
+  "domain": "U.S. energy",
+  "description": {
+    "purpose": "Tables for which PUDL lists exactly these sources."
+  },
+  "inputPorts": [
+    {
+      "name": "source-ferc1",
+      "contractId": "urn:example:hard-cases:contract:source-ferc1",
+      "version": "2025.12.1"
+    }
+  ],
+  "outputPorts": [
+    {
+      "name": "core-pudl-assn-ferc1-pudl-plants",
+      "contractId": "urn:example:hard-cases:contract:core-pudl-assn-ferc1-pudl-plants",
+      "version": "2025.12.1"
+    },
+    {
+      "name": "core-ferc1-yearly-steam-plants-sched402",
+      "contractId": "urn:example:hard-cases:contract:core-ferc1-yearly-steam-plants-sched402",
+      "version": "2025.12.1"
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "apiVersion": "v3.2.0",
+  "kind": "DataContract",
+  "id": "urn:example:hard-cases:contract:core-pudl-entity-utilities-pudl",
+  "version": "2025.12.1",
+  "name": "core_pudl__entity_utilities_pudl",
+  "status": "active",
+  "schema": [
+    {
+      "name": "core_pudl__entity_utilities_pudl",
+      "logicalType": "object",
+      "physicalType": "table",
+      "description": "Entity table containing static information about PUDL-assigned utility IDs.\n\nProcessing:\n  Data has been cleaned and organized into well-modeled tables that serve as building blocks for downstream wide tables and analyses.\n\nSource:\n  The Public Utility Data Liberation (PUDL) Project\n\nPrimary key:\n  utility_id_pudl\n\n\n\n\n\nAdditional Details\n^^^^^^^^^^^^^^^^^^\n\nThese IDs are manually generated each year when new FERC and EIA reporting is integrated, and any newly found utilities are added to the list with a new ID. Each ID maps to a power plant owning or operating entity which is reported in at least one FERC or EIA data set. This table is read in from a spreadsheet stored in the PUDL repository: src/pudl/package_data/glue/pudl_id_mapping.xlsx",
+      "properties": [
+        {
+          "name": "utility_id_pudl",
+          "logicalType": "integer",
+          "physicalType": "integer",
+          "description": "A manually assigned PUDL utility ID. May not be stable over time.",
+          "required": true,
+          "primaryKey": true,
+          "primaryKeyPosition": 1
+        },
+        {
+          "name": "utility_name_pudl",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Utility name, chosen arbitrarily from the several possible utility names available in the utility matching process. Included for human readability only."
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,426 @@
+{
+  "apiVersion": "v3.2.0",
+  "kind": "DataContract",
+  "id": "urn:example:hard-cases:contract:core-ferc1-yearly-steam-plants-sched402",
+  "version": "2025.12.1",
+  "name": "core_ferc1__yearly_steam_plants_sched402",
+  "status": "active",
+  "schema": [
+    {
+      "name": "core_ferc1__yearly_steam_plants_sched402",
+      "logicalType": "object",
+      "physicalType": "table",
+      "description": "Annual time series of plant statistics for steam plants with a capacity of 25+ MW, internal combustion and gas-turbine plants of 10+ MW, and all nuclear plants.\n\nProcessing:\n  Data has been cleaned and organized into well-modeled tables that serve as building blocks for downstream wide tables and analyses.\n\nSource:\n  FERC Form 1 -- Annual Report of Major Electric Utilities (Schedule 402)\n\nPrimary key:\n  This table has no primary key. The best approximation for primary keys for this table would be: ``report_year``, ``utility_id_ferc1``, ``plant_name_ferc1``. FERC does not publish plant IDs. The main identifying column is ``plant_name_ferc1`` but that is a free-form string field and there are duplicate records.\n\n\nUsage Warnings\n^^^^^^^^^^^^^^\n\n\n* FERC does not restrict respondents to report unique and non-duplicative plant records. There are sporadic instances of respondents reporting portions of plants and then the total plant (ex: unit 1, unit 2 and total). Use caution when aggregating.\n\n* FERC data is notoriously difficult to extract cleanly, and often contains free-form strings, non-labeled total rows and lack of IDs. See `Notable Irregularities <https://catalystcoop-pudl.readthedocs.io/en/latest/data_sources/ferc1.html#notable-irregularities>`_ for details.",
+      "properties": [
+        {
+          "name": "record_id",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Identifier indicating original FERC Form 1 source record. format: {table_name}_{report_year}_{report_prd}_{respondent_id}_{spplmnt_num}_{row_number}. Unique within FERC Form 1 DB tables which are not row-mapped."
+        },
+        {
+          "name": "utility_id_ferc1",
+          "logicalType": "integer",
+          "physicalType": "integer",
+          "description": "PUDL-assigned utility ID, identifying a FERC1 utility. This is an auto-incremented ID and is not expected to be stable from year to year."
+        },
+        {
+          "name": "report_year",
+          "logicalType": "integer",
+          "physicalType": "integer",
+          "description": "Four-digit year in which the data was reported."
+        },
+        {
+          "name": "plant_name_ferc1",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Name of the plant, as reported to FERC. This is a freeform string, not guaranteed to be consistent across references to the same plant."
+        },
+        {
+          "name": "plant_type",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Type of plant."
+        },
+        {
+          "name": "construction_type",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Type of plant construction ('outdoor', 'semioutdoor', or 'conventional'). Categorized by PUDL based on our best guess of intended value in FERC1 freeform strings."
+        },
+        {
+          "name": "construction_year",
+          "logicalType": "integer",
+          "physicalType": "integer",
+          "description": "Year the plant's oldest still operational unit was built."
+        },
+        {
+          "name": "installation_year",
+          "logicalType": "integer",
+          "physicalType": "integer",
+          "description": "Year the plant's most recently built unit was installed."
+        },
+        {
+          "name": "capacity_mw",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Total installed (nameplate) capacity, in megawatts.",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "MW"
+            }
+          ]
+        },
+        {
+          "name": "peak_demand_mw",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Net peak demand for 60 minutes. Note: in some cases peak demand for other time periods may have been reported instead, if hourly peak demand was unavailable.",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "MW"
+            }
+          ]
+        },
+        {
+          "name": "plant_hours_connected_while_generating",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Hours the plant was connected to load while generating in the report year.",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "hr"
+            }
+          ]
+        },
+        {
+          "name": "plant_capability_mw",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Net plant capability in megawatts.",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "MW"
+            }
+          ]
+        },
+        {
+          "name": "water_limited_capacity_mw",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Plant capacity in MW when limited by condenser water.",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "MW"
+            }
+          ]
+        },
+        {
+          "name": "not_water_limited_capacity_mw",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Plant capacity in MW when not limited by condenser water.",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "MW"
+            }
+          ]
+        },
+        {
+          "name": "avg_num_employees",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "The average number of employees assigned to each plant."
+        },
+        {
+          "name": "net_generation_mwh",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Net electricity generation for the specified period in megawatt-hours (MWh).",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "MWh"
+            }
+          ]
+        },
+        {
+          "name": "capex_land",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Cost of plant: land and land rights (USD).",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "USD"
+            }
+          ]
+        },
+        {
+          "name": "capex_structures",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Cost of plant: structures and improvements (USD).",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "USD"
+            }
+          ]
+        },
+        {
+          "name": "capex_equipment",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Cost of plant: equipment (USD).",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "USD"
+            }
+          ]
+        },
+        {
+          "name": "capex_total",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Total cost of plant (USD).",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "USD"
+            }
+          ]
+        },
+        {
+          "name": "capex_per_mw",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Cost of plant per megawatt of installed (nameplate) capacity. Nominal USD.",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "USD_per_MW"
+            }
+          ]
+        },
+        {
+          "name": "opex_operations",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Production expenses: operations, supervision, and engineering (USD).",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "USD"
+            }
+          ]
+        },
+        {
+          "name": "opex_fuel",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Production expenses: fuel (USD).",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "USD"
+            }
+          ]
+        },
+        {
+          "name": "opex_coolants",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Cost of coolants and water (nuclear plants only)",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "USD"
+            }
+          ]
+        },
+        {
+          "name": "opex_steam",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Steam expenses.",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "USD"
+            }
+          ]
+        },
+        {
+          "name": "opex_steam_other",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Steam from other sources.",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "USD"
+            }
+          ]
+        },
+        {
+          "name": "opex_transfer",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Steam transferred (Credit)."
+        },
+        {
+          "name": "opex_electric",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Production expenses: electric expenses (USD).",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "USD"
+            }
+          ]
+        },
+        {
+          "name": "opex_misc_power",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Miscellaneous steam (or nuclear) expenses.",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "USD"
+            }
+          ]
+        },
+        {
+          "name": "opex_rents",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Production expenses: rents (USD).",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "USD"
+            }
+          ]
+        },
+        {
+          "name": "opex_allowances",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Allowances.",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "USD"
+            }
+          ]
+        },
+        {
+          "name": "opex_engineering",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Production expenses: maintenance, supervision, and engineering (USD).",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "USD"
+            }
+          ]
+        },
+        {
+          "name": "opex_structures",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Production expenses: maintenance of structures (USD).",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "USD"
+            }
+          ]
+        },
+        {
+          "name": "opex_boiler",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Maintenance of boiler (or reactor) plant.",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "USD"
+            }
+          ]
+        },
+        {
+          "name": "opex_plants",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Maintenance of electrical plant.",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "USD"
+            }
+          ]
+        },
+        {
+          "name": "opex_misc_steam",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Maintenance of miscellaneous steam (or nuclear) plant.",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "USD"
+            }
+          ]
+        },
+        {
+          "name": "opex_production_total",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Total operating expenses.",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "USD"
+            }
+          ]
+        },
+        {
+          "name": "opex_per_mwh",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Total production expenses (USD per MWh generated).",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "USD per MWh"
+            }
+          ]
+        },
+        {
+          "name": "asset_retirement_cost",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Asset retirement cost (USD).",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "USD"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

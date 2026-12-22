@@ -1,0 +1,98 @@
+{
+  "apiVersion": "v3.2.0",
+  "kind": "DataContract",
+  "id": "urn:example:hard-cases:contract:movies",
+  "version": "3.3.1",
+  "name": "Movie box office, budgets and ratings",
+  "status": "active",
+  "schema": [
+    {
+      "name": "movies",
+      "logicalType": "object",
+      "businessName": "Movie box office, budgets and ratings",
+      "description": "A collection of films and their performance metrics, including box office earnings, budgets,\nand audience ratings. Contains known data quality issues typical of real-world datasets:\n- Some movie titles with numeric names (1776, 2012, 300, etc.) are stored as JSON numbers rather than strings\n- Release dates use 'MMM DD YYYY' format rather than ISO 8601\n\nThese characteristics make it suitable as a teaching resource for developing data cleaning\nand validation skills in real-world analysis workflows.",
+      "properties": [
+        {
+          "name": "Title",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "US Gross",
+          "logicalType": "integer",
+          "physicalType": "integer"
+        },
+        {
+          "name": "Worldwide Gross",
+          "logicalType": "integer",
+          "physicalType": "integer"
+        },
+        {
+          "name": "US DVD Sales",
+          "logicalType": "integer",
+          "physicalType": "integer"
+        },
+        {
+          "name": "Production Budget",
+          "logicalType": "integer",
+          "physicalType": "integer"
+        },
+        {
+          "name": "Release Date",
+          "logicalType": "date",
+          "physicalType": "date"
+        },
+        {
+          "name": "MPAA Rating",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "Running Time min",
+          "logicalType": "integer",
+          "physicalType": "integer"
+        },
+        {
+          "name": "Distributor",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "Source",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "Major Genre",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "Creative Type",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "Director",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "Rotten Tomatoes Rating",
+          "logicalType": "integer",
+          "physicalType": "integer"
+        },
+        {
+          "name": "IMDB Rating",
+          "logicalType": "number",
+          "physicalType": "number"
+        },
+        {
+          "name": "IMDB Votes",
+          "logicalType": "integer",
+          "physicalType": "integer"
+        }
+      ]
+    }
+  ]
+}

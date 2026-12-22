@@ -1,0 +1,3186 @@
+{
+  "specVersion": "0.1",
+  "kind": "project",
+  "id": "urn:example:hard-cases:project",
+  "version": "1.0.0",
+  "artifacts": {
+    "source-censusdp1tract": {
+      "kind": "dataset",
+      "path": "datasets/source-censusdp1tract.odcs.json",
+      "object": "censusdp1tract",
+      "catalogId": "urn:example:hard-cases:dataset:source-censusdp1tract",
+      "role": "original",
+      "origin": "publisher"
+    },
+    "source-eia860": {
+      "kind": "dataset",
+      "path": "datasets/source-eia860.odcs.json",
+      "object": "eia860",
+      "catalogId": "urn:example:hard-cases:dataset:source-eia860",
+      "role": "original",
+      "origin": "publisher"
+    },
+    "source-eia923": {
+      "kind": "dataset",
+      "path": "datasets/source-eia923.odcs.json",
+      "object": "eia923",
+      "catalogId": "urn:example:hard-cases:dataset:source-eia923",
+      "role": "original",
+      "origin": "publisher"
+    },
+    "source-epacamd-eia": {
+      "kind": "dataset",
+      "path": "datasets/source-epacamd-eia.odcs.json",
+      "object": "epacamd_eia",
+      "catalogId": "urn:example:hard-cases:dataset:source-epacamd-eia",
+      "role": "original",
+      "origin": "publisher"
+    },
+    "source-epacems": {
+      "kind": "dataset",
+      "path": "datasets/source-epacems.odcs.json",
+      "object": "epacems",
+      "catalogId": "urn:example:hard-cases:dataset:source-epacems",
+      "role": "original",
+      "origin": "publisher"
+    },
+    "source-ferc1": {
+      "kind": "dataset",
+      "path": "datasets/source-ferc1.odcs.json",
+      "object": "ferc1",
+      "catalogId": "urn:example:hard-cases:dataset:source-ferc1",
+      "role": "original",
+      "origin": "publisher"
+    },
+    "source-pudl": {
+      "kind": "dataset",
+      "path": "datasets/source-pudl.odcs.json",
+      "object": "pudl",
+      "catalogId": "urn:example:hard-cases:dataset:source-pudl",
+      "role": "original",
+      "origin": "publisher"
+    },
+    "core-eia-entity-plants": {
+      "kind": "dataset",
+      "path": "datasets/core-eia-entity-plants.odcs.json",
+      "object": "core_eia__entity_plants",
+      "catalogId": "urn:example:hard-cases:dataset:core-eia-entity-plants",
+      "role": "derived",
+      "origin": "third_party"
+    },
+    "core-eia-entity-utilities": {
+      "kind": "dataset",
+      "path": "datasets/core-eia-entity-utilities.odcs.json",
+      "object": "core_eia__entity_utilities",
+      "catalogId": "urn:example:hard-cases:dataset:core-eia-entity-utilities",
+      "role": "derived",
+      "origin": "third_party"
+    },
+    "core-eia-entity-generators": {
+      "kind": "dataset",
+      "path": "datasets/core-eia-entity-generators.odcs.json",
+      "object": "core_eia__entity_generators",
+      "catalogId": "urn:example:hard-cases:dataset:core-eia-entity-generators",
+      "role": "derived",
+      "origin": "third_party"
+    },
+    "core-eia-entity-boilers": {
+      "kind": "dataset",
+      "path": "datasets/core-eia-entity-boilers.odcs.json",
+      "object": "core_eia__entity_boilers",
+      "catalogId": "urn:example:hard-cases:dataset:core-eia-entity-boilers",
+      "role": "derived",
+      "origin": "third_party"
+    },
+    "core-eia-codes-energy-sources": {
+      "kind": "dataset",
+      "path": "datasets/core-eia-codes-energy-sources.odcs.json",
+      "object": "core_eia__codes_energy_sources",
+      "catalogId": "urn:example:hard-cases:dataset:core-eia-codes-energy-sources",
+      "role": "derived",
+      "origin": "third_party"
+    },
+    "core-eia-codes-prime-movers": {
+      "kind": "dataset",
+      "path": "datasets/core-eia-codes-prime-movers.odcs.json",
+      "object": "core_eia__codes_prime_movers",
+      "catalogId": "urn:example:hard-cases:dataset:core-eia-codes-prime-movers",
+      "role": "derived",
+      "origin": "third_party"
+    },
+    "core-eia860-scd-generators": {
+      "kind": "dataset",
+      "path": "datasets/core-eia860-scd-generators.odcs.json",
+      "object": "core_eia860__scd_generators",
+      "catalogId": "urn:example:hard-cases:dataset:core-eia860-scd-generators",
+      "role": "derived",
+      "origin": "third_party"
+    },
+    "core-eia860-scd-plants": {
+      "kind": "dataset",
+      "path": "datasets/core-eia860-scd-plants.odcs.json",
+      "object": "core_eia860__scd_plants",
+      "catalogId": "urn:example:hard-cases:dataset:core-eia860-scd-plants",
+      "role": "derived",
+      "origin": "third_party"
+    },
+    "core-eia860-scd-utilities": {
+      "kind": "dataset",
+      "path": "datasets/core-eia860-scd-utilities.odcs.json",
+      "object": "core_eia860__scd_utilities",
+      "catalogId": "urn:example:hard-cases:dataset:core-eia860-scd-utilities",
+      "role": "derived",
+      "origin": "third_party"
+    },
+    "core-eia860-assn-boiler-generator": {
+      "kind": "dataset",
+      "path": "datasets/core-eia860-assn-boiler-generator.odcs.json",
+      "object": "core_eia860__assn_boiler_generator",
+      "catalogId": "urn:example:hard-cases:dataset:core-eia860-assn-boiler-generator",
+      "role": "derived",
+      "origin": "third_party"
+    },
+    "core-eia923-monthly-generation": {
+      "kind": "dataset",
+      "path": "datasets/core-eia923-monthly-generation.odcs.json",
+      "object": "core_eia923__monthly_generation",
+      "catalogId": "urn:example:hard-cases:dataset:core-eia923-monthly-generation",
+      "role": "derived",
+      "origin": "third_party"
+    },
+    "core-eia923-monthly-generation-fuel": {
+      "kind": "dataset",
+      "path": "datasets/core-eia923-monthly-generation-fuel.odcs.json",
+      "object": "core_eia923__monthly_generation_fuel",
+      "catalogId": "urn:example:hard-cases:dataset:core-eia923-monthly-generation-fuel",
+      "role": "derived",
+      "origin": "third_party"
+    },
+    "core-eia923-monthly-boiler-fuel": {
+      "kind": "dataset",
+      "path": "datasets/core-eia923-monthly-boiler-fuel.odcs.json",
+      "object": "core_eia923__monthly_boiler_fuel",
+      "catalogId": "urn:example:hard-cases:dataset:core-eia923-monthly-boiler-fuel",
+      "role": "derived",
+      "origin": "third_party"
+    },
+    "core-epa-assn-eia-epacamd": {
+      "kind": "dataset",
+      "path": "datasets/core-epa-assn-eia-epacamd.odcs.json",
+      "object": "core_epa__assn_eia_epacamd",
+      "catalogId": "urn:example:hard-cases:dataset:core-epa-assn-eia-epacamd",
+      "role": "derived",
+      "origin": "third_party"
+    },
+    "core-epacems-hourly-emissions": {
+      "kind": "dataset",
+      "path": "datasets/core-epacems-hourly-emissions.odcs.json",
+      "object": "core_epacems__hourly_emissions",
+      "catalogId": "urn:example:hard-cases:dataset:core-epacems-hourly-emissions",
+      "role": "derived",
+      "origin": "third_party"
+    },
+    "core-pudl-entity-plants-pudl": {
+      "kind": "dataset",
+      "path": "datasets/core-pudl-entity-plants-pudl.odcs.json",
+      "object": "core_pudl__entity_plants_pudl",
+      "catalogId": "urn:example:hard-cases:dataset:core-pudl-entity-plants-pudl",
+      "role": "derived",
+      "origin": "third_party"
+    },
+    "core-pudl-entity-utilities-pudl": {
+      "kind": "dataset",
+      "path": "datasets/core-pudl-entity-utilities-pudl.odcs.json",
+      "object": "core_pudl__entity_utilities_pudl",
+      "catalogId": "urn:example:hard-cases:dataset:core-pudl-entity-utilities-pudl",
+      "role": "derived",
+      "origin": "third_party"
+    },
+    "core-pudl-assn-eia-pudl-plants": {
+      "kind": "dataset",
+      "path": "datasets/core-pudl-assn-eia-pudl-plants.odcs.json",
+      "object": "core_pudl__assn_eia_pudl_plants",
+      "catalogId": "urn:example:hard-cases:dataset:core-pudl-assn-eia-pudl-plants",
+      "role": "derived",
+      "origin": "third_party"
+    },
+    "core-pudl-assn-eia-pudl-utilities": {
+      "kind": "dataset",
+      "path": "datasets/core-pudl-assn-eia-pudl-utilities.odcs.json",
+      "object": "core_pudl__assn_eia_pudl_utilities",
+      "catalogId": "urn:example:hard-cases:dataset:core-pudl-assn-eia-pudl-utilities",
+      "role": "derived",
+      "origin": "third_party"
+    },
+    "core-pudl-assn-ferc1-pudl-plants": {
+      "kind": "dataset",
+      "path": "datasets/core-pudl-assn-ferc1-pudl-plants.odcs.json",
+      "object": "core_pudl__assn_ferc1_pudl_plants",
+      "catalogId": "urn:example:hard-cases:dataset:core-pudl-assn-ferc1-pudl-plants",
+      "role": "derived",
+      "origin": "third_party"
+    },
+    "core-ferc1-yearly-steam-plants-sched402": {
+      "kind": "dataset",
+      "path": "datasets/core-ferc1-yearly-steam-plants-sched402.odcs.json",
+      "object": "core_ferc1__yearly_steam_plants_sched402",
+      "catalogId": "urn:example:hard-cases:dataset:core-ferc1-yearly-steam-plants-sched402",
+      "role": "derived",
+      "origin": "third_party"
+    },
+    "out-censusdp1tract-counties": {
+      "kind": "dataset",
+      "path": "datasets/out-censusdp1tract-counties.odcs.json",
+      "object": "out_censusdp1tract__counties",
+      "catalogId": "urn:example:hard-cases:dataset:out-censusdp1tract-counties",
+      "role": "derived",
+      "origin": "third_party"
+    },
+    "source-censusdp1tract-product": {
+      "kind": "product",
+      "path": "products/source-censusdp1tract-product.odps.json"
+    },
+    "source-eia860-product": {
+      "kind": "product",
+      "path": "products/source-eia860-product.odps.json"
+    },
+    "source-eia923-product": {
+      "kind": "product",
+      "path": "products/source-eia923-product.odps.json"
+    },
+    "source-epacamd-eia-product": {
+      "kind": "product",
+      "path": "products/source-epacamd-eia-product.odps.json"
+    },
+    "source-epacems-product": {
+      "kind": "product",
+      "path": "products/source-epacems-product.odps.json"
+    },
+    "source-ferc1-product": {
+      "kind": "product",
+      "path": "products/source-ferc1-product.odps.json"
+    },
+    "source-pudl-product": {
+      "kind": "product",
+      "path": "products/source-pudl-product.odps.json"
+    },
+    "pudl-from-censusdp1tract": {
+      "kind": "product",
+      "path": "products/pudl-from-censusdp1tract.odps.json"
+    },
+    "pudl-from-eia860-eia923": {
+      "kind": "product",
+      "path": "products/pudl-from-eia860-eia923.odps.json"
+    },
+    "pudl-from-eia860-epacems": {
+      "kind": "product",
+      "path": "products/pudl-from-eia860-epacems.odps.json"
+    },
+    "pudl-from-eia923": {
+      "kind": "product",
+      "path": "products/pudl-from-eia923.odps.json"
+    },
+    "pudl-from-epacamd-eia": {
+      "kind": "product",
+      "path": "products/pudl-from-epacamd-eia.odps.json"
+    },
+    "pudl-from-ferc1": {
+      "kind": "product",
+      "path": "products/pudl-from-ferc1.odps.json"
+    },
+    "pudl-from-pudl": {
+      "kind": "product",
+      "path": "products/pudl-from-pudl.odps.json"
+    },
+    "penguins": {
+      "kind": "dataset",
+      "path": "datasets/penguins.odcs.json",
+      "object": "penguins",
+      "catalogId": "urn:example:hard-cases:dataset:penguins",
+      "role": "source_record",
+      "origin": "third_party"
+    },
+    "budget": {
+      "kind": "dataset",
+      "path": "datasets/budget.odcs.json",
+      "object": "budget",
+      "catalogId": "urn:example:hard-cases:dataset:budget",
+      "role": "source_record",
+      "origin": "third_party"
+    },
+    "birdstrikes": {
+      "kind": "dataset",
+      "path": "datasets/birdstrikes.odcs.json",
+      "object": "birdstrikes",
+      "catalogId": "urn:example:hard-cases:dataset:birdstrikes",
+      "role": "source_record",
+      "origin": "third_party"
+    },
+    "movies": {
+      "kind": "dataset",
+      "path": "datasets/movies.odcs.json",
+      "object": "movies",
+      "catalogId": "urn:example:hard-cases:dataset:movies",
+      "role": "source_record",
+      "origin": "third_party"
+    },
+    "earthquakes": {
+      "kind": "dataset",
+      "path": "datasets/earthquakes.odcs.json",
+      "object": "earthquakes",
+      "catalogId": "urn:example:hard-cases:dataset:earthquakes",
+      "role": "source_record",
+      "origin": "third_party"
+    },
+    "vega-datasets": {
+      "kind": "product",
+      "path": "products/vega-datasets.odps.json"
+    },
+    "covid19": {
+      "kind": "dataset",
+      "path": "datasets/covid19.odcs.json",
+      "object": "covid19",
+      "catalogId": "urn:example:hard-cases:dataset:covid19",
+      "role": "source_record",
+      "origin": "third_party"
+    },
+    "covid-19-open-data": {
+      "kind": "product",
+      "path": "products/covid-19-open-data.odps.json"
+    },
+    "ncei-0309698": {
+      "kind": "dataset",
+      "path": "datasets/ncei-0309698.odcs.json",
+      "object": "0309698",
+      "catalogId": "urn:example:hard-cases:dataset:ncei-0309698",
+      "role": "source_record",
+      "origin": "publisher",
+      "series": {
+        "id": "urn:example:hard-cases:series:ecomon-pisces",
+        "edition": "PC2406",
+        "title": "Ecosystem Monitoring Cruises (ECOMON), NOAA Ship Pisces"
+      }
+    },
+    "ncei-0317930": {
+      "kind": "dataset",
+      "path": "datasets/ncei-0317930.odcs.json",
+      "object": "0317930",
+      "catalogId": "urn:example:hard-cases:dataset:ncei-0317930",
+      "role": "source_record",
+      "origin": "publisher",
+      "series": {
+        "id": "urn:example:hard-cases:series:ecomon-pisces",
+        "edition": "PC2503",
+        "title": "Ecosystem Monitoring Cruises (ECOMON), NOAA Ship Pisces"
+      }
+    },
+    "ncei-0319062": {
+      "kind": "dataset",
+      "path": "datasets/ncei-0319062.odcs.json",
+      "object": "0319062",
+      "catalogId": "urn:example:hard-cases:dataset:ncei-0319062",
+      "role": "source_record",
+      "origin": "publisher",
+      "series": {
+        "id": "urn:example:hard-cases:series:ecomon-pisces",
+        "edition": "PC2601",
+        "title": "Ecosystem Monitoring Cruises (ECOMON), NOAA Ship Pisces"
+      }
+    },
+    "ncei-0315508": {
+      "kind": "dataset",
+      "path": "datasets/ncei-0315508.odcs.json",
+      "object": "0315508",
+      "catalogId": "urn:example:hard-cases:dataset:ncei-0315508",
+      "role": "source_record",
+      "origin": "publisher"
+    },
+    "ncei-0086075": {
+      "kind": "dataset",
+      "path": "datasets/ncei-0086075.odcs.json",
+      "object": "0086075",
+      "catalogId": "urn:example:hard-cases:dataset:ncei-0086075",
+      "role": "source_record",
+      "origin": "publisher"
+    },
+    "ncei-accessions": {
+      "kind": "product",
+      "path": "products/ncei-accessions.odps.json"
+    }
+  },
+  "requiredChecks": [
+    "core.documents",
+    "core.references",
+    "core.datasets",
+    "core.policies",
+    "catalog.relationships"
+  ],
+  "catalog": {
+    "id": "urn:example:hard-cases:catalog",
+    "identities": [
+      {
+        "dataset": "core-eia-entity-plants",
+        "kind": "key",
+        "scope": "dataset_version",
+        "fields": [
+          {
+            "path": [
+              {
+                "field": "plant_id_eia"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "integer"
+          }
+        ],
+        "meaning": "Primary key declared by PUDL for this table."
+      },
+      {
+        "dataset": "core-eia-entity-utilities",
+        "kind": "key",
+        "scope": "dataset_version",
+        "fields": [
+          {
+            "path": [
+              {
+                "field": "utility_id_eia"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "integer"
+          }
+        ],
+        "meaning": "Primary key declared by PUDL for this table."
+      },
+      {
+        "dataset": "core-eia-entity-generators",
+        "kind": "key",
+        "scope": "dataset_version",
+        "fields": [
+          {
+            "path": [
+              {
+                "field": "plant_id_eia"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "integer"
+          },
+          {
+            "path": [
+              {
+                "field": "generator_id"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "string"
+          }
+        ],
+        "meaning": "Primary key declared by PUDL for this table."
+      },
+      {
+        "dataset": "core-eia-entity-boilers",
+        "kind": "key",
+        "scope": "dataset_version",
+        "fields": [
+          {
+            "path": [
+              {
+                "field": "plant_id_eia"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "integer"
+          },
+          {
+            "path": [
+              {
+                "field": "boiler_id"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "string"
+          }
+        ],
+        "meaning": "Primary key declared by PUDL for this table."
+      },
+      {
+        "dataset": "core-eia-codes-energy-sources",
+        "kind": "key",
+        "scope": "dataset_version",
+        "fields": [
+          {
+            "path": [
+              {
+                "field": "code"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "string"
+          }
+        ],
+        "meaning": "Primary key declared by PUDL for this table."
+      },
+      {
+        "dataset": "core-eia-codes-prime-movers",
+        "kind": "key",
+        "scope": "dataset_version",
+        "fields": [
+          {
+            "path": [
+              {
+                "field": "code"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "string"
+          }
+        ],
+        "meaning": "Primary key declared by PUDL for this table."
+      },
+      {
+        "dataset": "core-eia860-scd-generators",
+        "kind": "key",
+        "scope": "dataset_version",
+        "fields": [
+          {
+            "path": [
+              {
+                "field": "plant_id_eia"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "integer"
+          },
+          {
+            "path": [
+              {
+                "field": "generator_id"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "string"
+          },
+          {
+            "path": [
+              {
+                "field": "report_date"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "date"
+          }
+        ],
+        "meaning": "Primary key declared by PUDL for this table."
+      },
+      {
+        "dataset": "core-eia860-scd-plants",
+        "kind": "key",
+        "scope": "dataset_version",
+        "fields": [
+          {
+            "path": [
+              {
+                "field": "plant_id_eia"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "integer"
+          },
+          {
+            "path": [
+              {
+                "field": "report_date"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "date"
+          }
+        ],
+        "meaning": "Primary key declared by PUDL for this table."
+      },
+      {
+        "dataset": "core-eia860-scd-utilities",
+        "kind": "key",
+        "scope": "dataset_version",
+        "fields": [
+          {
+            "path": [
+              {
+                "field": "utility_id_eia"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "integer"
+          },
+          {
+            "path": [
+              {
+                "field": "report_date"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "date"
+          }
+        ],
+        "meaning": "Primary key declared by PUDL for this table."
+      },
+      {
+        "dataset": "core-eia860-assn-boiler-generator",
+        "kind": "key",
+        "scope": "dataset_version",
+        "fields": [
+          {
+            "path": [
+              {
+                "field": "plant_id_eia"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "integer"
+          },
+          {
+            "path": [
+              {
+                "field": "report_date"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "date"
+          },
+          {
+            "path": [
+              {
+                "field": "generator_id"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "string"
+          },
+          {
+            "path": [
+              {
+                "field": "boiler_id"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "string"
+          }
+        ],
+        "meaning": "Primary key declared by PUDL for this table."
+      },
+      {
+        "dataset": "core-eia923-monthly-generation",
+        "kind": "key",
+        "scope": "dataset_version",
+        "fields": [
+          {
+            "path": [
+              {
+                "field": "plant_id_eia"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "integer"
+          },
+          {
+            "path": [
+              {
+                "field": "generator_id"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "string"
+          },
+          {
+            "path": [
+              {
+                "field": "report_date"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "date"
+          }
+        ],
+        "meaning": "Primary key declared by PUDL for this table."
+      },
+      {
+        "dataset": "core-eia923-monthly-generation-fuel",
+        "kind": "key",
+        "scope": "dataset_version",
+        "fields": [
+          {
+            "path": [
+              {
+                "field": "plant_id_eia"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "integer"
+          },
+          {
+            "path": [
+              {
+                "field": "report_date"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "date"
+          },
+          {
+            "path": [
+              {
+                "field": "prime_mover_code"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "string"
+          },
+          {
+            "path": [
+              {
+                "field": "energy_source_code"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "string"
+          }
+        ],
+        "meaning": "Primary key declared by PUDL for this table."
+      },
+      {
+        "dataset": "core-eia923-monthly-boiler-fuel",
+        "kind": "key",
+        "scope": "dataset_version",
+        "fields": [
+          {
+            "path": [
+              {
+                "field": "plant_id_eia"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "integer"
+          },
+          {
+            "path": [
+              {
+                "field": "boiler_id"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "string"
+          },
+          {
+            "path": [
+              {
+                "field": "energy_source_code"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "string"
+          },
+          {
+            "path": [
+              {
+                "field": "prime_mover_code"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "string"
+          },
+          {
+            "path": [
+              {
+                "field": "report_date"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "date"
+          }
+        ],
+        "meaning": "Primary key declared by PUDL for this table."
+      },
+      {
+        "dataset": "core-epacems-hourly-emissions",
+        "kind": "key",
+        "scope": "dataset_version",
+        "fields": [
+          {
+            "path": [
+              {
+                "field": "plant_id_epa"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "integer"
+          },
+          {
+            "path": [
+              {
+                "field": "emissions_unit_id_epa"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "string"
+          },
+          {
+            "path": [
+              {
+                "field": "operating_datetime_utc"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "datetime"
+          }
+        ],
+        "meaning": "Primary key declared by PUDL for this table."
+      },
+      {
+        "dataset": "core-pudl-entity-plants-pudl",
+        "kind": "key",
+        "scope": "dataset_version",
+        "fields": [
+          {
+            "path": [
+              {
+                "field": "plant_id_pudl"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "integer"
+          }
+        ],
+        "meaning": "Primary key declared by PUDL for this table."
+      },
+      {
+        "dataset": "core-pudl-entity-utilities-pudl",
+        "kind": "key",
+        "scope": "dataset_version",
+        "fields": [
+          {
+            "path": [
+              {
+                "field": "utility_id_pudl"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "integer"
+          }
+        ],
+        "meaning": "Primary key declared by PUDL for this table."
+      },
+      {
+        "dataset": "core-pudl-assn-eia-pudl-plants",
+        "kind": "key",
+        "scope": "dataset_version",
+        "fields": [
+          {
+            "path": [
+              {
+                "field": "plant_id_eia"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "integer"
+          }
+        ],
+        "meaning": "Primary key declared by PUDL for this table."
+      },
+      {
+        "dataset": "core-pudl-assn-eia-pudl-utilities",
+        "kind": "key",
+        "scope": "dataset_version",
+        "fields": [
+          {
+            "path": [
+              {
+                "field": "utility_id_eia"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "integer"
+          }
+        ],
+        "meaning": "Primary key declared by PUDL for this table."
+      },
+      {
+        "dataset": "core-pudl-assn-ferc1-pudl-plants",
+        "kind": "key",
+        "scope": "dataset_version",
+        "fields": [
+          {
+            "path": [
+              {
+                "field": "utility_id_ferc1"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "integer"
+          },
+          {
+            "path": [
+              {
+                "field": "plant_name_ferc1"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "string"
+          }
+        ],
+        "meaning": "Primary key declared by PUDL for this table."
+      },
+      {
+        "dataset": "out-censusdp1tract-counties",
+        "kind": "key",
+        "scope": "dataset_version",
+        "fields": [
+          {
+            "path": [
+              {
+                "field": "county_id_fips"
+              }
+            ],
+            "virtual": false,
+            "physicalType": "string"
+          }
+        ],
+        "meaning": "Primary key declared by PUDL for this table."
+      }
+    ],
+    "relationships": [
+      {
+        "id": "urn:example:hard-cases:relationship:core-eia-entity-generators:plant-id-eia",
+        "source": {
+          "dataset": "core-eia-entity-generators",
+          "paths": [
+            [
+              {
+                "field": "plant_id_eia"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-eia-entity-plants",
+          "paths": [
+            [
+              {
+                "field": "plant_id_eia"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from plant_id_eia in core_eia__entity_generators to plant_id_eia in core_eia__entity_plants."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-eia-entity-boilers:plant-id-eia",
+        "source": {
+          "dataset": "core-eia-entity-boilers",
+          "paths": [
+            [
+              {
+                "field": "plant_id_eia"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-eia-entity-plants",
+          "paths": [
+            [
+              {
+                "field": "plant_id_eia"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from plant_id_eia in core_eia__entity_boilers to plant_id_eia in core_eia__entity_plants."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-eia860-scd-generators:energy-source-code-1",
+        "source": {
+          "dataset": "core-eia860-scd-generators",
+          "paths": [
+            [
+              {
+                "field": "energy_source_code_1"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-eia-codes-energy-sources",
+          "paths": [
+            [
+              {
+                "field": "code"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from energy_source_code_1 in core_eia860__scd_generators to code in core_eia__codes_energy_sources."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-eia860-scd-generators:energy-source-code-2",
+        "source": {
+          "dataset": "core-eia860-scd-generators",
+          "paths": [
+            [
+              {
+                "field": "energy_source_code_2"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-eia-codes-energy-sources",
+          "paths": [
+            [
+              {
+                "field": "code"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from energy_source_code_2 in core_eia860__scd_generators to code in core_eia__codes_energy_sources."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-eia860-scd-generators:energy-source-code-3",
+        "source": {
+          "dataset": "core-eia860-scd-generators",
+          "paths": [
+            [
+              {
+                "field": "energy_source_code_3"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-eia-codes-energy-sources",
+          "paths": [
+            [
+              {
+                "field": "code"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from energy_source_code_3 in core_eia860__scd_generators to code in core_eia__codes_energy_sources."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-eia860-scd-generators:energy-source-code-4",
+        "source": {
+          "dataset": "core-eia860-scd-generators",
+          "paths": [
+            [
+              {
+                "field": "energy_source_code_4"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-eia-codes-energy-sources",
+          "paths": [
+            [
+              {
+                "field": "code"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from energy_source_code_4 in core_eia860__scd_generators to code in core_eia__codes_energy_sources."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-eia860-scd-generators:energy-source-code-5",
+        "source": {
+          "dataset": "core-eia860-scd-generators",
+          "paths": [
+            [
+              {
+                "field": "energy_source_code_5"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-eia-codes-energy-sources",
+          "paths": [
+            [
+              {
+                "field": "code"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from energy_source_code_5 in core_eia860__scd_generators to code in core_eia__codes_energy_sources."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-eia860-scd-generators:energy-source-code-6",
+        "source": {
+          "dataset": "core-eia860-scd-generators",
+          "paths": [
+            [
+              {
+                "field": "energy_source_code_6"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-eia-codes-energy-sources",
+          "paths": [
+            [
+              {
+                "field": "code"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from energy_source_code_6 in core_eia860__scd_generators to code in core_eia__codes_energy_sources."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-eia860-scd-generators:startup-source-code-1",
+        "source": {
+          "dataset": "core-eia860-scd-generators",
+          "paths": [
+            [
+              {
+                "field": "startup_source_code_1"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-eia-codes-energy-sources",
+          "paths": [
+            [
+              {
+                "field": "code"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from startup_source_code_1 in core_eia860__scd_generators to code in core_eia__codes_energy_sources."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-eia860-scd-generators:startup-source-code-2",
+        "source": {
+          "dataset": "core-eia860-scd-generators",
+          "paths": [
+            [
+              {
+                "field": "startup_source_code_2"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-eia-codes-energy-sources",
+          "paths": [
+            [
+              {
+                "field": "code"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from startup_source_code_2 in core_eia860__scd_generators to code in core_eia__codes_energy_sources."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-eia860-scd-generators:startup-source-code-3",
+        "source": {
+          "dataset": "core-eia860-scd-generators",
+          "paths": [
+            [
+              {
+                "field": "startup_source_code_3"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-eia-codes-energy-sources",
+          "paths": [
+            [
+              {
+                "field": "code"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from startup_source_code_3 in core_eia860__scd_generators to code in core_eia__codes_energy_sources."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-eia860-scd-generators:startup-source-code-4",
+        "source": {
+          "dataset": "core-eia860-scd-generators",
+          "paths": [
+            [
+              {
+                "field": "startup_source_code_4"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-eia-codes-energy-sources",
+          "paths": [
+            [
+              {
+                "field": "code"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from startup_source_code_4 in core_eia860__scd_generators to code in core_eia__codes_energy_sources."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-eia860-scd-generators:planned-energy-source-code-1",
+        "source": {
+          "dataset": "core-eia860-scd-generators",
+          "paths": [
+            [
+              {
+                "field": "planned_energy_source_code_1"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-eia-codes-energy-sources",
+          "paths": [
+            [
+              {
+                "field": "code"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from planned_energy_source_code_1 in core_eia860__scd_generators to code in core_eia__codes_energy_sources."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-eia860-scd-generators:plant-id-eia-generator-id",
+        "source": {
+          "dataset": "core-eia860-scd-generators",
+          "paths": [
+            [
+              {
+                "field": "plant_id_eia"
+              }
+            ],
+            [
+              {
+                "field": "generator_id"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-eia-entity-generators",
+          "paths": [
+            [
+              {
+                "field": "plant_id_eia"
+              }
+            ],
+            [
+              {
+                "field": "generator_id"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from plant_id_eia and generator_id in core_eia860__scd_generators to plant_id_eia and generator_id in core_eia__entity_generators."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-eia860-scd-generators:prime-mover-code",
+        "source": {
+          "dataset": "core-eia860-scd-generators",
+          "paths": [
+            [
+              {
+                "field": "prime_mover_code"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-eia-codes-prime-movers",
+          "paths": [
+            [
+              {
+                "field": "code"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from prime_mover_code in core_eia860__scd_generators to code in core_eia__codes_prime_movers."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-eia860-scd-generators:planned-new-prime-mover-code",
+        "source": {
+          "dataset": "core-eia860-scd-generators",
+          "paths": [
+            [
+              {
+                "field": "planned_new_prime_mover_code"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-eia-codes-prime-movers",
+          "paths": [
+            [
+              {
+                "field": "code"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from planned_new_prime_mover_code in core_eia860__scd_generators to code in core_eia__codes_prime_movers."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-eia860-scd-generators:plant-id-eia-report-date",
+        "source": {
+          "dataset": "core-eia860-scd-generators",
+          "paths": [
+            [
+              {
+                "field": "plant_id_eia"
+              }
+            ],
+            [
+              {
+                "field": "report_date"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-eia860-scd-plants",
+          "paths": [
+            [
+              {
+                "field": "plant_id_eia"
+              }
+            ],
+            [
+              {
+                "field": "report_date"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from plant_id_eia and report_date in core_eia860__scd_generators to plant_id_eia and report_date in core_eia860__scd_plants."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-eia860-scd-generators:utility-id-eia-report-date",
+        "source": {
+          "dataset": "core-eia860-scd-generators",
+          "paths": [
+            [
+              {
+                "field": "utility_id_eia"
+              }
+            ],
+            [
+              {
+                "field": "report_date"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-eia860-scd-utilities",
+          "paths": [
+            [
+              {
+                "field": "utility_id_eia"
+              }
+            ],
+            [
+              {
+                "field": "report_date"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from utility_id_eia and report_date in core_eia860__scd_generators to utility_id_eia and report_date in core_eia860__scd_utilities."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-eia860-scd-plants:plant-id-eia",
+        "source": {
+          "dataset": "core-eia860-scd-plants",
+          "paths": [
+            [
+              {
+                "field": "plant_id_eia"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-eia-entity-plants",
+          "paths": [
+            [
+              {
+                "field": "plant_id_eia"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from plant_id_eia in core_eia860__scd_plants to plant_id_eia in core_eia__entity_plants."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-eia860-scd-plants:utility-id-eia-report-date",
+        "source": {
+          "dataset": "core-eia860-scd-plants",
+          "paths": [
+            [
+              {
+                "field": "utility_id_eia"
+              }
+            ],
+            [
+              {
+                "field": "report_date"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-eia860-scd-utilities",
+          "paths": [
+            [
+              {
+                "field": "utility_id_eia"
+              }
+            ],
+            [
+              {
+                "field": "report_date"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from utility_id_eia and report_date in core_eia860__scd_plants to utility_id_eia and report_date in core_eia860__scd_utilities."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-eia860-scd-utilities:utility-id-eia",
+        "source": {
+          "dataset": "core-eia860-scd-utilities",
+          "paths": [
+            [
+              {
+                "field": "utility_id_eia"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-eia-entity-utilities",
+          "paths": [
+            [
+              {
+                "field": "utility_id_eia"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from utility_id_eia in core_eia860__scd_utilities to utility_id_eia in core_eia__entity_utilities."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-eia860-assn-boiler-generator:plant-id-eia-generator-id-report-date",
+        "source": {
+          "dataset": "core-eia860-assn-boiler-generator",
+          "paths": [
+            [
+              {
+                "field": "plant_id_eia"
+              }
+            ],
+            [
+              {
+                "field": "generator_id"
+              }
+            ],
+            [
+              {
+                "field": "report_date"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-eia860-scd-generators",
+          "paths": [
+            [
+              {
+                "field": "plant_id_eia"
+              }
+            ],
+            [
+              {
+                "field": "generator_id"
+              }
+            ],
+            [
+              {
+                "field": "report_date"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from plant_id_eia and generator_id and report_date in core_eia860__assn_boiler_generator to plant_id_eia and generator_id and report_date in core_eia860__scd_generators."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-eia923-monthly-generation:plant-id-eia-generator-id",
+        "source": {
+          "dataset": "core-eia923-monthly-generation",
+          "paths": [
+            [
+              {
+                "field": "plant_id_eia"
+              }
+            ],
+            [
+              {
+                "field": "generator_id"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-eia-entity-generators",
+          "paths": [
+            [
+              {
+                "field": "plant_id_eia"
+              }
+            ],
+            [
+              {
+                "field": "generator_id"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from plant_id_eia and generator_id in core_eia923__monthly_generation to plant_id_eia and generator_id in core_eia__entity_generators."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-eia923-monthly-generation-fuel:energy-source-code",
+        "source": {
+          "dataset": "core-eia923-monthly-generation-fuel",
+          "paths": [
+            [
+              {
+                "field": "energy_source_code"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-eia-codes-energy-sources",
+          "paths": [
+            [
+              {
+                "field": "code"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from energy_source_code in core_eia923__monthly_generation_fuel to code in core_eia__codes_energy_sources."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-eia923-monthly-generation-fuel:plant-id-eia",
+        "source": {
+          "dataset": "core-eia923-monthly-generation-fuel",
+          "paths": [
+            [
+              {
+                "field": "plant_id_eia"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-eia-entity-plants",
+          "paths": [
+            [
+              {
+                "field": "plant_id_eia"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from plant_id_eia in core_eia923__monthly_generation_fuel to plant_id_eia in core_eia__entity_plants."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-eia923-monthly-generation-fuel:prime-mover-code",
+        "source": {
+          "dataset": "core-eia923-monthly-generation-fuel",
+          "paths": [
+            [
+              {
+                "field": "prime_mover_code"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-eia-codes-prime-movers",
+          "paths": [
+            [
+              {
+                "field": "code"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from prime_mover_code in core_eia923__monthly_generation_fuel to code in core_eia__codes_prime_movers."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-eia923-monthly-boiler-fuel:plant-id-eia-boiler-id",
+        "source": {
+          "dataset": "core-eia923-monthly-boiler-fuel",
+          "paths": [
+            [
+              {
+                "field": "plant_id_eia"
+              }
+            ],
+            [
+              {
+                "field": "boiler_id"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-eia-entity-boilers",
+          "paths": [
+            [
+              {
+                "field": "plant_id_eia"
+              }
+            ],
+            [
+              {
+                "field": "boiler_id"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from plant_id_eia and boiler_id in core_eia923__monthly_boiler_fuel to plant_id_eia and boiler_id in core_eia__entity_boilers."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-eia923-monthly-boiler-fuel:energy-source-code",
+        "source": {
+          "dataset": "core-eia923-monthly-boiler-fuel",
+          "paths": [
+            [
+              {
+                "field": "energy_source_code"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-eia-codes-energy-sources",
+          "paths": [
+            [
+              {
+                "field": "code"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from energy_source_code in core_eia923__monthly_boiler_fuel to code in core_eia__codes_energy_sources."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-eia923-monthly-boiler-fuel:prime-mover-code",
+        "source": {
+          "dataset": "core-eia923-monthly-boiler-fuel",
+          "paths": [
+            [
+              {
+                "field": "prime_mover_code"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-eia-codes-prime-movers",
+          "paths": [
+            [
+              {
+                "field": "code"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from prime_mover_code in core_eia923__monthly_boiler_fuel to code in core_eia__codes_prime_movers."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-epa-assn-eia-epacamd:plant-id-eia-boiler-id",
+        "source": {
+          "dataset": "core-epa-assn-eia-epacamd",
+          "paths": [
+            [
+              {
+                "field": "plant_id_eia"
+              }
+            ],
+            [
+              {
+                "field": "boiler_id"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-eia-entity-boilers",
+          "paths": [
+            [
+              {
+                "field": "plant_id_eia"
+              }
+            ],
+            [
+              {
+                "field": "boiler_id"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from plant_id_eia and boiler_id in core_epa__assn_eia_epacamd to plant_id_eia and boiler_id in core_eia__entity_boilers."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-epa-assn-eia-epacamd:plant-id-eia-generator-id",
+        "source": {
+          "dataset": "core-epa-assn-eia-epacamd",
+          "paths": [
+            [
+              {
+                "field": "plant_id_eia"
+              }
+            ],
+            [
+              {
+                "field": "generator_id"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-eia-entity-generators",
+          "paths": [
+            [
+              {
+                "field": "plant_id_eia"
+              }
+            ],
+            [
+              {
+                "field": "generator_id"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from plant_id_eia and generator_id in core_epa__assn_eia_epacamd to plant_id_eia and generator_id in core_eia__entity_generators."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-epacems-hourly-emissions:plant-id-eia",
+        "source": {
+          "dataset": "core-epacems-hourly-emissions",
+          "paths": [
+            [
+              {
+                "field": "plant_id_eia"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-eia-entity-plants",
+          "paths": [
+            [
+              {
+                "field": "plant_id_eia"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from plant_id_eia in core_epacems__hourly_emissions to plant_id_eia in core_eia__entity_plants."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-pudl-assn-eia-pudl-plants:plant-id-pudl",
+        "source": {
+          "dataset": "core-pudl-assn-eia-pudl-plants",
+          "paths": [
+            [
+              {
+                "field": "plant_id_pudl"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-pudl-entity-plants-pudl",
+          "paths": [
+            [
+              {
+                "field": "plant_id_pudl"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from plant_id_pudl in core_pudl__assn_eia_pudl_plants to plant_id_pudl in core_pudl__entity_plants_pudl."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-pudl-assn-eia-pudl-utilities:utility-id-pudl",
+        "source": {
+          "dataset": "core-pudl-assn-eia-pudl-utilities",
+          "paths": [
+            [
+              {
+                "field": "utility_id_pudl"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-pudl-entity-utilities-pudl",
+          "paths": [
+            [
+              {
+                "field": "utility_id_pudl"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from utility_id_pudl in core_pudl__assn_eia_pudl_utilities to utility_id_pudl in core_pudl__entity_utilities_pudl."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-pudl-assn-ferc1-pudl-plants:plant-id-pudl",
+        "source": {
+          "dataset": "core-pudl-assn-ferc1-pudl-plants",
+          "paths": [
+            [
+              {
+                "field": "plant_id_pudl"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-pudl-entity-plants-pudl",
+          "paths": [
+            [
+              {
+                "field": "plant_id_pudl"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from plant_id_pudl in core_pudl__assn_ferc1_pudl_plants to plant_id_pudl in core_pudl__entity_plants_pudl."
+      },
+      {
+        "id": "urn:example:hard-cases:relationship:core-ferc1-yearly-steam-plants-sched402:utility-id-ferc1-plant-name-ferc1",
+        "source": {
+          "dataset": "core-ferc1-yearly-steam-plants-sched402",
+          "paths": [
+            [
+              {
+                "field": "utility_id_ferc1"
+              }
+            ],
+            [
+              {
+                "field": "plant_name_ferc1"
+              }
+            ]
+          ]
+        },
+        "target": {
+          "dataset": "core-pudl-assn-ferc1-pudl-plants",
+          "paths": [
+            [
+              {
+                "field": "utility_id_ferc1"
+              }
+            ],
+            [
+              {
+                "field": "plant_name_ferc1"
+              }
+            ]
+          ]
+        },
+        "match": "equal",
+        "cardinality": "many_to_one",
+        "scope": "same_release",
+        "resolution": "required",
+        "nulls": "skip",
+        "meaning": "PUDL declares a foreign key from utility_id_ferc1 and plant_name_ferc1 in core_ferc1__yearly_steam_plants_sched402 to utility_id_ferc1 and plant_name_ferc1 in core_pudl__assn_ferc1_pudl_plants."
+      }
+    ]
+  },
+  "extensions": {
+    "urn:ddk:publisher:discovery": {
+      "schemaVersion": 1,
+      "records": [
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:source-censusdp1tract",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:source-censusdp1tract",
+              "version": "2025.12.1",
+              "object": "censusdp1tract",
+              "sourceSha256": "59fbff861814822d9b771bd5b073889481420b5dc90e05644174fac45c0f4fab"
+            }
+          },
+          "terms": [
+            {
+              "label": "U.S. Government Works",
+              "scope": "data",
+              "url": "https://www.usa.gov/publicdomain/label/1.0/"
+            }
+          ],
+          "unknowns": [
+            {
+              "fact": "fields",
+              "reason": "PUDL describes this source as a whole and publishes no field list for it."
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:source-eia860",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:source-eia860",
+              "version": "2025.12.1",
+              "object": "eia860",
+              "sourceSha256": "125177fd2673c8dc86bcc7f79a85d57b891c9f8155f403b0ec28ffe4045e9be6"
+            }
+          },
+          "terms": [
+            {
+              "label": "U.S. Government Works",
+              "scope": "data",
+              "url": "https://www.usa.gov/publicdomain/label/1.0/"
+            }
+          ],
+          "unknowns": [
+            {
+              "fact": "fields",
+              "reason": "PUDL describes this source as a whole and publishes no field list for it."
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:source-eia923",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:source-eia923",
+              "version": "2025.12.1",
+              "object": "eia923",
+              "sourceSha256": "16ec00212fd52af3fa920b030ecd4ef9ed4e9c7a2eb1cd3638c2826f2b88c100"
+            }
+          },
+          "terms": [
+            {
+              "label": "U.S. Government Works",
+              "scope": "data",
+              "url": "https://www.usa.gov/publicdomain/label/1.0/"
+            }
+          ],
+          "unknowns": [
+            {
+              "fact": "fields",
+              "reason": "PUDL describes this source as a whole and publishes no field list for it."
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:source-epacamd-eia",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:source-epacamd-eia",
+              "version": "2025.12.1",
+              "object": "epacamd_eia",
+              "sourceSha256": "aea91e58fb866b792a3e8e967dd8bc98437a2fab7b21fa7690b858d6f56eb13d"
+            }
+          },
+          "terms": [
+            {
+              "label": "U.S. Government Works",
+              "scope": "data",
+              "url": "https://www.usa.gov/publicdomain/label/1.0/"
+            }
+          ],
+          "unknowns": [
+            {
+              "fact": "fields",
+              "reason": "PUDL describes this source as a whole and publishes no field list for it."
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:source-epacems",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:source-epacems",
+              "version": "2025.12.1",
+              "object": "epacems",
+              "sourceSha256": "f3a8045453cfa10b58b09ea29f9a84f68dfb7fb451ab51d8faf21782061400e7"
+            }
+          },
+          "terms": [
+            {
+              "label": "U.S. Government Works",
+              "scope": "data",
+              "url": "https://www.usa.gov/publicdomain/label/1.0/"
+            }
+          ],
+          "unknowns": [
+            {
+              "fact": "fields",
+              "reason": "PUDL describes this source as a whole and publishes no field list for it."
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:source-ferc1",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:source-ferc1",
+              "version": "2025.12.1",
+              "object": "ferc1",
+              "sourceSha256": "189da1c35540b7e17fef69fec198954482e3bc90a9b8a3aeb1d5545c0bf0bfaf"
+            }
+          },
+          "terms": [
+            {
+              "label": "U.S. Government Works",
+              "scope": "data",
+              "url": "https://www.usa.gov/publicdomain/label/1.0/"
+            }
+          ],
+          "unknowns": [
+            {
+              "fact": "fields",
+              "reason": "PUDL describes this source as a whole and publishes no field list for it."
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:source-pudl",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:source-pudl",
+              "version": "2025.12.1",
+              "object": "pudl",
+              "sourceSha256": "7377c985e024121fc8ebe79d6b3d3028157e29351fbdfe5a69eef6e8da52ca8f"
+            }
+          },
+          "terms": [
+            {
+              "label": "Creative Commons Attribution 4.0",
+              "scope": "data",
+              "url": "https://creativecommons.org/licenses/by/4.0"
+            }
+          ],
+          "unknowns": [
+            {
+              "fact": "fields",
+              "reason": "PUDL describes this source as a whole and publishes no field list for it."
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:core-eia-entity-plants",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:core-eia-entity-plants",
+              "version": "2025.12.1",
+              "object": "core_eia__entity_plants",
+              "sourceSha256": "a27e469a00fdc42a46fc3774f9b506b570462e53399ab448482b5ff50444be49"
+            }
+          },
+          "publishers": [
+            {
+              "name": "Catalyst Cooperative",
+              "url": "https://catalyst.coop"
+            }
+          ],
+          "terms": [
+            {
+              "label": "Creative Commons Attribution 4.0",
+              "scope": "data",
+              "url": "https://creativecommons.org/licenses/by/4.0"
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:core-eia-entity-utilities",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:core-eia-entity-utilities",
+              "version": "2025.12.1",
+              "object": "core_eia__entity_utilities",
+              "sourceSha256": "ba2476efda5762acb0fabbeec316561fb5931ffcf75855a086fed27556a14a0b"
+            }
+          },
+          "publishers": [
+            {
+              "name": "Catalyst Cooperative",
+              "url": "https://catalyst.coop"
+            }
+          ],
+          "terms": [
+            {
+              "label": "Creative Commons Attribution 4.0",
+              "scope": "data",
+              "url": "https://creativecommons.org/licenses/by/4.0"
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:core-eia-entity-generators",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:core-eia-entity-generators",
+              "version": "2025.12.1",
+              "object": "core_eia__entity_generators",
+              "sourceSha256": "964f35bbf75aa30aabd6ba96bf0a2465501dc4625bf35b7db83e851f683c9329"
+            }
+          },
+          "publishers": [
+            {
+              "name": "Catalyst Cooperative",
+              "url": "https://catalyst.coop"
+            }
+          ],
+          "terms": [
+            {
+              "label": "Creative Commons Attribution 4.0",
+              "scope": "data",
+              "url": "https://creativecommons.org/licenses/by/4.0"
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:core-eia-entity-boilers",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:core-eia-entity-boilers",
+              "version": "2025.12.1",
+              "object": "core_eia__entity_boilers",
+              "sourceSha256": "745baab793badd727f7c39907d13870d3c4bb0eb7d31673f83d101d478568240"
+            }
+          },
+          "publishers": [
+            {
+              "name": "Catalyst Cooperative",
+              "url": "https://catalyst.coop"
+            }
+          ],
+          "terms": [
+            {
+              "label": "Creative Commons Attribution 4.0",
+              "scope": "data",
+              "url": "https://creativecommons.org/licenses/by/4.0"
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:core-eia-codes-energy-sources",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:core-eia-codes-energy-sources",
+              "version": "2025.12.1",
+              "object": "core_eia__codes_energy_sources",
+              "sourceSha256": "c2ef9e1eff89861f7f51cfb167c93b5f3e3e5c2c26b58333fd7046ba3dc1c849"
+            }
+          },
+          "publishers": [
+            {
+              "name": "Catalyst Cooperative",
+              "url": "https://catalyst.coop"
+            }
+          ],
+          "terms": [
+            {
+              "label": "Creative Commons Attribution 4.0",
+              "scope": "data",
+              "url": "https://creativecommons.org/licenses/by/4.0"
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:core-eia-codes-prime-movers",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:core-eia-codes-prime-movers",
+              "version": "2025.12.1",
+              "object": "core_eia__codes_prime_movers",
+              "sourceSha256": "4b0ffd58a873c99e5ed1d9beb5962762d425eaac83e2fd04b7c77234e022d906"
+            }
+          },
+          "publishers": [
+            {
+              "name": "Catalyst Cooperative",
+              "url": "https://catalyst.coop"
+            }
+          ],
+          "terms": [
+            {
+              "label": "Creative Commons Attribution 4.0",
+              "scope": "data",
+              "url": "https://creativecommons.org/licenses/by/4.0"
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:core-eia860-scd-generators",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:core-eia860-scd-generators",
+              "version": "2025.12.1",
+              "object": "core_eia860__scd_generators",
+              "sourceSha256": "dc13b96cd047c106c8009c6642b879d0b8fbbf77f69c330f4f58c7e9253f6ba9"
+            }
+          },
+          "publishers": [
+            {
+              "name": "Catalyst Cooperative",
+              "url": "https://catalyst.coop"
+            }
+          ],
+          "terms": [
+            {
+              "label": "Creative Commons Attribution 4.0",
+              "scope": "data",
+              "url": "https://creativecommons.org/licenses/by/4.0"
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:core-eia860-scd-plants",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:core-eia860-scd-plants",
+              "version": "2025.12.1",
+              "object": "core_eia860__scd_plants",
+              "sourceSha256": "65747965fbb1ed801dcc079656d35cef2f11356b99f3352a1e8c727a315b6cc6"
+            }
+          },
+          "publishers": [
+            {
+              "name": "Catalyst Cooperative",
+              "url": "https://catalyst.coop"
+            }
+          ],
+          "terms": [
+            {
+              "label": "Creative Commons Attribution 4.0",
+              "scope": "data",
+              "url": "https://creativecommons.org/licenses/by/4.0"
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:core-eia860-scd-utilities",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:core-eia860-scd-utilities",
+              "version": "2025.12.1",
+              "object": "core_eia860__scd_utilities",
+              "sourceSha256": "4a26b4b682bec9e83464bd7afb9de187c11a00e2d1f957e43527bf9a0c1ccef1"
+            }
+          },
+          "publishers": [
+            {
+              "name": "Catalyst Cooperative",
+              "url": "https://catalyst.coop"
+            }
+          ],
+          "terms": [
+            {
+              "label": "Creative Commons Attribution 4.0",
+              "scope": "data",
+              "url": "https://creativecommons.org/licenses/by/4.0"
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:core-eia860-assn-boiler-generator",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:core-eia860-assn-boiler-generator",
+              "version": "2025.12.1",
+              "object": "core_eia860__assn_boiler_generator",
+              "sourceSha256": "f3f9f4076cb55e41ca1261f8f40fe1231585e108c2dc4b0dba0add6c9715f501"
+            }
+          },
+          "publishers": [
+            {
+              "name": "Catalyst Cooperative",
+              "url": "https://catalyst.coop"
+            }
+          ],
+          "terms": [
+            {
+              "label": "Creative Commons Attribution 4.0",
+              "scope": "data",
+              "url": "https://creativecommons.org/licenses/by/4.0"
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:core-eia923-monthly-generation",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:core-eia923-monthly-generation",
+              "version": "2025.12.1",
+              "object": "core_eia923__monthly_generation",
+              "sourceSha256": "cfd3f73f7ebbb8d5e20dca3ae9b8a10a32efa15cecca12c76eddd7dfe517d7e9"
+            }
+          },
+          "publishers": [
+            {
+              "name": "Catalyst Cooperative",
+              "url": "https://catalyst.coop"
+            }
+          ],
+          "terms": [
+            {
+              "label": "Creative Commons Attribution 4.0",
+              "scope": "data",
+              "url": "https://creativecommons.org/licenses/by/4.0"
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:core-eia923-monthly-generation-fuel",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:core-eia923-monthly-generation-fuel",
+              "version": "2025.12.1",
+              "object": "core_eia923__monthly_generation_fuel",
+              "sourceSha256": "b431e00ae50794425eb3b085c93008050333a104efe811598266eb4bac38a579"
+            }
+          },
+          "publishers": [
+            {
+              "name": "Catalyst Cooperative",
+              "url": "https://catalyst.coop"
+            }
+          ],
+          "terms": [
+            {
+              "label": "Creative Commons Attribution 4.0",
+              "scope": "data",
+              "url": "https://creativecommons.org/licenses/by/4.0"
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:core-eia923-monthly-boiler-fuel",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:core-eia923-monthly-boiler-fuel",
+              "version": "2025.12.1",
+              "object": "core_eia923__monthly_boiler_fuel",
+              "sourceSha256": "e03df22bd7083bb10594f02368950e33949f44696d90c0f63e7f5e8b7be95700"
+            }
+          },
+          "publishers": [
+            {
+              "name": "Catalyst Cooperative",
+              "url": "https://catalyst.coop"
+            }
+          ],
+          "terms": [
+            {
+              "label": "Creative Commons Attribution 4.0",
+              "scope": "data",
+              "url": "https://creativecommons.org/licenses/by/4.0"
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:core-epa-assn-eia-epacamd",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:core-epa-assn-eia-epacamd",
+              "version": "2025.12.1",
+              "object": "core_epa__assn_eia_epacamd",
+              "sourceSha256": "706e9d85fdb76a960fd7d8c488ef426af099f9651f2b21b355c1689a5ecdaa01"
+            }
+          },
+          "publishers": [
+            {
+              "name": "Catalyst Cooperative",
+              "url": "https://catalyst.coop"
+            }
+          ],
+          "terms": [
+            {
+              "label": "Creative Commons Attribution 4.0",
+              "scope": "data",
+              "url": "https://creativecommons.org/licenses/by/4.0"
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:core-epacems-hourly-emissions",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:core-epacems-hourly-emissions",
+              "version": "2025.12.1",
+              "object": "core_epacems__hourly_emissions",
+              "sourceSha256": "8b3f369c41557422b81728e708a661078796ee2013f35130c3b1e3fb703ad310"
+            }
+          },
+          "publishers": [
+            {
+              "name": "Catalyst Cooperative",
+              "url": "https://catalyst.coop"
+            }
+          ],
+          "terms": [
+            {
+              "label": "Creative Commons Attribution 4.0",
+              "scope": "data",
+              "url": "https://creativecommons.org/licenses/by/4.0"
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:core-pudl-entity-plants-pudl",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:core-pudl-entity-plants-pudl",
+              "version": "2025.12.1",
+              "object": "core_pudl__entity_plants_pudl",
+              "sourceSha256": "4a2ebc8e79f2887bc6240873a7c3884f457b8e2718f1e19acaf40727797fe843"
+            }
+          },
+          "publishers": [
+            {
+              "name": "Catalyst Cooperative",
+              "url": "https://catalyst.coop"
+            }
+          ],
+          "terms": [
+            {
+              "label": "Creative Commons Attribution 4.0",
+              "scope": "data",
+              "url": "https://creativecommons.org/licenses/by/4.0"
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:core-pudl-entity-utilities-pudl",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:core-pudl-entity-utilities-pudl",
+              "version": "2025.12.1",
+              "object": "core_pudl__entity_utilities_pudl",
+              "sourceSha256": "6d1e36bd5c9541589b29fa1b07148956023e0910f3ccb1e8540639422afdea54"
+            }
+          },
+          "publishers": [
+            {
+              "name": "Catalyst Cooperative",
+              "url": "https://catalyst.coop"
+            }
+          ],
+          "terms": [
+            {
+              "label": "Creative Commons Attribution 4.0",
+              "scope": "data",
+              "url": "https://creativecommons.org/licenses/by/4.0"
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:core-pudl-assn-eia-pudl-plants",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:core-pudl-assn-eia-pudl-plants",
+              "version": "2025.12.1",
+              "object": "core_pudl__assn_eia_pudl_plants",
+              "sourceSha256": "e09e2342cb409ab1d699446d26b07ab458c91697e9b57fa68b5b155866a7c1ff"
+            }
+          },
+          "publishers": [
+            {
+              "name": "Catalyst Cooperative",
+              "url": "https://catalyst.coop"
+            }
+          ],
+          "terms": [
+            {
+              "label": "Creative Commons Attribution 4.0",
+              "scope": "data",
+              "url": "https://creativecommons.org/licenses/by/4.0"
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:core-pudl-assn-eia-pudl-utilities",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:core-pudl-assn-eia-pudl-utilities",
+              "version": "2025.12.1",
+              "object": "core_pudl__assn_eia_pudl_utilities",
+              "sourceSha256": "60c03a472387f86ae32f4d3398f63c97b1c6ceb1af143777f8a448fa0665dc16"
+            }
+          },
+          "publishers": [
+            {
+              "name": "Catalyst Cooperative",
+              "url": "https://catalyst.coop"
+            }
+          ],
+          "terms": [
+            {
+              "label": "Creative Commons Attribution 4.0",
+              "scope": "data",
+              "url": "https://creativecommons.org/licenses/by/4.0"
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:core-pudl-assn-ferc1-pudl-plants",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:core-pudl-assn-ferc1-pudl-plants",
+              "version": "2025.12.1",
+              "object": "core_pudl__assn_ferc1_pudl_plants",
+              "sourceSha256": "d499f1cf7048168fe70838669118ff6ea790ebd8b5657a4e4fdd83b5539fa8c8"
+            }
+          },
+          "publishers": [
+            {
+              "name": "Catalyst Cooperative",
+              "url": "https://catalyst.coop"
+            }
+          ],
+          "terms": [
+            {
+              "label": "Creative Commons Attribution 4.0",
+              "scope": "data",
+              "url": "https://creativecommons.org/licenses/by/4.0"
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:core-ferc1-yearly-steam-plants-sched402",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:core-ferc1-yearly-steam-plants-sched402",
+              "version": "2025.12.1",
+              "object": "core_ferc1__yearly_steam_plants_sched402",
+              "sourceSha256": "d2d7806289a166627277aea89cf77433536389b684830a4f63c70fdec53e92ad"
+            }
+          },
+          "publishers": [
+            {
+              "name": "Catalyst Cooperative",
+              "url": "https://catalyst.coop"
+            }
+          ],
+          "terms": [
+            {
+              "label": "Creative Commons Attribution 4.0",
+              "scope": "data",
+              "url": "https://creativecommons.org/licenses/by/4.0"
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:out-censusdp1tract-counties",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:out-censusdp1tract-counties",
+              "version": "2025.12.1",
+              "object": "out_censusdp1tract__counties",
+              "sourceSha256": "b3f4e5daff7c88f61db52a2adb6e24a696f0827c762af8ce220e896b2fc13d61"
+            }
+          },
+          "publishers": [
+            {
+              "name": "Catalyst Cooperative",
+              "url": "https://catalyst.coop"
+            }
+          ],
+          "terms": [
+            {
+              "label": "Creative Commons Attribution 4.0",
+              "scope": "data",
+              "url": "https://creativecommons.org/licenses/by/4.0"
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:penguins",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:penguins",
+              "version": "3.3.1",
+              "object": "penguins",
+              "sourceSha256": "efec69cd19dfe468228865fffbb5ff13b69535a18a19144b310f0358db706764"
+            }
+          },
+          "publishers": [
+            {
+              "name": "Palmer Station Antarctica LTER",
+              "url": "https://pallter.marine.rutgers.edu/"
+            },
+            {
+              "name": "Allison Horst's Penguins Repository",
+              "url": "https://github.com/allisonhorst/penguins"
+            }
+          ],
+          "terms": [
+            {
+              "label": "Creative Commons Zero 1.0 Universal",
+              "scope": "data",
+              "url": "https://github.com/allisonhorst/palmerpenguins?tab=CC0-1.0-1-ov-file#readme"
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:budget",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:budget",
+              "version": "3.3.1",
+              "object": "budget",
+              "sourceSha256": "3c1e1cf27b9b5202ccededefb021bec768564d67c459c2328809d29a12ab7033"
+            }
+          },
+          "publishers": [
+            {
+              "name": "Office of Management and Budget - Budget FY 2016 - Receipts",
+              "url": "https://www.govinfo.gov/app/details/BUDGET-2016-DB/BUDGET-2016-DB-3"
+            }
+          ],
+          "terms": [
+            {
+              "label": "U.S. Government Dataset",
+              "scope": "data",
+              "url": "https://resources.data.gov/open-licenses/"
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:birdstrikes",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:birdstrikes",
+              "version": "3.3.1",
+              "object": "birdstrikes",
+              "sourceSha256": "f105d812b581ea81b42f813cb0ffdc3d416d39caf10a9c7a7a50e2eaf34e3700"
+            }
+          },
+          "publishers": [
+            {
+              "name": "FAA Wildlife Strike Database",
+              "url": "http://wildlife.faa.gov"
+            }
+          ],
+          "terms": [
+            {
+              "label": "U.S. Government Dataset",
+              "scope": "data",
+              "url": "https://resources.data.gov/open-licenses/"
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:movies",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:movies",
+              "version": "3.3.1",
+              "object": "movies",
+              "sourceSha256": "c1cf78e31651e80cd82b5cb931fff5e49ffdd40bd88f55f00753278b7ca44fde"
+            }
+          },
+          "unknowns": [
+            {
+              "fact": "publishers",
+              "reason": "The package lists no source for this file."
+            },
+            {
+              "fact": "terms",
+              "reason": "The package lists no licence for this file."
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:earthquakes",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:earthquakes",
+              "version": "3.3.1",
+              "object": "earthquakes",
+              "sourceSha256": "63c724ddb421a8dd6b343e6da4b737503a119c525ec97ad41e29e1a48b1496af"
+            }
+          },
+          "publishers": [
+            {
+              "name": "USGS Earthquake Feed",
+              "url": "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_week.geojson"
+            }
+          ],
+          "terms": [
+            {
+              "label": "U.S. Public Domain",
+              "scope": "data",
+              "url": "https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits"
+            }
+          ],
+          "unknowns": [
+            {
+              "fact": "fields",
+              "reason": "The package publishes no field list for this file."
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:covid19",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:covid19",
+              "version": "4.9.10",
+              "object": "covid19",
+              "sourceSha256": "ac8a21d5ed2f1ba2a69a75c3ca13d0dd0d33299a3a931ed96638823ef7ceb1cf"
+            }
+          },
+          "citation": {
+            "text": "O. Wahltinez and others (2020). COVID-19 Open-Data: curating a fine-grained, global-scale data repository for SARS-CoV-2. Work in progress.",
+            "originalIdentifier": "https://goo.gle/covid-19-open-data"
+          },
+          "unknowns": [
+            {
+              "fact": "terms",
+              "reason": "The TensorFlow Datasets definition states no data licence."
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:ncei-0309698",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:ncei-0309698",
+              "version": "1.0.0",
+              "object": "0309698",
+              "sourceSha256": "10c040fa24de669c6e5bfff7845ae82d7539ff1894c8ee415d6feaba32739f70"
+            }
+          },
+          "publishers": [
+            {
+              "name": "NOAA National Centers for Environmental Information",
+              "url": "https://www.ncei.noaa.gov"
+            }
+          ],
+          "unknowns": [
+            {
+              "fact": "fields",
+              "reason": "The source record publishes no field list."
+            }
+          ],
+          "dates": [
+            {
+              "kind": "sourcePublished",
+              "value": "2025-12-02"
+            }
+          ],
+          "citation": {
+            "text": "Leticia Barbero; Wanninkhof, Rik; Denis Pierrot; Donald Christopher Melrose; Paula Fratantoni; Harvey J. Walsh; David W. Townsend; Maura A. Thomas; Christopher C. Taylor (2025). Dissolved inorganic carbon (DIC), total alkalinity, pH on total scale, nutrients, water temperature, salinity and other variables collected from profile and discrete samples observations during the NOAA Ship Pisces cruise PC2406 (EXPOCODE 334B20241027) in the New York Bight, Northeast U.S. Shelf, North Atlantic Ocean from 2024-10-27 to 2024-11-12 (NCEI Accession 0309698). NOAA National Centers for Environmental Information.",
+            "originalIdentifier": "https://doi.org/10.25921/18x1-ww47"
+          },
+          "terms": [
+            {
+              "label": "public-domain",
+              "scope": "data"
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:ncei-0317930",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:ncei-0317930",
+              "version": "1.0.0",
+              "object": "0317930",
+              "sourceSha256": "432e78689978707b8765e195f1a49344e58dfd3d4817ac49d129947ba8ad7e12"
+            }
+          },
+          "publishers": [
+            {
+              "name": "NOAA National Centers for Environmental Information",
+              "url": "https://www.ncei.noaa.gov"
+            }
+          ],
+          "unknowns": [
+            {
+              "fact": "fields",
+              "reason": "The source record publishes no field list."
+            }
+          ],
+          "dates": [
+            {
+              "kind": "sourcePublished",
+              "value": "2026-08-25"
+            }
+          ],
+          "citation": {
+            "text": "Leticia Barbero; NOAA Atlantic Oceanographic and Meteorological Laboratory; Denis Pierrot; Donald Christopher Melrose; Paula Fratantoni; Harvey J. Walsh; David W. Townsend; Maura A. Thomas; Christopher C. Taylor; Evan Josza (2026). Dissolved inorganic carbon (DIC), total alkalinity, pH on total scale, nutrients, water temperature, salinity and other variables collected from profile and discrete samples observations during the NOAA Ship Pisces cruise PC2503 (EXPOCODE 334B20250731) in the New York Bight, Northeast U.S. Shelf, North Atlantic Ocean from 2025-07-31 to 2025-08-13 (NCEI Accession 0317930). NOAA National Centers for Environmental Information.",
+            "originalIdentifier": "https://doi.org/10.25921/0frj-tx87"
+          },
+          "terms": [
+            {
+              "label": "public-domain",
+              "scope": "data"
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:ncei-0319062",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:ncei-0319062",
+              "version": "1.0.0",
+              "object": "0319062",
+              "sourceSha256": "d86262946db65d78b80fdb2acab5455c473086ce60f10880b450219816bc8aa9"
+            }
+          },
+          "publishers": [
+            {
+              "name": "NOAA National Centers for Environmental Information",
+              "url": "https://www.ncei.noaa.gov"
+            }
+          ],
+          "unknowns": [
+            {
+              "fact": "fields",
+              "reason": "The source record publishes no field list."
+            }
+          ],
+          "dates": [
+            {
+              "kind": "sourcePublished",
+              "value": "2026-10-07"
+            }
+          ],
+          "citation": {
+            "text": "Leticia Barbero; Rik H. Wanninkhof; Denis Pierrot; Donald Christopher Melrose; Paula Fratantoni; Harvey J. Walsh; David W. Townsend; Maura A. Thomas; Christopher C. Taylor (2026). Dissolved inorganic carbon (DIC), total alkalinity, pH on total scale, nutrients, water temperature, salinity and other variables collected from profile and discrete samples observations during the NOAA Ship Pisces cruise PC2601 (EXPOCODE 334B20251022) in the New York Bight, Northeast U.S. Shelf, North Atlantic Ocean from from 2025-10-23 to 2025-11-07 (NCEI Accession 0319062). NOAA National Centers for Environmental Information.",
+            "originalIdentifier": "https://doi.org/10.25921/4xq9-qp20"
+          },
+          "terms": [
+            {
+              "label": "public-domain",
+              "scope": "data"
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:ncei-0315508",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:ncei-0315508",
+              "version": "1.0.0",
+              "object": "0315508",
+              "sourceSha256": "b3fc8f921488fc7ade2d4b95280725470600fce45dff786d80eafb591195a171"
+            }
+          },
+          "publishers": [
+            {
+              "name": "NOAA National Centers for Environmental Information",
+              "url": "https://www.ncei.noaa.gov"
+            }
+          ],
+          "unknowns": [
+            {
+              "fact": "fields",
+              "reason": "The source record publishes no field list."
+            }
+          ],
+          "dates": [
+            {
+              "kind": "sourcePublished",
+              "value": "2026-06-12"
+            }
+          ],
+          "citation": {
+            "text": "Shannon L. Meseck; Katherine McFarland; Samuel J. Gurr; Dianna K. Padilla (2026). Dissolved inorganic carbon, pH, alkalinity, temperature, salinity, and biological response variables (growth and tissue allocation) of juveniles and adults collected from laboratory experiments for the research project (OAP- Research Organization Registry 02bfn4816; grant # 21268) for bay scallops, Argopecten irradians, at the NOAA Milford Laboratory in Milford, Connecticut from 2021-08-20 to 2022-06-30 (NCEI Accession 0315508). NOAA National Centers for Environmental Information.",
+            "originalIdentifier": "https://doi.org/10.25921/j79q-d927"
+          },
+          "terms": [
+            {
+              "label": "cc-by",
+              "scope": "data"
+            }
+          ]
+        },
+        {
+          "target": {
+            "kind": "dataset",
+            "datasetId": "urn:example:hard-cases:dataset:ncei-0086075",
+            "definition": {
+              "contractId": "urn:example:hard-cases:contract:ncei-0086075",
+              "version": "1.0.0",
+              "object": "0086075",
+              "sourceSha256": "8ed1948fb560899a1559252b3f6eff30bd8b4aa723b2cdd124d06b71d6d597de"
+            }
+          },
+          "publishers": [
+            {
+              "name": "NOAA National Centers for Environmental Information",
+              "url": "https://www.ncei.noaa.gov"
+            }
+          ],
+          "unknowns": [
+            {
+              "fact": "fields",
+              "reason": "The source record publishes no field list."
+            },
+            {
+              "fact": "description",
+              "reason": "The OpenAlex record holds no description. The publisher page has one."
+            },
+            {
+              "fact": "terms",
+              "reason": "The OpenAlex record states no licence."
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

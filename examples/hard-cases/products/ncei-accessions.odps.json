@@ -1,0 +1,38 @@
+{
+  "apiVersion": "v1.1.0",
+  "kind": "DataProduct",
+  "id": "urn:example:hard-cases:product:ncei-accessions",
+  "version": "1.0.0",
+  "name": "NCEI ocean accessions",
+  "status": "active",
+  "description": {
+    "purpose": "Ocean accessions as indexed by OpenAlex."
+  },
+  "outputPorts": [
+    {
+      "name": "ncei-0309698",
+      "contractId": "urn:example:hard-cases:contract:ncei-0309698",
+      "version": "1.0.0"
+    },
+    {
+      "name": "ncei-0317930",
+      "contractId": "urn:example:hard-cases:contract:ncei-0317930",
+      "version": "1.0.0"
+    },
+    {
+      "name": "ncei-0319062",
+      "contractId": "urn:example:hard-cases:contract:ncei-0319062",
+      "version": "1.0.0"
+    },
+    {
+      "name": "ncei-0315508",
+      "contractId": "urn:example:hard-cases:contract:ncei-0315508",
+      "version": "1.0.0"
+    },
+    {
+      "name": "ncei-0086075",
+      "contractId": "urn:example:hard-cases:contract:ncei-0086075",
+      "version": "1.0.0"
+    }
+  ]
+}

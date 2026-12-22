@@ -1,0 +1,3523 @@
+{
+  "apiVersion": "v3.2.0",
+  "kind": "DataContract",
+  "id": "urn:example:hard-cases:contract:covid19",
+  "version": "4.9.10",
+  "name": "covid19",
+  "status": "active",
+  "authoritativeDefinitions": [
+    {
+      "type": "canonicalUrl",
+      "url": "https://github.com/GoogleCloudPlatform/covid-19-open-data"
+    }
+  ],
+  "schema": [
+    {
+      "name": "covid19",
+      "logicalType": "object",
+      "description": "This repository attempts to assemble the largest Covid-19 epidemiological database\nin addition to a powerful set of expansive covariates. It includes open, publicly sourced,\nlicensed data relating to demographics, economy, epidemiology, geography, health, hospitalizations,\nmobility, government response, weather, and more.\n\nThis particular dataset corresponds to a join of all the different tables that are part of the repository.\nTherefore, expect the resulting samples to be highly sparse.",
+      "properties": [
+        {
+          "name": "location_key",
+          "logicalType": "string",
+          "physicalType": "str_"
+        },
+        {
+          "name": "date",
+          "logicalType": "string",
+          "physicalType": "str_"
+        },
+        {
+          "name": "place_id",
+          "logicalType": "string",
+          "physicalType": "str_"
+        },
+        {
+          "name": "wikidata_id",
+          "logicalType": "string",
+          "physicalType": "str_"
+        },
+        {
+          "name": "datacommons_id",
+          "logicalType": "string",
+          "physicalType": "str_"
+        },
+        {
+          "name": "country_code",
+          "logicalType": "string",
+          "physicalType": "str_"
+        },
+        {
+          "name": "country_name",
+          "logicalType": "string",
+          "physicalType": "str_"
+        },
+        {
+          "name": "iso_3166_1_alpha_2",
+          "logicalType": "string",
+          "physicalType": "str_"
+        },
+        {
+          "name": "iso_3166_1_alpha_3",
+          "logicalType": "string",
+          "physicalType": "str_"
+        },
+        {
+          "name": "aggregation_level",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_confirmed",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_deceased",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_confirmed",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_deceased",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_tested",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_persons_vaccinated",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_persons_vaccinated",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_persons_fully_vaccinated",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_persons_fully_vaccinated",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_vaccine_doses_administered",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_vaccine_doses_administered",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "population",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "population_male",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "population_female",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "population_rural",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "population_urban",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "population_density",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "human_development_index",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "population_age_00_09",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "population_age_10_19",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "population_age_20_29",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "population_age_30_39",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "population_age_40_49",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "population_age_50_59",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "population_age_60_69",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "population_age_70_79",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "population_age_80_and_older",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "gdp_usd",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "gdp_per_capita_usd",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "openstreetmap_id",
+          "logicalType": "string",
+          "physicalType": "str_"
+        },
+        {
+          "name": "latitude",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "longitude",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "area_sq_km",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "smoking_prevalence",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "diabetes_prevalence",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "infant_mortality_rate",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "nurses_per_1000",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "physicians_per_1000",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "health_expenditure_usd",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "out_of_pocket_health_expenditure_usd",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "school_closing",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "workplace_closing",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cancel_public_events",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "restrictions_on_gatherings",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "public_transport_closing",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "stay_at_home_requirements",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "restrictions_on_internal_movement",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "international_travel_controls",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "income_support",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "debt_relief",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "fiscal_measures",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "international_support",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "public_information_campaigns",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "testing_policy",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "contact_tracing",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "emergency_investment_in_healthcare",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "investment_in_vaccines",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "facial_coverings",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "vaccination_policy",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "stringency_index",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "average_temperature_celsius",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "minimum_temperature_celsius",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "maximum_temperature_celsius",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "rainfall_mm",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "snowfall_mm",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "dew_point",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "relative_humidity",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_tested",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "population_largest_city",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "population_clustered",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "human_capital_index",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "area_rural_sq_km",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "area_urban_sq_km",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "life_expectancy",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "adult_male_mortality_rate",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "adult_female_mortality_rate",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "pollution_mortality_rate",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "comorbidity_mortality_rate",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "mobility_retail_and_recreation",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "mobility_grocery_and_pharmacy",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "mobility_parks",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "mobility_transit_stations",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "mobility_workplaces",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "mobility_residential",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "hospital_beds_per_1000",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "subregion1_code",
+          "logicalType": "string",
+          "physicalType": "str_"
+        },
+        {
+          "name": "subregion1_name",
+          "logicalType": "string",
+          "physicalType": "str_"
+        },
+        {
+          "name": "new_recovered",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_recovered",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "elevation_m",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_hospitalized_patients",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_hospitalized_patients",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_intensive_care_patients",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_intensive_care_patients",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_confirmed_age_0",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_confirmed_age_1",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_confirmed_age_2",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_confirmed_age_3",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_confirmed_age_4",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_confirmed_age_5",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_confirmed_age_6",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_confirmed_age_7",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_confirmed_age_8",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_confirmed_age_9",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_confirmed_age_0",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_confirmed_age_1",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_confirmed_age_2",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_confirmed_age_3",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_confirmed_age_4",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_confirmed_age_5",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_confirmed_age_6",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_confirmed_age_7",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_confirmed_age_8",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_confirmed_age_9",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_deceased_age_0",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_deceased_age_1",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_deceased_age_2",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_deceased_age_3",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_deceased_age_4",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_deceased_age_5",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_deceased_age_6",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_deceased_age_7",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_deceased_age_8",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_deceased_age_9",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_deceased_age_0",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_deceased_age_1",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_deceased_age_2",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_deceased_age_3",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_deceased_age_4",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_deceased_age_5",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_deceased_age_6",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_deceased_age_7",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_deceased_age_8",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_deceased_age_9",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_tested_age_0",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_tested_age_1",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_tested_age_2",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_tested_age_3",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_tested_age_4",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_tested_age_5",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_tested_age_6",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_tested_age_7",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_tested_age_8",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_tested_age_9",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_tested_age_0",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_tested_age_1",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_tested_age_2",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_tested_age_3",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_tested_age_4",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_tested_age_5",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_tested_age_6",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_tested_age_7",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_tested_age_8",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_tested_age_9",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_hospitalized_patients_age_0",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_hospitalized_patients_age_1",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_hospitalized_patients_age_2",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_hospitalized_patients_age_3",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_hospitalized_patients_age_4",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_hospitalized_patients_age_5",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_hospitalized_patients_age_6",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_hospitalized_patients_age_7",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_hospitalized_patients_age_8",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_hospitalized_patients_age_9",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_hospitalized_patients_age_0",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_hospitalized_patients_age_1",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_hospitalized_patients_age_2",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_hospitalized_patients_age_3",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_hospitalized_patients_age_4",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_hospitalized_patients_age_5",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_hospitalized_patients_age_6",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_hospitalized_patients_age_7",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_hospitalized_patients_age_8",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_hospitalized_patients_age_9",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_intensive_care_patients_age_0",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_intensive_care_patients_age_1",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_intensive_care_patients_age_2",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_intensive_care_patients_age_3",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_intensive_care_patients_age_4",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_intensive_care_patients_age_5",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_intensive_care_patients_age_6",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_intensive_care_patients_age_7",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_intensive_care_patients_age_8",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_intensive_care_patients_age_9",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_intensive_care_patients_age_0",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_intensive_care_patients_age_1",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_intensive_care_patients_age_2",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_intensive_care_patients_age_3",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_intensive_care_patients_age_4",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_intensive_care_patients_age_5",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_intensive_care_patients_age_6",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_intensive_care_patients_age_7",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_intensive_care_patients_age_8",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_intensive_care_patients_age_9",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "age_bin_0",
+          "logicalType": "string",
+          "physicalType": "str_"
+        },
+        {
+          "name": "age_bin_1",
+          "logicalType": "string",
+          "physicalType": "str_"
+        },
+        {
+          "name": "age_bin_2",
+          "logicalType": "string",
+          "physicalType": "str_"
+        },
+        {
+          "name": "age_bin_3",
+          "logicalType": "string",
+          "physicalType": "str_"
+        },
+        {
+          "name": "age_bin_4",
+          "logicalType": "string",
+          "physicalType": "str_"
+        },
+        {
+          "name": "age_bin_5",
+          "logicalType": "string",
+          "physicalType": "str_"
+        },
+        {
+          "name": "age_bin_6",
+          "logicalType": "string",
+          "physicalType": "str_"
+        },
+        {
+          "name": "age_bin_7",
+          "logicalType": "string",
+          "physicalType": "str_"
+        },
+        {
+          "name": "age_bin_8",
+          "logicalType": "string",
+          "physicalType": "str_"
+        },
+        {
+          "name": "age_bin_9",
+          "logicalType": "string",
+          "physicalType": "str_"
+        },
+        {
+          "name": "new_confirmed_male",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_confirmed_female",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_confirmed_male",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_confirmed_female",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_deceased_male",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_deceased_female",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_deceased_male",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_deceased_female",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_tested_male",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_tested_female",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_tested_male",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_tested_female",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_hospitalized_patients_male",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_hospitalized_patients_female",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_hospitalized_patients_male",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_hospitalized_patients_female",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_intensive_care_patients_male",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_intensive_care_patients_female",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_intensive_care_patients_male",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_intensive_care_patients_female",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "subregion2_code",
+          "logicalType": "string",
+          "physicalType": "str_"
+        },
+        {
+          "name": "subregion2_name",
+          "logicalType": "string",
+          "physicalType": "str_"
+        },
+        {
+          "name": "current_hospitalized_patients",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "current_intensive_care_patients",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "current_ventilator_patients",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_abdominal_obesity",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_abdominal_pain",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_acne",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_actinic_keratosis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_acute_bronchitis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_adrenal_crisis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_ageusia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_alcoholism",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_allergic_conjunctivitis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_allergy",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_amblyopia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_amenorrhea",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_amnesia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_anal_fissure",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_anaphylaxis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_anemia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_angina_pectoris",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_angioedema",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_angular_cheilitis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_anosmia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_anxiety",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_aphasia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_aphonia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_apnea",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_arthralgia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_arthritis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_ascites",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_asperger_syndrome",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_asphyxia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_asthma",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_astigmatism",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_ataxia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_atheroma",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_attention_deficit_hyperactivity_disorder",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_auditory_hallucination",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_autoimmune_disease",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_avoidant_personality_disorder",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_back_pain",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_bacterial_vaginosis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_balance_disorder",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_beaus_lines",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_bells_palsy",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_biliary_colic",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_binge_eating",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_bleeding",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_bleeding_on_probing",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_blepharospasm",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_bloating",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_blood_in_stool",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_blurred_vision",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_blushing",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_boil",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_bone_fracture",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_bone_tumor",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_bowel_obstruction",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_bradycardia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_braxton_hicks_contractions",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_breakthrough_bleeding",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_breast_pain",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_bronchitis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_bruise",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_bruxism",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_bunion",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_burn",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_burning_chest_pain",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_burning_mouth_syndrome",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_candidiasis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_canker_sore",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_cardiac_arrest",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_carpal_tunnel_syndrome",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_cataplexy",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_cataract",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_chancre",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_cheilitis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_chest_pain",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_chills",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_chorea",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_chronic_pain",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_cirrhosis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_cleft_lip_and_cleft_palate",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_clouding_of_consciousness",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_cluster_headache",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_colitis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_coma",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_common_cold",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_compulsive_behavior",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_compulsive_hoarding",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_confusion",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_congenital_heart_defect",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_conjunctivitis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_constipation",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_convulsion",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_cough",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_crackles",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_cramp",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_crepitus",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_croup",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_cyanosis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_dandruff",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_delayed_onset_muscle_soreness",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_dementia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_dentin_hypersensitivity",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_depersonalization",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_depression",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_dermatitis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_desquamation",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_developmental_disability",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_diabetes",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_diabetic_ketoacidosis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_diarrhea",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_dizziness",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_dry_eye_syndrome",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_dysautonomia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_dysgeusia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_dysmenorrhea",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_dyspareunia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_dysphagia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_dysphoria",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_dystonia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_dysuria",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_ear_pain",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_eczema",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_edema",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_encephalitis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_encephalopathy",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_epidermoid_cyst",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_epilepsy",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_epiphora",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_erectile_dysfunction",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_erythema",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_erythema_chronicum_migrans",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_esophagitis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_excessive_daytime_sleepiness",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_eye_pain",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_eye_strain",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_facial_nerve_paralysis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_facial_swelling",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_fasciculation",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_fatigue",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_fatty_liver_disease",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_fecal_incontinence",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_fever",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_fibrillation",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_fibrocystic_breast_changes",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_fibromyalgia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_flatulence",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_floater",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_focal_seizure",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_folate_deficiency",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_food_craving",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_food_intolerance",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_frequent_urination",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_gastroesophageal_reflux_disease",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_gastroparesis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_generalized_anxiety_disorder",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_genital_wart",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_gingival_recession",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_gingivitis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_globus_pharyngis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_goitre",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_gout",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_grandiosity",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_granuloma",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_guilt",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hair_loss",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_halitosis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hay_fever",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_headache",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_heart_arrhythmia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_heart_murmur",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_heartburn",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hematochezia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hematoma",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hematuria",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hemolysis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hemoptysis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hemorrhoids",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hepatic_encephalopathy",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hepatitis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hepatotoxicity",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hiccup",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hip_pain",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hives",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hot_flash",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hydrocephalus",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hypercalcaemia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hypercapnia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hypercholesterolemia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hyperemesis_gravidarum",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hyperglycemia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hyperhidrosis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hyperkalemia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hyperlipidemia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hypermobility",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hyperpigmentation",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hypersomnia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hypertension",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hyperthermia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hyperthyroidism",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hypertriglyceridemia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hypertrophy",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hyperventilation",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hypocalcaemia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hypochondriasis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hypoglycemia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hypogonadism",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hypokalemia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hypomania",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hyponatremia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hypotension",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hypothyroidism",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hypoxemia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_hypoxia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_impetigo",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_implantation_bleeding",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_impulsivity",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_indigestion",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_infection",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_inflammation",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_inflammatory_bowel_disease",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_ingrown_hair",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_insomnia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_insulin_resistance",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_intermenstrual_bleeding",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_intracranial_pressure",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_iron_deficiency",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_irregular_menstruation",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_itch",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_jaundice",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_kidney_failure",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_kidney_stone",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_knee_pain",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_kyphosis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_lactose_intolerance",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_laryngitis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_leg_cramps",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_lesion",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_leukorrhea",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_lightheadedness",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_low_back_pain",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_low_grade_fever",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_lymphedema",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_major_depressive_disorder",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_malabsorption",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_male_infertility",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_manic_disorder",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_melasma",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_melena",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_meningitis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_menorrhagia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_middle_back_pain",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_migraine",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_milium",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_mitral_insufficiency",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_mood_disorder",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_mood_swing",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_morning_sickness",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_motion_sickness",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_mouth_ulcer",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_muscle_atrophy",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_muscle_weakness",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_myalgia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_mydriasis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_myocardial_infarction",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_myoclonus",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_nasal_congestion",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_nasal_polyp",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_nausea",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_neck_mass",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_neck_pain",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_neonatal_jaundice",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_nerve_injury",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_neuralgia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_neutropenia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_night_sweats",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_night_terror",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_nocturnal_enuresis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_nodule",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_nosebleed",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_nystagmus",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_obesity",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_onychorrhexis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_oral_candidiasis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_orthostatic_hypotension",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_osteopenia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_osteophyte",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_osteoporosis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_otitis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_otitis_externa",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_otitis_media",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_pain",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_palpitations",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_pancreatitis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_panic_attack",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_papule",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_paranoia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_paresthesia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_pelvic_inflammatory_disease",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_pericarditis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_periodontal_disease",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_periorbital_puffiness",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_peripheral_neuropathy",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_perspiration",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_petechia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_phlegm",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_photodermatitis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_photophobia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_photopsia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_pleural_effusion",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_pleurisy",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_pneumonia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_podalgia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_polycythemia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_polydipsia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_polyneuropathy",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_polyuria",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_poor_posture",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_post_nasal_drip",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_postural_orthostatic_tachycardia_syndrome",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_prediabetes",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_proteinuria",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_pruritus_ani",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_psychosis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_ptosis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_pulmonary_edema",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_pulmonary_hypertension",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_purpura",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_pus",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_pyelonephritis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_radiculopathy",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_rectal_pain",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_rectal_prolapse",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_red_eye",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_renal_colic",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_restless_legs_syndrome",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_rheum",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_rhinitis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_rhinorrhea",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_rosacea",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_round_ligament_pain",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_rumination",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_scar",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_sciatica",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_scoliosis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_seborrheic_dermatitis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_self_harm",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_sensitivity_to_sound",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_sexual_dysfunction",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_shallow_breathing",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_sharp_pain",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_shivering",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_shortness_of_breath",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_shyness",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_sinusitis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_skin_condition",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_skin_rash",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_skin_tag",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_skin_ulcer",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_sleep_apnea",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_sleep_deprivation",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_sleep_disorder",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_snoring",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_sore_throat",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_spasticity",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_splenomegaly",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_sputum",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_stomach_rumble",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_strabismus",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_stretch_marks",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_stridor",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_stroke",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_stuttering",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_subdural_hematoma",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_suicidal_ideation",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_swelling",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_swollen_feet",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_swollen_lymph_nodes",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_syncope",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_tachycardia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_tachypnea",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_telangiectasia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_tenderness",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_testicular_pain",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_throat_irritation",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_thrombocytopenia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_thyroid_nodule",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_tic",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_tinnitus",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_tonsillitis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_toothache",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_tremor",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_trichoptilosis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_tumor",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_type_2_diabetes",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_unconsciousness",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_underweight",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_upper_respiratory_tract_infection",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_urethritis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_urinary_incontinence",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_urinary_tract_infection",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_urinary_urgency",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_uterine_contraction",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_vaginal_bleeding",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_vaginal_discharge",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_vaginitis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_varicose_veins",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_vasculitis",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_ventricular_fibrillation",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_ventricular_tachycardia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_vertigo",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_viral_pneumonia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_visual_acuity",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_vomiting",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_wart",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_water_retention",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_weakness",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_weight_gain",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_wheeze",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_xeroderma",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_xerostomia",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "search_trends_yawn",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_recovered_age_0",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_recovered_age_1",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_recovered_age_2",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_recovered_age_3",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_recovered_age_4",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_recovered_age_5",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_recovered_age_6",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_recovered_age_7",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_recovered_age_8",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_recovered_age_9",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_recovered_age_0",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_recovered_age_1",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_recovered_age_2",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_recovered_age_3",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_recovered_age_4",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_recovered_age_5",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_recovered_age_6",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_recovered_age_7",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_recovered_age_8",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_recovered_age_9",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_recovered_male",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_recovered_female",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_recovered_male",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_recovered_female",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "locality_code",
+          "logicalType": "string",
+          "physicalType": "str_"
+        },
+        {
+          "name": "locality_name",
+          "logicalType": "string",
+          "physicalType": "str_"
+        },
+        {
+          "name": "new_ventilator_patients",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_ventilator_patients",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_persons_fully_vaccinated_pfizer",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_persons_fully_vaccinated_pfizer",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_vaccine_doses_administered_pfizer",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_vaccine_doses_administered_pfizer",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_persons_fully_vaccinated_moderna",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_persons_fully_vaccinated_moderna",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_vaccine_doses_administered_moderna",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_vaccine_doses_administered_moderna",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_persons_fully_vaccinated_janssen",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_persons_fully_vaccinated_janssen",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "new_vaccine_doses_administered_janssen",
+          "logicalType": "number",
+          "physicalType": "float64"
+        },
+        {
+          "name": "cumulative_vaccine_doses_administered_janssen",
+          "logicalType": "number",
+          "physicalType": "float64"
+        }
+      ]
+    }
+  ]
+}

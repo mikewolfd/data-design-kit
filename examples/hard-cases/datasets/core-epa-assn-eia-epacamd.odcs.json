@@ -1,0 +1,60 @@
+{
+  "apiVersion": "v3.2.0",
+  "kind": "DataContract",
+  "id": "urn:example:hard-cases:contract:core-epa-assn-eia-epacamd",
+  "version": "2025.12.1",
+  "name": "core_epa__assn_eia_epacamd",
+  "status": "active",
+  "schema": [
+    {
+      "name": "core_epa__assn_eia_epacamd",
+      "logicalType": "object",
+      "physicalType": "table",
+      "description": "Association table providing connections between EPA units and EIA plants, boilers, and generators.\n\nProcessing:\n  Data has been cleaned and organized into well-modeled tables that serve as building blocks for downstream wide tables and analyses.\n\nSource:\n  EPA -- Mix of multiple EPA sources\n\nPrimary key:\n  This table has no primary key.\n\n\n\n\n\nAdditional Details\n^^^^^^^^^^^^^^^^^^\n\nThis crosswalk table comes from the\nPUDL fork of the EPA camd-eia-crosswalk Github repo:\nhttps://github.com/catalyst-cooperative/camd-eia-crosswalk-latest.\n\nThe camd-eia-crosswalk README and our Data Source documentation page on\n:doc:`../data_sources/epacems` depict the complicated relationship between EIA and EPA\ndata, specifically the nature of EPA vs. EIA \"units\" and the level of granularity that\none can connect the two sources.\n\nThe original EPA crosswalk runs on 2018 EIA data. We adapted the crosswalk code to run on\neach new year of EIA data, capturing changes in plant information over time.\n\nOur version of the crosswalk clarifies some of the column names and removes unmatched\nrows. The :func:`pudl.etl.glue_assets.core_epa__assn_eia_epacamd` function doc strings explain\nwhat changes are made from the EPA's version.",
+      "properties": [
+        {
+          "name": "report_year",
+          "logicalType": "integer",
+          "physicalType": "integer",
+          "description": "Four-digit year in which the data was reported."
+        },
+        {
+          "name": "plant_id_epa",
+          "logicalType": "integer",
+          "physicalType": "integer",
+          "description": "The ORISPL ID used by EPA to refer to the plant. Usually but not always the same as plant_id_eia."
+        },
+        {
+          "name": "emissions_unit_id_epa",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Emissions (smokestack) unit monitored by EPA CEMS."
+        },
+        {
+          "name": "generator_id_epa",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Generator ID used by the EPA."
+        },
+        {
+          "name": "plant_id_eia",
+          "logicalType": "integer",
+          "physicalType": "integer",
+          "description": "The unique six-digit facility identification number, also called an ORISPL, assigned by the Energy Information Administration."
+        },
+        {
+          "name": "boiler_id",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Alphanumeric boiler ID."
+        },
+        {
+          "name": "generator_id",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Generator ID is usually numeric, but sometimes includes letters. Make sure you treat it as a string!"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "scope": "Public catalog metadata assembled from examples/hard-cases. No native data files.",
+  "sourceDirectory": "examples/hard-cases",
+  "lockSha256": "902a6c7aece39dedd64508e8d29af3a7bba2cce9bcd8bde94c307f4f22a9baa1",
+  "datasetCount": 40,
+  "files": [
+    {
+      "path": "catalog.lock.json",
+      "sha256": "902a6c7aece39dedd64508e8d29af3a7bba2cce9bcd8bde94c307f4f22a9baa1",
+      "bytes": 13009
+    },
+    {
+      "path": "catalog.ddk.json",
+      "role": "catalog",
+      "sha256": "c7f1104efaa26b14215b45c5d12451ea4bd981ea9b787fa646ba6750d8d7b2c3",
+      "bytes": 374423
+    },
+    {
+      "path": "catalog.report.json",
+      "role": "report",
+      "sha256": "16de4d74441943820d75c230fc34b16195024b49fe2e6b7df52dceb025aa855b",
+      "bytes": 25471
+    }
+  ]
+}

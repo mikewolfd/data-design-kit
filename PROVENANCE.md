@@ -20,6 +20,8 @@ The catalog additions use independently authored commerce definitions, metadata,
 
 The root `LICENSE` contains the standard Apache License 2.0 text. The original public license text is not a project-specific implementation.
 
+`examples/hard-cases/` copies published metadata for 40 public datasets from three released packages and five OpenAlex records. It contains no dataset rows. Its [README](examples/hard-cases/README.md#where-the-metadata-came-from) lists each version, archive digest and licence, and separates copied facts from ours. The catalog in `viewer/fixtures/applications/hard-cases/` is generated from it.
+
 ## Requirements for future contributions
 
 New contributions must identify the public standard or independently written requirement that motivates behavior. Copied third-party material must have an identified source, version, permitted license, and required notices. A change of filename, package name, or license header is not independent authorship.
