@@ -16,6 +16,7 @@ import {
   getCachedParquetFooter,
   queryRemoteParquetShards,
   setCachedParquetFooter,
+  shardSession,
   type CachedParquetFooter,
 } from '../../src/server/hyparquet-shards';
 import { KEY_INDEX_EXT, datasetKeyIndexes, queryRemoteRows, type KeyIndex } from '../../src/server/key-index';
@@ -322,6 +323,25 @@ test('range timing caps long scans and marks failed requests', () => {
   assert.equal(timing.truncated, 12);
   assert.equal(timing.ranges.length, 32);
   assert.equal(timing.ranges[0].ok, false);
+});
+
+test('a reused index span serves its subranges and stays isolated from callers', async (t) => {
+  const opened = serve(t);
+  const index = { ...keyIndex('compact-index', ['key']), strongEtag: true };
+  const open = () => {
+    const session = shardSession(index, { deadline: Date.now() + 5_000 }, 10, 1000, 'index');
+    session.fileSize = index.byteSize;
+    return session;
+  };
+  const first = open();
+  const bytes = await first.readRange(20, 200);
+  const expected = bytes.slice(5, 10);
+  bytes.fill(0);
+  const second = open();
+  await second.readRange(0, 4); // Verify this response's strong ETag.
+  await second.readRange(20, 200);
+  assert.deepEqual(await second.readRange(25, 5), expected);
+  assert.equal(opened.length, 2);
 });
 
 test('repeated lookups revalidate the index and still read the one source page', async (t) => {

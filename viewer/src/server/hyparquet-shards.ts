@@ -907,6 +907,7 @@ abstract class RangeSession implements RangeReaderSession {
     private readonly budget?: SharedReadBudget,
   ) {}
 
+  protected cachedRange?(start: number, length: number): Uint8Array | undefined;
   protected abstract findSize(): Promise<number>;
   protected abstract fetchSpan(start: number, endExcl: number): Promise<Uint8Array>;
 
@@ -1016,7 +1017,9 @@ abstract class RangeSession implements RangeReaderSession {
         return sp.buf.subarray(start - sp.start, endExcl - sp.start);
       }
     }
-    const buf = await this.request(endExcl - start, () => this.fetchSpan(start, endExcl), start);
+    // A shared hit must also satisfy later subranges of this prefetch.
+    const buf = this.cachedRange?.(start, endExcl - start) ??
+      await this.request(endExcl - start, () => this.fetchSpan(start, endExcl), start);
     if (cache) this.spans.push({ start, endExcl: start + buf.byteLength, buf });
     return buf;
   }
@@ -1123,17 +1126,14 @@ class HttpRangeSession extends RangeSession {
     }
   }
 
-  override async readRange(start: number, length: number, cache = true): Promise<Uint8Array> {
-    if (this.verifiedIndex && length <= MAX_INDEX_RANGE_BYTES && !this.signal?.aborted && Date.now() < this.deadline) {
-      const key = this.verifiedIndex + start + ':' + length;
-      const hit = indexRanges.get(key);
-      if (hit) {
-        indexRanges.delete(key);
-        indexRanges.set(key, hit);
-        return hit.slice();
-      }
-    }
-    return super.readRange(start, length, cache);
+  protected override cachedRange(start: number, length: number): Uint8Array | undefined {
+    if (!this.verifiedIndex || length > MAX_INDEX_RANGE_BYTES || this.signal?.aborted || Date.now() >= this.deadline) return;
+    const key = this.verifiedIndex + start + ':' + length;
+    const hit = indexRanges.get(key);
+    if (!hit) return;
+    indexRanges.delete(key);
+    indexRanges.set(key, hit);
+    return hit.slice();
   }
 
   protected async fetchSpan(start: number, endExcl: number): Promise<Uint8Array> {

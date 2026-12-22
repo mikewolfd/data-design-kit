@@ -183,7 +183,7 @@ at the client.
 
 For pinned HTTP key indexes, each Worker can reuse up to 32 ranges of at most
 64 KiB each. Reuse requires a successful range response in the current read
-with the same strong ETag, URL, file size and catalog digest. Source rows still
+with the same strong ETag, URL, file size and index file digest. Source rows still
 come from the selected data file.
 
 ## Verification
