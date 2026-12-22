@@ -178,7 +178,7 @@ jobs:
         working-directory: viewer
         env:
           PLAYWRIGHT_AUTO_SERVER: '1'
-          DDK_VIEWER_APPLICATIONS: spicy-regs,congress
+          DDK_VIEWER_APPLICATIONS: spicy-regs,congress,hard-cases
         run: npx playwright test
       - name: Run Playwright browser suite (local native owners)
         working-directory: viewer
