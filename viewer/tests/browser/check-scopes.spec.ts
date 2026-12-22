@@ -55,7 +55,7 @@ for (const [name, viewport] of [
       for (const version of versions) {
         const checks = snapshot.catalog.checks.filter((check) => check.subject === version.id);
         await page.goto(
-          `/?${new URLSearchParams({
+          `/workbench?${new URLSearchParams({
             catalog: snapshot.id,
             dataset: version.dataset,
             version: version.id,

@@ -543,7 +543,7 @@ test('single-URL multi-collection search supports SpicyEntities single search, c
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
-    await page.goto(`${viewerUrl}/?catalog=spicyentities&dataset=organizations&tab=Search`);
+    await page.goto(`${viewerUrl}/workbench?catalog=spicyentities&dataset=organizations&tab=Search`);
 
     // 1) Verify Scope selector lists SpicyEntities datasets AND cross-catalog RRF option
     const scopeSelect = page.getByRole('combobox', { name: 'Scope', exact: true });
@@ -1019,7 +1019,7 @@ test('per-source searchCollection routes Scope switching, facets, record inspect
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
-    await page.goto(`${viewerUrl}/?catalog=spicyregs&dataset=state-comments&tab=Search`);
+    await page.goto(`${viewerUrl}/workbench?catalog=spicyregs&dataset=state-comments&tab=Search`);
 
     const scopeSelect = page.getByRole('combobox', { name: 'Scope', exact: true });
     await expect(scopeSelect).toHaveValue('state_comments');

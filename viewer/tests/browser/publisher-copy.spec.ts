@@ -10,7 +10,7 @@ async function snapshot(request: any, id: string) {
 test('Congress visitor introductions precede retained technical limits and the reader fixture stays explicit', async ({ page, request }) => {
   const source = await snapshot(request, 'congress');
   expect(source.capabilities.read).toBe(false);
-  await page.goto('/?catalog=congress&dataset=detail');
+  await page.goto('/workbench?catalog=congress&dataset=detail');
   await expect(page.getByRole('heading', { name: 'Document details', exact: true })).toBeVisible();
   const intro = page.locator('.dataset-heading .dataset-subtitle').first();
   await expect(intro).not.toContainText('Nullability basis:');
@@ -19,7 +19,7 @@ test('Congress visitor introductions precede retained technical limits and the r
   const technical = page.locator('.dataset-heading details').filter({ has: page.locator('summary', { hasText: 'Technical definition notes' }) });
   await technical.locator('summary').click();
   await expect(technical).toContainText('Nullability basis:');
-  await page.goto('/?catalog=congress&dataset=future-data');
+  await page.goto('/workbench?catalog=congress&dataset=future-data');
   await expect(page.getByText('Example dataset · not live archive data', { exact: true })).toBeVisible();
   await expect(page.locator('.dataset-heading')).toContainText('Synthetic reader example');
 });
@@ -33,7 +33,7 @@ test('SpicyRegs titles and record meanings display without implying connected ro
     ['current-etl-receipts', 'Data processing records'],
     ['current-court-dockets', 'Court dockets for Administrative Procedure Act cases — native output definition'],
   ]) {
-    await page.goto(`/?catalog=spicy-regs&dataset=${alias}`);
+    await page.goto(`/workbench?catalog=spicy-regs&dataset=${alias}`);
     await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Open records', exact: true })).toHaveCount(0);
   }
@@ -44,12 +44,12 @@ test('SpicyRegs titles and record meanings display without implying connected ro
 test('Commerce shows publisher check meanings and named source captures with exact evidence', async ({ page, request }) => {
   const source = await snapshot(request, 'commerce-native');
   const revenue = source.catalog.versions.find((v: any) => v.dataset === 'daily-revenue');
-  await page.goto(`/?catalog=commerce-native&dataset=daily-revenue&version=${encodeURIComponent(revenue.id)}&tab=Evidence`);
+  await page.goto(`/workbench?catalog=commerce-native&dataset=daily-revenue&version=${encodeURIComponent(revenue.id)}&tab=Evidence`);
   await expect(page.getByText('13 recorded; 13 passed; 0 failed; 0 unknown; 0 not run', { exact: true })).toBeVisible();
   await expect(page.locator('.evidence-row p', { hasText: 'Amounts are zero or greater.' })).toBeVisible();
   await expect(page.locator('.evidence-row strong', { hasText: 'title not supplied' })).toHaveCount(0);
   const orders = source.catalog.versions.find((v: any) => v.dataset === 'orders' && v.sources.length);
-  await page.goto(`/?catalog=commerce-native&dataset=orders&version=${encodeURIComponent(orders.id)}&tab=Evidence`);
+  await page.goto(`/workbench?catalog=commerce-native&dataset=orders&version=${encodeURIComponent(orders.id)}&tab=Evidence`);
   const selectedVersionSources = page.locator('.context-scope').filter({
     has: page.getByRole('heading', {
       name: 'Recorded source observations for this version',
@@ -90,7 +90,7 @@ test('relationship cards preserve disclosed assessments and unresolved reference
     );
     expect(relationship).toBeTruthy();
     await page.goto(
-      `/?${new URLSearchParams({ catalog: id, dataset: relationship.source.dataset, tab: 'Connections' })}`,
+      `/workbench?${new URLSearchParams({ catalog: id, dataset: relationship.source.dataset, tab: 'Connections' })}`,
     );
     const card = page.locator(`[data-relationship-id="${relationship.id}"]`);
     await expect(card).toBeVisible();
