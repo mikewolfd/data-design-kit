@@ -507,3 +507,24 @@ test('the text for an AI assistant names every column and can be copied', async 
   await use.getByRole('button', { name: 'AI assistant' }).click();
   await expect(use).toContainText('concentration');
 });
+
+test('bars on a phone are as long as their numbers say', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/ask?${observations}`);
+  /* The shared styles, drawn on a page that loads them. This server may take no plain questions. */
+  const lengths = await page.evaluate(() => {
+    const table = document.createElement('table');
+    table.className = 'table ask-table';
+    table.innerHTML = `<thead><tr><th>Name</th><th>Rows</th></tr></thead><tbody>${[80, 40, 20]
+      .map(
+        (share) =>
+          `<tr><td>A very long airport name that needs room</td><td><span class="ask-bar"><i style="width:${share}%"></i>1,234,567</span></td></tr>`,
+      )
+      .join('')}</tbody>`;
+    document.querySelector('main')!.append(table);
+    return [...table.querySelectorAll('i')].map((bar) => bar.getBoundingClientRect().width);
+  });
+  expect(lengths[0]).toBeGreaterThan(40);
+  expect(lengths[0]! / lengths[1]!).toBeCloseTo(2, 1);
+  expect(lengths[0]! / lengths[2]!).toBeCloseTo(4, 1);
+});
