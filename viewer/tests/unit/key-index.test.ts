@@ -14,14 +14,18 @@ import { CloudflareEdgeCatalogService, CloudflareR2ObjectStore } from '../../src
 import {
   clearParquetFooterCache,
   getCachedParquetFooter,
+  newReadTelemetry,
+  openShard,
   queryRemoteParquetShards,
   setCachedParquetFooter,
   shardSession,
   type CachedParquetFooter,
 } from '../../src/server/hyparquet-shards';
 import { KEY_INDEX_EXT, datasetKeyIndexes, queryRemoteRows, type KeyIndex } from '../../src/server/key-index';
+import { NodeLocalCatalogService } from '../../src/server/node-platform';
 import { resolveVersionInputCached } from '../../src/server/local-shard-pinning';
 import { reader, walkPages } from '../../src/server/parquet-window';
+import { access } from '../../src/server/registry';
 import { ViewerError } from '../../src/server/shared';
 
 // The generator writes the source rows as JSON as well as Parquet. Expected results come from
@@ -128,6 +132,10 @@ bad = bytearray(open(os.path.join(out, 'by-owner.parquet'), 'rb').read())
 footer = len(bad) - 8 - int.from_bytes(bad[-8:-4], 'little')
 bad[footer:footer + 40] = bytes([255]) * 40
 open(os.path.join(out, 'bad-footer.parquet'), 'wb').write(bad)
+# Index whose footer alone exceeds the 72 KiB initial index tail probe while its prefix stays <= 64 KiB.
+big_meta = {**dict(pq.read_table(os.path.join(out, 'by-owner.parquet')).schema.metadata), b'pad': b'p' * 34_000}
+pq.write_table(pq.read_table(os.path.join(out, 'by-owner.parquet')).replace_schema_metadata(big_meta),
+               os.path.join(out, 'huge-footer.parquet'))
 pq.write_table(pq.read_table(os.path.join(out, 'by-owner.parquet')).replace_schema_metadata({}),
                os.path.join(out, 'no-facts.parquet'))
 pq.write_table(pa.Table.from_pylist(rows, schema), os.path.join(out, 'single.parquet'), row_group_size=250)
@@ -325,23 +333,177 @@ test('range timing caps long scans and marks failed requests', () => {
   assert.equal(timing.ranges[0].ok, false);
 });
 
-test('a reused index span serves its subranges and stays isolated from callers', async (t) => {
+test('a reused index span serves its subranges only after verification, respects cache=false, and refreshes LRU', async (t) => {
   const opened = serve(t);
-  const index = { ...keyIndex('compact-index', ['key']), strongEtag: true };
-  const open = () => {
-    const session = shardSession(index, { deadline: Date.now() + 5_000 }, 10, 1000, 'index');
-    session.fileSize = index.byteSize;
+  const footerBytes = files.get('compact-index')!;
+  const flen = footerBytes.readUInt32LE(footerBytes.length - 8);
+  const footerSha256 = sha256(footerBytes.subarray(footerBytes.length - 8 - flen, footerBytes.length - 8));
+  const index = { ...keyIndex('compact-index', ['key']), footerSha256, strongEtag: true };
+  const open = (override: Partial<typeof index> = {}) => {
+    const shard = { ...index, ...override };
+    const session = shardSession(shard, { deadline: Date.now() + 5_000 }, 100, 100_000, 'index');
+    session.fileSize = shard.byteSize;
     return session;
   };
   const first = open();
   const bytes = await first.readRange(20, 200);
   const expected = bytes.slice(5, 10);
   bytes.fill(0);
-  const second = open();
-  await second.readRange(0, 4); // Verify this response's strong ETag.
-  await second.readRange(20, 200);
-  assert.deepEqual(await second.readRange(25, 5), expected);
+
+  // Unpromoted ranges must NOT be visible in isolate-global indexRanges.
+  const beforePromote = open();
+  await beforePromote.readRange(0, 4, false);
   assert.equal(opened.length, 2);
+  await beforePromote.readRange(20, 200, false);
+  assert.equal(opened.length, 3);
+
+  // After verification promotes ranges, cache=false reads still must not enter indexRanges.
+  first.promoteIndexRanges!();
+  await first.readRange(250, 200, false);
+  const afterPromote = open();
+  await afterPromote.readRange(0, 4, false); // Verify this response's strong ETag without caching.
+  await afterPromote.readRange(20, 200);
+  assert.deepEqual(await afterPromote.readRange(25, 5), expected);
+  assert.equal(opened.length, 5); // 3 earlier + 0..4 on afterPromote; 20..200 and 25..5 hit cache.
+  await afterPromote.readRange(250, 200, false);
+  assert.equal(opened.length, 6); // 250..200 was fetched with cache=false so it must miss.
+
+  // footerSha256 is part of the indexRanges cache key.
+  const otherPin = open({ footerSha256: 'f'.repeat(64) });
+  await otherPin.readRange(0, 4, false);
+  await otherPin.readRange(20, 200, false);
+  assert.equal(opened.length, 8);
+
+  // LRU refresh on overwrite keeps the refreshed entry alive past eviction of entry 1.
+  clearParquetFooterCache();
+  opened.length = 0;
+  const writer = open();
+  writer.promoteIndexRanges!();
+  for (let i = 0; i < 32; i++) await writer.readRange(i * 10, 8);
+  // A fresh session fetches 0..8 from origin before promoting, hitting storeIndexRange's overwrite path.
+  const rewriter = open();
+  await rewriter.readRange(0, 8);
+  rewriter.promoteIndexRanges!();
+  await rewriter.readRange(320, 8); // Insert 33rd entry; should evict offset 10, not offset 0.
+  const readerSession = open();
+  await readerSession.readRange(0, 4, false);
+  const beforeCheck = opened.length;
+  await readerSession.readRange(0, 8);
+  assert.equal(opened.length, beforeCheck, 'offset 0 must remain cached after LRU overwrite refresh');
+  await readerSession.readRange(10, 8);
+  assert.equal(opened.length, beforeCheck + 1, 'offset 10 must be evicted as oldest');
+});
+
+test('corrupt > 72 KiB footer prefix is not retained in indexRanges', async (t) => {
+  const real = files.get('huge-footer')!;
+  const footerLen = real.readUInt32LE(real.length - 8);
+  assert.ok(footerLen > 72 * 1024, `expected footer > 72 KiB, got ${footerLen}`);
+  const footerStart = real.length - 8 - footerLen;
+  const prefixLen = footerLen + 8 - 72 * 1024;
+  assert.ok(prefixLen > 0 && prefixLen <= 64 * 1024, `unexpected prefixLen ${prefixLen}`);
+  const footerSha256 = sha256(real.subarray(footerStart, real.length - 8));
+
+  const corrupt = Buffer.from(real);
+  corrupt[footerStart] ^= 0xff;
+  let serveCorrupt = true;
+  const opened: Array<{ name: string; start: number }> = [];
+  clearParquetFooterCache();
+  t.mock.method(globalThis, 'fetch', async (input: string | URL, init: RequestInit = {}) => {
+    const name = new URL(String(input)).pathname.slice(1);
+    const [, start, end] = /^bytes=(\d+)-(\d+)$/.exec(new Headers(init.headers).get('range')!)!.map(Number);
+    opened.push({ name, start: start! });
+    const src = serveCorrupt ? corrupt : real;
+    return new Response(src.subarray(start, end! + 1) as unknown as BodyInit, {
+      status: 206,
+      headers: { etag: '"v1"', 'content-range': `bytes ${start}-${end}/${src.length}` },
+    });
+  });
+
+  const shard = {
+    url: `${BASE}/huge-footer`,
+    byteSize: real.length,
+    sha256: sha256(real),
+    footerSha256,
+    strongEtag: true,
+  };
+  const badSession = shardSession(shard, { deadline: Date.now() + 5_000 }, 10, 512 * 1024, 'index');
+  await assert.rejects(openShard(badSession, shard, newReadTelemetry()), { code: 'integrity_mismatch' });
+
+  // Switch origin to valid bytes: a second session must NOT receive the corrupt footer prefix from indexRanges.
+  serveCorrupt = false;
+  opened.length = 0;
+  const goodSession = shardSession(shard, { deadline: Date.now() + 5_000 }, 10, 512 * 1024, 'index');
+  const { footer } = await openShard(goodSession, shard, newReadTelemetry());
+  assert.equal(footer.footerSha256, footerSha256);
+  assert.ok(opened.some((req) => req.start === footerStart), 'prefix must be refetched from origin, not served from indexRanges');
+});
+
+test('unsealed > 64 KiB index skips eager source fetch and records a clean trace', async (t) => {
+  const opened = serve(t);
+  const large = files.get('large-by-owner')!;
+  assert.ok(large.length > 65536);
+  const single = files.get('single')!;
+  const trace = new ReadTrace();
+  const result = await queryRemoteRows({
+    shards: [{ url: `${BASE}/single`, sha256: sha256(single), byteSize: single.length, rowCount: rows.length }],
+    keyIndexes: [keyIndex('large-by-owner', ['owner'])],
+    filters: [{ column: 'owner', op: 'eq', value: 'ten' }],
+    limit: 20,
+    timeoutMs: 5_000,
+    trace,
+  });
+  assert.equal(result.telemetry.accessPath, 'scan');
+  assert.equal(result.telemetry.keyIndex?.rangeRequests, 0);
+  assert.match(result.telemetry.keyIndex?.notUsed ?? '', /footerSha256/);
+  assert.equal(opened.filter((name) => name === 'large-by-owner').length, 0);
+  const headers = new Headers();
+  trace.write(headers);
+  const { ranges } = JSON.parse(headers.get('X-DDK-Range-Timing')!);
+  assert.equal(ranges.filter((r: any) => r.role === 'index').length, 0);
+  assert.equal(ranges.filter((r: any) => r.role === 'source' && r.ok === false).length, 0);
+  assert.equal(
+    ranges.filter((r: any) => r.role === 'source' && r.length === 64 * 1024).length,
+    1,
+    `expected exactly 1 source tail fetch, got ${JSON.stringify(ranges)}`,
+  );
+});
+
+test('HEAD failures record ok: false in RangeTrace', async (t) => {
+  for (const response of [
+    () => new Response(null, { status: 404 }),
+    () => new Response(null, { status: 302, headers: { location: 'https://other.example/x' } }),
+    () => new Response(null, { status: 200, headers: { etag: 'W/"weak"', 'content-length': '128' } }),
+    () => new Response(null, { status: 200, headers: { etag: '"v1"' } }),
+  ]) {
+    t.mock.method(globalThis, 'fetch', async () => response());
+    const trace = new ReadTrace();
+    const session = shardSession(
+      { url: `${BASE}/unknown-size`, strongEtag: true },
+      { deadline: Date.now() + 5_000, trace },
+      4,
+      1024,
+      'source',
+    );
+    await assert.rejects(session.initTail());
+    const headers = new Headers();
+    trace.write(headers);
+    const { ranges } = JSON.parse(headers.get('X-DDK-Range-Timing')!);
+    assert.equal(ranges.length, 1);
+    assert.equal(ranges[0].ok, false);
+    t.mock.restoreAll();
+  }
+});
+
+test('NodeLocalCatalogService.read forwards trace and options to access.read', async (t) => {
+  const trace = new ReadTrace();
+  let seenOptions: unknown;
+  t.mock.method(access, 'read', async (_body: unknown, options?: unknown) => {
+    seenOptions = options;
+    return { ok: true };
+  });
+  const service = new NodeLocalCatalogService();
+  await service.read({ catalogId: 'watershed' }, { trace });
+  assert.equal((seenOptions as { trace?: ReadTrace } | undefined)?.trace, trace);
 });
 
 function compactIndex() {

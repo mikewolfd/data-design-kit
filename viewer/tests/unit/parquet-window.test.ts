@@ -435,3 +435,55 @@ test('truncated V1 level section header (< 4 bytes) is rejected cleanly', async 
   const { window } = fixture([truncated], { flat: true, rows: 1 });
   await assert.rejects(window(0, 1), { code: 'remote_incomplete', message: 'Parquet level section is truncated.', status: 409 });
 });
+
+test('an unindexed single-page PLAIN chunk with an unused dictionary skips the dictionary read', async () => {
+  const dictionary = pageBytes(2, 4, i32(999), [0x4c, 0x15, 2, 0x15, 0]);
+  const plain = flatPage(1, 2, 0, Buffer.from([4, 1]), i32(10, 20));
+  const data = Buffer.concat([Buffer.from('PAR1'), dictionary, plain]);
+  const dataStart = 4 + dictionary.length;
+  const group: FileMetaData['row_groups'][number] = {
+    num_rows: 2n,
+    total_byte_size: BigInt(data.length - 4),
+    columns: [{
+      file_offset: 4n,
+      meta_data: {
+        path_in_schema: ['value'],
+        type: 'INT32',
+        codec: 'UNCOMPRESSED',
+        encodings: ['PLAIN', 'RLE'],
+        encoding_stats: [
+          { page_type: 'DICTIONARY_PAGE', encoding: 'PLAIN', count: 1 },
+          { page_type: 'DATA_PAGE', encoding: 'PLAIN', count: 1 },
+        ],
+        dictionary_page_offset: 4n,
+        data_page_offset: BigInt(dataStart),
+        num_values: 2n,
+        total_compressed_size: BigInt(data.length - 4),
+        total_uncompressed_size: BigInt(data.length - 4),
+      },
+    }],
+  };
+  const metadata: FileMetaData = {
+    version: 2,
+    num_rows: 2n,
+    row_groups: [group],
+    metadata_length: 0,
+    schema: flatSchema,
+  };
+  const ranges: [number, number][] = [];
+  const rows = await readParquetWindow(
+    async (start, length) => {
+      ranges.push([start, start + length]);
+      return data.subarray(start, start + length);
+    },
+    group,
+    parquetSchema(metadata),
+    ['value'],
+    0,
+    2,
+    {},
+    new ParquetWindowBudget({ pagesScanned: 0, uncompressedPageBytes: 0 }),
+  );
+  assert.deepEqual(rows, [{ value: 10 }, { value: 20 }]);
+  assert.deepEqual(ranges, [[dataStart, data.length]]);
+});

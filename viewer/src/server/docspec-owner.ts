@@ -742,6 +742,7 @@ export async function createDocSpecCatalogOwner(
           pointLookup,
           deadline,
           signal,
+          trace,
         }) {
           if (signal.aborted)
             throw signal.reason ?? new ViewerError('owner_deadline', 'Cancelled.', 408);
@@ -866,6 +867,7 @@ export async function createDocSpecCatalogOwner(
                 pointLookup,
                 timeoutMs: deadline - Date.now(),
                 signal,
+                ...(trace ? { trace } : {}),
                 allowInsecureHttp: config.allowInsecureRemoteHttp,
               });
               return {

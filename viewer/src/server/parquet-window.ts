@@ -88,13 +88,12 @@ export function singlePageRange(column: ColumnChunk) {
 }
 
 function pageRange(column: ColumnChunk) {
+  const span = singlePageRange(column);
+  if (span) return [{ startByte: span.start, endByte: span.end }];
+  if (column.offset_index_offset && column.offset_index_length) return [];
   const meta = column.meta_data!;
   const startByte = Number(meta.dictionary_page_offset || meta.data_page_offset);
   const endByte = startByte + Number(meta.total_compressed_size);
-  if (column.offset_index_offset && column.offset_index_length) {
-    const span = singlePageRange(column);
-    return span ? [{ startByte: span.start, endByte: span.end }] : [];
-  }
   return Number.isSafeInteger(startByte) && startByte >= 0 && Number.isSafeInteger(endByte) &&
     endByte > startByte && endByte - startByte <= SMALL_PAGE_RANGE ? [{ startByte, endByte }] : [];
 }
