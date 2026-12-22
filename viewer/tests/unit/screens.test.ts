@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { ReadResult } from '../../src/domain/types';
-import { atlasOf, sharedThings, type CompactCatalog, type Entry } from '../../src/lib/screens/compact';
+import { atlasOf, fromElsewhere, sharedThings, type CompactCatalog, type Entry } from '../../src/lib/screens/compact';
 import { datasetHref, oldLinkTarget, placeOf } from '../../src/lib/screens/links';
 import { columnsOf, dayWords, sizeWords, thingOf } from '../../src/lib/screens/names';
 import { readRows } from '../../src/lib/screens/read';
-import { blankWords, cellText, filtersOf, frontOf, pictureOf, valueText, type Row, type RowColumn } from '../../src/lib/screens/rows';
+import { blankWords, cell, cellText, filtersOf, frontOf, pictureOf, valueText, type Row, type RowColumn } from '../../src/lib/screens/rows';
 import { parseViewerTheme, themeStyles, workbenchStyles } from '../../src/lib/theme';
 
 const old = (query: string) => oldLinkTarget(new URLSearchParams(query));
@@ -28,6 +28,17 @@ test('links shared before the new screens lead to the screen that took their pla
 test('a dataset name with a slash or space survives its address', () => {
   assert.deepEqual(placeOf('cat/folder/name'), { catalog: 'cat', dataset: 'folder/name' });
   assert.equal(datasetHref('cat/a b&c'), '/dataset?catalog=cat&dataset=a+b%26c');
+});
+
+test('a link to another publisher names that publisher, and a link within one does not', () => {
+  const entry = (publisher: string) => ({ publisher }) as Entry;
+  assert.equal(fromElsewhere(entry('River office'), entry('Lake office')), 'from Lake office');
+  assert.equal(fromElsewhere(entry('River office'), entry('River office')), '');
+});
+
+test('reading one cell never lists every column, so wide rows stay fast', () => {
+  const row = new Proxy({ state: 'Open' }, { ownKeys: () => { throw new Error('listed every column'); } });
+  assert.equal(cell(row as unknown as Row, 'state'), 'Open');
 });
 
 test('names are said in words and nested columns can be found', () => {

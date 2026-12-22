@@ -16,6 +16,8 @@ export type Entry = {
   /** Kept in the catalog without being part of any product, such as an earlier layout. */
   kept: boolean;
 };
+/** Says who publishes a linked dataset, when that is not the publisher the reader is already with. */
+export const fromElsewhere = (here: Entry, other: Entry): string => (other.publisher === here.publisher ? '' : `from ${other.publisher}`);
 export type StatedJoin = {
   from: string;
   to: string;
