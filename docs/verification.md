@@ -4,11 +4,12 @@ Checks that were actually run, newest first. Each result covers only the source,
 
 ## December 22, 2026 information architecture checks
 
-Adds `viewer/tests/browser/information-architecture.spec.ts` for rules I8 to I10, I12, I14, I17, I19, I23, I24 and I29, and turns on the hard-case catalog in the continuous integration browser run, so its tests stop being skipped. Based on `0f4a2aa`, with Node 22 and Chromium on Linux.
+Adds `viewer/tests/browser/information-architecture.spec.ts` for rules I8 to I10, I12, I14, I17, I19, I23, I24, I26 and I29, and turns on the hard-case catalog in the continuous integration browser run, so its tests stop being skipped. Written on `0f4a2aa` and rerun on `17c09f0`, with Node 22 and Chromium on Linux.
 
 | Check | Result |
 | --- | --- |
 | `information-architecture.spec.ts` and `screens.spec.ts` with the hard cases on | 32 passed |
+| After merging #48's later changes: `information-architecture.spec.ts`, with I26 added | 10 passed |
 | Three deliberate breaks: a third menu item, a link that drops the version, an unlabelled list in the map | Each failed its own test |
 | Rest of the browser suite | `not_run` here; continuous integration runs it |
 
