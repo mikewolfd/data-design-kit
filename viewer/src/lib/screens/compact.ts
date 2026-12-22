@@ -1,0 +1,189 @@
+/** The little that home, search and connections need from a catalog, so a phone never downloads the whole thing. */
+import type { CatalogSnapshot, FieldPath } from '../../domain/types';
+import { datasetIntroduction, datasetRecordAccess } from '../content';
+import { columnsOf, firstSentence, plainTitle, thingOf } from './names';
+import { keyOf } from './links';
+
+export type Entry = {
+  id: string;
+  publisher: string;
+  title: string;
+  row?: string;
+  columns: string[];
+  joins: number;
+  /** Rows can be opened on this site. */
+  rows: boolean;
+  /** Kept in the catalog without being part of any product, such as an earlier layout. */
+  kept: boolean;
+};
+export type StatedJoin = {
+  from: string;
+  to: string;
+  fromColumns: string[];
+  toColumns: string[];
+  thing: string;
+  /** Publisher's measured share of rows that match, when it gave one. */
+  measured?: string;
+};
+/** A link into another catalog, resolved once that catalog is known. */
+export type OutsideJoin = Omit<StatedJoin, 'to' | 'thing'> & { catalogId?: string; registration?: string; dataset: string };
+export type CompactCatalog = {
+  id: string;
+  catalogId: string;
+  title: string;
+  example: boolean;
+  searchable: boolean;
+  entries: Entry[];
+  joins: StatedJoin[];
+  outside: OutsideJoin[];
+  builtFrom: [string, string[]][];
+};
+
+const dotted = (paths: FieldPath[]) =>
+  paths.map((path) => path.flatMap((step) => ('field' in step ? [step.field] : [])).join('.'));
+
+function measuredShare(metrics: CatalogSnapshot['catalog']['relationships'][number]['joinMetrics']): string | undefined {
+  if (!metrics) return undefined;
+  const floor = typeof metrics.floorPct === 'object' ? metrics.floorPct.$number : metrics.floorPct;
+  if (metrics.matchedRows !== undefined && metrics.totalSourceRows)
+    return `${metrics.matchedRows.toLocaleString('en-US')} of ${metrics.totalSourceRows.toLocaleString('en-US')} rows matched when the publisher measured it`;
+  return floor === undefined ? undefined : `The publisher expects at least ${floor}% of rows to match`;
+}
+
+type Federated = {
+  id: string;
+  source: { dataset: string; paths: FieldPath[] };
+  target: { dataset: string; paths: FieldPath[]; pin: { id: string; registration: string } };
+};
+
+/** `federated` holds the operator's reviewed links that start in this catalog. */
+export function compactCatalog(snapshot: CatalogSnapshot, federated: readonly Federated[] = []): CompactCatalog {
+  const { catalog } = snapshot;
+  const offered = new Set(catalog.products.flatMap((product) => product.ports.map((port) => port.dataset)));
+  const aliases = new Map(catalog.datasets.flatMap((item) => [[item.alias, item.alias], [item.id, item.alias]]));
+  const titles = new Map(catalog.datasets.map((item) => [item.alias, plainTitle(snapshot, item).title]));
+  const joins: StatedJoin[] = [];
+  const outside: OutsideJoin[] = [];
+  const claimed = new Set(federated.map((link) => link.id));
+  for (const link of catalog.relationships) {
+    const from = aliases.get(link.source.dataset);
+    if (!from || !link.target.dataset || !link.target.paths) continue;
+    const measured = measuredShare(link.joinMetrics);
+    const shared = {
+      from: keyOf(snapshot.id, from), fromColumns: dotted(link.source.paths), toColumns: dotted(link.target.paths),
+      ...(measured ? { measured } : {}),
+    };
+    if (link.target.catalog) {
+      const pin = catalog.imports?.[link.target.catalog];
+      if (pin && !claimed.has(link.id)) outside.push({ ...shared, catalogId: pin.id, dataset: link.target.dataset });
+      continue;
+    }
+    const to = aliases.get(link.target.dataset);
+    if (!to || to === from) continue;
+    joins.push({ ...shared, to: keyOf(snapshot.id, to), thing: thingOf(shared.fromColumns, shared.toColumns, titles.get(to)!) });
+  }
+  for (const link of federated) {
+    const from = aliases.get(link.source.dataset);
+    if (from)
+      outside.push({
+        from: keyOf(snapshot.id, from), fromColumns: dotted(link.source.paths), toColumns: dotted(link.target.paths),
+        registration: link.target.pin.registration, catalogId: link.target.pin.id, dataset: link.target.dataset,
+      });
+  }
+  const builtFrom = new Map<string, Set<string>>();
+  const built = (output: string, inputs: string[]) => {
+    const to = aliases.get(output);
+    if (!to) return;
+    const list = builtFrom.get(to) ?? new Set<string>();
+    for (const input of inputs) { const from = aliases.get(input); if (from && from !== to) list.add(from); }
+    if (list.size) builtFrom.set(to, list);
+  };
+  for (const product of catalog.products) {
+    const inputs = product.ports.filter((port) => port.direction === 'input').map((port) => port.dataset);
+    for (const port of product.ports) if (port.direction === 'output') built(port.dataset, inputs);
+  }
+  for (const production of catalog.productions) for (const output of production.outputs) built(output, production.inputs);
+  return {
+    id: snapshot.id,
+    catalogId: catalog.id,
+    title: snapshot.title,
+    example: snapshot.mode === 'fixture' || Boolean(snapshot.exampleData),
+    searchable: snapshot.capabilities.search === true,
+    entries: catalog.datasets.map((dataset) => {
+      const intro = datasetIntroduction(snapshot, dataset);
+      const row = firstSentence(intro.rowMeaning ?? '') || firstSentence(intro.purpose ?? '');
+      return {
+        id: keyOf(snapshot.id, dataset.alias),
+        publisher: snapshot.title,
+        title: titles.get(dataset.alias)!,
+        ...(row ? { row } : {}),
+        columns: columnsOf(snapshot.definitions?.[dataset.alias]?.properties).map((column) => column.name),
+        joins: 0,
+        rows: datasetRecordAccess(snapshot, dataset).state === 'available',
+        kept: offered.size > 0 && !offered.has(dataset.alias),
+      };
+    }),
+    joins,
+    outside,
+    builtFrom: [...builtFrom].map(([to, from]) => [keyOf(snapshot.id, to), [...from].map((alias) => keyOf(snapshot.id, alias))]),
+  };
+}
+
+export type Silent = { id: string; title: string };
+/** Every catalog that answered, joined up, plus the ones that did not. */
+export type Atlas = {
+  catalogs: CompactCatalog[];
+  silent: Silent[];
+  entries: Map<string, Entry>;
+  joins: StatedJoin[];
+  builtFrom: Map<string, string[]>;
+};
+
+export function atlasOf(catalogs: CompactCatalog[], silent: Silent[] = []): Atlas {
+  const entries = new Map<string, Entry>(catalogs.flatMap((catalog) => catalog.entries.map((entry) => [entry.id, { ...entry }] as const)));
+  const joins = catalogs.flatMap((catalog) => catalog.joins);
+  for (const catalog of catalogs)
+    for (const link of catalog.outside) {
+      const home = catalogs.find((item) => (link.registration ? item.id === link.registration : true) && item.catalogId === link.catalogId);
+      const to = home && (entries.has(keyOf(home.id, link.dataset)) ? keyOf(home.id, link.dataset) : undefined);
+      if (!to || !entries.has(link.from)) continue;
+      const { catalogId: _catalogId, registration: _registration, dataset: _dataset, ...join } = link;
+      joins.push({ ...join, to, thing: thingOf(link.fromColumns, link.toColumns, entries.get(to)!.title) });
+    }
+  const near = new Map<string, Set<string>>();
+  for (const { from, to } of joins)
+    for (const [one, other] of [[from, to], [to, from]] as const) near.set(one, (near.get(one) ?? new Set()).add(other));
+  for (const entry of entries.values()) entry.joins = near.get(entry.id)?.size ?? 0;
+  return { catalogs, silent, entries, joins, builtFrom: new Map(catalogs.flatMap((catalog) => catalog.builtFrom)) };
+}
+
+export type Thing = { name: string; whose: string; datasets: string[] };
+
+/** Shared things and the datasets that carry each, most carried first. Lists two publishers link count as one thing. */
+export function sharedThings(atlas: Atlas): Thing[] {
+  const hubOf = (id: string, columns: string[]) => `${id}|${columns.join()}`;
+  const catalogOf = (id: string) => id.slice(0, id.indexOf('/'));
+  const root = new Map<string, string>();
+  const top = (item: string, seen = new Set<string>()): string => {
+    const next = root.get(item);
+    return next && next !== item && !seen.has(next) ? top(next, seen.add(item)) : item;
+  };
+  const groups = new Map<string, { name: string; list: string; ids: Set<string> }>();
+  for (const join of atlas.joins) {
+    const hub = hubOf(join.to, join.toColumns);
+    const group = groups.get(hub) ?? { name: join.thing, list: join.to, ids: new Set([join.to]) };
+    group.ids.add(join.from);
+    groups.set(hub, group);
+    if (catalogOf(join.from) !== catalogOf(join.to)) root.set(hubOf(join.from, join.fromColumns), hub);
+  }
+  const merged = new Map<string, { name: string; list: string; ids: Set<string> }>();
+  for (const [hub, group] of groups) {
+    const at = top(hub);
+    const into = merged.get(at) ?? { ...(groups.get(at) ?? group), ids: new Set<string>() };
+    group.ids.forEach((id) => into.ids.add(id));
+    merged.set(at, into);
+  }
+  return [...merged.values()]
+    .map(({ name, list, ids }) => ({ name, whose: atlas.entries.get(list)?.title ?? '', datasets: [...ids].filter((id) => atlas.entries.has(id)) }))
+    .sort((a, b) => b.datasets.length - a.datasets.length || a.name.localeCompare(b.name));
+}
