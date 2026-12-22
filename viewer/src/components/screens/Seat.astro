@@ -1,0 +1,24 @@
+---
+/* Where a dataset sits. It reads every catalog, so the page above it never waits. */
+import { loadAtlas } from '../../server/screens';
+import { screenHref, type Place } from '../../lib/screens/links';
+import Map from './Map.astro';
+interface Props { id: string; place: Place; lead?: boolean }
+const { id, place, lead } = Astro.props;
+const atlas = await loadAtlas(Astro.locals);
+const linked = atlas.entries.get(id)?.joins ?? 0;
+const made = atlas.builtFrom.get(id)?.length ?? 0;
+const silent = atlas.silent.map(({ title }) => title).join(' and ');
+---
+<section class={lead ? 'wrap picture' : 'wrap section'}>
+  {linked + made > 0 ? <>
+    {lead
+      ? <div class="picture-says"><h2 class="lead" style="font-family:var(--sans);letter-spacing:0;max-width:none">{linked > 0 ? <>Joins straight to <b class="yes">{linked} other {linked === 1 ? 'dataset' : 'datasets'}</b></> : <>Built from <b class="yes">{made} {made === 1 ? 'dataset' : 'datasets'}</b></>}</h2><a class="link" href={screenHref('connections', place)}>See every connection</a></div>
+      : <div class="head"><h2>Where it sits</h2><a class="link" href={screenHref('connections', place)}>See every connection</a></div>}
+    <Map atlas={atlas} id={id} />
+  </> : <>
+    <div class="head"><h2>What it connects to</h2></div>
+    <p class="read">{silent ? 'We found no stated link so far.' : 'No publisher here has linked this data to any other. That does not mean no link exists.'}</p>
+  </>}
+  {silent && <p class="read" style="margin-top:12px">{silent} did not answer, so links to {atlas.silent.length === 1 ? 'its' : 'their'} data may be missing.</p>}
+</section>
