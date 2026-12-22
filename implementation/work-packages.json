@@ -428,14 +428,14 @@
     "applicableConformanceCases": 137,
     "requiredCaseProfilePairs": 154,
     "portableAcceptance": {
-      "record": "/Users/mikewolfd/Work/artifacts/ddk-release-validation-20261106/release-acceptance.json",
+      "record": "/Users/anonymous/Work/artifacts/ddk-release-validation-20261106/release-acceptance.json",
       "filesVerified": 4139,
       "originalEvidenceTreeAccesses": 0,
       "qualificationReportIdentical": true,
       "freshConnectedCasesPassed": 4,
       "fullDependencyVersionsReproduced": 14,
       "nativeDependencyVersionsReproduced": 91,
-      "archive": "/Users/mikewolfd/Work/artifacts/ddk-0.1.0.dev2-macos-arm64.tar.gz",
+      "archive": "/Users/anonymous/Work/artifacts/ddk-0.1.0.dev2-macos-arm64.tar.gz",
       "archiveSha256": "ff801a1892c5e3f90787e52a26c1d5b322f65bcc2be3e04bc6752cf7a2bcf628",
       "archiveFilesVerified": 4140
     },

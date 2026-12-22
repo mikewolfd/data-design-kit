@@ -13,8 +13,8 @@ tags: [ddk, public-serving]
 
 Round 8 review receipts
 
-- /Users/mikewolfd/Work/congressional-tech/.cache/archive-release/reviews/wave12-data-design-kit-sol-r8.md
-- /Users/mikewolfd/Work/congressional-tech/.cache/archive-release/reviews/wave12-data-design-kit-astra-r8.md
+- /Users/anonymous/Work/congressional-tech/.cache/archive-release/reviews/wave12-data-design-kit-sol-r8.md
+- /Users/anonymous/Work/congressional-tech/.cache/archive-release/reviews/wave12-data-design-kit-astra-r8.md
 
 Deferred items
 
