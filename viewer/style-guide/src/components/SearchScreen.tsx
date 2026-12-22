@@ -2,11 +2,14 @@ import { useCallback, useEffect, useState } from 'react';
 import type { CatalogFile, Entry } from '../data/types';
 import { search, words, type Match } from '../data/search';
 import { count } from '../data/words';
+import { billIn } from '../data/bills';
 import { Looked, type Look } from './Looked';
 import { SearchBox } from './SearchBox';
 
 export type Place = { publisher: string; file: string; datasets: number; fallback?: string };
-type Props = { places: Place[]; start: string; links: Record<string, string>; fixed?: boolean };
+type Rows = { dataset: string; href: string; file: string; note: string };
+type RowHit = { text: string; says: string; href: string };
+type Props = { rows?: Rows; places: Place[]; start: string; links: Record<string, string>; fixed?: boolean };
 const page = 10;
 
 function Marked({ text, query }: { text: string; query: string }) {
@@ -48,8 +51,21 @@ function Answer({ match, query, href, others }: { match: Match; query: string; h
   );
 }
 
+/** Rows that mention the words, kept apart from datasets that are about them. */
+function Inside({ rows, hits, query, bill }: { rows: Rows; hits: RowHit[]; query: string; bill: string | undefined }) {
+  const [all, setAll] = useState(false);
+  return (
+    <section style={{ marginTop: 32 }}>
+      <div className="head"><h2 style={{ fontSize: 'var(--size-record)' }}>{count(hits.length, 'row')} in <a href={rows.href}>{rows.dataset}</a></h2>{bill && <a className="link strong" href={`follow.html?bill=${encodeURIComponent(bill)}`}>Follow {bill}</a>}</div>
+      <ul className="rules begin">{hits.slice(0, all ? hits.length : 5).map((hit) => <li key={hit.href}><a href={hit.href}><b>{bill ? hit.text : <Marked text={hit.text} query={query} />}</b></a><br /><span className="quiet">{hit.says}</span></li>)}</ul>
+      {hits.length > 5 && !all && <button type="button" className="link strong" onClick={() => setAll(true)}>Show all {hits.length}</button>}
+    </section>
+  );
+}
+
 /** Finished with nothing, and not finished, are two different answers. They never share a heading, a line or a button. */
-export function SearchScreen({ places, start, links, fixed = false }: Props) {
+export function SearchScreen({ places, start, links, rows, fixed = false }: Props) {
+  const [lines, setLines] = useState<RowHit[] | 'failed'>([]);
   const [query, setQuery] = useState(start);
   const [shown, setShown] = useState(page);
   const [found, setFound] = useState<Record<string, Entry[] | 'failed'>>({});
@@ -72,6 +88,14 @@ export function SearchScreen({ places, start, links, fixed = false }: Props) {
     if (typed) setQuery(typed);
   }, [ask, fixed, places]);
 
+  useEffect(() => {
+    if (!rows) return;
+    fetch(rows.file, { signal: AbortSignal.timeout(10_000) }).then((answer) => (answer.ok ? answer.json() : Promise.reject(new Error('no rows')))).then((all: RowHit[]) => setLines(all), () => setLines('failed'));
+  }, [rows]);
+  const wanted = words(query);
+  const named = billIn(query);
+  const inside = lines === 'failed' || !wanted.length ? [] : lines.filter((line) => { const text = `${line.text} ${line.says}`.toLowerCase(); return named ? named.bill !== undefined && line.text.startsWith(`${named.bill},`) : wanted.every((word) => text.includes(word)); });
+
   const looks: Look[] = places.map((place) => {
     const answer = found[place.publisher];
     return { publisher: place.publisher, datasets: place.datasets, state: answer === undefined ? 'looking' : answer === 'failed' ? 'failed' : 'done' };
@@ -93,6 +117,8 @@ export function SearchScreen({ places, start, links, fixed = false }: Props) {
         {looking ? <h1 className="long">Looking for “{query}”</h1>
           : matches.length > 0 ? <h1 className="long">{count(matches.length, 'dataset')} for “{query}”{missing.length > 0 && ' so far'}</h1>
             : missing.length > 0 ? <h1 className="long">We couldn’t finish looking for “{query}”</h1>
+              : named?.bill ? <h1 className="long">{named.bill} is a bill, not a dataset</h1>
+              : inside.length ? <h1 className="long">No dataset is about “{query}”, but {count(inside.length, 'row')} {inside.length === 1 ? 'mentions' : 'mention'} it</h1>
               : query ? <h1 className="long">No dataset matches “{query}”</h1> : <h1 className="long">What are you looking for?</h1>}
       </div>
 
@@ -102,12 +128,13 @@ export function SearchScreen({ places, start, links, fixed = false }: Props) {
           <div className="actions"><button type="button" className="main" onClick={retry}>Try {names} again</button></div>
         </div>
       )}
-      {!looking && missing.length === 0 && matches.length === 0 && query && (
+      {!looking && missing.length === 0 && matches.length === 0 && query && !inside.length && (
         <div className="outcome" style={{ borderTop: 0, paddingTop: 12 }}>
           <p>We read the title, row meaning and column names of all {total} datasets. {near.length > 0 ? 'Fewer words find more:' : 'Try a broader word, or start from something the data would mention, such as a bill or an agency.'}</p>
           {near.length > 0 && <div className="actions">{near.map((item) => <button key={item.word} type="button" className="link strong" onClick={() => setQuery(item.word)}>{item.word} ({item.n})</button>)}</div>}
         </div>
       )}
+      {rows && !looking && query && inside.length > 0 && !matches.length && <Inside rows={rows} hits={inside} query={query} bill={named?.bill} />}
       {matches.length > 0 && (
         <>
           <ol style={{ borderTop: 'var(--line-begin)', marginTop: 16 }}>
@@ -116,6 +143,8 @@ export function SearchScreen({ places, start, links, fixed = false }: Props) {
           {matches.length > shown && <button type="button" className="link strong" style={{ marginTop: 12 }} onClick={() => setShown(shown + page)}>Show {Math.min(page, matches.length - shown)} more</button>}
         </>
       )}
+      {rows && !looking && query && inside.length > 0 && matches.length > 0 && <Inside rows={rows} hits={inside} query={query} bill={named?.bill} />}
+      {rows && !looking && query && <p className="quiet read" style={{ marginTop: 24 }}>{lines === 'failed' ? <>We couldn’t look inside {rows.dataset}, so a row there may still mention this.</> : <>{rows.note}</>}</p>}
     </>
   );
 }

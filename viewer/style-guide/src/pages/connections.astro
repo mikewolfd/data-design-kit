@@ -1,11 +1,12 @@
 ---
 import Page from '../layouts/Page.astro';
 import Web from '../components/Web.astro';
-import Things from '../components/Things.astro';
+import VotesNav from '../components/VotesNav.astro';
+import { Both } from '../components/Both';
 import { TrailFinder } from '../components/TrailFinder';
 import { datasets, joins } from '../data/catalogs';
 import { reach } from '../data/graph';
-import { links, nameOf } from '../data/screens';
+import { links, nameOf, sharedThings } from '../data/screens';
 const id = 'spicy-regs/current-roll-call-votes';
 const near = reach(joins, id);
 const names = datasets.map((item) => nameOf(item.id)).sort((a, b) => a.title.localeCompare(b.title));
@@ -13,6 +14,7 @@ const slim = joins.map(({ from, to, fromColumns, toColumns }) => ({ from, to, fr
 const oneStep = [...near.values()].filter((steps) => steps === 1).length;
 ---
 <Page title="How roll-call votes connect" here="connections" says="Connections page of a public data catalog. Shows what one dataset shares with others, such as the same bill or the same vote, and finds the steps between any two datasets.">
+  <VotesNav here="Connections" />
   <section class="wrap" style="padding-top:clamp(24px,3vw,40px)">
     <h1 class="long" style="max-width:24ch;font-size:var(--size-title)">Votes lead to bills, members and committees</h1>
     <p class="lead" style="margin:16px 0 clamp(28px,4vw,56px);max-width:52ch">{oneStep} datasets join straight to House and Senate roll-call votes. {near.size} can be reached by following the links onward.</p>
@@ -22,9 +24,9 @@ const oneStep = [...near.values()].filter((steps) => steps === 1).length;
     <div class="head"><h2>Get from one dataset to another</h2><p class="quiet">Uses links the publishers have stated</p></div>
     <TrailFinder client:visible names={names} joins={slim} from={id} to="spicy-regs/current-committees" links={links} />
   </section>
-  <section class="wrap section last">
-    <div class="head"><h2>What ties the data together</h2><p class="quiet">Datasets that carry each one</p></div>
-    <Things show={12} />
+  <section class="wrap section last" id="both">
+    <div class="head"><h2>Find data that has both</h2><p class="quiet">The numbers show how many datasets would be left</p></div>
+    <Both client:visible things={sharedThings().slice(0, 14)} names={names} joins={slim} links={links} start={['bill', 'member of Congress']} />
     <p class="read" style="margin-top:16px">{datasets.length - new Set(joins.flatMap((join) => [join.from, join.to])).size} of the {datasets.length} datasets have no stated links. That means nobody has written one down, not that none exists.</p>
   </section>
 </Page>

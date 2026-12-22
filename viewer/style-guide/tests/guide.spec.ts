@@ -4,6 +4,7 @@ import { expect, test } from '@playwright/test';
 const pages = [
   'index', 'home', 'search', 'search-none', 'search-unfinished', 'search-long', 'dataset', 'dataset-bills', 'dataset-plain', 'dataset-undescribed',
   'dataset-long-title', 'dataset-wide', 'dataset-generators', 'table', 'table-wide', 'connections', 'connections-source', 'sources', 'sources-checked',
+  'whole', 'ask', 'ask-saved', 'follow', 'changes', 'dataset-matches', 'search-id', 'search-rows',
 ];
 const rules = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 
@@ -68,7 +69,7 @@ test('search from home finds datasets and results stay partial when a publisher 
 
 test('the chart, its words and the table move together', async ({ page }) => {
   await page.goto('/dataset.html');
-  await expect(page.locator('.readout')).toContainText('Look for H.R. 11270 in');
+  await expect(page.locator('.readout')).toContainText('Follow H.R. 11270 through the data');
   await page.getByRole('button', { name: 'Newer vote' }).click();
   await expect(page.locator('.readout')).toContainText('Joseph Patrick Falvey');
   await expect(page.locator('.readout')).toContainText('names no bill');
@@ -133,7 +134,7 @@ for (const theme of ['plum', 'harbor', 'newsprint']) {
     for (const colorScheme of ['light', 'dark'] as const) {
       const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme, reducedMotion: 'reduce' });
       const page = await context.newPage();
-      for (const name of ['index', 'home', 'search', 'search-unfinished', 'dataset', 'dataset-wide', 'table', 'connections', 'sources']) {
+      for (const name of ['index', 'home', 'search', 'search-unfinished', 'dataset', 'dataset-wide', 'table', 'connections', 'sources', 'whole', 'ask', 'follow', 'changes', 'search-id']) {
         await page.goto(`/${name}.html?theme=${theme}`);
         await page.waitForLoadState('networkidle');
         const found = await new AxeBuilder({ page }).withRules(['color-contrast']).analyze();
@@ -175,4 +176,69 @@ test('light can be chosen on a device set to dark, in every theme, and it stays 
   await page.goto('/dataset.html');
   expect(await ground()).toBe('rgb(14, 24, 20)');
   await context.close();
+});
+
+test('changing a question changes its answer, its SQL and its address', async ({ page }) => {
+  await page.goto('/ask.html');
+  await expect(page.getByText('9 senators, all Republicans')).toBeVisible();
+  const before = await page.locator('pre').first().innerText();
+  await page.locator('.ask-line select').first().selectOption('340');
+  await expect(page.getByText('9 senators, all Republicans')).toHaveCount(0);
+  expect(await page.locator('pre').first().innerText()).not.toBe(before);
+  expect(new URL(page.url()).search).toContain('340');
+  const said = await page.locator('.ask-table tbody tr').allInnerTexts();
+  await page.reload();
+  await expect(page.locator('.ask-table tbody tr')).toHaveCount(said.length);
+});
+
+test('a bill can be followed to a vote and on to a senator with the keyboard', async ({ page }) => {
+  await page.goto('/follow.html?bill=hr11270');
+  /* The page arrives showing its example. It is ready once the address's own trail, one bill, has replaced it. */
+  await expect(page.getByText('4 votes read so far')).toHaveCount(0);
+  await expect(page.getByText('3 votes on it')).toBeVisible();
+  await page.getByRole('link', { name: /88 to 9/ }).or(page.getByRole('button', { name: /88 to 9/ })).first().press('Enter');
+  await expect(page.getByText('Voted no: 9')).toBeVisible();
+  await page.getByRole('link', { name: /Kennedy/ }).or(page.getByRole('button', { name: /Kennedy/ })).first().press('Enter');
+  await expect(page.getByText('4 votes read so far')).toBeVisible();
+  /* A copied link opens the same trail, and Back undoes one step. */
+  await expect(page).toHaveURL(/trail=bill%3Ahr11270%2Cvote%3A317%2Csenator%3AS\d+/);
+  const address = page.url();
+  await page.goBack();
+  await expect(page.locator('.pane')).toHaveCount(2);
+  await page.goto('/home.html');
+  await page.goto(address);
+  await expect(page.locator('.pane')).toHaveCount(3);
+  await expect(page.getByText('4 votes read so far')).toBeVisible();
+  await page.goto(address.replace('317', '9999'));
+  await expect(page.locator('.pane').first()).toContainText('H.R. 11270');
+});
+
+test('a bill number finds its rows and says which rows were not searched', async ({ page }) => {
+  await page.goto('/search.html?q=hr%2011270');
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('H.R. 11270');
+  await expect(page.locator('main')).toContainText('don’t let this site search their rows');
+});
+
+test('pasted code is checked against the columns that left', async ({ page }) => {
+  await page.goto('/changes.html');
+  const box = page.getByRole('textbox', { name: /Your code/ });
+  await box.scrollIntoViewIfNeeded();
+  await box.fill('SELECT organization_norm FROM links');
+  await expect(page.locator('.break-says')).toContainText('This will stop working');
+  await box.fill('SELECT unrelated FROM elsewhere');
+  await expect(page.locator('.break-says')).toContainText('None of this dataset’s column names appear');
+});
+
+test('each thing ticked leaves only datasets that carry them all', async ({ page }) => {
+  await page.goto('/connections.html#both');
+  const box = page.getByRole('checkbox', { name: /^Meeting/ });
+  await box.scrollIntoViewIfNeeded();
+  await expect(page.locator('.both-says')).toContainText('5 datasets');
+  await box.check();
+  await expect(page.locator('.both-says')).toContainText('1 dataset ');
+  const address = page.url();
+  await page.goto('/home.html');
+  await page.goto(address);
+  await expect(page.getByRole('checkbox', { name: /^Meeting/ })).toBeChecked();
+  await expect(page.locator('.both-says')).toContainText('1 dataset ');
 });

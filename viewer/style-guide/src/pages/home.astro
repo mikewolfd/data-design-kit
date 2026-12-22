@@ -19,6 +19,14 @@ const publishers = [...Map.groupBy(datasets, (item) => item.publisher)].map(([na
   </div>
   <section class="wrap picture" aria-label="The Senate’s newest votes"><VoteFront client:load votes={votes} tall="clamp(220px,23vw,330px)" /></section>
   <section class="wrap section">
+    <div class="head"><h2>Questions this data can answer</h2><p class="quiet">Open one, then change it</p></div>
+    <ul class="rules begin asks">
+      <li><a href="ask.html?q=broke&vote=317">Which senators broke with their party on the farm bill?</a><span class="quiet">Roll-call votes and member positions</span></li>
+      <li><a href="follow.html?bill=H.R.%2011270">What happened to H.R. 11270, and who voted for it?</a><span class="quiet">Follow one bill through three datasets</span></li>
+      <li><a href="connections.html#both">Which data covers both a bill and a member of Congress?</a><span class="quiet">Compares every dataset here</span></li>
+    </ul>
+  </section>
+  <section class="wrap section">
     <div class="head"><h2>Start from something you know</h2><p class="quiet">Datasets that mention each one</p></div>
     <Things show={8} />
     <p style="margin-top:12px"><a class="link strong" href="connections.html">See how it all connects</a></p>

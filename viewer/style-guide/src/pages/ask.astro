@@ -1,0 +1,9 @@
+---
+import Page from '../layouts/Page.astro';
+import VotesNav from '../components/VotesNav.astro';
+import { Ask } from '../components/Ask';
+---
+<Page title="Ask the votes a question" says="Question page of a public data catalog. Fill in the blanks of a plain question about Senate votes, read the answer and its rows, then see and change the SQL behind it.">
+  <VotesNav here="Ask" />
+  <div class="wrap last" style="padding-top:clamp(20px,3vw,44px)"><Ask client:load /></div>
+</Page>

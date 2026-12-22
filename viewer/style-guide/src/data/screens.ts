@@ -5,6 +5,7 @@ import { sharedThing } from './words';
 export const links: Record<string, string> = {
   'spicy-regs/current-roll-call-votes': 'dataset.html',
   'spicy-regs/current-congress-bills': 'dataset-bills.html',
+  'spicy-regs/current-org-committee-links': 'dataset-matches.html',
   'hard-cases/ncei-0086075': 'dataset-undescribed.html',
   'hard-cases/ncei-0315508': 'dataset-long-title.html',
   'hard-cases/covid19': 'dataset-wide.html',
@@ -47,3 +48,6 @@ export const places = () => catalogs.map((catalog) => ({
 
 export const nameOf = (id: string) => { const { title, publisher } = find(id); return { id, title, publisher }; };
 export const totals = { datasets: datasets.length, publishers: new Set(datasets.map((item) => item.publisher)).size };
+
+/** The one dataset here whose rows can be searched. The note says how little that is, so silence is never read as a no. */
+export const rowSearch = { dataset: 'Roll-call votes', href: 'table.html', file: 'rows-votes.json', note: `We looked inside the rows of one dataset, Roll-call votes, and only at its newest 132 Senate votes. The other ${datasets.length - 1} datasets don’t let this site search their rows.` };

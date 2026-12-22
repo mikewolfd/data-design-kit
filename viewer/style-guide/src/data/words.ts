@@ -14,7 +14,7 @@ export function splitTitle(title: string): { title: string; titleNote?: string }
   return buildNotes.includes(note) ? { title: title.slice(0, at), titleNote: note } : { title };
 }
 
-const acronyms = new Set(['eia', 'epa', 'pudl', 'ferc', 'dic', 'iso', 'nox', 'so2', 'co2', 'us', 'id', 'url', 'fec', 'cbo', 'crs', 'gao', 'uei', 'rin', 'cfr', 'usc', 'ein', 'pdf', 'fcc', 'sam']);
+const acronyms = new Set(['eia', 'epa', 'pudl', 'ferc', 'dic', 'iso', 'nox', 'so2', 'co2', 'us', 'id', 'json', 'url', 'fec', 'cbo', 'crs', 'gao', 'uei', 'rin', 'cfr', 'usc', 'ein', 'pdf', 'fcc', 'sam']);
 
 export function columnWords(name: string): string {
   const words = name
