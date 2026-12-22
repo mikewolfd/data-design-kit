@@ -3,12 +3,10 @@
 import base64
 from copy import deepcopy
 from hashlib import sha256
-import json
 from pathlib import Path
 import re
 import tempfile
 
-from .adapters.docspec import DocSpecAdapter, arrow_type_to_odcs
 from .catalog_access import CatalogError
 from .documents import json_dumps
 from .results import diagnostic
@@ -34,6 +32,8 @@ def make_docspec_gate_adapter(docspec, docspec_limits=None, *, evidence_dir=None
     """Instantiate or reuse a DocSpecAdapter for zero-row catalog SQL gating."""
     if docspec is None:
         return None
+    from .adapters.docspec import DocSpecAdapter
+
     if isinstance(docspec, DocSpecAdapter):
         return docspec
     limits = DEFAULT_DOCSPEC_GATE_LIMITS if docspec_limits is None else docspec_limits
@@ -205,6 +205,8 @@ def pyarrow_schema_to_odcs(schema, pa):
 
 def docspec_fields_to_odcs(fields):
     """Convert DocSpec JSON Arrow schema fields into ODCS output column descriptors."""
+    from .adapters.docspec import arrow_type_to_odcs
+
     columns = []
     for field in fields:
         mapped = arrow_type_to_odcs(field["data_type"])
@@ -657,7 +659,7 @@ def evaluate_recipe_specs(recipes, adapter):
             "queries": [{"name": "recipe_probe", "sql": 'SELECT * FROM "recipe_output"'}],
         }
         spec_path = recipe_dir / "job.json"
-        spec_bytes = (json.dumps(job_spec, sort_keys=True) + "\n").encode("utf-8")
+        spec_bytes = (json_dumps(job_spec, sort_keys=True) + "\n").encode("utf-8")
         spec_path.write_bytes(spec_bytes)
 
         prep_resp = adapter.prepare_job({
@@ -794,7 +796,7 @@ def evaluate_job_spec(job_id, job_spec_doc, input_schemas, output_schemas, adapt
         "outputs": rewritten_outputs,
     }
     spec_path = gate_dir / "gate-job.json"
-    spec_bytes = (json.dumps(gate_job, sort_keys=True) + "\n").encode("utf-8")
+    spec_bytes = (json_dumps(gate_job, sort_keys=True) + "\n").encode("utf-8")
     spec_path.write_bytes(spec_bytes)
 
     evidence = []

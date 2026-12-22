@@ -2,6 +2,20 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 22, 2026 Python code standard checks
+
+Based on `4fe4ae9`. Adds `tests/test_code_standard.py` for rules C7, C11 to C13, C15 to C17 and C34 of the [code standard](standards/code.md), and changes the code that broke them. Python 3.13 on Linux, without a DocSpec program.
+
+| Check | Result |
+| --- | --- |
+| `tests/test_code_standard.py` | Passed; C12, C13, C15 and C16 failed before the fixes, and C7 found one private path in a test |
+| `tests/test_bounded_processes.py`: a worker that stops answering, answers over the limit, and four inspection failures | Passed |
+| Whole Python suite before and after the change | The same 71 tests fail or cannot start because no DocSpec program is present; no other failure |
+| Tests that run DocSpec | `not_run` here; continuous integration runs them |
+| Viewer tests | `not_run`; no viewer code changed |
+
+Private paths remain in `conformance/` and `viewer/fixtures/applications/`. Those files are captured records, many pinned by digest, so the check leaves them out.
+
 ## December 22, 2026 code, data and information architecture standards
 
 Based on `fa42663`. Adds three [standards](README.md#standards) and links to them. No code, test, schema, requirement or conformance case changed.

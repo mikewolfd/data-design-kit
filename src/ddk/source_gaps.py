@@ -18,9 +18,10 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
-import json
 import re
 from typing import Any, Mapping, Sequence
+
+from .documents import json_dumps
 
 # Canonical reasons for source/record gaps per ddk-251s and DDK user value review §4
 CANONICAL_GAP_REASONS = frozenset({
@@ -233,11 +234,17 @@ class SourceGapRecord:
 def compute_source_gaps(
     expected: Sequence[SourceInventoryEntry],
     observed: Sequence[SourceObservation],
+    *,
+    observation_time: str | None = None,
 ) -> list[SourceGapRecord]:
     """Reconcile expected inventory against observed records without fabrication.
 
     Returns checked gap records detailing exact canonical reasons for any disparity.
+    Pass ``observation_time`` to get the same records from the same input; it dates every
+    record whose observation has no time of its own, and defaults to now.
     """
+    if observation_time is None:
+        observation_time = datetime.now(timezone.utc).isoformat()
     observed_map: dict[tuple[str, str], SourceObservation] = {}
     for obs in observed:
         key = (obs.source_id, obs.edition_or_period)
@@ -250,7 +257,6 @@ def compute_source_gaps(
     for exp in expected:
         key = (exp.source_id, exp.edition_or_period)
         obs = observed_map.get(key)
-        now_iso = datetime.now(timezone.utc).isoformat()
 
         if exp.is_denominator_unknown:
             gap_records.append(
@@ -262,7 +268,7 @@ def compute_source_gaps(
                     observed_count=obs.observed_count if obs else 0,
                     units=exp.units,
                     expectation_source=exp.expectation_source,
-                    observation_time=obs.observation_time if (obs and obs.observation_time) else now_iso,
+                    observation_time=obs.observation_time if (obs and obs.observation_time) else observation_time,
                     evidence=obs.evidence_uri if obs else None,
                     next_route=obs.next_route if obs else None,
                     scope=exp.scope,
@@ -282,7 +288,7 @@ def compute_source_gaps(
                     observed_count=0,
                     units=exp.units,
                     expectation_source=exp.expectation_source,
-                    observation_time=now_iso,
+                    observation_time=observation_time,
                     scope=exp.scope,
                 )
             )
@@ -305,7 +311,7 @@ def compute_source_gaps(
                     observed_count=0,
                     units=exp.units,
                     expectation_source=exp.expectation_source,
-                    observation_time=obs.observation_time or now_iso,
+                    observation_time=obs.observation_time or observation_time,
                     evidence=obs.evidence_uri,
                     next_route=obs.next_route,
                     scope=exp.scope,
@@ -322,7 +328,7 @@ def compute_source_gaps(
                     observed_count=obs.observed_count,
                     units=exp.units,
                     expectation_source=exp.expectation_source,
-                    observation_time=obs.observation_time or now_iso,
+                    observation_time=obs.observation_time or observation_time,
                     evidence=obs.evidence_uri,
                     next_route=obs.next_route,
                     scope=exp.scope,
@@ -340,7 +346,7 @@ def compute_source_gaps(
                         observed_count=obs.observed_count,
                         units=exp.units,
                         expectation_source=exp.expectation_source,
-                        observation_time=obs.observation_time or now_iso,
+                        observation_time=obs.observation_time or observation_time,
                         evidence=obs.evidence_uri,
                         next_route=obs.next_route,
                         scope=exp.scope,
@@ -495,7 +501,7 @@ class AvailabilitySummary:
             )
 
         # Enforce compact JSON payload size <= 64 KiB
-        payload = json.dumps(self.to_dict())
+        payload = json_dumps(self.to_dict())
         if len(payload.encode("utf-8")) > MAX_SUMMARY_PAYLOAD_BYTES:
             raise SizeBoundExceededError(
                 "AVAILABILITY-BOUND-EXCEEDED",
