@@ -17,6 +17,8 @@ import math
 import re
 import struct
 
+from .documents import CodedError
+
 
 SCALAR_PROFILE = "urn:ddk:odcs:arrow-scalar:1"
 DECLARATION_PROFILE = "urn:ddk:odcs:arrow-declaration:2"
@@ -265,10 +267,10 @@ def pyarrow_schema(schema: dict[str, Any], pa: ModuleType) -> Any:
 
 def _temporal_value(value, prop, dtype):
     if not isinstance(value, str):
-        raise ValueError("Temporal fixtures require explicitly formatted strings")
+        raise CodedError("DATA-FIXTURE-INVALID", "Temporal fixtures require explicitly formatted strings")
     if dtype == "Date32":
         if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
-            raise ValueError("Date fixtures require yyyy-MM-dd")
+            raise CodedError("DATA-FIXTURE-INVALID", "Date fixtures require yyyy-MM-dd")
         return date.fromisoformat(value)
     logical, options = prop["logicalType"], prop["logicalTypeOptions"]
     fmt = options["format"]
@@ -283,7 +285,7 @@ def _temporal_value(value, prop, dtype):
             pattern += r"(?:Z|\+00:00)"
     match = re.fullmatch(pattern, value)
     if match is None:
-        raise ValueError("Temporal fixture differs from its explicit format/UTC offset")
+        raise CodedError("DATA-FIXTURE-INVALID", "Temporal fixture differs from its explicit format/UTC offset")
     parts = match.groupdict()
     hour, minute, second = (int(parts[key]) for key in ("h", "m", "s"))
     time(hour, minute, second)  # Reject invalid clock fields and leap seconds.
@@ -329,7 +331,7 @@ def _value(value, prop, field, recursive):
     dtype = field["data_type"]
     if value is None:
         if not field["nullable"]:
-            raise ValueError(f"Fixture {field['name']} requires a non-null value")
+            raise CodedError("DATA-FIXTURE-INVALID", f"Fixture {field['name']} requires a non-null value")
         return None
     if isinstance(dtype, dict):
         kind, detail = next(iter(dtype.items()))
@@ -337,7 +339,7 @@ def _value(value, prop, field, recursive):
             return _row(value, prop["properties"], detail, recursive)
         if kind == "List":
             if type(value) is not list:
-                raise ValueError("Array fixtures require a list")
+                raise CodedError("DATA-FIXTURE-INVALID", "Array fixtures require a list")
             return [_value(item, prop["items"], detail, recursive) for item in value]
         if kind in {"Decimal128", "Decimal256"}:
             return _decimal_value(value, *detail)
@@ -352,10 +354,10 @@ def _value(value, prop, field, recursive):
         bits = int(dtype.removeprefix("UInt").removeprefix("Int"))
         low, high = (0, 1 << bits) if dtype.startswith("U") else (-(1 << (bits - 1)), 1 << (bits - 1))
         if type(value) is not int or not low <= value < high:
-            raise ValueError(f"Fixture {field['name']} requires an exact {dtype} integer")
+            raise CodedError("DATA-FIXTURE-INVALID", f"Fixture {field['name']} requires an exact {dtype} integer")
     elif dtype in {"Float32", "Float64"}:
         if type(value) not in (int, float, Decimal):
-            raise ValueError("Numeric fixtures require explicitly representable numbers")
+            raise CodedError("DATA-FIXTURE-INVALID", "Numeric fixtures require explicitly representable numbers")
         try:
             converted = float(value)
             if dtype == "Float32":
@@ -366,16 +368,16 @@ def _value(value, prop, field, recursive):
             raise MappingUnavailable(f"Fixture value is not exactly representable as {dtype}")
         return converted
     elif (dtype == "Utf8" and type(value) is not str) or (dtype == "Boolean" and type(value) is not bool):
-        raise ValueError(f"Fixture {field['name']} requires {dtype}")
+        raise CodedError("DATA-FIXTURE-INVALID", f"Fixture {field['name']} requires {dtype}")
     return value
 
 
 def _row(row, properties, fields, recursive):
     if not isinstance(row, dict):
-        raise ValueError("Object fixtures require dictionaries")
+        raise CodedError("DATA-FIXTURE-INVALID", "Object fixtures require dictionaries")
     names = {prop["name"] for prop in properties}
     if set(row) - names:
-        raise ValueError("Fixture object has undeclared members")
+        raise CodedError("DATA-FIXTURE-INVALID", "Fixture object has undeclared members")
     if recursive and names - row.keys():
         raise MappingUnavailable("Arrow cannot preserve absent members separately from null; supply an explicit presence representation")
     return {prop["name"]: _value(row.get(prop["name"]), prop, field, recursive)

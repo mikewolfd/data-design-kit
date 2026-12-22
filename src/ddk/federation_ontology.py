@@ -5,7 +5,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-from .documents import json_dumps
+from .documents import CodedError, json_dumps
 
 INDEX_SCHEMA_VERSION = "ddk-federation-ontology-index-v1"
 SLICE_SCHEMA_VERSION = "ddk-federation-ontology-slice-v1"
@@ -496,7 +496,8 @@ def build_ontology_slices(
         shard_id = f"concepts-{idx:03d}"
         data = _bytes(make_concept_shard(chunk))
         if len(chunk) > 1 and len(data) > MAX_SLICE_BYTES:
-            raise ValueError(f"Multi-item ontology shard {shard_id} exceeded {MAX_SLICE_BYTES} bytes")
+            raise CodedError("CATALOG-FEDERATION",
+                             f"Multi-item ontology shard {shard_id} exceeded {MAX_SLICE_BYTES} bytes")
         shards[shard_id] = asset(f"ontology-{shard_id}.json", data)
         for item in chunk:
             concept_to_shard[item["concept"]] = shard_id
@@ -504,7 +505,7 @@ def build_ontology_slices(
     for cat in ontology["catalogs"]:
         reg = cat["id"]
         if not _SAFE_REG_RE.fullmatch(reg) or reg in (".", ".."):
-            raise ValueError(f"Unsafe catalog registration name for ontology index: {reg}")
+            raise CodedError("CATALOG-FEDERATION", f"Unsafe catalog registration name for ontology index: {reg}")
 
     # Lightweight ontology index.
     index_concepts = []

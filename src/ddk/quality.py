@@ -9,6 +9,8 @@ from decimal import Decimal
 from typing import Any, TYPE_CHECKING
 import math
 
+from .documents import CodedError
+
 if TYPE_CHECKING:
     from .inventory import Artifact
 
@@ -51,11 +53,11 @@ class QualityResources:
                     value = float(value)
                     object.__setattr__(self, item.name, value)
                 if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
-                    raise ValueError(f"{item.name} must be finite and positive")
+                    raise CodedError("QUALITY-REQUEST-INVALID", f"{item.name} must be finite and positive")
             elif item.name in {"maxInputBytes", "maxDecodedInputBytes"} and value is None:
                 continue
             elif type(value) is not int or value < (0 if item.name == "scratchBytes" else 1):
-                raise ValueError(f"{item.name} has no valid finite byte allocation")
+                raise CodedError("QUALITY-REQUEST-INVALID", f"{item.name} has no valid finite byte allocation")
 
     def record(self) -> dict[str, Any]:
         return {item.name: getattr(self, item.name) for item in fields(self)}
@@ -64,14 +66,15 @@ class QualityResources:
     def from_request(cls, request: Mapping[str, Any]) -> tuple[QualityResources, str]:
         if "resources" in request:
             if "maxBytes" in request:
-                raise ValueError("Use resources or legacy maxBytes, not both")
+                raise CodedError("QUALITY-REQUEST-INVALID", "Use resources or legacy maxBytes, not both")
             value = request["resources"]
             if not isinstance(value, dict) or set(value) - {item.name for item in fields(cls)}:
-                raise ValueError("Quality resources must contain only named supported allocations")
+                raise CodedError("QUALITY-REQUEST-INVALID",
+                                 "Quality resources must contain only named supported allocations")
             return cls(**value), "separate-allocations"
         maximum = request.get("maxBytes", 64 << 20)
         if type(maximum) is not int or maximum <= 0:
-            raise ValueError("Legacy maxBytes must be a positive integer")
+            raise CodedError("QUALITY-REQUEST-INVALID", "Legacy maxBytes must be a positive integer")
         # Preserve each old limit separately, including total decoded native
         # input; none of these quantities is an aggregate process-memory limit.
         return cls(engineMemoryBytes=maximum, maxInputBytes=maximum, maxDecodedInputBytes=maximum,
@@ -81,7 +84,7 @@ class QualityResources:
 
 def dataset_rules(artifact: Artifact) -> dict[str, Any]:
     if artifact.kind != "dataset" or artifact.definition_status != "passed":
-        raise ValueError("Quality requires a completely resolved dataset definition")
+        raise CodedError("QUALITY-REQUEST-INVALID", "Quality requires a completely resolved dataset definition")
     original = artifact.document.value
     document = {key: deepcopy(value) for key, value in original.items()
                 if key not in ("schema", "servers", "$schema")}

@@ -33,7 +33,7 @@ from .core import check_inventory, load_project
 from .policies import ddk_annotations
 from .ports import product_ports
 from .documents import (
-    OPENLINEAGE_SCHEMA, OPENLINEAGE_VERSION_FACET, ODCS_SCHEMA, ODPS_SCHEMA, REPOSITORY,
+    CodedError, OPENLINEAGE_SCHEMA, OPENLINEAGE_VERSION_FACET, ODCS_SCHEMA, ODPS_SCHEMA, REPOSITORY,
     DocumentError, ResourceLimit, json_dumps, parse_json, resolve_path, schema_registry, validate_document,
 )
 from .results import VERSION, diagnostic, location
@@ -162,14 +162,14 @@ def edition_sort_key(edition: str | int | float) -> tuple[Any, ...]:
     if isinstance(edition, str):
         val = edition.strip()
         if not val:
-            raise ValueError("Empty edition string")
+            raise CodedError("CATALOG-EDITION-INVALID", "Empty edition string")
         if re.fullmatch(r"-?\d+", val):
             return (0, float(val), 0)
         m = re.fullmatch(r"(\d{4})[-/](\d{4})", val)
         if m:
             start, end = int(m.group(1)), int(m.group(2))
             if start > end:
-                raise ValueError(f"Inverted interval in edition: {val}")
+                raise CodedError("CATALOG-EDITION-INVALID", f"Inverted interval in edition: {val}")
             return (1, start, end)
         if re.fullmatch(r"\d{4}-\d{2}-\d{2}", val):
             return (2, val, 0)

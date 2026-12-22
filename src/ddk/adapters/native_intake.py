@@ -7,6 +7,7 @@ from typing import Any
 
 from ddk.arrow_mapping import SCALAR_PROFILE, map_declaration, pyarrow_schema
 from ddk.definitions import enum_values
+from ddk.documents import CodedError
 from .native import file_sha256
 
 TYPE_MAP = {"string": "string", "integer": "integer", "number": "number", "boolean": "boolean", "date": "date"}
@@ -67,7 +68,7 @@ def fixture_files(request: Mapping[str, Any], folder: Path) -> dict[str, Any]:
     profile = request.get("mappingProfile", SCALAR_PROFILE)
     for name, item in request["inputs"].items():
         if not name.replace("_", "").replace("-", "").isalnum():
-            raise ValueError("Fixture table names must be simple identifiers")
+            raise CodedError("DATA-FIXTURE-INVALID", "Fixture table names must be simple identifiers")
         mapping = map_declaration(item["dataset"], profile=profile)
         # One captured declaration supplies both values and schema. This is
         # exact fixture materialization, not execution of ODCS data rules.

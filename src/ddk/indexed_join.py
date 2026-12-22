@@ -14,7 +14,7 @@ import sqlite3
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from .documents import json_dumps, parse_json
+from .documents import CodedError, json_dumps, parse_json
 from .federation import _catalog_index, _clauses, _compatible, _graph, _require
 from .indexed_view import _footer_ok, _sha, _validate, source_files
 
@@ -74,7 +74,7 @@ def _partition(label, kind):
         try:
             return Decimal(label)
         except InvalidOperation as exc:
-            raise ValueError("Invalid numeric partition") from exc
+            raise CodedError("CATALOG-FEDERATION", "Invalid numeric partition") from exc
     if kind == "boolean":
         _require(label in ("true", "false"), "Invalid boolean partition")
         return label == "true"
@@ -205,7 +205,7 @@ def resolve_joins(profile: dict[str, Any], peers: dict[str, Any], relationship: 
                    for owner, targets in profile.get("federatedImports", {}).items() if owner in peers}
         graph = _graph(catalogs, members, tables, links, reviews, profile=profile if relationship else None)
     except (KeyError, TypeError, AttributeError) as exc:
-        raise ValueError("Invalid federation profile or catalog") from exc
+        raise CodedError("CATALOG-FEDERATION", "Invalid federation profile or catalog") from exc
     if relationship:
         edges = [e for e in graph["edges"] if e["id"] == relationship]
     else:

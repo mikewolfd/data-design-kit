@@ -13,7 +13,7 @@ from .catalog_access import CatalogError
 from .catalog_delivery import load_catalog_artifacts
 from .catalog_graph import child_iri
 from .catalog_query import defined_column_kind, disclosed_dataset_columns
-from .documents import json_dumps
+from .documents import CodedError, json_dumps
 from .federation_derive import derive_cross_catalog_joins
 from .federation_ontology import build_ontology_slices
 from .publication import _validate_external_http_url
@@ -21,7 +21,7 @@ from .publication import _validate_external_http_url
 
 def _require(condition, message):
     if not condition:
-        raise ValueError(message)
+        raise CodedError("CATALOG-FEDERATION", message)
 
 
 def _https(url):
@@ -534,7 +534,7 @@ def build_federation(
             extra_exclude_derived=extra_exclude_derived,
         )
     except (KeyError, TypeError, AttributeError) as exc:
-        raise ValueError(f"Invalid federation profile or catalog: {exc}") from exc
+        raise CodedError("CATALOG-FEDERATION", f"Invalid federation profile or catalog: {exc}") from exc
 
 
 def _catalog_index(specs, peers):

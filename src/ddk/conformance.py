@@ -11,7 +11,7 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 from xml.etree import ElementTree
 
-from .documents import DocumentError, REPOSITORY, ResourceLimit, json_dumps, read_json, schema_registry, schema_validator, validate_document
+from .documents import CodedError, DocumentError, REPOSITORY, ResourceLimit, json_dumps, read_json, schema_registry, schema_validator, validate_document
 from .evidence_locations import EvidenceDirectory, evidence_directory, evidence_path
 from .interfaces import json_equal
 from .locks import evidence_sha256, tool_identities
@@ -779,7 +779,8 @@ def expected_catalog_check_ids(project: Mapping[str, Any]) -> set[str]:
     expected: set[str] = set()
     for alias in artifacts:
         if not isinstance(alias, str) or not alias:
-            raise ValueError(f"artifact alias must be a non-empty string, got {alias!r}")
+            raise CodedError("CATALOG-IDENTIFIER-INVALID",
+                             f"artifact alias must be a non-empty string, got {alias!r}")
         expected.add(f"core.documents/DDK-SYNTAX-002/{alias}")
 
     catalog = project.get("catalog")
@@ -797,7 +798,8 @@ def expected_catalog_check_ids(project: Mapping[str, Any]) -> set[str]:
                 raise TypeError("each relationship entry must be a mapping")
             rel_id = rel.get("id")
             if not isinstance(rel_id, str) or not rel_id:
-                raise ValueError(f"relationship 'id' must be a non-empty string, got {rel_id!r}")
+                raise CodedError("CATALOG-IDENTIFIER-INVALID",
+                                 f"relationship 'id' must be a non-empty string, got {rel_id!r}")
             expected.add(f"catalog.relationships/DDK-CATALOG-004/{rel_id}")
 
     imports = catalog.get("imports")
@@ -806,7 +808,8 @@ def expected_catalog_check_ids(project: Mapping[str, Any]) -> set[str]:
             raise TypeError("project['catalog']['imports'] must be a mapping or None")
         for alias in imports:
             if not isinstance(alias, str) or not alias:
-                raise ValueError(f"catalog import alias must be a non-empty string, got {alias!r}")
+                raise CodedError("CATALOG-IDENTIFIER-INVALID",
+                                 f"catalog import alias must be a non-empty string, got {alias!r}")
             expected.add(f"catalog.imports/DDK-CATALOG-015/import/{alias}")
 
     return expected
