@@ -19,10 +19,10 @@ Each thing has one parent and one home. Everything else links to that home.
 | Catalog | The site | Everything one publisher describes together | `/find?catalog=` |
 | Product | A catalog | Datasets published together for a purpose | No page of its own yet |
 | Dataset | A catalog | One kind of row | `/dataset` |
-| Version | A dataset | An exact, unchanging edition | `version` in the address |
+| Version | A dataset | An exact, unchanging edition | `version` in the address, and `/changes` to compare two |
 | File | A version | The bytes someone can read or download | `/sources` |
 | Column | A dataset | One fact about each row | `/dataset`, in the columns section |
-| Row | A version | One record | `/table` |
+| Row | A version | One record | `/table`, and `/follow` for what it leads to |
 | Connection | Two datasets | A stated reason their rows belong together | `/connections` |
 | Shared thing | The vocabulary | What several datasets identify, such as a senator | `/ontology` |
 | Source | A dataset or version | Where the data was taken from | `/sources` |
@@ -45,7 +45,7 @@ Each thing has one parent and one home. Everything else links to that home.
 | ID | Rule |
 | --- | --- |
 | I8 | Each page must answer one question and offer one main action. |
-| I9 | The dataset page is the center. Table, connections and sources pages must link back to it. |
+| I9 | The dataset page is the center. Every other page about a dataset must link back to it, and shows a link only to pages that dataset has. |
 | I10 | A dataset page must keep this order: what it is, one picture, cautions, what it covers and leaves out, connections, columns, how to use it. Cautions must come before the columns and the ways to use it. |
 | I11 | Plain words come first. Exact names, fingerprints and formats go one step deeper, never missing. |
 | I12 | The main menu holds only what a newcomer needs: find data, and connections. Expert tools stay in the footer. |
@@ -58,6 +58,9 @@ Each thing has one parent and one home. Everything else links to that home.
 | `/dataset` | What is this, and can I use it? |
 | `/table` | What do the rows say? |
 | `/connections` | What does this join to, and how sure is that? |
+| `/ask` | What do the rows add up to, and which questions did the publisher write? |
+| `/follow` | What does this one row lead to? |
+| `/changes` | How does this differ from an earlier one? |
 | `/sources` | Where did it come from, and was it checked? |
 | `/workbench`, `/datamap`, `/ontology` | Expert questions about queries, history, structure and concepts |
 
@@ -65,7 +68,7 @@ Each thing has one parent and one home. Everything else links to that home.
 
 | ID | Rule |
 | --- | --- |
-| I14 | What a reader is looking at must be in the address, so that a shared link opens the same thing. Use `catalog`, `dataset`, `version`, `resource`, `release` and `snapshot`, spelled the same on every page. |
+| I14 | What a reader is looking at must be in the address, so that a shared link opens the same thing. Use `catalog`, `dataset`, `version`, `resource`, `release` and `snapshot`, spelled the same on every page. A question (`q`, `with.…`) and a followed row (`row`, `then`) are in it too. |
 | I15 | A link to a version that is gone must say so. Never show a different version silently. |
 | I16 | A published address must keep working. When a page moves, redirect the old address and keep its choices. |
 
@@ -111,6 +114,6 @@ Before adding one, write down its parent, its one home, its address, which conne
 
 ## How this is checked
 
-Browser tests in `viewer/tests/browser/screens.spec.ts` cover accessibility, page width and the empty and unfinished states on the six public pages. `viewer/tests/browser/information-architecture.spec.ts` covers rules I8 to I10, I12, I14, I17, I19, I23, I24, I26 and I29 on example data. `viewer/tests/browser/information-architecture-proposed.spec.ts` covers the proposed rule I21, and `viewer/tests/unit/pages.test.ts` fails when a page is added without being listed, for I13. `ddk check` and `ddk catalog` test declared relationships, as the [data standard](data.md#connections) lists. The rest needs a person to review it.
+Browser tests in `viewer/tests/browser/screens.spec.ts` cover accessibility, page width and the empty and unfinished states on the nine public pages. `viewer/tests/browser/information-architecture.spec.ts` covers rules I8 to I10, I12, I14, I17, I19, I23, I24, I26 and I29 on example data. `viewer/tests/browser/information-architecture-proposed.spec.ts` covers the proposed rule I21, and `viewer/tests/unit/pages.test.ts` fails when a page is added without being listed, for I13. `ddk check` and `ddk catalog` test declared relationships, as the [data standard](data.md#connections) lists. The rest needs a person to review it.
 
 Nobody has yet watched a newcomer use these pages. Treat the page order and names as a well-reasoned guess until that happens.
