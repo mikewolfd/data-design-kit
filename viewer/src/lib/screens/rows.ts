@@ -1,7 +1,23 @@
 /** Reads a page of rows the way a person would: which column to draw, which to filter by, and how to say a value. */
-import { exactObjectField, isExactNumber } from '../../domain/exact';
+import {
+  decodeExactBinary,
+  exactObjectEntries,
+  exactObjectField,
+  exactStringify,
+  formatExactValue,
+  isEscapedObject,
+  isExactNumber,
+  isNonFinite,
+  isObject,
+} from '../../domain/exact';
+import {
+  dateText,
+  exactDateDays,
+  parseIsoDateDays,
+  timestampText,
+  timestampTick,
+} from '../../domain/temporal';
 import type { ExactObject } from '../../domain/types';
-import { formatExactValue } from '../../domain/exact';
 
 export type RowColumn = { name: string; label: string; type: string };
 export type Row = ExactObject;
@@ -10,42 +26,131 @@ export type End = 'more' | 'whole' | 'unknown';
 
 export const cell = (row: Row, column: string): unknown => exactObjectField(row, column);
 
+/** The same row with more of its columns. */
+export function joined(row: Row, more: Row): Row {
+  if (!isEscapedObject(row) && !isEscapedObject(more)) return { ...row, ...more };
+  const entries = new Map([...exactObjectEntries(row), ...exactObjectEntries(more)]);
+  return { $object: [...entries] } as unknown as Row;
+}
+
+/** Text that prints as nothing is named, so it never looks like a missing value. */
+const unseen = /^[\s\p{Cf}\u115F\u1160\u2800\u3164\uFFA0]+$/u;
+const unseenNames: Record<string, string> = {
+  ' ': 'space',
+  '\t': 'tab',
+  '\n': 'line break',
+  '\r': 'carriage return',
+  '\u00A0': 'no-break space',
+};
+function unseenWords(text: string): string {
+  const runs = text.match(/(.)\1*/gsu) ?? [];
+  const said = runs.slice(0, 4).map((run) => {
+    const [mark] = run as unknown as [string];
+    const name =
+      unseenNames[mark] ??
+      `invisible character U+${mark.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`;
+    const times = run.length / mark.length;
+    return `${times} ${name}${times === 1 || name.includes('U+') ? '' : 's'}`;
+  });
+  return `Only ${said.join(', ')}${runs.length > 4 ? ` and more, ${text.length} characters in all` : ''}`;
+}
+
 /** Blank has several meanings and they are never merged. */
 export function blankWords(value: unknown): string | undefined {
   if (value === undefined) return 'Not in this row';
   if (value === null) return 'No value';
   if (value === '') return 'Empty text';
+  if (typeof value === 'string' && unseen.test(value)) return unseenWords(value);
   if (Array.isArray(value) && value.length === 0) return 'Empty list';
   return undefined;
 }
 
+/** A date or time the reader sent as a value of its own, as exact text. */
+function momentText(value: unknown): string | undefined {
+  if (!isObject(value)) return undefined;
+  const size = Object.keys(value).length;
+  const days = size === 2 ? exactDateDays(value) : undefined;
+  if (days !== undefined) {
+    const text = dateText(value);
+    return typeof text === 'string' ? text : `${days} days from 1970`;
+  }
+  return size === 3 ? timestampText(value) : undefined;
+}
+
+/** The bytes in a value the reader sent as bytes. */
+export const bytesIn = (value: unknown): number | undefined =>
+  isObject(value) && value.type === 'binary' && Object.keys(value).length === 3
+    ? decodeExactBinary(value)?.length
+    : undefined;
+
+const notFinite = { NaN: 'Not a number', Infinity: 'Infinity', '-Infinity': '-Infinity' };
+/** The text of a value that has no JSON form of its own: a date, a time, bytes, or a number that is not finite. */
+function ownText(value: unknown): string | undefined {
+  if (isNonFinite(value)) return notFinite[value.value];
+  if (bytesIn(value) !== undefined) return (value as { value: string }).value;
+  return momentText(value);
+}
+
+/** Whether a value holds others inside it. */
+export const isGroup = (value: unknown): boolean =>
+  value !== null &&
+  typeof value === 'object' &&
+  !isExactNumber(value) &&
+  ownText(value) === undefined;
+
+/** A list or group with the dates and bytes inside it written as text. */
+function written(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(written);
+  if (!isObject(value) || isExactNumber(value)) return value;
+  return (
+    ownText(value) ?? {
+      $object: exactObjectEntries(value).map(([key, item]) => [key, written(item)]),
+    }
+  );
+}
+
+/** A list, one item to a line where the items are simple, or a group with its names. */
+export function groupLines(value: unknown): string[] {
+  if (Array.isArray(value) && !value.some(isGroup)) return value.map(valueText);
+  return exactStringify(written(value)).split('\n');
+}
+
 /** The exact value as text. Numbers keep every digit the publisher wrote. */
 export function valueText(value: unknown): string {
-  const blank = blankWords(value);
-  if (blank) return blank;
+  const known = blankWords(value) ?? ownText(value);
+  if (known !== undefined) return known;
   if (isExactNumber(value)) return value.$number;
   if (value === true) return 'Yes';
   if (value === false) return 'No';
-  if (typeof value === 'object') return formatExactValue(value);
+  if (typeof value === 'object') return formatExactValue(written(value));
   return String(value);
 }
 
 /** One line for a table cell. Lists and groups say how much they hold. */
 export function cellText(value: unknown): string {
-  if (Array.isArray(value) && value.length) {
-    if (value.every((item) => typeof item === 'string')) return value.join(', ');
+  const blank = blankWords(value);
+  if (blank) return blank;
+  if (Array.isArray(value)) {
+    const text = value.every((item) => typeof item === 'string') ? value.join(', ') : '';
+    if (text && !unseen.test(text.replaceAll(',', ' '))) return text;
     return `${value.length} ${value.length === 1 ? 'item' : 'items'}`;
   }
-  if (value && typeof value === 'object' && !isExactNumber(value)) return 'Group of values';
-  return valueText(value);
+  const bytes = bytesIn(value);
+  if (bytes !== undefined)
+    return `${bytes.toLocaleString('en-US')} ${bytes === 1 ? 'byte' : 'bytes'}`;
+  return isGroup(value) ? 'Group of values' : valueText(value);
 }
 
 const dayShort = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeZone: 'UTC' });
-/** Dates without a time are easier to read as words. The open row keeps the exact value. */
-export const shownText = (value: unknown): string =>
-  typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && drawnTime(value) !== undefined
-    ? dayShort.format(drawnTime(value)!)
-    : cellText(value);
+/** Dates are easier to read as words. The open row keeps the exact value. */
+export function shownText(value: unknown): string {
+  const text = momentText(value) ?? value;
+  const said = typeof text === 'string' && /^(\d{4}-\d{2}-\d{2})(?: (\S+))?$/.exec(text);
+  const time = said ? drawnTime(said[1]) : undefined;
+  if (!said || time === undefined || (said[2] && text === value)) return cellText(value);
+  const clock = said[2]?.replace(/^(\d\d:\d\d):00$/, '$1');
+  return `${dayShort.format(time)}${clock && clock !== '00:00' ? `, ${clock}` : ''}`;
+}
 
 /** For drawing only. The page always prints the exact text. */
 export function drawnNumber(value: unknown): number | undefined {
@@ -58,7 +163,17 @@ export function drawnNumber(value: unknown): number | undefined {
 }
 
 export function drawnTime(value: unknown): number | undefined {
+  if (isObject(value)) {
+    if (momentText(value) === undefined) return undefined;
+    const days = exactDateDays(value);
+    const own =
+      days === undefined ? Number(timestampTick(value, 'ms')?.tick) : Number(days) * 86_400_000;
+    return Math.abs(own) <= 8.64e15 ? own : undefined;
+  }
   if (typeof value !== 'string' || !/^\d{4}-\d{2}(-\d{2})?([T ]\d{2}:\d{2}.*)?$/.test(value))
+    return undefined;
+  /* February 30 is not a day, and a browser would quietly read it as March 2. */
+  if (/^\d{4}-\d{2}-\d{2}/.test(value) && parseIsoDateDays(value.slice(0, 10)) === undefined)
     return undefined;
   const time = Date.parse(
     /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(value)
@@ -70,7 +185,12 @@ export function drawnTime(value: unknown): number | undefined {
 
 /** Codes, positions and years are numbers nobody measures, so they are never drawn as amounts. */
 const notMeasured =
-  /(^|[_\s.-])(id|ids|key|code|number|num|no|year|yr|month|day|zip|fips|lat|lon|lng|latitude|longitude|index|idx|rank|row|page|version|district|congress|session|phone|cik|ein|uei|duns|sha256|hash)$/i;
+  /(^|[_\s.-])(since[_\s]1970|epoch|unix|unix[_\s]time|timestamp|date|(sub)?category|id|ids|key|code|number|num|no|year|yr|month|day|zip|fips|lat|lon|lng|latitude|longitude|index|idx|rank|row|page|version|district|congress|session|phone|cik|ein|uei|duns|sha256|hash)$/i;
+
+/** Seconds or smaller units since 1970, under a name that says it is a time. */
+const clockName = /(^|[_\s.-])(time|at|on|updated|modified|created|seen|start|end)$/i;
+const isClock = (name: string, numbers: number[]) =>
+  clockName.test(name) && numbers.every((number) => number >= 1e8 && Number.isInteger(number));
 
 const share = (rows: Row[], test: (row: Row) => boolean) =>
   rows.length ? rows.filter(test).length / rows.length : 0;
@@ -80,7 +200,13 @@ export function dateColumn(rows: Row[], columns: RowColumn[]): RowColumn | undef
     (column) => share(rows, (row) => drawnTime(cell(row, column.name)) !== undefined) >= 0.8,
   );
   const varied = found.filter(
-    (column) => new Set(rows.map((row) => String(cell(row, column.name)).slice(0, 10))).size > 2,
+    (column) =>
+      new Set(
+        rows.flatMap((row) => {
+          const time = drawnTime(cell(row, column.name));
+          return time === undefined ? [] : [Math.floor(time / 86_400_000)];
+        }),
+      ).size > 2,
   );
   /* The date something happened says more than the date a file was handled. */
   const handled =
@@ -90,8 +216,10 @@ export function dateColumn(rows: Row[], columns: RowColumn[]): RowColumn | undef
 
 export function amountColumn(rows: Row[], columns: RowColumn[]): RowColumn | undefined {
   return columns.find((column) => {
-    if (notMeasured.test(column.name.replace(/([a-z])([A-Z])/g, '$1_$2'))) return false;
+    const name = column.name.replace(/([a-z])([A-Z])/g, '$1_$2');
+    if (notMeasured.test(name)) return false;
     const numbers = rows.flatMap((row) => drawnNumber(cell(row, column.name)) ?? []);
+    if (isClock(name, numbers)) return false;
     return numbers.length >= rows.length * 0.6 && new Set(numbers).size > 2;
   });
 }
@@ -180,6 +308,17 @@ export type Picture =
   | { kind: 'kinds'; column: RowColumn; tallies: Tally[] }
   | { kind: 'rows' };
 
+/** How many bars are so much larger than the rest that the rest look flat. */
+export function towering(marks: Mark[]): number {
+  const sizes = marks
+    .map((mark) => Math.max(Math.abs(mark.amount), mark.against ?? 0))
+    .sort((a, b) => b - a);
+  const usual = sizes[Math.max(1, Math.ceil(sizes.length / 10))] ?? 0;
+  return usual > 0 && sizes[0]! / usual >= 20
+    ? sizes.filter((size) => size / usual >= 20).length
+    : 0;
+}
+
 export function pictureOf(rows: Row[], columns: RowColumn[]): Picture {
   if (rows.length < 3) return { kind: 'rows' };
   const amount = amountColumn(rows, columns);
@@ -243,6 +382,8 @@ export type Front = {
   rows: Row[];
   total?: number;
   end: End;
+  /** Columns whose values are too large to show here. */
+  large?: string[];
 };
 
 const clipped = (value: unknown): unknown =>
@@ -295,24 +436,29 @@ export type Filter = {
   high: string;
 };
 
-const short = (value: number) =>
-  Number(value.toPrecision(3)).toLocaleString('en-US', { maximumFractionDigits: 6 });
-const monthName = new Intl.DateTimeFormat('en-US', {
-  month: 'short',
-  year: 'numeric',
-  timeZone: 'UTC',
-});
+export const short = (value: number) => {
+  const near = Number(value.toPrecision(3));
+  const size = Math.abs(near);
+  return size >= 1e15 || (size > 0 && size < 1e-6)
+    ? near.toExponential().replace('e+', 'e')
+    : near.toLocaleString('en-US', { maximumFractionDigits: 6 });
+};
+const monthName = new Intl.DateTimeFormat('en-US', { month: 'short', timeZone: 'UTC' });
 
 function amountBins(rows: Row[], column: RowColumn): Filter | undefined {
   const numbers = rows.flatMap((row) => drawnNumber(cell(row, column.name)) ?? []);
   const low = Math.min(...numbers);
   const high = Math.max(...numbers);
   if (!(high > low)) return undefined;
-  const wide = (high - low) / 10;
-  const at = (number: number) => Math.min(9, Math.floor((number - low) / wide));
+  /* The distance between two of the largest numbers is itself too large to hold, so both are made smaller first. */
+  const scale = Number.isFinite(high - low) ? 1 : 4;
+  const wide = (high / scale - low / scale) / 10;
+  if (!wide) return undefined;
+  const at = (number: number) => Math.min(9, Math.floor((number / scale - low / scale) / wide));
+  const edge = (index: number) => (low / scale + wide * index) * scale;
   const bins = Array.from({ length: 10 }, (_, index): Bin => ({
     key: String(index),
-    label: `${short(low + wide * index)} to ${short(low + wide * (index + 1))}`,
+    label: `${short(edge(index))} to ${short(index === 9 ? high : edge(index + 1))}`,
     count: numbers.filter((number) => at(number) === index).length,
     test: (value) => {
       const number = drawnNumber(value);
@@ -339,8 +485,12 @@ function dateBins(rows: Row[], column: RowColumn): Filter | undefined {
         step,
     );
   };
-  const month = (index: number) =>
-    monthName.format(new Date(Date.UTC(from.getUTCFullYear(), from.getUTCMonth() + index, 1)));
+  /* Set by its parts, because a browser reads a year such as 1 as 1901. */
+  const month = (index: number) => {
+    const first = new Date(0);
+    first.setUTCFullYear(from.getUTCFullYear(), from.getUTCMonth() + index, 1);
+    return `${monthName.format(first)} ${String(first.getUTCFullYear()).padStart(4, '0')}`;
+  };
   const bins = Array.from({ length: Math.ceil(months / step) }, (_, index): Bin => ({
     key: String(index),
     label:

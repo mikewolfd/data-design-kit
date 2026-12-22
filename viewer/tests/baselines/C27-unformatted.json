@@ -22,7 +22,6 @@
   "src/domain/row-actions.ts",
   "src/domain/search-source.ts",
   "src/domain/source-gaps.ts",
-  "src/domain/temporal.ts",
   "src/domain/types.ts",
   "src/features/dataset-context/Sources.tsx",
   "src/features/field-dictionary/FieldTree.tsx",

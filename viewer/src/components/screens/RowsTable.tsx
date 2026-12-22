@@ -33,7 +33,11 @@ export function RowsTable({ rows, columns, open, onOpen, caption, narrow, wide, 
     columns.filter((column) => measured(rows, column.name)).map((column) => column.name),
   );
   const kind = (column: RowColumn) =>
-    [numbers.has(column.name) && 'num', narrow && !narrow.includes(column.name) && 'wide']
+    /* The first column opens the row, so it lines up like a name even when it holds numbers. */
+    [
+      column !== columns[0] && numbers.has(column.name) && 'num',
+      narrow && !narrow.includes(column.name) && 'wide',
+    ]
       .filter(Boolean)
       .join(' ') || undefined;
   return (

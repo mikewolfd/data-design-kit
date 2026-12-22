@@ -235,7 +235,10 @@ test('a table is only called whole when the reader says it ended', async () => {
   assert.equal(endOf(page({ total: 300 })), 'more');
   assert.equal(endOf(page({ total: 300 }), 200), 'whole');
   assert.equal(endOf(page({ nextCursor: 'next' })), 'more');
-  const front = await readFront(async () => page({ continuation: 'unknown' }), {} as never, []);
+  const front = await readFront(async () => page({ continuation: 'unknown' }), {} as never, {
+    known: [],
+    structured: false,
+  });
   assert.equal(front.end, 'unknown');
 });
 

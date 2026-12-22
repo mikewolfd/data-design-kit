@@ -204,7 +204,7 @@ uv run python viewer/scripts/build-impact.py
 
 React components in `src/components/` use the interfaces in `src/domain/types.ts`. Astro routes only carry requests. `src/server/registry.ts` decides which sources and adapters are allowed on Node, and `src/server/cloudflare-platform.ts` handles the Cloudflare build. Domain code contains no knowledge of congressional or regulatory tables.
 
-Numbers travel as `ddk-exact-json-v1`: each one is `{"$number":"original text"}`, so large integers and decimals survive the browser. Objects that already use a reserved tag are escaped as `{"$object":[["field",value],...]}`. `src/domain/exact.ts` parses, compares and rebuilds them. Missing fields, `null`, empty text and empty lists stay distinct.
+Numbers travel as `ddk-exact-json-v1`: each one is `{"$number":"original text"}`, so large integers and decimals survive the browser. Objects that already use a reserved tag are escaped as `{"$object":[["field",value],...]}`. Dates, timestamps and bytes read from a file keep a type tag, such as `{"type":"date","days":...}`. NaN and the infinities have no JSON number, so they travel as `{"type":"float","value":"NaN"}`, `"Infinity"` or `"-Infinity"`. `src/domain/exact.ts` parses, compares and rebuilds them. Missing fields, `null`, empty text and empty lists stay distinct.
 
 | Guide | Covers |
 | --- | --- |

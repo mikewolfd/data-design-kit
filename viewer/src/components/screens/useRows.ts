@@ -1,69 +1,128 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReadRequest, ReadResult } from '../../domain/types';
 import { request } from '../../lib/client';
-import { columnsIn, endOf, readRows, type Label } from '../../lib/screens/read';
-import type { End, Row, RowColumn } from '../../lib/screens/rows';
+import {
+  columnsIn,
+  endOf,
+  isTooLarge,
+  openRows,
+  readColumns,
+  type Table,
+} from '../../lib/screens/read';
+import { joined, type End, type Row, type RowColumn } from '../../lib/screens/rows';
 
-type Loaded = {
+export type Loaded = {
   rows: Row[];
+  /** The columns these rows were opened with, in the order they arrived. */
   columns: RowColumn[];
+  /** The columns the reader was asked for, when it was not asked for all of them. */
+  asked?: string[];
+  /** Columns whose values are too large to show here. */
+  large: string[];
   total?: number;
-  next?: string;
+  /** Where the next page starts. A cursor stops working once more columns are added, so a count takes over. */
+  next?: { cursor: string } | { offset: number };
   end: End;
   limit: number;
-  page: { request: ReadRequest; result: ReadResult };
 };
-export type RowsState = { loaded?: Loaded; busy: boolean; failed: boolean };
+type Failure = 'large' | 'other';
+export type RowsState = { loaded?: Loaded; busy: boolean; failed?: Failure };
 
 /** Rows from one table, a page at a time. Only the answer to the newest question is ever shown. */
-export function useRows(read: ReadRequest, known: Label[], wait = false) {
-  const [state, setState] = useState<RowsState>({ busy: !wait, failed: false });
+export function useRows(read: ReadRequest, table: Table) {
+  const [state, setState] = useState<RowsState>({ busy: true });
   const turn = useRef<AbortController | null>(null);
+
+  const begin = () => {
+    turn.current?.abort();
+    const abort = new AbortController();
+    turn.current = abort;
+    const ask = (body: ReadRequest) => request<ReadResult>('/api/read', abort.signal, body);
+    return { signal: abort.signal, ask };
+  };
 
   const load = useCallback(
     async (wanted: ReadRequest, onto?: Loaded) => {
-      turn.current?.abort();
-      const abort = new AbortController();
-      turn.current = abort;
-      setState({ busy: true, failed: false, ...(onto ? { loaded: onto } : {}) });
+      const { signal, ask } = begin();
+      setState({ busy: true, ...(onto ? { loaded: onto } : {}) });
       try {
-        const asked = { ...wanted, ...(onto?.next ? { cursor: onto.next } : {}) };
-        const { result, limit } = await readRows(
-          (body) => request<ReadResult>('/api/read', abort.signal, body),
-          asked,
-          onto?.limit,
+        const { result, limit, asked, large } = await openRows(
+          ask,
+          { ...wanted, ...onto?.next },
+          table,
+          onto && {
+            ...(onto.asked ? { asked: onto.asked } : {}),
+            limit: onto.limit,
+            rows: onto.rows.length,
+          },
         );
-        if (abort.signal.aborted) return;
+        if (signal.aborted) return;
+        /* A column that turns out too large on a later page leaves the earlier rows too, so no row looks as if it lacked a value. */
+        const arrived = new Set(result.columns);
+        const columns = onto
+          ? onto.columns.filter((column) => arrived.has(column.name) || !asked)
+          : columnsIn(result, table.known);
+        const total = result.total ?? onto?.total;
         setState({
           busy: false,
-          failed: false,
           loaded: {
             rows: [...(onto?.rows ?? []), ...result.rows],
-            columns: onto?.columns ?? columnsIn(result, known),
+            columns,
+            ...(asked ? { asked } : {}),
+            large: [...new Set([...(onto?.large ?? []), ...large])],
             limit,
             end: endOf(result, onto?.rows.length),
-            ...(result.nextCursor ? { next: result.nextCursor } : {}),
-            ...(result.total === undefined
-              ? onto?.total === undefined
-                ? {}
-                : { total: onto.total }
-              : { total: result.total }),
-            page: { request: { ...asked, limit }, result },
+            ...(result.nextCursor ? { next: { cursor: result.nextCursor } } : {}),
+            ...(total === undefined ? {} : { total }),
           },
         });
-      } catch {
-        if (!abort.signal.aborted)
-          setState({ busy: false, failed: true, ...(onto ? { loaded: onto } : {}) });
+      } catch (error) {
+        if (!signal.aborted)
+          setState({
+            busy: false,
+            failed: isTooLarge(error) ? 'large' : 'other',
+            ...(onto ? { loaded: onto } : {}),
+          });
       }
     },
-    [known],
+    [table],
+  );
+
+  /** Brings in columns that were not opened with the rows. Says whether they arrived. */
+  const add = useCallback(
+    async (wanted: ReadRequest, onto: Loaded, names: string[]): Promise<boolean> => {
+      const { signal, ask } = begin();
+      setState({ busy: true, loaded: onto });
+      try {
+        const more = await readColumns(ask, wanted, names, onto.rows.length);
+        if (signal.aborted) return true;
+        const labels = new Map(table.known.map((column) => [column.name, column]));
+        setState({
+          busy: false,
+          loaded: {
+            ...onto,
+            rows: onto.rows.map((row, at) => joined(row, more[at]!)),
+            columns: [...onto.columns, ...names.flatMap((name) => labels.get(name) ?? [])],
+            asked: [...(onto.asked ?? onto.columns.map((column) => column.name)), ...names],
+            ...(onto.next ? { next: { offset: onto.rows.length } } : {}),
+          },
+        });
+        return true;
+      } catch (error) {
+        if (signal.aborted) return true;
+        const large = isTooLarge(error) && names.length === 1 ? names : [];
+        setState({ busy: false, loaded: { ...onto, large: [...onto.large, ...large] } });
+        return false;
+      }
+    },
+    [table],
   );
 
   useEffect(() => {
-    if (!wait) void load(read);
+    void load(read);
     return () => turn.current?.abort();
     // The table a page is about never changes while the page is open.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  return { ...state, load };
+  return { ...state, load, add };
 }

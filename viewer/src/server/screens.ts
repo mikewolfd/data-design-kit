@@ -8,7 +8,7 @@ import {
   type CompactCatalog,
   type Silent,
 } from '../lib/screens/compact';
-import { readFront, type Label } from '../lib/screens/read';
+import { readFront, type Table } from '../lib/screens/read';
 import type { Front } from '../lib/screens/rows';
 import { resolveRequestContainer } from './container';
 import type { CatalogServicePort, ViewerPlatformContainer } from './ports';
@@ -135,12 +135,12 @@ export async function openCatalog(locals: unknown, id: string): Promise<Opened |
 export async function frontInTime(
   container: ViewerPlatformContainer,
   request: ReadRequest,
-  known: Label[],
+  table: Table,
   budgetMs = 1200,
 ): Promise<Front | undefined> {
   const ask = (wanted: ReadRequest) => container.catalogService.read(wanted) as Promise<ReadResult>;
   return Promise.race([
-    readFront(ask, request, known).catch(() => undefined),
+    readFront(ask, request, table).catch(() => undefined),
     wait(budgetMs).then(() => undefined),
   ]);
 }
