@@ -1,0 +1,18 @@
+---
+import Page from '../layouts/Page.astro';
+import { Follow } from '../components/Follow';
+import { find } from '../data/catalogs';
+import { links, sharedThings } from '../data/screens';
+const read = ['spicy-regs/current-roll-call-votes', 'spicy-regs/current-member-votes'];
+const others = (sharedThings().find((thing) => thing.name === 'bill')?.datasets ?? []).filter((id) => !read.includes(id)).map(find).sort((a, b) => a.title.localeCompare(b.title));
+---
+<Page title="Follow a record" says="Follow page of a public data catalog. Start from one bill, choose a vote on it, then a senator, and see that senator’s other votes, each list opening beside the last.">
+  <div class="wrap" style="padding-top:clamp(20px,3vw,44px)"><Follow client:load start={[{ kind: 'bill', id: 'H.R. 11270' }, { kind: 'vote', id: '317' }, { kind: 'senator', id: 'S389' }]}>
+    <section class="section">
+      <div class="head"><h2>{others.length} more datasets mention bills</h2></div>
+      <p class="read" style="margin-bottom:20px">This site can’t read their rows, so we don’t know whether they mention this one.</p>
+      <ul class="web-list">{others.map((item) => <li>{links[item.id] ? <a href={links[item.id]}>{item.title}</a> : <b>{item.title}</b>}<br /><span class="quiet small">{item.publisher}</span></li>)}</ul>
+    </section>
+  </Follow></div>
+  <p class="wrap last read quiet" style="margin-inline:auto;padding-top:32px">Senators’ positions were read from senate.gov for four votes: the three on H.R. 11270 and the latest on S. 4784.</p>
+</Page>

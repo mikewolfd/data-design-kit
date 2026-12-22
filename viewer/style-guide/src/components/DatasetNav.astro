@@ -1,0 +1,9 @@
+---
+/* The same few places on every page of a dataset. One that has nothing to show is left out, not greyed out. */
+interface Props { name: string; home: string; here: string; places: [string, string][] }
+const { name, home, here, places } = Astro.props;
+---
+<nav class="wrap places" aria-label={name}>
+  <a class="places-name" href={home}>{name}</a>
+  <ul>{places.map(([place, href]) => <li><a href={href} aria-current={place === here ? 'page' : undefined}>{place}</a></li>)}</ul>
+</nav>

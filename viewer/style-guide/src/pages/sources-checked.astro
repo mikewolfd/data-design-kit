@@ -20,13 +20,14 @@ const plain: [string, string][] = [
   ['Authored row obligation', 'Counts the publisher promised match the file'],
 ];
 const say = (scope: string) => plain.find(([start]) => scope.includes(start))?.[1] ?? scope;
+const run = congress.raw.runs[0] as { endedAt: string; outcome: string };
 ---
 <Page title="Check reports for referenced bills" says="Sources page of a public data catalog for a dataset with check reports. Says in plain words what was tested, with exact reports and fingerprints one step deeper.">
   <section class="wrap" style="padding-top:clamp(16px,2vw,32px)">
     <p>{data.title}, from {data.publisher}</p>
     <h1 style="margin:8px 0 16px;max-width:18ch">{passed === checks.length ? `All ${checks.length} checks passed` : `${passed} of ${checks.length} checks passed`}</h1>
     <p class="lead" style="max-width:48ch">The checks test how the file was built. They do not test whether each bill’s details are true.</p>
-    <p class="quiet" style="margin-top:12px">This report covers a test file with {count(file.rowCount, 'row')}, not the full dataset.</p>
+    <p class="quiet" style="margin-top:12px">This report covers a test file with {count(file.rowCount, 'row')}, not the full dataset. It was last built on {new Date(run.endedAt).toLocaleDateString('en-US', { dateStyle: 'long', timeZone: 'UTC' })}, and the build {run.outcome === 'succeeded' ? 'finished' : 'did not finish'}. The record doesn’t say which input rows it read.</p>
   </section>
   <section class="wrap section">
     <div class="head"><h2>What was tested</h2></div>

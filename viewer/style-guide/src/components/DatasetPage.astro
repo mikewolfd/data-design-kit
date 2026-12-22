@@ -2,12 +2,13 @@
 /* The page for a dataset whose rows this site cannot read. It leads with the best picture the metadata allows and invents nothing. */
 import Page from '../layouts/Page.astro';
 import { ColumnFinder } from './ColumnFinder';
+import DatasetNav from './DatasetNav.astro';
 import Map from './Map.astro';
 import { builtFrom, find, joins } from '../data/catalogs';
 import { mapOf, nameGroups } from '../data/map';
 import { columnWords, count, firstSentence, typeWords } from '../data/words';
-interface Props { id: string; sources?: string; caution?: string; web?: string; original?: string }
-const { id, sources, caution, original, web } = Astro.props;
+interface Props { id: string; nav?: [string, string][]; navName?: string; sources?: string; caution?: string; web?: string; original?: string }
+const { nav, navName, id, sources, caution, original, web } = Astro.props;
 const data = find(id);
 const lead = data.row ? firstSentence(data.row) : data.intro;
 const size = data.title.length > 160 ? 'long longest' : data.title.length > 48 ? 'long' : undefined;
@@ -21,6 +22,7 @@ const picture = linked + made > 0 ? 'map' : groups.length ? 'names' : data.colum
 const shape = data.columns.slice(0, 10);
 ---
 <Page title={data.title} says={`Dataset page of a public data catalog for ${data.title.slice(0, 200)}. Shows what a row holds, its columns and what it connects to.`}>
+  {nav && <DatasetNav name={navName ?? data.title} home={nav[0]?.[1] ?? ''} here="About" places={nav} />}
   <div class={size?.includes('longest') ? 'wrap front even' : 'wrap front'}>
     <h1 class={size}>{data.title}</h1>
     <div class="front-side">
