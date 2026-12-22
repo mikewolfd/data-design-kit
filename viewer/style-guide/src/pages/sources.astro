@@ -1,5 +1,6 @@
 ---
 import Page from '../layouts/Page.astro';
+import VotesNav from '../components/VotesNav.astro';
 import Exact from '../components/Exact.astro';
 import { Strand } from '../components/Strand';
 import { find, spicy } from '../data/catalogs';
@@ -13,8 +14,8 @@ const parts = [
 ];
 ---
 <Page title="Sources of roll-call votes" says="Sources page of a public data catalog. Says where each part of the roll-call votes data came from, whether anyone has checked it, and keeps exact names and fingerprints one step deeper.">
+  <VotesNav here="Sources" />
   <section class="wrap" style="padding-top:clamp(16px,2vw,32px)">
-    <p><a href="dataset.html">{data.title}</a></p>
     <h1 style="margin:8px 0 16px;max-width:18ch">Counted by the chambers themselves</h1>
     <p class="lead" style="max-width:48ch">Spicy Regs copies each chamber’s own tally and does not recount it. Bill links come from Congress.gov or the vote file.</p>
     <div style="margin-top:clamp(28px,4vw,56px)">
@@ -34,7 +35,7 @@ const parts = [
   </section>
   <section class="wrap section">
     <div class="head"><h2>Has anyone checked it?</h2></div>
-    <p class="read">The publisher has not released any check reports for this data. That is not a sign of a problem. To confirm a vote, compare it with the chamber’s own page.</p>
+    <p class="read">The publisher has not released any check reports for this data. That is not a sign of a problem. It has not listed an earlier version either, so there is no page here for changes. To confirm a vote, compare it with the chamber’s own page.</p>
     <p style="margin-top:12px"><a class="link" href="sources-checked.html">See a dataset that has check reports</a></p>
   </section>
   <section class="wrap section last">

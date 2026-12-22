@@ -9,7 +9,7 @@ export function OpenVote({ vote, onNewer, onOlder }: Props) {
     <section className="readout opened" aria-label="The row you chose">
       <div className="readout-text" aria-live="polite">
         <p className="what opened-title">{vote.what}</p>
-        <p className="small">{vote.kind} in the Senate. {vote.result}, {vote.long}{vote.bill && <>. <a href="connections.html">Follow {vote.bill}</a></>}</p>
+        <p className="small">{vote.kind} in the Senate. {vote.result}, {vote.long}{vote.bill && <>. <a href={`follow.html?bill=${encodeURIComponent(vote.bill)}`}>Follow {vote.bill}</a></>}</p>
       </div>
       <p className="tally"><b>{vote.yes}</b> <span>yes</span> <b>{vote.no}</b> <span>no</span></p>
       <div style={{ display: 'flex', gap: 8 }}>

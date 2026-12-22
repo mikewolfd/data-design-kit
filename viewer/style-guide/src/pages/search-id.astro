@@ -1,0 +1,8 @@
+---
+import Page from '../layouts/Page.astro';
+import { SearchScreen } from '../components/SearchScreen';
+import { links, places, rowSearch } from '../data/screens';
+---
+<Page title="Search for a bill" here="find" says="Search page of a public data catalog when someone types a bill number. Shows the rows that name the bill and a way to follow it.">
+  <div class="wrap last searching" style="padding-top:24px"><SearchScreen client:load places={places()} start="H.R. 11270" links={links} rows={rowSearch} /></div>
+</Page>

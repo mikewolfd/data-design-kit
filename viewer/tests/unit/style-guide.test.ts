@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { createRequire } from 'node:module';
+import test, { after, before } from 'node:test';
+import duck from '@duckdb/duckdb-wasm/blocking';
+import { answer, first, months, type Choices, type QuestionId } from '../../style-guide/src/data/ask';
+import { billIn } from '../../style-guide/src/data/bills';
+import { compare, mentioned } from '../../style-guide/src/data/changes';
 import { branches, reach, trail } from '../../style-guide/src/data/graph';
 import { mapOf, nameGroups } from '../../style-guide/src/data/map';
 import { palettes } from '../../style-guide/src/data/palettes';
+import { heard, senators, voteId } from '../../style-guide/src/data/senate';
 import { contrast, planeTheme } from '../../style-guide/src/data/theme';
 import { columnWords, firstSentence, sharedThing, splitTitle } from '../../style-guide/src/data/words';
+import { votes } from '../../style-guide/src/data/votes';
 
 const joins = [
   { from: 'positions', to: 'votes', fromColumns: ['vote_id'], toColumns: ['vote_id'] },
@@ -89,4 +96,61 @@ test('every theme stays readable in light and dark', () => {
       assert.ok(contrast(shade.caution, shade.ground) >= 4.5, `${at} caution`);
     }
   }
+});
+
+const require = createRequire(import.meta.url);
+let conn: ReturnType<Awaited<ReturnType<typeof duck.createDuckDB>>['connect']>;
+const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
+const stored = { yes: 'yea', no: 'nay', absent: 'not_voting' };
+const numbers: Record<string, string> = { July: '07', August: '08', September: '09', October: '10', November: '11', December: '12' };
+before(async () => {
+  const db = await duck.createDuckDB({ base: { mainWorker: require.resolve('@duckdb/duckdb-wasm/dist/duckdb-node-base.worker.cjs'), mainModule: require.resolve('@duckdb/duckdb-wasm/dist/duckdb-base.wasm') } }, new duck.VoidLogger(), duck.NODE_RUNTIME);
+  await db.instantiate();
+  conn = db.connect();
+  conn.query('CREATE TABLE member_votes (vote_id VARCHAR, lis_id VARCHAR, member_name VARCHAR, party VARCHAR, state VARCHAR, position_normalized VARCHAR)');
+  conn.query(`INSERT INTO member_votes VALUES ${senators.flatMap((senator) => senator.votes.map(({ n, position }) => `(${[voteId(n), senator.id, senator.name, senator.party, senator.state, stored[position]].map(quote).join(',')})`)).join(',')}`);
+  conn.query('CREATE TABLE roll_call_votes (chamber VARCHAR, congress VARCHAR, session VARCHAR, roll_number VARCHAR, vote_day VARCHAR, yea BIGINT, nay BIGINT)');
+  conn.query(`INSERT INTO roll_call_votes VALUES ${votes.map((vote) => { const [month, day] = vote.long.replace(',', '').split(' '); return `('senate','119','2','${vote.n}','2026-${numbers[month ?? '']}-${String(day).padStart(2, '0')}',${vote.yes},${vote.no})`; }).join(',')}`);
+});
+after(() => conn?.close());
+
+test('every answer on Ask matches what its SQL returns', () => {
+  const run = (question: QuestionId, pick: Partial<Choices>) => {
+    const got = answer(question, { ...first, ...pick });
+    const rows = conn.query(got.sql).toArray().map((row) => row.toJSON());
+    return { got, rows, at: `${question} ${JSON.stringify(pick)}` };
+  };
+  const word = (value: unknown) => ({ yea: 'yes', nay: 'no' })[String(value)] ?? String(value);
+  for (const vote of heard) {
+    const broke = run('broke', { vote });
+    assert.deepEqual(broke.rows.map((row) => [row.member_name, row.state, word(row.position), word(row.most)]), broke.got.rows.map(({ cells }) => [cells[0], cells[2], cells[3], cells[4]]), broke.at);
+    for (const position of ['yes', 'no', 'absent'] as const) {
+      const said = run('said', { vote, position });
+      assert.deepEqual(said.rows.map((row) => [row.member_name, row.state]), said.got.rows.map(({ cells }) => [cells[0], cells[2]]), said.at);
+    }
+    for (const other of heard) {
+      const moved = run('moved', { vote, other });
+      assert.deepEqual(moved.rows.map((row) => [row.member_name, row.state, word(row.first_vote), word(row.second_vote)]), moved.got.rows.map(({ cells }) => [cells[0], cells[2], cells[3], cells[4]]), moved.at);
+    }
+  }
+  for (const margin of [2, 5, 10]) for (const month of ['', ...months]) {
+    const close = run('close', { margin, month });
+    assert.deepEqual(close.rows.map((row) => [String(row.roll_number), Number(row.apart)]), close.got.rows.map(({ key, cells }) => [key, cells[4]]), close.at);
+  }
+  const month = run('month', {});
+  assert.deepEqual(month.rows.map((row) => [String(row.month), Number(row.votes)]), month.got.rows.map(({ cells }) => [`2026-${numbers[String(cells[0])]}`, cells[1]]));
+});
+
+test('a bill number is recognised however it is typed, and other words are not', () => {
+  for (const text of ['hr11270', 'H.R. 11270', 'h r 11270']) assert.equal(billIn(text)?.bill, 'H.R. 11270', text);
+  assert.deepEqual(billIn('hr 99999'), { key: 'hr99999', bill: undefined });
+  assert.equal(billIn('farm programs'), null);
+});
+
+test('two layouts are compared by name and type, and code is matched by whole words', () => {
+  const column = (name: string, type: string) => ({ name, type }) as Parameters<typeof compare>[0][number];
+  const found = compare([column('a', 'string'), column('b', 'string'), column('c', 'string')], [column('b', 'date'), column('c', 'string'), column('d', 'string')]);
+  assert.deepEqual([found.gone, found.arrived, found.same].map((list) => list.map((item) => item.name)), [['a'], ['d'], ['c']]);
+  assert.deepEqual(found.retyped, [{ name: 'b', was: 'string', now: 'date' }]);
+  assert.deepEqual(mentioned('SELECT name_source_2, org FROM t', ['name_source', 'org']), ['org']);
 });
