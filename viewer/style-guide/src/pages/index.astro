@@ -2,6 +2,7 @@
 import Page from '../layouts/Page.astro';
 import Columns from '../components/Columns.astro';
 import { Looked } from '../components/Looked';
+import ModePick from '../components/ModePick.astro';
 import Map from '../components/Map.astro';
 import { VoteFront } from '../components/VoteChart';
 import { Strand } from '../components/Strand';
@@ -66,7 +67,8 @@ const voice = [
   <nav class="wrap" aria-label="In this guide" style="padding-top:32px"><ul class="toc">{toc.map(([id, name]) => <li><a class="link" href={`#${id}`}>{name}</a></li>)}</ul></nav>
 
   <section class="wrap section" id="themes">
-    <div class="head"><h2>Four themes to start from</h2><p class="quiet">Choose one and it follows you through every screen</p></div>
+    <div class="head"><h2>Four themes to start from</h2><p class="quiet">Each has a light and a dark version. Your choice follows you</p></div>
+    <div style="margin-bottom:12px"><ModePick name="mode-top" /></div>
     <div class="themes">
       {palettes.map((item, at) => (
         <div class="theme" data-palette={item.id}>

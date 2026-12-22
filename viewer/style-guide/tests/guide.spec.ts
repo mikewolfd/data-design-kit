@@ -154,3 +154,22 @@ test('a chosen theme follows the reader from screen to screen', async ({ page })
   await page.goto('/home.html');
   await expect(page.getByRole('radio', { name: 'Grove' })).toBeChecked();
 });
+
+test('light can be chosen on a device set to dark, in every theme, and it stays chosen', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: 'dark' });
+  const page = await context.newPage();
+  const ground = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  await page.goto('/index.html');
+  expect(await ground()).toBe('rgb(23, 16, 29)');
+  await page.locator('#themes').getByRole('radio', { name: 'Light' }).check();
+  await expect(page.locator('footer').getByRole('radio', { name: 'Light' })).toBeChecked();
+  for (const [theme, color] of [['plum', 'rgb(255, 255, 255)'], ['harbor', 'rgb(255, 255, 255)'], ['grove', 'rgb(255, 255, 255)'], ['newsprint', 'rgb(251, 247, 238)']] as const) {
+    await page.goto(`/dataset.html?theme=${theme}`);
+    expect(await ground(), theme).toBe(color);
+    expect((await new AxeBuilder({ page }).withRules(['color-contrast']).analyze()).violations, theme).toEqual([]);
+  }
+  await page.getByRole('radio', { name: 'Match my device' }).check();
+  await page.goto('/dataset.html');
+  expect(await ground()).toBe('rgb(23, 16, 29)');
+  await context.close();
+});

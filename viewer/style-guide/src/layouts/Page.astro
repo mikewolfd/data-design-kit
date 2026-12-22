@@ -1,6 +1,7 @@
 ---
 import '../styles/tokens.css';
 import '../styles/base.css';
+import ModePick from '../components/ModePick.astro';
 import ThemePick from '../components/ThemePick.astro';
 import { paletteCss, palettes } from '../data/palettes';
 interface Props { title: string; here?: 'find' | 'connections'; says: string }
@@ -20,10 +21,14 @@ const { title, here, says } = Astro.props;
     <script is:inline define:vars={{ ids: palettes.map((item) => item.id) }}>
       /* Runs before the first paint, so a chosen theme never flashes. */
       const asked = new URLSearchParams(location.search).get('theme');
+      const askedMode = new URLSearchParams(location.search).get('mode');
       let kept = null;
-      try { kept = localStorage.getItem('ddk-guide-theme'); } catch { /* Storage can be blocked. The default still works. */ }
+      let keptMode = null;
+      try { kept = localStorage.getItem('ddk-guide-theme'); keptMode = localStorage.getItem('ddk-guide-mode'); } catch { /* Storage can be blocked. The default still works. */ }
       const theme = [asked, kept].find((id) => ids.includes(id));
       if (theme) document.documentElement.dataset.palette = theme;
+      const mode = [askedMode, keptMode].find((id) => ['light', 'dark', 'auto'].includes(id));
+      if (mode && mode !== 'auto') document.documentElement.dataset.theme = mode;
     </script>
     <slot name="head" />
   </head>
@@ -41,6 +46,7 @@ const { title, here, says } = Astro.props;
       <span>Data stays with its publishers. This site shows it.</span>
       <a href="index.html">DDK style guide</a>
       <ThemePick />
+      <ModePick name="mode" />
     </footer>
     <script>
       const picks = [...document.querySelectorAll<HTMLInputElement>('input[name=palette]')];
@@ -55,6 +61,16 @@ const { title, here, says } = Astro.props;
         show(id);
       };
       show(document.documentElement.dataset.palette ?? picks[0]?.value ?? '');
+      const modes = [...document.querySelectorAll<HTMLInputElement>('input[data-mode]')];
+      const showMode = (id: string) => modes.forEach((mode) => { mode.checked = mode.dataset.mode === id; });
+      showMode(document.documentElement.dataset.theme ?? 'auto');
+      modes.forEach((mode) => mode.addEventListener('change', () => {
+        const id = mode.dataset.mode ?? 'auto';
+        if (id === 'auto') delete document.documentElement.dataset.theme;
+        else document.documentElement.dataset.theme = id;
+        try { localStorage.setItem('ddk-guide-mode', id); } catch { /* The choice then lasts for this page. */ }
+        showMode(id);
+      }));
       picks.forEach((pick) => pick.addEventListener('change', () => choose(pick.value)));
       buttons.forEach((button) => button.addEventListener('click', () => choose(button.dataset.pick ?? '')));
     </script>
