@@ -17,7 +17,7 @@ import {
 
 export { DEFAULT_DOCSPEC_BINARY, DEFAULT_DOCSPEC_SHA256 };
 
-const CAPTURE_SHA = '2b2dfa95deccf0c8240926bcb568d8e396bfdc6128034f6a704df7a7c1510834';
+const CAPTURE_SHA = 'c1bdc3ad68570c818cd4c11fce366ba60d0a51108e327e2943b1c6ff3f6472fd';
 const DATASET = 'urn:example:commerce:dataset:daily-revenue';
 const RECIPE = 'urn:example:commerce:recipe:checked-revenue';
 
@@ -33,7 +33,7 @@ export const commerceRegistration: CatalogRegistration = {
   mode: 'application',
   exampleData: 'authored',
   directory: CAPTURE,
-  lockSha256: 'efd61cc7f5de0fec81fec7f4750805030e21dbfa6d6ffeb7393dc56bc4504f82',
+  lockSha256: '75a23f8eca17ae78e092a83ac247f26d824918a65fe44600a12754ae9126ee16',
 };
 
 export const commerceScope = Object.freeze({

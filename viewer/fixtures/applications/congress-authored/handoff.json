@@ -4,49 +4,49 @@
   "ddkVersion": "0.1.0.dev6",
   "method": "ddk.catalog.assemble_catalog with original captured definitions and accepted metadata",
   "catalog": {
-    "path": "/Users/mikewolfd/Work/congressional-tech/.cache/archive-release/ddk-replacement-20261106/viewer-handoff/source20-rich-local-01/catalog/catalog.ddk.json",
-    "sha256": "0f10666910a4ed1d498c997b1dbd20ba26daf2333c9081220c59dac5a14652c4",
+    "path": "/Users/anonymous/Work/congressional-tech/.cache/archive-release/ddk-replacement-20261106/viewer-handoff/source20-rich-local-01/catalog/catalog.ddk.json",
+    "sha256": "642cb7cf3ff099580c47ac90262251611474182a5281cf2434bcf44c797481f0",
     "size": 598925
   },
   "report": {
-    "path": "/Users/mikewolfd/Work/congressional-tech/.cache/archive-release/ddk-replacement-20261106/viewer-handoff/source20-rich-local-01/catalog/catalog.report.json",
-    "sha256": "0891f9b24b3203136523ff7f78ef874ffab0d593973e19ad528f9218e411b947",
+    "path": "/Users/anonymous/Work/congressional-tech/.cache/archive-release/ddk-replacement-20261106/viewer-handoff/source20-rich-local-01/catalog/catalog.report.json",
+    "sha256": "2eb3a9420775b1d99bd57be68053101a265867f40e16ce81884f31523ab49228",
     "size": 173708
   },
   "lock": {
-    "path": "/Users/mikewolfd/Work/congressional-tech/.cache/archive-release/ddk-replacement-20261106/viewer-handoff/source20-rich-local-01/catalog/catalog.lock.json",
-    "sha256": "ee6267d73a5fe9ea949f508be36e801ad42dd29ea44dbaed1ab663e914686a0f",
+    "path": "/Users/anonymous/Work/congressional-tech/.cache/archive-release/ddk-replacement-20261106/viewer-handoff/source20-rich-local-01/catalog/catalog.lock.json",
+    "sha256": "6a557c0e41b9aa889be5715f28f46243b2e9094e4682a82c17524131c0262723",
     "size": 18121
   },
   "catalogInventory": {
-    "path": "/Users/mikewolfd/Work/congressional-tech/.cache/archive-release/ddk-replacement-20261106/viewer-handoff/source20-rich-local-01/catalog-files.json",
-    "sha256": "9e621b0aab4e62b3e4329711caaa49ce60280a6655d3e16e78606542ad27f162",
+    "path": "/Users/anonymous/Work/congressional-tech/.cache/archive-release/ddk-replacement-20261106/viewer-handoff/source20-rich-local-01/catalog-files.json",
+    "sha256": "e76a9126000d6609697569dd06d5a2890c83a1fa68001bcad3f6b37dd43740e0",
     "size": 7828
   },
   "pathInventory": {
-    "path": "/Users/mikewolfd/Work/congressional-tech/.cache/archive-release/ddk-replacement-20261106/viewer-handoff/source20-rich-local-01/files.json",
-    "sha256": "e3d25ac01fc40b96d114c07b32af97728ca88f666888e8fab868a1c5dbbc9990",
+    "path": "/Users/anonymous/Work/congressional-tech/.cache/archive-release/ddk-replacement-20261106/viewer-handoff/source20-rich-local-01/files.json",
+    "sha256": "5e32ab4a50e7451bfc0758feea87dbb4ff0fe67a62e44c837bf77c7b2e1c4037",
     "size": 5477
   },
   "dataInventory": {
-    "path": "/Users/mikewolfd/Work/congressional-tech/.cache/archive-release/ddk-replacement-20261106/viewer-handoff/source20-rich-local-01/data-files.json",
+    "path": "/Users/anonymous/Work/congressional-tech/.cache/archive-release/ddk-replacement-20261106/viewer-handoff/source20-rich-local-01/data-files.json",
     "sha256": "20af85da245ebfdeb2e2a0e93cc8ce9367d96d26a8e4a54bd0294f4db101a827",
     "size": 7458
   },
   "originalReleaseId": "0ed378bde1c3dfbf218d1b3be9b067551dbc522f3b00bc854fe8b9f9a664b311",
   "originalInputs": {
     "prepared": {
-      "path": "/Users/mikewolfd/Work/congressional-tech/.cache/archive-release/ddk-replacement-20261106/rich-native-source20-01/rich-fixture/request/release-request.json",
+      "path": "/Users/anonymous/Work/congressional-tech/.cache/archive-release/ddk-replacement-20261106/rich-native-source20-01/rich-fixture/request/release-request.json",
       "sha256": "637e5926643f5ad25bf9b0e422b24ffd04d3284968f9cde286df44c633f0b2a8",
       "size": 6109
     },
     "accepted": {
-      "path": "/Users/mikewolfd/Work/congressional-tech/.cache/archive-release/ddk-replacement-20261106/rich-native-source20-01/rich-fixture/request/native-accepted.json",
+      "path": "/Users/anonymous/Work/congressional-tech/.cache/archive-release/ddk-replacement-20261106/rich-native-source20-01/rich-fixture/request/native-accepted.json",
       "sha256": "074a84702a16bac4af09127f312c649a2c7e18fa074b0978622c1e31616917ac",
       "size": 518321
     },
     "selected": {
-      "path": "/Users/mikewolfd/Work/congressional-tech/.cache/archive-release/ddk-replacement-20261106/rich-native-source20-01/retry-01/adapter/managed-job-qg9cx1hz/receipt.json",
+      "path": "/Users/anonymous/Work/congressional-tech/.cache/archive-release/ddk-replacement-20261106/rich-native-source20-01/retry-01/adapter/managed-job-qg9cx1hz/receipt.json",
       "sha256": "6d012be3e6ac9a1618f4ae2d92191b8762953a7da526d98485d5566365b7d5a6",
       "size": 518323
     },
@@ -62,7 +62,7 @@
       "bytes": 291575,
       "digest": "6ada49d80bc825c9c97e0f55ccc6317299dbe29961b2c8e320242ffbd8d874dc",
       "owner": "archive-fixture",
-      "path": "/Users/mikewolfd/Work/congressional-tech/.cache/archive-release/ddk-replacement-20261106/rich-native-source20-01/rich-fixture/workspace/objects/archive-fixture/job-source20-rich-01/completion.json"
+      "path": "/Users/anonymous/Work/congressional-tech/.cache/archive-release/ddk-replacement-20261106/rich-native-source20-01/rich-fixture/workspace/objects/archive-fixture/job-source20-rich-01/completion.json"
     },
     "operation": "source20-rich-01",
     "scheme": "urn:docspec:whole-job-candidate",

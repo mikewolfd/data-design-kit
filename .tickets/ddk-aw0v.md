@@ -16,9 +16,9 @@ User outcome: The supported package contains the capabilities the fresh products
 
 F7 is a product-scope and implementation task, not a legacy migration. Decide keep/replace/drop from current user outcomes, qualify needed replacements and remove superseded commands/formats from the ordinary path. Preserve historical evidence separately. Until an explicit normative revision lands, DDK-CONF-005 and DDK-VERSION-003 remain the current conformance rules.
 
-Sources: [F7](/Users/mikewolfd/Work/artifacts/ddk-lessons-review-2026-11-13/REVIEW.md#f7--concern-the-frozen-framework-remains-part-of-the-release-burden), [boundary](../docs/specification.md#DDK-CONF-005), [release profiles](../docs/specification.md#DDK-VERSION-003).
+Sources: [F7](/Users/anonymous/Work/artifacts/ddk-lessons-review-2026-11-13/REVIEW.md#f7--concern-the-frozen-framework-remains-part-of-the-release-burden), [boundary](../docs/specification.md#DDK-CONF-005), [release profiles](../docs/specification.md#DDK-VERSION-003).
 
-Greenfield scope, priorities and evidence: [work backlog](/Users/mikewolfd/Work/data-design-kit/docs/work-backlog.md#greenfield-delivery).
+Greenfield scope, priorities and evidence: [work backlog](/Users/anonymous/Work/data-design-kit/docs/work-backlog.md#greenfield-delivery).
 
 ## Acceptance Criteria
 

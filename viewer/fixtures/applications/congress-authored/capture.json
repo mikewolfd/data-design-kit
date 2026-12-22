@@ -1,7 +1,7 @@
 {
   "scope": "Source20 same-runtime recovery; authored synthetic reader fixture, LOCAL metadata only. No source22/fresh-runtime claim, no native execution, no standard releases or publisher selections. Original native release is owner provenance only. Payload Parquet files remain at original paths.",
   "sourceDirectory": "fixtures/applications/congress-authored",
-  "lockSha256": "ee6267d73a5fe9ea949f508be36e801ad42dd29ea44dbaed1ab663e914686a0f",
+  "lockSha256": "6a557c0e41b9aa889be5715f28f46243b2e9094e4682a82c17524131c0262723",
   "sourceLockUnchangedDuringCapture": true,
   "datasetCount": 23,
   "files": [
@@ -104,31 +104,31 @@
     {
       "path": "discovery.dcat.json",
       "uri": "file:fixtures/applications/congress-authored/discovery.dcat.json",
-      "sha256": "bd3a419cb891febe48ca751b9eaf085cd0870beba7c0d2410b7ef9dcc69d04b5",
+      "sha256": "fb551de69f069b48b93d5681bc4f1352fca7dcbdd5807f976abfe451b0c3ea11",
       "bytes": 38896
     },
     {
       "path": "catalog.report.json",
       "uri": "file:fixtures/applications/congress-authored/catalog.report.json",
-      "sha256": "0891f9b24b3203136523ff7f78ef874ffab0d593973e19ad528f9218e411b947",
+      "sha256": "2eb3a9420775b1d99bd57be68053101a265867f40e16ce81884f31523ab49228",
       "bytes": 173708
     },
     {
       "path": "catalog.ddk.json",
       "uri": "file:fixtures/applications/congress-authored/catalog.ddk.json",
-      "sha256": "0f10666910a4ed1d498c997b1dbd20ba26daf2333c9081220c59dac5a14652c4",
+      "sha256": "642cb7cf3ff099580c47ac90262251611474182a5281cf2434bcf44c797481f0",
       "bytes": 598925
     },
     {
       "path": "catalog.lock.json",
       "uri": "file:fixtures/applications/congress-authored/catalog.lock.json",
-      "sha256": "ee6267d73a5fe9ea949f508be36e801ad42dd29ea44dbaed1ab663e914686a0f",
+      "sha256": "6a557c0e41b9aa889be5715f28f46243b2e9094e4682a82c17524131c0262723",
       "bytes": 18121
     }
   ],
   "handoffRecord": {
     "uri": "file:fixtures/applications/congress-authored/handoff.json",
-    "sha256": "57855d7f4974d3d021f5aab5593e7991bfdba3b97cd70829ed263cc4a9a6fce1"
+    "sha256": "9c76a7940e39f8fe0b0477a3758e7e5e941b4bb2b3f1768bb942231e33c9c419"
   },
   "originalManifestRecord": {
     "uri": "file:../../congress-data/manifest.json",

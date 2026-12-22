@@ -237,22 +237,18 @@ def test_each_check_finds_what_it_forbids(check: Rule, source: str, expected: in
     assert len(list(check(ast.parse(source)))) == expected
 
 
-# C7. `alice` and `runner` are the made-up users that the leak tests look for.
+# C7. `alice` and `runner` are the made-up users that the leak tests look for. `anonymous` stands in for
+# the real user in captured records.
 PRIVATE = re.compile(
-    r"(?:/Users|/home)/(?!alice\b|runner\b)[a-z][\w.-]*/|X-Amz-Signature=[0-9a-f]{16}|\bAKIA[0-9A-Z]{16}\b"
+    r"(?:/Users|/home)/(?!alice\b|runner\b|anonymous\b)[a-z][\w.-]*/|X-Amz-Signature=[0-9a-f]{16}|\bAKIA[0-9A-Z]{16}\b"
     r"|\bgh[pousr]_[A-Za-z0-9]{30}|-----BEGIN [A-Z ]*PRIVATE KEY-----"
 )
 
 
 def test_code_and_fixtures_hold_no_private_paths_or_secrets() -> None:
-    """C7.
-
-    conformance/ and viewer/fixtures/applications/ are left out. They are captured records pinned by
-    digest, and they keep the paths of the runs they describe.
-    """
+    """C7."""
     listed = subprocess.run(
-        ["git", "ls-files", "-z", "src", "tests", "examples", "deploy", "scripts", "benchmarks", "viewer",
-         ":!viewer/fixtures/applications"],
+        ["git", "ls-files", "-z"],
         cwd=ROOT, capture_output=True, timeout=30, check=True,
     ).stdout.decode().split("\0")
     found = []

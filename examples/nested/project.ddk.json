@@ -22,6 +22,10 @@
     "register-product": {
       "kind": "product",
       "path": "register.odps.json"
+    },
+    "data-standard": {
+      "kind": "policy",
+      "path": "data-standard.ddk.json"
     }
   },
   "catalog": {
