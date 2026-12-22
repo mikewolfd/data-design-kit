@@ -1,11 +1,13 @@
 """Offline release-claim checks over explicitly supplied evidence."""
 
 from collections import defaultdict
+from collections.abc import Iterable, Mapping
 from decimal import Decimal
 from hashlib import sha256
 from math import isfinite
 from pathlib import Path
 import re
+from typing import Any
 from urllib.parse import unquote, urlsplit
 from xml.etree import ElementTree
 
@@ -739,3 +741,95 @@ def qualify_release(claim, evidence, *, cases=None, previous_diagnostics=None, j
         if adapters:
             report.metadata["qualifiedAdapterManifests"] = adapters
     return report.build()
+
+
+def expected_catalog_check_ids(project: Mapping[str, Any]) -> set[str]:
+    """Return canonical check IDs expected for a project's artifacts and catalog entries.
+
+    Covers a single project document's declared:
+    - ``core.documents/DDK-SYNTAX-002/{alias}`` for each key in ``project["artifacts"]``
+    - ``catalog.relationships/DDK-CATALOG-004/{id}`` for each entry in
+      ``project["catalog"]["relationships"]`` when present
+    - ``catalog.imports/DDK-CATALOG-015/import/{alias}`` for each key in
+      ``project["catalog"]["imports"]`` when present
+
+    Public reports built with ``audience="public"`` rewrite check IDs to
+    ``catalog-check-N``; validate against a local report (such as
+    ``CatalogResult.local_report`` or ``ddk catalog`` without ``--audience public``).
+    """
+    if not isinstance(project, Mapping):
+        raise TypeError(f"project must be a mapping, got {type(project).__name__}")
+    artifacts = project.get("artifacts")
+    if not isinstance(artifacts, Mapping):
+        raise TypeError("project['artifacts'] must be a mapping")
+    expected: set[str] = set()
+    for alias in artifacts:
+        if not isinstance(alias, str) or not alias:
+            raise ValueError(f"artifact alias must be a non-empty string, got {alias!r}")
+        expected.add(f"core.documents/DDK-SYNTAX-002/{alias}")
+
+    catalog = project.get("catalog")
+    if catalog is None:
+        return expected
+    if not isinstance(catalog, Mapping):
+        raise TypeError("project['catalog'] must be a mapping or None")
+
+    relationships = catalog.get("relationships")
+    if relationships is not None:
+        if isinstance(relationships, (str, bytes, bytearray, memoryview, Mapping)) or not isinstance(relationships, Iterable):
+            raise TypeError("project['catalog']['relationships'] must be an iterable of mappings")
+        for rel in relationships:
+            if not isinstance(rel, Mapping):
+                raise TypeError("each relationship entry must be a mapping")
+            rel_id = rel.get("id")
+            if not isinstance(rel_id, str) or not rel_id:
+                raise ValueError(f"relationship 'id' must be a non-empty string, got {rel_id!r}")
+            expected.add(f"catalog.relationships/DDK-CATALOG-004/{rel_id}")
+
+    imports = catalog.get("imports")
+    if imports is not None:
+        if not isinstance(imports, Mapping):
+            raise TypeError("project['catalog']['imports'] must be a mapping or None")
+        for alias in imports:
+            if not isinstance(alias, str) or not alias:
+                raise ValueError(f"catalog import alias must be a non-empty string, got {alias!r}")
+            expected.add(f"catalog.imports/DDK-CATALOG-015/import/{alias}")
+
+    return expected
+
+
+def missing_catalog_check_ids(
+    project: Mapping[str, Any],
+    checks_or_report: Mapping[str, Any] | Iterable[Mapping[str, Any]],
+) -> set[str]:
+    """Return expected catalog check IDs lacking a ``"passed"`` entry in ``checks_or_report``.
+
+    Accepts either a DDK report mapping containing ``"checks"`` or an iterable
+    of check mappings (each with ``"id"`` and ``"status"``). Duplicate passing
+    entries do not mask a missing ID, any status other than ``"passed"`` counts
+    as missing, and a non-passed entry overrides a conflicting ``"passed"``
+    entry for the same ID.
+    """
+    expected = expected_catalog_check_ids(project)
+    if isinstance(checks_or_report, Mapping):
+        checks = checks_or_report.get("checks")
+        if isinstance(checks, (str, bytes, bytearray, memoryview, Mapping)) or not isinstance(checks, Iterable):
+            raise TypeError("report mapping must contain a 'checks' iterable")
+    elif isinstance(checks_or_report, (str, bytes, bytearray, memoryview)) or not isinstance(checks_or_report, Iterable):
+        raise TypeError("checks_or_report must be a report mapping or an iterable of check mappings")
+    else:
+        checks = checks_or_report
+
+    passed: set[str] = set()
+    non_passed: set[str] = set()
+    for check in checks:
+        if not isinstance(check, Mapping):
+            raise TypeError("each check entry must be a mapping")
+        check_id = check.get("id")
+        if not isinstance(check_id, str) or not check_id:
+            continue
+        if check.get("status") == "passed":
+            passed.add(check_id)
+        else:
+            non_passed.add(check_id)
+    return expected - (passed - non_passed)
