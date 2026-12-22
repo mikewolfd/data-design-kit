@@ -15,7 +15,7 @@ import {
   type RemoteReadTelemetry,
 } from './hyparquet-shards';
 import type { ObjectByteStorePort } from './ports';
-import { readRowsAt } from './parquet-positions';
+import { positionSource, readRowsAt } from './parquet-positions';
 import { isHttpErrorLike, ViewerError } from './shared';
 
 // A catalog release can name key indexes for its datasets. Each is a Parquet file of a dataset's key
@@ -285,14 +285,17 @@ export async function queryRemoteRows(options: RemoteRowsOptions): Promise<Remot
   let notUsed: string | undefined;
   let expected = false;
   let out: RemoteReadOutput | undefined;
+  const readingOptions = until(INDEX_TIME);
+  const source = positionSource(readingOptions, reading);
   const located = await locate(choice, until(FIND_TIME), lookup).catch((error) => {
+    source.stop();
     expected = error instanceof TooManyCandidates;
     notUsed = isHttpErrorLike(error) ? error.code : error instanceof Error ? error.message : String(error);
   });
   if (located) {
     out = await readRowsAt({
-      ...until(INDEX_TIME), ...located, answered: choice.answered, pageUntil: started + timeoutMs * PAGE_TIME,
-    }, reading);
+      ...readingOptions, ...located, answered: choice.answered, pageUntil: started + timeoutMs * PAGE_TIME,
+    }, reading, source);
     if (!out) notUsed = 'the index does not match the data';
     else if (!canceled() && (out.outcome === 'incomplete' || out.outcome === 'interrupted')) notUsed = out.reason;
   }

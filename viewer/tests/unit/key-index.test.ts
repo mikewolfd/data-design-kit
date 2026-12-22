@@ -344,14 +344,49 @@ test('a reused index span serves its subranges and stays isolated from callers',
   assert.equal(opened.length, 2);
 });
 
+function compactIndex() {
+  const bytes = files.get('compact-index')!;
+  const footer = bytes.subarray(bytes.length - 8 - bytes.readUInt32LE(bytes.length - 8), bytes.length - 8);
+  return { ...keyIndex('compact-index', ['key']), rows: 48_000, footerSha256: sha256(footer) };
+}
+
+test('one source file opens alongside its index even for an absent key', async (t) => {
+  const opened = serve(t);
+  const fetchRange = globalThis.fetch;
+  const first = new Set<string>();
+  const ready = Promise.withResolvers<void>();
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    const file = new URL(url).pathname.slice(1);
+    first.add(file);
+    if (first.size === 2) ready.resolve();
+    await ready.promise;
+    return fetchRange(url, init);
+  });
+  const index = compactIndex();
+  const trace = new ReadTrace();
+  const pending = query('compact', [index.rows], 'key', 'missing', { columns: ['key'], keyIndexes: [index], trace });
+  // Fail a serial opener without leaving the first fetch pending.
+  await new Promise((resolve) => setImmediate(resolve));
+  const parallel = first.size;
+  ready.resolve();
+  const result = await pending;
+  assert.equal(parallel, 2);
+  assert.equal(result.telemetry.accessPath, 'key-index');
+  assert.deepEqual(result.rows, []);
+  assert.equal(result.telemetry.rangeRequests, opened.length);
+  const headers = new Headers();
+  trace.write(headers);
+  const { ranges } = JSON.parse(headers.get('X-DDK-Range-Timing')!);
+  assert.equal(ranges.find((r: any) => r.role === 'source').length, 64 * 1024);
+  assert.equal(ranges.find((r: any) => r.role === 'index').length, 72 * 1024);
+});
+
 test('repeated lookups revalidate the index and still read the one source page', async (t) => {
   let stale = false;
   const opened = serve(t, (name) => {
     if (stale && name === 'compact-index') return new Response(null, { status: 412 });
   });
-  const bytes = files.get('compact-index')!;
-  const footer = bytes.subarray(bytes.length - 8 - bytes.readUInt32LE(bytes.length - 8), bytes.length - 8);
-  const index = { ...keyIndex('compact-index', ['key']), rows: 48_000, footerSha256: sha256(footer) };
+  const index = compactIndex();
   const lookup = async (digest = index.sha256) => {
     opened.length = 0;
     const result = await query('compact', [index.rows], 'key', 'k00042', {

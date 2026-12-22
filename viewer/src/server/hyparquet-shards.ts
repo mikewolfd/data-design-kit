@@ -941,7 +941,9 @@ abstract class RangeSession implements RangeReaderSession {
   /** Read the end of the file. A session opened early already knows the size and holds these bytes. */
   async initTail(): Promise<{ tailBuf: Uint8Array; tailStart: number }> {
     this.fileSize ||= await this.findSize();
-    const tailLen = Math.min(65536, this.fileSize);
+    // Compact key indexes put page bounds just before the footer. An extra
+    // 8 KiB covers the 67,571-byte suffix in the million-row NPI index.
+    const tailLen = Math.min((this.role === 'index' ? 72 : 64) * 1024, this.fileSize);
     const tailStart = this.fileSize - tailLen;
     return { tailBuf: await this.readRange(tailStart, tailLen), tailStart };
   }

@@ -26,6 +26,7 @@ import {
   type RemoteFilterSpec,
   type RemoteReadOptions,
   type RemoteReadOutput,
+  type RemoteReadTelemetry,
 } from './hyparquet-shards';
 import { INITIAL_HEADER_PROBE, ParquetWindowBudget, reader, readParquetWindow, singlePageRange, walkPages } from './parquet-window';
 import { LIMITS, ViewerError } from './shared';
@@ -137,25 +138,48 @@ export function chunkLayout(column: ColumnChunk, schemaNode?: SchemaTree) {
   return { start, data, end, pages, dictionaryPages, indexed, walk };
 }
 
-/**
- * Read one page of rows by position. It returns the same rows, order and counts as a filtered scan.
- * A page that outgrows its byte, request or time budget holds fewer rows and continues from there.
- * Returns undefined when the positions do not fit the pinned files or a row fails an answered filter.
- */
-export async function readRowsAt(
-  options: RowsAtOptions, telemetry = newReadTelemetry(),
-): Promise<RemoteReadOutput | undefined> {
+/** A single file is needed even for an empty match, to verify its row count and key type.
+ * Start its footer alongside the index. With multiple files, wait for the actual positions. */
+export function positionSource(options: RemoteReadOptions, telemetry: RemoteReadTelemetry) {
   checkRequestedColumns(options);
-  const { shards, positions, answered, matched, limit, pageUntil } = options;
-  const filters = options.filters ?? [];
-  const offset = options.offset ?? 0;
-  const windowBudget = new ParquetWindowBudget(telemetry);
   const { maxReq, maxBytes } = readBudget(options);
   const budget = new SharedReadBudget(maxReq, maxBytes);
   const requestsLeft = () => Math.max(0, maxReq - budget.rangeRequests);
   const bytesLeft = () => Math.max(0, maxBytes - budget.bytesFetched - budget.pendingBytes);
   const readAbort = new AbortController();
   const readSignal = options.signal ? AbortSignal.any([options.signal, readAbort.signal]) : readAbort.signal;
+  const open = async (index: number) => {
+    const shard = options.shards[index]!;
+    const session = shardSession(shard, { ...options, signal: readSignal, budget }, requestsLeft(), bytesLeft());
+    return { session, ...await openShard(session, shard, telemetry) };
+  };
+  const single = options.shards.length === 1 ? open(0) : undefined;
+  // The index may fail first. Observe a rejection now and surface it when the reader awaits the file.
+  single?.catch(() => {});
+  return {
+    open: (index: number) => single ?? open(index),
+    requestsLeft, bytesLeft, readAbort,
+    stop() {
+      readAbort.abort();
+      telemetry.rangeRequests = budget.rangeRequests;
+      telemetry.bytesFetched = budget.bytesFetched;
+    },
+  };
+}
+
+/**
+ * Read one page of rows by position. It returns the same rows, order and counts as a filtered scan.
+ * A page that outgrows its byte, request or time budget holds fewer rows and continues from there.
+ * Returns undefined when the positions do not fit the pinned files or a row fails an answered filter.
+ */
+export async function readRowsAt(
+  options: RowsAtOptions, telemetry = newReadTelemetry(), source = positionSource(options, telemetry),
+): Promise<RemoteReadOutput | undefined> {
+  const { shards, positions, answered, matched, limit, pageUntil } = options;
+  const filters = options.filters ?? [];
+  const offset = options.offset ?? 0;
+  const windowBudget = new ParquetWindowBudget(telemetry);
+  const { requestsLeft, bytesLeft, readAbort } = source;
   const cancelOnReject = async <T>(work: Promise<T>): Promise<T> => {
     try {
       return await work;
@@ -171,8 +195,7 @@ export async function readRowsAt(
   let outputColumns = options.columns ?? options.disclosedColumns;
   const open = async (index: number) => {
     const shard = shards[index]!;
-    const session = shardSession(shard, { ...options, signal: readSignal, budget }, requestsLeft(), bytesLeft());
-    const { footer, tailBuf } = await openShard(session, shard, telemetry);
+    const { session, footer, tailBuf } = await source.open(index);
     const columns = shardColumns(footer, shard, options);
     if (Number(footer.metadata.num_rows) !== shard.rowCount || answered.some(({ column }) =>
       keyType(columns.colByName.get(column)?.element) !== keyType(options.keySchema.find(({ name }) => name === column))))
@@ -419,9 +442,7 @@ export async function readRowsAt(
     if (!rows.length || canceled() || options.pointLookup) return failed;
     cut = true;
   } finally {
-    readAbort.abort();
-    telemetry.rangeRequests = budget.rangeRequests;
-    telemetry.bytesFetched = budget.bytesFetched;
+    source.stop();
   }
 
   if (options.pointLookup && (matched ?? found) > 1) {
