@@ -2,6 +2,15 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 22, 2026 formatting check for new viewer files
+
+Adds a check for the proposed rule C27 in the [code standard](standards/code.md). It covers `.ts`, `.tsx`, `.mjs` and `.css` files. The 152 older files that Prettier would change are listed and left as they are. Node 22 on Linux.
+
+| Check | Result |
+| --- | --- |
+| `viewer/tests/unit/formatting.test.ts` | 2 passed |
+| Whole suites | `not_run` here, because no product code changed; continuous integration runs them |
+
 ## December 22, 2026 checks for the proposed code rules
 
 Adds checks for the proposed rules C18, C19 and the `any` part of C26 in the [code standard](standards/code.md). Older code is counted in baseline files, not changed: 369 public functions without full types, 251 plain `ValueError`s in 98 places, and 213 uses of `any` in 30 files. Python 3.13 and Node 22 on Linux.

@@ -48,7 +48,7 @@ The [specification](../specification.md) says what DDK must do, and [AGENTS.md](
 | C24 | Take sizes and times from `LIMITS` in `src/server/shared.ts`. Do not write a second copy of a limit. | `viewer/tests/unit/code-standard.test.ts` finds unnamed deadlines; review for sizes |
 | C25 | A server feature must work in both the Cloudflare and Node builds, or say plainly that it is not available. | `npm run build`, `npm run build:node` |
 | C26 | Keep TypeScript strict. No `@ts-ignore` or `@ts-expect-error`. **New:** no new `any`; use `unknown` and check it. | `npm run check` for strictness, `viewer/tests/unit/code-standard.test.ts` for silenced errors, `viewer/tests/unit/code-standard-proposed.test.ts` for `any` |
-| C27 | **New.** Format new files with the viewer's Prettier settings. | Review |
+| C27 | **New.** Format new files with the viewer's Prettier settings. | `viewer/tests/unit/formatting.test.ts`; review for `.astro` files |
 | C28 | Screens must follow the [style guide](../../viewer/docs/style-guide.md). Use its theme values, not new colors. | `viewer/tests/unit/code-standard.test.ts` finds new colors, `npm run guide:test` checks the guide itself, review for the rest |
 
 ## Tests
