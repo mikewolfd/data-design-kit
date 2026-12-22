@@ -15,6 +15,6 @@ These pages describe finished work from November 2026. They keep the source iden
 
 **Reading these pages**
 
-- Links to `/Users/mikewolfd/Work/artifacts/…` and to other checkouts point at evidence kept outside this repository. Most of those files are absent from the current machine.
+- Links to `/Users/anonymous/Work/artifacts/…` and to other checkouts point at evidence kept outside this repository. Most of those files are absent from the current machine.
 - A result covers only the source, package and native executable named beside it. Later work does not extend it.
 - "Current", "next" and "open" mean at the time of writing. The [backlog](../work-backlog.md) lists what is open now.

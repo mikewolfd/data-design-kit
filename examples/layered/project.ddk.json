@@ -3,7 +3,12 @@
   "kind": "project",
   "id": "urn:example:layered:map",
   "version": "1.0.0",
-  "artifacts": {},
+  "artifacts": {
+    "data-standard": {
+      "kind": "policy",
+      "path": "data-standard.ddk.json"
+    }
+  },
   "imports": {
     "capture": {
       "path": "capture/project.ddk.json"

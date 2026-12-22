@@ -3,14 +3,14 @@
   "scope": "DocSpec preparation, bounded SQL, saved Substrait, exact native reads, local source-only managed Build and Update, retained whole-job execution, input custody and producer prerequisites. SDK3 installed qualification covers the exact current local tuple, including host process placement via POSIX stand-ins. Prior source, SDK2 and dev5 results retain their original identities.",
   "status": "Executable traceability for the pinned local tuple. The independent loose-mode validator remains unexercised.",
   "evidencePaths": [
-    "/Users/mikewolfd/Work/artifacts/ddk-stack-20261105/runtime/verification-qualified.json",
-    "/Users/mikewolfd/Work/artifacts/ddk-stack-20261105/runtime/pytest-runtime-final-qualified.log",
-    "/Users/mikewolfd/Work/artifacts/ddk-stack-20261105/runtime/final-runtime-focused.log",
-    "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/sdk2-complete-release-supplement-01/run-01/release-qualification.ddk.json",
-    "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/sdk2-complete-release-supplement-01/run-01/release-evidence.json",
-    "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/sdk3-complete-release-01/run-01/release-qualification.ddk.json",
-    "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/sdk3-complete-release-01/run-01/release-evidence.json",
-    "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-retained-job/full-gate-s3-source-final-01-closeout.json"
+    "/Users/anonymous/Work/artifacts/ddk-stack-20261105/runtime/verification-qualified.json",
+    "/Users/anonymous/Work/artifacts/ddk-stack-20261105/runtime/pytest-runtime-final-qualified.log",
+    "/Users/anonymous/Work/artifacts/ddk-stack-20261105/runtime/final-runtime-focused.log",
+    "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/sdk2-complete-release-supplement-01/run-01/release-qualification.ddk.json",
+    "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/sdk2-complete-release-supplement-01/run-01/release-evidence.json",
+    "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/sdk3-complete-release-01/run-01/release-qualification.ddk.json",
+    "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/sdk3-complete-release-01/run-01/release-evidence.json",
+    "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-retained-job/full-gate-s3-source-final-01-closeout.json"
   ],
   "cases": [
     {
@@ -49,7 +49,7 @@
         "tests/test_docspec_managed_jobs.py::test_retained_job_outputs_native_acceptance_and_recovery_use_exact_original_work"
       ],
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-retained-job/ddk-native-diagnostic-05.xml"
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-retained-job/ddk-native-diagnostic-05.xml"
       ],
       "scopeNote": "Focused actual consumer evidence against immutable retained-job source05; required complete native gate, installed successor and application acceptance remain separate."
     },
@@ -60,7 +60,7 @@
         "tests/test_docspec_managed_jobs.py::test_native_nonzero_counter_refuses_qualification_without_erasing_completed_outputs"
       ],
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-retained-job/ddk-native-diagnostic-05.xml"
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-retained-job/ddk-native-diagnostic-05.xml"
       ],
       "scopeNote": "Actual nonzero native counter refusal preserves completed candidate outputs on source05; this is not full runtime release qualification."
     },
@@ -71,7 +71,7 @@
         "tests/test_docspec_managed_update.py::test_correction_delete_quality_recovery_and_historical_replay"
       ],
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-update/ddk-focused-07.log"
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-update/ddk-focused-07.log"
       ],
       "scopeNote": "Focused source-level evidence covers independent expected correction/deletion rows, exact quality refusal, rule-only reuse, caller loss and historical replay. Installed successor qualification remains separate."
     },
@@ -82,7 +82,7 @@
         "tests/test_docspec_managed_update.py::test_update_preserves_null_policy_and_successful_empty_child_scope"
       ],
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-update/ddk-focused-07.log"
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-update/ddk-focused-07.log"
       ],
       "scopeNote": "Focused source-level evidence distinguishes explicit null replacement, coalescing and a valid empty child scope."
     },
@@ -94,7 +94,7 @@
         "tests/test_managed_refusal_reporting.py::test_changed_update_base_preserves_native_stale_selection_refusal"
       ],
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-update/ddk-focused-07.log"
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-update/ddk-focused-07.log"
       ],
       "scopeNote": "The actual native wrapper proves refusal after the base changes; the separate declared translation probe proves DDK result reduction without claiming execution."
     },
@@ -105,7 +105,7 @@
         "tests/test_docspec_managed_update.py::test_lost_acceptance_replays_after_caller_artifacts_are_removed"
       ],
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-update/ddk-companion-09.log"
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-update/ddk-companion-09.log"
       ],
       "scopeNote": "The final source09 focused wrapper probe covers lost acceptance, caller-file removal, compaction, explicit retirement and old payload removal; audit metadata is not payload protection."
     },
@@ -117,7 +117,7 @@
         "tests/test_connected_workflow.py::test_connected_staged_saved_plan_quality_catalog_reader"
       ],
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-stack-20261105/runtime/reproducible-plan-68wbwa29/reproduction.json"
+        "/Users/anonymous/Work/artifacts/ddk-stack-20261105/runtime/reproducible-plan-68wbwa29/reproduction.json"
       ]
     },
     {
@@ -138,7 +138,7 @@
         "src/job/plan.rs::job::plan::tests::schema_only_preparation_uses_a_provider_that_refuses_scans"
       ],
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-stack-20261105/runtime/final-runtime-focused.log"
+        "/Users/anonymous/Work/artifacts/ddk-stack-20261105/runtime/final-runtime-focused.log"
       ],
       "scopeNote": "The Rust probe exercises the registered schema-only provider, which refuses any attempted scan. The DDK test prepares commerce SQL before fixture rows exist and compares independently stated Arrow fields."
     },
@@ -149,8 +149,8 @@
         "tests/test_cli.py::test_sql_only_runtime_executes_job_without_substrait"
       ],
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-stack-20261105/runtime/sql-without-substrait-ox7mx_ms/result.json",
-        "/Users/mikewolfd/Work/artifacts/ddk-stack-20261105/runtime/sql-only-cargo-tree.txt"
+        "/Users/anonymous/Work/artifacts/ddk-stack-20261105/runtime/sql-without-substrait-ox7mx_ms/result.json",
+        "/Users/anonymous/Work/artifacts/ddk-stack-20261105/runtime/sql-only-cargo-tree.txt"
       ]
     },
     {
@@ -316,7 +316,7 @@
         "tests/test_docspec_runtime.py::test_commerce_sql_and_saved_bytes_match_independent_expectations"
       ],
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-stack-20261105/runtime/final-rust-guards-exact.log"
+        "/Users/anonymous/Work/artifacts/ddk-stack-20261105/runtime/final-rust-guards-exact.log"
       ]
     },
     {
@@ -341,7 +341,7 @@
         "tests/test_docspec_managed_jobs.py::test_native_snapshot_values_ids_and_recovery_use_original_custody[complete-original]"
       ],
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/snapshot-consumer-source-02/consumer-01/junit.xml"
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/snapshot-consumer-source-02/consumer-01/junit.xml"
       ],
       "scopeNote": "Actual local source consumer on immutable native snapshot source07 at unchanged 128 MiB memory and 64 MiB scratch. Source f3551a3 plus test overlay 6de537ee. Same-operation custody only; native full gate and installed successor qualification remain separate."
     },
@@ -352,7 +352,7 @@
         "tests/test_docspec_managed_jobs.py::test_native_snapshot_values_ids_and_recovery_use_original_custody[missing-payload-recovery]"
       ],
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/snapshot-consumer-source-02/consumer-01/junit.xml"
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/snapshot-consumer-source-02/consumer-01/junit.xml"
       ],
       "scopeNote": "Actual local source consumer on immutable native snapshot source07 at unchanged 128 MiB memory and 64 MiB scratch. Source f3551a3 plus test overlay 6de537ee. Same-operation custody only; native full gate and installed successor qualification remain separate."
     },
@@ -363,7 +363,7 @@
         "tests/test_docspec_managed_jobs.py::test_native_snapshot_wrong_original_pin_cannot_create_a_candidate"
       ],
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/snapshot-consumer-source-02/consumer-01/junit.xml"
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/snapshot-consumer-source-02/consumer-01/junit.xml"
       ],
       "scopeNote": "Actual local source consumer on immutable native snapshot source07 at unchanged 128 MiB memory and 64 MiB scratch. Source f3551a3 plus test overlay 6de537ee. Same-operation custody only; native full gate and installed successor qualification remain separate."
     },
@@ -374,8 +374,8 @@
         "tests/test_docspec_managed_jobs.py::test_native_snapshot_input_reuse_chain_preserves_original_custody"
       ],
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/reuse-consumer-source-02/consumer-01/handoff.json",
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/reuse-consumer-source-02/consumer-01/junit.xml"
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/reuse-consumer-source-02/consumer-01/handoff.json",
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/reuse-consumer-source-02/consumer-01/junit.xml"
       ],
       "scopeNote": "Actual local source consumer on immutable native snapshot source09, binary95a98c665717d4dd6202c62747e4f1f1b16b2d9dec7d2e572189f16c4c01c50f, at original128MiB memory/64MiB scratch. Clean DDK405ed55+sole test overlayb857a985. Same-name and renamed-input chains; native donor retirement and physical dedup are separate native unit evidence. Full gate, producer prerequisites and installed qualification remain separate."
     },
@@ -386,8 +386,8 @@
         "tests/test_docspec_managed_jobs.py::test_native_snapshot_input_reuse_refuses_changed_native_reference"
       ],
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/reuse-consumer-source-02/consumer-01/handoff.json",
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/reuse-consumer-source-02/consumer-01/junit.xml"
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/reuse-consumer-source-02/consumer-01/handoff.json",
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/reuse-consumer-source-02/consumer-01/junit.xml"
       ],
       "scopeNote": "Actual local source consumer on immutable native snapshot source09, binary95a98c665717d4dd6202c62747e4f1f1b16b2d9dec7d2e572189f16c4c01c50f, at original128MiB memory/64MiB scratch. Clean DDK405ed55+sole test overlayb857a985. Same-name and renamed-input chains; native donor retirement and physical dedup are separate native unit evidence. Full gate, producer prerequisites and installed qualification remain separate."
     },
@@ -398,8 +398,8 @@
         "tests/test_docspec_managed_jobs.py::test_native_producer_proof_model_and_cold_replay_preserve_original_evidence"
       ],
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/producer-consumer-source-03/consumer-01/handoff.json",
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/producer-consumer-source-03/consumer-01/junit.xml"
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/producer-consumer-source-03/consumer-01/handoff.json",
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/producer-consumer-source-03/consumer-01/junit.xml"
       ],
       "scopeNote": "Six actual source public-adapter cases on immutable native producer-v3-native-05, binary cca6b5339e076cb302158831cc74b596ee46a278ba0abef58e34ee089a05b325. Clean DDK70dde52 plus exact consumer test overlay cece715c; unchanged128MiB memory/64MiB scratch. Native daily/import ancestry and donor retirement are separate unit evidence. Historical writer execution, full gate, installed successor and production qualification remain separate."
     },
@@ -410,8 +410,8 @@
         "tests/test_docspec_managed_jobs.py::test_native_producer_model_requires_actual_accepted_zero_counter_proof"
       ],
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/producer-consumer-source-03/consumer-01/handoff.json",
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/producer-consumer-source-03/consumer-01/junit.xml"
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/producer-consumer-source-03/consumer-01/handoff.json",
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/producer-consumer-source-03/consumer-01/junit.xml"
       ],
       "scopeNote": "Six actual source public-adapter cases on immutable native producer-v3-native-05, binary cca6b5339e076cb302158831cc74b596ee46a278ba0abef58e34ee089a05b325. Clean DDK70dde52 plus exact consumer test overlay cece715c; unchanged128MiB memory/64MiB scratch. Native daily/import ancestry and donor retirement are separate unit evidence. Historical writer execution, full gate, installed successor and production qualification remain separate."
     },
@@ -422,8 +422,8 @@
         "tests/test_docspec_managed_jobs.py::test_native_producer_original_membership_is_checked_before_payload_copy"
       ],
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/producer-consumer-source-03/consumer-01/handoff.json",
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/producer-consumer-source-03/consumer-01/junit.xml"
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/producer-consumer-source-03/consumer-01/handoff.json",
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/producer-consumer-source-03/consumer-01/junit.xml"
       ],
       "scopeNote": "Six actual source public-adapter cases on immutable native producer-v3-native-05, binary cca6b5339e076cb302158831cc74b596ee46a278ba0abef58e34ee089a05b325. Clean DDK70dde52 plus exact consumer test overlay cece715c; unchanged128MiB memory/64MiB scratch. Native daily/import ancestry and donor retirement are separate unit evidence. Historical writer execution, full gate, installed successor and production qualification remain separate."
     },
@@ -434,8 +434,8 @@
         "tests/test_docspec_managed_jobs.py::test_native_producer_model_file_inventory_is_checked_before_file_open"
       ],
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/producer-consumer-source-03/consumer-01/handoff.json",
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/producer-consumer-source-03/consumer-01/junit.xml"
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/producer-consumer-source-03/consumer-01/handoff.json",
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/producer-consumer-source-03/consumer-01/junit.xml"
       ],
       "scopeNote": "Six actual source public-adapter cases on immutable native producer-v3-native-05, binary cca6b5339e076cb302158831cc74b596ee46a278ba0abef58e34ee089a05b325. Clean DDK70dde52 plus exact consumer test overlay cece715c; unchanged128MiB memory/64MiB scratch. Native daily/import ancestry and donor retirement are separate unit evidence. Historical writer execution, full gate, installed successor and production qualification remain separate."
     },
@@ -446,8 +446,8 @@
         "tests/test_docspec_managed_jobs.py::test_native_producer_model_refuses_an_unrelated_actual_accepted_candidate"
       ],
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/producer-consumer-source-03/consumer-01/handoff.json",
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/producer-consumer-source-03/consumer-01/junit.xml"
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/producer-consumer-source-03/consumer-01/handoff.json",
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/producer-consumer-source-03/consumer-01/junit.xml"
       ],
       "scopeNote": "Six actual source public-adapter cases on immutable native producer-v3-native-05, binary cca6b5339e076cb302158831cc74b596ee46a278ba0abef58e34ee089a05b325. Clean DDK70dde52 plus exact consumer test overlay cece715c; unchanged128MiB memory/64MiB scratch. Native daily/import ancestry and donor retirement are separate unit evidence. Historical writer execution, full gate, installed successor and production qualification remain separate."
     },
@@ -458,8 +458,8 @@
         "tests/test_docspec_managed_jobs.py::test_native_producer_model_refuses_a_weaker_fixed_policy"
       ],
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/producer-consumer-source-03/consumer-01/handoff.json",
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/producer-consumer-source-03/consumer-01/junit.xml"
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/producer-consumer-source-03/consumer-01/handoff.json",
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/producer-consumer-source-03/consumer-01/junit.xml"
       ],
       "scopeNote": "Six actual source public-adapter cases on immutable native producer-v3-native-05, binary cca6b5339e076cb302158831cc74b596ee46a278ba0abef58e34ee089a05b325. Clean DDK70dde52 plus exact consumer test overlay cece715c; unchanged128MiB memory/64MiB scratch. Native daily/import ancestry and donor retirement are separate unit evidence. Historical writer execution, full gate, installed successor and production qualification remain separate."
     },
@@ -472,8 +472,8 @@
         "tests/test_docspec_publication.py::test_retirement_keeps_the_saved_decision_but_reports_payload_loss"
       ],
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/publication-adapter-source-03/run-01/handoff.json",
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/publication-adapter-source-03/run-01/junit.xml"
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/publication-adapter-source-03/run-01/handoff.json",
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/publication-adapter-source-03/run-01/junit.xml"
       ],
       "scopeNote": "42 independent publication metadata/fake-process cases and 28 existing job-transport cases passed against frozen source03. No DocSpec executable, native lifecycle qualification, installed successor or external publication is claimed. All runtime/schema bytes match reviewed source02; source03 corrects a timeout-test startup assumption and documentation wording."
     },
@@ -486,8 +486,8 @@
         "tests/test_docspec_publication.py::test_cold_native_metadata_preserves_integer_tokens"
       ],
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/publication-adapter-source-03/run-01/handoff.json",
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/publication-adapter-source-03/run-01/junit.xml"
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/publication-adapter-source-03/run-01/handoff.json",
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/publication-adapter-source-03/run-01/junit.xml"
       ],
       "scopeNote": "42 independent publication metadata/fake-process cases and 28 existing job-transport cases passed against frozen source03. No DocSpec executable, native lifecycle qualification, installed successor or external publication is claimed. All runtime/schema bytes match reviewed source02; source03 corrects a timeout-test startup assumption and documentation wording."
     },
@@ -499,8 +499,8 @@
         "tests/test_docspec_publication.py::test_exact_retired_generation_cannot_become_retained_again"
       ],
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/publication-adapter-source-03/run-01/handoff.json",
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/publication-adapter-source-03/run-01/junit.xml"
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/publication-adapter-source-03/run-01/handoff.json",
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/publication-adapter-source-03/run-01/junit.xml"
       ],
       "scopeNote": "42 independent publication metadata/fake-process cases and 28 existing job-transport cases passed against frozen source03. No DocSpec executable, native lifecycle qualification, installed successor or external publication is claimed. All runtime/schema bytes match reviewed source02; source03 corrects a timeout-test startup assumption and documentation wording."
     },
@@ -512,8 +512,8 @@
         "tests/test_docspec_publication.py::test_conflicting_refusal_protocol_is_unknown"
       ],
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/publication-adapter-source-03/run-01/handoff.json",
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/publication-adapter-source-03/run-01/junit.xml"
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/publication-adapter-source-03/run-01/handoff.json",
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/publication-adapter-source-03/run-01/junit.xml"
       ],
       "scopeNote": "42 independent publication metadata/fake-process cases and 28 existing job-transport cases passed against frozen source03. No DocSpec executable, native lifecycle qualification, installed successor or external publication is claimed. All runtime/schema bytes match reviewed source02; source03 corrects a timeout-test startup assumption and documentation wording."
     },
@@ -527,8 +527,8 @@
         "tests/test_docspec_publication.py::test_unadmitted_final_receipt_does_not_return_success_or_discard_original_evidence"
       ],
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/publication-adapter-source-03/run-01/handoff.json",
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/publication-adapter-source-03/run-01/junit.xml"
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/publication-adapter-source-03/run-01/handoff.json",
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/publication-adapter-source-03/run-01/junit.xml"
       ],
       "scopeNote": "42 independent publication metadata/fake-process cases and 28 existing job-transport cases passed against frozen source03. No DocSpec executable, native lifecycle qualification, installed successor or external publication is claimed. All runtime/schema bytes match reviewed source02; source03 corrects a timeout-test startup assumption and documentation wording."
     },
@@ -540,8 +540,8 @@
         "tests/test_docspec_publication.py::test_existing_job_report_branches_keep_their_computation_requirements"
       ],
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/publication-adapter-source-03/run-01/handoff.json",
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/publication-adapter-source-03/run-01/junit.xml"
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/publication-adapter-source-03/run-01/handoff.json",
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/publication-adapter-source-03/run-01/junit.xml"
       ],
       "scopeNote": "42 independent publication metadata/fake-process cases and 28 existing job-transport cases passed against frozen source03. No DocSpec executable, native lifecycle qualification, installed successor or external publication is claimed. All runtime/schema bytes match reviewed source02; source03 corrects a timeout-test startup assumption and documentation wording."
     },
@@ -552,8 +552,8 @@
         "tests/test_docspec_managed_jobs.py::test_native_publication_recovers_original_delivery_then_preserves_retired_audit"
       ],
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/publication-consumer-source-01/consumer-01/handoff.json",
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/publication-consumer-source-01/consumer-01/junit.xml"
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/publication-consumer-source-01/consumer-01/handoff.json",
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/publication-consumer-source-01/consumer-01/junit.xml"
       ],
       "scopeNote": "Two focused actual local source-consumer cases pass against immutable native publication03. This does not extend installed dev6 native qualification or establish external authorization, dispatch, full native gate or application acceptance."
     },
@@ -564,8 +564,8 @@
         "tests/test_docspec_managed_jobs.py::test_native_publication_refuses_changed_authority_and_inventory_without_freezing"
       ],
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/publication-consumer-source-01/consumer-01/handoff.json",
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/publication-consumer-source-01/consumer-01/junit.xml"
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/publication-consumer-source-01/consumer-01/handoff.json",
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/publication-consumer-source-01/consumer-01/junit.xml"
       ],
       "scopeNote": "Two focused actual local source-consumer cases pass against immutable native publication03. This does not extend installed dev6 native qualification or establish external authorization, dispatch, full native gate or application acceptance."
     },
@@ -579,8 +579,8 @@
         "tests/catalog/test_managed_jobs.py::test_producer_model_bindings_refuse_incomplete_or_ambiguous_adopted_scope"
       ],
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/producer-model-bindings-source-02/handoff.json",
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/producer-model-bindings-source-02/retained-comparison.json"
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/producer-model-bindings-source-02/handoff.json",
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/producer-model-bindings-source-02/retained-comparison.json"
       ],
       "scopeNote": "Fourteen independent metadata cases and exact comparison to an earlier actual accepted native model pass. No new native execution, payload read, availability or installed qualification is claimed."
     },
@@ -593,7 +593,7 @@
         "tests/test_docspec_inspection.py::test_physical_uri_validation_does_not_retain_global_parser_entries"
       ],
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/integrated-successor-source-01/metadata-handoff.json"
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/integrated-successor-source-01/metadata-handoff.json"
       ],
       "scopeNote": "Independent metadata and simulated-process checks against the frozen integrated source; no native execution or installed qualification from these cases."
     },
@@ -608,7 +608,7 @@
         "tests/test_docspec_inspection.py::test_native_observations_require_an_array_even_without_native_inputs"
       ],
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/integrated-successor-source-01/metadata-handoff.json"
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/integrated-successor-source-01/metadata-handoff.json"
       ],
       "scopeNote": "Independent metadata and simulated-process checks against the frozen integrated source; no native execution or installed qualification from these cases."
     },
@@ -620,7 +620,7 @@
         "tests/test_docspec_inspection.py::test_actual_retained_recursive_version_inspection"
       ],
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/integrated-successor-source-01/consumer-01/handoff.json"
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/integrated-successor-source-01/consumer-01/handoff.json"
       ],
       "scopeNote": "Actual native source consumer evidence; installed package and complete native gate remain separate."
     },
@@ -634,10 +634,10 @@
       ],
       "scopeNote": "Three frozen-source and three installed SDK2 subprocess simulations passed, preserving private configuration-path transport and original job identity. Two separate actual installed SDK2 prepares then confirm the same accepted native candidate with its synthetic provider stopped; no new ingestion or guarded selection. The simulations also passed in the complete SDK3 installed capture. Native CLI source-reader evidence and the completed native gate retain their own identities. Real-provider access remains unverified.",
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/snapshot-source-adapter-01/run-01/handoff.json",
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/snapshot-source-installed-01/run-01/handoff.json",
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/snapshot-source-native-replay-01/run-01/handoff.json",
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/sdk3-complete-release-01/run-01/handoff.json"
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/snapshot-source-adapter-01/run-01/handoff.json",
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/snapshot-source-installed-01/run-01/handoff.json",
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/snapshot-source-native-replay-01/run-01/handoff.json",
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/sdk3-complete-release-01/run-01/handoff.json"
       ]
     },
     {
@@ -650,8 +650,8 @@
       ],
       "scopeNote": "Nine POSIX process probes passed both from frozen source and in the installed SDK3 capture, alongside existing transport cases. Host TERM/KILL reaches managed-request and buffered-read stand-ins; SDK timeouts reap direct children and retain unknown execution. Actual native host-owned placement in supervising applications remains separate.",
       "evidencePaths": [
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/process-ownership-source-01/run-01/handoff.json",
-        "/Users/mikewolfd/Work/artifacts/ddk-replacements-20261106/native-package-successor/sdk3-complete-release-01/run-01/handoff.json"
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/process-ownership-source-01/run-01/handoff.json",
+        "/Users/anonymous/Work/artifacts/ddk-replacements-20261106/native-package-successor/sdk3-complete-release-01/run-01/handoff.json"
       ]
     },
     {

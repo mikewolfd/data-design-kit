@@ -46,7 +46,7 @@ def test_aggregator_root_loads_each_layer_once_at_its_shortest_import_path(layer
 
 
 def test_project_needs_an_artifact_or_an_import(layered):
-    edit(layered / "project.ddk.json", lambda project: project.update(imports={}))
+    edit(layered / "project.ddk.json", lambda project: project.update(artifacts={}, imports={}))
     report = check(layered, "failed")
     assert "DOC-SCHEMA" in codes(report)
     assert _check(report, "project:/")["requirement"] == "DDK-SYNTAX-002"
@@ -228,7 +228,7 @@ def test_row_identity_accepts_the_odcs_primary_key(layered, change, expected):
     rule = _check(report, "governance/layers/rule/station-identity")
     assert rule["status"] == expected
     if expected == "passed":
-        assert report["metadata"]["rowIdentityAssumptions"] == {"resolved/stations": ["station_code"]}
+        assert report["metadata"]["rowIdentityAssumptions"]["resolved/stations"] == ["station_code"]
     else:
         assert rule["diagnostics"][0]["code"] == "POLICY-ROW-IDENTITY"
 
