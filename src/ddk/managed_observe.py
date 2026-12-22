@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
-from .adapters.docspec_overlay import DocSpecOverlayAdapter, ExternalOverlayError
+from .locks import write_json_atomic
 
 
 def managed_observe(
@@ -21,6 +20,8 @@ def managed_observe(
     """Execute observation of an external lake target and construct registration."""
     if not target:
         raise ValueError("Target path or URL is required for managed observe")
+
+    from .adapters.docspec_overlay import DocSpecOverlayAdapter, ExternalOverlayError
 
     adapter = DocSpecOverlayAdapter(docspec_bin=docspec_bin)
     try:
@@ -73,10 +74,7 @@ def managed_observe(
     if output_path:
         out_file = Path(output_path)
         out_file.parent.mkdir(parents=True, exist_ok=True)
-        tmp_file = out_file.with_suffix(f"{out_file.suffix}.tmp")
-        with tmp_file.open("w", encoding="utf-8") as f:
-            json.dump(report, f, indent=2)
-        tmp_file.replace(out_file)
+        write_json_atomic(out_file, report)
 
     return report
 

@@ -3,7 +3,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { exactObjectField, isObject, parseMetadata } from '../domain/exact';
 import type { CatalogSnapshot, ExactBinding, ExactValue, RecordRef } from '../domain/types';
-import { fail, sha256, type CatalogRegistration } from './catalog-store';
+import { fail, LIMITS, sha256, type CatalogRegistration } from './catalog-store';
 import {
   createDocSpecCatalogOwner,
   encodeExactOwnerValue,
@@ -70,7 +70,7 @@ export function congressSupportedDatasetIds(snapshot: CatalogSnapshot): readonly
   );
 }
 async function checkedJson(path: string, expectedSha: string, options: ReadOptions): Promise<any> {
-  const deadline = options.deadline ?? Date.now() + 5000;
+  const deadline = options.deadline ?? Date.now() + LIMITS.deadlineMs;
   if (options.signal?.aborted || Date.now() >= deadline)
     fail('deadline', 'The Congress metadata read was cancelled or timed out.', 408);
   const controller = new AbortController();
@@ -117,7 +117,7 @@ export async function loadCongressInputs(
 ): Promise<CongressInputs> {
   checkedSnapshot(snapshot);
   // One absolute deadline covers all metadata reads. No payload files are read or copied here.
-  options = { ...options, deadline: options.deadline ?? Date.now() + 5000 };
+  options = { ...options, deadline: options.deadline ?? Date.now() + LIMITS.deadlineMs };
   const capture = await checkedJson(resolve(DIRECTORY, 'capture.json'), CAPTURE_SHA, options);
   const handoff = await checkedJson(resolve(DIRECTORY, 'handoff.json'), HANDOFF_SHA, options);
   const dataInventory = await checkedJson(

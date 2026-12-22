@@ -33,6 +33,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from .catalog_access import DEFAULT_HTTP_USER_AGENT, CatalogError, _is_nested_arrow_type
+from .documents import DocumentError, ResourceLimit, parse_json
 
 
 DEFAULT_HASH_CHUNK_BYTES = 1024 * 1024
@@ -423,8 +424,8 @@ def _validate_rel_path(
 
 def _read_json_object(path: Path, *, label: str) -> dict[str, Any]:
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raw = parse_json(path.read_bytes())
+    except (OSError, DocumentError, ResourceLimit) as exc:
         raise _preflight_error(f"Failed to read JSON {label}: {exc}") from exc
     if not isinstance(raw, dict):
         raise _preflight_error(f"{label} must be a JSON object.")
