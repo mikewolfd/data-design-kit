@@ -1,58 +1,59 @@
 ---
-/* The same page for a dataset whose rows this site cannot read. It opens on the shape of a row and invents nothing. */
+/* The page for a dataset whose rows this site cannot read. It leads with the best picture the metadata allows and invents nothing. */
 import Page from '../layouts/Page.astro';
 import { ColumnFinder } from './ColumnFinder';
+import Map from './Map.astro';
 import { builtFrom, find, joins } from '../data/catalogs';
-import { branches } from '../data/graph';
-import { links } from '../data/screens';
-import { columnWords, count, firstSentence, sharedThing, typeWords } from '../data/words';
-interface Props { id: string; sources?: string; facts?: { name: string; says: string }[]; caution?: string; web?: string; original?: string }
-const { id, sources, facts = [], caution, original, web } = Astro.props;
+import { mapOf, nameGroups } from '../data/map';
+import { columnWords, count, firstSentence, typeWords } from '../data/words';
+interface Props { id: string; sources?: string; caution?: string; web?: string; original?: string }
+const { id, sources, caution, original, web } = Astro.props;
 const data = find(id);
-const list = branches(joins, id);
 const lead = data.row ? firstSentence(data.row) : data.intro;
-const made = (builtFrom.get(id) ?? []).map(find);
 const size = data.title.length > 160 ? 'long longest' : data.title.length > 48 ? 'long' : undefined;
-const shape = data.columns.slice(0, 7);
+const { near, nearMore } = mapOf(joins, id);
+const linked = near.length + nearMore;
+const made = (builtFrom.get(id) ?? []).length;
+const groups = nameGroups(data.columns);
+const most = groups[0]?.count ?? 1;
+const rest = data.columns.length - groups.reduce((sum, group) => sum + group.count, 0);
+const picture = linked + made > 0 ? 'map' : groups.length ? 'names' : data.columns.length ? 'shape' : 'none';
+const shape = data.columns.slice(0, 10);
 ---
 <Page title={data.title} says={`Dataset page of a public data catalog for ${data.title.slice(0, 200)}. Shows what a row holds, its columns and what it connects to.`}>
-  <div class="hero">
-    <div class="hero-words">
-      <h1 class={size}>{data.title}</h1>
+  <div class={size?.includes('longest') ? 'wrap front even' : 'wrap front'}>
+    <h1 class={size}>{data.title}</h1>
+    <div class="front-side">
       {lead ? <p class="lead">{lead}</p> : <p class="lead">The publisher has not described this data. {data.columns.length ? 'Its column names are the best guide.' : 'Its title is all there is to go on here.'}</p>}
-      <dl class="facts">
-        {facts.map((fact) => <><dt>{fact.name}</dt><dd>{fact.says}</dd></>)}
-        <dt>Size</dt><dd>{data.columns.length ? `${count(data.columns.length, 'column')}. Number of rows not stated` : 'Not stated'}</dd>
-        <dt>From</dt><dd>{data.publisher}</dd>
-      </dl>
+      <p class="quiet">From {data.publisher}. {data.columns.length ? `${count(data.columns.length, 'column')}; number of rows not stated.` : 'Size not stated.'}</p>
       <div class="actions">{data.columns.length > 0 && <a class="main" href="#columns">See all {data.columns.length} columns</a>}{original && <a class={data.columns.length ? 'link' : 'main'} href={original}>Open it at {data.publisher}</a>}{sources && <a class="link" href={sources}>See the sources</a>}</div>
     </div>
-    <section class="plane opened" aria-label="What one row holds">
-      <div class="opened-top"><h2>What one row holds</h2></div>
-      {shape.length > 0
-        ? <ul class="shape">{shape.map((column) => <li><b>{columnWords(column.name)}</b><span>{typeWords(column.type)}</span></li>)}</ul>
-        : <div class="shape blank"><p class="opened-title">The publisher has not listed the columns</p></div>}
-      <p>{data.columns.length > shape.length && `And ${data.columns.length - shape.length} more columns. `}{shape.length > 0 ? 'No rows are connected here, so this shows what a row is made of.' : 'No rows are connected here either. The original page may show more.'}</p>
-    </section>
   </div>
-  {caution && <div class="wrap" style="padding-top:32px"><div class="caution"><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 3 2.5 20.5h19zM12 9.5v5M12 17v1.6"></path></svg><p>{caution}</p></div></div>}
-  <section class="wrap section">
-    <div class="head"><h2>What it connects to</h2></div>
-    {list.length === 0 && made.length === 0 ? <p class="read">The publisher has not linked this data to any other. That does not mean no link exists.</p> : (
-      <ul class="rules begin">
-        {list.slice(0, 6).map((branch) => {
-          const mine = branch.hub === id;
-          const others = branch.others.map(find);
-          return <li><b>Same {sharedThing(branch.hubColumns, find(branch.hub).title)}</b><br />{mine ? <>{others.slice(0, 3).map((item) => item.title).join(', ')}{others.length > 3 && ` and ${others.length - 3} more`}</> : <>{links[branch.hub] ? <a href={links[branch.hub]}>{find(branch.hub).title}</a> : find(branch.hub).title}{find(branch.hub).publisher !== data.publisher && `, from ${find(branch.hub).publisher}`}{others.length > 0 && `, and ${count(others.length, 'dataset')} that use the same list`}</>}</li>;
-        })}
-        {made.map((source) => <li><b>Same source</b><br />{source.title}, and {count([...builtFrom].filter(([other, from]) => other !== id && from.includes(source.id)).length, 'other dataset')} built from it</li>)}
-      </ul>
-    )}
-    {list.length + made.length > 0 && web && <p style="margin-top:12px"><a class="link strong" href={web}>See every connection</a></p>}
+  <section class="wrap picture">
+    {picture === 'map' && <>
+      <div class="picture-says"><h2 class="lead" style="font-family:var(--sans);letter-spacing:0;max-width:none">{linked > 0 ? <>Joins straight to <b class="yes">{count(linked, 'other dataset')}</b></> : <>Built from <b class="yes">{count(made, 'source')}</b></>}</h2>{web && <a class="link" href={web}>See every connection</a>}</div>
+      <Map id={id} />
+    </>}
+    {picture === 'names' && <>
+      <div class="picture-says"><h2 class="lead" style="font-family:var(--sans);letter-spacing:0;max-width:none">What the {data.columns.length} column names <b class="yes">begin with</b></h2></div>
+      <ul class="names">{groups.map((group) => <li><b>{columnWords(group.word)}</b><i aria-hidden="true" style={`--w:${(group.count / most) * 100}%`}></i><span>{count(group.count, 'column')}</span></li>)}</ul>
+      <p class="quiet" style="margin-top:12px">{rest > 0 && `The other ${rest} columns begin with other words. `}No rows are connected here, so this counts names, not values.</p>
+    </>}
+    {picture === 'shape' && <>
+      <div class="picture-says"><h2 class="lead" style="font-family:var(--sans);letter-spacing:0;max-width:none">What <b class="yes">one row</b> holds</h2><p class="quiet">No rows are connected here</p></div>
+      <ul class="shape">{shape.map((column) => <li><b>{columnWords(column.name)}</b><span>{typeWords(column.type)}</span></li>)}</ul>
+      {data.columns.length > shape.length && <p class="quiet" style="margin-top:12px">And {data.columns.length - shape.length} more columns</p>}
+    </>}
+    {picture === 'none' && <div class="blank"><p>The publisher has not listed the columns, and no rows are connected here</p></div>}
   </section>
+  {caution && <div class="wrap" style="padding-top:32px"><div class="caution"><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 3 2.5 20.5h19zM12 9.5v5M12 17v1.6"></path></svg><p>{caution}</p></div></div>}
+  {picture !== 'map' && <section class="wrap section">
+    <div class="head"><h2>What it connects to</h2></div>
+    <p class="read">The publisher has not linked this data to any other. That does not mean no link exists.</p>
+  </section>}
   <section class="wrap section last" id="columns">
     {data.columns.length > 0 && <div class="head"><h2>What each column holds</h2></div>}
-    {data.columns.length > 0 && <ColumnFinder client:load columns={data.columns} />}
+    {data.columns.length > 0 && <ColumnFinder client:load columns={data.columns} grouped={picture !== 'names'} />}
     {data.madeFrom && <p class="quiet" style="margin-top:24px">The publisher gave no title. This one comes from its name, <code>{data.madeFrom}</code>.</p>}
     {data.about && data.about !== lead && <details class="more" style="margin-top:24px"><summary>The publisher’s full note</summary><p class="read" style="white-space:pre-line">{data.about}</p></details>}
   </section>

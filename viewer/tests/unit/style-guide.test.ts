@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { branches, reach, trail } from '../../style-guide/src/data/graph';
+import { mapOf, nameGroups } from '../../style-guide/src/data/map';
+import { contrast, planeTheme } from '../../style-guide/src/data/theme';
 import { columnWords, firstSentence, sharedThing, splitTitle } from '../../style-guide/src/data/words';
 
 const joins = [
@@ -42,4 +44,30 @@ test('names become words without inventing meaning', () => {
   assert.equal(firstSentence('Processing:\n  Data was cleaned.'), '');
   assert.equal(firstSentence('Records from 344 [penguins](https://x.test/a)  across\nthree islands. More.'), 'Records from 344 penguins across three islands.');
   assert.equal(firstSentence("One row per roll call: the publisher's own tally. The four tally columns are"), "One row per roll call: the publisher's own tally.");
+});
+
+test('a dataset map takes turns between shared things and counts what it leaves out', () => {
+  const many = [...joins, ...['notes', 'costs', 'texts'].map((from) => ({ from, to: 'bills', fromColumns: ['bill_id'], toColumns: ['bill_id'] }))];
+  const map = mapOf(many, 'votes', 4, 2);
+  assert.deepEqual(map.near.map((item) => item.id), ['positions', 'bills']);
+  assert.deepEqual(map.far, [{ id: 'laws', through: 1 }, { id: 'notes', through: 1 }]);
+  assert.equal(map.farMore, 2);
+  assert.equal(mapOf(many, 'bills', 2).nearMore, 3);
+  assert.deepEqual(mapOf(many, 'weather'), { near: [], nearMore: 0, far: [], farMore: 0 });
+});
+
+test('column names are only drawn when groups cover at least half of a wide table', () => {
+  const named = (word: string, n: number) => Array.from({ length: n }, (_, at) => ({ name: `${word}_${at}` }));
+  assert.deepEqual(nameGroups([...named('new', 30), ...named('age', 12)]), [{ word: 'new', count: 30 }, { word: 'age', count: 12 }]);
+  assert.deepEqual(nameGroups(named('new', 10)), []);
+  assert.deepEqual(nameGroups([...named('new', 10), ...Array.from({ length: 60 }, (_, at) => ({ name: `x${at}_y` }))]), []);
+});
+
+test('a publisher color is shifted until charts can be read on both pages', () => {
+  for (const color of ['#ffc21a', '#0f5c4a', '#8a8a86', '#1d4ed8']) {
+    const answer = planeTheme(color);
+    assert.ok(answer.ok);
+    assert.ok(contrast(answer.theme.light, '#ffffff') >= 5.5 && contrast(answer.theme.dark, '#17101d') >= 5.5, color);
+  }
+  assert.equal(planeTheme('#fdf6e3').ok, false);
 });

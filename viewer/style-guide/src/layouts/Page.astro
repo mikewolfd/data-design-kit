@@ -12,7 +12,8 @@ const { title, here, says } = Astro.props;
     <title>{title}</title>
     <meta name="claude:search" content={says} />
     <meta name="description" content={says} />
-    <link rel="preload" href="/fonts/schibsted-grotesk-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/newsreader-display-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/libre-franklin-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
     <slot name="head" />
   </head>
   <body>

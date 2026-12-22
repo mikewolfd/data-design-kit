@@ -2,7 +2,8 @@
 import Page from '../layouts/Page.astro';
 import Columns from '../components/Columns.astro';
 import { Looked } from '../components/Looked';
-import { OpenVote } from '../components/OpenVote';
+import Map from '../components/Map.astro';
+import { VoteFront } from '../components/VoteChart';
 import { Strand } from '../components/Strand';
 import { ThemeTry } from '../components/ThemeTry';
 import { TrailFinder } from '../components/TrailFinder';
@@ -12,33 +13,34 @@ import { votes } from '../data/votes';
 
 const names = datasets.map((item) => nameOf(item.id)).sort((a, b) => a.title.localeCompare(b.title));
 const slim = joins.map(({ from, to, fromColumns, toColumns }) => ({ from, to, fromColumns, toColumns }));
-const toc = [['screens', 'Screens'], ['color', 'Color'], ['type', 'Type'], ['lines', 'Lines, space and motion'], ['row', 'The opened row'], ['charts', 'Tables and charts'], ['connections', 'Connections'], ['states', 'States'], ['voice', 'Voice'], ['theming', 'Publisher theming'], ['limits', 'What is not proven yet']];
+const toc = [['screens', 'Screens'], ['color', 'Color'], ['type', 'Type'], ['lines', 'Lines, space and motion'], ['picture', 'The lead picture'], ['charts', 'Tables and charts'], ['connections', 'Connections'], ['states', 'States'], ['voice', 'Voice'], ['theming', 'Publisher theming'], ['limits', 'What is not proven yet']];
 const screens = [
   { name: 'Home', href: 'home.html', job: 'Search, or start from a bill, an agency or a plant', more: [] },
   { name: 'Search', href: 'search.html', job: 'Say what one row of each result holds', more: [['No matches', 'search-none.html'], ['Couldn’t finish', 'search-unfinished.html'], ['Very long titles', 'search-long.html']] },
-  { name: 'Dataset', href: 'dataset.html', job: 'Open on one real row and say what the data can’t tell you', more: [['No description', 'dataset-undescribed.html'], ['431-character title', 'dataset-long-title.html'], ['700 columns', 'dataset-wide.html'], ['No title', 'dataset-generators.html']] },
+  { name: 'Dataset', href: 'dataset.html', job: 'Lead with one picture, then say what the data can’t tell you', more: [['No dates or counts', 'dataset-bills.html'], ['No links', 'dataset-plain.html'], ['No description', 'dataset-undescribed.html'], ['431-character title', 'dataset-long-title.html'], ['700 columns', 'dataset-wide.html'], ['No title', 'dataset-generators.html']] },
   { name: 'Table', href: 'table.html', job: 'Narrow the rows by choosing a bar', more: [['700 columns', 'table-wide.html']] },
   { name: 'Connections', href: 'connections.html', job: 'Show what a dataset shares, and the way to any other', more: [['Shared sources', 'connections-source.html']] },
   { name: 'Sources', href: 'sources.html', job: 'Say who counted, then who checked', more: [['With check reports', 'sources-checked.html']] },
 ];
 const colors = [
   { name: 'Ground', token: '--ground', ink: '--ink', use: 'The page' },
-  { name: 'Ink', token: '--ink', ink: '--ground', use: 'Words, main action' },
+  { name: 'Ink', token: '--ink', ink: '--ground', use: 'Words' },
   { name: 'Quiet', token: '--quiet', ink: '--ground', use: 'Second-place words' },
   { name: 'Divide', token: '--divide', ink: '--ink', use: 'Between rows' },
   { name: 'Soft', token: '--soft', ink: '--ink', use: 'Row under the pointer' },
-  { name: 'Picked', token: '--picked', ink: '--ink', use: 'The chosen row' },
-  { name: 'Mark', token: '--mark', ink: '--ground', use: 'Every chart' },
+  { name: 'Picked', token: '--picked', ink: '--ink', use: 'The chosen row or vote' },
+  { name: 'Mark', token: '--mark', ink: '--ground', use: 'Charts, links between data, the main action' },
+  { name: 'Against', token: '--against', ink: '--ground', use: 'The other side of a count' },
   { name: 'Caution', token: '--caution', ink: '--ground', use: 'One icon, when it matters' },
 ];
 const type = [
-  { size: '--size-figure', weight: 800, line: 0.8, text: '88', name: 'Figure', use: '84 to 152 px. The value people came for' },
-  { size: '--size-title', weight: 800, line: 1, text: 'Roll-call votes', name: 'Title', use: '40 to 68 px. Up to 48 characters' },
-  { size: '--size-title-long', weight: 800, line: 1.12, text: 'U.S. federal receipts and estimates by account, 1962 on', name: 'Long title', use: '28 to 40 px. Past 160 characters, 20 to 26 px' },
-  { size: '--size-section', weight: 800, line: 1.1, text: 'Is it right for your work?', name: 'Section', use: '26 to 34 px' },
-  { size: '--size-lead', weight: 400, line: 1.4, text: 'One row per roll call.', name: 'Lead', use: '19 to 23 px. One sentence' },
-  { size: '--size-body', weight: 400, line: 1.5, text: 'How many voted yes, no or present, and how many did not vote', name: 'Body', use: '17 px, at most 62 characters a line' },
-  { size: '--size-tick', weight: 400, line: 1.3, text: 'July to December', name: 'Tick', use: '14 px. The smallest size, for chart ends only' },
+  { size: '--size-title', face: '--serif', weight: 500, line: 0.98, text: 'Roll-call votes', name: 'Title', use: 'Newsreader, 44 to 88 px. Up to 48 characters' },
+  { size: '--size-title-long', face: '--serif', weight: 500, line: 1.08, text: 'U.S. federal receipts and estimates by account, 1962 on', name: 'Long title', use: 'Newsreader, 32 to 52 px. Past 160 characters, 24 to 32 px' },
+  { size: '--size-section', face: '--serif', weight: 500, line: 1.1, text: 'What it leaves out', name: 'Section', use: 'Newsreader, 30 to 40 px' },
+  { size: '--size-record', face: '--serif', weight: 500, line: 1.2, text: 'H.R. 11270, farm programs through fiscal 2031', name: 'Value', use: 'Newsreader, 23 to 29 px. What one row says' },
+  { size: '--size-lead', face: '--sans', weight: 400, line: 1.4, text: 'One row per roll call.', name: 'Lead', use: 'Libre Franklin, 19 to 21 px. One sentence' },
+  { size: '--size-body', face: '--sans', weight: 400, line: 1.5, text: 'How many voted yes, no or present, and how many did not vote', name: 'Body', use: 'Libre Franklin, 17 px, at most 62 characters a line' },
+  { size: '--size-tick', face: '--sans', weight: 400, line: 1.3, text: 'July to December', name: 'Tick', use: 'Libre Franklin, 14 px. The smallest size, for chart ends and map notes' },
 ];
 const spaces = [4, 8, 12, 16, 24, 36, 56, 88];
 const voice = [
@@ -53,14 +55,12 @@ const voice = [
 ];
 ---
 <Page title="DDK style guide" says="Visual style guide for a public data catalog. Live colors, type, lines, tables, small charts, connection diagrams, empty and error states, voice rules and publisher theming, with working pages for every screen.">
-  <div class="hero">
-    <div class="hero-words" style="justify-content:center">
-      <h1>Open the record</h1>
-      <p class="lead">The DDK style guide. Every screen puts one real thing in front of you, says what it is, and shows where it leads.</p>
-      <div class="actions"><a class="main" href="dataset.html">See the dataset page</a><a class="link" href="#screens">All six screens</a></div>
-    </div>
-    <OpenVote vote={votes[23]!} heading="One real row, opened up" steps={false} />
+  <div class="wrap front">
+    <h1>Lead with the picture</h1>
+    <div class="front-side"><p class="lead">The DDK style guide. Every dataset opens on one large picture drawn from its own data, then says what it covers and where it leads.</p>
+    <div class="actions"><a class="main" href="dataset.html">See the dataset page</a><a class="link" href="#screens">All six screens</a></div></div>
   </div>
+  <section class="wrap picture" aria-label="The Senate’s newest votes"><VoteFront client:load votes={votes} start={23} tall="clamp(220px,25vw,350px)" /></section>
   <nav class="wrap" aria-label="In this guide" style="padding-top:32px"><ul class="toc">{toc.map(([id, name]) => <li><a class="link" href={`#${id}`}>{name}</a></li>)}</ul></nav>
 
   <section class="wrap section" id="screens">
@@ -71,12 +71,12 @@ const voice = [
   </section>
 
   <section class="section" id="color">
-    <div class="wrap head"><h2>Black, white and one color that means “here”</h2><p class="quiet">Marigold marks what you opened. In the dark it also draws the charts</p></div>
+    <div class="wrap head"><h2>White, deep ink and one strong color</h2><p class="quiet">Purple draws the data and the links. Pink appears only against it</p></div>
     {['', 'night'].map((mode) => (
       <div class={mode}><div class="wrap" style="padding-block:24px">
         <h3 style="margin-bottom:12px">{mode ? 'Dark' : 'Light, or as your device is set'}</h3>
         <div class="swatches">
-          <div class="swatch plane"><b>Plane</b><span>The opened row</span><code>--plane</code></div>
+          <div class="swatch plane"><b>Plane</b><span>This dataset, on a map or trail</span><code>--plane</code></div>
           {colors.map((color) => <div class="swatch" style={`background:var(${color.token});color:var(${color.ink});outline:1px solid var(--divide);outline-offset:-1px`}><b>{color.name}</b><span>{color.use}</span><code>{color.token}</code></div>)}
         </div>
       </div></div>
@@ -84,17 +84,17 @@ const voice = [
   </section>
 
   <section class="wrap section" id="type">
-    <div class="head"><h2>One typeface, set very large or quite small</h2><p class="quiet">Schibsted Grotesk, 47 KB, served with the page</p></div>
+    <div class="head"><h2>A serif to say it, a sans to explain it</h2><p class="quiet">Newsreader and Libre Franklin, 52 KB together, served with the page</p></div>
     <ul class="type" style="border-top:var(--line-begin)">
-      {type.map((item) => <li><span style={`font-size:var(${item.size});font-weight:${item.weight};line-height:${item.line};letter-spacing:${item.weight === 800 ? '-.03em' : '0'}`}>{item.text}</span><p class="small"><b>{item.name}</b><br /><span class="quiet">{item.use}</span></p></li>)}
+      {type.map((item) => <li><span style={`font-family:var(${item.face});font-size:var(${item.size});font-weight:${item.weight};line-height:${item.line};letter-spacing:${item.weight === 500 ? '-.022em' : '0'}`}>{item.text}</span><p class="small"><b>{item.name}</b><br /><span class="quiet">{item.use}</span></p></li>)}
     </ul>
   </section>
 
   <section class="wrap section" id="lines">
     <div class="head"><h2>Lines carry meaning</h2><p class="quiet">No boxes, shadows or tags</p></div>
     <div class="lines">
-      <div><i style="border-top:var(--line-divide)"></i><b>Thin divides</b><p class="quiet">One row from the next</p></div>
-      <div><i style="border-top:var(--line-begin)"></i><b>Medium begins</b><p class="quiet">A list or table starts</p></div>
+      <div><i style="border-top:var(--line-divide)"></i><b>Pale divides</b><p class="quiet">One row from the next</p></div>
+      <div><i style="border-top:var(--line-begin)"></i><b>Dark begins</b><p class="quiet">A list or table starts</p></div>
       <div><i style="border-top:var(--line-connect)"></i><b>Thick connects</b><p class="quiet">These share something, or this search finished</p></div>
       <div><i style="border-top:var(--line-stop)"></i><b>Dotted stops</b><p class="quiet">Nothing stated, nothing linked, or not finished</p></div>
     </div>
@@ -104,22 +104,28 @@ const voice = [
     </div>
   </section>
 
-  <section class="wrap section" id="row">
-    <div class="head"><h2>The opened row</h2><p class="quiet">The one thing people should remember</p></div>
-    <div class="two">
-      <div><h3 class="begin">When rows are connected</h3><ul class="rules"><li>Show one real row before any table</li><li>Pick the two or three values a reader came for and set them huge</li><li>Use words for the rest, never column codes</li><li>Let people step to the next row without leaving</li></ul></div>
-      <div><h3 class="begin">When they are not</h3><ul class="rules"><li>Show the <a href="dataset-bills.html">shape of a row</a>: column names over dotted lines</li><li>With no columns either, <a href="dataset-undescribed.html">say so</a> and send people to the original</li><li>Never fill the gap with a made-up example</li></ul></div>
-    </div>
+  <section class="wrap section" id="picture">
+    <div class="head"><h2>Every dataset gets a picture it has earned</h2><p class="quiet">Use the first one the data allows</p></div>
+    <ul class="screens" style="border-top:var(--line-begin)">
+      <li><a class="go" href="dataset.html">Rows over time</a><p>Draw every row that was read, oldest to newest. Dragging reads one in words</p><p class="quiet">Needs rows, a date and a count</p></li>
+      <li><a class="go" href="dataset-bills.html">Its place on the map</a><p>Draw what feeds it, what it joins and what lies beyond</p><p class="quiet">Needs one stated link or source</p></li>
+      <li><a class="go" href="dataset-wide.html">Its column names</a><p>Draw how the names begin, so 700 columns turn into six groups</p><p class="quiet">Needs 40 columns, half of them in groups</p></li>
+      <li><a class="go" href="dataset-plain.html">What one row holds</a><p>Set the column names large, over dotted lines</p><p class="quiet">Needs a list of columns</p></li>
+      <li><a class="go" href="dataset-undescribed.html">No picture</a><p>Say what is missing and send people to the original</p><p class="quiet">Never fill the gap with a made-up example</p></li>
+    </ul>
   </section>
 
   <section class="wrap section" id="charts">
     <div class="head"><h2>A small chart for every column</h2><p class="quiet">The newest {votes.length} Senate votes</p></div>
     <Columns />
-    <ul class="rules" style="margin-top:24px;max-width:var(--read)"><li>One color. Length does the work, so nothing depends on telling colors apart</li><li>Print both ends of the range under the chart</li><li>On the <a href="table.html">table screen</a> each chart is also the filter</li><li>Wide tables start with a few columns. <a href="table-wide.html">People add more by name</a></li></ul>
+    <ul class="rules" style="margin-top:24px;max-width:var(--read)"><li>One color, or two for two sides of a count. Position or length says the same thing, so nothing depends on telling colors apart</li><li>Print both ends of the range under the chart</li><li>On the <a href="table.html">table screen</a> each chart is also the filter</li><li>Wide tables start with a few columns. <a href="table-wide.html">People add more by name</a></li></ul>
   </section>
 
   <section class="wrap section" id="connections">
-    <div class="head"><h2>Connections are drawn as one line</h2><p class="quiet">Each join says what is shared, in words</p></div>
+    <div class="head"><h2>Connections are a map, a trail or a list</h2><p class="quiet">Each join says what is shared, in words</p></div>
+    <h3 style="margin-bottom:16px">The map: where one dataset sits</h3>
+    <Map id="spicy-regs/current-roll-call-votes" name="Roll-call votes" from={['Clerk of the House', 'U.S. Senate', 'Congress.gov']} />
+    <h3 style="margin:48px 0 16px">The trail: how to get from one to another</h3>
     <TrailFinder client:visible names={names} joins={slim} from="spicy-regs/current-member-votes" to="congressional-tech/committees" links={links} />
     <div class="two" style="margin-top:40px">
       <div><h3 class="begin">Four things connect</h3><ul class="rules"><li><b>A row to a row.</b> <a href="dataset.html">This vote, that bill</a></li><li><b>A dataset to a dataset.</b> <a href="connections.html">Same bill, 24 others</a></li><li><b>A dataset to its source.</b> <a href="connections-source.html">Built from the same form</a></li><li><b>A publisher to a publisher.</b> Named wherever a line crosses from one to another</li></ul></div>
@@ -133,8 +139,8 @@ const voice = [
   <section class="wrap section" id="states">
     <div class="head"><h2>“No matches” is an answer. “Couldn’t finish” is not</h2></div>
     <div class="pair">
-      <div><Looked looks={[{ publisher: 'Spicy Regs', state: 'done', datasets: 223 }, { publisher: 'Congressional Tech', state: 'done', datasets: 23 }]} /><h3 style="font-size:var(--size-record);line-height:1.12;margin:20px 0 8px">No dataset matches “bridge inspection bills”</h3><p>Solid line, everyone answered. The next step is fewer words.</p><p><a class="link strong" href="search-none.html">Open this state</a></p></div>
-      <div><Looked looks={[{ publisher: 'Spicy Regs', state: 'failed', datasets: 223 }, { publisher: 'Congressional Tech', state: 'done', datasets: 23 }]} /><h3 style="font-size:var(--size-record);line-height:1.12;margin:20px 0 8px">We couldn’t finish looking for “bridge inspection bills”</h3><p>Dotted line, one publisher silent. The next step is to try them again.</p><p><a class="link strong" href="search-unfinished.html">Open this state</a></p></div>
+      <div><Looked looks={[{ publisher: 'Spicy Regs', state: 'done', datasets: 223 }, { publisher: 'Congressional Tech', state: 'done', datasets: 23 }]} /><h3 style="font-family:var(--serif);font-weight:500;font-size:var(--size-record);line-height:1.2;margin:20px 0 8px">No dataset matches “bridge inspection bills”</h3><p>Solid line, everyone answered. The next step is fewer words.</p><p><a class="link strong" href="search-none.html">Open this state</a></p></div>
+      <div><Looked looks={[{ publisher: 'Spicy Regs', state: 'failed', datasets: 223 }, { publisher: 'Congressional Tech', state: 'done', datasets: 23 }]} /><h3 style="font-family:var(--serif);font-weight:500;font-size:var(--size-record);line-height:1.2;margin:20px 0 8px">We couldn’t finish looking for “bridge inspection bills”</h3><p>Dotted line, one publisher silent. The next step is to try them again.</p><p><a class="link strong" href="search-unfinished.html">Open this state</a></p></div>
     </div>
     <table class="say" style="margin-top:48px"><thead><tr><th scope="col">What happened</th><th scope="col">What we say</th><th scope="col">What people can do</th></tr></thead><tbody>
       {[['Some publishers answered', '12 datasets so far', 'Read them, or try the silent publisher'], ['A filter leaves no loaded rows', 'None of the newest 132 match. The rest have not been looked at', 'Clear the filters'], ['No description', 'The publisher has not described this data', 'Read the columns, or open the original'], ['No check reports', 'The publisher has not released any check reports', 'Compare with the source'], ['A limit that changes the answer', 'Amendments cover the 119th Congress only', 'Decide before downloading']].map((row) => <tr><td>{row[0]}</td><td data-l="We say">{row[1]}</td><td data-l="Next">{row[2]}</td></tr>)}
@@ -149,10 +155,10 @@ const voice = [
 
   <section class="wrap section" id="theming">
     <div class="head"><h2>Publishers choose a name and one color</h2><p class="quiet">Try a color. Bad ones are refused</p></div>
-    <ThemeTry client:visible vote={votes[0]!} />
+    <ThemeTry client:visible votes={votes} />
     <div class="two" style="margin-top:40px">
-      <div><h3 class="begin">Theirs</h3><ul class="rules"><li>Name, and the color of the opened row</li><li>Which row opens first, and which values are set large</li><li>Plain names for columns and shared things</li><li>Links to the original and to spicydashboard</li></ul></div>
-      <div><h3 class="begin">Ours, everywhere</h3><ul class="rules"><li>Type, spacing, lines and motion</li><li>Chart color and scales</li><li>Warnings, states and their wording</li><li>The order: what it is, a real row, where it leads, does it fit</li></ul></div>
+      <div><h3 class="begin">Theirs</h3><ul class="rules"><li>Name, and the color of the charts and the dataset’s own block</li><li>Which columns make the lead picture, and which row is marked first</li><li>Plain names for columns and shared things</li><li>Links to the original and to spicydashboard</li></ul></div>
+      <div><h3 class="begin">Ours, everywhere</h3><ul class="rules"><li>Type, spacing, lines and motion</li><li>The kind of picture, its scales, and how far a color is shifted to stay readable</li><li>Warnings, states and their wording</li><li>The order: what it is, one picture, does it fit, where it leads</li></ul></div>
     </div>
   </section>
 
@@ -161,7 +167,8 @@ const voice = [
     <ul class="rules begin read">
       <li><b>Newcomers.</b> Nobody outside the project has been timed on the two-minute test</li>
       <li><b>Side-by-side reviews.</b> No blind comparison with Hugging Face, Our World in Data or Kaggle has been run</li>
-      <li><b>Rows.</b> Only the vote data has real rows here: {votes.length} Senate votes read from senate.gov, with shortened titles. Other datasets show their real columns</li>
+      <li><b>Rows.</b> Only the vote data has real rows here: {votes.length} Senate votes read from senate.gov, with shortened titles. Other datasets show their real columns and links</li>
+      <li><b>Rows without dates.</b> A picture for data that has rows but no dates is not designed yet. Such a dataset falls back to its map or columns</li>
       <li><b>Actions.</b> Download, SQL and citation are drawn on the dataset page and do nothing</li>
     </ul>
   </section>

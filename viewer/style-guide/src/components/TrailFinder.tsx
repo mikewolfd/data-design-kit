@@ -13,7 +13,7 @@ function Pick({ id, label, value, names, onPick }: { id: string; label: string; 
   const publishers = [...new Set(names.map((name) => name.publisher))];
   return (
     <div>
-      <label htmlFor={id} style={{ display: 'block', fontWeight: 700, marginBottom: 6 }}>{label}</label>
+      <label htmlFor={id} style={{ display: 'block', fontWeight: 600, marginBottom: 6 }}>{label}</label>
       <select ref={field} id={id} className="pick" defaultValue={value} onChange={(event) => onPick(event.target.value)}>
         {publishers.map((publisher) => (
           <optgroup key={publisher} label={publisher}>

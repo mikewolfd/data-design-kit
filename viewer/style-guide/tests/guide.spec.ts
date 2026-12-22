@@ -2,7 +2,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 
 const pages = [
-  'index', 'home', 'search', 'search-none', 'search-unfinished', 'search-long', 'dataset', 'dataset-bills', 'dataset-undescribed',
+  'index', 'home', 'search', 'search-none', 'search-unfinished', 'search-long', 'dataset', 'dataset-bills', 'dataset-plain', 'dataset-undescribed',
   'dataset-long-title', 'dataset-wide', 'dataset-generators', 'table', 'table-wide', 'connections', 'connections-source', 'sources', 'sources-checked',
 ];
 const rules = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
@@ -66,13 +66,28 @@ test('search from home finds datasets and results stay partial when a publisher 
   await expect(page.getByRole('heading', { level: 1 })).toContainText('so far');
 });
 
-test('the opened row, its trail and the table move together', async ({ page }) => {
+test('the chart, its words and the table move together', async ({ page }) => {
   await page.goto('/dataset.html');
-  await expect(page.getByLabel('Datasets this vote connects to')).toContainText('H.R. 11270');
+  await expect(page.locator('.readout')).toContainText('Look for H.R. 11270 in');
   await page.getByRole('button', { name: 'Newer vote' }).click();
-  await expect(page.locator('.opened-title')).toContainText('Joseph Patrick Falvey');
-  await expect(page.getByLabel('Datasets this vote connects to')).toContainText('the trail stops here');
+  await expect(page.locator('.readout')).toContainText('Joseph Patrick Falvey');
+  await expect(page.locator('.readout')).toContainText('names no bill');
   await expect(page.locator('tr[aria-current]')).toContainText('Joseph Patrick Falvey');
+  const slider = page.getByRole('slider', { name: 'Choose a vote, oldest to newest' });
+  await slider.focus();
+  await page.keyboard.press('ArrowLeft');
+  await expect(page.locator('.readout')).toContainText('H.R. 11270');
+  await expect(slider).toHaveAttribute('aria-valuetext', /88 yes, 9 no/);
+  await page.keyboard.press('End');
+  await expect(page.getByRole('button', { name: 'Newer vote' })).toBeDisabled();
+});
+
+test('a dataset without rows leads with the best picture its metadata allows', async ({ page }) => {
+  for (const [name, words] of [['bills', /Joins straight to \d+ other datasets/], ['generators', /Joins straight to/], ['wide', 'What the 700 column names begin with'], ['plain', 'What one row holds'], ['undescribed', 'The publisher has not listed the columns']] as const) {
+    await page.goto(`/dataset-${name}.html`);
+    await expect(page.locator('.picture')).toContainText(words);
+    await expect(page.locator('.plot')).toHaveCount(0);
+  }
 });
 
 test('filters count only the rows that were read', async ({ page }) => {

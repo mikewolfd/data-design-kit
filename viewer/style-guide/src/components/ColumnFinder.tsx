@@ -19,8 +19,8 @@ function groupsOf(columns: Column[]) {
 }
 
 /** Finds one column among hundreds. Search first, then groups; never five hundred rows at once. */
-export function ColumnFinder({ columns }: { columns: Column[] }) {
-  const groups = useMemo(() => groupsOf(columns), [columns]);
+export function ColumnFinder({ columns, grouped = true }: { columns: Column[]; grouped?: boolean }) {
+  const groups = useMemo(() => (grouped ? groupsOf(columns) : []), [columns, grouped]);
   const [text, setText] = useState('');
   const field = useEarly<HTMLInputElement>('', setText);
   const [group, setGroup] = useState<string | null>(null);

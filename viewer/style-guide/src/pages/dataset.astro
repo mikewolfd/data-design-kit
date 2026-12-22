@@ -1,5 +1,6 @@
 ---
 import Page from '../layouts/Page.astro';
+import Map from '../components/Map.astro';
 import Columns from '../components/Columns.astro';
 import { ColumnFinder } from '../components/ColumnFinder';
 import { VoteDataset } from '../components/VoteDataset';
@@ -9,24 +10,25 @@ import { votes } from '../data/votes';
 const data = find('spicy-regs/current-roll-call-votes');
 const withBills = new Set(joins.filter((join) => join.to === 'spicy-regs/current-congress-bills' && join.from !== data.id).map((join) => join.from));
 ---
-<Page title={data.title} says="Dataset page of a public data catalog. Opens on one real Senate vote, says what the data covers and what it cannot tell you, and shows which other datasets each vote leads to.">
-  <VoteDataset client:load votes={votes} start={23} rows="30,738" billDatasets={withBills.size}>
+<Page title={data.title} says="Dataset page of a public data catalog. Opens on a chart of the newest Senate votes, says what the data covers and what it cannot tell you, and maps the datasets it connects to.">
+  <div class="wrap front">
     <h1>House and Senate <span style="white-space:nowrap">roll-call</span> votes</h1>
-    <p class="lead">{firstSentence(data.row ?? '')}</p>
-    <dl class="facts">
-      <dt>Covers</dt><dd>House votes from 1990 and Senate votes, up to 2026</dd>
-      <dt>Size</dt><dd>30,738 votes, {data.columns.length} columns</dd>
-      <dt>From</dt><dd>{data.publisher}, using House, Senate and Congress.gov records</dd>
-    </dl>
-    <div class="actions"><a class="main" href="#use">Use this data</a><a class="link" href="sources.html">See the sources</a></div>
-  </VoteDataset>
-  <section class="wrap section">
-    <div class="head"><h2>Is it right for your work?</h2></div>
-    <div class="two">
-      <div><h3 class="begin">It can tell you</h3><ul class="rules"><li>How many voted yes, no or present, and how many did not vote</li><li>Which bill a vote was about</li><li>Whether a Senate vote needed a simple majority, three-fifths or two-thirds</li></ul></div>
-      <div><h3 class="begin">You will need something else for</h3><ul class="rules"><li>How each member voted. Use <a href="connections.html">Member vote positions</a></li><li>Senate totals by party. The Senate’s files do not state them</li><li>Elections for Speaker. Yes and no are blank, and candidate totals sit in their own column</li></ul></div>
+    <div class="front-side">
+      <p class="lead">{firstSentence(data.row ?? '')}</p>
+      <div class="actions"><a class="main" href="#use">Use this data</a><a class="link" href="sources.html">See the sources</a></div>
     </div>
-  </section>
+  </div>
+  <VoteDataset client:load votes={votes} start={23} rows="30,738" billDatasets={withBills.size}>
+    <section class="wrap section three" aria-label="Is it right for your work?">
+      <div><h2>What it covers</h2><p>30,738 votes: the House from 1990, and the Senate, up to 2026. Each has {data.columns.length} columns, including the count, the result and the bill.</p></div>
+      <div><h2>What it leaves out</h2><p>How each member voted is in <a href="connections.html">Member vote positions</a>. The Senate’s files do not state totals by party.</p></div>
+      <div><h2>Before you count</h2><p>Elections for Speaker have no yes or no count. Leave them out, or use the column that holds each candidate’s total.</p></div>
+    </section>
+    <section class="wrap section">
+      <div class="head"><h2>Where it sits</h2><a class="link" href="connections.html">See every connection</a></div>
+      <Map id={data.id} name="Roll-call votes" from={['Clerk of the House', 'U.S. Senate', 'Congress.gov']} />
+    </section>
+  </VoteDataset>
   <section class="wrap section">
     <div class="head"><h2>What each column holds</h2><p class="quiet">Charts show the newest {votes.length} Senate votes</p></div>
     <Columns />

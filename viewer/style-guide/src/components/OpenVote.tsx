@@ -1,39 +1,20 @@
 import type { Vote } from '../data/types';
 import { Arrow } from './Marks';
 
-type Props = { vote: Vote; heading?: string; onNewer?: (() => void) | undefined; onOlder?: (() => void) | undefined; steps?: boolean };
+type Props = { vote: Vote; onNewer?: (() => void) | undefined; onOlder?: (() => void) | undefined };
 
-/** One real row, opened up. The largest things on the page are the values people came for. */
-export function OpenVote({ vote, heading = 'One row, opened up', onNewer, onOlder, steps = true }: Props) {
+/** One row chosen from a table, said in words. */
+export function OpenVote({ vote, onNewer, onOlder }: Props) {
   return (
-    <section className="plane opened" aria-label={heading}>
-      <div className="opened-top">
-        <h2>{heading}</h2>
-        {steps && (
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button type="button" className="step" onClick={onNewer} disabled={!onNewer} aria-label="Newer vote"><Arrow to="left" /></button>
-            <button type="button" className="step" onClick={onOlder} disabled={!onOlder} aria-label="Older vote"><Arrow to="right" /></button>
-          </div>
-        )}
+    <section className="readout opened" aria-label="The row you chose">
+      <div className="readout-text" aria-live="polite">
+        <p className="what opened-title">{vote.what}</p>
+        <p className="small">{vote.kind} in the Senate. {vote.result}, {vote.long}{vote.bill && <>. <a href="connections.html">Follow {vote.bill}</a></>}</p>
       </div>
-      <div aria-live={steps ? 'polite' : undefined} style={{ display: 'contents' }}>
-        <div>
-          <p className="quiet">What was voted on</p>
-          <p className="opened-title two-lines">{vote.what}</p>
-        </div>
-        <div>
-          <div className="figures">
-            <p><span className="quiet">Yes votes</span><b>{vote.yes}</b></p>
-            <p><span className="quiet">No votes</span><b>{vote.no}</b></p>
-          </div>
-          <div className="split" aria-hidden="true"><i style={{ width: `${vote.yes}%` }} /><i style={{ width: `${vote.no}%` }} /></div>
-        </div>
-        <dl className="record-facts">
-          <div><dt>Result</dt><dd>{vote.result}</dd></div>
-          <div><dt>Kind of vote</dt><dd>{vote.kind}</dd></div>
-          <div><dt>Date</dt><dd>{vote.long}</dd></div>
-          <div><dt>Chamber</dt><dd>Senate</dd></div>
-        </dl>
+      <p className="tally"><b>{vote.yes}</b> <span>yes</span> <b>{vote.no}</b> <span>no</span></p>
+      <div style={{ display: 'flex', gap: 8 }}>
+        <button type="button" className="step" onClick={onOlder} disabled={!onOlder} aria-label="Older vote"><Arrow to="left" /></button>
+        <button type="button" className="step" onClick={onNewer} disabled={!onNewer} aria-label="Newer vote"><Arrow to="right" /></button>
       </div>
     </section>
   );

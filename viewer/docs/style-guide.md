@@ -20,13 +20,14 @@ Set `CHROMIUM_PATH` to test with a browser that is already installed.
 | Components | `src/components/` |
 | Rules for turning metadata into words | `src/data/words.ts` |
 | Joins, trails and shared things | `src/data/graph.ts` |
+| Which picture a dataset leads with, and its map | `src/data/map.ts`, `src/components/DatasetPage.astro` |
 | Which publisher colors are accepted | `src/data/theme.ts` |
 | Screens | `src/pages/` |
 
 ## Rules that matter most
 
-1. Open one real row before any table. Where no rows are connected, show the shape of a row. Never make up an example.
-2. The marigold plane marks what the reader opened.
+1. Lead every dataset with one large picture. Use the first that the data allows: rows over time, its place on the map, how its column names begin, or what one row holds. With none of those, say what is missing. Never make up an example.
+2. Purple draws the data and the links. Pink appears only against it, and position always says the same thing.
 3. Lines carry meaning. Thin divides, medium begins, thick connects, dotted stops.
 4. “No matches” appears only when every catalog answered. Otherwise the page says it could not finish, names who was silent and offers to ask again.
 5. Draw only links that a publisher has stated. Say when nobody has measured how many rows match.
@@ -42,6 +43,7 @@ The two joins between Spicy Regs and Congressional Tech follow the `bill-id` and
 
 ## Not proven yet
 
+- A picture for data that has rows but no dates is not designed.
 - No newcomer has been timed on the two-minute test.
 - No blind comparison with Hugging Face Datasets, Our World in Data or Kaggle has been run.
 - Accessibility was checked by axe and by browser tests. No screen reader was used.
