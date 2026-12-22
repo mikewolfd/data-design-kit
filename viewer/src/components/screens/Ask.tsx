@@ -1,0 +1,595 @@
+import { useEffect, useState, type ReactNode } from 'react';
+import { Copy } from '../../../style-guide/src/components/Copy';
+import type { ExactValue } from '../../domain/types';
+import { readText } from '../../lib/client';
+import {
+  countName,
+  filledSql,
+  plainSql,
+  valueOf,
+  type Blank,
+  type Choices,
+  type Plain,
+  type PlainId,
+  type Question,
+} from '../../lib/screens/ask';
+import { datasetHref } from '../../lib/screens/links';
+import type { Column } from '../../lib/screens/names';
+import { Answer } from './Answer';
+import { useAnswer, type Asking } from './useAnswer';
+
+type Props = {
+  catalog: string;
+  sha256: string;
+  questions: Question[];
+  plain?: Plain;
+  /** Whether SQL a reader has changed can run here. */
+  sql: boolean;
+  labels: Record<string, string>;
+  /** Where the rest of the publisher's questions are, when this page shows only some. */
+  all?: { href: string; says: string };
+};
+const plainNames: Record<PlainId, string> = {
+  count: 'How many rows are there for each value?',
+  most: 'Which rows have the highest or lowest value?',
+  mention: 'Which rows mention a word?',
+};
+const plainIds = (plain: Plain | undefined): PlainId[] =>
+  plain
+    ? [
+        ...(plain.counts.length ? (['count'] as const) : []),
+        ...(plain.amounts.length ? (['most'] as const) : []),
+        ...(plain.texts.length ? (['mention'] as const) : []),
+      ]
+    : [];
+const listFor = (plain: Plain, id: PlainId) =>
+  id === 'count' ? plain.counts : id === 'most' ? plain.amounts : plain.texts;
+const limit = 100;
+
+function Pick({
+  label,
+  value,
+  options,
+  onPick,
+}: {
+  label: string;
+  value: string;
+  options: [string, string][];
+  onPick: (value: string) => void;
+}) {
+  return (
+    <span className="blank-pick">
+      <select aria-label={label} value={value} onChange={(event) => onPick(event.target.value)}>
+        {options.map(([key, text]) => (
+          <option key={key} value={key}>
+            {text}
+          </option>
+        ))}
+      </select>
+    </span>
+  );
+}
+const columnOptions = (columns: Column[]) =>
+  columns.map((column): [string, string] => [column.name, column.label]);
+
+/** A question with a few words left to choose. The answer comes first and the SQL behind it stays underneath. */
+export function Ask({ catalog, sha256, questions, plain, sql: canChange, labels, all }: Props) {
+  const own = plainIds(plain);
+  const known = (id: string | null) =>
+    questions.some((item) => item.id === id) || own.some((item) => item === id);
+  const opening = questions.find((item) => item.run)?.id ?? own[0] ?? questions[0]!.id;
+  const [at, setAt] = useState(opening);
+  const [pick, setPick] = useState<Choices>({});
+  const [typed, setTyped] = useState<Choices>({});
+  const [text, setText] = useState<string>();
+  const [draft, setDraft] = useState<string>();
+  const [ran, setRan] = useState(false);
+  const [here, setHere] = useState('');
+  const [lost, setLost] = useState(false);
+  const { answer, ask, stop } = useAnswer();
+  const question = questions.find((item) => item.id === at);
+  const plainId = own.find((item) => item === at);
+  const defaults = (id: string): Choices => {
+    const found = questions.find((item) => item.id === id);
+    if (found) return Object.fromEntries(found.blanks.map((blank) => [blank.name, blank.start]));
+    const mine = own.find((item) => item === id);
+    return plain && mine
+      ? { column: listFor(plain, mine)[0]!.name, ...(mine === 'most' ? { way: 'highest' } : {}) }
+      : {};
+  };
+
+  const wrong = (blanks: Blank[], choice: Choices) =>
+    blanks.filter((blank) => {
+      const value = choice[blank.name] ?? '';
+      return value === '' ? blank.required : valueOf(blank, value) === undefined;
+    });
+  const asking = (id: string, choice: Choices): Asking | undefined => {
+    const found = questions.find((item) => item.id === id);
+    const base = { catalogId: catalog, catalogSha256: sha256, limit };
+    if (found) {
+      if (!found.run || wrong(found.blanks, choice).length) return undefined;
+      const parameters: Record<string, ExactValue> = {};
+      for (const blank of found.blanks)
+        if (choice[blank.name]) parameters[blank.name] = valueOf(blank, choice[blank.name]!)!;
+      return {
+        url: '/api/query',
+        body: { ...base, recipeId: found.id, parameters, ...found.run },
+      };
+    }
+    const mine = own.find((item) => item === id);
+    if (!plain || !mine || (mine === 'mention' && !choice.text?.trim())) return undefined;
+    return {
+      url: '/api/sql',
+      body: {
+        ...base,
+        sql: plainSql(plain, mine, choice),
+        bindings: { [plain.table]: plain.binding },
+      },
+    };
+  };
+  const run = (id: string, choice: Choices) => {
+    const wanted = asking(id, choice);
+    if (wanted) void ask(wanted);
+    else stop();
+  };
+  /** The address holds the question, so a copied link opens the same one. */
+  const write = (id: string, choice: Choices, changed: string | undefined, push: boolean) => {
+    const address = new URL(location.href);
+    for (const key of [...address.searchParams.keys()])
+      if (key === 'q' || key === 'sql' || key.startsWith('with.')) address.searchParams.delete(key);
+    address.searchParams.set('q', id);
+    for (const [key, value] of Object.entries(choice))
+      if (value) address.searchParams.set(`with.${key}`, value);
+    if (changed && changed.length <= 4000) address.searchParams.set('sql', changed);
+    history[push ? 'pushState' : 'replaceState'](null, '', address);
+    setHere(address.href);
+  };
+  const go = (id: string, choice: Choices, push = false) => {
+    setAt(id);
+    setPick(choice);
+    setTyped(choice);
+    setDraft(undefined);
+    setRan(false);
+    setLost(false);
+    write(id, choice, undefined, push);
+    run(id, choice);
+  };
+
+  useEffect(() => {
+    const open = () => {
+      const asked = new URLSearchParams(location.search);
+      const wanted = asked.get('q');
+      const id = known(wanted) ? wanted! : opening;
+      const choice = defaults(id);
+      for (const [key, value] of asked) if (key.startsWith('with.')) choice[key.slice(5)] = value;
+      const mine = own.find((item) => item === id);
+      /* A column that has since gone falls back to the first one, and the sentence shows which. */
+      if (plain && mine && !listFor(plain, mine).some((column) => column.name === choice.column))
+        choice.column = listFor(plain, mine)[0]!.name;
+      setAt(id);
+      setPick(choice);
+      setTyped(choice);
+      setLost(Boolean(wanted) && !known(wanted));
+      setHere(location.href);
+      setRan(false);
+      /* SQL that came with a link waits until the reader has seen it and runs it. */
+      const changed = canChange ? (asked.get('sql') ?? undefined) : undefined;
+      setDraft(changed);
+      if (changed) stop();
+      else run(id, choice);
+    };
+    open();
+    addEventListener('popstate', open);
+    return () => removeEventListener('popstate', open);
+    // The questions never change while the page is open.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const path = question?.path;
+  useEffect(() => {
+    if (!path) return;
+    const abort = new AbortController();
+    setText(undefined);
+    const address = `/api/companion?${new URLSearchParams({ catalogId: catalog, catalogSha256: sha256, path })}`;
+    fetch(address, { signal: abort.signal })
+      .then((response) =>
+        response.ok ? readText(response, 1024 * 1024) : Promise.reject(new Error('missing')),
+      )
+      .then(
+        (found) => setText(found.trim()),
+        () => {
+          if (!abort.signal.aborted) setText('');
+        },
+      );
+    return () => abort.abort();
+  }, [catalog, sha256, path]);
+
+  const sql = question
+    ? text && filledSql(text, question.blanks, pick)
+    : plain && plainId
+      ? plainSql(plain, plainId, pick)
+      : undefined;
+  const bindings = question?.run?.bindings ?? (plain ? { [plain.table]: plain.binding } : {});
+  const set = (change: Choices) => go(at, { ...pick, ...change });
+  const free = question?.blanks.some((blank) => !blank.options && blank.type !== 'boolean');
+  const missing = question ? wrong(question.blanks, typed) : [];
+  const runDraft = () => {
+    if (!draft?.trim()) return;
+    setRan(true);
+    write(at, pick, draft, false);
+    void ask({
+      url: '/api/sql',
+      body: { catalogId: catalog, catalogSha256: sha256, sql: draft, bindings, limit },
+    });
+  };
+  const back = () => {
+    setDraft(undefined);
+    if (ran || answer.state === 'waiting') go(at, pick);
+  };
+  const others = [
+    ...questions.filter((item) => item.id !== at).map(({ id, title }) => ({ id, title })),
+    ...own.filter((item) => item !== at).map((id) => ({ id: id as string, title: plainNames[id] })),
+  ];
+  const [more, setMore] = useState(false);
+
+  let sentence: ReactNode;
+  if (plain && plainId) {
+    const list = columnOptions(listFor(plain, plainId));
+    const column = (
+      <Pick
+        label="Column"
+        value={pick.column ?? list[0]![0]}
+        options={list}
+        onPick={(value) => set({ column: value })}
+      />
+    );
+    sentence =
+      plainId === 'count' ? (
+        <>
+          How many rows are there for each <span className="keep">{column}?</span>
+        </>
+      ) : plainId === 'most' ? (
+        <>
+          Which rows have the{' '}
+          <Pick
+            label="Highest or lowest"
+            value={pick.way ?? 'highest'}
+            options={[
+              ['highest', 'highest'],
+              ['lowest', 'lowest'],
+            ]}
+            onPick={(value) => set({ way: value })}
+          />{' '}
+          <span className="keep">{column}?</span>
+        </>
+      ) : (
+        <>
+          Which rows mention{' '}
+          <form
+            className="blank-pick"
+            onSubmit={(event) => {
+              event.preventDefault();
+              set({ text: typed.text ?? '' });
+            }}
+          >
+            <input
+              aria-label="Word to look for"
+              placeholder="a word"
+              value={typed.text ?? ''}
+              onChange={(event) => setTyped({ ...typed, text: event.target.value })}
+              onBlur={() =>
+                (typed.text ?? '') !== (pick.text ?? '') && set({ text: typed.text ?? '' })
+              }
+            />
+          </form>{' '}
+          in <span className="keep">{column}?</span>
+        </>
+      );
+  }
+
+  return (
+    <>
+      {lost && (
+        <p className="note" role="status" style={{ marginBottom: 16 }}>
+          <b>The question in your link is no longer here.</b> This is another one.
+        </p>
+      )}
+      {question ? (
+        <>
+          <h1 className="ask-line">{question.title}</h1>
+          {(question.says || question.row) && (
+            <p className="lead" style={{ marginTop: 12, maxWidth: '58ch' }}>
+              {question.says ??
+                (/^one /i.test(question.row!)
+                  ? `Each row is one ${question.row!.slice(4)}`
+                  : `Each row: ${question.row}`)}
+            </p>
+          )}
+          {question.blanks.length > 0 && (
+            <form
+              className="ask-blanks"
+              onSubmit={(event) => {
+                event.preventDefault();
+                go(at, typed);
+              }}
+            >
+              {question.blanks.map((blank) => {
+                const choices =
+                  blank.options ?? (blank.type === 'boolean' ? ['true', 'false'] : undefined);
+                const says = `says-${blank.name}`;
+                return (
+                  <label key={blank.name}>
+                    <span>
+                      {blank.label}
+                      {!blank.required && <span className="quiet"> (can be left empty)</span>}
+                    </span>
+                    {choices ? (
+                      <select
+                        className="pick"
+                        value={typed[blank.name] ?? ''}
+                        onChange={(event) =>
+                          free
+                            ? setTyped({ ...typed, [blank.name]: event.target.value })
+                            : set({ [blank.name]: event.target.value })
+                        }
+                      >
+                        {!blank.required && <option value="">Any</option>}
+                        {choices.map((item) => (
+                          <option key={item} value={item}>
+                            {blank.type === 'boolean' ? (item === 'true' ? 'Yes' : 'No') : item}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        className="pick"
+                        value={typed[blank.name] ?? ''}
+                        inputMode={blank.type === 'string' ? undefined : 'decimal'}
+                        aria-describedby={blank.says ? says : undefined}
+                        aria-invalid={
+                          Boolean(typed[blank.name]) && missing.includes(blank) ? true : undefined
+                        }
+                        autoComplete="off"
+                        spellCheck={false}
+                        onChange={(event) =>
+                          setTyped({ ...typed, [blank.name]: event.target.value })
+                        }
+                      />
+                    )}
+                    {blank.says && (
+                      <small id={says} className="quiet">
+                        {blank.says}
+                      </small>
+                    )}
+                  </label>
+                );
+              })}
+              {question.run && free && (
+                <button type="submit" className="main" disabled={missing.length > 0}>
+                  Show the answer
+                </button>
+              )}
+              {!question.run && free && (
+                <button type="submit" className="link strong">
+                  Write these into the SQL
+                </button>
+              )}
+            </form>
+          )}
+        </>
+      ) : (
+        <>
+          <h1 className="sr">Ask {plain?.title} a question</h1>
+          <div className="ask-line">{sentence}</div>
+        </>
+      )}
+      <div className="ask-body">
+        <section aria-label="Answer">
+          {answer.state === 'waiting' && (
+            <p className="ask-says" role="status">
+              {question && !question.run
+                ? question.why
+                : draft !== undefined
+                  ? 'This link came with its own SQL. Read it below, then run it'
+                  : question
+                    ? 'Fill in what is missing to see the answer'
+                    : 'Type a word to see the answer'}
+            </p>
+          )}
+          {answer.state === 'looking' && (
+            <p className="ask-says" role="status">
+              Working it out
+            </p>
+          )}
+          {answer.state === 'failed' && (
+            <div role="alert">
+              <p className="ask-says">
+                {answer.known
+                  ? draft !== undefined
+                    ? 'That SQL did not run'
+                    : 'This question can’t be answered here'
+                  : 'We couldn’t finish working this out'}
+              </p>
+              {!answer.known && <p>There may still be an answer. This site did not get one.</p>}
+              {answer.says &&
+                (draft !== undefined ? (
+                  <pre className="code prose">{answer.says}</pre>
+                ) : (
+                  <details className="more">
+                    <summary>What the reader reported</summary>
+                    <p className="quiet">{answer.says}</p>
+                  </details>
+                ))}
+              {!answer.known && (
+                <div className="actions" style={{ marginTop: 12 }}>
+                  <button
+                    type="button"
+                    className="link strong"
+                    onClick={() => (draft !== undefined ? runDraft() : run(at, pick))}
+                  >
+                    Try again
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+          {answer.state === 'found' && (
+            <Answer
+              key={`${at}|${JSON.stringify(pick)}|${ran}`}
+              rows={answer.rows}
+              columns={answer.columns}
+              more={answer.more}
+              total={answer.total}
+              labels={labels}
+              bars={plainId === 'count' && !ran ? countName(pick.column) : undefined}
+              end={
+                plainId === 'most' && !ran
+                  ? { column: pick.column!, way: pick.way ?? 'highest' }
+                  : undefined
+              }
+              none={question?.none ?? 'No rows match'}
+              file={(question?.title ?? `${plain?.table}-${at}`)
+                .toLowerCase()
+                .replace(/[^a-z0-9]+/g, '-')
+                .slice(0, 60)}
+            />
+          )}
+          <div className="actions" style={{ marginTop: 16 }}>
+            <Copy text={here} label="Copy a link to this question" />
+          </div>
+        </section>
+        {(others.length > 0 || all) && (
+          <nav aria-label="Other questions">
+            <h2 className="ask-more">Or ask</h2>
+            <ul className="rules begin">
+              {(more ? others : others.slice(0, 6)).map(({ id, title }) => (
+                <li key={id}>
+                  <button
+                    type="button"
+                    className="link strong"
+                    onClick={() => {
+                      go(id, defaults(id), true);
+                      scrollTo({ top: 0 });
+                    }}
+                  >
+                    {title}
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <div className="actions">
+              {others.length > 6 && (
+                <button
+                  type="button"
+                  className="link"
+                  aria-expanded={more}
+                  onClick={() => setMore(!more)}
+                >
+                  {more ? 'Show fewer' : `Show ${others.length - 6} more`}
+                </button>
+              )}
+              {all && (
+                <a className="link" href={all.href}>
+                  {all.says}
+                </a>
+              )}
+            </div>
+          </nav>
+        )}
+      </div>
+      <section className="section">
+        <div className="head">
+          <h2>How this {question && !question.run ? 'can be' : 'was'} worked out</h2>
+        </div>
+        <dl className="facts" style={{ marginBottom: 24 }}>
+          <dt>Reads</dt>
+          <dd>
+            {question
+              ? question.inputs.map((input, index) => (
+                  <span key={input.name}>
+                    {index > 0 && ', '}
+                    {input.key ? <a href={datasetHref(input.key)}>{input.title}</a> : input.title}
+                    {question.inputs.length > 1 || input.name !== input.title ? (
+                      <span className="quiet">
+                        {' '}
+                        as <code>{input.name}</code>
+                      </span>
+                    ) : null}
+                  </span>
+                ))
+              : plain?.title}
+          </dd>
+          <dt>Asked by</dt>
+          <dd>
+            {question
+              ? 'The publisher, who wrote this question'
+              : 'This site. It works for any table'}
+          </dd>
+        </dl>
+        {question && question.notes.length > 0 && (
+          <div className="read" style={{ marginBottom: 20 }}>
+            <b>The publisher’s notes</b>
+            {question.notes.map((note) => (
+              <p key={note} className="quiet">
+                {note}
+              </p>
+            ))}
+          </div>
+        )}
+        {sql === undefined ? (
+          <p role="status">Opening the SQL</p>
+        ) : !sql ? (
+          <p>The SQL didn’t open.</p>
+        ) : draft === undefined ? (
+          <pre className="code" tabIndex={0} role="region" aria-label="SQL for this question">
+            <code>{sql}</code>
+          </pre>
+        ) : (
+          <textarea
+            className="code"
+            aria-label="Your SQL"
+            spellCheck={false}
+            rows={Math.min(24, sql.split('\n').length + 2)}
+            maxLength={32768}
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+          />
+        )}
+        {sql && (
+          <div className="actions" style={{ marginTop: 12 }}>
+            {draft !== undefined ? (
+              <>
+                <button
+                  type="button"
+                  className="main"
+                  disabled={!draft.trim() || answer.state === 'looking'}
+                  onClick={runDraft}
+                >
+                  Run it
+                </button>
+                <button type="button" className="link strong" onClick={back}>
+                  Put it back
+                </button>
+              </>
+            ) : (
+              canChange &&
+              Object.keys(bindings).length > 0 && (
+                <button
+                  type="button"
+                  className="link strong"
+                  onClick={() => {
+                    setDraft(sql);
+                    setRan(false);
+                  }}
+                >
+                  Change the SQL
+                </button>
+              )
+            )}
+            <Copy text={draft ?? sql} label="Copy the SQL" />
+          </div>
+        )}
+      </section>
+    </>
+  );
+}

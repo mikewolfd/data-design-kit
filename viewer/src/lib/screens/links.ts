@@ -7,7 +7,8 @@ export type Place = {
   release?: string;
   snapshot?: string;
 };
-type Screen = 'dataset' | 'table' | 'connections' | 'sources' | 'workbench';
+type Screen =
+  'dataset' | 'table' | 'ask' | 'follow' | 'connections' | 'changes' | 'sources' | 'workbench';
 
 export function screenHref(
   screen: Screen,

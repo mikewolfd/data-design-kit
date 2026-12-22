@@ -54,7 +54,7 @@ The bundled `spicy-regs` and `congress` entries are captured metadata from Novem
 
 ## What you can do
 
-Six pages are for everyone: the front page, search (`/find`), a dataset (`/dataset`), its rows (`/table`), what it connects to (`/connections`) and where it came from (`/sources`). Every word and picture on them comes from the catalog or from rows it can open. SQL, history, version comparison, record search and every raw catalog record stay in the expert tools at `/workbench`, `/datamap` and `/ontology`. Links made before these pages existed, such as `/?catalog=…&tab=Data`, still open the right one.
+Nine pages are for everyone: the front page, search (`/find`), a dataset (`/dataset`), its rows (`/table`), questions and their answers (`/ask`), one row and what it leads to (`/follow`), what a dataset connects to (`/connections`), how it changed (`/changes`) and where it came from (`/sources`). Every word and picture on them comes from the catalog or from rows it can open. The older expert tools are still at `/workbench`, `/datamap` and `/ontology`. Links made before these pages existed, such as `/?catalog=…&tab=Data`, still open the right one.
 
 - **Find data.** Search titles, descriptions and identifiers, browse collections and fields, and filter to datasets with records you can open.
 - **Read records.** Pick an exact version, page and filter its rows, inspect nested values and export a page with its request.
@@ -66,7 +66,7 @@ Six pages are for everyone: the front page, search (`/find`), a dataset (`/datas
 
 The viewer does not execute pipelines, schedule work, choose releases or publish data. An available file does not mean a reader is connected, and a successful read does not show that the data passed its checks.
 
-The [style guide](docs/style-guide.md) sets the type, colors, spacing and wording of the six pages. The viewer imports its stylesheets, palettes and small components directly, so a change there changes the viewer.
+The [style guide](docs/style-guide.md) sets the type, colors, spacing and wording of the nine pages. The viewer imports its stylesheets, palettes and small components directly, so a change there changes the viewer.
 
 ## Follow a record in either direction
 

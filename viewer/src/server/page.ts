@@ -5,6 +5,9 @@ import {
   type DatasetView,
 } from '../lib/screens/dataset-view';
 import type { CatalogDataset } from '../domain/types';
+import { plainQuestions, questionsOf } from '../lib/screens/ask';
+import { screenHref } from '../lib/screens/links';
+import { choicesOf } from './changes';
 import { openCatalog, type Opened, type Trouble } from './screens';
 
 export type DatasetPage = Opened & { dataset: CatalogDataset; view: DatasetView };
@@ -37,4 +40,20 @@ export async function datasetPage(locals: unknown, url: URL): Promise<DatasetPag
     if (value) asked[key] = value;
   }
   return { ...opened, dataset, view: datasetView(opened.snapshot, dataset, asked, url.origin) };
+}
+
+/** The places a dataset has. A page with nothing to show is left out of the bar, not greyed out. */
+export async function placesOf(page: DatasetPage): Promise<[string, string][]> {
+  const { view, snapshot } = page;
+  const { place } = view;
+  const asks =
+    questionsOf(snapshot, place.dataset).length > 0 || plainQuestions(snapshot, view) !== undefined;
+  const changes = (await choicesOf(page)).choices.length > 0;
+  const places: [string, string][] = [['About', screenHref('dataset', place)]];
+  if (view.read) places.push(['Rows', screenHref('table', place)]);
+  if (asks) places.push(['Ask', screenHref('ask', place)]);
+  places.push(['Connections', screenHref('connections', place)]);
+  if (changes) places.push(['Changes', screenHref('changes', place)]);
+  places.push(['Sources', screenHref('sources', place)]);
+  return places;
 }

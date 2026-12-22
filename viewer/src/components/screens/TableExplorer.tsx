@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { ReadRequest, ReadResult } from '../../domain/types';
 import { downloadJson } from '../../lib/display';
+import { trailHref, whereOf } from '../../lib/screens/follow';
+import type { Place } from '../../lib/screens/links';
 import { count } from '../../lib/screens/names';
 import { request } from '../../lib/client';
 import { largeWords, readWhole, type Label } from '../../lib/screens/read';
@@ -28,6 +30,9 @@ type Props = {
   /** Rows the publisher says the whole table has, when it says. */
   total?: string | undefined;
   structured: boolean;
+  /** The columns that name one row, and the page they are part of. */
+  keys: string[];
+  place: Place & { dataset: string };
   follows: boolean;
 };
 type Picks = ReadonlyMap<string, string>;
@@ -125,8 +130,15 @@ export function TableExplorer({
   catalogTitle,
   total,
   structured,
+  keys,
+  place,
   follows,
 }: Props) {
+  /** Without a reader that can look one row up again, an address for it would not open. */
+  const onward = (row: Row) => {
+    const where = structured ? whereOf(row, keys) : undefined;
+    return where && trailHref([{ place, where }]);
+  };
   const table = useMemo(() => ({ known, structured }), [known, structured]);
   const { loaded, busy, failed, load, add } = useRows(read, table);
   const [picks, setPicks] = useState<Picks>(new Map());
@@ -313,6 +325,7 @@ export function TableExplorer({
       seen: [...opened],
       missing,
       all: large.size === 0,
+      ...(loaded?.order ? { order: loaded.order } : {}),
     });
   const leftOut = largeWords(
     known.filter((column) => large.has(column.name)).map((column) => column.label),
@@ -450,6 +463,7 @@ export function TableExplorer({
                   representationId: read.representationId,
                   ...(read.releaseId ? { releaseId: read.releaseId } : {}),
                 }}
+                onward={onward(whole)}
               />
             )
           }

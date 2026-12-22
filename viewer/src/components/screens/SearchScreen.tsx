@@ -4,6 +4,7 @@ import { search, words, type Match } from '../../../style-guide/src/data/search'
 import type { Entry } from '../../lib/screens/compact';
 import { datasetHref } from '../../lib/screens/links';
 import { count } from '../../lib/screens/names';
+import { hitsIn, RowHits, useRowHits } from './RowHits';
 
 export type Shelf = { id: string; title: string };
 type Props = { shelves: Shelf[]; start: string; only?: string | undefined };
@@ -189,10 +190,17 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
   const said = query ? ` for “${query}”` : whose ? ` from ${whose}` : '';
   const some = answers.some((answer) => answer.entries.some((entry) => entry.rows));
   const none = answers.some((answer) => answer.entries.some((entry) => !entry.rows));
-  const textual = asked.find((shelf) => {
-    const answer = found[shelf.id];
-    return answer && answer !== 'failed' && answer.searchable;
-  });
+  const answered = asked.filter((shelf) => found[shelf.id] && found[shelf.id] !== 'failed');
+  const searchable = answered.filter((shelf) => (found[shelf.id] as Answer).searchable);
+  const unread = answered
+    .filter((shelf) => !(found[shelf.id] as Answer).searchable)
+    .map((shelf) => shelf.title);
+  const { inside, look } = useRowHits(searchable, query);
+  const hits = hitsIn(inside);
+  /* The rows are part of the search, so nothing is ruled out until every search inside them has ended. */
+  const inRows = (state: 'looking' | 'failed') =>
+    searchable.some((shelf) => inside[shelf.id] === state);
+  const titles = new Map(entries.map((entry) => [entry.id, entry.title]));
 
   return (
     <>
@@ -235,6 +243,14 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
             <>We couldn’t finish looking{said}</>
           ) : rowsOnly && total ? (
             <>No dataset{said || ' here'} has rows you can open</>
+          ) : hits > 0 ? (
+            <>
+              No dataset is about “{query}”, but {hits === 1 ? 'a row mentions' : 'rows mention'} it
+            </>
+          ) : query && inRows('looking') ? (
+            <>Looking{said}</>
+          ) : query && inRows('failed') ? (
+            <>We couldn’t finish looking{said}</>
           ) : (
             <>No dataset {query ? `matches “${query}”` : 'is listed here yet'}</>
           )}
@@ -317,15 +333,15 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
             <List key={`old|${query}|${only}|${rowsOnly}`} matches={older} query={query} />
           </details>
         ))}
-      {query && textual && !looking && (
-        <p style={{ marginTop: 32 }}>
-          <a
-            className="link strong"
-            href={`/workbench?${new URLSearchParams({ catalog: textual.id, tab: 'Search', q: query })}`}
-          >
-            Look for “{query}” inside the records of {textual.title}
-          </a>
-        </p>
+      {query && !looking && (
+        <RowHits
+          shelves={searchable}
+          inside={inside}
+          query={query}
+          titles={titles}
+          unread={unread}
+          onLook={(id) => void look(id)}
+        />
       )}
     </>
   );

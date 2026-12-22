@@ -1,0 +1,179 @@
+import { useMemo, useState } from 'react';
+import { mostWords } from '../../lib/screens/ask';
+import { apart, count } from '../../lib/screens/names';
+import {
+  cell,
+  csvOf,
+  drawnNumber,
+  firstColumns,
+  nameColumn,
+  shownText,
+  type Row,
+  type RowColumn,
+} from '../../lib/screens/rows';
+import { Values } from './OpenRow';
+import { RowsTable } from './RowsTable';
+
+type Props = {
+  rows: Row[];
+  columns: RowColumn[];
+  /** Whether the source has more rows than these. Undefined when it did not say. */
+  more: boolean | undefined;
+  total?: number | undefined;
+  /** The columns' own labels, where the catalog has them. */
+  labels: Record<string, string>;
+  /** A count for each value is drawn as bars. */
+  bars?: string | undefined;
+  /** Rows sorted by one column are told by where that column starts. */
+  end?: { column: string; way: string } | undefined;
+  none: string;
+  file: string;
+};
+const page = 20;
+const room = 8;
+
+/** The answer first, then its rows. A count that stopped early never reads as the whole number. */
+export function Answer({
+  rows,
+  columns: given,
+  more,
+  total,
+  labels,
+  bars,
+  end,
+  none,
+  file,
+}: Props) {
+  const [shown, setShown] = useState(page);
+  const [all, setAll] = useState(false);
+  const [open, setOpen] = useState<number>();
+  const columns = useMemo(
+    () => apart(given.map((column) => ({ ...column, label: labels[column.name] ?? column.label }))),
+    [given, labels],
+  );
+  const first = useMemo(() => firstColumns(rows, columns, room), [rows, columns]);
+  if (!rows.length)
+    return (
+      <>
+        <p className="ask-says" role="status">
+          {more === false || total === 0 ? none : 'No rows came back'}
+        </p>
+        {more !== false && total !== 0 && (
+          <p>The source did not say whether it finished looking, so a match may still be there.</p>
+        )}
+      </>
+    );
+  const wide = columns.length > room;
+  /* An answer keeps the order its question gave the columns, unless there are too many to show. */
+  const showing =
+    all || !wide
+      ? columns
+      : first.flatMap((name) => columns.find((column) => column.name === name) ?? []);
+  const top = bars ? Math.max(1, ...rows.map((row) => drawnNumber(cell(row, bars)) ?? 0)) : 1;
+  const names = nameColumn(rows, columns);
+  const opened = open === undefined ? undefined : rows[open];
+  const save = () => {
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(
+      new Blob([csvOf(rows, columns)], { type: 'text/csv;charset=utf-8' }),
+    );
+    link.download = `${file}.csv`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  };
+  const leading = columns[0];
+  return (
+    <>
+      <p className="ask-says" role="status">
+        {bars && leading
+          ? mostWords(rows, leading.name, bars, more)
+          : end
+            ? `The ${end.way} is ${shownText(cell(rows[0]!, end.column))}`
+            : total !== undefined && total > rows.length
+              ? count(total, 'row')
+              : more
+                ? `More than ${count(rows.length, 'row')}`
+                : more === undefined
+                  ? `At least ${count(rows.length, 'row')}`
+                  : count(rows.length, 'row')}
+      </p>
+      {more !== false && (
+        <p className="quiet" style={{ marginBottom: 16 }}>
+          {more
+            ? `These are the first ${rows.length}. The rest are not shown here.`
+            : 'The source did not say whether there are more.'}
+        </p>
+      )}
+      {opened && (
+        <section className="opened-row" aria-labelledby="answer-row">
+          <h2 id="answer-row">
+            {names ? shownText(cell(opened, names.name)).slice(0, 160) : `Row ${open! + 1}`}
+          </h2>
+          <Values row={opened} columns={columns} />
+          <button type="button" className="link strong" onClick={() => setOpen(undefined)}>
+            Close this row
+          </button>
+        </section>
+      )}
+      <div className="scroll" tabIndex={0} role="region" aria-label="Rows of the answer">
+        {bars && leading ? (
+          <table className="table ask-table">
+            <thead>
+              <tr>
+                <th scope="col">{leading.label}</th>
+                <th scope="col">Rows</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.slice(0, shown).map((row, at) => (
+                <tr key={at}>
+                  <td>
+                    <span className="cut">{shownText(cell(row, leading.name))}</span>
+                  </td>
+                  <td>
+                    <span className="ask-bar">
+                      <i
+                        aria-hidden="true"
+                        style={{ width: `${((drawnNumber(cell(row, bars)) ?? 0) / top) * 80}%` }}
+                      />
+                      {shownText(cell(row, bars))}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : (
+          <RowsTable
+            wide
+            rows={rows.slice(0, shown)}
+            columns={showing}
+            {...(open === undefined ? {} : { open })}
+            onOpen={(at) => setOpen(at === open ? undefined : at)}
+            caption="Rows of the answer"
+          />
+        )}
+      </div>
+      <div className="actions" style={{ marginTop: 16 }}>
+        {rows.length > shown && (
+          <button type="button" className="link strong" onClick={() => setShown(shown + page)}>
+            Show {Math.min(page, rows.length - shown)} more
+          </button>
+        )}
+        {wide && (
+          <button
+            type="button"
+            className="link strong"
+            aria-expanded={all}
+            onClick={() => setAll(!all)}
+          >
+            {all ? 'Show fewer columns' : `Show all ${columns.length} columns`}
+          </button>
+        )}
+        <button type="button" className="link strong" onClick={save}>
+          Download {rows.length === 1 ? 'this row' : `these ${rows.length} rows`}
+        </button>
+      </div>
+    </>
+  );
+}

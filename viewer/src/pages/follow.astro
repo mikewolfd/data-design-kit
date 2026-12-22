@@ -1,0 +1,9 @@
+---
+import FollowScreen from '../components/screens/FollowScreen.astro';
+import Trouble from '../components/screens/Trouble.astro';
+import { datasetPage } from '../server/page';
+const asked = Astro.url.searchParams;
+const page = asked.get('dataset') ? await datasetPage(Astro.locals, Astro.url) : undefined;
+if (page && 'status' in page) Astro.response.status = page.status;
+---
+{page && 'status' in page ? <Trouble title={page.title} says={page.says} again={page.again} /> : <FollowScreen {...(page ? { page } : {})} row={asked.has('row')} />}

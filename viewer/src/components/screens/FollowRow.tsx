@@ -5,17 +5,25 @@ import { request } from '../../lib/client';
 import { available, lookup, type RecordPage } from '../../lib/record-navigation';
 import { screenHref } from '../../lib/screens/links';
 import { columnWords, count } from '../../lib/screens/names';
-import type { Row } from '../../lib/screens/rows';
+import { cell, type Row } from '../../lib/screens/rows';
 import { Values } from './OpenRow';
 
-type Props = { row: Row; title: string; catalog: string; sha256: string; binding: ExactBinding };
+type Props = {
+  row: Row;
+  title: string;
+  catalog: string;
+  sha256: string;
+  binding: ExactBinding;
+  /** Where this one row can be followed from dataset to dataset. */
+  onward?: string | undefined;
+};
 type Links = { links: RecordLink[]; incomplete: boolean };
 const keyOf = (link: RecordLink) =>
   JSON.stringify([link.direction, link.targetCatalogId, link.relationshipId]);
 const room = 8;
 
 /** From one row to the rows that match it in other datasets, using links the publishers have stated. */
-export function FollowRow({ row, title, catalog, sha256, binding }: Props) {
+export function FollowRow({ row, title, catalog, sha256, binding, onward }: Props) {
   const [links, setLinks] = useState<Links | 'failed'>();
   const [found, setFound] = useState<{
     link: RecordLink;
@@ -69,12 +77,17 @@ export function FollowRow({ row, title, catalog, sha256, binding }: Props) {
       </p>
     );
   const open = links.links.filter((link) => available(row, link));
+  const unread = links.links.some((link) =>
+    link.sourceFields.some((name) => cell(row, name) === undefined),
+  );
   if (!open.length)
     return (
       <p className="follow quiet">
         {links.incomplete
           ? 'Some catalogs did not answer, so there may be links this page can’t show.'
-          : 'No stated link leads from this row to another dataset.'}
+          : unread
+            ? 'We couldn’t check every link, because some of this row’s values didn’t arrive.'
+            : 'No stated link leads from this row to another dataset.'}
       </p>
     );
   const first = found?.page?.records[0];
@@ -141,6 +154,13 @@ export function FollowRow({ row, title, catalog, sha256, binding }: Props) {
           </p>
         )}
       </div>
+      {onward && (
+        <p>
+          <a className="link strong" href={onward}>
+            Follow this row from dataset to dataset
+          </a>
+        </p>
+      )}
       {first && (
         <Values
           row={first}

@@ -1,0 +1,42 @@
+---
+/* Every question publishers wrote, grouped by the data each one reads. */
+import Screen from '../../layouts/Screen.astro';
+import { questionsOf, rowWords, shelvesOf } from '../../lib/screens/ask';
+import { placeOf, screenHref } from '../../lib/screens/links';
+import { count } from '../../lib/screens/names';
+import type { Opened } from '../../server/screens';
+interface Props { opened: Opened[]; silent?: string[] }
+const { opened, silent = [] } = Astro.props;
+const lists = opened.map(({ snapshot }) => ({ snapshot, questions: questionsOf(snapshot) })).filter(({ questions }) => questions.length);
+const total = lists.reduce((sum, { questions }) => sum + questions.length, 0);
+const one = opened.length === 1 ? opened[0]!.snapshot : undefined;
+const lower = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
+const stuck = lists.some(({ questions }) => questions.some((question) => !question.run));
+const idle = lists.every(({ questions }) => questions.every((question) => !question.run));
+---
+<Screen title={one ? `Questions for ${one.title}` : 'Questions this data can answer'} says="Questions publishers wrote to go with their data. Open one, change it and read the answer.">
+  <section class="wrap" style="padding-top:clamp(20px,3vw,44px)">
+    <h1 class="long">{total ? `${count(total, 'question')}, written by ${one ? 'the publisher' : 'the publishers'}` : silent.length ? 'We couldn’t finish looking for questions' : 'No publisher here has written a question yet'}</h1>
+    <p class="lead" style="margin-top:12px;max-width:54ch">{!total ? 'Search for the data you want instead, and browse its rows.' : idle ? `${one ? one.title : 'Each publisher'} wrote these to go with its data. This site can’t read the rows they need, so copy a question and run it on your own copy.` : stuck ? 'Open one to read its answer. Where this site can’t read the rows it needs, you can copy it and run it on your own copy.' : 'Open one to read its answer, then change it.'}</p>
+    {!total && <p style="margin-top:20px"><a class="main" href="/find">Find data</a></p>}
+    {silent.length > 0 && <p class="read" style="margin-top:12px">{silent.join(' and ')} did not answer, so {silent.length === 1 ? 'its' : 'their'} questions may be missing. <a href={Astro.url.pathname + Astro.url.search}>Try again</a></p>}
+  </section>
+  {lists.map(({ snapshot, questions }, index) => (
+    <section class={index === lists.length - 1 ? 'wrap section last' : 'wrap section'}>
+      {!one && <div class="head"><h2>{snapshot.title}</h2><p class="quiet">{count(questions.length, 'question')}</p></div>}
+      {shelvesOf(questions).map((shelf, at) => (
+        <div style={at ? 'margin-top:40px' : undefined}>
+          {one ? <h2 class="lesser">{shelf.title}</h2> : <h3 style="margin-bottom:8px">{shelf.title}</h3>}
+          <ul class="rules begin">
+            {shelf.questions.map((question) => {
+              const about = question.inputs.find((input) => input.key);
+              const href = about && screenHref('ask', placeOf(about.key), { q: question.id });
+              return <li><b>{href ? <a href={href}>{question.title}</a> : question.title}</b><br />
+                <span class="quiet">{question.blanks.length > 0 ? `Give it: ${question.blanks.map((blank) => `${lower(blank.label)}${blank.start ? `, such as ${blank.start}` : ''}`).join('; ')}` : question.says ?? (question.row ? `Each row: ${rowWords(question)}` : 'Nothing to fill in')}</span></li>;
+            })}
+          </ul>
+        </div>
+      ))}
+    </section>
+  ))}
+</Screen>

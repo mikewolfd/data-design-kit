@@ -1,0 +1,239 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { compare, mentioned } from '../../style-guide/src/data/changes';
+import {
+  filledSql,
+  mostWords,
+  plainSql,
+  questionsOf,
+  valueOf,
+  type Blank,
+  type Plain,
+} from '../../src/lib/screens/ask';
+import type { DatasetView } from '../../src/lib/screens/dataset-view';
+import {
+  holds,
+  sayRows,
+  trailHref,
+  trailIn,
+  whereOf,
+  type Stop,
+} from '../../src/lib/screens/follow';
+import { firstSentence } from '../../src/lib/screens/names';
+import { csvOf, type Row } from '../../src/lib/screens/rows';
+import { waysToUse } from '../../src/lib/screens/use';
+import type { CatalogSnapshot } from '../../src/domain/types';
+
+const row = (value: Record<string, unknown>) => value as Row;
+const blank = (name: string, type: Blank['type'] = 'string'): Blank => ({
+  name,
+  label: name,
+  type,
+  start: '',
+  required: true,
+});
+
+test('choices are written into SQL as values, and quoted text and comments stay as they are', () => {
+  const blanks = [blank('bill'), blank('least', 'number')];
+  const pick = { bill: "o'hara", least: '1.50' };
+  assert.equal(
+    filledSql(`SELECT '?' -- why ?\nFROM t WHERE a = ? AND b > ?`, blanks, pick),
+    `SELECT '?' -- why ?\nFROM t WHERE a = 'o''hara' AND b > 1.50`,
+  );
+  assert.equal(filledSql('a = $2 AND b = $1', blanks, pick), "a = 1.50 AND b = 'o''hara'");
+  assert.equal(
+    filledSql('a = $bill AND b = :least AND c::text = 1', blanks, pick),
+    "a = 'o''hara' AND b = 1.50 AND c::text = 1",
+  );
+  assert.equal(filledSql('b > ?', [blanks[1]!], { least: '1; DROP' }), 'b > ?');
+  assert.equal(filledSql('a -$1', [blanks[1]!], { least: '-5' }), 'a -(-5)');
+});
+
+test('a blank only takes the kind of value it asks for, and keeps every digit', () => {
+  assert.deepEqual(valueOf(blank('n', 'number'), ' 9007199254740993.10 '), {
+    $number: '9007199254740993.10',
+  });
+  assert.equal(valueOf(blank('n', 'integer'), '1.5'), undefined);
+  assert.equal(valueOf(blank('n', 'number'), 'many'), undefined);
+});
+
+test('a plain question quotes odd column names and what a reader types', () => {
+  const plain: Plain = {
+    table: 'strikes',
+    title: 'Strikes',
+    binding: { datasetId: 'd', versionId: 'v', representationId: 'r' },
+    counts: [],
+    amounts: [],
+    texts: [],
+    shown: ['Name'],
+  };
+  assert.equal(
+    plainSql(plain, 'count', { column: 'a "b"' }),
+    'SELECT "a ""b""", count(*) AS "rows"\nFROM "strikes"\nGROUP BY "a ""b"""\nORDER BY "rows" DESC, "a ""b"""',
+  );
+  assert.equal(
+    plainSql(plain, 'count', { column: 'Rows' }),
+    'SELECT "Rows", count(*) AS "row_count"\nFROM "strikes"\nGROUP BY "Rows"\nORDER BY "row_count" DESC, "Rows"',
+  );
+  assert.match(
+    plainSql(plain, 'mention', { column: 'Name', text: "x') OR 1=1 --" }),
+    /strpos\(lower\("Name"\), 'x''\) or 1=1 --'\) > 0$/,
+  );
+});
+
+test('a question this site cannot run says so and is still listed', () => {
+  const snapshot = {
+    id: 'cat',
+    capabilities: { read: false, query: false },
+    definitions: {},
+    catalog: {
+      project: { id: 'urn:p', title: 'River office' },
+      datasets: [{ id: 'urn:d', alias: 'bills', title: 'Bills', definition: {} }],
+      products: [],
+      versions: [],
+      representations: [],
+      relationships: [],
+      releases: [],
+      selections: [],
+      recipes: [
+        {
+          id: 'urn:r',
+          title: 'Votes on a bill',
+          sql: 'recipes/r.sql',
+          inputs: { bills: 'bills' },
+          relationships: [],
+          parameters: {
+            type: 'object',
+            properties: { bill_id: { type: 'string', examples: ['119-hr-1'] } },
+            required: ['bill_id'],
+          },
+        },
+      ],
+    },
+  } as unknown as CatalogSnapshot;
+  const [question, ...rest] = questionsOf(snapshot, 'bills');
+  assert.equal(rest.length, 0);
+  assert.equal(question!.run, undefined);
+  assert.match(question!.why!, /can’t read the rows/);
+  assert.equal(question!.blanks[0]!.start, '119-hr-1');
+  assert.deepEqual(questionsOf(snapshot, 'other'), []);
+});
+
+test('a trail survives its address, with exact numbers', () => {
+  const stops: Stop[] = [
+    {
+      place: { catalog: 'a', dataset: 'x y' },
+      where: row({ id: { $number: '9007199254740993' } }),
+    },
+    {
+      place: { catalog: 'b', dataset: 'z', version: 'urn:v/1' },
+      where: row({ name: 'Q&A, 50%', on: true }),
+    },
+  ];
+  const href = trailHref(stops);
+  const back = trailIn(new URL(href, 'http://x').searchParams);
+  assert.equal(trailHref(back), href);
+  assert.deepEqual(
+    back.map((stop) => stop.place),
+    stops.map((stop) => stop.place),
+  );
+  assert.ok(back.every((stop, at) => holds(stop.where, stops[at]!.where)));
+  assert.deepEqual(trailIn(new URLSearchParams('catalog=a&dataset=b&row=%7Bbroken')), []);
+  assert.deepEqual(trailIn(new URLSearchParams('catalog=a&dataset=b')), []);
+  assert.equal(trailIn(new URLSearchParams(`${href.split('?')[1]}&then=[]&then=x`)).length, 2);
+});
+
+test('a row is named by its stated key, and by short values when it has none', () => {
+  const said = row({ note: 'n'.repeat(400), code: 'A1', name: 'River', gone: null });
+  assert.deepEqual(whereOf(said, ['code']), { code: 'A1' });
+  assert.deepEqual(whereOf(said, ['note']), { code: 'A1', name: 'River' });
+  assert.equal(whereOf(row({ note: 'n'.repeat(400) }), []), undefined);
+  assert.ok(holds(said, row({ code: 'A1' })));
+  assert.ok(!holds(said, row({ code: 'A2' })));
+});
+
+test('linked rows are told apart by what differs, not by the value they were matched on', () => {
+  const columns = ['bill', 'title'].map((name) => ({ name, label: name, type: 'string' }));
+  const rows = ['First reading', 'Final passage'].map((title) => row({ bill: 'hr1', title }));
+  assert.deepEqual(
+    sayRows(rows, columns, ['bill']).map((item) => item.title),
+    ['First reading', 'Final passage'],
+  );
+  assert.equal(sayRows([row({ bill: 'hr1' })], columns.slice(0, 1), ['bill'])[0]!.title, 'hr1');
+});
+
+test('a column whose kind was never stated is not called changed', () => {
+  const changes = compare(
+    [
+      { name: 'a', type: 'string' },
+      { name: 'b', type: '' },
+      { name: 'c', type: 'string' },
+    ],
+    [
+      { name: 'a', type: 'date' },
+      { name: 'b', type: 'date' },
+      { name: 'd', type: 'string' },
+    ],
+  );
+  assert.deepEqual(changes.retyped, [{ name: 'a', was: 'string', now: 'date' }]);
+  assert.deepEqual(
+    [changes.gone, changes.arrived, changes.same].map((list) => list.map(({ name }) => name)),
+    [['c'], ['d'], ['b']],
+  );
+  assert.deepEqual(mentioned('SELECT ab, c FROM t', ['a', 'c']), ['c']);
+});
+
+test('a downloaded answer keeps exact values and awkward text', () => {
+  const columns = ['a', 'b, "c"'].map((name) => ({ name, label: name, type: '' }));
+  assert.equal(
+    csvOf([row({ a: { $number: '1.10' }, 'b, "c"': 'x\n"y"' }), row({ a: null })], columns),
+    'a,"b, ""c"""\r\n1.10,"x\n""y"""\r\n,',
+  );
+});
+
+test('the text people copy carries the publisher’s cautions, and code only comes with a file', () => {
+  const view = {
+    title: 'Votes',
+    publisher: 'Senate office',
+    row: 'One vote.',
+    columns: [{ name: 'yea', label: 'Yea', type: 'integer', says: 'Votes for.' }],
+    before: [{ says: 'Speaker elections have no count.' }],
+    leavesOut: ['Voice votes'],
+    downloads: [{ url: 'https://x.test/v.parquet', says: 'Parquet file, 2 MB' }],
+    citation: 'Senate office. Votes.',
+    citationIsOurs: true,
+  } as unknown as DatasetView;
+  const ways = waysToUse(view, 'https://site.test/dataset');
+  assert.deepEqual(
+    ways.map((way) => way.name),
+    ['Python', 'R', 'SQL', 'AI assistant', 'Citation'],
+  );
+  for (const way of ways.slice(0, 4)) assert.match(way.text, /Speaker elections have no count\./);
+  assert.match(ways[3]!.text, /- yea \(whole number\): Votes for\./);
+  const without = waysToUse({ ...view, downloads: [], columns: [] }, 'https://site.test');
+  assert.deepEqual(
+    without.map((way) => way.name),
+    ['Citation'],
+  );
+});
+
+test('the points in U.S. do not end a sentence', () => {
+  assert.equal(
+    firstSentence('Strikes received by the U.S. Federal agency. More.'),
+    'Strikes received by the U.S. Federal agency.',
+  );
+});
+
+test('values that tie are never told as one winner', () => {
+  const rows = (...counts: [unknown, number][]) =>
+    counts.map(([name, n]) => row({ name, rows: { $number: String(n) } }));
+  const says = (list: Row[], more?: boolean) => mostWords(list, 'name', 'rows', more);
+  assert.equal(says(rows(['Open', 3], ['Shut', 1]), false), 'Open has the most, with 3 rows');
+  assert.equal(says(rows([null, 3], ['Shut', 1]), false), 'A blank has the most, with 3 rows');
+  assert.equal(says(rows(['a', 1], ['b', 1]), false), '2 values, each in 1 row');
+  assert.equal(says(rows(['a', 1], ['b', 1]), true), 'At least 2 values, each in 1 row');
+  assert.equal(
+    says(rows(['a', 2], ['b', 2], ['c', 1]), false),
+    'a and 1 other have the most, with 2 rows each',
+  );
+});

@@ -1528,82 +1528,94 @@ for await (const line of createInterface({ input: process.stdin })) {
   };
 }
 
+/** A public catalog over the congress members file, disclosing the given columns. */
+async function writeMembersCatalog(
+  catDir: string,
+  columns: string[],
+  identities: Catalog['identities'] = [],
+  parquetPath = resolve('fixtures/congress-data/members.parquet'),
+) {
+  const parquetSha = sha256(await readFile(parquetPath));
+  const record = { uri: 'urn:test:public-sql:record', sha256: '7'.repeat(64) };
+
+  return writeCatalogArtifacts(catDir, {
+    specVersion: '0.1',
+    kind: 'catalog',
+    id: 'urn:test:public-sql:catalog',
+    version: '1.0.0',
+    audience: 'public',
+    project: { id: 'urn:test:public-sql:project', version: '1.0.0' },
+    sourceInventory: [],
+    adapters: [],
+    products: [],
+    datasets: [
+      {
+        id: 'urn:test:public-sql:dataset:members',
+        alias: 'members',
+        definition: {
+          contractId: 'urn:test:public-sql:contract:members',
+          object: 'members',
+          version: '1.0.0',
+          source: { uri: 'urn:test:def:members', sha256: '1'.repeat(64) },
+        },
+      },
+    ],
+    identities,
+    relationships: [],
+    recipes: [],
+    versions: [
+      {
+        id: 'urn:test:public-sql:version:members',
+        dataset: 'members',
+        reference: {
+          scheme: 'urn:ddk:version:local-file-sha256',
+          authority: 'urn:ddk:local-file',
+          value: { location: pathToFileURL(parquetPath).href, sha256: parquetSha },
+        },
+        retention: 'present',
+        scope: 'Exact synthetic test file.',
+        record,
+        sources: [],
+        coverage: [],
+      },
+    ],
+    sources: [],
+    representations: [
+      {
+        id: 'urn:test:public-sql:rep:members',
+        version: 'urn:test:public-sql:version:members',
+        kind: 'file',
+        availability: 'available',
+        mediaType: 'application/vnd.apache.parquet',
+        location: pathToFileURL(parquetPath).href,
+        record,
+      },
+    ],
+    releases: [],
+    selections: [],
+    productions: [],
+    checks: [],
+    extensions: {
+      'urn:ddk:catalog:assembly': {
+        disclosedDefinitionPaths: { members: columns.map((field) => [{ field }]) },
+        datasetDefinitions: {
+          members: {
+            name: 'members',
+            properties: columns.map((name) => ({ name, logicalType: 'string' })),
+          },
+        },
+      },
+    },
+  });
+}
+
 test('public owner config accepts custom SQL only with enablePublicSql; local mode needs no setting', async () => {
   const tmp = await mkdtemp(join(tmpdir(), 'ddk-owner-public-sql-'));
   try {
     const catDir = join(tmp, 'catalog');
     execFileSync('mkdir', ['-p', catDir]);
     const dataDir = resolve('fixtures/congress-data');
-    const parquetPath = join(dataDir, 'members.parquet');
-    const parquetSha = sha256(await readFile(parquetPath));
-    const record = { uri: 'urn:test:public-sql:record', sha256: '7'.repeat(64) };
-
-    const { lockSha256 } = await writeCatalogArtifacts(catDir, {
-      specVersion: '0.1',
-      kind: 'catalog',
-      id: 'urn:test:public-sql:catalog',
-      version: '1.0.0',
-      audience: 'public',
-      project: { id: 'urn:test:public-sql:project', version: '1.0.0' },
-      sourceInventory: [],
-      adapters: [],
-      products: [],
-      datasets: [
-        {
-          id: 'urn:test:public-sql:dataset:members',
-          alias: 'members',
-          definition: {
-            contractId: 'urn:test:public-sql:contract:members',
-            object: 'members',
-            version: '1.0.0',
-            source: { uri: 'urn:test:def:members', sha256: '1'.repeat(64) },
-          },
-        },
-      ],
-      identities: [],
-      relationships: [],
-      recipes: [],
-      versions: [
-        {
-          id: 'urn:test:public-sql:version:members',
-          dataset: 'members',
-          reference: {
-            scheme: 'urn:ddk:version:local-file-sha256',
-            authority: 'urn:ddk:local-file',
-            value: { location: pathToFileURL(parquetPath).href, sha256: parquetSha },
-          },
-          retention: 'present',
-          scope: 'Exact synthetic test file.',
-          record,
-          sources: [],
-          coverage: [],
-        },
-      ],
-      sources: [],
-      representations: [
-        {
-          id: 'urn:test:public-sql:rep:members',
-          version: 'urn:test:public-sql:version:members',
-          kind: 'file',
-          availability: 'available',
-          mediaType: 'application/vnd.apache.parquet',
-          location: pathToFileURL(parquetPath).href,
-          record,
-        },
-      ],
-      releases: [],
-      selections: [],
-      productions: [],
-      checks: [],
-      extensions: {
-        'urn:ddk:catalog:assembly': {
-          disclosedDefinitionPaths: { members: [[{ field: 'bioguide_id' }]] },
-          datasetDefinitions: {
-            members: { name: 'members', properties: [{ name: 'bioguide_id', logicalType: 'string' }] },
-          },
-        },
-      },
-    });
+    const { lockSha256 } = await writeMembersCatalog(catDir, ['bioguide_id']);
 
     const attempt = async (audience: 'public' | 'local', settings: Record<string, unknown>) => {
       const dir = await mkdtemp(join(tmp, 'run-'));
@@ -1676,6 +1688,83 @@ test('public owner config accepts custom SQL only with enablePublicSql; local mo
       attempt('public', { enablePublicSql: 'true' }),
       (err: any) => err?.code === 'invalid_registration' && /enablePublicSql/.test(err.message),
     );
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('an unsorted read of a large local table asks the engine for a fixed order, so pages cannot repeat or miss a row', async () => {
+  const tmp = await mkdtemp(join(tmpdir(), 'ddk-owner-fixed-order-'));
+  try {
+    const large = join(tmp, 'large.parquet');
+    execFileSync(TEST_PARQUET_WRITER_PYTHON, [
+      '-c',
+      'import sys, pyarrow as pa, pyarrow.parquet as pq\n' +
+        'n = [str(i) for i in range(2000)]\n' +
+        'pq.write_table(pa.table({"bioguide_id": n, "name": n}), sys.argv[1])',
+      large,
+    ]);
+    const ordered = async (
+      name: string,
+      identities: Catalog['identities'],
+      extra: Record<string, unknown> = {},
+      file?: string,
+    ) => {
+      const catDir = join(tmp, name);
+      execFileSync('mkdir', ['-p', catDir]);
+      const { lockSha256 } = await writeMembersCatalog(catDir, ['bioguide_id', 'name'], identities, file);
+      const standIn = await writeStandInDocspec(catDir);
+      const configPath = join(catDir, 'owners.json');
+      await writeFile(
+        configPath,
+        JSON.stringify([
+          {
+            id: name,
+            directory: catDir,
+            lockSha256,
+            docspecBinary: standIn.binary,
+            permittedRoots: [tmp, resolve('fixtures/congress-data')],
+          },
+        ]),
+      );
+      const loaded = await loadOperatorOwnerConfig(configPath, 'public');
+      try {
+        const access = new CatalogAccess(new CatalogStore(loaded.registrations, 'public'), loaded.owners);
+        const snapshot = await access.snapshot(name);
+        const page = await access.read({
+          catalogId: name,
+          catalogSha256: snapshot.identity.catalogSha256,
+          datasetId: 'urn:test:public-sql:dataset:members',
+          versionId: 'urn:test:public-sql:version:members',
+          representationId: 'urn:test:public-sql:rep:members',
+          limit: 5,
+          columns: ['bioguide_id'],
+          ...extra,
+        });
+        const [call] = (await standIn.calls()).filter(({ method }) => method === 'run_sql');
+        return { order: /ORDER BY (.*) LIMIT/.exec(call.params.sql)?.[1], said: page.rowOrder };
+      } finally {
+        for (const owner of loaded.owners.values()) await owner.close();
+      }
+    };
+    const key = {
+      dataset: 'urn:test:public-sql:dataset:members',
+      kind: 'key',
+      scope: 'dataset',
+      meaning: 'One member.',
+      fields: [{ path: [{ field: 'bioguide_id' }], virtual: false, physicalType: 'STRING' }],
+    };
+    assert.deepEqual(await ordered('keyed', [key], {}, large), {
+      order: '"bioguide_id" ASC',
+      said: 'query-result',
+    });
+    // With no key, every disclosed scalar column takes part, also those not asked for.
+    const keyless = await ordered('keyless', [], {}, large);
+    assert.deepEqual(new Set(keyless.order!.split(', ')), new Set(['"bioguide_id" ASC', '"name" ASC']));
+    // A few rows in one file cannot change places, so they keep the publisher's order.
+    assert.equal((await ordered('small', [key])).order, undefined);
+    const sorted = await ordered('sorted', [key], { sort: [{ column: 'name', direction: 'desc' }] });
+    assert.equal(sorted.order, '"name" DESC, "bioguide_id" ASC');
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }

@@ -2,7 +2,7 @@
 
 The viewer helps a reader decide whether an exact dataset is useful for a task, inspect its records when a supported reader exists, and carry its identity and limitations into the next step. These are task hypotheses, not findings from user research. Acceptance uses independent fixtures and task-based browser checks; research with actual users remains future work.
 
-The viewer has two parts. Six public pages (front page, search, dataset, table, connections, sources) follow the [style guide](style-guide.md): one focus and one main action each, plain words first, and exact names one step deeper. The expert tools at `/workbench` keep the persistent dataset navigator and every task below. Motion is limited to short focus/hover feedback and progress indication; reduced-motion preferences remove it.
+The viewer has two parts. Nine public pages (front page, search, dataset, table, ask, follow, connections, changes, sources) follow the [style guide](style-guide.md): one focus and one main action each, plain words first, and exact names one step deeper. The expert tools at `/workbench` keep the persistent dataset navigator and every task below. Motion is limited to short focus/hover feedback and progress indication; reduced-motion preferences remove it.
 
 | Reader task | Working surface | Evidence retained |
 | --- | --- | --- |
@@ -15,12 +15,17 @@ The viewer has two parts. Six public pages (front page, search, dataset, table, 
 | Inspect work and selection | History, source records, production definitions, release membership | Owner operation references, input coverage, observed outcome and publisher selections |
 | Share or export | Exact-reference download, bounded page download, verified companions | Catalog digest, version/representation, query/filter context, explicit sample scope |
 
-## The six public pages
+## The nine public pages
 
 - **The picture follows the data.** Readable rows are drawn by date, by size or by kind, or simply listed. Without rows, the page draws the dataset's links, then its column names, then says plainly that nothing is known. Example rows are labelled and never stand in for real ones.
 - **The page opens before the slow parts.** The front page, dataset and connections pages send their heading first. The server waits up to 1.2 seconds for rows; after that the browser asks for them.
 - **"No match" means every catalog answered.** If one did not, the page says it could not finish, names the catalog and offers another try. The front page, map and connections say the same when a catalog is missing.
 - **Counts say what was counted.** Filters count only the rows already opened. Where the reader supports it, one button asks the whole table.
+- **A question opens on an answer.** `/ask` lists the questions a publisher wrote. Where the catalog takes SQL, it adds three plain ones that work for any table. The SQL shown is the SQL that ran. SQL that arrives in a link waits until the reader runs it.
+- **Values that tie have no winner,** and a count that stopped early says so.
+- **A trail of rows is the address.** `/follow` keeps each row by its stated key, or by up to four short values when no key is stated, and says when those match more than one row. It follows only connections that a catalog states.
+- **A comparison says what it did not compare.** `/changes` compares columns where both sides list them, and otherwise only what the publisher recorded. It never compares rows.
+- **Row search stays apart from dataset search.** A search service that fails, or a catalog without one, is named; its rows are never counted as empty.
 - **A link to another copy of the catalog** shows the current copy with a warning. A version that is no longer listed is named as missing, never swapped silently.
 
 `src/lib/screens/` turns catalog facts into plain values, `src/server/screens.ts` opens catalogs within a time limit, and `src/components/screens/` draws the pages.

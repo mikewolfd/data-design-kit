@@ -131,6 +131,35 @@ export async function openCatalog(locals: unknown, id: string): Promise<Opened |
   }
 }
 
+/** Opens every catalog in full, one after another within a time limit, and names the ones that stayed silent. */
+export async function openAll(
+  locals: unknown,
+  budgetMs = 9000,
+): Promise<{ opened: Opened[]; silent: string[] }> {
+  let container: ViewerPlatformContainer;
+  let listed: Listing;
+  try {
+    container = await resolveRequestContainer(locals);
+    listed = await listing(container);
+  } catch (error) {
+    console.error('screen: catalogs could not be listed', error);
+    return { opened: [], silent: ['The list of catalogs'] };
+  }
+  const ends = Date.now() + budgetMs;
+  const opened: Opened[] = [];
+  const silent = listed.silent.map(({ title }) => title);
+  for (const { id, title } of listed.catalogs) {
+    const late = wait(Math.max(0, ends - Date.now())).then(() => undefined);
+    const snapshot = await Promise.race([
+      snapshotWhenFree(container.catalogService, id).catch(() => undefined),
+      late,
+    ]);
+    if (snapshot) opened.push({ container, snapshot });
+    else silent.push(title);
+  }
+  return { opened, silent };
+}
+
 /** Rows for the first paint. A slow answer is left behind and the page asks again from the browser. */
 export async function frontInTime(
   container: ViewerPlatformContainer,

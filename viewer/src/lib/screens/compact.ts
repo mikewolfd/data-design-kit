@@ -2,6 +2,7 @@
 import type { CatalogSnapshot, FieldPath } from '../../domain/types';
 import { datasetIntroduction, datasetRecordAccess } from '../content';
 import { columnsOf, firstSentence, plainTitle, thingOf } from './names';
+import { questionsOf } from './ask';
 import { keyOf } from './links';
 
 export type Entry = {
@@ -44,6 +45,9 @@ export type CompactCatalog = {
   joins: StatedJoin[];
   outside: OutsideJoin[];
   builtFrom: [string, string[]][];
+  /** A few of the publisher's own questions, the ones that open with an answer first. */
+  asks: { id: string; title: string; key: string; reads: string }[];
+  askCount: number;
 };
 
 const dotted = (paths: FieldPath[]) =>
@@ -143,6 +147,7 @@ export function compactCatalog(
   }
   for (const production of catalog.productions)
     for (const output of production.outputs) built(output, production.inputs);
+  const asks = questionsOf(snapshot);
   return {
     id: snapshot.id,
     catalogId: catalog.id,
@@ -167,6 +172,16 @@ export function compactCatalog(
     }),
     joins,
     outside,
+    askCount: asks.length,
+    asks: [...asks]
+      .sort((a, b) => Number(Boolean(b.run)) - Number(Boolean(a.run)))
+      .flatMap(({ id, title, inputs }) => {
+        const key = inputs.find((input) => input.key)?.key;
+        return key
+          ? [{ id, title, key, reads: inputs.map((input) => input.title).join(' and ') }]
+          : [];
+      })
+      .slice(0, 3),
     builtFrom: [...builtFrom].map(([to, from]) => [
       keyOf(snapshot.id, to),
       [...from].map((alias) => keyOf(snapshot.id, alias)),
@@ -233,7 +248,7 @@ export function atlasOf(catalogs: CompactCatalog[], silent: Silent[] = []): Atla
   };
 }
 
-export type Thing = { name: string; whose: string; datasets: string[] };
+export type Thing = { name: string; whose: string; hub: string; datasets: string[] };
 
 /** Shared things and the datasets that carry each, most carried first. Lists two publishers link count as one thing. */
 export function sharedThings(atlas: Atlas): Thing[] {
@@ -264,6 +279,7 @@ export function sharedThings(atlas: Atlas): Thing[] {
     .map(({ name, list, ids }) => ({
       name,
       whose: atlas.entries.get(list)?.title ?? '',
+      hub: list,
       datasets: [...ids].filter((id) => atlas.entries.has(id)),
     }))
     .sort((a, b) => b.datasets.length - a.datasets.length || a.name.localeCompare(b.name));

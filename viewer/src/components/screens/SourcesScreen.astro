@@ -3,14 +3,17 @@ import Screen from '../../layouts/Screen.astro';
 import Exact from '../../../style-guide/src/components/Exact.astro';
 import { Strand, type Node } from '../../../style-guide/src/components/Strand';
 import { sourcesView, type CheckLine } from '../../lib/screens/dataset-view';
-import { datasetHref, screenHref } from '../../lib/screens/links';
+import { datasetHref } from '../../lib/screens/links';
 import { count } from '../../lib/screens/names';
 import type { DatasetPage } from '../../server/page';
 import { compactById } from '../../server/screens';
+import { FullRecord } from './FullRecord';
 import { Citation } from './Citation';
+import DatasetBar from './DatasetBar.astro';
 import Notices from './Notices.astro';
 interface Props { page: DatasetPage }
-const { view, container, snapshot, dataset } = Astro.props.page;
+const { page } = Astro.props;
+const { view, container, snapshot, dataset } = page;
 const said = sourcesView(snapshot, dataset, view);
 const own = await compactById(container, snapshot.id);
 const titles = new Map(own.entries.map((entry) => [entry.id, entry.title]));
@@ -28,6 +31,16 @@ const nodes: Node[] = [
   { kind: 'Where you are', title: 'This site', says: view.read ? 'Shows the rows and changes nothing' : 'Shows the description only', tie: 'shown by' },
 ];
 
+/* Plain reading of each check's own scope text. An unfamiliar check keeps the publisher's words. */
+const plain: [string, string][] = [
+  ['rejects duplicate', 'No two rows are complete copies of each other'],
+  ['Arrow schema', 'Every column has the type the publisher says it has'],
+  ['nonnull', 'The columns that identify a row are never blank'],
+  ['prepare definition', 'The file was made with the stated recipe'],
+  ['whole-candidate', 'The file is the one the publisher accepted'],
+  ['Authored row obligation', 'Counts the publisher promised match the file'],
+];
+const say = (scope: string) => plain.find(([start]) => scope.includes(start))?.[1] ?? scope;
 const words: Record<CheckLine['status'], string> = { passed: 'Passed', failed: 'Failed', unknown: 'Result not known', not_run: 'Not run' };
 const tally = (status: CheckLine['status']) => said.checks.filter((check) => check.status === status).length;
 const [passed, failed, unknown, notRun] = [tally('passed'), tally('failed'), tally('unknown'), tally('not_run')];
@@ -41,9 +54,9 @@ const order: CheckLine['status'][] = ['failed', 'unknown', 'not_run', 'passed'];
 const groups = [...Map.groupBy([...said.checks].sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status)), (check) => `${check.status}|${check.says}`).values()];
 ---
 <Screen title={`Sources of ${view.title}`} says={`Where ${view.title} came from, whether anyone has checked it, and how to credit it.`}>
+  <DatasetBar page={page} here="Sources" />
   <Notices view={view} screen="sources" />
-  <section class="wrap crumb">
-    <p><a href={screenHref('dataset', view.place)}>{view.title}</a></p>
+  <section class="wrap" style="padding-top:clamp(20px,3vw,44px)">
     <h1 style="margin:4px 0 16px;max-width:18ch">Where this data came from</h1>
     <p class="lead" style="max-width:48ch">{makers.length ? `Published by ${makers.join(' and ')}${others > 0 ? ` and ${others} more` : ''}. ` : `The catalog names no publisher other than ${view.publisher}. `}{said.checks.length ? `${verdict}.` : 'No check reports have been released for it.'}</p>
     {view.example && <p class="note" style="margin-top:12px"><b>{view.example}</b></p>}
@@ -61,12 +74,13 @@ const groups = [...Map.groupBy([...said.checks].sort((a, b) => order.indexOf(a.s
 
   <section class="wrap section" id="checks">
     <div class="head"><h2>Has anyone checked it?</h2></div>
+    {said.built && <p class="read" style="margin-bottom:12px">It was last built on {said.built.on}, and the build {said.built.ended ? 'finished' : 'did not finish'}.{!said.built.inputs && ' The record doesn’t say everything it read.'}</p>}
     {said.checks.length ? <>
       <p class="read"><b>{verdict}.</b> {passed > 0 && left && `${left.charAt(0).toUpperCase()}${left.slice(1)}. `}These checks look at how the file was built. They do not show that every fact in it is true.</p>
       <ul class="rules begin" style="margin-top:16px">
         {groups.map((items) => (
-          <li><b>{items[0]!.says}</b><br /><span class={items[0]!.status === 'failed' ? 'state' : 'quiet'}>{words[items[0]!.status]}{items.length > 1 && `, ${count(items.length, 'check')}`}</span>{items[0]!.reason && <p class="quiet">{items[0]!.reason}</p>}
-            <details class="more"><summary>Who ran it</summary>{items.map((item) => <p class="quiet small"><code>{item.rule}</code>, run by <code>{item.evaluator}</code>{item.record && <>. <a href={item.record}>Read the report</a></>}</p>)}</details>
+          <li><b>{say(items[0]!.says)}</b><br /><span class={items[0]!.status === 'failed' ? 'state' : 'quiet'}>{words[items[0]!.status]}{items.length > 1 && `, ${count(items.length, 'check')}`}</span>{items[0]!.reason && <p class="quiet">{items[0]!.reason}</p>}
+            <details class="more"><summary>{say(items[0]!.says) === items[0]!.says ? 'Who ran it' : 'Publisher’s wording and report'}</summary>{say(items[0]!.says) !== items[0]!.says && <p class="read">{items[0]!.says}</p>}{items.map((item) => <><p class="quiet small"><code>{item.rule}</code>, run by <code>{item.evaluator}</code>{item.record && <>. <a href={item.record}>Read the report</a></>}</p>{item.full && <FullRecord client:visible catalog={snapshot.id} sha256={snapshot.identity.catalogSha256} record={item.full} />}</>)}</details>
           </li>
         ))}
       </ul>
@@ -86,6 +100,5 @@ const groups = [...Map.groupBy([...said.checks].sort((a, b) => order.indexOf(a.s
       <p class="quiet read" style="margin-bottom:16px">A fingerprint (SHA-256) changes if even one character of a file does. Use it to prove two copies are the same.</p>
       <Exact items={said.exact} />
     </details>
-    <p style="margin-top:12px"><a class="link" href={screenHref('workbench', view.place, { tab: 'Evidence' })}>Open every record in the expert tools</a></p>
   </section>
 </Screen>

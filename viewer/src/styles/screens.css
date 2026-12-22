@@ -18,14 +18,6 @@
 h1.name {
   max-width: 20ch;
 }
-.crumb {
-  padding-top: clamp(12px, 1.6vw, 24px);
-}
-.crumb a {
-  display: inline-flex;
-  align-items: center;
-  min-height: var(--touch);
-}
 .note {
   font-size: var(--size-small);
   color: var(--quiet);
@@ -201,4 +193,63 @@ h1.name {
   .waiting {
     min-height: 270px;
   }
+}
+.pane-says {
+  padding: 10px 20px;
+}
+.pane-by {
+  padding: 0 20px 8px;
+  color: var(--quiet);
+  font-size: var(--size-note);
+  border-bottom: var(--line-divide);
+}
+.pane-row {
+  padding: 8px 20px 12px;
+}
+.pane-row .values {
+  grid-template-columns: minmax(0, 1fr);
+}
+.ask-blanks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px 24px;
+  align-items: end;
+  margin-top: 20px;
+}
+.ask-blanks label {
+  display: grid;
+  gap: 6px;
+  font-weight: 600;
+  max-width: 32ch;
+}
+.ask-blanks label :is(input, select, small, .quiet) {
+  font-weight: 400;
+}
+.blank-pick input {
+  width: min(9ch, 100%);
+  padding: 0 0.15em;
+  border: 0;
+  border-bottom: 3px solid currentColor;
+  border-radius: 0;
+  background: none;
+  color: var(--mark);
+  font: inherit;
+  letter-spacing: inherit;
+}
+.blank-pick input::placeholder {
+  color: var(--quiet);
+  opacity: 1;
+}
+form.blank-pick {
+  display: inline-block;
+}
+.ask-line input:focus-visible {
+  outline-offset: 0;
+}
+.pane-list :is(.pane-says, .pane-none) button {
+  display: inline;
+  width: auto;
+  min-height: 0;
+  padding: 0;
+  border: 0;
 }

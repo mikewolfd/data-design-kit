@@ -24,6 +24,8 @@ export type Loaded = {
   next?: { cursor: string } | { offset: number };
   end: End;
   limit: number;
+  /** The order the reader says these rows are in. */
+  order?: ReadResult['rowOrder'];
 };
 type Failure = 'large' | 'other';
 export type RowsState = { loaded?: Loaded; busy: boolean; failed?: Failure };
@@ -54,6 +56,7 @@ export function useRows(read: ReadRequest, table: Table) {
             ...(onto.asked ? { asked: onto.asked } : {}),
             limit: onto.limit,
             rows: onto.rows.length,
+            ...(onto.order ? { order: onto.order } : {}),
           },
         );
         if (signal.aborted) return;
@@ -71,6 +74,7 @@ export function useRows(read: ReadRequest, table: Table) {
             ...(asked ? { asked } : {}),
             large: [...new Set([...(onto?.large ?? []), ...large])],
             limit,
+            ...(result.rowOrder ? { order: result.rowOrder } : {}),
             end: endOf(result, onto?.rows.length),
             ...(result.nextCursor ? { next: { cursor: result.nextCursor } } : {}),
             ...(total === undefined ? {} : { total }),

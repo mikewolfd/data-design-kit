@@ -1,0 +1,18 @@
+---
+import AskAll from '../components/screens/AskAll.astro';
+import AskScreen from '../components/screens/AskScreen.astro';
+import Trouble from '../components/screens/Trouble.astro';
+import { datasetPage } from '../server/page';
+import { openAll, openCatalog } from '../server/screens';
+const asked = Astro.url.searchParams;
+const catalog = asked.get('catalog');
+const page = asked.get('dataset') ? await datasetPage(Astro.locals, Astro.url) : undefined;
+const alone = !page && catalog ? await openCatalog(Astro.locals, catalog) : undefined;
+const every = !page && !alone ? await openAll(Astro.locals) : undefined;
+const trouble = [page, alone].find((item) => item && 'status' in item);
+if (trouble && 'status' in trouble) Astro.response.status = trouble.status;
+---
+{trouble && 'status' in trouble && <Trouble title={trouble.title} says={trouble.says} again={trouble.again} />}
+{page && !('status' in page) && <AskScreen page={page} />}
+{alone && !('status' in alone) && <AskAll opened={[alone]} />}
+{every && <AskAll opened={every.opened} silent={every.silent} />}

@@ -163,6 +163,36 @@ test('the largest numbers there are can still be sorted into bars with short nam
   );
 });
 
+test('a stand-in date does not squeeze the other dates into one bar', () => {
+  const bars = (dates: string[]) => {
+    const rows = dates.map((when) => ({ when })) as unknown as Row[];
+    const filter = filtersOf(rows, [column('when')])[0]!;
+    assert.equal(
+      filter.bins.reduce((sum, bin) => sum + bin.count, 0),
+      dates.length,
+      'every row stays in one bar',
+    );
+    for (const bin of filter.bins)
+      assert.equal(rows.filter((row) => bin.test(cell(row, 'when'))).length, bin.count);
+    return [filter.bins.length, filter.low, filter.high, filter.bins.at(-1)!.count];
+  };
+  const months = ['01', '02', '03', '04', '05', '06'].map((month) => `2024-${month}-10`);
+  assert.deepEqual(bars(months), [6, 'Jan 2024', 'Jun 2024', 1]);
+  assert.deepEqual(bars([...months, '9999-12-31']), [7, 'Jan 2024', 'After Jun 2024', 1]);
+  assert.deepEqual(
+    bars([...months, ...Array.from({ length: 20 }, () => '9999-12-31')]),
+    [7, 'Jan 2024', 'After Jun 2024', 20],
+    'also when most rows hold it',
+  );
+  assert.deepEqual(bars(['0001-01-01', ...months]), [7, 'Before Jan 2024', 'Jun 2024', 1]);
+  assert.deepEqual(bars([...months, '2099-01-01']), [7, 'Jan 2024', 'After Jun 2024', 1]);
+  assert.deepEqual(
+    bars([...months, '2025-01-10']),
+    [7, 'Jan 2024', 'Jan 2025', 1],
+    'a gap of months is ordinary',
+  );
+});
+
 test('a chart says when a few bars flatten the rest', () => {
   const marks = (amounts: number[]) => amounts.map((amount, row) => ({ row, amount }));
   assert.equal(towering(marks([1, 2, 3, 4, 5, 6, 7, 8, 9, 1000])), 1);
@@ -313,4 +343,66 @@ test('nothing more is read for a page that has already answered', async () => {
   await new Promise((resolve) => setTimeout(resolve, 200));
   /* Two questions can already be on their way. */
   assert.ok(asked.length <= before + 2, `${asked.length - before} more reads`);
+});
+
+/** A reader that keeps whole rows in the file's order, and chosen columns in an order of their own. */
+function twoOrders(widths: Record<string, number>, total = 60) {
+  const names = Object.keys(widths);
+  const asked: ReadRequest[] = [];
+  const ask = async (request: ReadRequest): Promise<ReadResult> => {
+    asked.push(request);
+    const columns = request.columns ?? names;
+    if (columns.length > 256 && request.columns)
+      throw Object.assign(new Error('too many'), { code: 'invalid_request' });
+    const from = request.offset ?? Number(request.cursor ?? 0);
+    const numbers = Array.from({ length: Math.min(request.limit!, total - from) }, (_, at) =>
+      request.columns ? total - 1 - from - at : from + at,
+    );
+    if (from > 0 && columns.reduce((sum, name) => sum + widths[name]!, 0) * numbers.length > 1e6)
+      throw Object.assign(new Error('too large'), { code: 'result_budget' });
+    return {
+      status: 'ok',
+      columns,
+      rows: numbers.map((n) => Object.fromEntries(columns.map((name) => [name, `${name} ${n}`]))),
+      rowOrder: request.columns ? 'query-result' : 'source-row',
+      hasMore: from + numbers.length < total,
+    } as unknown as ReadResult;
+  };
+  return { ask, asked, known: names.map(column) };
+}
+
+test('a row of a wide table opens in full when chosen columns come in another order', async () => {
+  for (const size of [100, 500]) {
+    const widths = Object.fromEntries(Array.from({ length: size }, (_, at) => [`c${at}`, 5]));
+    const { ask, known } = twoOrders(widths);
+    const { result, asked } = await openRows(ask, start, { known, structured: true });
+    const row = result.rows[7] as Row;
+    const whole = await readWhole(ask, start, row, {
+      offset: 7,
+      seen: asked!,
+      missing: known.map(({ name }) => name).filter((name) => !asked!.includes(name)),
+      all: true,
+      order: result.rowOrder!,
+    });
+    assert.equal(Object.keys(whole).length, size);
+    assert.deepEqual(
+      [cell(whole, 'c0'), cell(whole, `c${size - 1}`)],
+      ['c0 52', `c${size - 1} 52`],
+    );
+  }
+});
+
+test('a later page never goes on in another order, which would repeat and miss rows', async () => {
+  const { ask, known } = twoOrders({ title: 10, body: 3_000_000 });
+  const first = await openRows(ask, start, { known, structured: true });
+  assert.equal(first.result.rowOrder, 'source-row');
+  await assert.rejects(
+    openRows(
+      ask,
+      { ...start, offset: 25 },
+      { known, structured: true },
+      { limit: 25, rows: 25, order: first.result.rowOrder! },
+    ),
+    isTooLarge,
+  );
 });

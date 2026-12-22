@@ -1,10 +1,13 @@
 ---
 import Screen from '../../layouts/Screen.astro';
 import { reach } from '../../../style-guide/src/data/graph';
-import { screenHref } from '../../lib/screens/links';
+import { datasetHref, screenHref } from '../../lib/screens/links';
 import { count } from '../../lib/screens/names';
 import type { DatasetPage } from '../../server/page';
 import { loadAtlas } from '../../server/screens';
+import DatasetBar from './DatasetBar.astro';
+import { Both } from '../../../style-guide/src/components/Both';
+import { sharedThings } from '../../lib/screens/compact';
 import Things from './Things.astro';
 import { TrailFinder } from './TrailFinder';
 import Web from './Web.astro';
@@ -24,12 +27,16 @@ const from = here ? id : best[0] ?? '';
 const far = [...reach(atlas.joins, from)].filter(([, steps]) => steps <= 3).sort((a, b) => b[1] - a[1] || (atlas.entries.get(b[0])?.joins ?? 0) - (atlas.entries.get(a[0])?.joins ?? 0))[0]?.[0] ?? best.find((other) => other !== from) ?? '';
 const silent = atlas.silent.map(({ title }) => title);
 const total = atlas.entries.size;
+/* The checklist opens on the two most shared things that some dataset carries together. */
+const things = sharedThings(atlas).filter((thing) => thing.datasets.length > 1).slice(0, 14);
+const start = things.flatMap((one, at) => things.slice(at + 1).map((other) => ({ one, other, n: one.datasets.filter((item) => other.datasets.includes(item)).length }))).filter(({ n }) => n > 0).slice(0, 1).flatMap(({ one, other }) => [one.name, other.name]);
+const links = Object.fromEntries(names.map((item) => [item.id, datasetHref(item.id)]));
 const title = here ? `How ${page!.view.title} connects` : 'How the data connects';
 const joins = atlas.joins.map(({ from, to, fromColumns, toColumns, thing }) => ({ from, to, fromColumns, toColumns, thing }));
 ---
 <Screen title={title} here="connections" says={here ? `What ${page!.view.title} shares with other datasets, and the steps between any two.` : 'See which datasets mention the same things, and find the steps from one to another.'}>
-  <section class="wrap crumb">
-    {here && <p><a href={screenHref('dataset', page!.view.place)}>{page!.view.title}</a></p>}
+  {page && <DatasetBar page={page} here="Connections" />}
+  <section class="wrap" style="padding-top:clamp(20px,3vw,44px)">
     <h1 class="long" style="max-width:24ch;font-size:var(--size-title)">{here ? (oneStep ? `${count(oneStep, 'dataset')} ${oneStep === 1 ? 'joins' : 'join'} straight to this one` : made ? 'Built from other data here' : 'No stated links yet') : atlas.unlisted ? 'We couldn’t open the list of catalogs' : 'The same things turn up across the data'}</h1>
     <p class="lead" style="margin:16px 0 clamp(28px,4vw,56px);max-width:52ch">
       {atlas.unlisted ? <>The links between datasets can’t be shown just now. <a href={Astro.url.pathname + Astro.url.search}>Try again</a></> : here ? (near.size > oneStep ? `${near.size} can be reached by following the links onward.` : oneStep ? 'Nothing more is reached by following the links onward.' : made ? 'No publisher has linked its rows to another dataset.' : 'Nobody has written down a link from this data to any other. That does not mean none exists.')
@@ -45,6 +52,10 @@ const joins = atlas.joins.map(({ from, to, fromColumns, toColumns, thing }) => (
       <TrailFinder client:visible names={names} joins={joins} from={from} to={far} silent={silent} />
     </section>
   )}
+  {things.length > 1 && <section class="wrap section" id="both">
+    <div class="head"><h2>Find data that has both</h2><p class="quiet">The numbers show how many datasets would be left</p></div>
+    <Both client:visible things={things} names={names} joins={joins} links={links} start={start} />
+  </section>}
   <section class="wrap section last">
     {here && atlas.joins.length > 0 && <><div class="head"><h2>What ties the data together</h2><p class="quiet">Datasets that carry each one</p></div><Things atlas={atlas} show={12} /></>}
     {tied.size > 0 && total > tied.size && <p class="read" style="margin-top:16px">{total - tied.size} of the {total} datasets have no stated links. That means nobody has written one down, not that none exists.</p>}

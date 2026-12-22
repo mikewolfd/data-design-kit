@@ -3,7 +3,7 @@
 import type { DatasetView } from '../../lib/screens/dataset-view';
 import { screenHref } from '../../lib/screens/links';
 import Caution from './Caution.astro';
-interface Props { view: DatasetView; screen: 'dataset' | 'table' | 'connections' | 'sources' }
+interface Props { view: DatasetView; screen: 'dataset' | 'table' | 'ask' | 'connections' | 'changes' | 'sources' }
 const { view, screen } = Astro.props;
 const here = screenHref(screen, { catalog: view.place.catalog, dataset: view.place.dataset! });
 ---
