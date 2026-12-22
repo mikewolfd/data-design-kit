@@ -21,9 +21,37 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "src" / "ddk"
 BASELINES = ROOT / "tests" / "baselines"
 
-# C19 keeps ValueError for a programming mistake. Name the function here and say
-# what the caller did wrong.
-PROGRAMMING_MISTAKES: dict[str, str] = {}
+# C19 keeps ValueError for a programming mistake. Name the function here with how
+# often it raises ValueError and what the caller did wrong.
+PROGRAMMING_MISTAKES: dict[str, tuple[int, str]] = {
+    "adapters/docspec.py:DocSpecAdapter.__init__": (4, "A limit, mapping profile or process option is invalid."),
+    "adapters/docspec.py:DocSpecAdapter.export_nquads": (1, "The column argument is empty."),
+    "adapters/docspec.py:DocSpecAdapter.managed": (1, "The adapter was built with redaction."),
+    "adapters/docspec.py:DocSpecAdapter.managed_job": (1, "The adapter was built with redaction."),
+    "adapters/docspec.py:DocSpecAdapter.publication_intent": (1, "The adapter was built with redaction."),
+    "adapters/docspec.py:DocSpecAdapter.read_job_witness": (1, "The byte limit argument is invalid."),
+    "adapters/docspec.py:DocSpecAdapter.read_version": (1, "The byte limit argument is invalid."),
+    "adapters/docspec_stream.py:ExactVersionStream.__enter__": (2, "The stream was entered twice, or uses redaction."),
+    "adapters/docspec_stream.py:ExactVersionStream.__next__": (1, "The stream was read before it was entered."),
+    "adapters/docspec_stream.py:StreamLimits.__post_init__": (3, "A limit is invalid."),
+    "adapters/native.py:SecretRedaction.__init__": (1, "A secret is empty or is not text."),
+    "adapters/native.py:run_bounded": (1, "A limit is invalid."),
+    "adapters/native_worker.py:main": (2, "DDK started its own worker with the wrong arguments."),
+    "catalog.py:assemble_catalog": (1, "Private artifacts were requested without a public audience."),
+    "evidence_locations.py:EvidenceDirectory.__post_init__": (1, "The captured root is not an absolute path."),
+    "federation_ontology.py:build_ontology_slices": (1, "The size argument is out of range."),
+    "impact.py:impact_projects": (2, "Only one of two catalogs was passed."),
+    "inventory.py:ProjectInventory.__init__": (1, "A limit is invalid."),
+    "managed_observe.py:managed_observe": (1, "No target was passed."),
+    "odcs_sql_counters.py:compile_odcs_quality_counters": (2, "The schema is not a dictionary, or the table name is empty."),
+    "odcs_sql_counters.py:compile_relationship_join_metrics_queries": (1, "The catalog is not a dictionary."),
+    "publication.py:_validate_max_workers": (1, "The worker count is invalid."),
+    "publication.py:dry_run_remote_publication": (2, "The check options contradict each other."),
+    "publication.py:publish_and_verify_remote_publication": (4, "The check options contradict each other."),
+    "publication.py:verify_http_consumer_readback": (3, "The check options contradict each other."),
+    "quality.py:QualityEvaluator.evaluate": (1, "Two ways to set the limits were used together."),
+    "results.py:ReportBuilder.add": (5, "DDK code recorded a check that contradicts itself."),
+}
 
 Function = ast.FunctionDef | ast.AsyncFunctionDef
 
@@ -101,8 +129,8 @@ def _compare(current: dict[str, int], known: dict[str, int]) -> tuple[list[str],
 def test_new_code_meets_the_rule(rule: str) -> None:
     current = _current(rule)
     if rule.startswith("C19"):
-        unused = sorted(PROGRAMMING_MISTAKES.keys() - current.keys())
-        assert not unused, f"Remove these unused entries from PROGRAMMING_MISTAKES: {unused}"
+        wrong = sorted(name for name, (count, _) in PROGRAMMING_MISTAKES.items() if current.get(name, 0) != count)
+        assert not wrong, f"These no longer match PROGRAMMING_MISTAKES. Use a coded error, or correct the entry: {wrong}"
         current = {name: count for name, count in current.items() if name not in PROGRAMMING_MISTAKES}
     known = json.loads((BASELINES / f"{rule}.json").read_text(encoding="utf-8"))
     new, fixed = _compare(current, known)

@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from .documents import CodedError
+
 
 @dataclass(frozen=True)
 class EvidenceDirectory:
@@ -34,8 +36,8 @@ def evidence_path(root: EvidenceDirectory | Path, value: Path | str) -> Path:
         if path.is_relative_to(root.captured_root):
             path = directory / path.relative_to(root.captured_root)
         elif not path.is_relative_to(directory):
-            raise ValueError("An absolute evidence reference is outside the captured root.")
+            raise CodedError("REF-PATH-OUTSIDE-ROOT", "An absolute evidence reference is outside the captured root.")
     path = (directory / path).resolve()
     if not path.is_relative_to(directory):
-        raise ValueError("An evidence reference escapes the admitted directory.")
+        raise CodedError("REF-PATH-OUTSIDE-ROOT", "An evidence reference escapes the admitted directory.")
     return path

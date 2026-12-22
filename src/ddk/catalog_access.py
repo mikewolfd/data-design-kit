@@ -27,7 +27,7 @@ from urllib.parse import unquote, urlsplit
 
 from . import __version__
 from .documents import (
-    DEFAULT_LIMITS, DocumentError, ResourceLimit, json_dumps, parse_json,
+    CodedError, DEFAULT_LIMITS, DocumentError, ResourceLimit, json_dumps, parse_json,
     read_json, resolve_path, schema_validator, validate_document,
 )
 
@@ -147,10 +147,10 @@ def decode_exact_binary(value: dict[str, Any]) -> bytes:
     if (not isinstance(value, dict) or set(value) != {"type", "encoding", "value"}
             or value["type"] != "binary" or value["encoding"] != "base64"
             or not isinstance(value["value"], str)):
-        raise ValueError("Expected an exact base64 binary value.")
+        raise CodedError("CATALOG-VALUE-ENCODING", "Expected an exact base64 binary value.")
     decoded = base64.b64decode(value["value"], validate=True)
     if base64.b64encode(decoded).decode("ascii") != value["value"]:
-        raise ValueError("Expected an exact base64 binary value.")
+        raise CodedError("CATALOG-VALUE-ENCODING", "Expected an exact base64 binary value.")
     return decoded
 
 

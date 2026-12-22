@@ -64,7 +64,7 @@ def pointer_get(value: Any, pointer: str) -> Any:
     if pointer == "":
         return value
     if not pointer.startswith("/") or re.search(r"~(?![01])", pointer):
-        raise ValueError("Expected an RFC 6901 JSON Pointer")
+        raise CodedError("DOC-POINTER-INVALID", "Expected an RFC 6901 JSON Pointer")
     for part in pointer[1:].split("/"):
         part = part.replace("~1", "/").replace("~0", "~")
         if isinstance(value, list) and re.fullmatch(r"0|[1-9][0-9]*", part):
@@ -81,6 +81,14 @@ class DocumentError(ValueError):
         super().__init__(message)
         self.code = code
         self.pointer = pointer
+
+
+class CodedError(ValueError):
+    """A coded fault that does not belong to one document. A command that meets one ends with exit code 3."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class ResourceLimit(Exception):
@@ -190,7 +198,7 @@ def parse_json(
 def _json_dumps_decimal(value, *, sort_keys=True, compact=False):
     if isinstance(value, Decimal):
         if not value.is_finite():
-            raise ValueError("Non-finite JSON number")
+            raise CodedError("DOC-NONFINITE-NUMBER", "Non-finite JSON number")
         if not compact:
             return str(value)
         if not value:
@@ -262,9 +270,10 @@ def apply_unified_patch(base: bytes, patch: str, *, reverse: bool = False) -> by
         source_seq = b"".join(hunk["new" if reverse else "old"])
         target_seq = b"".join(hunk["old" if reverse else "new"])
         if source_seq not in result:
-            raise ValueError("Patch hunk target sequence not found in base bytes.")
+            raise CodedError("DOC-PATCH-MISMATCH", "Patch hunk target sequence not found in base bytes.")
         if result.count(source_seq) > 1:
-            raise ValueError("Patch hunk target sequence appears multiple times; ambiguous application.")
+            raise CodedError("DOC-PATCH-MISMATCH",
+                             "Patch hunk target sequence appears multiple times; ambiguous application.")
         result = result.replace(source_seq, target_seq, 1)
     return result
 

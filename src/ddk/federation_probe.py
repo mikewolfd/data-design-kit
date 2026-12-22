@@ -18,6 +18,7 @@ from urllib.parse import unquote, urlsplit
 
 from .catalog_access import TransientReadError, _strong_etags_match
 from .catalog_query import compute_parquet_footer_sha256
+from .documents import CodedError
 from .federation import _bytes, _clauses, _https, _name, _parquet, _query, _require, _value
 from .publication import _safe_rel_path
 
@@ -621,7 +622,7 @@ def probe_records(
         import duckdb as duckdb_mod
     except ImportError as exc:
         if probe_sides or not (prior_state and isinstance(prior_state["records"].get("duckdb"), str)):
-            raise ValueError("Install DuckDB to check federation records") from exc
+            raise CodedError("EXEC-NATIVE-UNAVAILABLE", "Install DuckDB to check federation records") from exc
 
     duckdb_version = (
         duckdb_mod.__version__
@@ -693,7 +694,7 @@ def probe_records(
                             sql = _query(graph, path, example[seed], seed, tables=tables)
                             _require(db.execute(sql).fetchone(), f"No example records from {seed}")
             except duckdb_mod.Error as exc:
-                raise ValueError(f"DuckDB record check failed: {exc}") from exc
+                raise CodedError("EXEC-NATIVE-UNAVAILABLE", f"DuckDB record check failed: {exc}") from exc
     else:
         evidence = {
             "integrity": INTEGRITY,

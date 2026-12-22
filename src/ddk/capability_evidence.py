@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, TYPE_CHECKING
 import re
 
-from .documents import DocumentError, ResourceLimit, read_json, validate_document
+from .documents import CodedError, DocumentError, ResourceLimit, read_json, validate_document
 from .evidence_locations import evidence_path
 from .interfaces import json_equal
 
@@ -19,11 +19,11 @@ def _document(reference, root):
     if (root is None or not isinstance(reference, dict)
             or not isinstance(reference.get("path"), str)
             or not re.fullmatch(r"[a-f0-9]{64}", str(reference.get("sha256", "")))):
-        raise ValueError("Capability evidence requires a retained path and SHA-256.")
+        raise CodedError("DOC-CAPABILITY-EVIDENCE", "Capability evidence requires a retained path and SHA-256.")
     path = evidence_path(root, reference["path"])
     document = read_json(path)
     if document.sha256 != reference["sha256"]:
-        raise ValueError("Capability evidence differs from the retained identity.")
+        raise CodedError("DOC-CAPABILITY-EVIDENCE", "Capability evidence differs from the retained identity.")
     return path, document
 
 
@@ -53,7 +53,7 @@ def admit_release_capabilities(
     try:
         references = evidence["adapterManifests"]
         if not isinstance(references, list) or not references:
-            raise ValueError("A claimed adapter release needs retained manifests.")
+            raise CodedError("DOC-CAPABILITY-EVIDENCE", "A claimed adapter release needs retained manifests.")
         _, source = _document(evidence.get("source"), root)
         support_ref = evidence.get("adapterSupport")
         _, support = _document(support_ref, root)
@@ -61,17 +61,18 @@ def admit_release_capabilities(
                 or not isinstance(source.value, dict)
                 or not any(isinstance(row, dict) and row.get("path") == support_ref["sourcePath"]
                            and row.get("sha256") == support.sha256 for row in source.value.get("files", ()))):
-            raise ValueError("Adapter declarations must belong to the source captured by the test run.")
+            raise CodedError("DOC-CAPABILITY-EVIDENCE",
+                             "Adapter declarations must belong to the source captured by the test run.")
         declarations = support.value.get("adapters") if isinstance(support.value, dict) else None
         if not isinstance(declarations, list) or not declarations:
-            raise ValueError("The captured adapter declaration inventory is missing.")
+            raise CodedError("DOC-CAPABILITY-EVIDENCE", "The captured adapter declaration inventory is missing.")
         declared = {}
         for declaration in declarations:
             if not isinstance(declaration, dict) or validate_document(declaration, "adapter"):
-                raise ValueError("A captured adapter declaration has an invalid shape.")
+                raise CodedError("DOC-CAPABILITY-EVIDENCE", "A captured adapter declaration has an invalid shape.")
             key = (declaration["id"], declaration["version"])
             if key in declared:
-                raise ValueError("The source repeats an adapter identity and version.")
+                raise CodedError("DOC-CAPABILITY-EVIDENCE", "The source repeats an adapter identity and version.")
             declared[key] = _support(declaration)
 
         admitted_paths = set()
@@ -84,10 +85,11 @@ def admit_release_capabilities(
                 # The release runner has already admitted the JUnit bytes. Bind
                 # the manifest location to that retained reference, not a label.
                 if not isinstance(reference, dict) or not isinstance(reference.get("path"), str):
-                    raise ValueError("A capability refers to a malformed test run.")
+                    raise CodedError("DOC-CAPABILITY-EVIDENCE", "A capability refers to a malformed test run.")
                 path = evidence_path(root, reference["path"])
                 if not path.is_file():
-                    raise ValueError("Capability run evidence is unavailable under the admitted root.")
+                    raise CodedError("DOC-CAPABILITY-EVIDENCE",
+                                     "Capability run evidence is unavailable under the admitted root.")
             admitted_paths.add(path)
 
         seen = set()
@@ -95,27 +97,32 @@ def admit_release_capabilities(
             path, document = _document(reference, root)
             manifest = document.value
             if not isinstance(manifest, dict) or validate_document(manifest, "adapter"):
-                raise ValueError("A release capability manifest has an invalid shape.")
+                raise CodedError("DOC-CAPABILITY-EVIDENCE", "A release capability manifest has an invalid shape.")
             key = (manifest["id"], manifest["version"])
             if key in seen or key not in declared:
-                raise ValueError("A release manifest has a repeated or uncaptured adapter identity.")
+                raise CodedError("DOC-CAPABILITY-EVIDENCE",
+                                 "A release manifest has a repeated or uncaptured adapter identity.")
             seen.add(key)
             if not json_equal(_support(manifest), declared[key]):
-                raise ValueError("A release capability claim differs from its tested source declaration.")
+                raise CodedError("DOC-CAPABILITY-EVIDENCE",
+                                 "A release capability claim differs from its tested source declaration.")
             profiles = set(manifest["profiles"])
             if manifest["status"] != "qualified" or not profiles <= set(evidence.get("requestedProfiles", ())):
-                raise ValueError("A release manifest claims profiles outside the requested qualification.")
+                raise CodedError("DOC-CAPABILITY-EVIDENCE",
+                                 "A release manifest claims profiles outside the requested qualification.")
             tools = manifest["tools"]
             dependencies = set()
             for profile in profiles:
                 dependencies.update(evidence.get("profileTools", {}).get(profile, ()))
             if (not tools or not dependencies or not dependencies <= tools.keys()
                     or any(not json_equal(tool, evidence.get("tools", {}).get(name)) for name, tool in tools.items())):
-                raise ValueError("A release manifest does not identify its exact tested dependencies.")
+                raise CodedError("DOC-CAPABILITY-EVIDENCE",
+                                 "A release manifest does not identify its exact tested dependencies.")
             for capability in manifest["capabilities"]:
                 paths = capability["evidence"]
                 if not paths or any(evidence_path(root, path.parent / item) not in admitted_paths for item in paths):
-                    raise ValueError("A capability must refer to the admitted source or test-run evidence.")
+                    raise CodedError("DOC-CAPABILITY-EVIDENCE",
+                                     "A capability must refer to the admitted source or test-run evidence.")
             records.append({"id": manifest["id"], "version": manifest["version"], "sha256": document.sha256})
     except (DocumentError, ResourceLimit, OSError, RuntimeError, TypeError, ValueError, KeyError) as exc:
         return [], [str(exc)]

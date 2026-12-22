@@ -2,6 +2,17 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 22, 2026 codes for older Python errors
+
+Gives a code to 205 of the 251 plain `ValueError`s counted for rule C19 of the [code standard](standards/code.md). The other 46 report programming mistakes and stay as they are, listed with a reason in `tests/test_code_standard_proposed.py`. The baseline is now empty. Python 3.13 on Linux, without a DocSpec program.
+
+| Check | Result |
+| --- | --- |
+| `tests/test_error_codes.py` | 15 passed |
+| `tests/test_code_standard.py` and `tests/test_code_standard_proposed.py` | 50 passed |
+| Whole Python suite | The same 71 tests fail or cannot start as before the change, because no DocSpec program is present; no other failure |
+| Tests that run DocSpec | `not_run` here; continuous integration runs them |
+
 ## December 22, 2026 types for older Python code
 
 Adds argument and result types to the 369 older public functions counted for rule C18 of the [code standard](standards/code.md), so its baseline is now empty. Types come from recorded calls in the test suite and from reading the code. Python 3.13 on Linux, without a DocSpec program.

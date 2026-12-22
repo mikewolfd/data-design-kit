@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 from .core import check_inventory, check_project, load_project
-from .documents import DocumentError, ResourceLimit, json_dumps, read_json
+from .documents import CodedError, DocumentError, ResourceLimit, json_dumps, read_json
 from .impact import impact_projects
 from .locks import write_json_atomic
 from .results import ReportBuilder, diagnostic, exit_code
@@ -739,7 +739,8 @@ def main(argv: list[str] | None = None) -> int:
             builder.add("DDK-SYNTAX-002", "core.documents", "command", "failed",
                         diagnostics=[diagnostic(exc.code, str(exc), pointer=exc.pointer)])
         else:
-            builder.error(diagnostic("CLI-USAGE" if isinstance(exc, UsageError) else "CLI-ERROR", str(exc)))
+            code_shown = exc.code if isinstance(exc, CodedError) else "CLI-ERROR"
+            builder.error(diagnostic("CLI-USAGE" if isinstance(exc, UsageError) else code_shown, str(exc)))
         report = builder.build()
         code = code if code is not None else exit_code(report)
     if json_output:

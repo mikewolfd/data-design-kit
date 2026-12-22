@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from ddk.docspec_job_evidence import verify_job_candidate, verify_object_reference
-from ddk.documents import json_dumps, read_json
+from ddk.documents import CodedError, json_dumps, read_json
 
 
 INTENT_SCHEME = "urn:ddk:docspec-publication-intent"
@@ -27,7 +27,7 @@ _HEX = re.compile(r"[0-9a-f]{64}")
 
 def _need(condition, message):
     if not condition:
-        raise ValueError(message)
+        raise CodedError("DOCSPEC-BINDING", message)
 
 
 def _object(value, fields, label):
@@ -95,7 +95,7 @@ def _bytes(value, pin):
     try:
         raw = base64.b64decode(value, validate=True)
     except ValueError as exc:
-        raise ValueError("Invalid publication inline base64") from exc
+        raise CodedError("DOCSPEC-BINDING", "Invalid publication inline base64") from exc
     _need(base64.b64encode(raw).decode() == value and len(raw) == pin["size"]
           and sha256(raw).hexdigest() == pin["sha256"], "Publication inline bytes differ from their pin")
 
@@ -291,7 +291,8 @@ def publication_prior(
         confirmed = {"reference": deepcopy(publication["evidence"]),
                      "value": {"intent": observed["intent"], "status": observed["status"]}}
     elif original is not None and request["action"] == "inspect":
-        raise ValueError("Replay the exact original freeze request before reconciling its unconfirmed saved identity")
+        raise CodedError("DOCSPEC-BINDING",
+                         "Replay the exact original freeze request before reconciling its unconfirmed saved identity")
     return deepcopy(operation), confirmed, original
 
 
@@ -366,7 +367,8 @@ def _validate_owned_prefix(owned_prefix):
     try:
         parsed = urlsplit(owned_prefix)
     except ValueError as exc:
-        raise ValueError(f"Invalid remote destination owned_prefix: {owned_prefix!r}") from exc
+        raise CodedError("CATALOG-PUBLICATION",
+                         f"Invalid remote destination owned_prefix: {owned_prefix!r}") from exc
     _need(
         parsed.scheme == "s3"
         and bool(parsed.netloc)
@@ -392,7 +394,7 @@ def _validate_owned_prefix(owned_prefix):
 def validate_remote_destination_config(destination: Any) -> dict[str, Any]:
     """Ensure remote destination metadata carries env-var pointers rather than inline credentials."""
     if not isinstance(destination, dict):
-        raise ValueError("Remote publication destination must be a JSON object")
+        raise CodedError("CATALOG-PUBLICATION", "Remote publication destination must be a JSON object")
     _validate_owned_prefix(destination.get("owned_prefix"))
     _validate_safe_rel_path(destination.get("release_prefix"), "release_prefix")
     _validate_safe_rel_path(destination.get("pointer_key"), "pointer_key")
@@ -411,7 +413,7 @@ def validate_remote_destination_config(destination: Any) -> dict[str, Any]:
 def validate_remote_publication_receipt(action: str, response: Any) -> dict[str, Any]:
     """Validate an adapter-returned receipt from `docspec remote-publication`."""
     if not isinstance(response, dict):
-        raise ValueError("Remote publication response must be a JSON object")
+        raise CodedError("DOCSPEC-INVALID-RECEIPT", "Remote publication response must be a JSON object")
     status = response.get("status")
     result = response.get("result")
     if status == "succeeded":
@@ -438,5 +440,5 @@ def validate_remote_publication_receipt(action: str, response: Any) -> dict[str,
     elif status in {"failed", "unknown", "not_submitted", "error"}:
         _need(isinstance(response.get("error"), dict), "Failed remote publication response requires error object")
     else:
-        raise ValueError(f"Unsupported adapter remote publication status: {status!r}")
+        raise CodedError("DOCSPEC-INVALID-RECEIPT", f"Unsupported adapter remote publication status: {status!r}")
     return response
