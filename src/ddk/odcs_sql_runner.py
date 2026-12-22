@@ -22,6 +22,7 @@ import importlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import selectors
 import shutil
@@ -37,6 +38,7 @@ from .documents import read_json
 from .odcs_sql_counters import (
     compile_odcs_quality_counters,
     compile_relationship_join_metrics_queries,
+    quote_sql_ident,
 )
 from .quality import QualityOperationalError, QualityResources
 
@@ -49,18 +51,23 @@ _DEFAULT_THREADS: int = 2
 _SUPPORTED_ENGINES: frozenset[str] = frozenset(
     {"auto", "duckdb", "duckdb-python", "duckdb-cli", "docspec"}
 )
-_DUCKDB_CLI_FLAG_SETS: tuple[tuple[str, ...], ...] = (
-    ("-no-init", "-batch", "-dark-mode", "-no-agent", "-bail", "-json"),
-    ("-no-init", "-dark-mode", "-bail", "-json"),
-    ("-no-init", "-dark-mode", "-json"),
-    ("-no-init", "-json"),
-    ("-json",),
+_DUCKDB_CLI_BASE_FLAGS: tuple[str, ...] = (
+    "-no-init",
+    "-batch",
+    "-dark-mode",
+    "-no-agent",
+    "-bail",
+    "-json",
 )
+_DUCKDB_CLI_OPTIONAL_FLAGS: frozenset[str] = frozenset(
+    {"-no-init", "-batch", "-dark-mode", "-no-agent", "-bail"}
+)
+_DUCKDB_CLI_FLAGS_CACHE: dict[tuple[str, int, int], tuple[str, ...]] = {}
 _ASSEMBLY_EXT = "urn:ddk:catalog:assembly"
 
 
-def _quote_sql_ident(name: str) -> str:
-    return '"' + str(name).replace('"', '""') + '"'
+def _is_strict_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def _quote_sql_string(value: str) -> str:
@@ -79,7 +86,7 @@ def _validate_resources_and_threads(
         resolved_resources = QualityResources(**resources)
     else:
         raise ValueError("resources must be a QualityResources instance.")
-    if type(threads) is not int or threads < 1:
+    if not _is_strict_int(threads) or threads < 1:
         raise ValueError(f"threads must be a positive integer, got {threads!r}.")
     return resolved_resources, threads
 
@@ -104,6 +111,7 @@ def _duckdb_session_pragmas(
         f"SET max_temp_directory_size = {_quote_sql_string(f'{scratch_bytes}B')};",
         "SET autoload_known_extensions = false;",
         "SET autoinstall_known_extensions = false;",
+        "SET TimeZone = 'UTC';",
         "SET enable_external_file_cache = false;",
         "SET disable_parquet_prefetching = true;",
         f"SET operator_memory_limit = {_quote_sql_string(f'{op_bytes}B')};",
@@ -248,6 +256,14 @@ def _read_parquet_sql_expr(paths: Sequence[Path]) -> str:
     return f"read_parquet([{items}], union_by_name=false, hive_partitioning=false)"
 
 
+def _bounded_single_row_sql(sql: str) -> str:
+    """Wrap a counter query in ``LIMIT 2`` so runaway multi-row SQL cannot exhaust RAM."""
+    clean = str(sql).strip().rstrip(";").strip()
+    if not clean:
+        raise ValueError("Expected a non-empty SQL query.")
+    return f"SELECT * FROM (\n{clean}\n) AS _ddk_lim LIMIT 2"
+
+
 def _resolve_docspec_binary(docspec_bin: Path | str | None = None) -> str | None:
     """Return configured executable docspec binary path, or None if absent/non-executable."""
     binary = (
@@ -263,6 +279,16 @@ def _resolve_docspec_binary(docspec_bin: Path | str | None = None) -> str | None
     return None
 
 
+def _resolve_duckdb_cli() -> str:
+    duckdb_bin = shutil.which("duckdb")
+    if not duckdb_bin:
+        raise QualityOperationalError(
+            "QUALITY-ENGINE-UNAVAILABLE",
+            "'duckdb' CLI not found on PATH.",
+        )
+    return duckdb_bin
+
+
 def _resolve_engine(engine: str, *, docspec_bin: Path | str | None = None) -> str:
     if engine not in _SUPPORTED_ENGINES:
         raise ValueError(f"Unsupported engine {engine!r} (valid: {sorted(_SUPPORTED_ENGINES)}).")
@@ -276,23 +302,15 @@ def _resolve_engine(engine: str, *, docspec_bin: Path | str | None = None) -> st
             ) from exc
         return "duckdb-python"
     if engine == "duckdb-cli":
-        if not shutil.which("duckdb"):
-            raise QualityOperationalError(
-                "QUALITY-ENGINE-UNAVAILABLE",
-                "Requested engine='duckdb-cli', but 'duckdb' is not on PATH.",
-            )
+        _resolve_duckdb_cli()
         return "duckdb-cli"
     if engine == "duckdb":
         try:
             importlib.import_module("duckdb")
             return "duckdb-python"
         except ImportError:
-            if shutil.which("duckdb"):
-                return "duckdb-cli"
-            raise QualityOperationalError(
-                "QUALITY-ENGINE-UNAVAILABLE",
-                "Requested engine='duckdb', but neither duckdb Python package nor CLI is available.",
-            )
+            _resolve_duckdb_cli()
+            return "duckdb-cli"
     if engine == "docspec":
         if _resolve_docspec_binary(docspec_bin) is None:
             raise QualityOperationalError(
@@ -517,33 +535,66 @@ def _run_duckdb_cli_bounded(
     return proc.returncode, stdout_text, stderr_text
 
 
+def _duckdb_cli_cache_key(duckdb_bin: str) -> tuple[str, int, int] | None:
+    try:
+        resolved = Path(duckdb_bin).resolve(strict=True)
+        st = resolved.stat()
+        return str(resolved), st.st_ino, st.st_mtime_ns
+    except OSError:
+        return None
+
+
+def _extract_unrecognized_flags(stderr_text: str, current_flags: Sequence[str]) -> list[str]:
+    low_err = stderr_text.lower()
+    if not any(
+        marker in low_err
+        for marker in ("unrecognized option", "unknown option", "invalid option")
+    ):
+        return []
+    return [
+        flag
+        for flag in current_flags
+        if flag in _DUCKDB_CLI_OPTIONAL_FLAGS
+        and re.search(rf"(?<![A-Za-z0-9_-]){re.escape(flag)}(?![A-Za-z0-9_-])", stderr_text)
+    ]
+
+
 def _duckdb_cli_run_raw(
     script: str,
     duckdb_bin: str,
     *,
     resources: QualityResources = DEFAULT_SQL_RUNNER_RESOURCES,
 ) -> str:
-    """Run SQL script via DuckDB CLI stdin with init disabled, timeout, and JSON output."""
+    """Run SQL script via DuckDB CLI stdin, stripping only unrecognized optional flags."""
+    cache_key = _duckdb_cli_cache_key(duckdb_bin)
+    flags = list(
+        _DUCKDB_CLI_FLAGS_CACHE.get(cache_key, _DUCKDB_CLI_BASE_FLAGS)
+        if cache_key is not None
+        else _DUCKDB_CLI_BASE_FLAGS
+    )
     rc = 1
     stdout_text = ""
     stderr_text = ""
-    for flags in _DUCKDB_CLI_FLAG_SETS:
+    for _ in range(len(_DUCKDB_CLI_BASE_FLAGS)):
         rc, stdout_text, stderr_text = _run_duckdb_cli_bounded(
             [duckdb_bin, *flags],
             script,
             resources=resources,
         )
-        low_err = stderr_text.lower()
-        if rc == 0 or (
-            "unrecognized option" not in low_err and "unknown option" not in low_err
-        ):
+        if rc == 0:
+            if cache_key is not None:
+                _DUCKDB_CLI_FLAGS_CACHE[cache_key] = tuple(flags)
+            return stdout_text.strip()
+        if stdout_text.strip():
             break
-    if rc != 0:
-        raise QualityOperationalError(
-            "QUALITY-CLI-FAILED",
-            f"DuckDB CLI query failed (exit {rc}): {stderr_text.strip()}",
-        )
-    return stdout_text.strip()
+        bad_flags = _extract_unrecognized_flags(stderr_text, flags)
+        if not bad_flags:
+            break
+        flags = [flag for flag in flags if flag not in bad_flags]
+    raise QualityOperationalError(
+        "QUALITY-CLI-FAILED",
+        f"DuckDB CLI query failed (exit {rc}): {stderr_text.strip()}",
+    )
 
 
 def _parse_duckdb_cli_json_stream(raw: str) -> list[list[dict[str, Any]]]:
@@ -595,7 +646,7 @@ def _duckdb_cli_run_tagged_batch(
         expected_tags.append((q_name, tag))
         script_lines.extend(setup_lines)
         script_lines.append(f"SELECT {_quote_sql_string(tag)} AS __ddk_tag;")
-        script_lines.append(f"{q_sql.rstrip().rstrip(';')}\n;")
+        script_lines.append(f"{_bounded_single_row_sql(q_sql)}\n;")
         script_lines.extend(teardown_lines)
     raw = _duckdb_cli_run_raw(
         "\n".join(script_lines) + "\n",
@@ -683,14 +734,14 @@ def _execute_queries_on_views(
             for vname, paths in views.items():
                 _duckdb_execute_all(
                     conn,
-                    f"CREATE OR REPLACE TEMP VIEW {_quote_sql_ident(vname)} "
+                    f"CREATE OR REPLACE TEMP VIEW {quote_sql_ident(vname)} "
                     f"AS SELECT * FROM {_read_parquet_sql_expr(paths)};",
                 )
             completed = False
             try:
                 results: dict[str, list[dict[str, Any]]] = {}
                 for q in queries:
-                    cols, rows = _duckdb_execute_all(conn, q["sql"])
+                    cols, rows = _duckdb_execute_all(conn, _bounded_single_row_sql(q["sql"]))
                     results[str(q["name"])] = [dict(zip(cols, row)) for row in rows]
                 completed = True
                 return results
@@ -698,19 +749,14 @@ def _execute_queries_on_views(
                 for vname in views:
                     try:
                         _duckdb_execute_all(
-                            conn, f"DROP VIEW IF EXISTS {_quote_sql_ident(vname)};"
+                            conn, f"DROP VIEW IF EXISTS {quote_sql_ident(vname)};"
                         )
                     except QualityOperationalError:
                         if completed:
                             raise
 
     if engine_name == "duckdb-cli":
-        duckdb_bin = shutil.which("duckdb")
-        if not duckdb_bin:
-            raise QualityOperationalError(
-                "QUALITY-ENGINE-UNAVAILABLE",
-                "'duckdb' CLI not found on PATH.",
-            )
+        duckdb_bin = _resolve_duckdb_cli()
         with ExitStack() as stack:
             temp_dir = (
                 duckdb_temp_dir
@@ -728,11 +774,11 @@ def _execute_queries_on_views(
             ]
             for vname, paths in views.items():
                 preamble_lines.append(
-                    f"CREATE OR REPLACE TEMP VIEW {_quote_sql_ident(vname)} "
+                    f"CREATE OR REPLACE TEMP VIEW {quote_sql_ident(vname)} "
                     f"AS SELECT * FROM {_read_parquet_sql_expr(paths)};"
                 )
             teardown = [
-                f"DROP VIEW IF EXISTS {_quote_sql_ident(vname)};" for vname in views
+                f"DROP VIEW IF EXISTS {quote_sql_ident(vname)};" for vname in views
             ]
             query_blocks: list[tuple[str, Sequence[str], str, Sequence[str]]] = []
             for idx, q in enumerate(queries):
@@ -816,6 +862,21 @@ def _execute_queries_on_views(
     raise ValueError(f"Unsupported engine {engine_name!r}.")
 
 
+def _classify_counter_value(
+    rule_id: str,
+    observed: Any,
+    must_be: int,
+    *,
+    standalone: bool = False,
+) -> tuple[str, str]:
+    label = "Standalone counter" if standalone else "Counter"
+    if not _is_strict_int(observed):
+        return "failed", f"{label} {rule_id!r} returned non-integer value {observed!r}."
+    if observed == must_be:
+        return "passed", f"Observed {observed} (expected {must_be})."
+    return "failed", f"Observed {observed} violation(s) (expected {must_be})."
+
+
 def _evaluate_compiled_dataset(
     *,
     table_name: str,
@@ -886,15 +947,7 @@ def _evaluate_compiled_dataset(
                     reason = f"Query {q_name!r} omitted counter column {col_name!r}."
                 else:
                     observed = row[col_name]
-                    if type(observed) is not int:
-                        status = "failed"
-                        reason = f"Counter {rid!r} returned non-integer value {observed!r}."
-                    elif observed == must_be:
-                        status = "passed"
-                        reason = f"Observed {observed} (expected {must_be})."
-                    else:
-                        status = "failed"
-                        reason = f"Observed {observed} violation(s) (expected {must_be})."
+                    status, reason = _classify_counter_value(rid, observed, must_be)
             else:
                 if rid in row:
                     observed = row[rid]
@@ -902,15 +955,9 @@ def _evaluate_compiled_dataset(
                     observed = next(iter(row.values()))
                 else:
                     observed = None
-                if type(observed) is not int:
-                    status = "failed"
-                    reason = f"Standalone counter {rid!r} returned non-integer value {observed!r}."
-                elif observed == must_be:
-                    status = "passed"
-                    reason = f"Observed {observed} (expected {must_be})."
-                else:
-                    status = "failed"
-                    reason = f"Observed {observed} violation(s) (expected {must_be})."
+                status, reason = _classify_counter_value(
+                    rid, observed, must_be, standalone=True
+                )
 
         if status == "passed":
             rules_passed += 1
@@ -1045,7 +1092,7 @@ def _load_odcs_schema_for_catalog_dataset(
         if isinstance(uri, str) and uri.strip():
             bases = [base_dir] if base_dir is not None else []
             contract_path = _resolve_uri_or_path(uri, base_dirs=bases)
-            contract_doc = read_json(contract_path).value
+            contract_doc = _read_json_cached(str(contract_path))
             schema_obj, _ = _extract_schema_object(
                 contract_doc,
                 table_name=str(obj_name) if isinstance(obj_name, str) and obj_name else None,
@@ -1185,6 +1232,139 @@ def _fallback_data_dir_paths(
     return None
 
 
+def _filter_selected_aliases(
+    all_aliases: Collection[str],
+    selected_aliases: Collection[str] | None,
+) -> list[str]:
+    if selected_aliases is None:
+        return sorted(all_aliases)
+    selected_set = set(selected_aliases)
+    unknown = sorted(selected_set - set(all_aliases))
+    if unknown:
+        raise ValueError(f"Unknown selected_aliases in catalog quality check: {unknown}")
+    return sorted(selected_set)
+
+
+def _filter_selected_relationships(
+    raw_rels: Sequence[Any],
+    active_set: set[str],
+    selected_aliases: Collection[str] | None,
+) -> list[Any]:
+    if selected_aliases is None:
+        return list(raw_rels)
+    return [
+        rel
+        for rel in raw_rels
+        if isinstance(rel, Mapping)
+        and (rel.get("source") or {}).get("dataset") in active_set
+        and (
+            "dataset" not in (rel.get("target") or {})
+            or "catalog" in (rel.get("target") or {})
+            or (rel.get("target") or {}).get("dataset") in active_set
+        )
+    ]
+
+
+def _format_display_files(abs_files: Sequence[Path], data_root: Path | None) -> list[str]:
+    return [
+        str(p.relative_to(data_root)) if data_root is not None and p.is_relative_to(data_root) else p.name
+        for p in abs_files
+    ]
+
+
+def _index_manifest_contracts(
+    manifest: Any,
+) -> tuple[dict[str, list[Mapping[str, Any]]], dict[tuple[str, str], Mapping[str, Any]]]:
+    if not isinstance(manifest, Mapping):
+        raise ValueError("manifest.json must be a JSON object.")
+    raw_contracts = manifest.get("contracts")
+    if (
+        not isinstance(raw_contracts, Sequence)
+        or isinstance(raw_contracts, (str, bytes, bytearray))
+        or not raw_contracts
+    ):
+        raise ValueError("manifest.json must contain a non-empty 'contracts' list.")
+
+    by_path: dict[str, list[Mapping[str, Any]]] = {}
+    by_path_and_table: dict[tuple[str, str], Mapping[str, Any]] = {}
+    for idx, entry in enumerate(raw_contracts):
+        if not isinstance(entry, Mapping):
+            raise ValueError(f"manifest.json contracts[{idx}] must be an object.")
+        c_rel = entry.get("contract_rel_path")
+        if not isinstance(c_rel, str) or not c_rel.strip():
+            raise ValueError(
+                f"manifest.json contracts[{idx}] missing non-empty 'contract_rel_path'."
+            )
+        by_path.setdefault(c_rel, []).append(entry)
+        tbl = entry.get("table_name")
+        if tbl is not None:
+            if not isinstance(tbl, str) or not tbl.strip():
+                raise ValueError(
+                    f"manifest.json contracts[{idx}] has invalid 'table_name' {tbl!r}."
+                )
+            key = (c_rel, tbl)
+            if key in by_path_and_table:
+                raise ValueError(
+                    f"Duplicate manifest.json contract/table entry {(c_rel, tbl)!r}."
+                )
+            by_path_and_table[key] = entry
+    return by_path, by_path_and_table
+
+
+def _match_manifest_entry(
+    contract_rel: str,
+    declared_obj: Any,
+    resolved_table: str,
+    by_path: Mapping[str, list[Mapping[str, Any]]],
+    by_path_and_table: Mapping[tuple[str, str], Mapping[str, Any]],
+) -> Mapping[str, Any] | None:
+    if isinstance(declared_obj, str) and declared_obj.strip():
+        matched = by_path_and_table.get((contract_rel, declared_obj))
+        if matched is not None:
+            return matched
+    matched = by_path_and_table.get((contract_rel, resolved_table))
+    if matched is not None:
+        return matched
+    candidates = by_path.get(contract_rel) or ()
+    if len(candidates) == 1:
+        return candidates[0]
+    if len(candidates) > 1:
+        raise ValueError(
+            f"Ambiguous manifest.json entries for contract {contract_rel!r}; "
+            f"none matched table {resolved_table!r}."
+        )
+    return None
+
+
+def _manifest_entry_parquet_rel_files(entry: Mapping[str, Any]) -> list[str]:
+    if "partitions" in entry:
+        parts = entry.get("partitions")
+        if (
+            not isinstance(parts, Sequence)
+            or isinstance(parts, (str, bytes, bytearray))
+            or not parts
+        ):
+            raise ValueError(
+                f"Manifest entry for {entry.get('contract_rel_path')!r} has invalid 'partitions'."
+            )
+        raw_members: Sequence[Any] = parts
+    else:
+        raw_members = (entry,)
+    rel_files: list[str] = []
+    for member in raw_members:
+        if not isinstance(member, Mapping):
+            raise ValueError(
+                f"Manifest member for {entry.get('contract_rel_path')!r} must be an object."
+            )
+        pq_rel = member.get("parquet_rel_path")
+        if not isinstance(pq_rel, str) or not pq_rel.strip():
+            raise ValueError(
+                f"Manifest member for {entry.get('contract_rel_path')!r} missing 'parquet_rel_path'."
+            )
+        rel_files.append(pq_rel)
+    return rel_files
+
+
 def _resolve_catalog_inputs(
     catalog_or_dir: Mapping[str, Any] | Path | str,
     *,
@@ -1207,27 +1387,27 @@ def _resolve_catalog_inputs(
         if target.is_dir():
             base_dir = target
             if (target / "project.ddk.json").is_file() and (target / "manifest.json").is_file():
-                doc = read_json(target / "project.ddk.json").value
-                manifest = read_json(target / "manifest.json").value
+                doc = _read_json_cached(str(target / "project.ddk.json"))
+                manifest = _read_json_cached(str(target / "manifest.json"))
             elif (target / "catalog.ddk.json").is_file():
-                doc = read_json(target / "catalog.ddk.json").value
+                doc = _read_json_cached(str(target / "catalog.ddk.json"))
             elif (target / "catalog.json").is_file():
-                doc = read_json(target / "catalog.json").value
+                doc = _read_json_cached(str(target / "catalog.json"))
             elif (target / "project.ddk.json").is_file():
-                doc = read_json(target / "project.ddk.json").value
+                doc = _read_json_cached(str(target / "project.ddk.json"))
             else:
                 raise FileNotFoundError(
                     f"Directory {target} does not contain catalog.ddk.json, catalog.json, or project.ddk.json."
                 )
         else:
             base_dir = target.parent
-            doc = read_json(target).value
+            doc = _read_json_cached(str(target))
             if (
                 isinstance(doc, Mapping)
                 and "artifacts" in doc
                 and (base_dir / "manifest.json").is_file()
             ):
-                manifest = read_json(base_dir / "manifest.json").value
+                manifest = _read_json_cached(str(base_dir / "manifest.json"))
     else:
         raise ValueError("catalog_or_dir must be a directory path, file path, or mapping.")
 
@@ -1242,20 +1422,13 @@ def _resolve_catalog_inputs(
 
     if "datasets" in doc:
         raw_datasets = doc.get("datasets")
-        if not isinstance(raw_datasets, Sequence):
+        if not isinstance(raw_datasets, Sequence) or isinstance(raw_datasets, (str, bytes, bytearray)):
             raise ValueError("Catalog 'datasets' must be a list.")
         by_alias: dict[str, Mapping[str, Any]] = {}
         for ds in raw_datasets:
             if isinstance(ds, Mapping) and isinstance(ds.get("alias"), str) and ds["alias"]:
                 by_alias[ds["alias"]] = ds
-        if selected_aliases is not None:
-            selected_set = set(selected_aliases)
-            unknown = sorted(selected_set - set(by_alias))
-            if unknown:
-                raise ValueError(f"Unknown selected_aliases in catalog quality check: {unknown}")
-            active_aliases = sorted(selected_set)
-        else:
-            active_aliases = sorted(by_alias)
+        active_aliases = _filter_selected_aliases(by_alias, selected_aliases)
 
         assembly = (doc.get("extensions") or {}).get(_ASSEMBLY_EXT) or {}
         assembly_defs = assembly.get("datasetDefinitions") or {}
@@ -1288,10 +1461,6 @@ def _resolve_catalog_inputs(
                 raise ValueError(
                     f"No Parquet file mapping found for dataset {alias!r}; pass parquet_map or data_dir."
                 )
-            display_files = [
-                str(p.relative_to(data_root)) if data_root is not None and p.is_relative_to(data_root) else p.name
-                for p in abs_files
-            ]
             dataset_tables[alias] = table_name
             dataset_specs.append(
                 {
@@ -1299,30 +1468,17 @@ def _resolve_catalog_inputs(
                     "table_name": table_name,
                     "schema_obj": schema_obj,
                     "abs_files": abs_files,
-                    "display_files": display_files,
+                    "display_files": _format_display_files(abs_files, data_root),
                 }
             )
         active_set = set(active_aliases)
-        raw_rels = doc.get("relationships") or ()
-        if selected_aliases is not None:
-            filtered_rels = [
-                rel
-                for rel in raw_rels
-                if isinstance(rel, Mapping)
-                and (rel.get("source") or {}).get("dataset") in active_set
-                and (
-                    "dataset" not in (rel.get("target") or {})
-                    or "catalog" in (rel.get("target") or {})
-                    or (rel.get("target") or {}).get("dataset") in active_set
-                )
-            ]
-        else:
-            filtered_rels = list(raw_rels)
         norm_catalog = {
             "datasets": [
                 {"alias": alias, **dict(by_alias[alias])} for alias in active_aliases
             ],
-            "relationships": filtered_rels,
+            "relationships": _filter_selected_relationships(
+                doc.get("relationships") or (), active_set, selected_aliases
+            ),
         }
         return dataset_specs, norm_catalog, dataset_tables
 
@@ -1332,24 +1488,12 @@ def _resolve_catalog_inputs(
             for alias, ds in sorted(doc["artifacts"].items())
             if isinstance(ds, Mapping) and ds.get("kind") == "dataset"
         }
-        if selected_aliases is not None:
-            selected_set = set(selected_aliases)
-            unknown = sorted(selected_set - set(project_datasets))
-            if unknown:
-                raise ValueError(f"Unknown selected_aliases in catalog quality check: {unknown}")
-            active_aliases = sorted(selected_set)
-        else:
-            active_aliases = sorted(project_datasets)
+        active_aliases = _filter_selected_aliases(project_datasets, selected_aliases)
 
-        entries_by_contract: dict[str, Mapping[str, Any]] = {}
+        by_path: dict[str, list[Mapping[str, Any]]] = {}
+        by_path_and_table: dict[tuple[str, str], Mapping[str, Any]] = {}
         if manifest is not None:
-            if not isinstance(manifest.get("contracts"), Sequence):
-                raise ValueError("manifest.json must contain a 'contracts' list.")
-            entries_by_contract = {
-                str(entry["contract_rel_path"]): entry
-                for entry in manifest["contracts"]
-                if isinstance(entry, Mapping) and isinstance(entry.get("contract_rel_path"), str)
-            }
+            by_path, by_path_and_table = _index_manifest_contracts(manifest)
 
         for alias in active_aliases:
             ds_art = project_datasets[alias]
@@ -1361,27 +1505,36 @@ def _resolve_catalog_inputs(
                 base_dirs=[d for d in (base_dir,) if d is not None],
             )
             contract_doc = _read_json_cached(str(contract_path))
-            entry = entries_by_contract.get(contract_rel)
-            declared_obj = ds_art.get("object") or (entry.get("table_name") if entry else None)
+            declared_obj = ds_art.get("object")
             schema_obj, resolved_table = _extract_schema_object(
                 contract_doc,
-                table_name=str(declared_obj) if declared_obj else None,
+                table_name=str(declared_obj) if isinstance(declared_obj, str) and declared_obj else None,
             )
-            table_name = str(declared_obj or resolved_table)
+            entry = (
+                _match_manifest_entry(
+                    contract_rel,
+                    declared_obj,
+                    resolved_table,
+                    by_path,
+                    by_path_and_table,
+                )
+                if manifest is not None
+                else None
+            )
+            table_name = str(
+                (declared_obj if isinstance(declared_obj, str) and declared_obj else None)
+                or (entry.get("table_name") if entry else None)
+                or resolved_table
+            )
             abs_files = _lookup_parquet_override(
                 parquet_map, alias, table_name, base_dirs=base_dirs
             )
-            display_files: list[str]
             if abs_files is not None:
-                display_files = [
-                    str(p.relative_to(data_root)) if data_root is not None and p.is_relative_to(data_root) else p.name
-                    for p in abs_files
-                ]
+                display_files = _format_display_files(abs_files, data_root)
             elif entry is not None:
                 if data_root is None:
                     raise ValueError("data_dir is required to resolve manifest parquet_rel_path values.")
-                raw_members = entry["partitions"] if "partitions" in entry else (entry,)
-                rel_files = [str(m["parquet_rel_path"]) for m in raw_members]
+                rel_files = _manifest_entry_parquet_rel_files(entry)
                 abs_files = _normalize_parquet_paths([data_root / rf for rf in rel_files])
                 display_files = rel_files
             else:
@@ -1390,10 +1543,7 @@ def _resolve_catalog_inputs(
                     raise ValueError(
                         f"No Parquet file mapping found for dataset {alias!r}; pass manifest.json, parquet_map, or data_dir."
                     )
-                display_files = [
-                    str(p.relative_to(data_root)) if data_root is not None and p.is_relative_to(data_root) else p.name
-                    for p in abs_files
-                ]
+                display_files = _format_display_files(abs_files, data_root)
             dataset_tables[alias] = table_name
             dataset_specs.append(
                 {
@@ -1407,25 +1557,12 @@ def _resolve_catalog_inputs(
 
         active_set = set(active_aliases)
         cat_block = doc.get("catalog") if isinstance(doc.get("catalog"), Mapping) else {}
-        raw_rels = cat_block.get("relationships") or ()
-        if selected_aliases is not None:
-            filtered_rels = [
-                rel
-                for rel in raw_rels
-                if isinstance(rel, Mapping)
-                and (rel.get("source") or {}).get("dataset") in active_set
-                and (
-                    "dataset" not in (rel.get("target") or {})
-                    or "catalog" in (rel.get("target") or {})
-                    or (rel.get("target") or {}).get("dataset") in active_set
-                )
-            ]
-        else:
-            filtered_rels = list(raw_rels)
         norm_catalog = {
             "artifacts": {a: project_datasets[a] for a in active_aliases},
             "catalog": {
-                "relationships": filtered_rels
+                "relationships": _filter_selected_relationships(
+                    cat_block.get("relationships") or (), active_set, selected_aliases
+                )
             },
         }
         return dataset_specs, norm_catalog, dataset_tables
@@ -1508,7 +1645,7 @@ def evaluate_catalog_quality(
                 spec["schema_obj"],
                 table_name,
                 table_schema=None,
-                dialect=dialect,  # type: ignore[arg-type]
+                dialect=dialect,
             )
             ds_report, ds_violations = _evaluate_compiled_dataset(
                 table_name=table_name,
@@ -1553,12 +1690,7 @@ def evaluate_catalog_quality(
             }
             compiled_rels = list(compiled_joins.get("relationships") or ())
             if engine_name == "duckdb-cli" and compiled_rels:
-                duckdb_bin = shutil.which("duckdb")
-                if not duckdb_bin:
-                    raise QualityOperationalError(
-                        "QUALITY-ENGINE-UNAVAILABLE",
-                        "'duckdb' CLI not found on PATH.",
-                    )
+                duckdb_bin = _resolve_duckdb_cli()
                 assert duckdb_temp_dir is not None
                 preamble_lines = list(
                     _duckdb_session_pragmas(
@@ -1575,12 +1707,12 @@ def evaluate_catalog_quality(
                     if tgt_tbl != src_tbl:
                         rel_views[tgt_tbl] = views_for_joins[tgt_tbl]
                     setup_lines = [
-                        f"CREATE OR REPLACE TEMP VIEW {_quote_sql_ident(vname)} "
+                        f"CREATE OR REPLACE TEMP VIEW {quote_sql_ident(vname)} "
                         f"AS SELECT * FROM {_read_parquet_sql_expr(vpaths)};"
                         for vname, vpaths in rel_views.items()
                     ]
                     teardown_lines = [
-                        f"DROP VIEW IF EXISTS {_quote_sql_ident(vname)};" for vname in rel_views
+                        f"DROP VIEW IF EXISTS {quote_sql_ident(vname)};" for vname in rel_views
                     ]
                     q_entry = join_queries_by_name[str(rel["query"])]
                     query_blocks.append(
@@ -1644,7 +1776,7 @@ def evaluate_catalog_quality(
                     continue
                 row = rows[0]
                 unmatched = row.get("unmatched_rows")
-                if type(unmatched) is not int:
+                if not _is_strict_int(unmatched):
                     status = "failed"
                     reason = f"Join metric unmatched_rows returned non-integer {unmatched!r}."
                 elif unmatched == 0:

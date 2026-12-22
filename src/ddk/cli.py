@@ -688,9 +688,13 @@ def _run_quality_counters_cli(args):
     )
 
     if has_parquet:
-        if not args.contract:
-            raise UsageError("--parquet requires --contract")
-        if args.data_dir or args.select_alias:
+        if not args.contract or not str(args.contract).strip():
+            raise UsageError("--parquet requires a non-empty --contract path")
+        if any(not str(p).strip() for p in args.parquet):
+            raise UsageError("--parquet paths must be non-empty")
+        if args.table_name is not None and not args.table_name.strip():
+            raise UsageError("--table-name must be non-empty")
+        if args.data_dir is not None or args.select_alias:
             raise UsageError("--data-dir and --select-alias are only valid with --project or --catalog")
         contract = read_json(args.contract).value
         report = evaluate_parquet_quality(
@@ -702,11 +706,15 @@ def _run_quality_counters_cli(args):
             threads=args.threads,
         )
     else:
-        if args.contract or args.table_name:
+        if args.contract is not None or args.table_name is not None:
             raise UsageError("--contract and --table-name are only valid with --parquet")
         target = args.project if has_project else args.catalog
         if not str(target).strip():
             raise UsageError("Catalog/project path must be non-empty")
+        if args.data_dir is not None and not str(args.data_dir).strip():
+            raise UsageError("--data-dir must be non-empty")
+        if any(not str(alias).strip() for alias in args.select_alias):
+            raise UsageError("--select-alias values must be non-empty")
         report = evaluate_catalog_quality(
             target,
             data_dir=args.data_dir,
@@ -717,7 +725,9 @@ def _run_quality_counters_cli(args):
             threads=args.threads,
         )
 
-    if args.output:
+    if args.output is not None:
+        if not str(args.output).strip():
+            raise UsageError("--output must be non-empty")
         write_json_atomic(args.output, report)
     if args.format == "json":
         print(json_dumps(report))
@@ -736,8 +746,6 @@ def main(argv=None):
         from .quality import QualityOperationalError
         try:
             args = _parser().parse_args(argv)
-            if getattr(args, "progress", False):
-                print(f"DDK {args.command} started", file=sys.stderr)
             return _run_quality_counters_cli(args)
         except (UsageError, DocumentError, OSError, ResourceLimit, ValueError, QualityOperationalError) as exc:
             err_code = (

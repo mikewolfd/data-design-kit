@@ -231,7 +231,10 @@ def test_duckdb_python_and_cli_parity_across_all_rule_kinds(tmp_path: Path):
         assert rep["decision"] == "passed", rep
         assert rep["dialect"] == "duckdb"
         assert rep["rules_failed"] == 0
-        assert all(r["observed"] == 0 and type(r["observed"]) is int for r in rep["datasets"][0]["results"])
+        assert all(
+            r["observed"] == 0 and isinstance(r["observed"], int) and not isinstance(r["observed"], bool)
+            for r in rep["datasets"][0]["results"]
+        )
     if len(empty_reports) > 1:
         assert empty_reports[0]["datasets"][0]["results"] == empty_reports[1]["datasets"][0]["results"]
 
@@ -1422,3 +1425,416 @@ def test_docspec_engine_executes_parquet_and_catalog_quality_when_configured(tmp
     cat_doc = evaluate_catalog_quality(proj_dir, data_dir=tmp_path, engine="docspec", include_join_metrics=True, docspec_bin=binary)
     assert cat_doc["decision"] == cat_duck["decision"] == "failed"
     assert cat_doc["join_metrics"] == cat_duck["join_metrics"]
+
+
+def test_utc_timezone_and_offset_timestamptz_under_local_tz(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    engines = _require_duckdb_engines()
+    _require_duckdb_python()
+    monkeypatch.setenv("TZ", "America/New_York")
+
+    # Both UTC-aware and naive timestamp columns at exact boundary 2025-01-01T00:00:00Z
+    pq_path = tmp_path / "tz_bounds.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "ts_utc": pa.array(
+                    [
+                        datetime(2025, 1, 1, 0, 0, 0, tzinfo=timezone.utc),
+                        datetime(2025, 1, 1, 12, 0, 0, tzinfo=timezone.utc),
+                    ],
+                    type=pa.timestamp("us", tz="UTC"),
+                ),
+                "ts_naive": pa.array(
+                    [
+                        datetime(2025, 1, 1, 0, 0, 0),
+                        datetime(2025, 1, 1, 12, 0, 0),
+                    ],
+                    type=pa.timestamp("us"),
+                ),
+            }
+        ),
+        pq_path,
+    )
+    contract = {
+        "apiVersion": "v3.2.0",
+        "kind": "DataContract",
+        "id": "urn:test:tz-bounds",
+        "version": "1.0.0",
+        "status": "active",
+        "schema": [
+            {
+                "name": "tz_events",
+                "logicalType": "object",
+                "properties": [
+                    {
+                        "name": "ts_utc",
+                        "logicalType": "timestamp",
+                        "quality": [
+                            {
+                                "id": "utc-z-boundary",
+                                "mustBeBetween": ["2025-01-01T00:00:00Z", "2025-01-02T00:00:00Z"],
+                            },
+                            {
+                                "id": "utc-plus5-offset",
+                                # 2025-01-01T05:00:00+05:00 == 2025-01-01T00:00:00Z
+                                "mustBeBetween": ["2025-01-01T05:00:00+05:00", "2025-01-02T00:00:00Z"],
+                            },
+                        ],
+                    },
+                    {
+                        "name": "ts_naive",
+                        "logicalType": "timestamp",
+                        "quality": [
+                            {
+                                "id": "naive-z-boundary",
+                                "mustBeBetween": ["2025-01-01T00:00:00Z", "2025-01-02T00:00:00Z"],
+                            },
+                            {
+                                "id": "naive-literal-boundary",
+                                "mustBeBetween": ["2025-01-01T00:00:00", "2025-01-02T00:00:00"],
+                            },
+                        ],
+                    },
+                ],
+            }
+        ],
+    }
+
+    reports = [evaluate_parquet_quality(pq_path, contract, engine=eng) for eng in engines]
+    for rep in reports:
+        assert rep["decision"] == "passed", (rep["engine"], rep)
+        assert rep["rules_checked"] == rep["rules_passed"] == 4
+    if len(reports) > 1:
+        assert reports[0]["datasets"][0]["results"] == reports[1]["datasets"][0]["results"]
+
+
+def test_decimal_json_contract_and_cli_fractional_bounds(tmp_path: Path):
+    _require_duckdb_python()
+    from ddk.documents import read_json
+
+    pq_good = tmp_path / "good_dec.parquet"
+    pq_bad = tmp_path / "bad_dec.parquet"
+    pq.write_table(pa.table({"ratio": pa.array([0.5, 0.75], type=pa.float64())}), pq_good)
+    pq.write_table(pa.table({"ratio": pa.array([0.2, 1.8], type=pa.float64())}), pq_bad)
+
+    contract_path = tmp_path / "dec_contract.json"
+    contract_path.write_text(
+        json.dumps(
+            {
+                "apiVersion": "v3.2.0",
+                "kind": "DataContract",
+                "id": "urn:test:dec-json",
+                "version": "1.0.0",
+                "status": "active",
+                "schema": [
+                    {
+                        "name": "metrics",
+                        "logicalType": "object",
+                        "properties": [
+                            {
+                                "name": "ratio",
+                                "logicalType": "number",
+                                "enum": [0.5, 0.75],
+                                "logicalTypeOptions": {"minimum": 0.5, "maximum": 1.5},
+                                "quality": [{"id": "win", "mustBeBetween": [0.25, 0.75]}],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    loaded = read_json(contract_path).value
+    good_rep = evaluate_parquet_quality(pq_good, loaded, engine="duckdb-python")
+    assert good_rep["decision"] == "passed", good_rep
+    assert good_rep["rules_checked"] == 4
+
+    bad_cli = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "ddk",
+            "quality-counters",
+            "--parquet",
+            str(pq_bad),
+            "--contract",
+            str(contract_path),
+            "--engine",
+            "duckdb-python",
+            "--format",
+            "json",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert bad_cli.returncode == 1, bad_cli.stderr
+    bad_doc = json.loads(bad_cli.stdout)
+    by_id = {r["id"]: r["observed"] for r in bad_doc["datasets"][0]["results"]}
+    assert by_id == {
+        "ratio:enum": 2,
+        "ratio:minimum": 1,
+        "ratio:maximum": 1,
+        "win": 2,
+    }
+
+
+def test_multi_object_contract_in_manifest_json_binds_distinct_parquets(tmp_path: Path):
+    _require_duckdb_python()
+    data_dir = tmp_path / "data"
+    odcs_dir = tmp_path / "odcs"
+    data_dir.mkdir()
+    odcs_dir.mkdir()
+
+    pq.write_table(pa.table({"oid": pa.array(["o1", "o2"], type=pa.string())}), data_dir / "orders.parquet")
+    pq.write_table(pa.table({"cid": pa.array(["c1"], type=pa.string())}), data_dir / "customers.parquet")
+
+    shared_contract = {
+        "apiVersion": "v3.2.0",
+        "kind": "DataContract",
+        "id": "urn:test:shared-multi-object",
+        "version": "1.0.0",
+        "status": "active",
+        "schema": [
+            {
+                "name": "orders",
+                "logicalType": "object",
+                "properties": [{"name": "oid", "logicalType": "string", "required": True, "unique": True}],
+                "quality": [{"id": "orders-2", "metric": "rowCount", "mustBe": 2}],
+            },
+            {
+                "name": "customers",
+                "logicalType": "object",
+                "properties": [{"name": "cid", "logicalType": "string", "required": True, "unique": True}],
+                "quality": [{"id": "customers-1", "metric": "rowCount", "mustBe": 1}],
+            },
+        ],
+    }
+    (odcs_dir / "shared.odcs.json").write_text(json.dumps(shared_contract), encoding="utf-8")
+    (odcs_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "contracts": [
+                    {"table_name": "orders", "contract_rel_path": "shared.odcs.json", "parquet_rel_path": "orders.parquet"},
+                    {"table_name": "customers", "contract_rel_path": "shared.odcs.json", "parquet_rel_path": "customers.parquet"},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    (odcs_dir / "project.ddk.json").write_text(
+        json.dumps(
+            {
+                "id": "urn:test:multi-obj-proj",
+                "version": "1.0.0",
+                "artifacts": {
+                    "orders": {"kind": "dataset", "path": "shared.odcs.json", "object": "orders"},
+                    "customers": {"kind": "dataset", "path": "shared.odcs.json", "object": "customers"},
+                },
+                "catalog": {"id": "urn:test:multi-obj-cat", "relationships": []},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    rep = evaluate_catalog_quality(odcs_dir, data_dir=data_dir, engine="duckdb-python", include_join_metrics=False)
+    assert rep["decision"] == "passed", rep
+    files_by_alias = {ds["alias"]: ds["parquet_files"] for ds in rep["datasets"]}
+    assert files_by_alias == {"customers": ["customers.parquet"], "orders": ["orders.parquet"]}
+
+    # Ambiguous manifest entries with unmatched object name must raise ValueError (exit 2 on CLI).
+    (odcs_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "contracts": [
+                    {"table_name": "other_a", "contract_rel_path": "shared.odcs.json", "parquet_rel_path": "orders.parquet"},
+                    {"table_name": "other_b", "contract_rel_path": "shared.odcs.json", "parquet_rel_path": "customers.parquet"},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Ambiguous manifest.json entries"):
+        evaluate_catalog_quality(odcs_dir, data_dir=data_dir, engine="duckdb-python", include_join_metrics=False)
+
+
+def test_unique_items_null_element_parity_across_duckdb_and_docspec(tmp_path: Path):
+    engines = _require_duckdb_engines()
+    _require_duckdb_python()
+    binary = os.environ.get("DDK_DOCSPEC_BINARY") or os.environ.get("DDK_DOCSPEC_BIN")
+    if binary:
+        engines = [*engines, "docspec"]
+
+    arr_pq = tmp_path / "arr_nulls.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "tags": pa.array(
+                    [
+                        ["a", "b"],       # valid
+                        ["a", "a"],       # violation (dup string)
+                        [None, "a"],      # valid (single NULL + distinct string)
+                        [None, None],     # violation (dup NULL)
+                        ["a", None, "a"], # violation (dup string with NULL)
+                        [],               # valid
+                        None,             # valid
+                    ],
+                    type=pa.list_(pa.string()),
+                )
+            }
+        ),
+        arr_pq,
+    )
+    contract = {
+        "name": "arr_nulls",
+        "properties": [
+            {
+                "name": "tags",
+                "logicalType": "array",
+                "items": {"logicalType": "string"},
+                "logicalTypeOptions": {"uniqueItems": True},
+            }
+        ],
+    }
+    reports = [evaluate_parquet_quality(arr_pq, contract, engine=eng, docspec_bin=binary) for eng in engines]
+    for rep in reports:
+        assert rep["decision"] == "failed", (rep["engine"], rep)
+        assert rep["datasets"][0]["results"][0]["observed"] == 3, (rep["engine"], rep)
+
+
+def test_engine_auto_fallback_and_cli_flag_stripping_and_runaway_sql_cap(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    engines = _require_duckdb_engines()
+    _require_duckdb_python()
+
+    # 1. engine='auto' falls back from blocked Python duckdb to duckdb-cli
+    if "duckdb-cli" in engines:
+        orig_import = importlib.import_module
+
+        def _block_duckdb(name: str, package: str | None = None):
+            if name == "duckdb":
+                raise ImportError("blocked duckdb python")
+            return orig_import(name, package)
+
+        monkeypatch.setattr(importlib, "import_module", _block_duckdb)
+        assert odcs_sql_runner._resolve_engine("auto") == "duckdb-cli"
+        monkeypatch.undo()
+
+    # 2. Targeted CLI flag stripping: fake 1.x CLI rejects -no-agent and -dark-mode,
+    #    retaining -no-init, -batch, -bail, -json and caching accepted flags per binary.
+    seen_argv: list[list[str]] = []
+    odcs_sql_runner._DUCKDB_CLI_FLAGS_CACHE.clear()
+    fake_bin = tmp_path / "fake-duckdb"
+    fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+
+    def _fake_cli_runner(argv, script: str, *, resources: QualityResources):
+        seen_argv.append(list(argv))
+        if "-no-agent" in argv:
+            return 1, "", "Error: unrecognized option '-no-agent'"
+        if "-dark-mode" in argv:
+            return 1, "", "Error: unrecognized option '-dark-mode'"
+        assert "-no-init" in argv
+        assert "-batch" in argv
+        assert "-bail" in argv
+        assert "-json" in argv
+        return 0, '[{"ok":1}]\n', ""
+
+    with monkeypatch.context() as mp:
+        mp.setattr(odcs_sql_runner, "_run_duckdb_cli_bounded", _fake_cli_runner)
+        out1 = odcs_sql_runner._duckdb_cli_run_raw("SELECT 1 AS ok;", str(fake_bin))
+        out2 = odcs_sql_runner._duckdb_cli_run_raw("SELECT 1 AS ok;", str(fake_bin))
+        assert out1 == '[{"ok":1}]' and out2 == '[{"ok":1}]'
+        # First call strips -no-agent, second strips -dark-mode, third succeeds;
+        # fourth reuses cache in 1 call (total 4 calls).
+        assert len(seen_argv) == 4
+        assert seen_argv[-1][1:] == ["-no-init", "-batch", "-bail", "-json"]
+
+    # 3. Runaway multi-row custom SQL query is bounded to LIMIT 2 and fails closed
+    pq_many = tmp_path / "many.parquet"
+    pq.write_table(pa.table({"x": pa.array(list(range(100)), type=pa.int64())}), pq_many)
+    runaway_contract = {
+        "name": "many",
+        "properties": [{"name": "x", "logicalType": "integer"}],
+        "quality": [{"id": "runaway", "type": "sql", "query": "SELECT * FROM ${object}", "mustBe": 0}],
+    }
+    for eng in engines:
+        rep = evaluate_parquet_quality(pq_many, runaway_contract, engine=eng)
+        assert rep["decision"] == "failed"
+        assert "did not return a single counter row" in rep["violations"][0]["reason"]
+
+    # Multi-statement SQL injection fails closed with QualityOperationalError
+    inject_contract = {
+        "name": "many",
+        "properties": [{"name": "x", "logicalType": "integer"}],
+        "quality": [{"id": "inject", "type": "sql", "query": "SELECT 0; DELETE FROM ${object}", "mustBe": 0}],
+    }
+    with pytest.raises(QualityOperationalError):
+        evaluate_parquet_quality(pq_many, inject_contract, engine="duckdb-python")
+
+
+def test_cli_quality_counters_malformed_manifest_and_blank_data_dir_return_exit_2(tmp_path: Path):
+    _require_duckdb_python()
+    proj = tmp_path / "bad_proj"
+    proj.mkdir()
+    (proj / "c.odcs.json").write_text(
+        json.dumps({"name": "t", "properties": [{"name": "id", "logicalType": "integer"}]}),
+        encoding="utf-8",
+    )
+    (proj / "project.ddk.json").write_text(
+        json.dumps(
+            {
+                "id": "urn:test:bad-manifest",
+                "version": "1.0.0",
+                "artifacts": {"t": {"kind": "dataset", "path": "c.odcs.json", "object": "t"}},
+                "catalog": {"id": "urn:test:bad-cat", "relationships": []},
+            }
+        ),
+        encoding="utf-8",
+    )
+    # Blank --data-dir returns exit 2
+    blank_dd = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "ddk",
+            "quality-counters",
+            "--project",
+            str(proj),
+            "--data-dir",
+            "",
+            "--format",
+            "json",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert blank_dd.returncode == 2
+    assert json.loads(blank_dd.stdout)["error"]["code"] == "CLI-USAGE"
+
+    # Malformed manifest.json structures return exit 2 cleanly (never unhandled traceback)
+    for bad_manifest in (
+        {"contracts": []},
+        {"contracts": [{"contract_rel_path": "c.odcs.json"}]},
+        {"contracts": [{"contract_rel_path": "c.odcs.json", "partitions": []}]},
+    ):
+        (proj / "manifest.json").write_text(json.dumps(bad_manifest), encoding="utf-8")
+        run = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "ddk",
+                "quality-counters",
+                "--project",
+                str(proj),
+                "--data-dir",
+                str(tmp_path),
+                "--format",
+                "json",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert run.returncode == 2, (bad_manifest, run.stdout, run.stderr)
+        assert json.loads(run.stdout)["decision"] == "error"

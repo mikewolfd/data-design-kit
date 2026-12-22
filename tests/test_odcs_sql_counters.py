@@ -1,5 +1,6 @@
 """Unit and live DocSpec execution tests for ODCS -> DocSpec zero-counter & join-metrics SQL lowering."""
 
+from decimal import Decimal
 import os
 from pathlib import Path
 
@@ -9,9 +10,11 @@ import pytest
 
 from ddk.adapters.docspec import DocSpecAdapter
 from ddk.docspec_recipe_gate import DEFAULT_DOCSPEC_GATE_LIMITS
+from ddk.documents import read_json
 from ddk.odcs_sql_counters import (
     compile_odcs_quality_counters,
     compile_relationship_join_metrics_queries,
+    format_sql_literal,
 )
 
 
@@ -217,7 +220,7 @@ def test_compiled_zero_counters_return_zero_on_empty_and_clean_tables_and_flag_p
     for rule in compiled["rules"]:
         q_row = empty_rows[rule["query"]]
         val = q_row[rule["column"]] if rule["column"] is not None else next(iter(q_row.values()))
-        assert val == 0 and type(val) is int, (rule["id"], val)
+        assert val == 0 and isinstance(val, int) and not isinstance(val, bool), (rule["id"], val)
 
     # 2. Clean multi-row table with multiple unique columns: every counter evaluates to 0.
     clean_file = tmp_path / "clean.parquet"
@@ -431,6 +434,7 @@ def test_compile_odcs_quality_counters_supports_datafusion_and_duckdb_dialects()
     dk_agg_sql = next(q["sql"] for q in dk["queries"] if q["name"] == "counters")
     assert "regexp_matches(" in dk_agg_sql
     assert "list_distinct(" in dk_agg_sql
+    assert "list_position(" in dk_agg_sql
     assert "character_length(" in dk_agg_sql
     assert "array_length(" in dk_agg_sql
     assert "regexp_like(" not in dk_agg_sql
@@ -483,3 +487,96 @@ def test_compile_relationship_join_metrics_queries_supports_datafusion_and_duckd
     for bad_dialect in ("postgres", "spark", "", None, False):
         with pytest.raises(ValueError, match="Unsupported SQL dialect"):
             compile_relationship_join_metrics_queries(catalog, dialect=bad_dialect)
+
+
+def test_decimal_json_numbers_and_duckdb_timestamp_offsets(tmp_path: Path):
+    # read_json returns Decimal for fractional JSON numbers: ensure bounds, enum, mustBeBetween,
+    # and relationship `when` predicates compile to unquoted numeric SQL literals.
+    contract_path = tmp_path / "decimal_contract.json"
+    contract_path.write_text(
+        """{
+  "name": "metrics",
+  "properties": [
+    {
+      "name": "ratio",
+      "logicalType": "number",
+      "enum": [0.25, 0.5, 0.75],
+      "logicalTypeOptions": {
+        "minimum": 0.5,
+        "maximum": 1.5
+      },
+      "quality": [
+        {"id": "ratio-window", "mustBeBetween": [0.25, 0.75]},
+        {"id": "ratio-floor", "minimum": 1e-5}
+      ]
+    },
+    {
+      "name": "ratio_exc",
+      "logicalType": "number",
+      "logicalTypeOptions": {
+        "exclusiveMinimum": 0.125,
+        "exclusiveMaximum": 1.875
+      }
+    }
+  ]
+}""",
+        encoding="utf-8",
+    )
+    schema_obj = read_json(contract_path).value
+    assert isinstance(schema_obj["properties"][0]["logicalTypeOptions"]["minimum"], Decimal)
+    assert isinstance(schema_obj["properties"][1]["logicalTypeOptions"]["exclusiveMinimum"], Decimal)
+
+    compiled = compile_odcs_quality_counters(schema_obj, "metrics", query_name="q", table_schema=None)
+    agg_sql = compiled["queries"][0]["sql"]
+    assert len(compiled["rules"]) == 7
+    assert "0.25" in agg_sql and "'0.25'" not in agg_sql
+    assert "0.5" in agg_sql and "'0.5'" not in agg_sql
+    assert "1.5" in agg_sql and "'1.5'" not in agg_sql
+    assert "0.125" in agg_sql and "'0.125'" not in agg_sql
+    assert "1.875" in agg_sql and "'1.875'" not in agg_sql
+    assert "0.00001" in agg_sql and "'1E-5'" not in agg_sql
+
+    rel_path = tmp_path / "cat.json"
+    rel_path.write_text(
+        """{
+  "datasets": [{"alias": "a"}, {"alias": "b"}],
+  "relationships": [
+    {
+      "id": "r1",
+      "match": "equal",
+      "source": {"dataset": "a", "paths": [[{"field": "k"}]], "when": {"field": "w", "equals": 0.5}},
+      "target": {"dataset": "b", "paths": [[{"field": "k"}]], "when": {"field": "w", "equals": 1.25}}
+    }
+  ]
+}""",
+        encoding="utf-8",
+    )
+    cat = read_json(rel_path).value
+    join_compiled = compile_relationship_join_metrics_queries(cat, table_schema=None, dialect="duckdb")
+    join_sql = join_compiled["queries"][0]["sql"]
+    assert '"w" = 0.5' in join_sql and "'0.5'" not in join_sql
+    assert '"w" = 1.25' in join_sql and "'1.25'" not in join_sql
+
+    # Non-finite floats/Decimals must fail loudly with ValueError.
+    for bad_num in (float("nan"), float("inf"), float("-inf"), Decimal("NaN"), Decimal("Infinity")):
+        with pytest.raises(ValueError, match="Non-finite numeric"):
+            format_sql_literal(bad_num, "number")
+
+    # DuckDB timestamp literals with explicit offsets emit TIMESTAMPTZ; naive & DataFusion keep TIMESTAMP.
+    assert (
+        format_sql_literal("2025-01-01T00:00:00Z", "timestamp", dialect="duckdb")
+        == "CAST('2025-01-01T00:00:00Z' AS TIMESTAMPTZ)"
+    )
+    assert (
+        format_sql_literal("2025-01-01T05:00:00+05:00", "timestamp", dialect="duckdb")
+        == "CAST('2025-01-01T05:00:00+05:00' AS TIMESTAMPTZ)"
+    )
+    assert (
+        format_sql_literal("2025-01-01T00:00:00", "timestamp", dialect="duckdb")
+        == "CAST('2025-01-01T00:00:00' AS TIMESTAMP)"
+    )
+    assert (
+        format_sql_literal("2025-01-01T00:00:00Z", "timestamp", dialect="datafusion")
+        == "CAST('2025-01-01T00:00:00Z' AS TIMESTAMP)"
+    )
+    assert format_sql_literal("2025-01-01", "date", dialect="duckdb") == "DATE '2025-01-01'"
