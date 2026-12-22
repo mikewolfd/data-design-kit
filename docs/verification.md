@@ -31,6 +31,16 @@ Adds checks for the proposed rules C18, C19 and the `any` part of C26 in the [co
 | `viewer/tests/unit/code-standard-proposed.test.ts` | 2 passed |
 | Whole suites | `not_run` here, because no product code changed; continuous integration runs them |
 
+## December 22, 2026 optional policies in the examples
+
+Turns on the three optional policies of the [data standard](standards/data.md) in the layered and nested examples, and checks their titles against the proposed limit of 48 characters. No title had to change. Two tests of the layered example now allow for its new policy. Python 3.13 on Linux, without a DocSpec program.
+
+| Check | Result |
+| --- | --- |
+| `tests/test_data_standard_proposed.py` and `tests/core/test_layered_imports.py` | Passed |
+| Whole Python suite | One run, before the last edits: seven failures from the new policies, fixed and rerun. The other 71 failures are the known ones without DocSpec |
+| Tests that run DocSpec, and viewer tests | `not_run` here; continuous integration runs them |
+
 ## December 22, 2026 example catalogs and the data standard
 
 Adds `tests/test_data_standard.py` for ten rules of the [data standard](standards/data.md) and fills the gaps it found in the commerce, layered and nested examples. The hard cases are unchanged. Python 3.13 on Linux, without a DocSpec program.
