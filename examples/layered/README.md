@@ -9,7 +9,7 @@ An independently authored map of weather-station data in four layers. Each layer
 | resolved | `resolved/` | Stations matched across networks, role `derived` |
 | product | `product/` | A summary that answers one user question, role `application` |
 
-The root `project.ddk.json` has no artifacts of its own. It imports every layer, and each layer imports the one below it, so `source` is reachable both as `source` and as `resolved/source`. DDK loads each project once, at its shortest import path, and records the longer paths as import aliases ([DDK-REF-002](../../docs/specification.md#DDK-REF-002)).
+The root `project.ddk.json` holds one policy, `data-standard.ddk.json`, which turns on the optional checks from the [data standard](../../docs/standards/data.md#turn-on-the-optional-checks) for every layer. It imports every layer, and each layer imports the one below it, so `source` is reachable both as `source` and as `resolved/source`. DDK loads each project once, at its shortest import path, and records the longer paths as import aliases ([DDK-REF-002](../../docs/specification.md#DDK-REF-002)).
 
 The `governance` project holds two policy rules over the root namespaces. `layer-order` keeps every declared dependency pointing down the layers ([DDK-POLICY-006](../../docs/specification.md#DDK-POLICY-006)). `view-sources` says that in `source`, `transformSourceObjects` names stored sibling properties ([DDK-POLICY-007](../../docs/specification.md#DDK-POLICY-007)). The project is meaningful only when loaded from the root.
 

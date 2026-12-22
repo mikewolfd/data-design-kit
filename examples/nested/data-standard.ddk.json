@@ -1,0 +1,22 @@
+{
+  "specVersion": "0.1",
+  "kind": "policy",
+  "id": "urn:example:register:data-standard",
+  "version": "1.0.0",
+  "rules": [
+    {
+      "id": "register-rows-are-identified",
+      "check": "row-identity",
+      "dataset": "register"
+    },
+    {
+      "id": "no-changing-facts",
+      "check": "prose-no-decaying-facts"
+    },
+    {
+      "id": "known-status",
+      "check": "status-vocabulary",
+      "allowAbsent": false
+    }
+  ]
+}

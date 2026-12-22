@@ -25,7 +25,7 @@ File a scoped ticket when one of these is selected. They are recorded limits, no
 | Deep page jumps in very large lookups | [ddk-27mc](../.tickets/ddk-27mc.md) records a stress test that exceeded the range budget when jumping to the last of 92,447 matching court-opinion rows. Pages one and two passed. |
 | Code standard partly enforced | `tests/test_code_standard.py` and `viewer/tests/unit/code-standard.test.ts` check the rules that a tool can decide. CI still runs no formatter and no return-type check. Some existing code predates the [code standard](standards/code.md); [verification](verification.md#december-22-2026-code-data-and-information-architecture-standards) has the counts. |
 | Diagnostic families missing from the specification | The code emits `ACTION`, `AVAILABILITY`, `CLI`, `DOCSPEC`, `GAP`, `QUALITY` and `SQL` codes that DDK-RESULT-005 does not list. |
-| Data standard policies unused | No example turns on `prose-no-decaying-facts` or `status-vocabulary`. In a project imported beside the datasets, both pass without examining them unless `artifacts` is listed. |
+| Data standard policies in part of the examples | The layered and nested examples turn on `row-identity`, `prose-no-decaying-facts` and `status-vocabulary`. The commerce example does not, because tests use it as the case without them. In a project imported beside the datasets, the last two pass without examining them unless `artifacts` is listed. |
 | Viewer has no product or publisher page | The [information architecture standard](standards/information-architecture.md) uses a filtered search for a publisher and has no page for a product. |
 
 ### Related work in other repositories
