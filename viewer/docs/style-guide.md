@@ -9,7 +9,7 @@ npm run guide:build   # static files in work/style-guide
 npm run guide:test    # accessibility, reflow and behaviour, against the build
 ```
 
-A site starts from one of four themes: Plum (the default), Harbor, Grove or Newsprint. The first in `palettes.ts` is the default. The guide ships all four and adds a switch in the footer; a real site ships one. Add `?theme=harbor` to any page to open it in that theme, and `mode=light` or `mode=dark` to set its appearance. Without a choice, pages follow the device.
+A site starts from one of four themes: Grove (the default), Plum, Harbor or Newsprint. The first in `palettes.ts` is the default. The guide ships all four and adds a switch in the footer; a real site ships one. Add `?theme=harbor` to any page to open it in that theme, and `mode=light` or `mode=dark` to set its appearance. Without a choice, pages follow the device.
 
 Set `CHROMIUM_PATH` to test with a browser that is already installed.
 

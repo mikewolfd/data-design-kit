@@ -128,7 +128,7 @@ test('a publisher color that would be hard to read is refused', async ({ page })
   await expect(page.getByText('This color works.')).toBeVisible();
 });
 
-for (const theme of ['harbor', 'grove', 'newsprint']) {
+for (const theme of ['plum', 'harbor', 'newsprint']) {
   test(`the ${theme} theme is readable on every kind of screen, light and dark`, async ({ browser }) => {
     for (const colorScheme of ['light', 'dark'] as const) {
       const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme, reducedMotion: 'reduce' });
@@ -160,7 +160,7 @@ test('light can be chosen on a device set to dark, in every theme, and it stays 
   const page = await context.newPage();
   const ground = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
   await page.goto('/index.html');
-  expect(await ground()).toBe('rgb(23, 16, 29)');
+  expect(await ground()).toBe('rgb(14, 24, 20)');
   await page.locator('#themes').getByRole('radio', { name: 'Light' }).check();
   await expect(page.locator('footer').getByRole('radio', { name: 'Light' })).toBeChecked();
   /* A page that embeds this one may say it is dark. The reader's choice still wins. */
@@ -173,6 +173,6 @@ test('light can be chosen on a device set to dark, in every theme, and it stays 
   }
   await page.getByRole('radio', { name: 'Match my device' }).check();
   await page.goto('/dataset.html');
-  expect(await ground()).toBe('rgb(23, 16, 29)');
+  expect(await ground()).toBe('rgb(14, 24, 20)');
   await context.close();
 });

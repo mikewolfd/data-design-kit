@@ -5,7 +5,7 @@ import { contrast, planeTheme, themeStyle } from '../data/theme';
 import { useEarly } from './useEarly';
 import { VoteChart } from './VoteChart';
 
-const tries = ['#43185f', '#1d4ed8', '#c2410c', '#0f5c4a', '#ffc21a', '#8a8a86', '#fdf6e3'];
+const tries = ['#6b2f96', '#1d4ed8', '#c2410c', '#0f5c4a', '#ffc21a', '#8a8a86', '#fdf6e3'];
 
 export function ThemeTry({ votes }: { votes: Vote[] }) {
   const [at, setAt] = useState(23);

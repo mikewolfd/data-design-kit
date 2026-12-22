@@ -68,7 +68,7 @@ test('a publisher color is shifted until charts can be read on both pages', () =
   for (const color of ['#ffc21a', '#0f5c4a', '#8a8a86', '#1d4ed8']) {
     const answer = planeTheme(color);
     assert.ok(answer.ok);
-    assert.ok(contrast(answer.theme.light, '#ffffff') >= 5.5 && contrast(answer.theme.dark, '#17101d') >= 5.5, color);
+    assert.ok(contrast(answer.theme.light, '#ffffff') >= 5.5 && contrast(answer.theme.dark, '#0e1814') >= 5.5, color);
   }
   assert.equal(planeTheme('#fdf6e3').ok, false);
 });
