@@ -32,8 +32,8 @@ The [specification](../specification.md) says what DDK must do, and [AGENTS.md](
 | C15 | Run other programs with a list of arguments, a time limit and limited output. Never use `shell=True`. | `tests/test_code_standard.py` |
 | C16 | Data records should be frozen dataclasses. | `tests/test_code_standard.py` |
 | C17 | Pass observed times in as arguments, so the same input gives the same output. | `tests/test_code_standard.py` |
-| C18 | **New.** New public functions must have type annotations for arguments and results. | Review |
-| C19 | **New.** Raise `DocumentError`, `CatalogError` or another coded error for bad input. Keep plain `ValueError` for programming mistakes. | Review |
+| C18 | **New.** New public functions must have type annotations for arguments and results. | `tests/test_code_standard_proposed.py` |
+| C19 | **New.** Raise `DocumentError`, `CatalogError` or another coded error for bad input. Keep plain `ValueError` for programming mistakes. | `tests/test_code_standard_proposed.py` for new `ValueError`s, review |
 
 `tests/test_code_standard.py` lists every function that is allowed to break C13, C15, C16 or C17, with the reason. Add to a list only when the rule cannot apply. An entry that nothing uses fails the test.
 
@@ -47,7 +47,7 @@ The [specification](../specification.md) says what DDK must do, and [AGENTS.md](
 | C23 | Report failures with `fail(code, message, status)`, using a `snake_case` code. | `viewer/tests/unit/code-standard.test.ts` |
 | C24 | Take sizes and times from `LIMITS` in `src/server/shared.ts`. Do not write a second copy of a limit. | `viewer/tests/unit/code-standard.test.ts` finds unnamed deadlines; review for sizes |
 | C25 | A server feature must work in both the Cloudflare and Node builds, or say plainly that it is not available. | `npm run build`, `npm run build:node` |
-| C26 | Keep TypeScript strict. No `@ts-ignore` or `@ts-expect-error`. **New:** no new `any`; use `unknown` and check it. | `npm run check` for strictness, `viewer/tests/unit/code-standard.test.ts` for silenced errors, review for `any` |
+| C26 | Keep TypeScript strict. No `@ts-ignore` or `@ts-expect-error`. **New:** no new `any`; use `unknown` and check it. | `npm run check` for strictness, `viewer/tests/unit/code-standard.test.ts` for silenced errors, `viewer/tests/unit/code-standard-proposed.test.ts` for `any` |
 | C27 | **New.** Format new files with the viewer's Prettier settings. | Review |
 | C28 | Screens must follow the [style guide](../../viewer/docs/style-guide.md). Use its theme values, not new colors. | `viewer/tests/unit/code-standard.test.ts` finds new colors, `npm run guide:test` checks the guide itself, review for the rest |
 
