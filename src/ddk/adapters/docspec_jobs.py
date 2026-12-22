@@ -9,7 +9,7 @@ import re
 from ddk.docspec_job_evidence import (
     CANDIDATE_SCHEME, verify_admitted_request, verify_completed_job, verify_job_candidate,
 )
-from ddk.documents import read_json
+from ddk.documents import CodedError, read_json
 
 
 REQUEST_SCHEME = "urn:docspec:managed-job-request:blake3"
@@ -27,7 +27,7 @@ def _digest(value):
 
 def _need(condition, message):
     if not condition:
-        raise ValueError(message)
+        raise CodedError("DOCSPEC-BINDING", message)
 
 
 def _same_json(left, right):

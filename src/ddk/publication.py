@@ -47,7 +47,7 @@ from .catalog_access import (
 )
 from .catalog_delivery import CatalogArtifacts, FrozenCatalogRelease, export_frozen_catalog_release
 from .catalog_managed_jobs import managed_job_publication_inputs
-from .documents import json_dumps, parse_json, read_json
+from .documents import CodedError, json_dumps, parse_json, read_json
 from .locks import verify_remote_release_lock_pin, write_json_atomic
 
 
@@ -433,18 +433,21 @@ def _validate_bucket_scoped_keys(
     if not subpath:
         return
     if not _key_within_subpath(release_prefix, subpath, allow_exact=True):
-        raise ValueError(
+        raise CodedError(
+            "CATALOG-PUBLICATION",
             f"release_prefix {release_prefix!r} escapes owned_prefix {owned_prefix!r}; "
             f"expected a path under {subpath + '/'!r} (e.g. {f'{subpath}/releases'!r})"
         )
     if not _key_within_subpath(pointer_key, subpath, allow_exact=False):
-        raise ValueError(
+        raise CodedError(
+            "CATALOG-PUBLICATION",
             f"pointer_key {pointer_key!r} escapes owned_prefix {owned_prefix!r}; "
             f"expected a key under {subpath + '/'!r} (e.g. {f'{subpath}/current.json'!r})"
         )
     for art_key in artifact_keys:
         if not _key_within_subpath(art_key, subpath, allow_exact=False):
-            raise ValueError(
+            raise CodedError(
+                "CATALOG-PUBLICATION",
                 f"catalog artifact remote_key {art_key!r} escapes owned_prefix {owned_prefix!r}; "
                 f"expected a key under {subpath + '/'!r}"
             )
@@ -1652,7 +1655,7 @@ def _detect_live_external_tables(
             continue
         rep_mode = rep.get("sourceMode", "pinned")
         if rep_mode not in _SOURCE_MODES:
-            raise ValueError(f"Unsupported representation sourceMode {rep_mode!r}")
+            raise CodedError("CATALOG-PUBLICATION", f"Unsupported representation sourceMode {rep_mode!r}")
         if rep_mode != "live_external":
             continue
         ds_alias = ver_dataset_by_id.get(rep.get("version", ""))
@@ -1671,7 +1674,7 @@ def _detect_live_external_tables(
         tname = tbl.get("table_name")
         tmode = tbl.get("source_mode", "pinned")
         if tmode not in _SOURCE_MODES:
-            raise ValueError(f"Unsupported logical table source_mode {tmode!r} for {tname!r}")
+            raise CodedError("CATALOG-PUBLICATION", f"Unsupported logical table source_mode {tmode!r} for {tname!r}")
         is_live = tmode == "live_external"
         if not is_live and isinstance(tname, str) and tname:
             try:
@@ -1750,13 +1753,15 @@ def verify_http_consumer_readback(
         ptr_bytes, live_etag = fetch_object(pointer_key)
         total_bytes_read = len(ptr_bytes)
     if expected_etag is not None and not _strong_etags_match(live_etag, expected_etag):
-        raise ValueError(f"Live CAS pointer ETag {live_etag!r} differs from expected {expected_etag!r}")
+        raise CodedError("CATALOG-REMOTE-INTEGRITY",
+                         f"Live CAS pointer ETag {live_etag!r} differs from expected {expected_etag!r}")
     ptr_doc = parse_json(ptr_bytes)
     if not isinstance(ptr_doc, dict) or not isinstance(ptr_doc.get("release_id"), str):
-        raise ValueError("Live CAS pointer missing release_id")
+        raise CodedError("CATALOG-REMOTE-INTEGRITY", "Live CAS pointer missing release_id")
     live_release_id = ptr_doc["release_id"]
     if expected_release_id is not None and live_release_id != expected_release_id:
-        raise ValueError(f"Live release_id {live_release_id!r} differs from expected {expected_release_id!r}")
+        raise CodedError("CATALOG-REMOTE-INTEGRITY",
+                         f"Live release_id {live_release_id!r} differs from expected {expected_release_id!r}")
 
     if "release_manifest" in ptr_doc:
         rm = ptr_doc["release_manifest"]
@@ -1765,10 +1770,12 @@ def verify_http_consumer_readback(
         if (len(man_bytes) != rm["size"]
                 or sha256(man_bytes).hexdigest() != rm["sha256"]
                 or blake3(man_bytes).hexdigest() != rm["blake3"]):
-            raise ValueError("Downloaded release.manifest.json failed integrity verification")
+            raise CodedError("CATALOG-REMOTE-INTEGRITY",
+                             "Downloaded release.manifest.json failed integrity verification")
         manifest_doc = parse_json(man_bytes)
         if manifest_doc.get("release_id") != live_release_id:
-            raise ValueError("Downloaded release.manifest.json release_id disagrees with CAS pointer")
+            raise CodedError("CATALOG-REMOTE-INTEGRITY",
+                             "Downloaded release.manifest.json release_id disagrees with CAS pointer")
     else:
         manifest_doc = ptr_doc
 
@@ -1779,7 +1786,8 @@ def verify_http_consumer_readback(
         if (len(raw) != entry["size"]
                 or sha256(raw).hexdigest() != entry["sha256"]
                 or blake3(raw).hexdigest() != entry["blake3"]):
-            raise ValueError(f"Remote catalog artifact {entry['name']} failed integrity verification")
+            raise CodedError("CATALOG-REMOTE-INTEGRITY",
+                             f"Remote catalog artifact {entry['name']} failed integrity verification")
         catalog_bytes_by_name[entry["name"]] = raw
 
     lock_info = verify_remote_release_lock_pin(
@@ -1790,7 +1798,8 @@ def verify_http_consumer_readback(
     catalog_doc = parse_json(catalog_bytes_by_name["catalog.ddk.json"])
     report_doc = parse_json(catalog_bytes_by_name["catalog.report.json"])
     if report_doc.get("decision") != "passed":
-        raise ValueError("Published catalog.report.json does not carry decision='passed'")
+        raise CodedError("CATALOG-REMOTE-INTEGRITY",
+                         "Published catalog.report.json does not carry decision='passed'")
 
     live_tables, live_datasets, live_urls = _detect_live_external_tables(
         manifest_doc,
@@ -1861,7 +1870,8 @@ def verify_http_consumer_readback(
                     or sha256(raw).hexdigest() != member["sha256"]
                     or (member.get("blake3") is not None and blake3(raw).hexdigest() != member["blake3"])
                     or (member.get("md5") is not None and md5(raw).hexdigest() != member["md5"])):
-                raise ValueError(f"Remote Parquet member {member['remote_key']} failed digest verification")
+                raise CodedError("CATALOG-REMOTE-INTEGRITY",
+                                 f"Remote Parquet member {member['remote_key']} failed digest verification")
             payload = bytes(raw) if eff_schema_mode == "full" else None
             verified_entry = {
                 "table_name": table_name,
@@ -1908,7 +1918,8 @@ def verify_http_consumer_readback(
                         allow_insecure_http=allow_insecure_http,
                     )
                 else:
-                    raise ValueError(
+                    raise CodedError(
+                        "CATALOG-PUBLICATION",
                         "Range-based schema verification requires member url or destination "
                         f"public_base_url for {member['remote_key']!r}"
                     )
@@ -2173,7 +2184,8 @@ def verify_http_consumer_readback(
             if remote_key and pub_base:
                 expected_meta_url = f"{pub_base}/{remote_key.lstrip('/')}"
                 if meta_loc != expected_meta_url:
-                    raise ValueError(
+                    raise CodedError(
+                        "CATALOG-REMOTE-INTEGRITY",
                         f"Remote Iceberg metadata_location {meta_loc!r} disagrees with "
                         f"remote_key URL {expected_meta_url!r}"
                     )
@@ -2216,14 +2228,16 @@ def verify_http_consumer_readback(
 
         if raw_meta is not None:
             if sha256(raw_meta).hexdigest() != snap["metadata_sha256"]:
-                raise ValueError(f"Remote Iceberg metadata {meta_label} failed SHA-256 verification")
+                raise CodedError("CATALOG-REMOTE-INTEGRITY",
+                                 f"Remote Iceberg metadata {meta_label} failed SHA-256 verification")
             inspected = inspect_iceberg_table_metadata(raw_meta)
             if (
                 inspected["current_snapshot_id"] != snap["snapshot_id"]
                 or inspected["current_schema_id"] != snap["schema_id"]
                 or inspected["manifest_list"] != snap["manifest_list"]
             ):
-                raise ValueError(f"Remote Iceberg metadata {meta_label} disagrees with pinned snapshot")
+                raise CodedError("CATALOG-REMOTE-INTEGRITY",
+                                 f"Remote Iceberg metadata {meta_label} disagrees with pinned snapshot")
         if isinstance(meta_loc, str):
             verified_iceberg_by_loc[meta_loc] = snap
         verified_iceberg_snapshots.append(dict(snap))
@@ -2237,7 +2251,8 @@ def verify_http_consumer_readback(
         cat_loc = cat_ice.get("metadataLocation")
         matched = verified_iceberg_by_loc.get(cat_loc) if isinstance(cat_loc, str) else None
         if matched is None:
-            raise ValueError(
+            raise CodedError(
+                "CATALOG-REMOTE-INTEGRITY",
                 f"Catalog representation icebergSnapshot metadataLocation {cat_loc!r} "
                 "is missing from verified release manifest iceberg_snapshots"
             )
@@ -2247,7 +2262,8 @@ def verify_http_consumer_readback(
             or cat_ice.get("schemaId") != matched.get("schema_id")
             or cat_ice.get("manifestList") != matched.get("manifest_list")
         ):
-            raise ValueError(
+            raise CodedError(
+                "CATALOG-REMOTE-INTEGRITY",
                 f"Catalog representation icebergSnapshot {cat_loc!r} disagrees with release manifest"
             )
 

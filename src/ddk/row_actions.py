@@ -623,10 +623,10 @@ def _decode_exact_binary_value(value: Any) -> bytes:
         or value["encoding"] != "base64"
         or not isinstance(value["value"], str)
     ):
-        raise ValueError("Expected an exact base64 binary value.")
+        raise RowActionError("ACTION-BINARY-INVALID", "Expected an exact base64 binary value.")
     decoded = base64.b64decode(value["value"], validate=True)
     if base64.b64encode(decoded).decode("ascii") != value["value"]:
-        raise ValueError("Expected an exact base64 binary value.")
+        raise RowActionError("ACTION-BINARY-INVALID", "Expected an exact base64 binary value.")
     return decoded
 
 

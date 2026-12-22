@@ -18,7 +18,7 @@ from typing import Any, TYPE_CHECKING
 
 from .catalog_access import CatalogError, endpoint_when_predicates, field_at
 from .catalog_descriptions import origin_gap, public_dataset, public_product
-from .documents import json_dumps, read_json, schema_registry, schema_validator, validate_document
+from .documents import CodedError, json_dumps, read_json, schema_registry, schema_validator, validate_document
 from .locks import build_lock
 from .results import VERSION
 
@@ -613,7 +613,7 @@ def _confirm_previous(path):
         inventory = lock["extensions"][MANIFEST]
         expected = {item["path"]: item["sha256"] for item in inventory}
         if validate_document(lock, "lock") or "catalog.ddk.json" not in expected:
-            raise ValueError
+            raise CodedError("CATALOG-OUTPUT-UNOWNED", "The generated manifest is invalid.")
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise CatalogError("CATALOG-OUTPUT-UNOWNED", "The output directory lacks an intact generated manifest.") from exc
     expected_dirs = {parent for name in expected for parent in Path(name).parents if parent != Path(".")}

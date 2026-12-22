@@ -14,7 +14,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from ddk.documents import json_dumps
+from ddk.documents import CodedError, json_dumps
 
 
 PRIMITIVE_PROFILE = "urn:ddk:docspec:source-primitive:1"
@@ -37,36 +37,36 @@ def validate_physical_snapshot(value: dict[str, Any] | None) -> None:
             or not isinstance(value["metadata_sha256"], str)
             or not re.fullmatch(r"[0-9a-f]{64}", value["metadata_sha256"])
             or type(value["metadata_size"]) is not int or not 0 < value["metadata_size"] < 1 << 64):
-        raise ValueError("Invalid physical snapshot metadata byte identity")
+        raise CodedError("DOCSPEC-BINDING", "Invalid physical snapshot metadata byte identity")
     selector = value["selector"]
     if (not isinstance(selector, dict)
             or set(selector) != {"metadata_location", "table_uuid", "snapshot", "schema_id"}):
-        raise ValueError("Incomplete physical snapshot selector")
+        raise CodedError("DOCSPEC-BINDING", "Incomplete physical snapshot selector")
     location = selector["metadata_location"]
     if (not isinstance(location, str) or not location
             or any(ord(char) < 32 or ord(char) == 127 for char in location)):
-        raise ValueError("Invalid physical snapshot metadata location")
+        raise CodedError("DOCSPEC-BINDING", "Invalid physical snapshot metadata location")
     if not Path(location).is_absolute():
         if location != location.strip():
-            raise ValueError("Physical snapshot URI cannot contain surrounding whitespace")
+            raise CodedError("DOCSPEC-BINDING", "Physical snapshot URI cannot contain surrounding whitespace")
         # Use the maintained parser without retaining receipt strings in its
         # process-global LRU after this observation's owner releases them.
         parsed = urlsplit.__wrapped__(location)
         if not (parsed.scheme and parsed.path.startswith("/") and not parsed.query and not parsed.fragment
                 and (parsed.scheme == "file" or parsed.netloc)):
-            raise ValueError("Physical snapshot metadata requires its original absolute location")
+            raise CodedError("DOCSPEC-BINDING", "Physical snapshot metadata requires its original absolute location")
     identifier = selector["table_uuid"]
     if not isinstance(identifier, str) or str(UUID(identifier)) != identifier:
-        raise ValueError("Physical snapshot requires a canonical table UUID")
+        raise CodedError("DOCSPEC-BINDING", "Physical snapshot requires a canonical table UUID")
     snapshot, schema_id = selector["snapshot"], selector["schema_id"]
     if (snapshot is not None and (type(snapshot) is not int or not 0 <= snapshot < 1 << 63)
             or type(schema_id) is not int or not 0 <= schema_id < 1 << 31):
-        raise ValueError("Invalid physical snapshot or schema ID")
+        raise CodedError("DOCSPEC-BINDING", "Invalid physical snapshot or schema ID")
 
 
 def _metadata(value):
     if not isinstance(value, dict) or any(type(k) is not str or type(v) is not str for k, v in value.items()):
-        raise ValueError("Native Arrow metadata must contain string keys and values")
+        raise CodedError("DOCSPEC-BINDING", "Native Arrow metadata must contain string keys and values")
     return value
 
 
@@ -78,7 +78,7 @@ def source_schema_index(schema: dict[str, Any]) -> list[dict[str, Any]]:
     this profile. A fixed 16-byte binary is not inferred to mean UUID.
     """
     if not isinstance(schema, dict) or set(schema) != {"fields", "metadata"}:
-        raise ValueError("Expected the native Arrow schema and its metadata")
+        raise CodedError("DOCSPEC-BINDING", "Expected the native Arrow schema and its metadata")
     _metadata(schema["metadata"])
     index, ids = [], set()
     index_bytes = 2
@@ -86,7 +86,7 @@ def source_schema_index(schema: dict[str, Any]) -> list[dict[str, Any]]:
     def field(node, path, parents, position, depth):
         nonlocal index_bytes
         if depth > MAX_DEPTH or len(index) >= MAX_FIELDS:
-            raise ValueError("Native schema exceeds the recursive mapping bound")
+            raise CodedError("DOCSPEC-BINDING", "Native schema exceeds the recursive mapping bound")
         if (not isinstance(node, dict)
                 or set(node) - {"name", "data_type", "nullable", "metadata", "dict_id", "dict_is_ordered"}
                 or not {"name", "data_type", "nullable", "metadata"} <= node.keys()
@@ -95,28 +95,28 @@ def source_schema_index(schema: dict[str, Any]) -> list[dict[str, Any]]:
                 or type(node["nullable"]) is not bool
                 or node.get("dict_is_ordered", False) is not False
                 or type(node.get("dict_id", 0)) is not int or node.get("dict_id", 0) != 0):
-            raise ValueError("Incomplete or unsupported native Arrow field")
+            raise CodedError("DOCSPEC-BINDING", "Incomplete or unsupported native Arrow field")
         metadata = _metadata(node["metadata"])
         identifier = metadata.get("PARQUET:field_id", "")
         if not re.fullmatch(r"[1-9][0-9]*", identifier) or not 0 < int(identifier) < 1 << 31:
-            raise ValueError("Every native field and list item requires a positive i32 field ID")
+            raise CodedError("DOCSPEC-BINDING", "Every native field and list item requires a positive i32 field ID")
         identifier = int(identifier)
         if identifier in ids:
-            raise ValueError("Native field IDs must be unique across the complete schema")
+            raise CodedError("DOCSPEC-BINDING", "Native field IDs must be unique across the complete schema")
         ids.add(identifier)
         native_path = [*parents, identifier]
         row = {"path": path, "nativeFieldPath": native_path, "position": position}
         index_bytes += len(json_dumps(row).encode("utf-8")) + (2 if index else 0)
         if index_bytes > MAX_INDEX_BYTES:
-            raise ValueError("Native schema index exceeds its byte allocation")
+            raise CodedError("DOCSPEC-BINDING", "Native schema index exceeds its byte allocation")
         index.append(row)
         dtype = node["data_type"]
         if isinstance(dtype, str):
             if dtype not in _PRIMITIVES:
-                raise ValueError(f"Unsupported canonical source type: {dtype}")
+                raise CodedError("DOCSPEC-BINDING", f"Unsupported canonical source type: {dtype}")
             return
         if not isinstance(dtype, dict) or len(dtype) != 1:
-            raise ValueError("Unsupported native Arrow type declaration")
+            raise CodedError("DOCSPEC-BINDING", "Unsupported native Arrow type declaration")
         kind, value = next(iter(dtype.items()))
         if kind == "Struct":
             siblings(value, path, native_path, depth + 1)
@@ -125,30 +125,30 @@ def source_schema_index(schema: dict[str, Any]) -> list[dict[str, Any]]:
         elif kind == "Decimal128":
             if (not isinstance(value, list) or len(value) != 2 or any(type(v) is not int for v in value)
                     or not 1 <= value[0] <= 38 or not 0 <= value[1] <= value[0]):
-                raise ValueError("Unsupported canonical decimal precision or scale")
+                raise CodedError("DOCSPEC-BINDING", "Unsupported canonical decimal precision or scale")
         elif kind == "FixedSizeBinary":
             if type(value) is not int or not 0 < value < 1 << 31:
-                raise ValueError("Fixed binary needs its exact positive byte width")
+                raise CodedError("DOCSPEC-BINDING", "Fixed binary needs its exact positive byte width")
         elif kind == "Time64":
             if value != "Microsecond":
-                raise ValueError("Canonical source time requires microsecond units")
+                raise CodedError("DOCSPEC-BINDING", "Canonical source time requires microsecond units")
         elif kind == "Timestamp":
             if (not isinstance(value, list) or len(value) != 2
                     or type(value[0]) is not str or (value[1] is not None and type(value[1]) is not str)
                     or value[0] not in {"Microsecond", "Nanosecond"}
                     or value[1] not in {None, "UTC", "+00:00"}):
-                raise ValueError("Unsupported canonical timestamp unit or timezone")
+                raise CodedError("DOCSPEC-BINDING", "Unsupported canonical timestamp unit or timezone")
         else:
-            raise ValueError(f"Unsupported canonical source type: {kind}")
+            raise CodedError("DOCSPEC-BINDING", f"Unsupported canonical source type: {kind}")
 
     def siblings(nodes, path, parents, depth):
         if not isinstance(nodes, list):
-            raise ValueError("Native schema children must be a complete ordered array")
+            raise CodedError("DOCSPEC-BINDING", "Native schema children must be a complete ordered array")
         names = set()
         for position, node in enumerate(nodes):
             name = node.get("name") if isinstance(node, dict) else None
             if not isinstance(name, str) or name in names:
-                raise ValueError("Native sibling field names must be distinct strings")
+                raise CodedError("DOCSPEC-BINDING", "Native sibling field names must be distinct strings")
             names.add(name)
             field(node, [*path, {"field": name}], parents, position, depth)
 
@@ -159,7 +159,7 @@ def source_schema_index(schema: dict[str, Any]) -> list[dict[str, Any]]:
 def source_native_read(version: dict[str, Any], receipt: dict[str, Any]) -> dict[str, Any]:
     """Describe the complete public source view using the explicit v2 shape."""
     if type(receipt["schema_id"]) is not int or not 0 <= receipt["schema_id"] < 1 << 31:
-        raise ValueError("Invalid native source schema ID")
+        raise CodedError("DOCSPEC-BINDING", "Invalid native source schema ID")
     fields = source_schema_index(receipt["schema"])
     return {
         "profile": RECURSIVE_PROFILE,
@@ -200,7 +200,7 @@ def source_arrow_schema(schema: dict[str, Any], pa: ModuleType) -> Any:
             return pa.time64("us")
         if kind == "Timestamp":
             return pa.timestamp({"Microsecond": "us", "Nanosecond": "ns"}[detail[0]], detail[1])
-        raise ValueError("Unsupported canonical source type")
+        raise CodedError("DOCSPEC-BINDING", "Unsupported canonical source type")
 
     def field(value):
         return pa.field(value["name"], dtype(value["data_type"]), value["nullable"], value["metadata"])
@@ -235,13 +235,13 @@ def observed_source_schema(schema: Any, pa: ModuleType) -> dict[str, Any]:
         if pa.types.is_timestamp(value):
             units = {"s": "Second", "ms": "Millisecond", "us": "Microsecond", "ns": "Nanosecond"}
             return {"Timestamp": [units[value.unit], value.tz]}
-        raise ValueError(f"Unsupported canonical public source-view type: {value}")
+        raise CodedError("DOCSPEC-BINDING", f"Unsupported canonical public source-view type: {value}")
 
     def field(value, depth=1):
         nonlocal nodes
         nodes += 1
         if depth > MAX_DEPTH or nodes > MAX_FIELDS or len(value.name.encode("utf-8")) > MAX_NAME_BYTES:
-            raise ValueError("Observed native schema exceeds the recursive mapping bound")
+            raise CodedError("DOCSPEC-BINDING", "Observed native schema exceeds the recursive mapping bound")
         return {"name": value.name, "data_type": dtype(value.type, depth), "nullable": value.nullable,
                 "dict_id": 0, "dict_is_ordered": False, "metadata": metadata(value.metadata)}
 

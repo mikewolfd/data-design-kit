@@ -19,7 +19,7 @@ import threading
 from time import monotonic
 from typing import Any
 
-from ddk.documents import DocumentError, ResourceLimit, json_dumps, parse_json
+from ddk.documents import CodedError, DocumentError, ResourceLimit, json_dumps, parse_json
 
 
 def file_sha256(path: Path | str) -> str:
@@ -319,7 +319,7 @@ class NativeTools:
             else:
                 response = parse_json(stdout)
                 if not isinstance(response, dict):
-                    raise ValueError("Native worker returned a non-object")
+                    raise CodedError("ADAPTER-ERROR", "Native worker returned a non-object")
                 if result["exitCode"] and response.get("status") != "error":
                     response = {"status": "error", "reason": "Native worker crashed"}
                 if result["stderrTruncated"]:

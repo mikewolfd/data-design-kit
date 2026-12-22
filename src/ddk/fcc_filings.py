@@ -11,7 +11,7 @@ import sqlite3
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from .documents import json_dumps, parse_json
+from .documents import CodedError, json_dumps, parse_json
 from .federation import _require
 
 name = "fcc-filings"
@@ -90,7 +90,7 @@ def _stage(db, files, src, counts):
         try:
             datetime.fromisoformat(date)
         except ValueError as exc:
-            raise ValueError("Invalid FCC date_received") from exc
+            raise CodedError("CATALOG-FEDERATION", "Invalid FCC date_received") from exc
         _require(kind is None or isinstance(kind, str), "Invalid FCC submission_type")
         refs = _references(src, row)
         counts[f"{src}_filings"] += 1
@@ -141,7 +141,7 @@ def rows(files: dict[str, Any], scratch: Path, counts: Counter) -> Iterator[tupl
         try:
             gov, regs = (_stage(db, files, src, counts) for src in inputs)
         except sqlite3.IntegrityError as exc:
-            raise ValueError("Duplicate FCC submission ID within one source") from exc
+            raise CodedError("CATALOG-FEDERATION", "Duplicate FCC submission ID within one source") from exc
         for *summary, inline, membership, details in db.execute(_QUERY):
             docket = summary[0]
             left, right = gov.get(docket), regs.get(docket)

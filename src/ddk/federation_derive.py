@@ -4,12 +4,12 @@ from collections.abc import Mapping
 from hashlib import sha256
 from typing import Any
 
-from .documents import json_dumps
+from .documents import CodedError, json_dumps
 
 
 def _require(condition, message):
     if not condition:
-        raise ValueError(message)
+        raise CodedError("CATALOG-FEDERATION", message)
 
 
 def _require_trimmed_str(value, message):

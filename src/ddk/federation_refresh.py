@@ -12,7 +12,7 @@ from urllib.parse import urljoin, urlsplit
 from urllib.request import Request, build_opener
 
 from .catalog_delivery import OUTPUT_SET
-from .documents import DocumentError, ResourceLimit, parse_json, read_json
+from .documents import CodedError, DocumentError, ResourceLimit, parse_json, read_json
 from .federation import _bytes, _https, _require, build_federation, write_federation
 from .federation_publish import _key, _publish_files, _verify
 from .publication import ExpectedPointer, POINTER_SCHEMA_VERSION, _NoRedirectHttpHandler, _safe_rel_path
@@ -150,7 +150,7 @@ def load_published_profile(
         )
         return profile
     except (KeyError, TypeError, AttributeError, IndexError) as exc:
-        raise ValueError(f"Invalid published federation profile: {exc}") from exc
+        raise CodedError("CATALOG-FEDERATION", f"Invalid published federation profile: {exc}") from exc
 
 
 def _load_published_profile_state(federation_url, *, fetch=read_public, allowed_origins=None, fallback_profile=None):
@@ -267,7 +267,7 @@ def _load_prior_checks(prior_checks):
         try:
             loaded = read_json(path).value
         except (OSError, DocumentError, ResourceLimit) as exc:
-            raise ValueError(f"Invalid prior checks file {path}: {exc}") from exc
+            raise CodedError("CATALOG-FEDERATION", f"Invalid prior checks file {path}: {exc}") from exc
         _require(isinstance(loaded, Mapping), "Invalid prior checks document")
         return loaded
     _require(isinstance(prior_checks, Mapping), "prior_checks must be a mapping or path to checks.json")
@@ -306,7 +306,7 @@ def refresh_published_federation(
             prior_checks=loaded_prior_checks,
         )
     except (KeyError, TypeError, AttributeError, IndexError) as exc:
-        raise ValueError(f"Invalid federation input: {exc}") from exc
+        raise CodedError("CATALOG-FEDERATION", f"Invalid federation input: {exc}") from exc
 
 
 def refresh_federation(
@@ -325,7 +325,7 @@ def refresh_federation(
         return _refresh(profile, output, fetch, storage, public_files, allow_removed_joins,
                         prior_checks=loaded_prior_checks)
     except (KeyError, TypeError, AttributeError, IndexError) as exc:
-        raise ValueError(f"Invalid federation input: {exc}") from exc
+        raise CodedError("CATALOG-FEDERATION", f"Invalid federation input: {exc}") from exc
 
 
 def _refresh(

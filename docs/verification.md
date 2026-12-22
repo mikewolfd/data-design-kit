@@ -2,6 +2,17 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 22, 2026 codes for older Python errors
+
+Gives a code to 205 of the 251 plain `ValueError`s counted for rule C19 of the [code standard](standards/code.md). The other 46 report programming mistakes and stay as they are, listed with a reason in `tests/test_code_standard_proposed.py`. The baseline is now empty. Python 3.13 on Linux, without a DocSpec program.
+
+| Check | Result |
+| --- | --- |
+| `tests/test_error_codes.py` | 15 passed |
+| `tests/test_code_standard.py` and `tests/test_code_standard_proposed.py` | 50 passed |
+| Whole Python suite | The same 71 tests fail or cannot start as before the change, because no DocSpec program is present; no other failure |
+| Tests that run DocSpec | `not_run` here; continuous integration runs them |
+
 ## December 22, 2026 types for older Python code
 
 Adds argument and result types to the 369 older public functions counted for rule C18 of the [code standard](standards/code.md), so its baseline is now empty. Types come from recorded calls in the test suite and from reading the code. Python 3.13 on Linux, without a DocSpec program.
@@ -13,6 +24,28 @@ Adds argument and result types to the 369 older public functions counted for rul
 | Whole Python suite | The same 71 tests fail or cannot start as before the change, because no DocSpec program is present; no other failure |
 | `mypy --check-untyped-defs src/ddk` (not a project check) | 531 findings, against 358 before. Wrong annotations it exposed were corrected; the remaining new ones were not each investigated |
 | Tests that run DocSpec | `not_run` here; continuous integration runs them |
+
+## December 22, 2026 proposed information architecture rules
+
+Adds checks for the proposed rules I13 (a new page needs a question of its own) and I21 (a connection shows from both ends). Every stated connection in the watershed, congress and spicy-regs catalogs already shows from both ends. Node 22 and Chromium on Linux.
+
+| Check | Result |
+| --- | --- |
+| `information-architecture-proposed.spec.ts` | 3 passed; all 3 failed when one end was hidden on purpose |
+| `tests/unit/pages.test.ts` | 1 passed |
+| Whole suites | `not_run` here, because no page changed; continuous integration runs them |
+
+## December 22, 2026 information architecture checks
+
+Adds `viewer/tests/browser/information-architecture.spec.ts` for rules I8 to I10, I12, I14, I17, I19, I23, I24, I26 and I29, and turns on the hard-case catalog in the continuous integration browser run, so its tests stop being skipped. Written on `0f4a2aa` and rerun on `17c09f0`, with Node 22 and Chromium on Linux.
+
+| Check | Result |
+| --- | --- |
+| `information-architecture.spec.ts` and `screens.spec.ts` with the hard cases on | 32 passed |
+| After merging #48's later changes: `information-architecture.spec.ts`, with I26 added | 10 passed |
+| After merging main with #48 landed: `information-architecture.spec.ts`, `screens.spec.ts` and `copy-records.spec.ts` | 43 passed |
+| Three deliberate breaks: a third menu item, a link that drops the version, an unlabelled list in the map | Each failed its own test |
+| Rest of the browser suite | `not_run` here; continuous integration runs it |
 
 ## December 22, 2026 error code families
 
