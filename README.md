@@ -64,6 +64,7 @@ The [operator guide](docs/operator-guide.md) has options, exit codes and native 
 | Use a catalog from Python | [Catalog API](docs/catalog-api.md) |
 | Follow records between catalogs | [Federation guide](docs/federation.md) |
 | Look up a rule or format | [Specification](docs/specification.md), [schemas](schemas/0.1/) |
+| Follow the project's standards | [Code](docs/standards/code.md), [data](docs/standards/data.md), [information architecture](docs/standards/information-architecture.md) |
 | Understand a design choice | [Architecture decisions](docs/architecture-decisions.md) |
 | See every page, including archived records | [Documentation index](docs/README.md) |
 

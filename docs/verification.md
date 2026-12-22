@@ -2,6 +2,34 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 22, 2026 code, data and information architecture standards
+
+Based on `fa42663`. Adds three [standards](README.md#standards) and links to them. No code, test, schema, requirement or conformance case changed.
+
+| Check | Result |
+| --- | --- |
+| Relative links and anchors in the changed pages, and every repository path the standards name | Passed |
+| `ddk check` on the commerce and layered examples | Passed |
+| `ddk check` on the nested and hard-case examples | Incomplete: no adapter was chosen |
+| Altered copies of the layered example: underscore in an alias, original with a `rule` origin, relationship without a meaning, relationship to a missing column | Refused, as the data standard says |
+| Relationship to a column that is not a key | Refused by `ddk catalog` |
+| Model origin with no review | `ddk check` passed; `ddk catalog` passed with a `CATALOG-ORIGIN-METHOD` note |
+| The policy shown in the data standard, in the root project | Passed on the clean example; refused a row count in prose and the status `live` |
+| The same two rules in the sibling `governance` project, without `artifacts` | Passed on both altered copies, so they examined nothing there |
+| `tests/core/test_conformance.py`, which includes requirement traceability | 37 passed |
+| Rest of the Python suite, viewer and style guide tests | `not_run` |
+
+Measured in the existing code, as the starting point for the new rules:
+
+| Measure | Count |
+| --- | --- |
+| `ruff --isolated --select E9,F` on `src` | 27 findings: 26 unused imports and 1 empty f-string |
+| Python functions with a return annotation | 378 of 1,456; 163 of 656 public functions |
+| Viewer `src` TypeScript files that Prettier would change | 78 of 138 |
+| Viewer `src` lines that use `any` | 171, of which 133 are in `src/server` |
+
+Rules about the new viewer pages were read against [pull request 48](https://github.com/mikewolfd/data-design-kit/pull/48) at `0f4a2aa`, which had not merged.
+
 ## December 22, 2026 public SQL opt-in
 
 A viewer on the Node server in `public` mode accepted custom SQL whenever a DocSpec owner was attached. It now needs `enablePublicSql` in the owner file. Local mode and the Cloudflare build are unchanged.
