@@ -73,6 +73,7 @@ import {
   DocSpecNativeWorker,
   DocSpecNativeWorkerPool,
   MAX_WORKER_STDOUT_LINE,
+  WORKER_START_MS,
 } from './docspec-worker-pool';
 
 export {
@@ -170,6 +171,8 @@ function resolveDefaultDocspecBinary(): string {
 export const DEFAULT_DOCSPEC_BINARY = resolveDefaultDocspecBinary();
 
 export const MAX_LOCAL_SQL_INPUT_BYTES = 4 * 1024 * 1024 * 1024; // 4 GiB
+/** Time allowed to read a catalog's own ID and audience at startup. */
+const CATALOG_IDENTITY_MS = 3000;
 const DEFAULT_VERIFY_DIGEST_MAX_BYTES = MAX_LOCAL_SQL_INPUT_BYTES;
 const FORBIDDEN_EVIDENCE_EXTENSIONS = new Set([
   '.parquet',
@@ -576,7 +579,7 @@ export async function createDocSpecCatalogOwner(
   const catalogPath = resolve(catalogDirectory, 'catalog.ddk.json');
   const reportPath = resolve(catalogDirectory, 'catalog.report.json');
   const lockPath = resolve(catalogDirectory, 'catalog.lock.json');
-  const lockBytes = await readBoundedBytes(lockPath, Date.now() + 5000, undefined, LIMITS.lockBytes);
+  const lockBytes = await readBoundedBytes(lockPath, Date.now() + LIMITS.deadlineMs, undefined, LIMITS.lockBytes);
   if (sha256(lockBytes) !== config.lockSha256)
     fail('integrity_mismatch', 'The catalog.lock.json digest differs from lockSha256.', 409);
 
@@ -584,7 +587,7 @@ export async function createDocSpecCatalogOwner(
   const lockMetadata = parseMetadata(lockBytes.toString('utf8'));
   const outputPins = lockMetadata.extensions?.['urn:ddk:catalog:output-set'] ?? [];
   for (const metaPath of [catalogPath, reportPath]) {
-    const metaBytes = await readBoundedBytes(metaPath, Date.now() + 5000, undefined, LIMITS.fileBytes).catch(
+    const metaBytes = await readBoundedBytes(metaPath, Date.now() + LIMITS.deadlineMs, undefined, LIMITS.fileBytes).catch(
       () => null,
     );
     if (metaBytes) {
@@ -632,7 +635,7 @@ export async function createDocSpecCatalogOwner(
   );
 
   // Startup-once verification of catalog lock + DocSpec native Rust binary SHA-256
-  const initInfo = await workerPool.init(Date.now() + 30_000);
+  const initInfo = await workerPool.init(Date.now() + WORKER_START_MS);
   const startup: DocSpecStartupReceipt = Object.freeze({
     verifiedAt: new Date().toISOString(),
     catalogDirectory,
@@ -1575,7 +1578,7 @@ export async function loadOperatorOwnerConfig(
     if (!selectedCatalogId) {
       const catBytes = await readBoundedBytes(
         resolve(selectedDir, 'catalog.ddk.json'),
-        Date.now() + 3000,
+        Date.now() + CATALOG_IDENTITY_MS,
         undefined,
         LIMITS.fileBytes,
       ).catch(() => null);
@@ -1616,7 +1619,7 @@ export async function loadOperatorOwnerConfig(
         try {
           const catBytes = await readBoundedBytes(
             resolve(selectedDir, 'catalog.ddk.json'),
-            Date.now() + 3000,
+            Date.now() + CATALOG_IDENTITY_MS,
             undefined,
             LIMITS.fileBytes,
           );

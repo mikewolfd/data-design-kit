@@ -4,7 +4,7 @@ import { resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isObject, parseExactData, parseMetadata } from '../domain/exact';
 import type { EvidenceResult, RecordRef } from '../domain/types';
-import { fail, sha256, type CatalogRegistration } from './catalog-store';
+import { fail, LIMITS, sha256, type CatalogRegistration } from './catalog-store';
 import {
   createDocSpecCatalogOwner,
   DEFAULT_DOCSPEC_BINARY,
@@ -17,7 +17,7 @@ import {
 
 export { DEFAULT_DOCSPEC_BINARY, DEFAULT_DOCSPEC_SHA256 };
 
-const CAPTURE_SHA = '2b2dfa95deccf0c8240926bcb568d8e396bfdc6128034f6a704df7a7c1510834';
+const CAPTURE_SHA = 'c1bdc3ad68570c818cd4c11fce366ba60d0a51108e327e2943b1c6ff3f6472fd';
 const DATASET = 'urn:example:commerce:dataset:daily-revenue';
 const RECIPE = 'urn:example:commerce:recipe:checked-revenue';
 
@@ -33,7 +33,7 @@ export const commerceRegistration: CatalogRegistration = {
   mode: 'application',
   exampleData: 'authored',
   directory: CAPTURE,
-  lockSha256: 'efd61cc7f5de0fec81fec7f4750805030e21dbfa6d6ffeb7393dc56bc4504f82',
+  lockSha256: '75a23f8eca17ae78e092a83ac247f26d824918a65fe44600a12754ae9126ee16',
 };
 
 export const commerceScope = Object.freeze({
@@ -55,7 +55,7 @@ async function loadCommerceCapture(): Promise<CaptureMetadata> {
     captureCache = (async () => {
       const bytes = await readBoundedBytes(
         resolve(CAPTURE, 'capture.json'),
-        Date.now() + 5000,
+        Date.now() + LIMITS.deadlineMs,
         undefined,
         1024 * 1024,
       );
@@ -129,7 +129,7 @@ export async function readCommerceEvidence(
     fail('evidence_refused', 'An exact registered evidence URI and digest are required.', 400);
   if (!/^[a-f0-9]{64}$/.test(record.sha256))
     fail('evidence_refused', 'An exact registered evidence URI and digest are required.', 400);
-  const deadline = options.deadline ?? Date.now() + 5000;
+  const deadline = options.deadline ?? Date.now() + LIMITS.deadlineMs;
   const capture = await loadCommerceCapture();
   const entry =
     capture.entries.get(evidenceMapKey(record)) ??

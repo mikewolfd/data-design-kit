@@ -179,6 +179,8 @@ export type Silent = { id: string; title: string };
 export type Atlas = {
   catalogs: CompactCatalog[];
   silent: Silent[];
+  /** The list of catalogs itself did not open, so nobody knows what is missing. */
+  unlisted?: boolean;
   entries: Map<string, Entry>;
   joins: StatedJoin[];
   builtFrom: Map<string, string[]>;

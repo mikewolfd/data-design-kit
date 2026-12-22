@@ -105,7 +105,7 @@ def default_serenedb_http_transport(
         return exc.code, resp_headers, payload
 
 
-@dataclass
+@dataclass(frozen=True)
 class SereneDbConfig:
     """Connection configuration for a remote SereneDB / ``spicyengine`` instance (e.g. DigitalOcean Droplet)."""
 

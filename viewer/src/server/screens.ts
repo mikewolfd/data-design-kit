@@ -14,7 +14,7 @@ import { resolveRequestContainer } from './container';
 import type { CatalogServicePort, ViewerPlatformContainer } from './ports';
 import { isHttpErrorLike, LIMITS, ViewerError } from './shared';
 
-type Kept = { at: number; view: Promise<CompactCatalog> };
+type Kept = { at: number; view: CompactCatalog | Promise<CompactCatalog> };
 /* A node server pins its catalogs for life. An edge server can move to a newer release, so it looks again. */
 const kept = new WeakMap<object, Map<string, Kept>>();
 const edgeLifeMs = 60_000;
@@ -50,6 +50,12 @@ export async function compactById(
   if (known && (container.provider === 'node-local' || Date.now() - known.at < edgeLifeMs))
     return known.view;
   const view = snapshotWhenFree(service, id).then(compact);
+  /* On the edge a visitor who leaves takes their unfinished reads with them, so only a finished view is shared. */
+  if (container.provider !== 'node-local') {
+    const done = await view;
+    views.set(id, { at: Date.now(), view: done });
+    return done;
+  }
   views.set(id, { at: Date.now(), view });
   /* A failure is never remembered, so asking again really asks. */
   view.catch(() => {
@@ -75,8 +81,17 @@ export async function listing(container: ViewerPlatformContainer): Promise<Listi
 
 /** Opens catalogs one after another, within one shared time limit, and says which stayed silent. */
 export async function loadAtlas(locals: unknown, budgetMs = 9000): Promise<Atlas> {
-  const container = await resolveRequestContainer(locals);
-  const { catalogs, silent } = await listing(container);
+  let container: ViewerPlatformContainer;
+  let listed: Listing;
+  try {
+    container = await resolveRequestContainer(locals);
+    listed = await listing(container);
+  } catch (error) {
+    /* The page above is already on screen, so it is told, not broken off. */
+    console.error('screen: catalogs could not be listed', error);
+    return { ...atlasOf([]), unlisted: true };
+  }
+  const { catalogs, silent } = listed;
   const ends = Date.now() + budgetMs;
   const answered: CompactCatalog[] = [];
   const missing: Silent[] = [...silent];

@@ -30,9 +30,9 @@ const joins = atlas.joins.map(({ from, to, fromColumns, toColumns, thing }) => (
 <Screen title={title} here="connections" says={here ? `What ${page!.view.title} shares with other datasets, and the steps between any two.` : 'See which datasets mention the same things, and find the steps from one to another.'}>
   <section class="wrap crumb">
     {here && <p><a href={screenHref('dataset', page!.view.place)}>{page!.view.title}</a></p>}
-    <h1 class="long" style="max-width:24ch;font-size:var(--size-title)">{here ? (oneStep ? `${count(oneStep, 'dataset')} ${oneStep === 1 ? 'joins' : 'join'} straight to this one` : made ? 'Built from other data here' : 'No stated links yet') : 'The same things turn up across the data'}</h1>
+    <h1 class="long" style="max-width:24ch;font-size:var(--size-title)">{here ? (oneStep ? `${count(oneStep, 'dataset')} ${oneStep === 1 ? 'joins' : 'join'} straight to this one` : made ? 'Built from other data here' : 'No stated links yet') : atlas.unlisted ? 'We couldn’t open the list of catalogs' : 'The same things turn up across the data'}</h1>
     <p class="lead" style="margin:16px 0 clamp(28px,4vw,56px);max-width:52ch">
-      {here ? (near.size > oneStep ? `${near.size} can be reached by following the links onward.` : oneStep ? 'Nothing more is reached by following the links onward.' : made ? 'No publisher has linked its rows to another dataset.' : 'Nobody has written down a link from this data to any other. That does not mean none exists.')
+      {atlas.unlisted ? <>The links between datasets can’t be shown just now. <a href={Astro.url.pathname + Astro.url.search}>Try again</a></> : here ? (near.size > oneStep ? `${near.size} can be reached by following the links onward.` : oneStep ? 'Nothing more is reached by following the links onward.' : made ? 'No publisher has linked its rows to another dataset.' : 'Nobody has written down a link from this data to any other. That does not mean none exists.')
         : tied.size ? `${tied.size} of ${count(total, 'dataset')} are linked to another by something they both mention. Open one to see who carries it.` : total ? `None of the ${count(total, 'dataset')} here has a stated link to another.` : 'No dataset could be read just now.'}
     </p>
     {here && (oneStep > 0 || made > 0) && <Web atlas={atlas} id={id} />}

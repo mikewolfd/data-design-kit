@@ -18,6 +18,7 @@
       "properties": [
         {
           "name": "station_code",
+          "description": "Code of the resolved station.",
           "logicalType": "string",
           "physicalType": "VARCHAR",
           "required": true,
@@ -26,6 +27,7 @@
         },
         {
           "name": "reading_count",
+          "description": "Number of readings the station reported, counted as rows in the readings dataset.",
           "logicalType": "integer",
           "physicalType": "BIGINT",
           "required": true

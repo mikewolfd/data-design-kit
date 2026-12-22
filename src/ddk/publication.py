@@ -38,10 +38,6 @@ from uuid import NAMESPACE_URL, uuid5
 
 from blake3 import blake3
 
-from .adapters.docspec_publication import (
-    validate_remote_destination_config,
-    validate_remote_publication_receipt,
-)
 from .catalog_access import (
     DEFAULT_HTTP_USER_AGENT, CatalogError, _cache_parquet_span, _norm_etag, _strong_etags_match,
     field_at, field_type, row_identity_names,
@@ -49,7 +45,7 @@ from .catalog_access import (
 from .catalog_delivery import CatalogArtifacts, FrozenCatalogRelease, export_frozen_catalog_release
 from .catalog_managed_jobs import managed_job_publication_inputs
 from .documents import json_dumps, parse_json, read_json
-from .locks import verify_remote_release_lock_pin
+from .locks import verify_remote_release_lock_pin, write_json_atomic
 
 
 POINTER_SCHEMA_VERSION = "ddk-remote-pointer-v1"
@@ -445,6 +441,12 @@ def _validate_bucket_scoped_keys(
             )
 
 
+def _validate_destination(config):
+    from .adapters.docspec_publication import validate_remote_destination_config
+
+    return validate_remote_destination_config(config)
+
+
 @dataclass(frozen=True)
 class RemoteDestination:
     """Remote S3-compatible prefix and env-var credential bindings."""
@@ -456,7 +458,7 @@ class RemoteDestination:
     pointer_key: str = "current.json"
 
     def __post_init__(self):
-        validated = validate_remote_destination_config({
+        validated = _validate_destination({
             "owned_prefix": self.owned_prefix,
             "properties": dict(self.properties),
             "secret_env": dict(self.secret_env),
@@ -1383,6 +1385,8 @@ class RemotePublisher:
         response = self.adapter.remote_publication(
             self.workspace, request, secret_env=secret_env, cancel_event=cancel_event,
         )
+        from .adapters.docspec_publication import validate_remote_publication_receipt
+
         return validate_remote_publication_receipt(action, response)
 
     def publish(self, plan, *, secret_env=None, cancel_event=None):
@@ -1408,7 +1412,7 @@ class RemotePublisher:
 
     def reconcile(self, dataset, operation, destination, *, secret_env=None, cancel_event=None):
         dest_payload = destination.to_payload() if isinstance(destination, RemoteDestination) else destination
-        validate_remote_destination_config(dest_payload)
+        _validate_destination(dest_payload)
         return self._run(
             "reconcile",
             {"action": "reconcile", "dataset": dataset, "operation": operation, "destination": dest_payload},
@@ -1435,7 +1439,7 @@ class RemotePublisher:
         cancel_event=None,
     ):
         dest_payload = destination.to_payload() if isinstance(destination, RemoteDestination) else destination
-        validate_remote_destination_config(dest_payload)
+        _validate_destination(dest_payload)
         exp_payload = expected_pointer.to_payload() if isinstance(expected_pointer, ExpectedPointer) else expected_pointer
         return self._run(
             "restore",
@@ -1461,7 +1465,7 @@ class RemotePublisher:
     def verify_readback(self, destination, *, expected_etag=None, expected_release_id=None,
                         secret_env=None, cancel_event=None):
         dest_payload = destination.to_payload() if isinstance(destination, RemoteDestination) else destination
-        validate_remote_destination_config(dest_payload)
+        _validate_destination(dest_payload)
         cmd = {"action": "verify_readback", "destination": dest_payload}
         if expected_etag is not None:
             cmd["expected_etag"] = expected_etag
@@ -1472,7 +1476,7 @@ class RemotePublisher:
     def prune_orphans(self, dataset, destination, candidate_keys, *, apply=False, refuse_protected=True,
                       secret_env=None, cancel_event=None):
         dest_payload = destination.to_payload() if isinstance(destination, RemoteDestination) else destination
-        validate_remote_destination_config(dest_payload)
+        _validate_destination(dest_payload)
         return self._run(
             "prune_orphans",
             {
@@ -6474,7 +6478,7 @@ def _extract_plan_lock_sha256(plan: RemotePublicationPlan) -> str:
 def _write_receipt_once(receipt_out_dir: Path | str, filename: str, receipt: Mapping[str, Any]) -> None:
     out_dir = Path(receipt_out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / filename).write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    write_json_atomic(out_dir / filename, receipt)
 
 
 def _read_live_pointer_for_publish(
@@ -6521,6 +6525,7 @@ def dry_run_remote_publication(
     normalize_arrow_encodings: bool = False,
     check_column_order: bool = True,
     max_workers: int = 8,
+    observed_at: str | None = None,
 ) -> dict[str, Any]:
     """Rehearse guarded publication against either an ``ObjectStoragePort`` or an isolated scratch disk store."""
     _validate_max_workers(max_workers)
@@ -6715,7 +6720,7 @@ def dry_run_remote_publication(
         writes = store.calls[seed_count:]
         receipt = {
             "status": "dry_run_accepted",
-            "observed_at": datetime.now(UTC).isoformat(),
+            "observed_at": observed_at or datetime.now(UTC).isoformat(),
             "release_id": plan.release_id,
             "dataset": plan.publish_command["dataset"],
             "operation": plan.publish_command["operation"],
@@ -6775,6 +6780,7 @@ def publish_and_verify_remote_publication(
     check_column_order: bool = True,
     user_agent: str | None = None,
     max_workers: int = 8,
+    observed_at: str | None = None,
 ) -> dict[str, Any]:
     """Execute guarded CAS publication, enforce schema parity & anonymous HTTP readback before advancing current.json."""
     _validate_max_workers(max_workers)
@@ -7116,7 +7122,7 @@ def publish_and_verify_remote_publication(
 
     receipt = {
         "status": "published_public_readback" if wrote else "already_published_public_readback",
-        "observed_at": datetime.now(UTC).isoformat(),
+        "observed_at": observed_at or datetime.now(UTC).isoformat(),
         "dataset": plan.publish_command["dataset"],
         "operation": plan.publish_command["operation"],
         "release_id": plan.release_id,

@@ -18,7 +18,7 @@ The production-input edge implementation already exists in policies.py. Supersed
 
 Sources: [Existing edge traversal](../src/ddk/policies.py), [layered cases](../tests/core/test_layered_imports.py).
 
-Greenfield scope, priorities and evidence: [work backlog](/Users/mikewolfd/Work/data-design-kit/docs/work-backlog.md#greenfield-delivery).
+Greenfield scope, priorities and evidence: [work backlog](/Users/anonymous/Work/data-design-kit/docs/work-backlog.md#greenfield-delivery).
 
 ## Acceptance Criteria
 

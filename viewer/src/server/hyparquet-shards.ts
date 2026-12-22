@@ -871,10 +871,10 @@ export class SharedReadBudget {
 
   tryAcquire(nextBytes: number, fileLabel: string): void {
     if (this.rangeRequests >= this.maxRequests) {
-      throw new ViewerError('remote_budget', `${fileLabel} Range request limit reached.`, 409);
+      fail('remote_budget', `${fileLabel} Range request limit reached.`, 409);
     }
     if (this.bytesFetched + this.pendingBytes + nextBytes > this.maxBytesFetched) {
-      throw new ViewerError('remote_budget', `${fileLabel} byte fetch limit reached.`, 413);
+      fail('remote_budget', `${fileLabel} byte fetch limit reached.`, 413);
     }
     this.rangeRequests++;
     this.pendingBytes += nextBytes;
@@ -952,17 +952,17 @@ abstract class RangeSession implements RangeReaderSession {
   private checkLimits(nextBytes: number) {
     const file = this.kind === 'Remote' ? 'Remote Parquet' : this.kind;
     if (this.signal?.aborted) {
-      throw new ViewerError('read_interrupted', `${this.kind} read aborted by caller.`, 408);
+      fail('read_interrupted', `${this.kind} read aborted by caller.`, 408);
     }
     if (Date.now() >= this.deadline) {
-      throw new ViewerError('read_interrupted', `${this.kind} read exceeded deadline.`, 408);
+      fail('read_interrupted', `${this.kind} read exceeded deadline.`, 408);
     }
     if (this.budget) return;
     if (this.rangeRequests >= this.maxRequests) {
-      throw new ViewerError('remote_budget', `${file} Range request limit reached.`, 409);
+      fail('remote_budget', `${file} Range request limit reached.`, 409);
     }
     if (this.bytesFetched + this.pendingBytes + nextBytes > this.maxBytesFetched) {
-      throw new ViewerError('remote_budget', `${file} byte fetch limit reached.`, 413);
+      fail('remote_budget', `${file} byte fetch limit reached.`, 413);
     }
   }
 
@@ -1111,7 +1111,7 @@ class HttpRangeSession extends RangeSession {
       this.ifMatchHeader = etagHdr;
     }
     if (resp.status === 412) {
-      throw new ViewerError(
+      fail(
         'upstream_mutated',
         'Remote Parquet shard mutated upstream (HTTP 412 Precondition Failed).',
         412,
@@ -1120,14 +1120,14 @@ class HttpRangeSession extends RangeSession {
     if (etagHdr) {
       const observed = normalizeEtag(etagHdr);
       if (this.pinnedEtagNorm && observed !== this.pinnedEtagNorm) {
-        throw new ViewerError(
+        fail(
           'upstream_mutated',
           'Remote Parquet ETag disagrees with pinned precondition.',
           412,
         );
       }
       if (this.etag && observed !== this.etag) {
-        throw new ViewerError(
+        fail(
           'upstream_mutated',
           'Remote Parquet ETag mutated across range requests.',
           412,
@@ -1196,11 +1196,11 @@ class HttpRangeSession extends RangeSession {
       });
     } catch (err: any) {
       if (err instanceof ViewerError) throw err;
-      throw new ViewerError('read_interrupted', `Remote Range request failed: ${err?.message ?? err}`, 502);
+      fail('read_interrupted', `Remote Range request failed: ${err?.message ?? err}`, 502);
     }
 
     if (resp.status >= 300 && resp.status < 400) {
-      throw new ViewerError('remote_url', 'Remote Parquet redirects are refused.', 403);
+      fail('remote_url', 'Remote Parquet redirects are refused.', 403);
     }
     this.verifyResponseEtag(resp);
 
@@ -1208,7 +1208,7 @@ class HttpRangeSession extends RangeSession {
     try {
       arrBuf = await resp.arrayBuffer();
     } catch (err: any) {
-      throw new ViewerError('read_interrupted', `Remote Range body interrupted: ${err?.message ?? err}`, 502);
+      fail('read_interrupted', `Remote Range body interrupted: ${err?.message ?? err}`, 502);
     }
     let body = new Uint8Array(arrBuf);
     let totalSize: number;
@@ -1216,25 +1216,25 @@ class HttpRangeSession extends RangeSession {
       const cr = resp.headers.get('content-range') ?? '';
       const m = /^bytes\s+(\d+)-(\d+)\/(\d+)$/.exec(cr.trim());
       if (m && this.expectedByteSize !== undefined && Number(m[3]) !== this.expectedByteSize) {
-        throw new ViewerError('integrity_mismatch', 'Remote Parquet byte size disagrees with catalog pin.', 409);
+        fail('integrity_mismatch', 'Remote Parquet byte size disagrees with catalog pin.', 409);
       }
       if (!m || Number(m[1]) !== start || Number(m[2]) !== start + body.length - 1 || body.length !== endIncl - start + 1) {
-        throw new ViewerError('remote_incomplete', 'Remote server returned an invalid or truncated byte range.', 409);
+        fail('remote_incomplete', 'Remote server returned an invalid or truncated byte range.', 409);
       }
       totalSize = Number(m[3]);
     } else if (resp.status === 200 && start === 0) {
       totalSize = body.length;
       if (body.length > this.maxBytesFetched) {
-        throw new ViewerError('remote_budget', 'Remote full payload exceeds byte budget.', 413);
+        fail('remote_budget', 'Remote full payload exceeds byte budget.', 413);
       }
       body = body.subarray(0, Math.min(body.length, endIncl + 1));
     } else {
-      throw new ViewerError('remote_incomplete', `Remote Parquet server returned HTTP ${resp.status}.`, 409);
+      fail('remote_incomplete', `Remote Parquet server returned HTTP ${resp.status}.`, 409);
     }
 
     if (this.strongEtag && totalSize !== this.fileSize) fileVersionMismatch();
     if (this.expectedByteSize !== undefined && totalSize !== this.expectedByteSize) {
-      throw new ViewerError('integrity_mismatch', 'Remote Parquet byte size disagrees with catalog pin.', 409);
+      fail('integrity_mismatch', 'Remote Parquet byte size disagrees with catalog pin.', 409);
     }
     return body;
   }
@@ -1255,18 +1255,18 @@ class HttpRangeSession extends RangeSession {
           signal,
         }).catch((err: any) => {
           if (err instanceof ViewerError) throw err;
-          throw new ViewerError('read_interrupted', `Remote HEAD interrupted: ${err?.message ?? err}`, 502);
+          fail('read_interrupted', `Remote HEAD interrupted: ${err?.message ?? err}`, 502);
         }));
         if (resp.status >= 300 && resp.status < 400) {
-          throw new ViewerError('remote_incomplete', 'Remote Parquet redirects are refused.', 409);
+          fail('remote_incomplete', 'Remote Parquet redirects are refused.', 409);
         }
         this.verifyResponseEtag(resp);
         if (!resp.ok) {
-          throw new ViewerError('remote_incomplete', `Remote HEAD failed with HTTP ${resp.status}.`, 409);
+          fail('remote_incomplete', `Remote HEAD failed with HTTP ${resp.status}.`, 409);
         }
         const cl = resp.headers.get('content-length');
         if (!cl || !/^\d+$/.test(cl) || Number(cl) < 12) {
-          throw new ViewerError('remote_incomplete', 'Remote Parquet lacks a valid Content-Length.', 409);
+          fail('remote_incomplete', 'Remote Parquet lacks a valid Content-Length.', 409);
         }
         return Number(cl);
       });
@@ -1281,7 +1281,7 @@ class HttpRangeSession extends RangeSession {
       }
     }
     if (total < 12) {
-      throw new ViewerError('remote_incomplete', 'Remote Parquet is too small.', 409);
+      fail('remote_incomplete', 'Remote Parquet is too small.', 409);
     }
     return total;
   }
@@ -1325,7 +1325,7 @@ class ObjectStoreRangeSession extends RangeSession {
       if (meta.etag) {
         const observed = normalizeEtag(meta.etag);
         if (this.etag && observed !== this.etag) {
-          throw new ViewerError('upstream_mutated', `R2 object ${this.key} ETag changed since pin.`, 412);
+          fail('upstream_mutated', `R2 object ${this.key} ETag changed since pin.`, 412);
         }
         this.etag = observed;
         this.ifMatchRaw = meta.etag;
@@ -1334,11 +1334,11 @@ class ObjectStoreRangeSession extends RangeSession {
       if (total === undefined) {
         total = meta.size ?? 0;
       } else if (meta.size !== undefined && meta.size !== total) {
-        throw new ViewerError('integrity_mismatch', 'Object-store Parquet byte size disagrees with catalog pin.', 409);
+        fail('integrity_mismatch', 'Object-store Parquet byte size disagrees with catalog pin.', 409);
       }
     }
     if (total < 12) {
-      throw new ViewerError('remote_incomplete', `Object-store Parquet ${this.key} is smaller than 12 bytes.`, 409);
+      fail('remote_incomplete', `Object-store Parquet ${this.key} is smaller than 12 bytes.`, 409);
     }
     return total;
   }
@@ -1448,7 +1448,7 @@ function verifyFooterPin(
   footerTrailerSha: string,
 ): void {
   if (!footerPinMatches(expectedFooterSha256, footerOnlySha, footerTrailerSha)) {
-    throw new ViewerError(
+    fail(
       'integrity_mismatch',
       'Remote Parquet footerSha256 disagrees with catalog pin.',
       409,
@@ -1810,12 +1810,12 @@ export async function openShard(
     }
   }
   if (asciiDecoder.decode(tailBuf.subarray(tailBuf.length - 4)) !== 'PAR1') {
-    throw new ViewerError('remote_incomplete', 'Remote file is missing Parquet PAR1 trailer.', 409);
+    fail('remote_incomplete', 'Remote file is missing Parquet PAR1 trailer.', 409);
   }
   const footerLen = readUint32LE(tailBuf, tailBuf.length - 8);
   const footerStart = session.fileSize - 8 - footerLen;
   if (footerLen <= 0 || footerStart < 4) {
-    throw new ViewerError('remote_incomplete', 'Remote Parquet footer length is invalid.', 409);
+    fail('remote_incomplete', 'Remote Parquet footer length is invalid.', 409);
   }
   const footerBytes = footerLen + 8;
   let footerAndTrailer = tailBuf.subarray(Math.max(0, tailBuf.length - footerBytes));
@@ -2370,7 +2370,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
       if (stopAfterPage) break;
     }
     if (options.signal?.aborted)
-      throw new ViewerError('read_interrupted', 'Remote read aborted by caller.', 408);
+      fail('read_interrupted', 'Remote read aborted by caller.', 408);
   } catch (err: any) {
     if (activeSession) {
       telemetry.rangeRequests += activeSession.rangeRequests;

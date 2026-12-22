@@ -23,6 +23,9 @@ File a scoped ticket when one of these is selected. They are recorded limits, no
 | Public package distribution | [ddk-or08](../.tickets/ddk-or08.md) closed with a verified local staged channel. No public package publication is recorded. |
 | Legacy domain cutover | [ddk-7kgq](../.tickets/ddk-7kgq.md) closed after strict live parity passed on December 4. The route change in the [cutover runbook](shadow-cutover-runbook.md) has not been made: on December 22, `/api/catalogs` returned 404 on both data hosts. |
 | Deep page jumps in very large lookups | [ddk-27mc](../.tickets/ddk-27mc.md) records a stress test that exceeded the range budget when jumping to the last of 92,447 matching court-opinion rows. Pages one and two passed. |
+| Code standard partly enforced | `tests/test_code_standard.py` and `viewer/tests/unit/code-standard.test.ts` check the rules that a tool can decide. New Python functions need types, and new plain `ValueError`s and new `any` types fail; the older ones are listed in `tests/baselines/` and `viewer/tests/baselines/`. New viewer scripts and styles must be formatted. CI runs no Python formatter or type checker. Some existing code predates the [code standard](standards/code.md); [verification](verification.md#december-22-2026-code-data-and-information-architecture-standards) has the counts. |
+| Data standard policies in part of the examples | The layered and nested examples turn on `row-identity`, `prose-no-decaying-facts` and `status-vocabulary`. The commerce example does not, because tests use it as the case without them. In a project imported beside the datasets, the last two pass without examining them unless `artifacts` is listed. |
+| Viewer has no product or publisher page | The [information architecture standard](standards/information-architecture.md) uses a filtered search for a publisher and has no page for a product. |
 
 ### Related work in other repositories
 

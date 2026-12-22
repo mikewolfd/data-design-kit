@@ -16,9 +16,9 @@ User outcome: A fresh application publishes a coherent remote release without a 
 
 F1: connect accepted whole-job outputs, frozen catalog artifacts, immutable remote transfer, guarded selection, recovery and readback. Reuse existing DocSpec storage and lifecycle capabilities. Define one authoritative selection; do not maintain competing native and object-store latest pointers. Retain original attempt identity and separate later publication observations from frozen catalog bytes.
 
-Sources: [F1](/Users/mikewolfd/Work/artifacts/ddk-lessons-review-2026-11-13/REVIEW.md#f1--blocker-whole-job-publication-stops-at-a-local-intent), [native API](/Users/mikewolfd/Work/spicy-stack/docspec-rs/src/engine/managed_job/publication.rs).
+Sources: [F1](/Users/anonymous/Work/artifacts/ddk-lessons-review-2026-11-13/REVIEW.md#f1--blocker-whole-job-publication-stops-at-a-local-intent), [native API](/Users/anonymous/Work/spicy-stack/docspec-rs/src/engine/managed_job/publication.rs).
 
-Greenfield scope, priorities and evidence: [work backlog](/Users/mikewolfd/Work/data-design-kit/docs/work-backlog.md#greenfield-delivery).
+Greenfield scope, priorities and evidence: [work backlog](/Users/anonymous/Work/data-design-kit/docs/work-backlog.md#greenfield-delivery).
 
 ## Acceptance Criteria
 
@@ -30,7 +30,7 @@ Greenfield scope, priorities and evidence: [work backlog](/Users/mikewolfd/Work/
 
 - Freeze complete logical-table partition/member membership alongside related-table membership. Verify that shared queries and disclosed immutable downloads consume the same selected member set; a missing required partition cannot appear as a complete published answer.
 
-Integrated [user-value review](/Users/mikewolfd/Work/artifacts/ddk-user-value-review-2026-11-13/REPORT.md) on November 13, 2026. These are planned acceptance requirements; the static review supplies no runtime or performance qualification.
+Integrated [user-value review](/Users/anonymous/Work/artifacts/ddk-user-value-review-2026-11-13/REPORT.md) on November 13, 2026. These are planned acceptance requirements; the static review supplies no runtime or performance qualification.
 
 
 ## Wave 2 closure note (2026-11-14)

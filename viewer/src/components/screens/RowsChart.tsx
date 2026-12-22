@@ -47,7 +47,7 @@ function ticksOf(marks: Mark[]): { says: string; x: number }[] {
 const lower = (text: string) =>
   /^[A-Z][a-z]/.test(text) ? text.charAt(0).toLowerCase() + text.slice(1) : text;
 export const lookedAt = (front: Front) =>
-  front.more
+  front.end !== 'whole'
     ? `The first ${count(front.rows.length, 'row')}`
     : front.rows.length === 1
       ? 'The only row'

@@ -17,7 +17,7 @@ Have `build_external_generation_bundle()` copy a declared `urn:ddk:search:source
 
 A bundle fixture retains the exact map alongside existing catalog extensions. A descriptor without the map produces no map entry. With the registration override omitted, the Viewer resolves a search hit to the declared dataset and key.
 
-Use the published owner table and key in the catalog mapping. Verify that a result for a recipient ranking reopens a recipient and a result for a federal award reopens the corresponding award. [Audit evidence](/Users/mikewolfd/Work/artifacts/civic-evidence-audit-20261204/SPICYREGS-USA-SPENDING.md)
+Use the published owner table and key in the catalog mapping. Verify that a result for a recipient ranking reopens a recipient and a result for a federal award reopens the corresponding award. [Audit evidence](/Users/anonymous/Work/artifacts/civic-evidence-audit-20261204/SPICYREGS-USA-SPENDING.md)
 
 ## Notes
 

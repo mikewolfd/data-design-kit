@@ -11,7 +11,9 @@ import {
 } from '../../src/lib/screens/compact';
 import { datasetHref, oldLinkTarget, placeOf } from '../../src/lib/screens/links';
 import { columnsOf, dayWords, sizeWords, thingOf } from '../../src/lib/screens/names';
-import { readRows } from '../../src/lib/screens/read';
+import { endOf, readFront, readRows } from '../../src/lib/screens/read';
+import { setTestPlatformContainer } from '../../src/server/container';
+import { compactById, loadAtlas } from '../../src/server/screens';
 import {
   blankWords,
   cell,
@@ -164,7 +166,7 @@ test('the front of a page carries only the columns it draws and shortens long te
     () => Object.fromEntries(columns.map(({ name }) => [name, 'long '.repeat(200)])),
     5,
   );
-  const front = frontOf(rows, columns, true, 900);
+  const front = frontOf(rows, columns, 'more', 900);
   assert.ok(front.columns.length <= 9);
   assert.ok(JSON.stringify(front).length < 30_000);
   assert.equal(front.total, 900);
@@ -214,6 +216,75 @@ test('a page of rows that is too large is asked for again, smaller, and other fa
     }, request),
   );
   assert.deepEqual(asked, [100]);
+});
+
+test('a table is only called whole when the reader says it ended', async () => {
+  const page = (more: Partial<ReadResult>, n = 100) =>
+    ({
+      status: 'ok',
+      rows: Array.from({ length: n }, () => ({ a: 'x' })),
+      columns: ['a'],
+      returned: n,
+      ...more,
+    }) as unknown as ReadResult;
+  assert.equal(endOf(page({ continuation: 'unknown' })), 'unknown');
+  assert.equal(endOf(page({})), 'unknown');
+  assert.equal(endOf(page({ continuation: 'complete' })), 'whole');
+  assert.equal(endOf(page({ hasMore: false })), 'whole');
+  assert.equal(endOf(page({ total: 100 })), 'whole');
+  assert.equal(endOf(page({ total: 300 })), 'more');
+  assert.equal(endOf(page({ total: 300 }), 200), 'whole');
+  assert.equal(endOf(page({ nextCursor: 'next' })), 'more');
+  const front = await readFront(async () => page({ continuation: 'unknown' }), {} as never, []);
+  assert.equal(front.end, 'unknown');
+});
+
+test('several rows where one was expected is unfinished, never “no match”', async () => {
+  const unclear = {
+    status: 'ok',
+    outcome: 'ambiguous',
+    rows: [],
+    columns: [],
+    returned: 0,
+    total: 2,
+    hasMore: false,
+    continuation: 'complete',
+  } as unknown as ReadResult;
+  await assert.rejects(readRows(async () => unclear, {} as never));
+});
+
+const never = new Promise<never>(() => undefined);
+const platform = (provider: 'cloudflare' | 'node-local', service: object) =>
+  ({ provider, catalogService: service }) as never;
+
+test('on the edge, one visitor’s unfinished read never holds up the next', async () => {
+  let turn = 0;
+  const broken = { code: 'gone' };
+  const service = {
+    snapshot: () => {
+      turn += 1;
+      return turn === 1 ? never : Promise.reject(broken);
+    },
+  };
+  void compactById(platform('cloudflare', service), 'a');
+  await assert.rejects(
+    compactById(platform('cloudflare', service), 'a'),
+    (error) => error === broken,
+  );
+  assert.equal(turn, 2);
+});
+
+test('a list of catalogs that did not open is not an empty site', async (t) => {
+  t.mock.method(console, 'error', () => undefined);
+  t.after(() => setTestPlatformContainer(undefined));
+  setTestPlatformContainer(
+    platform('cloudflare', { list: () => Promise.reject(new Error('no index')) }),
+  );
+  assert.equal((await loadAtlas({})).unlisted, true);
+  setTestPlatformContainer(
+    platform('cloudflare', { list: async () => ({ catalogs: [], unavailable: [] }) }),
+  );
+  assert.equal((await loadAtlas({})).unlisted, undefined);
 });
 
 const entry = (id: string): Entry => ({

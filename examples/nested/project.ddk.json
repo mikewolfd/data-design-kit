@@ -16,11 +16,16 @@
       "path": "register.odcs.json",
       "object": "records",
       "catalogId": "urn:example:register:dataset",
-      "role": "source_record"
+      "role": "source_record",
+      "origin": "publisher"
     },
     "register-product": {
       "kind": "product",
       "path": "register.odps.json"
+    },
+    "data-standard": {
+      "kind": "policy",
+      "path": "data-standard.ddk.json"
     }
   },
   "catalog": {
@@ -120,6 +125,7 @@
         "scope": "version_pair",
         "nulls": "skip",
         "resolution": "unresolved_allowed",
+        "unresolvedReason": "scope_boundary",
         "meaning": "Each ordered citation identifies a record number and its issue date."
       },
       {
@@ -149,6 +155,7 @@
         "scope": "same_release",
         "nulls": "skip",
         "resolution": "unresolved_allowed",
+        "unresolvedReason": "design_optional",
         "meaning": "Resolve a successor using a row position inside the same release."
       }
     ]

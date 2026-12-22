@@ -69,7 +69,11 @@ export function RowsFront({ read, known, front: given, tableHref, rows, from, ta
   if (!front.rows.length)
     return (
       <div className="blank">
-        <p>This table opened and has no rows in it</p>
+        <p>
+          {front.end === 'whole'
+            ? 'This table opened and has no rows in it'
+            : 'No rows came back, and the source did not say whether there are any'}
+        </p>
       </div>
     );
 

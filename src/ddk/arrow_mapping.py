@@ -378,7 +378,7 @@ def _row(row, properties, fields, recursive):
             for prop, field in zip(properties, fields, strict=True)}
 
 
-@dataclass
+@dataclass(frozen=True)
 class DeclarationMapping:
     """One captured declaration shared by schema and exact fixture conversion."""
 
