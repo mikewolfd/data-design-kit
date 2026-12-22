@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Copy } from '../../../style-guide/src/components/Copy';
 import type { ExactValue } from '../../domain/types';
 import { readText } from '../../lib/client';
@@ -13,9 +13,14 @@ import {
   type PlainId,
   type Question,
 } from '../../lib/screens/ask';
+import { guidesFor, type Guide } from '../../lib/screens/guides';
 import { datasetHref } from '../../lib/screens/links';
 import type { Column } from '../../lib/screens/names';
+import { mostTables, tableName, type Near, type SqlTable } from '../../lib/screens/tables';
 import { Answer } from './Answer';
+import { GuideNote } from './GuideNote';
+import { sourceOf } from './rowSources';
+import { SqlTables } from './SqlTables';
 import { useAnswer, type Asking } from './useAnswer';
 
 type Props = {
@@ -26,6 +31,12 @@ type Props = {
   /** Whether SQL a reader has changed can run here. */
   sql: boolean;
   labels: Record<string, string>;
+  /** What the publisher wrote about answering questions with this data. */
+  guides: Guide[];
+  /** Tables the publisher says join to the one this page is about. */
+  near: Near[];
+  /** The dataset this page is about. */
+  about: string;
   /** Where the rest of the publisher's questions are, when this page shows only some. */
   all?: { href: string; says: string };
 };
@@ -73,7 +84,18 @@ const columnOptions = (columns: Column[]) =>
   columns.map((column): [string, string] => [column.name, column.label]);
 
 /** A question with a few words left to choose. The answer comes first and the SQL behind it stays underneath. */
-export function Ask({ catalog, sha256, questions, plain, sql: canChange, labels, all }: Props) {
+export function Ask({
+  catalog,
+  sha256,
+  questions,
+  plain,
+  sql: canChange,
+  labels,
+  guides,
+  near,
+  about,
+  all,
+}: Props) {
   const own = plainIds(plain);
   const known = (id: string | null) =>
     questions.some((item) => item.id === id) || own.some((item) => item === id);
@@ -84,6 +106,14 @@ export function Ask({ catalog, sha256, questions, plain, sql: canChange, labels,
   const [text, setText] = useState<string>();
   const [draft, setDraft] = useState<string>();
   const [ran, setRan] = useState(false);
+  /** The reader's own SQL behind the answer on screen. */
+  const [ranSql, setRanSql] = useState('');
+  const [added, setAdded] = useState<SqlTable[]>([]);
+  /** The table being added now. */
+  const [adding, setAdding] = useState<string>();
+  const [trouble, setTrouble] = useState('');
+  const tablesFor = useRef(0);
+  const answerBox = useRef<HTMLElement>(null);
   const [here, setHere] = useState('');
   const [lost, setLost] = useState(false);
   const { answer, ask, stop } = useAnswer();
@@ -136,23 +166,71 @@ export function Ask({ catalog, sha256, questions, plain, sql: canChange, labels,
   const write = (id: string, choice: Choices, changed: string | undefined, push: boolean) => {
     const address = new URL(location.href);
     for (const key of [...address.searchParams.keys()])
-      if (key === 'q' || key === 'sql' || key.startsWith('with.')) address.searchParams.delete(key);
+      if (key === 'q' || key === 'sql' || key === 'table' || key.startsWith('with.'))
+        address.searchParams.delete(key);
     address.searchParams.set('q', id);
     for (const [key, value] of Object.entries(choice))
       if (value) address.searchParams.set(`with.${key}`, value);
-    if (changed && changed.length <= 4000) address.searchParams.set('sql', changed);
+    if (changed && changed.length <= 4000) {
+      address.searchParams.set('sql', changed);
+      for (const table of added) address.searchParams.append('table', table.alias);
+    }
     history[push ? 'pushState' : 'replaceState'](null, '', address);
     setHere(address.href);
+  };
+  const noTables = () => {
+    tablesFor.current += 1;
+    setAdded([]);
+    setAdding(undefined);
+    setTrouble('');
   };
   const go = (id: string, choice: Choices, push = false) => {
     setAt(id);
     setPick(choice);
     setTyped(choice);
     setDraft(undefined);
+    noTables();
     setRan(false);
     setLost(false);
     write(id, choice, undefined, push);
     run(id, choice);
+  };
+
+  /** Brings in tables by their short names, in order, so each keeps the name the SQL uses for it. */
+  const bring = async (aliases: string[], id: string, onto: SqlTable[] = []) => {
+    const wanted = aliases.slice(0, mostTables - 1);
+    if (!wanted.length) return;
+    const turn = tablesFor.current;
+    setTrouble('');
+    setAdding(wanted[0]);
+    const opened = await Promise.all(
+      wanted.map((dataset) => sourceOf({ catalog, dataset }).catch(() => undefined)),
+    );
+    if (turn !== tablesFor.current) return;
+    const own = questions.find((item) => item.id === id);
+    const base = own ? Object.keys(own.run?.bindings ?? {}) : plain ? [plain.table] : [];
+    const tables = [...onto];
+    const missing: string[] = [];
+    for (const [index, alias] of wanted.entries()) {
+      const source = opened[index];
+      if (!source?.read) {
+        missing.push(source?.title ?? alias);
+        continue;
+      }
+      const { datasetId, versionId, representationId, releaseId } = source.read;
+      tables.push({
+        name: tableName(alias, [...base, ...tables.map((table) => table.name)]),
+        alias,
+        title: source.title,
+        binding: { datasetId, versionId, representationId, ...(releaseId ? { releaseId } : {}) },
+      });
+    }
+    setAdded(tables);
+    setAdding(undefined);
+    if (missing.length)
+      setTrouble(
+        `${missing.join(' and ')} didn’t open, so the SQL can’t use ${missing.length === 1 ? 'it' : 'them'} yet.`,
+      );
   };
 
   useEffect(() => {
@@ -175,6 +253,8 @@ export function Ask({ catalog, sha256, questions, plain, sql: canChange, labels,
       /* SQL that came with a link waits until the reader has seen it and runs it. */
       const changed = canChange ? (asked.get('sql') ?? undefined) : undefined;
       setDraft(changed);
+      noTables();
+      if (changed) void bring(asked.getAll('table'), id);
       if (changed) stop();
       else run(id, choice);
     };
@@ -209,21 +289,38 @@ export function Ask({ catalog, sha256, questions, plain, sql: canChange, labels,
     : plain && plainId
       ? plainSql(plain, plainId, pick)
       : undefined;
-  const bindings = question?.run?.bindings ?? (plain ? { [plain.table]: plain.binding } : {});
+  const base = question?.run?.bindings ?? (plain ? { [plain.table]: plain.binding } : {});
+  const bindings = {
+    ...base,
+    ...Object.fromEntries(added.map((table) => [table.name, table.binding])),
+  };
+  const baseTables = question
+    ? question.inputs.filter((input) => input.key && input.name in base)
+    : plain
+      ? [{ name: plain.table, key: about, title: plain.title }]
+      : [];
+  /** The SQL has moved on since the answer above it was worked out. */
+  const behind =
+    draft !== undefined && answer.state !== 'waiting' && draft !== (ran ? ranSql : sql);
   const set = (change: Choices) => go(at, { ...pick, ...change });
   const free = question?.blanks.some((blank) => !blank.options && blank.type !== 'boolean');
   const missing = question ? wrong(question.blanks, typed) : [];
   const runDraft = () => {
     if (!draft?.trim()) return;
     setRan(true);
+    setRanSql(draft);
     write(at, pick, draft, false);
     void ask({
       url: '/api/sql',
       body: { catalogId: catalog, catalogSha256: sha256, sql: draft, bindings, limit },
     });
+    /* The answer opens above the SQL, so on a small screen it would arrive out of sight. */
+    const box = answerBox.current?.getBoundingClientRect();
+    if (box && (box.top < 0 || box.top > innerHeight - 160)) answerBox.current!.scrollIntoView();
   };
   const back = () => {
     setDraft(undefined);
+    noTables();
     if (ran || answer.state === 'waiting') go(at, pick);
   };
   const others = [
@@ -384,7 +481,12 @@ export function Ask({ catalog, sha256, questions, plain, sql: canChange, labels,
         </>
       )}
       <div className="ask-body">
-        <section aria-label="Answer">
+        <section aria-label="Answer" ref={answerBox}>
+          {behind && (
+            <p className="note" role="status" style={{ marginBottom: 16 }}>
+              <b>You have changed the SQL since this answer.</b> Run it to see the new one.
+            </p>
+          )}
           {answer.state === 'waiting' && (
             <p className="ask-says" role="status">
               {question && !question.run
@@ -435,7 +537,7 @@ export function Ask({ catalog, sha256, questions, plain, sql: canChange, labels,
           )}
           {answer.state === 'found' && (
             <Answer
-              key={`${at}|${JSON.stringify(pick)}|${ran}`}
+              key={`${at}|${JSON.stringify(pick)}|${ran ? ranSql : ''}`}
               rows={answer.rows}
               columns={answer.columns}
               more={answer.more}
@@ -497,6 +599,15 @@ export function Ask({ catalog, sha256, questions, plain, sql: canChange, labels,
           </nav>
         )}
       </div>
+      {guidesFor(
+        guides,
+        at,
+        questions.map((item) => item.id),
+      ).map((guide) => (
+        <section key={guide.id} className="section">
+          <GuideNote guide={guide} open={question?.id} />
+        </section>
+      ))}
       <section className="section">
         <div className="head">
           <h2>How this {question && !question.run ? 'can be' : 'was'} worked out</h2>
@@ -536,6 +647,22 @@ export function Ask({ catalog, sha256, questions, plain, sql: canChange, labels,
             ))}
           </div>
         )}
+        {draft !== undefined && (
+          <>
+            <SqlTables
+              catalog={catalog}
+              base={baseTables}
+              main={baseTables.find((table) => table.key === about)?.name}
+              added={added}
+              near={near}
+              sql={draft}
+              busy={adding}
+              onAdd={(alias) => void bring([alias], at, added)}
+              onDrop={(name) => setAdded(added.filter((table) => table.name !== name))}
+            />
+            <p role="alert">{trouble}</p>
+          </>
+        )}
         {sql === undefined ? (
           <p role="status">Opening the SQL</p>
         ) : !sql ? (
@@ -562,7 +689,7 @@ export function Ask({ catalog, sha256, questions, plain, sql: canChange, labels,
                 <button
                   type="button"
                   className="main"
-                  disabled={!draft.trim() || answer.state === 'looking'}
+                  disabled={!draft.trim() || answer.state === 'looking' || adding !== undefined}
                   onClick={runDraft}
                 >
                   Run it

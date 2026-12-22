@@ -76,7 +76,7 @@ const choices = view.versions.length > 1 || view.resources.length > 1;
 
   {cautions.length > 0 && <section class="wrap section"><Caution>
     <h2 style="font-size:var(--size-record);margin-bottom:8px">Before you use it</h2>
-    {cautions.map((item) => <p class="read" style="margin-bottom:8px">{item.says}{item.more && ` ${item.more}`}</p>)}
+    {cautions.map((item) => <p class="read" style="margin-bottom:8px">{item.says}{item.more && ` ${item.more}`}{item.href && <> <a href={item.href}>See what is missing</a></>}</p>)}
     {moreCautions.length > 0 && <details class="more"><summary>{count(moreCautions.length, 'more note')}</summary>{moreCautions.map((item) => <p class="read" style="margin-bottom:8px">{item.says}{item.more && ` ${item.more}`}</p>)}</details>}
   </Caution></section>}
   {judged.length > 0 && <section class="wrap section two" aria-label="Is it right for your work?">{judged.map((part) => <div><h2 style="font-size:1.75rem;margin-bottom:10px">{part.title}</h2>{part.lines.slice(0, 4).map((line) => <p class="read" style="margin-bottom:8px">{line}</p>)}{part.lines.length > 4 && <details class="more"><summary>{part.lines.length - 4} more</summary>{part.lines.slice(4).map((line) => <p class="read" style="margin-bottom:8px">{line}</p>)}</details>}</div>)}</section>}

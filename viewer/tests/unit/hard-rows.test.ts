@@ -5,6 +5,7 @@ import { createInterface } from 'node:readline';
 import test, { after, before } from 'node:test';
 import type { CatalogSnapshot, ReadRequest, ReadResult } from '../../src/domain/types';
 import { createPlatformContainer } from '../../src/server/container';
+import { fillsOf, gapsOf } from '../../src/lib/screens/gaps';
 import type { CatalogServicePort } from '../../src/server/ports';
 
 let server: ChildProcess;
@@ -97,4 +98,29 @@ test('a filter reaches the last of three million rows', async () => {
     [{ $number: '40' }, { $number: '2999999' }],
   );
   assert.equal(found.total, 2);
+});
+
+test('gaps and fill counts a publisher records reach the page', () => {
+  const { catalog } = snapshot;
+  const dataset = catalog.datasets.find((row) => row.alias === 'made-up-blanks')!;
+  const version = catalog.versions!.find((row) => row.dataset === dataset.alias)!;
+  const { own, others } = gapsOf(snapshot, dataset, version);
+  assert.deepEqual(
+    own.map((gap) => [gap.period, gap.matters]),
+    [
+      ['2025', true],
+      ['2024', false],
+      ['Before 2024', false],
+    ],
+  );
+  assert.equal(others.length, 1);
+  assert.deepEqual(
+    fillsOf(snapshot, [], version)!.some.map((fill) => [fill.name, fill.words]),
+    [
+      ['never filled in', 'None'],
+      ['mostly missing amount', '10%'],
+      ['answer', '66.7%'],
+      ['note', '83.3%'],
+    ],
+  );
 });

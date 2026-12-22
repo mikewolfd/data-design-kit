@@ -1,0 +1,75 @@
+/** Looking one value up in a whole table: which columns can be asked, and what a reader's typing stands for. */
+import { isExactNumber } from '../../domain/exact';
+import { parseIsoDateDays, timestampTick } from '../../domain/temporal';
+import type { ExactValue } from '../../domain/types';
+import { jsonInput } from '../display';
+import type { Label } from './read';
+import { blankWords, bytesIn, cell, isGroup, valueText, type Row } from './rows';
+
+export type Kind = 'string' | 'integer' | 'number' | 'boolean' | 'date' | 'timestamp';
+export type Look = { column: string; text: string };
+/** What was typed, as a value to ask for, or why it can't be one. */
+export type Typed = { value: ExactValue } | { wrong: string };
+
+const kinds: Record<string, Kind> = {
+  '': 'string',
+  string: 'string',
+  integer: 'integer',
+  number: 'number',
+  boolean: 'boolean',
+  date: 'date',
+  timestamp: 'timestamp',
+};
+const filled = (value: unknown) => blankWords(value) === undefined && !isGroup(value);
+const firstOf = (rows: Row[], column: string) =>
+  rows.map((row) => cell(row, column)).find((value) => filled(value));
+
+/** The kind of value a column takes. What its rows hold says more than what the catalog calls it. */
+export function kindOf(column: Label, rows: Row[]): Kind | undefined {
+  const value = firstOf(rows, column.name);
+  const said = kinds[column.type];
+  if (bytesIn(value) !== undefined) return undefined;
+  if (typeof value === 'string') return 'string';
+  if (typeof value === 'boolean') return 'boolean';
+  if (isExactNumber(value) || typeof value === 'number')
+    return said === 'integer' ? 'integer' : 'number';
+  return said;
+}
+
+/** Columns whose values can be typed. Lists, groups and bytes can't be. */
+export const typedColumns = (columns: Label[], rows: Row[]): Label[] =>
+  columns.filter((column) => kindOf(column, rows) !== undefined);
+
+/** A real value from the rows in hand, written the way a reader would type it. Short ones are easier to change. */
+export function sampleOf(column: string, rows: Row[]): string {
+  const texts = rows.map((row) => cell(row, column)).filter(filled);
+  const said = texts.map((value) =>
+    typeof value === 'boolean' ? String(value) : valueText(value),
+  );
+  return said.find((text) => text.length <= 40) ?? said.find((text) => text.length <= 400) ?? '';
+}
+
+export function typedValue(kind: Kind, text: string): Typed {
+  if (kind === 'string')
+    return text === '' ? { wrong: 'Type the value to look for.' } : { value: text };
+  const typed = text.trim();
+  if (!typed) return { wrong: 'Type the value to look for.' };
+  if (kind === 'date')
+    return parseIsoDateDays(typed) === undefined
+      ? { wrong: 'Write the date as year, month and day, such as 2026-03-09.' }
+      : { value: typed };
+  if (kind === 'timestamp')
+    return timestampTick(typed, 'ns')
+      ? { value: typed }
+      : { wrong: 'Write the date and time in full, such as 2026-03-09 17:00:00.' };
+  try {
+    return { value: jsonInput(typed, kind) };
+  } catch {
+    return {
+      wrong:
+        kind === 'boolean'
+          ? 'Choose yes or no.'
+          : `This column holds ${kind === 'integer' ? 'whole numbers' : 'numbers'}. Type only the digits, such as ${kind === 'integer' ? '1200' : '1200.5'}.`,
+    };
+  }
+}

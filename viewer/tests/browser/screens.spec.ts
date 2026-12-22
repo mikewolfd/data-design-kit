@@ -546,3 +546,122 @@ test('a link whose values did not arrive is said to be unchecked, not absent', a
   await expect(page.getByText('We couldn’t check')).toBeVisible();
   await expect(page.getByText('No stated link leads on')).toHaveCount(0);
 });
+
+test('a typed value is looked up in the whole table, and the address keeps it', async ({
+  page,
+}) => {
+  const asked: Record<string, any>[] = [];
+  await largeTable(page, asked);
+  await page.goto(`/table?${observations}`);
+  const find = page.getByRole('form', { name: 'Look up one value' });
+  await find.getByRole('combobox', { name: 'Find rows where' }).selectOption({ label: 'State' });
+  await expect(find.getByRole('textbox')).not.toHaveValue('');
+  await find.getByRole('textbox').fill('');
+  await find.getByRole('button', { name: 'Find these rows' }).click();
+  await expect(find.getByRole('alert')).toHaveText('Type the value to look for.');
+  await find.getByRole('textbox').fill('Open');
+  await find.getByRole('button', { name: 'Find these rows' }).click();
+  await expect(page.getByText('Where State is exactly “Open”')).toBeVisible();
+  expect(asked.at(-1)!.filters).toEqual([{ column: 'state', op: 'eq', value: 'Open' }]);
+  await expect(page).toHaveURL(/find=state&is=Open/);
+  await page.reload();
+  await expect(page.getByText('Where State is exactly “Open”')).toBeVisible();
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+  await expect(page.getByText('Showing the first 100 rows')).toBeVisible();
+  await expect(page).not.toHaveURL(/find=/);
+});
+
+test('no match, not finished and not possible are three different answers', async ({ page }) => {
+  let reply: Record<string, unknown> = {};
+  await answers(page, (body) =>
+    body.filters ? reply : { continuation: 'more', hasMore: true, nextCursor: 'next' },
+  );
+  const look = async (next: Record<string, unknown>) => {
+    reply = next;
+    await page.goto(`/table?${observations}&find=state&is=Nowhere`);
+  };
+  const none = page.getByText('No row in the whole table matches');
+  await look({ rows: [], returned: 0, total: 0, continuation: 'complete' });
+  await expect(none).toBeVisible();
+  await expect(page.getByText('Capital letters and spaces count')).toBeVisible();
+  await look({ rows: [], returned: 0, continuation: 'unknown' });
+  await expect(page.getByText('We couldn’t finish looking through the table')).toBeVisible();
+  await expect(none).toHaveCount(0);
+  await look({ status: 'refused', reason: 'No filters here.', rows: [], returned: 0 });
+  await expect(page.getByText('This catalog can’t look that up')).toBeVisible();
+  await expect(none).toHaveCount(0);
+});
+
+test('a reader’s SQL can use another table, and an old answer says it is old', async ({ page }) => {
+  const asked: Record<string, any>[] = [];
+  /* The example catalog takes no SQL, so the page is told that it does and the answer is stood in for. */
+  await page.route('**/ask?**', async (route) => {
+    const response = await route.fetch();
+    const body = (await response.text()).replace(
+      '&quot;sql&quot;:[0,false]',
+      '&quot;sql&quot;:[0,true]',
+    );
+    await route.fulfill({ response, body });
+  });
+  await page.route('**/api/sql', async (route) => {
+    asked.push(route.request().postDataJSON());
+    await route.fulfill({
+      json: {
+        status: 'ok',
+        transport: 'ddk-exact-json-v1',
+        columns: ['name'],
+        rows: [{ name: 'Alder Creek' }],
+        returned: 1,
+        total: 1,
+      },
+    });
+  });
+  await page.goto(`/ask?${observations}&with.minimum_concentration=0.5`);
+  const answer = page.getByRole('region', { name: 'Answer', exact: true });
+  await expect(answer).toContainText(/\d+ rows?/);
+  await page.getByRole('button', { name: 'Change the SQL' }).click();
+  await page.getByRole('button', { name: 'Add a table' }).click();
+  await page.getByRole('searchbox', { name: 'Find a table in this catalog' }).fill('station');
+  await page.getByRole('button', { name: /^Add .*station/i }).click();
+  await expect(page.getByRole('button', { name: 'Add a table' })).toHaveCount(0);
+  await expect(
+    page.getByText('JOIN stations ON records.station_code = stations.code'),
+  ).toBeVisible();
+  await expect(page.getByRole('searchbox', { name: 'Find a table in this catalog' })).toHaveCount(
+    0,
+  );
+  await expect(answer).not.toContainText('You have changed the SQL');
+  await page.getByRole('textbox', { name: 'Your SQL' }).fill('SELECT name FROM stations');
+  await expect(answer).toContainText('You have changed the SQL since this answer');
+  await page.getByRole('button', { name: 'Run it' }).click();
+  await expect(answer).toContainText('Alder Creek');
+  await expect(answer).not.toContainText('You have changed the SQL');
+  expect(Object.keys(asked[0]!.bindings)).toEqual(['records', 'stations']);
+  await expect(page).toHaveURL(/table=stations/);
+  await page.reload();
+  await expect(answer).toContainText('This link came with its own SQL');
+  await expect(page.getByRole('button', { name: /^Take out/ })).toBeVisible();
+  expect(asked).toHaveLength(1);
+});
+
+test('what the publisher wrote sits below the answer, with its author and date', async ({
+  page,
+}) => {
+  await page.goto(`/ask?${observations}&with.minimum_concentration=0.5`);
+  const note = page.getByRole('article');
+  await expect(note.getByRole('heading')).toHaveText(
+    'How can I connect example measurements to station names?',
+  );
+  await expect(note).toContainText(
+    'Written by DDK viewer example publisher. Last reviewed November 7, 2026.',
+  );
+  await note.getByRole('link', { name: 'Understand station names' }).click();
+  await expect(page).toHaveURL(/\/dataset\?.*dataset=stations/);
+  await page.goto('/ask?catalog=grants');
+  await expect(page.getByRole('article')).toContainText('How can I find the program');
+});
+
+test('nothing recorded as missing is not said to be complete', async ({ page }) => {
+  await page.goto(`/sources?${observations}`);
+  await expect(page.getByText('That is not proof that nothing is missing.')).toBeVisible();
+});

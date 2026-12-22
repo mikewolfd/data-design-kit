@@ -61,14 +61,14 @@ Each thing has one parent and one home. Everything else links to that home.
 | `/ask` | What do the rows add up to, and which questions did the publisher write? |
 | `/follow` | What does this one row lead to? |
 | `/changes` | How does this differ from an earlier one? |
-| `/sources` | Where did it come from, and was it checked? |
+| `/sources` | Where did it come from, was it checked, and what is known to be missing? |
 | `/workbench`, `/datamap`, `/ontology` | Expert questions about queries, history, structure and concepts |
 
 ## Addresses
 
 | ID | Rule |
 | --- | --- |
-| I14 | What a reader is looking at must be in the address, so that a shared link opens the same thing. Use `catalog`, `dataset`, `version`, `resource`, `release` and `snapshot`, spelled the same on every page. A question (`q`, `with.…`) and a followed row (`row`, `then`) are in it too. |
+| I14 | What a reader is looking at must be in the address, so that a shared link opens the same thing. Use `catalog`, `dataset`, `version`, `resource`, `release` and `snapshot`, spelled the same on every page. A question (`q`, `with.…`, and `sql` with each added `table`), a value looked up in a table (`find`, `is`) and a followed row (`row`, `then`) are in it too. |
 | I15 | A link to a version that is gone must say so. Never show a different version silently. |
 | I16 | A published address must keep working. When a page moves, redirect the old address and keep its choices. |
 

@@ -4,6 +4,7 @@ import { request } from '../../lib/client';
 import {
   columnsIn,
   endOf,
+  isRefused,
   isTooLarge,
   openRows,
   reopenRows,
@@ -27,7 +28,8 @@ export type Loaded = {
   /** The order the reader says these rows are in. */
   order?: ReadResult['rowOrder'];
 };
-type Failure = 'large' | 'other';
+/** `refused` means the reader turned the question down, so it looked at nothing. */
+type Failure = 'large' | 'refused' | 'other';
 export type RowsState = { loaded?: Loaded; busy: boolean; failed?: Failure };
 
 /** Rows from one table, a page at a time. Only the answer to the newest question is ever shown. */
@@ -84,7 +86,7 @@ export function useRows(read: ReadRequest, table: Table) {
         if (!signal.aborted)
           setState({
             busy: false,
-            failed: isTooLarge(error) ? 'large' : 'other',
+            failed: isTooLarge(error) ? 'large' : isRefused(error) ? 'refused' : 'other',
             ...(onto ? { loaded: onto } : {}),
           });
       }

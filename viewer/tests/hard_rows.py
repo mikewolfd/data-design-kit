@@ -187,6 +187,39 @@ def made_up(rows: int) -> dict[str, tuple[str, str, pa.Table]]:
     }
 
 
+def missing_records() -> dict:
+    """What a publisher would write down about gaps. Each count was worked out by hand from `blanks`."""
+    seen = {"observationTime": "2026-12-03T00:00:00Z"}
+
+    def gap(alias: str, period: str, reason: str, expected: int | None, observed: int, **more: object) -> dict:
+        return {"sourceId": f"{NS}:source:{alias}", "editionOrPeriod": period, "reason": reason, "units": "records",
+                "expectedCount": expected, "observedCount": observed, "expectationSource": "Made-up list of what should be here",
+                "scope": {"dataset": alias}, "isValidEmpty": False, "isDenominatorUnknown": False, **seen, **more}
+
+    def filled(name: str, placed: int, **why: int) -> dict:
+        return {"fieldName": name, "totalRows": 60, "placedRows": placed, "unplacedRows": 60 - placed, **why}
+
+    fields = [
+        filled("id", 60), filled("note", 50, nullValueCount=5, emptyTextCount=5),
+        filled("never filled in", 0, nullValueCount=60), filled("always the same", 60),
+        filled("mostly missing amount", 6, nullValueCount=54), filled("answer", 40, nullValueCount=20),
+    ]
+    return {
+        "urn:ddk:source-gaps": [
+            gap("made-up-blanks", "2025", "incomplete_acquisition", 100, 60),
+            gap("made-up-blanks", "2024", "valid_empty", 0, 0, isValidEmpty=True),
+            gap("made-up-blanks", "Before 2024", "not_selected", None, 0, isDenominatorUnknown=True),
+            gap("made-up-many-rows", "2024", "not_requested", 12, 0),
+        ],
+        "urn:ddk:availability": {
+            f"{NS}:version:made-up-blanks": {
+                "sourceVersion": f"{NS}:version:made-up-blanks", "totalRows": 60, **seen,
+                "fieldAvailability": {field["fieldName"]: field for field in fields},
+            },
+        },
+    }
+
+
 def declared(name: str, kind: pa.DataType) -> dict:
     out = {"name": name, "physicalType": str(kind)}
     if pa.types.is_list(kind):
@@ -274,6 +307,9 @@ def build(root: Path, base: str, rows: int) -> str:
     damaged = root / "data/made-up-damaged-file.parquet"
     damaged.write_bytes(damaged.read_bytes()[:-40])
 
+    records = missing_records()
+    project["extensions"].update(records)
+    policy["projectExtensions"][0]["extensions"] += records
     (source / "project.ddk.json").write_text(json.dumps(project))
     metadata = source / "metadata.json"
     metadata.write_text(json.dumps({"illustrative": True, "versions": versions, "representations": representations}))

@@ -57,9 +57,9 @@ The bundled `spicy-regs` and `congress` entries are captured metadata from Novem
 Nine pages are for everyone: the front page, search (`/find`), a dataset (`/dataset`), its rows (`/table`), questions and their answers (`/ask`), one row and what it leads to (`/follow`), what a dataset connects to (`/connections`), how it changed (`/changes`) and where it came from (`/sources`). Every word and picture on them comes from the catalog or from rows it can open. The older expert tools are still at `/workbench`, `/datamap` and `/ontology`. Links made before these pages existed, such as `/?catalog=…&tab=Data`, still open the right one.
 
 - **Find data.** Search titles, descriptions and identifiers, browse collections and fields, and filter to datasets with records you can open.
-- **Read records.** Pick an exact version, page and filter its rows, inspect nested values and export a page with its request.
+- **Read records.** Pick an exact version, page and filter its rows, look one value up across the whole table, inspect nested values and export a page with its request.
 - **Follow links.** Move between related records in one catalog or across several.
-- **Run queries.** Run a catalog's recipes, or write SQL in Query lab when a DocSpec executable is connected. Public viewers must [turn custom SQL on](docs/adapters.md#local-sql-and-originals).
+- **Run queries.** Run a catalog's recipes, or write SQL across any of its tables when a DocSpec executable is connected. Public viewers must [turn custom SQL on](docs/adapters.md#local-sql-and-originals).
 - **Check the evidence.** See checks, sources, runs, releases and publisher selections. `unknown` and `not_run` are shown as they are, never as passes.
 - **Compare versions.** See what a recorded change affects, and share a link to an exact catalog copy, dataset and version.
 - **Use it from an AI client.** The `/api/mcp` endpoint offers the same catalogs and record links.

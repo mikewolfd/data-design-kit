@@ -6,6 +6,7 @@ import {
 } from '../lib/screens/dataset-view';
 import type { CatalogDataset } from '../domain/types';
 import { plainQuestions, questionsOf } from '../lib/screens/ask';
+import { guidesOf } from '../lib/screens/guides';
 import { screenHref } from '../lib/screens/links';
 import { choicesOf } from './changes';
 import { openCatalog, type Opened, type Trouble } from './screens';
@@ -47,7 +48,9 @@ export async function placesOf(page: DatasetPage): Promise<[string, string][]> {
   const { view, snapshot } = page;
   const { place } = view;
   const asks =
-    questionsOf(snapshot, place.dataset).length > 0 || plainQuestions(snapshot, view) !== undefined;
+    questionsOf(snapshot, place.dataset).length > 0 ||
+    plainQuestions(snapshot, view) !== undefined ||
+    guidesOf(snapshot, place.dataset).length > 0;
   const changes = (await choicesOf(page)).choices.length > 0;
   const places: [string, string][] = [['About', screenHref('dataset', place)]];
   if (view.read) places.push(['Rows', screenHref('table', place)]);

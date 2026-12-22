@@ -38,6 +38,8 @@ Before delivering a regenerated catalog, compare the new artifact with its sourc
 
 Additional guidance uses the versioned `urn:ddk:publisher:discovery` extension in the publisher's project metadata, copied through the standard DDK assembly and disclosure route. The viewer validates its exact dataset definitions, versions, resource and recipe targets. It refuses unsupported or malformed guidance visibly while preserving the base catalog. See [the profile](publisher-extension.md) for the supported shape and bounds.
 
+On the public pages a guide appears on `/ask`, under the answer to a question about the data it leads to, and in the list of every question. When it links to a recipe, its question opens that answer.
+
 Every maintained guide should name an author, review date, evidence and a `reviewTrigger`. Review it when a referenced definition, relationship, version, resource, or access capability changes. Regenerate the publisher artifacts and verify every destination after review. A valid link does not establish that guidance still answers a visitor's question; participant evidence is a separate acceptance step.
 
 Prepared value-count views declare a question and one disclosed scalar field in publisher metadata. The viewer counts the actual returned page and preserves exact values, missing and null distinctions, exclusions, version identity and filter context. These counts do not establish source completeness, a time range for the returned records, or statistical representativeness. The synthetic Watershed example demonstrates this capability; it is not a chart of real environmental conditions.
