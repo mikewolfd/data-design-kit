@@ -41,15 +41,15 @@ The [specification](../specification.md) says what DDK must do, and [AGENTS.md](
 
 | ID | Rule | Checked by |
 | --- | --- | --- |
-| C20 | `src/domain` must import only from `src/domain`. | Review |
-| C21 | Code that runs in the browser must not import `src/server` or a `node:` module. That covers `.ts` and `.tsx` files in `components`, `features`, `lib` and `domain`. An `.astro` file renders on the server, so it may. | `npm run build`, review |
-| C22 | Every route under `src/pages/api` must use `withApi` and get its services from the request container. | Review |
-| C23 | Report failures with `fail(code, message, status)`, using a `snake_case` code. | Tests, review |
-| C24 | Take sizes and times from `LIMITS` in `src/server/shared.ts`. Do not write a second copy of a limit. | Review |
+| C20 | `src/domain` must import only from `src/domain`. | `viewer/tests/unit/code-standard.test.ts` |
+| C21 | Code that runs in the browser must not import `src/server` or a `node:` module. That covers `.ts` and `.tsx` files in `components`, `features`, `lib` and `domain`. An `.astro` file renders on the server, so it may. | `viewer/tests/unit/code-standard.test.ts`, `npm run build` |
+| C22 | Every route under `src/pages/api` must use `withApi` and get its services from the request container. | `viewer/tests/unit/code-standard.test.ts` |
+| C23 | Report failures with `fail(code, message, status)`, using a `snake_case` code. | `viewer/tests/unit/code-standard.test.ts` |
+| C24 | Take sizes and times from `LIMITS` in `src/server/shared.ts`. Do not write a second copy of a limit. | `viewer/tests/unit/code-standard.test.ts` finds unnamed deadlines; review for sizes |
 | C25 | A server feature must work in both the Cloudflare and Node builds, or say plainly that it is not available. | `npm run build`, `npm run build:node` |
-| C26 | Keep TypeScript strict. No `@ts-ignore` or `@ts-expect-error`. **New:** no new `any`; use `unknown` and check it. | `npm run check` for strictness, review for the rest |
+| C26 | Keep TypeScript strict. No `@ts-ignore` or `@ts-expect-error`. **New:** no new `any`; use `unknown` and check it. | `npm run check` for strictness, `viewer/tests/unit/code-standard.test.ts` for silenced errors, review for `any` |
 | C27 | **New.** Format new files with the viewer's Prettier settings. | Review |
-| C28 | Screens must follow the [style guide](../../viewer/docs/style-guide.md). Use its theme values, not new colors. | Review, `npm run guide:test` for the guide itself |
+| C28 | Screens must follow the [style guide](../../viewer/docs/style-guide.md). Use its theme values, not new colors. | `viewer/tests/unit/code-standard.test.ts` finds new colors, `npm run guide:test` checks the guide itself, review for the rest |
 
 ## Tests
 
@@ -60,7 +60,7 @@ The [specification](../specification.md) says what DDK must do, and [AGENTS.md](
 | C31 | A test for a refusal must check the error code and the decision, not only that something failed. | Review |
 | C32 | A new or changed requirement must have a conformance case and evidence in `conformance/`. | `tests/core/test_conformance.py` |
 | C33 | A new screen must be tested with the [hard cases](../../examples/hard-cases/README.md), in light and dark, on a wide and a narrow screen, and with automated accessibility checks. | `npm run test:browser` once the test is written |
-| C34 | Do not skip or loosen a test to make it pass. A test that needs something missing must report itself as skipped, with the reason. | `tests/test_code_standard.py` finds a missing reason in Python; review for the rest |
+| C34 | Do not skip or loosen a test to make it pass. A test that needs something missing must report itself as skipped, with the reason. | `tests/test_code_standard.py` and `viewer/tests/unit/code-standard.test.ts` find a missing reason; review for the rest |
 
 ## Making a change
 

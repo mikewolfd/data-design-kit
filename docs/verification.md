@@ -2,6 +2,18 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 22, 2026 viewer code standard checks
+
+Adds `viewer/tests/unit/code-standard.test.ts` for rules C20 to C24, C26, C28 and C34 of the [code standard](standards/code.md), and changes the code that broke C23, C24 and C34. Node 22 on Linux, without a DocSpec program.
+
+| Check | Result |
+| --- | --- |
+| `code-standard.test.ts` | 9 passed |
+| `npm run check` | 0 errors |
+| Viewer unit tests | 500 passed, 8 skipped, 77 failed. The code before the change failed all 77 in the same environment, which has no DocSpec program |
+| The same rules on [pull request 48](https://github.com/mikewolfd/data-design-kit/pull/48) at `0f4a2aa` | Its new files break none of them |
+| `npm run build`, `npm run build:node`, browser tests | `not_run` here; continuous integration runs them |
+
 ## December 22, 2026 Python code standard checks
 
 Based on `4fe4ae9`. Adds `tests/test_code_standard.py` for rules C7, C11 to C13, C15 to C17 and C34 of the [code standard](standards/code.md), and changes the code that broke them. Python 3.13 on Linux, without a DocSpec program.
