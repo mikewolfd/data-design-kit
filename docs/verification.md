@@ -2,6 +2,80 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 22, 2026 error code families
+
+Adds eight families that the code already uses to DDK-RESULT-005: `ACTION`, `AVAILABILITY`, `CLI`, `DOCSPEC`, `GAP`, `QUALITY`, `SQL` and `TEST`. No code changed. Python 3.13 on Linux.
+
+| Check | Result |
+| --- | --- |
+| `tests/test_diagnostic_families.py` | Passed; failed against the old text, naming the same eight families |
+| `tests/core/test_conformance.py` | Passed |
+| Whole suites | `not_run` here; continuous integration runs them |
+
+## December 22, 2026 example catalogs and the data standard
+
+Adds `tests/test_data_standard.py` for ten rules of the [data standard](standards/data.md) and fills the gaps it found in the commerce, layered and nested examples. The hard cases are unchanged. Python 3.13 on Linux, without a DocSpec program.
+
+| Check | Result |
+| --- | --- |
+| `tests/test_data_standard.py` | 41 passed |
+| Whole Python suite | The same 71 tests fail or cannot start as before the change, because no DocSpec program is present; no other failure |
+| Tests that run DocSpec, and viewer tests | `not_run` here; continuous integration runs them |
+
+## December 22, 2026 viewer code standard checks
+
+Adds `viewer/tests/unit/code-standard.test.ts` for rules C20 to C24, C26, C28 and C34 of the [code standard](standards/code.md), and changes the code that broke C23, C24 and C34. Node 22 on Linux, without a DocSpec program.
+
+| Check | Result |
+| --- | --- |
+| `code-standard.test.ts` | 9 passed |
+| `npm run check` | 0 errors |
+| Viewer unit tests | 500 passed, 8 skipped, 77 failed. The code before the change failed all 77 in the same environment, which has no DocSpec program |
+| The same rules on [pull request 48](https://github.com/mikewolfd/data-design-kit/pull/48) at `0f4a2aa` | Its new files break none of them |
+| `npm run build`, `npm run build:node`, browser tests | `not_run` here; continuous integration runs them |
+
+## December 22, 2026 Python code standard checks
+
+Based on `4fe4ae9`. Adds `tests/test_code_standard.py` for rules C7, C11 to C13, C15 to C17 and C34 of the [code standard](standards/code.md), and changes the code that broke them. Python 3.13 on Linux, without a DocSpec program.
+
+| Check | Result |
+| --- | --- |
+| `tests/test_code_standard.py` | Passed; C12, C13, C15 and C16 failed before the fixes, and C7 found one private path in a test |
+| `tests/test_bounded_processes.py`: a worker that stops answering, answers over the limit, and four inspection failures | Passed |
+| Whole Python suite before and after the change | The same 71 tests fail or cannot start because no DocSpec program is present; no other failure |
+| Tests that run DocSpec | `not_run` here; continuous integration runs them |
+| Viewer tests | `not_run`; no viewer code changed |
+
+Private paths remain in `conformance/` and `viewer/fixtures/applications/`. Those files are captured records, many pinned by digest, so the check leaves them out.
+
+## December 22, 2026 code, data and information architecture standards
+
+Based on `fa42663`. Adds three [standards](README.md#standards) and links to them. No code, test, schema, requirement or conformance case changed.
+
+| Check | Result |
+| --- | --- |
+| Relative links and anchors in the changed pages, and every repository path the standards name | Passed |
+| `ddk check` on the commerce and layered examples | Passed |
+| `ddk check` on the nested and hard-case examples | Incomplete: no adapter was chosen |
+| Altered copies of the layered example: underscore in an alias, original with a `rule` origin, relationship without a meaning, relationship to a missing column | Refused, as the data standard says |
+| Relationship to a column that is not a key | Refused by `ddk catalog` |
+| Model origin with no review | `ddk check` passed; `ddk catalog` passed with a `CATALOG-ORIGIN-METHOD` note |
+| The policy shown in the data standard, in the root project | Passed on the clean example; refused a row count in prose and the status `live` |
+| The same two rules in the sibling `governance` project, without `artifacts` | Passed on both altered copies, so they examined nothing there |
+| `tests/core/test_conformance.py`, which includes requirement traceability | 37 passed |
+| Rest of the Python suite, viewer and style guide tests | `not_run` |
+
+Measured in the existing code, as the starting point for the new rules:
+
+| Measure | Count |
+| --- | --- |
+| `ruff --isolated --select E9,F` on `src` | 27 findings: 26 unused imports and 1 empty f-string |
+| Python functions with a return annotation | 378 of 1,456; 163 of 656 public functions |
+| Viewer `src` TypeScript files that Prettier would change | 78 of 138 |
+| Viewer `src` lines that use `any` | 171, of which 133 are in `src/server` |
+
+Rules about the new viewer pages were read against [pull request 48](https://github.com/mikewolfd/data-design-kit/pull/48) at `0f4a2aa`, which had not merged.
+
 ## December 22, 2026 public SQL opt-in
 
 A viewer on the Node server in `public` mode accepted custom SQL whenever a DocSpec owner was attached. It now needs `enablePublicSql` in the owner file. Local mode and the Cloudflare build are unchanged.

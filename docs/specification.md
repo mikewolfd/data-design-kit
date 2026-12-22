@@ -510,7 +510,7 @@ Executed passed or failed checks MUST attach at least one `evidenceRecords` entr
 <a id="DDK-RESULT-005"></a>
 ### DDK-RESULT-005 — Initial diagnostic families
 
-A checker MUST classify initial diagnostic codes in these families: `DOC` for syntax and versions; `REF` for references and imports; `CALL` for interfaces and arguments; `DATA` for compatibility; `GRAPH` for step relationships; `POLICY` for project rules; `IMPACT` for changes; `LOCK` for inventory mismatches; `ADAPTER` for capabilities; `EXEC` for execution evidence, and `CATALOG` for product, relationship, version, discovery, and lineage diagnostics. Codes MUST NOT be reused with a different meaning within specification version 0.1. The conformance suite records the precise codes required for its cases.
+A checker MUST classify initial diagnostic codes in these families: `DOC` for syntax and versions; `REF` for references and imports; `CALL` for interfaces and arguments; `DATA` for compatibility; `GRAPH` for step relationships; `POLICY` for project rules; `IMPACT` for changes; `LOCK` for inventory mismatches; `ADAPTER` for capabilities; `EXEC` for execution evidence; `CATALOG` for product, relationship, version, discovery, and lineage diagnostics; `CLI` for command usage and unexpected command failures; `QUALITY` for quality check runs; `DOCSPEC` for DocSpec input, schema, and job evidence; `ACTION` for actions offered on a row; `GAP` for source coverage gaps; `AVAILABILITY` for availability counts; `SQL` for query building inputs, and `TEST` for the conformance workflow. Codes MUST NOT be reused with a different meaning within specification version 0.1. The conformance suite records the precise codes required for its cases.
 
 ### 13.1 Illustrative diagnostics (informative)
 

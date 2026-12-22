@@ -29,7 +29,7 @@ import {
   type RemoteReadTelemetry,
 } from './hyparquet-shards';
 import { INITIAL_HEADER_PROBE, ParquetWindowBudget, reader, readParquetWindow, singlePageRange, walkPages } from './parquet-window';
-import { LIMITS, ViewerError } from './shared';
+import { LIMITS, fail } from './shared';
 
 // A Worker has 128 MB for every request it is serving. Plan up to this many row groups together,
 // since finding pages needs little memory. Then hold the pages of few groups at once. One group is
@@ -298,7 +298,7 @@ export async function readRowsAt(
         continue;
       }
       if (!pages.length) {
-        throw new ViewerError('remote_incomplete', 'Parquet column chunk has no page locations for requested rows.', 409);
+        fail('remote_incomplete', 'Parquet column chunk has no page locations for requested rows.', 409);
       }
       let page = 0;
       let added = -1;
@@ -432,10 +432,10 @@ export async function readRowsAt(
       cut ||= !read;
       pending = dropRows(pending, read);
     }
-    if (canceled()) throw new ViewerError('read_interrupted', 'Remote read aborted by caller.', 408);
+    if (canceled()) fail('read_interrupted', 'Remote read aborted by caller.', 408);
     // One match so far is not an answer while candidates remain unread; two verified rows settle ambiguity.
     if (options.pointLookup && cut && (rows.length < 2 || (matched ?? found) < 2))
-      throw new ViewerError('remote_budget', 'The lookup stopped before it could rule out a second match.', 409);
+      fail('remote_budget', 'The lookup stopped before it could rule out a second match.', 409);
   } catch (error) {
     if (error instanceof WrongPositions) return undefined;
     const failed = unfinishedRead(error, [...(outputColumns ?? [])], telemetry);

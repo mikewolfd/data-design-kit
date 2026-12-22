@@ -29,7 +29,7 @@ import { body, json, withApi } from '../../server/http';
 import type { CatalogServicePort, SearchEnginePort, SereneDbSearchRequestInput } from '../../server/ports';
 import { MAX_FEDERATED_COLLECTIONS } from '../../server/serenedb-policy';
 import {
-  ViewerError,
+  fail,
   isHttpErrorLike,
   loadCrossStackOntologyData,
   LIMITS,
@@ -222,7 +222,7 @@ async function resolveCatalogSnapshot(
   try {
     const snap = await deps.store.snapshot(rawCatalogId, deps.signal);
     if (snap?.catalog && snap.id !== rawCatalogId && snap.catalog.id !== rawCatalogId)
-      throw new ViewerError('unknown_catalog', `Unknown catalog ${rawCatalogId}`, 404);
+      fail('unknown_catalog', `Unknown catalog ${rawCatalogId}`, 404);
     return {
       catalogId: snap?.id ?? rawCatalogId,
       snapshot: snap?.catalog ? snap : undefined,
@@ -276,13 +276,13 @@ async function resolveCatalogSnapshot(
           }
         }
         if (prioritizedUnhinted.length > cold.length)
-          throw new ViewerError('catalog_lookup_incomplete', 'Canonical catalog lookup exceeded its probe budget.', 503);
+          fail('catalog_lookup_incomplete', 'Canonical catalog lookup exceeded its probe budget.', 503);
         if (failedProbe)
-          throw new ViewerError('catalog_lookup_incomplete', 'A catalog snapshot could not be checked during canonical lookup.', 503);
+          fail('catalog_lookup_incomplete', 'A catalog snapshot could not be checked during canonical lookup.', 503);
       } catch (error) {
         deps.signal?.throwIfAborted();
         if (!timeout.aborted) throw error;
-        throw new ViewerError('catalog_lookup_incomplete', 'Canonical catalog lookup exceeded its time budget.', 503);
+        fail('catalog_lookup_incomplete', 'Canonical catalog lookup exceeded its time budget.', 503);
       }
     }
     throw err;
@@ -295,7 +295,7 @@ async function resolveReadArguments(
 ): Promise<Parameters<CatalogAccess['read']>[0]> {
   const rawCatalogId = typeof args.catalogId === 'string' ? args.catalogId : '';
   if (!rawCatalogId) {
-    throw new ViewerError('invalid_request', 'catalog_read requires catalogId.', 400);
+    fail('invalid_request', 'catalog_read requires catalogId.', 400);
   }
   const datasetRef =
     typeof args.dataset === 'string' && args.dataset.trim()
@@ -304,7 +304,7 @@ async function resolveReadArguments(
         ? args.datasetId.trim()
         : '';
   if (!datasetRef) {
-    throw new ViewerError(
+    fail(
       'invalid_request',
       'catalog_read requires dataset (alias) or datasetId.',
       400,
@@ -438,7 +438,7 @@ async function resolveQueryArguments(
 > {
   const rawCatalogId = typeof args.catalogId === 'string' ? args.catalogId : '';
   if (!rawCatalogId) {
-    throw new ViewerError('invalid_request', 'catalog_query requires catalogId.', 400);
+    fail('invalid_request', 'catalog_query requires catalogId.', 400);
   }
   const rawSql = typeof args.sql === 'string' ? args.sql : undefined;
   const rawRecipeRef =
@@ -449,7 +449,7 @@ async function resolveQueryArguments(
         : undefined;
 
   if (rawSql === undefined && rawRecipeRef === undefined) {
-    throw new ViewerError(
+    fail(
       'invalid_request',
       'catalog_query requires either sql or recipeId.',
       400,
@@ -919,7 +919,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           if (datasetFilter) {
             const matched = findDatasetByAliasOrId(snapshot, datasetFilter);
             if (!matched || isWithheldDataset(matched)) {
-              throw new ViewerError('not_found', `Dataset '${datasetFilter}' was not found in catalog '${snapshot.id}'.`, 404);
+              fail('not_found', `Dataset '${datasetFilter}' was not found in catalog '${snapshot.id}'.`, 404);
             }
             selectedDatasets = [matched];
           } else if (queryFilter) {
@@ -1093,7 +1093,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         }
       } else if (toolName === 'catalog_row_action') {
         if (!deps.access.rowAction) {
-          throw new ViewerError(
+          fail(
             'action_unavailable',
             'This server does not have rowAction support configured.',
             501,
@@ -1103,14 +1103,14 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         toolOutput = await deps.access.rowAction(actionReq);
       } else if (toolName === 'catalog_ontology') {
         if (args.concept !== undefined && (typeof args.concept !== 'string' || args.concept.length > 2048)) {
-          throw new ViewerError(
+          fail(
             'invalid_request',
             "catalog_ontology 'concept' must be a string of at most 2048 characters.",
             400,
           );
         }
         if (args.catalogId !== undefined && (typeof args.catalogId !== 'string' || args.catalogId.length > 2048)) {
-          throw new ViewerError(
+          fail(
             'invalid_request',
             "catalog_ontology 'catalogId' must be a string of at most 2048 characters.",
             400,
@@ -1121,21 +1121,21 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           args.kind !== 'identifier' &&
           args.kind !== 'attribute'
         ) {
-          throw new ViewerError(
+          fail(
             'invalid_request',
             "catalog_ontology 'kind' must be 'identifier' or 'attribute'.",
             400,
           );
         }
         if (args.sharedOnly !== undefined && typeof args.sharedOnly !== 'boolean') {
-          throw new ViewerError(
+          fail(
             'invalid_request',
             "catalog_ontology 'sharedOnly' must be a boolean.",
             400,
           );
         }
         if (args.view !== undefined && args.view !== 'index') {
-          throw new ViewerError(
+          fail(
             'invalid_request',
             "catalog_ontology 'view' must be 'index'.",
             400,
@@ -1151,7 +1151,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               (u) => typeof u === 'string' && u.trim().length > 0 && u.trim().length <= 2048,
             )
           ) {
-            throw new ViewerError(
+            fail(
               'invalid_request',
               "catalog_ontology 'concepts' must be an array of 1 to 64 non-empty concept URIs (<= 2048 chars each).",
               400,
@@ -1196,7 +1196,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         const link = deps.requestUrl ? new URL(path, deps.requestUrl).href : path;
         response.content[0]!.text = `Full ontology in structuredContent. Text clients can use:\n${link}`;
         if (utf8ByteLength(JSON.stringify(response)) > LIMITS.resultBytes) {
-          throw new ViewerError(
+          fail(
             'result_budget',
             'The ontology response exceeds the MCP result byte budget. Pass view: "index" or narrow with concepts: [...], catalogId, or concept.',
             413,
@@ -1205,7 +1205,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         return resultBudget(response);
       } else if (toolName === 'catalog_search') {
         if (!deps.searchEngine?.isConfigured()) {
-          throw new ViewerError(
+          fail(
             'search_unavailable',
             'SereneDB search is not configured on this instance.',
             503,
@@ -1214,14 +1214,14 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         const hasCatalogId = args.catalogId !== undefined;
         const hasCatalogIds = args.catalogIds !== undefined;
         if (hasCatalogId && hasCatalogIds) {
-          throw new ViewerError(
+          fail(
             'invalid_search_request',
             'Specify either catalogId or catalogIds, not both.',
             400,
           );
         }
         if (!hasCatalogId && !hasCatalogIds) {
-          throw new ViewerError(
+          fail(
             'invalid_search_request',
             'catalog_search requires either catalogId or catalogIds.',
             400,
@@ -1229,7 +1229,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         }
         if (hasCatalogIds) {
           if (!deps.searchEngine.searchAll) {
-            throw new ViewerError('search_error', 'Cross-catalog search is unavailable on this engine.', 501);
+            fail('search_error', 'Cross-catalog search is unavailable on this engine.', 501);
           }
           const rawIds = args.catalogIds;
           const snapshots: CatalogSnapshot[] = [];
@@ -1265,7 +1265,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               }
             }
             if (snapshots.length === 0) {
-              throw new ViewerError(
+              fail(
                 entries.length > 0 ? 'catalog_unavailable' : 'search_not_indexed',
                 entries.length > 0
                   ? 'No registered catalogs could be loaded for cross-catalog search.'
@@ -1278,7 +1278,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
             const seen = new Set<string>();
             for (const item of rawIds) {
               if (typeof item !== 'string' || !item.trim()) {
-                throw new ViewerError(
+                fail(
                   'invalid_search_request',
                   'Each entry in catalogIds must be a non-empty string.',
                   400,
@@ -1286,7 +1286,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               }
               const trimmed = item.trim();
               if (seen.has(trimmed)) {
-                throw new ViewerError(
+                fail(
                   'invalid_search_request',
                   `Duplicate catalogId '${trimmed}' in catalogIds.`,
                   400,
@@ -1298,7 +1298,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               snapshots.push(snap);
             }
           } else {
-            throw new ViewerError(
+            fail(
               'invalid_search_request',
               `catalogIds must be "all" or an array of 1 to ${MAX_FEDERATED_COLLECTIONS} catalog IDs.`,
               400,
@@ -1322,7 +1322,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         } else {
           const rawCatalogId = typeof args.catalogId === 'string' ? args.catalogId.trim() : '';
           if (!rawCatalogId) {
-            throw new ViewerError(
+            fail(
               'invalid_search_request',
               'catalogId is required for catalog_search.',
               400,
@@ -1338,7 +1338,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         }
       } else if (toolName === 'catalog_facets') {
         if (!deps.searchEngine?.isConfigured()) {
-          throw new ViewerError(
+          fail(
             'search_unavailable',
             'SereneDB search is not configured on this instance.',
             503,
@@ -1346,7 +1346,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         }
         const rawCatalogId = typeof args.catalogId === 'string' ? args.catalogId.trim() : '';
         if (!rawCatalogId) {
-          throw new ViewerError(
+          fail(
             'invalid_search_request',
             'catalogId is required for catalog_facets.',
             400,

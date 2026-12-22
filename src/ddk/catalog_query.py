@@ -11,7 +11,6 @@ from collections.abc import Mapping
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from hashlib import file_digest, sha256
-import json
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -30,6 +29,9 @@ from .documents import ResourceLimit, json_dumps, parse_json
 
 _WORKER_POOL_LOCK = threading.Lock()
 _WORKER_POOL = {}
+# The worker enforces its own query limit. These stop one that no longer answers.
+_WORKER_GRACE_SECONDS = 5
+_WORKER_RESPONSE_CHARS = 64 << 20
 DEFAULT_MAX_INPUT_BYTES = 4 << 30
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -364,9 +366,31 @@ class _PersistentOwnerWorker:
         req_id = self.next_id
         self.next_id += 1
         line = json_dumps({"id": req_id, "method": method, "params": params}) + "\n"
-        self.proc.stdin.write(line)
-        self.proc.stdin.flush()
-        raw_line = self.proc.stdout.readline()
+        expired = threading.Event()
+
+        def stop():
+            expired.set()
+            self.proc.kill()
+
+        deadline = threading.Timer(self.timeout + _WORKER_GRACE_SECONDS, stop)
+        deadline.daemon = True
+        deadline.start()
+        try:
+            self.proc.stdin.write(line)
+            self.proc.stdin.flush()
+            raw_line = self.proc.stdout.readline(_WORKER_RESPONSE_CHARS)
+        except OSError:
+            if not expired.is_set():
+                raise
+            raw_line = ""
+        finally:
+            deadline.cancel()
+        if expired.is_set():
+            raise CatalogError("CATALOG-LOCAL-QUERY",
+                               f"Native owner worker did not answer within {self.timeout + _WORKER_GRACE_SECONDS} seconds")
+        if len(raw_line) >= _WORKER_RESPONSE_CHARS:
+            self.proc.kill()
+            raise CatalogError("CATALOG-LOCAL-QUERY", "Native owner worker answer exceeds the response limit")
         if not raw_line:
             stderr_tail = (self.proc.stderr.read() or "")[-2048:]
             raise CatalogError("CATALOG-LOCAL-QUERY",
@@ -414,7 +438,7 @@ def _get_owner_worker(executable, directory, expected_lock_sha256, limits, roots
         str(executable),
         str(Path(directory).resolve()),
         expected_lock_sha256,
-        json.dumps(dict(limits), sort_keys=True),
+        json_dumps(dict(limits)),
         tuple(str(r) for r in roots),
         str(receipts_dir) if receipts_dir else "",
     )

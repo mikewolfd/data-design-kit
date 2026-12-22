@@ -292,7 +292,7 @@ test('HttpRangeSession and ObjectByteStorePort abort stalled HEAD at deadline an
   assert.ok(getCachedParquetFooter('https://evict.example.org/79.parquet', '"e79"', 1024));
 });
 
-test('DocSpecCatalogOwner handles null in `in`, null orderings, `ne` null semantics, naive vs UTC timestamps, and numeric bounds', { skip: !existsSync(DOCSPEC_BINARY) }, async (t) => {
+test('DocSpecCatalogOwner handles null in `in`, null orderings, `ne` null semantics, naive vs UTC timestamps, and numeric bounds', { skip: !existsSync(DOCSPEC_BINARY) && 'The DocSpec program is not available.' }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'ddk-docspec-p1-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   execFileSync(PYTHON_BIN, [

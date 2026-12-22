@@ -6,12 +6,16 @@ Provides client binding for `docspec inspect-external` and generates
 
 from __future__ import annotations
 
-import json
 import os
 import shutil
-import subprocess
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+
+from ddk.documents import ResourceLimit, parse_json
+
+from .native import run_bounded
+
+_INSPECT_CAPTURE_BYTES = 8 << 20
 
 
 class ExternalOverlayError(RuntimeError):
@@ -41,22 +45,21 @@ class DocSpecOverlayAdapter:
             cmd = [self.docspec_bin, "inspect-external", "--path", str(target)]
             if etag:
                 cmd.extend(["--etag", str(etag)])
+            result = run_bounded(cmd, timeout=timeout, limit=_INSPECT_CAPTURE_BYTES, stop_on_stdout_limit=True)
+            if result["timedOut"]:
+                raise ExternalOverlayError("timeout", f"Inspection timed out after {timeout}s", 504)
+            if result["stdoutTruncated"]:
+                raise ExternalOverlayError(
+                    "inspection_failed", f"Inspection output exceeds {_INSPECT_CAPTURE_BYTES} bytes", 500)
+            if result["exitCode"] != 0:
+                err_msg = (result["stderr"].strip() or result["stdout"].strip()).decode("utf-8", errors="replace")
+                code = "upstream_mutated" if "412" in err_msg or "upstream_mutated" in err_msg else "inspection_failed"
+                status = 412 if code == "upstream_mutated" else 500
+                raise ExternalOverlayError(code, err_msg, status_code=status)
             try:
-                proc = subprocess.run(
-                    cmd,
-                    capture_output=True,
-                    text=True,
-                    timeout=timeout,
-                    check=False,
-                )
-                if proc.returncode != 0:
-                    err_msg = proc.stderr.strip() or proc.stdout.strip()
-                    code = "upstream_mutated" if "412" in err_msg or "upstream_mutated" in err_msg else "inspection_failed"
-                    status = 412 if code == "upstream_mutated" else 500
-                    raise ExternalOverlayError(code, err_msg, status_code=status)
-                return json.loads(proc.stdout)
-            except subprocess.TimeoutExpired as exc:
-                raise ExternalOverlayError("timeout", f"Inspection timed out after {timeout}s", 504) from exc
+                return parse_json(result["stdout"])
+            except (ValueError, ResourceLimit) as exc:
+                raise ExternalOverlayError("inspection_failed", f"Inspection returned invalid JSON: {exc}", 500) from exc
 
         # Pure-python / pyarrow fallback for local testing when docspec binary is not compiled on path
         target_path = Path(target)

@@ -11,10 +11,11 @@
       "name": "records",
       "logicalType": "object",
       "dataGranularityDescription": "One record per publisher number and Gregorian issue date.",
+      "customProperties": [{"vendor": "ddk", "property": "rowIdentity", "value": ["record.id", "issued_on"]}],
       "properties": [
-        {"name": "record.id", "logicalType": "string", "physicalType": "binary", "required": true},
-        {"name": "issued_on", "logicalType": "date", "required": true},
-        {"name": "next_position", "logicalType": "integer"},
+        {"name": "record.id", "logicalType": "string", "physicalType": "binary", "required": true, "description": "Binary number the publisher gave the record. The number can repeat on another issue date."},
+        {"name": "issued_on", "logicalType": "date", "required": true, "description": "Gregorian calendar day the record was issued. No time of day or time zone is recorded."},
+        {"name": "next_position", "logicalType": "integer", "description": "Position of the following record in the same release, counted from zero. Null when there is none."},
         {
           "name": "citations",
           "logicalType": "array",
@@ -22,8 +23,8 @@
           "items": {
             "logicalType": "object",
             "properties": [
-              {"name": "record.id", "logicalType": "string", "physicalType": "binary"},
-              {"name": "issued_on", "logicalType": "date"}
+              {"name": "record.id", "logicalType": "string", "physicalType": "binary", "description": "Binary number of the cited record."},
+              {"name": "issued_on", "logicalType": "date", "description": "Issue date of the cited record. It is needed because a number can repeat."}
             ]
           }
         }
