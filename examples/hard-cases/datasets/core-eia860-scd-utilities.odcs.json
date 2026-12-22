@@ -1,0 +1,174 @@
+{
+  "apiVersion": "v3.2.0",
+  "kind": "DataContract",
+  "id": "urn:example:hard-cases:contract:core-eia860-scd-utilities",
+  "version": "2025.12.1",
+  "name": "core_eia860__scd_utilities",
+  "status": "active",
+  "schema": [
+    {
+      "name": "core_eia860__scd_utilities",
+      "logicalType": "object",
+      "physicalType": "table",
+      "description": "Slowly changing dimension (SCD) table describing attributes of utilities which may vary from year to year. Compiled from all EIA data.\n\nProcessing:\n  Data has been cleaned and organized into well-modeled tables that serve as building blocks for downstream wide tables and analyses.\n\nSource:\n  EIA Form 860 -- Annual Electric Generator Report\n\nPrimary key:\n  utility_id_eia, report_date\n\n\nUsage Warnings\n^^^^^^^^^^^^^^\n\n\n* Contains information from multiple raw inputs.",
+      "properties": [
+        {
+          "name": "utility_id_eia",
+          "logicalType": "integer",
+          "physicalType": "integer",
+          "description": "The EIA Utility Identification number.",
+          "required": true,
+          "primaryKey": true,
+          "primaryKeyPosition": 1
+        },
+        {
+          "name": "report_date",
+          "logicalType": "date",
+          "physicalType": "date",
+          "description": "Date reported.",
+          "required": true,
+          "primaryKey": true,
+          "primaryKeyPosition": 2
+        },
+        {
+          "name": "street_address",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Physical street address."
+        },
+        {
+          "name": "city",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Name of the city."
+        },
+        {
+          "name": "state",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Two letter US state abbreviation."
+        },
+        {
+          "name": "zip_code",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Five digit US Zip Code."
+        },
+        {
+          "name": "plants_reported_owner",
+          "logicalType": "boolean",
+          "physicalType": "boolean",
+          "description": "Is the reporting entity an owner of power plants reported on Schedule 2 of the form?"
+        },
+        {
+          "name": "plants_reported_operator",
+          "logicalType": "boolean",
+          "physicalType": "boolean",
+          "description": "Is the reporting entity an operator of power plants reported on Schedule 2 of the form?"
+        },
+        {
+          "name": "plants_reported_asset_manager",
+          "logicalType": "boolean",
+          "physicalType": "boolean",
+          "description": "Is the reporting entity an asset manager of power plants reported on Schedule 2 of the form?"
+        },
+        {
+          "name": "plants_reported_other_relationship",
+          "logicalType": "boolean",
+          "physicalType": "boolean",
+          "description": "Does the reporting entity have any other relationship to the power plants reported on Schedule 2 of the form?"
+        },
+        {
+          "name": "entity_type",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Entity type of principal owner."
+        },
+        {
+          "name": "attention_line",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Mail attention name of the operator/owner."
+        },
+        {
+          "name": "address_2",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Second line of the address."
+        },
+        {
+          "name": "zip_code_4",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Four digit US Zip Code suffix."
+        },
+        {
+          "name": "contact_firstname",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "First name of utility contact 1."
+        },
+        {
+          "name": "contact_lastname",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Last name of utility contact 1."
+        },
+        {
+          "name": "contact_title",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Title of of utility contact 1."
+        },
+        {
+          "name": "phone_number",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Phone number for utility contact 1."
+        },
+        {
+          "name": "phone_extension",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Phone extension for utility contact 1"
+        },
+        {
+          "name": "contact_firstname_2",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "First name of utility contact 2."
+        },
+        {
+          "name": "contact_lastname_2",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Last name of utility contact 2."
+        },
+        {
+          "name": "contact_title_2",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Title of utility contact 2."
+        },
+        {
+          "name": "phone_number_2",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Phone number for utility contact 2."
+        },
+        {
+          "name": "phone_extension_2",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Phone extension for utility contact 2"
+        },
+        {
+          "name": "data_maturity",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Maturity of the source data published by EIA that is reflected in this record. EIA releases data incrementally over time, including monthly updates, annual year-to-date updates, provisional early releases of annual data, and final annual release data that is not expected to change further. Records sourced from multiple upstream EIA datasets may have no well defined data maturity. Records whose values have been inferred within PUDL will also have no data maturity."
+        }
+      ]
+    }
+  ]
+}

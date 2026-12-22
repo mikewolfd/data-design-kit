@@ -1,0 +1,48 @@
+{
+  "apiVersion": "v3.2.0",
+  "kind": "DataContract",
+  "id": "urn:example:hard-cases:contract:core-eia-entity-boilers",
+  "version": "2025.12.1",
+  "name": "core_eia__entity_boilers",
+  "status": "active",
+  "schema": [
+    {
+      "name": "core_eia__entity_boilers",
+      "logicalType": "object",
+      "physicalType": "table",
+      "description": "Entity table containing static information about boilers compiled from the EIA-860 and EIA-923.\n\nProcessing:\n  Data has been cleaned and organized into well-modeled tables that serve as building blocks for downstream wide tables and analyses.\n\nSource:\n  EIA -- Mix of multiple EIA Forms\n\nPrimary key:\n  plant_id_eia, boiler_id\n\n\nUsage Warnings\n^^^^^^^^^^^^^^\n\n\n* Contains information from multiple raw inputs.",
+      "properties": [
+        {
+          "name": "plant_id_eia",
+          "logicalType": "integer",
+          "physicalType": "integer",
+          "description": "The unique six-digit facility identification number, also called an ORISPL, assigned by the Energy Information Administration.",
+          "required": true,
+          "primaryKey": true,
+          "primaryKeyPosition": 1
+        },
+        {
+          "name": "boiler_id",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Alphanumeric boiler ID.",
+          "required": true,
+          "primaryKey": true,
+          "primaryKeyPosition": 2
+        },
+        {
+          "name": "boiler_manufacturer",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Name of boiler manufacturer."
+        },
+        {
+          "name": "boiler_manufacturer_code",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "EIA short code for boiler manufacturer."
+        }
+      ]
+    }
+  ]
+}

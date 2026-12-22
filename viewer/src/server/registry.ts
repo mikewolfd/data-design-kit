@@ -38,6 +38,18 @@ export const applicationRegistrations: readonly CatalogRegistration[] = [
   },
 ];
 
+/** Real metadata kept deliberately incomplete or oversized, for checking screens. */
+export const hardCasesRegistration: CatalogRegistration = {
+  id: 'hard-cases',
+  catalogId: 'urn:example:hard-cases:catalog',
+  navigationLabel: 'Hard-case examples',
+  navigationDescription:
+    'Check how real datasets with missing descriptions, very long titles, hundreds of columns or many connections are shown. Records are not connected to this portal.',
+  mode: 'application',
+  directory: resolve(process.cwd(), 'fixtures/applications/hard-cases'),
+  lockSha256: '902a6c7aece39dedd64508e8d29af3a7bba2cce9bcd8bde94c307f4f22a9baa1',
+};
+
 const audience = process.env.DDK_VIEWER_AUDIENCE === 'local' ? 'local' : 'public';
 const includeExamples = process.env.DDK_VIEWER_INCLUDE_EXAMPLES !== '0';
 
@@ -50,6 +62,7 @@ const legacyBuiltinPool = [
   ...applicationRegistrations,
   commerceRegistration,
   congressRegistration,
+  hardCasesRegistration,
 ];
 const builtinRegistrations = legacyBuiltinPool.filter(
   (row) => includeExamples || selected.includes(row.id),
@@ -68,7 +81,7 @@ if (
 ) {
   fail(
     'invalid_registration',
-    'DDK_VIEWER_APPLICATIONS accepts spicy-regs, congress, commerce-native, congress-authored, or IDs from DDK_VIEWER_OWNER_CONFIG.',
+    'DDK_VIEWER_APPLICATIONS accepts spicy-regs, congress, hard-cases, commerce-native, congress-authored, or IDs from DDK_VIEWER_OWNER_CONFIG.',
   );
 }
 

@@ -1,0 +1,60 @@
+{
+  "apiVersion": "v3.2.0",
+  "kind": "DataContract",
+  "id": "urn:example:hard-cases:contract:penguins",
+  "version": "3.3.1",
+  "name": "Palmer Archipelago penguin measurements",
+  "status": "active",
+  "schema": [
+    {
+      "name": "penguins",
+      "logicalType": "object",
+      "businessName": "Palmer Archipelago penguin measurements",
+      "description": "Records of morphological measurements and demographic information from 344 Palmer Archipelago \npenguins across three species. Collected by [Dr. Kristen Gorman](https://www.uaf.edu/cfos/people/faculty/detail/kristen-gorman.php) and the Palmer Station Antarctica [LTER](https://lternet.edu/). \nData gathering occurred as part of Palmer Station's long-term ecological research, contributing to studies of Antarctic marine\necosystems and penguin biology. All measurements follow standardized units, enabling research into morphological \nvariations between species and sexual dimorphism in Antarctic penguins. \n",
+      "properties": [
+        {
+          "name": "Species",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Penguin species (Adelie, Gentoo, or Chinstrap)"
+        },
+        {
+          "name": "Island",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Island where the penguin was observed (Torgersen, Biscoe, or Dream)"
+        },
+        {
+          "name": "Beak Length (mm)",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Beak length in millimeters"
+        },
+        {
+          "name": "Beak Depth (mm)",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Beak depth in millimeters"
+        },
+        {
+          "name": "Flipper Length (mm)",
+          "logicalType": "integer",
+          "physicalType": "integer",
+          "description": "Flipper length in millimeters"
+        },
+        {
+          "name": "Body Mass (g)",
+          "logicalType": "integer",
+          "physicalType": "integer",
+          "description": "Body mass in grams"
+        },
+        {
+          "name": "Sex",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Sex of the penguin (MALE, FEMALE or null)"
+        }
+      ]
+    }
+  ]
+}

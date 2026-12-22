@@ -1,0 +1,42 @@
+{
+  "apiVersion": "v3.2.0",
+  "kind": "DataContract",
+  "id": "urn:example:hard-cases:contract:core-pudl-assn-ferc1-pudl-plants",
+  "version": "2025.12.1",
+  "name": "core_pudl__assn_ferc1_pudl_plants",
+  "status": "active",
+  "schema": [
+    {
+      "name": "core_pudl__assn_ferc1_pudl_plants",
+      "logicalType": "object",
+      "physicalType": "table",
+      "description": "Association table providing connections between FERC 1 plants and their manually assigned PUDL plant IDs.\n\nProcessing:\n  Data has been cleaned and organized into well-modeled tables that serve as building blocks for downstream wide tables and analyses.\n\nSource:\n  The Public Utility Data Liberation (PUDL) Project\n\nPrimary key:\n  utility_id_ferc1, plant_name_ferc1\n\n\nUsage Warnings\n^^^^^^^^^^^^^^\n\n\n* FERC data is notoriously difficult to extract cleanly, and often contains free-form strings, non-labeled total rows and lack of IDs. See `Notable Irregularities <https://catalystcoop-pudl.readthedocs.io/en/latest/data_sources/ferc1.html#notable-irregularities>`_ for details.\n\n\n\n\n\nAdditional Details\n^^^^^^^^^^^^^^^^^^\n\nFERC does not assign IDs to plants, so each FERC 1 plant is identified by a ``utility_id_ferc1`` and a ``plant_name_ferc1``.",
+      "properties": [
+        {
+          "name": "utility_id_ferc1",
+          "logicalType": "integer",
+          "physicalType": "integer",
+          "description": "PUDL-assigned utility ID, identifying a FERC1 utility. This is an auto-incremented ID and is not expected to be stable from year to year.",
+          "required": true,
+          "primaryKey": true,
+          "primaryKeyPosition": 1
+        },
+        {
+          "name": "plant_name_ferc1",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Name of the plant, as reported to FERC. This is a freeform string, not guaranteed to be consistent across references to the same plant.",
+          "required": true,
+          "primaryKey": true,
+          "primaryKeyPosition": 2
+        },
+        {
+          "name": "plant_id_pudl",
+          "logicalType": "integer",
+          "physicalType": "integer",
+          "description": "A manually assigned PUDL plant ID. May not be constant over time."
+        }
+      ]
+    }
+  ]
+}

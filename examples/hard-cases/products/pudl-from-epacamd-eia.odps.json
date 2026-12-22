@@ -1,0 +1,26 @@
+{
+  "apiVersion": "v1.1.0",
+  "kind": "DataProduct",
+  "id": "urn:example:hard-cases:product:pudl-from-epacamd-eia",
+  "version": "2025.12.1",
+  "name": "PUDL tables from EPA CAMD to EIA Power Sector Data Crosswalk",
+  "status": "active",
+  "domain": "U.S. energy",
+  "description": {
+    "purpose": "Tables for which PUDL lists exactly these sources."
+  },
+  "inputPorts": [
+    {
+      "name": "source-epacamd-eia",
+      "contractId": "urn:example:hard-cases:contract:source-epacamd-eia",
+      "version": "2025.12.1"
+    }
+  ],
+  "outputPorts": [
+    {
+      "name": "core-epa-assn-eia-epacamd",
+      "contractId": "urn:example:hard-cases:contract:core-epa-assn-eia-epacamd",
+      "version": "2025.12.1"
+    }
+  ]
+}

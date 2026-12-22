@@ -1,0 +1,19 @@
+{
+  "apiVersion": "v1.1.0",
+  "kind": "DataProduct",
+  "id": "urn:example:hard-cases:product:source-censusdp1tract-product",
+  "version": "2025.12.1",
+  "name": "Census DP1 -- Profile of General Demographic Characteristics",
+  "status": "active",
+  "type": "sourceAligned",
+  "description": {
+    "purpose": "Original source as described by PUDL."
+  },
+  "outputPorts": [
+    {
+      "name": "source-censusdp1tract",
+      "contractId": "urn:example:hard-cases:contract:source-censusdp1tract",
+      "version": "2025.12.1"
+    }
+  ]
+}

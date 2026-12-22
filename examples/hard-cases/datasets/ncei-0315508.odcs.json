@@ -1,0 +1,22 @@
+{
+  "apiVersion": "v3.2.0",
+  "kind": "DataContract",
+  "id": "urn:example:hard-cases:contract:ncei-0315508",
+  "version": "1.0.0",
+  "name": "Dissolved inorganic carbon, pH, alkalinity, temperature, salinity, and biological response variables (growth and tissue allocation) of juveniles and adults collected from laboratory experiments for the research project (OAP- Research Organization Registry 02bfn4816; grant # 21268) for bay scallops, Argopecten irradians, at the NOAA Milford Laboratory in Milford, Connecticut from 2021-08-20 to 2022-06-30 (NCEI Accession 0315508)",
+  "status": "active",
+  "authoritativeDefinitions": [
+    {
+      "type": "canonicalUrl",
+      "url": "https://doi.org/10.25921/j79q-d927"
+    }
+  ],
+  "schema": [
+    {
+      "name": "0315508",
+      "logicalType": "object",
+      "businessName": "Dissolved inorganic carbon, pH, alkalinity, temperature, salinity, and biological response variables (growth and tissue allocation) of juveniles and adults collected from laboratory experiments for the research project (OAP- Research Organization Registry 02bfn4816; grant # 21268) for bay scallops, Argopecten irradians, at the NOAA Milford Laboratory in Milford, Connecticut from 2021-08-20 to 2022-06-30 (NCEI Accession 0315508)",
+      "description": "This dataset contains the discrete data on a laboratory experiment of the bay scallop, Argopecten irradians, and juvenile and adult responses to ocean acidification over one generations. The F1 generation larval experiment was conducted from July 26, 2021 through August 5, 2021 at the NOAA Milford Laboratory in Milford, Connecticut and those data can be accessed via NCEI Accession 0302112. Surviving bay scallops were then used in this experiment to determine growth and differential tissue allocation (somatic, adductor, and gonad). All treatment levels had a replication of four per OA treatment. This effort was conducted in support of the research objectives of the NOAA Ocean Acidification Program (OAP) to look at long term life stage effects of ocean acidification on the bay scallop."
+    }
+  ]
+}

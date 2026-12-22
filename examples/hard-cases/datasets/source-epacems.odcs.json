@@ -1,0 +1,66 @@
+{
+  "apiVersion": "v3.2.0",
+  "kind": "DataContract",
+  "id": "urn:example:hard-cases:contract:source-epacems",
+  "version": "2025.12.1",
+  "name": "EPA Hourly Continuous Emission Monitoring System (CEMS)",
+  "status": "active",
+  "tags": [
+    "MW",
+    "MWh",
+    "air markets program data",
+    "ampd",
+    "ash",
+    "carbon dioxide",
+    "cems",
+    "chlorine",
+    "co2",
+    "continuous emissions monitoring system",
+    "distribution",
+    "electric",
+    "electricity",
+    "emissions",
+    "energy",
+    "environmental protection agency",
+    "epa",
+    "federal",
+    "generation",
+    "ghg",
+    "government",
+    "hourly",
+    "kW",
+    "kWh",
+    "kilowatt hours",
+    "kilowatts",
+    "megawatt hours",
+    "megawatts",
+    "mercury",
+    "nox",
+    "particulate",
+    "pm2.5",
+    "pollution",
+    "power",
+    "so2",
+    "sox",
+    "sulfur",
+    "transmission",
+    "united states",
+    "us",
+    "usa",
+    "utility"
+  ],
+  "authoritativeDefinitions": [
+    {
+      "type": "canonicalUrl",
+      "url": "https://campd.epa.gov/"
+    }
+  ],
+  "schema": [
+    {
+      "name": "epacems",
+      "logicalType": "object",
+      "businessName": "EPA Hourly Continuous Emission Monitoring System (CEMS)",
+      "description": "US EPA hourly Continuous Emissions Monitoring System (CEMS) data.Hourly CO2, SO2, NOx emissions and gross load."
+    }
+  ]
+}

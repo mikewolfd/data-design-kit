@@ -1,0 +1,81 @@
+{
+  "apiVersion": "v3.2.0",
+  "kind": "DataContract",
+  "id": "urn:example:hard-cases:contract:core-eia-entity-plants",
+  "version": "2025.12.1",
+  "name": "core_eia__entity_plants",
+  "status": "active",
+  "schema": [
+    {
+      "name": "core_eia__entity_plants",
+      "logicalType": "object",
+      "physicalType": "table",
+      "description": "Entity table containing static information about plants, compiled from across all EIA-860 and EIA-923 data.\n\nProcessing:\n  Data has been cleaned and organized into well-modeled tables that serve as building blocks for downstream wide tables and analyses.\n\nSource:\n  EIA -- Mix of multiple EIA Forms\n\nPrimary key:\n  plant_id_eia\n\n\nUsage Warnings\n^^^^^^^^^^^^^^\n\n\n* Contains information from multiple raw inputs.",
+      "properties": [
+        {
+          "name": "plant_id_eia",
+          "logicalType": "integer",
+          "physicalType": "integer",
+          "description": "The unique six-digit facility identification number, also called an ORISPL, assigned by the Energy Information Administration.",
+          "required": true,
+          "primaryKey": true,
+          "primaryKeyPosition": 1
+        },
+        {
+          "name": "plant_name_eia",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Plant name."
+        },
+        {
+          "name": "city",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Name of the city."
+        },
+        {
+          "name": "county",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "County name."
+        },
+        {
+          "name": "latitude",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Latitude of the plant's location, in degrees."
+        },
+        {
+          "name": "longitude",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Longitude of the plant's location, in degrees."
+        },
+        {
+          "name": "state",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Two letter US state abbreviation."
+        },
+        {
+          "name": "street_address",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Physical street address."
+        },
+        {
+          "name": "zip_code",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Five digit US Zip Code."
+        },
+        {
+          "name": "timezone",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "IANA timezone name"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,38 @@
+{
+  "apiVersion": "v1.1.0",
+  "kind": "DataProduct",
+  "id": "urn:example:hard-cases:product:vega-datasets",
+  "version": "3.3.1",
+  "name": "vega-datasets",
+  "status": "active",
+  "description": {
+    "purpose": "Common repository for example datasets used by Vega related projects. \nBSD-3-Clause license applies only to package code and infrastructure. Users should verify their use of datasets \ncomplies with the license terms of the original sources. Dataset license information, where included, \nis a reference starting point only and is provided without any warranty of accuracy or completeness."
+  },
+  "outputPorts": [
+    {
+      "name": "penguins",
+      "contractId": "urn:example:hard-cases:contract:penguins",
+      "version": "3.3.1"
+    },
+    {
+      "name": "budget",
+      "contractId": "urn:example:hard-cases:contract:budget",
+      "version": "3.3.1"
+    },
+    {
+      "name": "birdstrikes",
+      "contractId": "urn:example:hard-cases:contract:birdstrikes",
+      "version": "3.3.1"
+    },
+    {
+      "name": "movies",
+      "contractId": "urn:example:hard-cases:contract:movies",
+      "version": "3.3.1"
+    },
+    {
+      "name": "earthquakes",
+      "contractId": "urn:example:hard-cases:contract:earthquakes",
+      "version": "3.3.1"
+    }
+  ]
+}

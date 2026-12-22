@@ -74,7 +74,7 @@ The [operator guide](docs/operator-guide.md) has options, exit codes and native 
 | `src/ddk/` | The Python package |
 | `viewer/` | The React/Astro catalog viewer, a separate app with its own Node toolchain |
 | `schemas/`, `vocab/`, `vendor/` | DDK formats, the graph vocabulary and pinned upstream schemas |
-| `examples/` | Authored projects: [commerce](examples/commerce/README.md), [layered](examples/layered/README.md) and [nested](examples/nested/README.md) |
+| `examples/` | Authored projects: [commerce](examples/commerce/README.md), [layered](examples/layered/README.md), [nested](examples/nested/README.md) and [hard cases](examples/hard-cases/README.md) |
 | `conformance/` | Requirements, independent cases and their evidence |
 | `docs/`, `.tickets/` | Documentation and work items |
 

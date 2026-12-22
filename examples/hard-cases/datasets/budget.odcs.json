@@ -1,0 +1,378 @@
+{
+  "apiVersion": "v3.2.0",
+  "kind": "DataContract",
+  "id": "urn:example:hard-cases:contract:budget",
+  "version": "3.3.1",
+  "name": "U.S. federal receipts and estimates by account",
+  "status": "active",
+  "schema": [
+    {
+      "name": "budget",
+      "logicalType": "object",
+      "businessName": "U.S. federal receipts and estimates by account",
+      "description": "Historical and forecasted federal revenue/receipts produced in 2016 by the U.S. Office of Management and Budget.",
+      "properties": [
+        {
+          "name": "Source Category Code",
+          "logicalType": "integer",
+          "physicalType": "integer"
+        },
+        {
+          "name": "Source category name",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "Source subcategory",
+          "logicalType": "integer",
+          "physicalType": "integer"
+        },
+        {
+          "name": "Source subcategory name",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "Agency code",
+          "logicalType": "integer",
+          "physicalType": "integer"
+        },
+        {
+          "name": "Agency name",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "Bureau code",
+          "logicalType": "integer",
+          "physicalType": "integer"
+        },
+        {
+          "name": "Bureau name",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "Account code",
+          "logicalType": "integer",
+          "physicalType": "integer"
+        },
+        {
+          "name": "Account name",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "Treasury Agency code",
+          "logicalType": "integer",
+          "physicalType": "integer"
+        },
+        {
+          "name": "On- or off-budget",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1962",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1963",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1964",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1965",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1966",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1967",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1968",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1969",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1970",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1971",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1972",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1973",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1974",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1975",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1976",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "TQ",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1977",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1978",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1979",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1980",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1981",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1982",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1983",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1984",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1985",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1986",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1987",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1988",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1989",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1990",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1991",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1992",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1993",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1994",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1995",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1996",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1997",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1998",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "1999",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "2000",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "2001",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "2002",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "2003",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "2004",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "2005",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "2006",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "2007",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "2008",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "2009",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "2010",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "2011",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "2012",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "2013",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "2014",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "2015",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "2016",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "2017",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "2018",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "2019",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "2020",
+          "logicalType": "string",
+          "physicalType": "string"
+        }
+      ]
+    }
+  ]
+}

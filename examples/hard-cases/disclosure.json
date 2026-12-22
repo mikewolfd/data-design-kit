@@ -1,0 +1,6895 @@
+{
+  "identifiers": [
+    "urn:example:hard-cases:catalog",
+    "urn:example:hard-cases:project",
+    "urn:example:hard-cases:dataset:source-censusdp1tract",
+    "urn:example:hard-cases:dataset:source-eia860",
+    "urn:example:hard-cases:dataset:source-eia923",
+    "urn:example:hard-cases:dataset:source-epacamd-eia",
+    "urn:example:hard-cases:dataset:source-epacems",
+    "urn:example:hard-cases:dataset:source-ferc1",
+    "urn:example:hard-cases:dataset:source-pudl",
+    "urn:example:hard-cases:dataset:core-eia-entity-plants",
+    "urn:example:hard-cases:dataset:core-eia-entity-utilities",
+    "urn:example:hard-cases:dataset:core-eia-entity-generators",
+    "urn:example:hard-cases:dataset:core-eia-entity-boilers",
+    "urn:example:hard-cases:dataset:core-eia-codes-energy-sources",
+    "urn:example:hard-cases:dataset:core-eia-codes-prime-movers",
+    "urn:example:hard-cases:dataset:core-eia860-scd-generators",
+    "urn:example:hard-cases:dataset:core-eia860-scd-plants",
+    "urn:example:hard-cases:dataset:core-eia860-scd-utilities",
+    "urn:example:hard-cases:dataset:core-eia860-assn-boiler-generator",
+    "urn:example:hard-cases:dataset:core-eia923-monthly-generation",
+    "urn:example:hard-cases:dataset:core-eia923-monthly-generation-fuel",
+    "urn:example:hard-cases:dataset:core-eia923-monthly-boiler-fuel",
+    "urn:example:hard-cases:dataset:core-epa-assn-eia-epacamd",
+    "urn:example:hard-cases:dataset:core-epacems-hourly-emissions",
+    "urn:example:hard-cases:dataset:core-pudl-entity-plants-pudl",
+    "urn:example:hard-cases:dataset:core-pudl-entity-utilities-pudl",
+    "urn:example:hard-cases:dataset:core-pudl-assn-eia-pudl-plants",
+    "urn:example:hard-cases:dataset:core-pudl-assn-eia-pudl-utilities",
+    "urn:example:hard-cases:dataset:core-pudl-assn-ferc1-pudl-plants",
+    "urn:example:hard-cases:dataset:core-ferc1-yearly-steam-plants-sched402",
+    "urn:example:hard-cases:dataset:out-censusdp1tract-counties",
+    "urn:example:hard-cases:dataset:penguins",
+    "urn:example:hard-cases:dataset:budget",
+    "urn:example:hard-cases:dataset:birdstrikes",
+    "urn:example:hard-cases:dataset:movies",
+    "urn:example:hard-cases:dataset:earthquakes",
+    "urn:example:hard-cases:dataset:covid19",
+    "urn:example:hard-cases:dataset:ncei-0309698",
+    "urn:example:hard-cases:dataset:ncei-0317930",
+    "urn:example:hard-cases:dataset:ncei-0319062",
+    "urn:example:hard-cases:dataset:ncei-0315508",
+    "urn:example:hard-cases:dataset:ncei-0086075",
+    "urn:example:hard-cases:contract:source-censusdp1tract",
+    "urn:example:hard-cases:contract:source-eia860",
+    "urn:example:hard-cases:contract:source-eia923",
+    "urn:example:hard-cases:contract:source-epacamd-eia",
+    "urn:example:hard-cases:contract:source-epacems",
+    "urn:example:hard-cases:contract:source-ferc1",
+    "urn:example:hard-cases:contract:source-pudl",
+    "urn:example:hard-cases:contract:core-eia-entity-plants",
+    "urn:example:hard-cases:contract:core-eia-entity-utilities",
+    "urn:example:hard-cases:contract:core-eia-entity-generators",
+    "urn:example:hard-cases:contract:core-eia-entity-boilers",
+    "urn:example:hard-cases:contract:core-eia-codes-energy-sources",
+    "urn:example:hard-cases:contract:core-eia-codes-prime-movers",
+    "urn:example:hard-cases:contract:core-eia860-scd-generators",
+    "urn:example:hard-cases:contract:core-eia860-scd-plants",
+    "urn:example:hard-cases:contract:core-eia860-scd-utilities",
+    "urn:example:hard-cases:contract:core-eia860-assn-boiler-generator",
+    "urn:example:hard-cases:contract:core-eia923-monthly-generation",
+    "urn:example:hard-cases:contract:core-eia923-monthly-generation-fuel",
+    "urn:example:hard-cases:contract:core-eia923-monthly-boiler-fuel",
+    "urn:example:hard-cases:contract:core-epa-assn-eia-epacamd",
+    "urn:example:hard-cases:contract:core-epacems-hourly-emissions",
+    "urn:example:hard-cases:contract:core-pudl-entity-plants-pudl",
+    "urn:example:hard-cases:contract:core-pudl-entity-utilities-pudl",
+    "urn:example:hard-cases:contract:core-pudl-assn-eia-pudl-plants",
+    "urn:example:hard-cases:contract:core-pudl-assn-eia-pudl-utilities",
+    "urn:example:hard-cases:contract:core-pudl-assn-ferc1-pudl-plants",
+    "urn:example:hard-cases:contract:core-ferc1-yearly-steam-plants-sched402",
+    "urn:example:hard-cases:contract:out-censusdp1tract-counties",
+    "urn:example:hard-cases:contract:penguins",
+    "urn:example:hard-cases:contract:budget",
+    "urn:example:hard-cases:contract:birdstrikes",
+    "urn:example:hard-cases:contract:movies",
+    "urn:example:hard-cases:contract:earthquakes",
+    "urn:example:hard-cases:contract:covid19",
+    "urn:example:hard-cases:contract:ncei-0309698",
+    "urn:example:hard-cases:contract:ncei-0317930",
+    "urn:example:hard-cases:contract:ncei-0319062",
+    "urn:example:hard-cases:contract:ncei-0315508",
+    "urn:example:hard-cases:contract:ncei-0086075",
+    "urn:example:hard-cases:product:source-censusdp1tract-product",
+    "urn:example:hard-cases:product:source-eia860-product",
+    "urn:example:hard-cases:product:source-eia923-product",
+    "urn:example:hard-cases:product:source-epacamd-eia-product",
+    "urn:example:hard-cases:product:source-epacems-product",
+    "urn:example:hard-cases:product:source-ferc1-product",
+    "urn:example:hard-cases:product:source-pudl-product",
+    "urn:example:hard-cases:product:pudl-from-censusdp1tract",
+    "urn:example:hard-cases:product:pudl-from-eia860-eia923",
+    "urn:example:hard-cases:product:pudl-from-eia860-epacems",
+    "urn:example:hard-cases:product:pudl-from-eia923",
+    "urn:example:hard-cases:product:pudl-from-epacamd-eia",
+    "urn:example:hard-cases:product:pudl-from-ferc1",
+    "urn:example:hard-cases:product:pudl-from-pudl",
+    "urn:example:hard-cases:product:vega-datasets",
+    "urn:example:hard-cases:product:covid-19-open-data",
+    "urn:example:hard-cases:product:ncei-accessions",
+    "urn:example:hard-cases:relationship:core-eia-entity-generators:plant-id-eia",
+    "urn:example:hard-cases:relationship:core-eia-entity-boilers:plant-id-eia",
+    "urn:example:hard-cases:relationship:core-eia860-scd-generators:energy-source-code-1",
+    "urn:example:hard-cases:relationship:core-eia860-scd-generators:energy-source-code-2",
+    "urn:example:hard-cases:relationship:core-eia860-scd-generators:energy-source-code-3",
+    "urn:example:hard-cases:relationship:core-eia860-scd-generators:energy-source-code-4",
+    "urn:example:hard-cases:relationship:core-eia860-scd-generators:energy-source-code-5",
+    "urn:example:hard-cases:relationship:core-eia860-scd-generators:energy-source-code-6",
+    "urn:example:hard-cases:relationship:core-eia860-scd-generators:startup-source-code-1",
+    "urn:example:hard-cases:relationship:core-eia860-scd-generators:startup-source-code-2",
+    "urn:example:hard-cases:relationship:core-eia860-scd-generators:startup-source-code-3",
+    "urn:example:hard-cases:relationship:core-eia860-scd-generators:startup-source-code-4",
+    "urn:example:hard-cases:relationship:core-eia860-scd-generators:planned-energy-source-code-1",
+    "urn:example:hard-cases:relationship:core-eia860-scd-generators:plant-id-eia-generator-id",
+    "urn:example:hard-cases:relationship:core-eia860-scd-generators:prime-mover-code",
+    "urn:example:hard-cases:relationship:core-eia860-scd-generators:planned-new-prime-mover-code",
+    "urn:example:hard-cases:relationship:core-eia860-scd-generators:plant-id-eia-report-date",
+    "urn:example:hard-cases:relationship:core-eia860-scd-generators:utility-id-eia-report-date",
+    "urn:example:hard-cases:relationship:core-eia860-scd-plants:plant-id-eia",
+    "urn:example:hard-cases:relationship:core-eia860-scd-plants:utility-id-eia-report-date",
+    "urn:example:hard-cases:relationship:core-eia860-scd-utilities:utility-id-eia",
+    "urn:example:hard-cases:relationship:core-eia860-assn-boiler-generator:plant-id-eia-generator-id-report-date",
+    "urn:example:hard-cases:relationship:core-eia923-monthly-generation:plant-id-eia-generator-id",
+    "urn:example:hard-cases:relationship:core-eia923-monthly-generation-fuel:energy-source-code",
+    "urn:example:hard-cases:relationship:core-eia923-monthly-generation-fuel:plant-id-eia",
+    "urn:example:hard-cases:relationship:core-eia923-monthly-generation-fuel:prime-mover-code",
+    "urn:example:hard-cases:relationship:core-eia923-monthly-boiler-fuel:plant-id-eia-boiler-id",
+    "urn:example:hard-cases:relationship:core-eia923-monthly-boiler-fuel:energy-source-code",
+    "urn:example:hard-cases:relationship:core-eia923-monthly-boiler-fuel:prime-mover-code",
+    "urn:example:hard-cases:relationship:core-epa-assn-eia-epacamd:plant-id-eia-boiler-id",
+    "urn:example:hard-cases:relationship:core-epa-assn-eia-epacamd:plant-id-eia-generator-id",
+    "urn:example:hard-cases:relationship:core-epacems-hourly-emissions:plant-id-eia",
+    "urn:example:hard-cases:relationship:core-pudl-assn-eia-pudl-plants:plant-id-pudl",
+    "urn:example:hard-cases:relationship:core-pudl-assn-eia-pudl-utilities:utility-id-pudl",
+    "urn:example:hard-cases:relationship:core-pudl-assn-ferc1-pudl-plants:plant-id-pudl",
+    "urn:example:hard-cases:relationship:core-ferc1-yearly-steam-plants-sched402:utility-id-ferc1-plant-name-ferc1",
+    "urn:example:hard-cases:series:ecomon-pisces",
+    "https://campd.epa.gov/",
+    "https://catalyst.coop/pudl",
+    "https://doi.org/10.25921/0frj-tx87",
+    "https://doi.org/10.25921/18x1-ww47",
+    "https://doi.org/10.25921/4xq9-qp20",
+    "https://doi.org/10.25921/j79q-d927",
+    "https://github.com/GoogleCloudPlatform/covid-19-open-data",
+    "https://github.com/USEPA/camd-eia-crosswalk",
+    "https://www.census.gov/geographies/mapping-files/2010/geo/tiger-data.html",
+    "https://www.eia.gov/electricity/data/eia860",
+    "https://www.eia.gov/electricity/data/eia923",
+    "https://www.ferc.gov/industries-data/electric/general-information/electric-industry-forms/form-1-electric-utility-annual",
+    "https://www.ncei.noaa.gov/archive/accession/0086075"
+  ],
+  "aliases": [
+    "source-censusdp1tract",
+    "source-eia860",
+    "source-eia923",
+    "source-epacamd-eia",
+    "source-epacems",
+    "source-ferc1",
+    "source-pudl",
+    "core-eia-entity-plants",
+    "core-eia-entity-utilities",
+    "core-eia-entity-generators",
+    "core-eia-entity-boilers",
+    "core-eia-codes-energy-sources",
+    "core-eia-codes-prime-movers",
+    "core-eia860-scd-generators",
+    "core-eia860-scd-plants",
+    "core-eia860-scd-utilities",
+    "core-eia860-assn-boiler-generator",
+    "core-eia923-monthly-generation",
+    "core-eia923-monthly-generation-fuel",
+    "core-eia923-monthly-boiler-fuel",
+    "core-epa-assn-eia-epacamd",
+    "core-epacems-hourly-emissions",
+    "core-pudl-entity-plants-pudl",
+    "core-pudl-entity-utilities-pudl",
+    "core-pudl-assn-eia-pudl-plants",
+    "core-pudl-assn-eia-pudl-utilities",
+    "core-pudl-assn-ferc1-pudl-plants",
+    "core-ferc1-yearly-steam-plants-sched402",
+    "out-censusdp1tract-counties",
+    "source-censusdp1tract-product",
+    "source-eia860-product",
+    "source-eia923-product",
+    "source-epacamd-eia-product",
+    "source-epacems-product",
+    "source-ferc1-product",
+    "source-pudl-product",
+    "pudl-from-censusdp1tract",
+    "pudl-from-eia860-eia923",
+    "pudl-from-eia860-epacems",
+    "pudl-from-eia923",
+    "pudl-from-epacamd-eia",
+    "pudl-from-ferc1",
+    "pudl-from-pudl",
+    "penguins",
+    "budget",
+    "birdstrikes",
+    "movies",
+    "earthquakes",
+    "vega-datasets",
+    "covid19",
+    "covid-19-open-data",
+    "ncei-0309698",
+    "ncei-0317930",
+    "ncei-0319062",
+    "ncei-0315508",
+    "ncei-0086075",
+    "ncei-accessions",
+    "censusdp1tract",
+    "eia860",
+    "eia923",
+    "epacamd_eia",
+    "epacems",
+    "ferc1",
+    "pudl",
+    "core_eia__entity_plants",
+    "core_eia__entity_utilities",
+    "core_eia__entity_generators",
+    "core_eia__entity_boilers",
+    "core_eia__codes_energy_sources",
+    "core_eia__codes_prime_movers",
+    "core_eia860__scd_generators",
+    "core_eia860__scd_plants",
+    "core_eia860__scd_utilities",
+    "core_eia860__assn_boiler_generator",
+    "core_eia923__monthly_generation",
+    "core_eia923__monthly_generation_fuel",
+    "core_eia923__monthly_boiler_fuel",
+    "core_epa__assn_eia_epacamd",
+    "core_epacems__hourly_emissions",
+    "core_pudl__entity_plants_pudl",
+    "core_pudl__entity_utilities_pudl",
+    "core_pudl__assn_eia_pudl_plants",
+    "core_pudl__assn_eia_pudl_utilities",
+    "core_pudl__assn_ferc1_pudl_plants",
+    "core_ferc1__yearly_steam_plants_sched402",
+    "out_censusdp1tract__counties",
+    "0309698",
+    "0317930",
+    "0319062",
+    "0315508",
+    "0086075"
+  ],
+  "descriptions": true,
+  "definitionFields": {
+    "urn:example:hard-cases:dataset:source-censusdp1tract": [
+      []
+    ],
+    "urn:example:hard-cases:dataset:source-eia860": [
+      []
+    ],
+    "urn:example:hard-cases:dataset:source-eia923": [
+      []
+    ],
+    "urn:example:hard-cases:dataset:source-epacamd-eia": [
+      []
+    ],
+    "urn:example:hard-cases:dataset:source-epacems": [
+      []
+    ],
+    "urn:example:hard-cases:dataset:source-ferc1": [
+      []
+    ],
+    "urn:example:hard-cases:dataset:source-pudl": [
+      []
+    ],
+    "urn:example:hard-cases:dataset:core-eia-entity-plants": [
+      [],
+      [
+        {
+          "field": "plant_id_eia"
+        }
+      ],
+      [
+        {
+          "field": "plant_name_eia"
+        }
+      ],
+      [
+        {
+          "field": "city"
+        }
+      ],
+      [
+        {
+          "field": "county"
+        }
+      ],
+      [
+        {
+          "field": "latitude"
+        }
+      ],
+      [
+        {
+          "field": "longitude"
+        }
+      ],
+      [
+        {
+          "field": "state"
+        }
+      ],
+      [
+        {
+          "field": "street_address"
+        }
+      ],
+      [
+        {
+          "field": "zip_code"
+        }
+      ],
+      [
+        {
+          "field": "timezone"
+        }
+      ]
+    ],
+    "urn:example:hard-cases:dataset:core-eia-entity-utilities": [
+      [],
+      [
+        {
+          "field": "utility_id_eia"
+        }
+      ],
+      [
+        {
+          "field": "utility_name_eia"
+        }
+      ]
+    ],
+    "urn:example:hard-cases:dataset:core-eia-entity-generators": [
+      [],
+      [
+        {
+          "field": "plant_id_eia"
+        }
+      ],
+      [
+        {
+          "field": "generator_id"
+        }
+      ],
+      [
+        {
+          "field": "duct_burners"
+        }
+      ],
+      [
+        {
+          "field": "generator_operating_date"
+        }
+      ],
+      [
+        {
+          "field": "topping_bottoming_code"
+        }
+      ],
+      [
+        {
+          "field": "solid_fuel_gasification"
+        }
+      ],
+      [
+        {
+          "field": "pulverized_coal_tech"
+        }
+      ],
+      [
+        {
+          "field": "fluidized_bed_tech"
+        }
+      ],
+      [
+        {
+          "field": "subcritical_tech"
+        }
+      ],
+      [
+        {
+          "field": "supercritical_tech"
+        }
+      ],
+      [
+        {
+          "field": "ultrasupercritical_tech"
+        }
+      ],
+      [
+        {
+          "field": "stoker_tech"
+        }
+      ],
+      [
+        {
+          "field": "other_combustion_tech"
+        }
+      ],
+      [
+        {
+          "field": "bypass_heat_recovery"
+        }
+      ],
+      [
+        {
+          "field": "rto_iso_lmp_node_id"
+        }
+      ],
+      [
+        {
+          "field": "rto_iso_location_wholesale_reporting_id"
+        }
+      ],
+      [
+        {
+          "field": "associated_combined_heat_power"
+        }
+      ],
+      [
+        {
+          "field": "original_planned_generator_operating_date"
+        }
+      ],
+      [
+        {
+          "field": "can_switch_when_operating"
+        }
+      ],
+      [
+        {
+          "field": "previously_canceled"
+        }
+      ]
+    ],
+    "urn:example:hard-cases:dataset:core-eia-entity-boilers": [
+      [],
+      [
+        {
+          "field": "plant_id_eia"
+        }
+      ],
+      [
+        {
+          "field": "boiler_id"
+        }
+      ],
+      [
+        {
+          "field": "boiler_manufacturer"
+        }
+      ],
+      [
+        {
+          "field": "boiler_manufacturer_code"
+        }
+      ]
+    ],
+    "urn:example:hard-cases:dataset:core-eia-codes-energy-sources": [
+      [],
+      [
+        {
+          "field": "code"
+        }
+      ],
+      [
+        {
+          "field": "label"
+        }
+      ],
+      [
+        {
+          "field": "fuel_units"
+        }
+      ],
+      [
+        {
+          "field": "min_fuel_mmbtu_per_unit"
+        }
+      ],
+      [
+        {
+          "field": "max_fuel_mmbtu_per_unit"
+        }
+      ],
+      [
+        {
+          "field": "fuel_group_eia"
+        }
+      ],
+      [
+        {
+          "field": "fuel_derived_from"
+        }
+      ],
+      [
+        {
+          "field": "fuel_phase"
+        }
+      ],
+      [
+        {
+          "field": "fuel_type_code_pudl"
+        }
+      ],
+      [
+        {
+          "field": "description"
+        }
+      ]
+    ],
+    "urn:example:hard-cases:dataset:core-eia-codes-prime-movers": [
+      [],
+      [
+        {
+          "field": "code"
+        }
+      ],
+      [
+        {
+          "field": "label"
+        }
+      ],
+      [
+        {
+          "field": "description"
+        }
+      ]
+    ],
+    "urn:example:hard-cases:dataset:core-eia860-scd-generators": [
+      [],
+      [
+        {
+          "field": "plant_id_eia"
+        }
+      ],
+      [
+        {
+          "field": "generator_id"
+        }
+      ],
+      [
+        {
+          "field": "utility_id_eia"
+        }
+      ],
+      [
+        {
+          "field": "report_date"
+        }
+      ],
+      [
+        {
+          "field": "operational_status_code"
+        }
+      ],
+      [
+        {
+          "field": "operational_status"
+        }
+      ],
+      [
+        {
+          "field": "ownership_code"
+        }
+      ],
+      [
+        {
+          "field": "capacity_mw"
+        }
+      ],
+      [
+        {
+          "field": "summer_capacity_mw"
+        }
+      ],
+      [
+        {
+          "field": "summer_capacity_estimate"
+        }
+      ],
+      [
+        {
+          "field": "winter_capacity_mw"
+        }
+      ],
+      [
+        {
+          "field": "winter_capacity_estimate"
+        }
+      ],
+      [
+        {
+          "field": "net_capacity_mwdc"
+        }
+      ],
+      [
+        {
+          "field": "energy_storage_capacity_mwh"
+        }
+      ],
+      [
+        {
+          "field": "prime_mover_code"
+        }
+      ],
+      [
+        {
+          "field": "energy_source_code_1"
+        }
+      ],
+      [
+        {
+          "field": "energy_source_code_2"
+        }
+      ],
+      [
+        {
+          "field": "energy_source_code_3"
+        }
+      ],
+      [
+        {
+          "field": "energy_source_code_4"
+        }
+      ],
+      [
+        {
+          "field": "energy_source_code_5"
+        }
+      ],
+      [
+        {
+          "field": "energy_source_code_6"
+        }
+      ],
+      [
+        {
+          "field": "energy_source_1_transport_1"
+        }
+      ],
+      [
+        {
+          "field": "energy_source_1_transport_2"
+        }
+      ],
+      [
+        {
+          "field": "energy_source_1_transport_3"
+        }
+      ],
+      [
+        {
+          "field": "energy_source_2_transport_1"
+        }
+      ],
+      [
+        {
+          "field": "energy_source_2_transport_2"
+        }
+      ],
+      [
+        {
+          "field": "energy_source_2_transport_3"
+        }
+      ],
+      [
+        {
+          "field": "fuel_type_code_pudl"
+        }
+      ],
+      [
+        {
+          "field": "can_burn_multiple_fuels"
+        }
+      ],
+      [
+        {
+          "field": "deliver_power_transgrid"
+        }
+      ],
+      [
+        {
+          "field": "distributed_generation"
+        }
+      ],
+      [
+        {
+          "field": "synchronized_transmission_grid"
+        }
+      ],
+      [
+        {
+          "field": "turbines_num"
+        }
+      ],
+      [
+        {
+          "field": "planned_modifications"
+        }
+      ],
+      [
+        {
+          "field": "planned_net_summer_capacity_uprate_mw"
+        }
+      ],
+      [
+        {
+          "field": "planned_net_winter_capacity_uprate_mw"
+        }
+      ],
+      [
+        {
+          "field": "planned_uprate_date"
+        }
+      ],
+      [
+        {
+          "field": "planned_net_summer_capacity_derate_mw"
+        }
+      ],
+      [
+        {
+          "field": "planned_net_winter_capacity_derate_mw"
+        }
+      ],
+      [
+        {
+          "field": "planned_derate_date"
+        }
+      ],
+      [
+        {
+          "field": "planned_new_prime_mover_code"
+        }
+      ],
+      [
+        {
+          "field": "planned_energy_source_code_1"
+        }
+      ],
+      [
+        {
+          "field": "planned_repower_date"
+        }
+      ],
+      [
+        {
+          "field": "other_planned_modifications"
+        }
+      ],
+      [
+        {
+          "field": "other_modifications_date"
+        }
+      ],
+      [
+        {
+          "field": "planned_generator_retirement_date"
+        }
+      ],
+      [
+        {
+          "field": "carbon_capture"
+        }
+      ],
+      [
+        {
+          "field": "startup_source_code_1"
+        }
+      ],
+      [
+        {
+          "field": "startup_source_code_2"
+        }
+      ],
+      [
+        {
+          "field": "startup_source_code_3"
+        }
+      ],
+      [
+        {
+          "field": "startup_source_code_4"
+        }
+      ],
+      [
+        {
+          "field": "technology_description"
+        }
+      ],
+      [
+        {
+          "field": "turbines_inverters_hydrokinetics"
+        }
+      ],
+      [
+        {
+          "field": "time_cold_shutdown_full_load_code"
+        }
+      ],
+      [
+        {
+          "field": "planned_new_capacity_mw"
+        }
+      ],
+      [
+        {
+          "field": "can_cofire_fuels"
+        }
+      ],
+      [
+        {
+          "field": "can_switch_oil_gas"
+        }
+      ],
+      [
+        {
+          "field": "nameplate_power_factor"
+        }
+      ],
+      [
+        {
+          "field": "minimum_load_mw"
+        }
+      ],
+      [
+        {
+          "field": "uprate_derate_during_year"
+        }
+      ],
+      [
+        {
+          "field": "uprate_derate_completed_date"
+        }
+      ],
+      [
+        {
+          "field": "current_planned_generator_operating_date"
+        }
+      ],
+      [
+        {
+          "field": "summer_estimated_capability_mw"
+        }
+      ],
+      [
+        {
+          "field": "winter_estimated_capability_mw"
+        }
+      ],
+      [
+        {
+          "field": "generator_retirement_date"
+        }
+      ],
+      [
+        {
+          "field": "owned_by_non_utility"
+        }
+      ],
+      [
+        {
+          "field": "reactive_power_output_mvar"
+        }
+      ],
+      [
+        {
+          "field": "ferc_qualifying_facility"
+        }
+      ],
+      [
+        {
+          "field": "data_maturity"
+        }
+      ]
+    ],
+    "urn:example:hard-cases:dataset:core-eia860-scd-plants": [
+      [],
+      [
+        {
+          "field": "plant_id_eia"
+        }
+      ],
+      [
+        {
+          "field": "report_date"
+        }
+      ],
+      [
+        {
+          "field": "ash_impoundment"
+        }
+      ],
+      [
+        {
+          "field": "ash_impoundment_lined"
+        }
+      ],
+      [
+        {
+          "field": "ash_impoundment_status"
+        }
+      ],
+      [
+        {
+          "field": "balancing_authority_code_eia"
+        }
+      ],
+      [
+        {
+          "field": "balancing_authority_name_eia"
+        }
+      ],
+      [
+        {
+          "field": "datum"
+        }
+      ],
+      [
+        {
+          "field": "energy_storage"
+        }
+      ],
+      [
+        {
+          "field": "ferc_cogen_docket_no"
+        }
+      ],
+      [
+        {
+          "field": "ferc_cogen_status"
+        }
+      ],
+      [
+        {
+          "field": "ferc_exempt_wholesale_generator_docket_no"
+        }
+      ],
+      [
+        {
+          "field": "ferc_exempt_wholesale_generator"
+        }
+      ],
+      [
+        {
+          "field": "ferc_small_power_producer_docket_no"
+        }
+      ],
+      [
+        {
+          "field": "ferc_small_power_producer"
+        }
+      ],
+      [
+        {
+          "field": "ferc_qualifying_facility_docket_no"
+        }
+      ],
+      [
+        {
+          "field": "grid_voltage_1_kv"
+        }
+      ],
+      [
+        {
+          "field": "grid_voltage_2_kv"
+        }
+      ],
+      [
+        {
+          "field": "grid_voltage_3_kv"
+        }
+      ],
+      [
+        {
+          "field": "iso_rto_code"
+        }
+      ],
+      [
+        {
+          "field": "liquefied_natural_gas_storage"
+        }
+      ],
+      [
+        {
+          "field": "natural_gas_local_distribution_company"
+        }
+      ],
+      [
+        {
+          "field": "natural_gas_storage"
+        }
+      ],
+      [
+        {
+          "field": "natural_gas_pipeline_name_1"
+        }
+      ],
+      [
+        {
+          "field": "natural_gas_pipeline_name_2"
+        }
+      ],
+      [
+        {
+          "field": "natural_gas_pipeline_name_3"
+        }
+      ],
+      [
+        {
+          "field": "nerc_region"
+        }
+      ],
+      [
+        {
+          "field": "has_net_metering"
+        }
+      ],
+      [
+        {
+          "field": "pipeline_notes"
+        }
+      ],
+      [
+        {
+          "field": "primary_purpose_id_naics"
+        }
+      ],
+      [
+        {
+          "field": "regulatory_status_code"
+        }
+      ],
+      [
+        {
+          "field": "reporting_frequency_code"
+        }
+      ],
+      [
+        {
+          "field": "sector_id_eia"
+        }
+      ],
+      [
+        {
+          "field": "sector_name_eia"
+        }
+      ],
+      [
+        {
+          "field": "service_area"
+        }
+      ],
+      [
+        {
+          "field": "transmission_distribution_owner_id"
+        }
+      ],
+      [
+        {
+          "field": "transmission_distribution_owner_name"
+        }
+      ],
+      [
+        {
+          "field": "transmission_distribution_owner_state"
+        }
+      ],
+      [
+        {
+          "field": "utility_id_eia"
+        }
+      ],
+      [
+        {
+          "field": "water_source"
+        }
+      ],
+      [
+        {
+          "field": "data_maturity"
+        }
+      ]
+    ],
+    "urn:example:hard-cases:dataset:core-eia860-scd-utilities": [
+      [],
+      [
+        {
+          "field": "utility_id_eia"
+        }
+      ],
+      [
+        {
+          "field": "report_date"
+        }
+      ],
+      [
+        {
+          "field": "street_address"
+        }
+      ],
+      [
+        {
+          "field": "city"
+        }
+      ],
+      [
+        {
+          "field": "state"
+        }
+      ],
+      [
+        {
+          "field": "zip_code"
+        }
+      ],
+      [
+        {
+          "field": "plants_reported_owner"
+        }
+      ],
+      [
+        {
+          "field": "plants_reported_operator"
+        }
+      ],
+      [
+        {
+          "field": "plants_reported_asset_manager"
+        }
+      ],
+      [
+        {
+          "field": "plants_reported_other_relationship"
+        }
+      ],
+      [
+        {
+          "field": "entity_type"
+        }
+      ],
+      [
+        {
+          "field": "attention_line"
+        }
+      ],
+      [
+        {
+          "field": "address_2"
+        }
+      ],
+      [
+        {
+          "field": "zip_code_4"
+        }
+      ],
+      [
+        {
+          "field": "contact_firstname"
+        }
+      ],
+      [
+        {
+          "field": "contact_lastname"
+        }
+      ],
+      [
+        {
+          "field": "contact_title"
+        }
+      ],
+      [
+        {
+          "field": "phone_number"
+        }
+      ],
+      [
+        {
+          "field": "phone_extension"
+        }
+      ],
+      [
+        {
+          "field": "contact_firstname_2"
+        }
+      ],
+      [
+        {
+          "field": "contact_lastname_2"
+        }
+      ],
+      [
+        {
+          "field": "contact_title_2"
+        }
+      ],
+      [
+        {
+          "field": "phone_number_2"
+        }
+      ],
+      [
+        {
+          "field": "phone_extension_2"
+        }
+      ],
+      [
+        {
+          "field": "data_maturity"
+        }
+      ]
+    ],
+    "urn:example:hard-cases:dataset:core-eia860-assn-boiler-generator": [
+      [],
+      [
+        {
+          "field": "plant_id_eia"
+        }
+      ],
+      [
+        {
+          "field": "report_date"
+        }
+      ],
+      [
+        {
+          "field": "generator_id"
+        }
+      ],
+      [
+        {
+          "field": "boiler_id"
+        }
+      ],
+      [
+        {
+          "field": "unit_id_eia"
+        }
+      ],
+      [
+        {
+          "field": "unit_id_pudl"
+        }
+      ],
+      [
+        {
+          "field": "boiler_generator_assn_type_code"
+        }
+      ],
+      [
+        {
+          "field": "steam_plant_type_code"
+        }
+      ],
+      [
+        {
+          "field": "bga_source"
+        }
+      ],
+      [
+        {
+          "field": "data_maturity"
+        }
+      ]
+    ],
+    "urn:example:hard-cases:dataset:core-eia923-monthly-generation": [
+      [],
+      [
+        {
+          "field": "plant_id_eia"
+        }
+      ],
+      [
+        {
+          "field": "generator_id"
+        }
+      ],
+      [
+        {
+          "field": "report_date"
+        }
+      ],
+      [
+        {
+          "field": "net_generation_mwh"
+        }
+      ],
+      [
+        {
+          "field": "data_maturity"
+        }
+      ]
+    ],
+    "urn:example:hard-cases:dataset:core-eia923-monthly-generation-fuel": [
+      [],
+      [
+        {
+          "field": "report_date"
+        }
+      ],
+      [
+        {
+          "field": "plant_id_eia"
+        }
+      ],
+      [
+        {
+          "field": "energy_source_code"
+        }
+      ],
+      [
+        {
+          "field": "fuel_type_code_pudl"
+        }
+      ],
+      [
+        {
+          "field": "fuel_type_code_agg"
+        }
+      ],
+      [
+        {
+          "field": "prime_mover_code"
+        }
+      ],
+      [
+        {
+          "field": "fuel_consumed_units"
+        }
+      ],
+      [
+        {
+          "field": "fuel_consumed_for_electricity_units"
+        }
+      ],
+      [
+        {
+          "field": "fuel_mmbtu_per_unit"
+        }
+      ],
+      [
+        {
+          "field": "fuel_consumed_mmbtu"
+        }
+      ],
+      [
+        {
+          "field": "fuel_consumed_for_electricity_mmbtu"
+        }
+      ],
+      [
+        {
+          "field": "net_generation_mwh"
+        }
+      ],
+      [
+        {
+          "field": "data_maturity"
+        }
+      ]
+    ],
+    "urn:example:hard-cases:dataset:core-eia923-monthly-boiler-fuel": [
+      [],
+      [
+        {
+          "field": "plant_id_eia"
+        }
+      ],
+      [
+        {
+          "field": "boiler_id"
+        }
+      ],
+      [
+        {
+          "field": "energy_source_code"
+        }
+      ],
+      [
+        {
+          "field": "prime_mover_code"
+        }
+      ],
+      [
+        {
+          "field": "fuel_type_code_pudl"
+        }
+      ],
+      [
+        {
+          "field": "report_date"
+        }
+      ],
+      [
+        {
+          "field": "fuel_consumed_units"
+        }
+      ],
+      [
+        {
+          "field": "fuel_mmbtu_per_unit"
+        }
+      ],
+      [
+        {
+          "field": "sulfur_content_pct"
+        }
+      ],
+      [
+        {
+          "field": "ash_content_pct"
+        }
+      ],
+      [
+        {
+          "field": "data_maturity"
+        }
+      ]
+    ],
+    "urn:example:hard-cases:dataset:core-epa-assn-eia-epacamd": [
+      [],
+      [
+        {
+          "field": "report_year"
+        }
+      ],
+      [
+        {
+          "field": "plant_id_epa"
+        }
+      ],
+      [
+        {
+          "field": "emissions_unit_id_epa"
+        }
+      ],
+      [
+        {
+          "field": "generator_id_epa"
+        }
+      ],
+      [
+        {
+          "field": "plant_id_eia"
+        }
+      ],
+      [
+        {
+          "field": "boiler_id"
+        }
+      ],
+      [
+        {
+          "field": "generator_id"
+        }
+      ]
+    ],
+    "urn:example:hard-cases:dataset:core-epacems-hourly-emissions": [
+      [],
+      [
+        {
+          "field": "plant_id_eia"
+        }
+      ],
+      [
+        {
+          "field": "plant_id_epa"
+        }
+      ],
+      [
+        {
+          "field": "emissions_unit_id_epa"
+        }
+      ],
+      [
+        {
+          "field": "operating_datetime_utc"
+        }
+      ],
+      [
+        {
+          "field": "year"
+        }
+      ],
+      [
+        {
+          "field": "state"
+        }
+      ],
+      [
+        {
+          "field": "operating_time_hours"
+        }
+      ],
+      [
+        {
+          "field": "gross_load_mw"
+        }
+      ],
+      [
+        {
+          "field": "heat_content_mmbtu"
+        }
+      ],
+      [
+        {
+          "field": "steam_load_1000_lbs"
+        }
+      ],
+      [
+        {
+          "field": "so2_mass_lbs"
+        }
+      ],
+      [
+        {
+          "field": "so2_mass_measurement_code"
+        }
+      ],
+      [
+        {
+          "field": "nox_mass_lbs"
+        }
+      ],
+      [
+        {
+          "field": "nox_mass_measurement_code"
+        }
+      ],
+      [
+        {
+          "field": "co2_mass_tons"
+        }
+      ],
+      [
+        {
+          "field": "co2_mass_measurement_code"
+        }
+      ]
+    ],
+    "urn:example:hard-cases:dataset:core-pudl-entity-plants-pudl": [
+      [],
+      [
+        {
+          "field": "plant_id_pudl"
+        }
+      ],
+      [
+        {
+          "field": "plant_name_pudl"
+        }
+      ]
+    ],
+    "urn:example:hard-cases:dataset:core-pudl-entity-utilities-pudl": [
+      [],
+      [
+        {
+          "field": "utility_id_pudl"
+        }
+      ],
+      [
+        {
+          "field": "utility_name_pudl"
+        }
+      ]
+    ],
+    "urn:example:hard-cases:dataset:core-pudl-assn-eia-pudl-plants": [
+      [],
+      [
+        {
+          "field": "plant_id_eia"
+        }
+      ],
+      [
+        {
+          "field": "plant_name_eia"
+        }
+      ],
+      [
+        {
+          "field": "plant_id_pudl"
+        }
+      ]
+    ],
+    "urn:example:hard-cases:dataset:core-pudl-assn-eia-pudl-utilities": [
+      [],
+      [
+        {
+          "field": "utility_id_eia"
+        }
+      ],
+      [
+        {
+          "field": "utility_name_eia"
+        }
+      ],
+      [
+        {
+          "field": "utility_id_pudl"
+        }
+      ]
+    ],
+    "urn:example:hard-cases:dataset:core-pudl-assn-ferc1-pudl-plants": [
+      [],
+      [
+        {
+          "field": "utility_id_ferc1"
+        }
+      ],
+      [
+        {
+          "field": "plant_name_ferc1"
+        }
+      ],
+      [
+        {
+          "field": "plant_id_pudl"
+        }
+      ]
+    ],
+    "urn:example:hard-cases:dataset:core-ferc1-yearly-steam-plants-sched402": [
+      [],
+      [
+        {
+          "field": "record_id"
+        }
+      ],
+      [
+        {
+          "field": "utility_id_ferc1"
+        }
+      ],
+      [
+        {
+          "field": "report_year"
+        }
+      ],
+      [
+        {
+          "field": "plant_name_ferc1"
+        }
+      ],
+      [
+        {
+          "field": "plant_type"
+        }
+      ],
+      [
+        {
+          "field": "construction_type"
+        }
+      ],
+      [
+        {
+          "field": "construction_year"
+        }
+      ],
+      [
+        {
+          "field": "installation_year"
+        }
+      ],
+      [
+        {
+          "field": "capacity_mw"
+        }
+      ],
+      [
+        {
+          "field": "peak_demand_mw"
+        }
+      ],
+      [
+        {
+          "field": "plant_hours_connected_while_generating"
+        }
+      ],
+      [
+        {
+          "field": "plant_capability_mw"
+        }
+      ],
+      [
+        {
+          "field": "water_limited_capacity_mw"
+        }
+      ],
+      [
+        {
+          "field": "not_water_limited_capacity_mw"
+        }
+      ],
+      [
+        {
+          "field": "avg_num_employees"
+        }
+      ],
+      [
+        {
+          "field": "net_generation_mwh"
+        }
+      ],
+      [
+        {
+          "field": "capex_land"
+        }
+      ],
+      [
+        {
+          "field": "capex_structures"
+        }
+      ],
+      [
+        {
+          "field": "capex_equipment"
+        }
+      ],
+      [
+        {
+          "field": "capex_total"
+        }
+      ],
+      [
+        {
+          "field": "capex_per_mw"
+        }
+      ],
+      [
+        {
+          "field": "opex_operations"
+        }
+      ],
+      [
+        {
+          "field": "opex_fuel"
+        }
+      ],
+      [
+        {
+          "field": "opex_coolants"
+        }
+      ],
+      [
+        {
+          "field": "opex_steam"
+        }
+      ],
+      [
+        {
+          "field": "opex_steam_other"
+        }
+      ],
+      [
+        {
+          "field": "opex_transfer"
+        }
+      ],
+      [
+        {
+          "field": "opex_electric"
+        }
+      ],
+      [
+        {
+          "field": "opex_misc_power"
+        }
+      ],
+      [
+        {
+          "field": "opex_rents"
+        }
+      ],
+      [
+        {
+          "field": "opex_allowances"
+        }
+      ],
+      [
+        {
+          "field": "opex_engineering"
+        }
+      ],
+      [
+        {
+          "field": "opex_structures"
+        }
+      ],
+      [
+        {
+          "field": "opex_boiler"
+        }
+      ],
+      [
+        {
+          "field": "opex_plants"
+        }
+      ],
+      [
+        {
+          "field": "opex_misc_steam"
+        }
+      ],
+      [
+        {
+          "field": "opex_production_total"
+        }
+      ],
+      [
+        {
+          "field": "opex_per_mwh"
+        }
+      ],
+      [
+        {
+          "field": "asset_retirement_cost"
+        }
+      ]
+    ],
+    "urn:example:hard-cases:dataset:out-censusdp1tract-counties": [
+      [],
+      [
+        {
+          "field": "county_id_fips"
+        }
+      ],
+      [
+        {
+          "field": "geometry"
+        }
+      ],
+      [
+        {
+          "field": "county"
+        }
+      ],
+      [
+        {
+          "field": "functional_status_code_census"
+        }
+      ],
+      [
+        {
+          "field": "land_area"
+        }
+      ],
+      [
+        {
+          "field": "water_area"
+        }
+      ],
+      [
+        {
+          "field": "internal_point_latitude"
+        }
+      ],
+      [
+        {
+          "field": "internal_point_longitude"
+        }
+      ],
+      [
+        {
+          "field": "shape_length"
+        }
+      ],
+      [
+        {
+          "field": "shape_area"
+        }
+      ],
+      [
+        {
+          "field": "dp0010001"
+        }
+      ],
+      [
+        {
+          "field": "dp0010002"
+        }
+      ],
+      [
+        {
+          "field": "dp0010003"
+        }
+      ],
+      [
+        {
+          "field": "dp0010004"
+        }
+      ],
+      [
+        {
+          "field": "dp0010005"
+        }
+      ],
+      [
+        {
+          "field": "dp0010006"
+        }
+      ],
+      [
+        {
+          "field": "dp0010007"
+        }
+      ],
+      [
+        {
+          "field": "dp0010008"
+        }
+      ],
+      [
+        {
+          "field": "dp0010009"
+        }
+      ],
+      [
+        {
+          "field": "dp0010010"
+        }
+      ],
+      [
+        {
+          "field": "dp0010011"
+        }
+      ],
+      [
+        {
+          "field": "dp0010012"
+        }
+      ],
+      [
+        {
+          "field": "dp0010013"
+        }
+      ],
+      [
+        {
+          "field": "dp0010014"
+        }
+      ],
+      [
+        {
+          "field": "dp0010015"
+        }
+      ],
+      [
+        {
+          "field": "dp0010016"
+        }
+      ],
+      [
+        {
+          "field": "dp0010017"
+        }
+      ],
+      [
+        {
+          "field": "dp0010018"
+        }
+      ],
+      [
+        {
+          "field": "dp0010019"
+        }
+      ],
+      [
+        {
+          "field": "dp0010020"
+        }
+      ],
+      [
+        {
+          "field": "dp0010021"
+        }
+      ],
+      [
+        {
+          "field": "dp0010022"
+        }
+      ],
+      [
+        {
+          "field": "dp0010023"
+        }
+      ],
+      [
+        {
+          "field": "dp0010024"
+        }
+      ],
+      [
+        {
+          "field": "dp0010025"
+        }
+      ],
+      [
+        {
+          "field": "dp0010026"
+        }
+      ],
+      [
+        {
+          "field": "dp0010027"
+        }
+      ],
+      [
+        {
+          "field": "dp0010028"
+        }
+      ],
+      [
+        {
+          "field": "dp0010029"
+        }
+      ],
+      [
+        {
+          "field": "dp0010030"
+        }
+      ],
+      [
+        {
+          "field": "dp0010031"
+        }
+      ],
+      [
+        {
+          "field": "dp0010032"
+        }
+      ],
+      [
+        {
+          "field": "dp0010033"
+        }
+      ],
+      [
+        {
+          "field": "dp0010034"
+        }
+      ],
+      [
+        {
+          "field": "dp0010035"
+        }
+      ],
+      [
+        {
+          "field": "dp0010036"
+        }
+      ],
+      [
+        {
+          "field": "dp0010037"
+        }
+      ],
+      [
+        {
+          "field": "dp0010038"
+        }
+      ],
+      [
+        {
+          "field": "dp0010039"
+        }
+      ],
+      [
+        {
+          "field": "dp0010040"
+        }
+      ],
+      [
+        {
+          "field": "dp0010041"
+        }
+      ],
+      [
+        {
+          "field": "dp0010042"
+        }
+      ],
+      [
+        {
+          "field": "dp0010043"
+        }
+      ],
+      [
+        {
+          "field": "dp0010044"
+        }
+      ],
+      [
+        {
+          "field": "dp0010045"
+        }
+      ],
+      [
+        {
+          "field": "dp0010046"
+        }
+      ],
+      [
+        {
+          "field": "dp0010047"
+        }
+      ],
+      [
+        {
+          "field": "dp0010048"
+        }
+      ],
+      [
+        {
+          "field": "dp0010049"
+        }
+      ],
+      [
+        {
+          "field": "dp0010050"
+        }
+      ],
+      [
+        {
+          "field": "dp0010051"
+        }
+      ],
+      [
+        {
+          "field": "dp0010052"
+        }
+      ],
+      [
+        {
+          "field": "dp0010053"
+        }
+      ],
+      [
+        {
+          "field": "dp0010054"
+        }
+      ],
+      [
+        {
+          "field": "dp0010055"
+        }
+      ],
+      [
+        {
+          "field": "dp0010056"
+        }
+      ],
+      [
+        {
+          "field": "dp0010057"
+        }
+      ],
+      [
+        {
+          "field": "dp0020001"
+        }
+      ],
+      [
+        {
+          "field": "dp0020002"
+        }
+      ],
+      [
+        {
+          "field": "dp0020003"
+        }
+      ],
+      [
+        {
+          "field": "dp0030001"
+        }
+      ],
+      [
+        {
+          "field": "dp0030002"
+        }
+      ],
+      [
+        {
+          "field": "dp0030003"
+        }
+      ],
+      [
+        {
+          "field": "dp0040001"
+        }
+      ],
+      [
+        {
+          "field": "dp0040002"
+        }
+      ],
+      [
+        {
+          "field": "dp0040003"
+        }
+      ],
+      [
+        {
+          "field": "dp0050001"
+        }
+      ],
+      [
+        {
+          "field": "dp0050002"
+        }
+      ],
+      [
+        {
+          "field": "dp0050003"
+        }
+      ],
+      [
+        {
+          "field": "dp0060001"
+        }
+      ],
+      [
+        {
+          "field": "dp0060002"
+        }
+      ],
+      [
+        {
+          "field": "dp0060003"
+        }
+      ],
+      [
+        {
+          "field": "dp0070001"
+        }
+      ],
+      [
+        {
+          "field": "dp0070002"
+        }
+      ],
+      [
+        {
+          "field": "dp0070003"
+        }
+      ],
+      [
+        {
+          "field": "dp0080001"
+        }
+      ],
+      [
+        {
+          "field": "dp0080002"
+        }
+      ],
+      [
+        {
+          "field": "dp0080003"
+        }
+      ],
+      [
+        {
+          "field": "dp0080004"
+        }
+      ],
+      [
+        {
+          "field": "dp0080005"
+        }
+      ],
+      [
+        {
+          "field": "dp0080006"
+        }
+      ],
+      [
+        {
+          "field": "dp0080007"
+        }
+      ],
+      [
+        {
+          "field": "dp0080008"
+        }
+      ],
+      [
+        {
+          "field": "dp0080009"
+        }
+      ],
+      [
+        {
+          "field": "dp0080010"
+        }
+      ],
+      [
+        {
+          "field": "dp0080011"
+        }
+      ],
+      [
+        {
+          "field": "dp0080012"
+        }
+      ],
+      [
+        {
+          "field": "dp0080013"
+        }
+      ],
+      [
+        {
+          "field": "dp0080014"
+        }
+      ],
+      [
+        {
+          "field": "dp0080015"
+        }
+      ],
+      [
+        {
+          "field": "dp0080016"
+        }
+      ],
+      [
+        {
+          "field": "dp0080017"
+        }
+      ],
+      [
+        {
+          "field": "dp0080018"
+        }
+      ],
+      [
+        {
+          "field": "dp0080019"
+        }
+      ],
+      [
+        {
+          "field": "dp0080020"
+        }
+      ],
+      [
+        {
+          "field": "dp0080021"
+        }
+      ],
+      [
+        {
+          "field": "dp0080022"
+        }
+      ],
+      [
+        {
+          "field": "dp0080023"
+        }
+      ],
+      [
+        {
+          "field": "dp0080024"
+        }
+      ],
+      [
+        {
+          "field": "dp0090001"
+        }
+      ],
+      [
+        {
+          "field": "dp0090002"
+        }
+      ],
+      [
+        {
+          "field": "dp0090003"
+        }
+      ],
+      [
+        {
+          "field": "dp0090004"
+        }
+      ],
+      [
+        {
+          "field": "dp0090005"
+        }
+      ],
+      [
+        {
+          "field": "dp0090006"
+        }
+      ],
+      [
+        {
+          "field": "dp0100001"
+        }
+      ],
+      [
+        {
+          "field": "dp0100002"
+        }
+      ],
+      [
+        {
+          "field": "dp0100003"
+        }
+      ],
+      [
+        {
+          "field": "dp0100004"
+        }
+      ],
+      [
+        {
+          "field": "dp0100005"
+        }
+      ],
+      [
+        {
+          "field": "dp0100006"
+        }
+      ],
+      [
+        {
+          "field": "dp0100007"
+        }
+      ],
+      [
+        {
+          "field": "dp0110001"
+        }
+      ],
+      [
+        {
+          "field": "dp0110002"
+        }
+      ],
+      [
+        {
+          "field": "dp0110003"
+        }
+      ],
+      [
+        {
+          "field": "dp0110004"
+        }
+      ],
+      [
+        {
+          "field": "dp0110005"
+        }
+      ],
+      [
+        {
+          "field": "dp0110006"
+        }
+      ],
+      [
+        {
+          "field": "dp0110007"
+        }
+      ],
+      [
+        {
+          "field": "dp0110008"
+        }
+      ],
+      [
+        {
+          "field": "dp0110009"
+        }
+      ],
+      [
+        {
+          "field": "dp0110010"
+        }
+      ],
+      [
+        {
+          "field": "dp0110011"
+        }
+      ],
+      [
+        {
+          "field": "dp0110012"
+        }
+      ],
+      [
+        {
+          "field": "dp0110013"
+        }
+      ],
+      [
+        {
+          "field": "dp0110014"
+        }
+      ],
+      [
+        {
+          "field": "dp0110015"
+        }
+      ],
+      [
+        {
+          "field": "dp0110016"
+        }
+      ],
+      [
+        {
+          "field": "dp0110017"
+        }
+      ],
+      [
+        {
+          "field": "dp0120001"
+        }
+      ],
+      [
+        {
+          "field": "dp0120002"
+        }
+      ],
+      [
+        {
+          "field": "dp0120003"
+        }
+      ],
+      [
+        {
+          "field": "dp0120004"
+        }
+      ],
+      [
+        {
+          "field": "dp0120005"
+        }
+      ],
+      [
+        {
+          "field": "dp0120006"
+        }
+      ],
+      [
+        {
+          "field": "dp0120007"
+        }
+      ],
+      [
+        {
+          "field": "dp0120008"
+        }
+      ],
+      [
+        {
+          "field": "dp0120009"
+        }
+      ],
+      [
+        {
+          "field": "dp0120010"
+        }
+      ],
+      [
+        {
+          "field": "dp0120011"
+        }
+      ],
+      [
+        {
+          "field": "dp0120012"
+        }
+      ],
+      [
+        {
+          "field": "dp0120013"
+        }
+      ],
+      [
+        {
+          "field": "dp0120014"
+        }
+      ],
+      [
+        {
+          "field": "dp0120015"
+        }
+      ],
+      [
+        {
+          "field": "dp0120016"
+        }
+      ],
+      [
+        {
+          "field": "dp0120017"
+        }
+      ],
+      [
+        {
+          "field": "dp0120018"
+        }
+      ],
+      [
+        {
+          "field": "dp0120019"
+        }
+      ],
+      [
+        {
+          "field": "dp0120020"
+        }
+      ],
+      [
+        {
+          "field": "dp0130001"
+        }
+      ],
+      [
+        {
+          "field": "dp0130002"
+        }
+      ],
+      [
+        {
+          "field": "dp0130003"
+        }
+      ],
+      [
+        {
+          "field": "dp0130004"
+        }
+      ],
+      [
+        {
+          "field": "dp0130005"
+        }
+      ],
+      [
+        {
+          "field": "dp0130006"
+        }
+      ],
+      [
+        {
+          "field": "dp0130007"
+        }
+      ],
+      [
+        {
+          "field": "dp0130008"
+        }
+      ],
+      [
+        {
+          "field": "dp0130009"
+        }
+      ],
+      [
+        {
+          "field": "dp0130010"
+        }
+      ],
+      [
+        {
+          "field": "dp0130011"
+        }
+      ],
+      [
+        {
+          "field": "dp0130012"
+        }
+      ],
+      [
+        {
+          "field": "dp0130013"
+        }
+      ],
+      [
+        {
+          "field": "dp0130014"
+        }
+      ],
+      [
+        {
+          "field": "dp0130015"
+        }
+      ],
+      [
+        {
+          "field": "dp0140001"
+        }
+      ],
+      [
+        {
+          "field": "dp0150001"
+        }
+      ],
+      [
+        {
+          "field": "dp0160001"
+        }
+      ],
+      [
+        {
+          "field": "dp0170001"
+        }
+      ],
+      [
+        {
+          "field": "dp0180001"
+        }
+      ],
+      [
+        {
+          "field": "dp0180002"
+        }
+      ],
+      [
+        {
+          "field": "dp0180003"
+        }
+      ],
+      [
+        {
+          "field": "dp0180004"
+        }
+      ],
+      [
+        {
+          "field": "dp0180005"
+        }
+      ],
+      [
+        {
+          "field": "dp0180006"
+        }
+      ],
+      [
+        {
+          "field": "dp0180007"
+        }
+      ],
+      [
+        {
+          "field": "dp0180008"
+        }
+      ],
+      [
+        {
+          "field": "dp0180009"
+        }
+      ],
+      [
+        {
+          "field": "dp0190001"
+        }
+      ],
+      [
+        {
+          "field": "dp0200001"
+        }
+      ],
+      [
+        {
+          "field": "dp0210001"
+        }
+      ],
+      [
+        {
+          "field": "dp0210002"
+        }
+      ],
+      [
+        {
+          "field": "dp0210003"
+        }
+      ],
+      [
+        {
+          "field": "dp0220001"
+        }
+      ],
+      [
+        {
+          "field": "dp0220002"
+        }
+      ],
+      [
+        {
+          "field": "dp0230001"
+        }
+      ],
+      [
+        {
+          "field": "dp0230002"
+        }
+      ]
+    ],
+    "urn:example:hard-cases:dataset:penguins": [
+      [],
+      [
+        {
+          "field": "Species"
+        }
+      ],
+      [
+        {
+          "field": "Island"
+        }
+      ],
+      [
+        {
+          "field": "Beak Length (mm)"
+        }
+      ],
+      [
+        {
+          "field": "Beak Depth (mm)"
+        }
+      ],
+      [
+        {
+          "field": "Flipper Length (mm)"
+        }
+      ],
+      [
+        {
+          "field": "Body Mass (g)"
+        }
+      ],
+      [
+        {
+          "field": "Sex"
+        }
+      ]
+    ],
+    "urn:example:hard-cases:dataset:budget": [
+      [],
+      [
+        {
+          "field": "Source Category Code"
+        }
+      ],
+      [
+        {
+          "field": "Source category name"
+        }
+      ],
+      [
+        {
+          "field": "Source subcategory"
+        }
+      ],
+      [
+        {
+          "field": "Source subcategory name"
+        }
+      ],
+      [
+        {
+          "field": "Agency code"
+        }
+      ],
+      [
+        {
+          "field": "Agency name"
+        }
+      ],
+      [
+        {
+          "field": "Bureau code"
+        }
+      ],
+      [
+        {
+          "field": "Bureau name"
+        }
+      ],
+      [
+        {
+          "field": "Account code"
+        }
+      ],
+      [
+        {
+          "field": "Account name"
+        }
+      ],
+      [
+        {
+          "field": "Treasury Agency code"
+        }
+      ],
+      [
+        {
+          "field": "On- or off-budget"
+        }
+      ],
+      [
+        {
+          "field": "1962"
+        }
+      ],
+      [
+        {
+          "field": "1963"
+        }
+      ],
+      [
+        {
+          "field": "1964"
+        }
+      ],
+      [
+        {
+          "field": "1965"
+        }
+      ],
+      [
+        {
+          "field": "1966"
+        }
+      ],
+      [
+        {
+          "field": "1967"
+        }
+      ],
+      [
+        {
+          "field": "1968"
+        }
+      ],
+      [
+        {
+          "field": "1969"
+        }
+      ],
+      [
+        {
+          "field": "1970"
+        }
+      ],
+      [
+        {
+          "field": "1971"
+        }
+      ],
+      [
+        {
+          "field": "1972"
+        }
+      ],
+      [
+        {
+          "field": "1973"
+        }
+      ],
+      [
+        {
+          "field": "1974"
+        }
+      ],
+      [
+        {
+          "field": "1975"
+        }
+      ],
+      [
+        {
+          "field": "1976"
+        }
+      ],
+      [
+        {
+          "field": "TQ"
+        }
+      ],
+      [
+        {
+          "field": "1977"
+        }
+      ],
+      [
+        {
+          "field": "1978"
+        }
+      ],
+      [
+        {
+          "field": "1979"
+        }
+      ],
+      [
+        {
+          "field": "1980"
+        }
+      ],
+      [
+        {
+          "field": "1981"
+        }
+      ],
+      [
+        {
+          "field": "1982"
+        }
+      ],
+      [
+        {
+          "field": "1983"
+        }
+      ],
+      [
+        {
+          "field": "1984"
+        }
+      ],
+      [
+        {
+          "field": "1985"
+        }
+      ],
+      [
+        {
+          "field": "1986"
+        }
+      ],
+      [
+        {
+          "field": "1987"
+        }
+      ],
+      [
+        {
+          "field": "1988"
+        }
+      ],
+      [
+        {
+          "field": "1989"
+        }
+      ],
+      [
+        {
+          "field": "1990"
+        }
+      ],
+      [
+        {
+          "field": "1991"
+        }
+      ],
+      [
+        {
+          "field": "1992"
+        }
+      ],
+      [
+        {
+          "field": "1993"
+        }
+      ],
+      [
+        {
+          "field": "1994"
+        }
+      ],
+      [
+        {
+          "field": "1995"
+        }
+      ],
+      [
+        {
+          "field": "1996"
+        }
+      ],
+      [
+        {
+          "field": "1997"
+        }
+      ],
+      [
+        {
+          "field": "1998"
+        }
+      ],
+      [
+        {
+          "field": "1999"
+        }
+      ],
+      [
+        {
+          "field": "2000"
+        }
+      ],
+      [
+        {
+          "field": "2001"
+        }
+      ],
+      [
+        {
+          "field": "2002"
+        }
+      ],
+      [
+        {
+          "field": "2003"
+        }
+      ],
+      [
+        {
+          "field": "2004"
+        }
+      ],
+      [
+        {
+          "field": "2005"
+        }
+      ],
+      [
+        {
+          "field": "2006"
+        }
+      ],
+      [
+        {
+          "field": "2007"
+        }
+      ],
+      [
+        {
+          "field": "2008"
+        }
+      ],
+      [
+        {
+          "field": "2009"
+        }
+      ],
+      [
+        {
+          "field": "2010"
+        }
+      ],
+      [
+        {
+          "field": "2011"
+        }
+      ],
+      [
+        {
+          "field": "2012"
+        }
+      ],
+      [
+        {
+          "field": "2013"
+        }
+      ],
+      [
+        {
+          "field": "2014"
+        }
+      ],
+      [
+        {
+          "field": "2015"
+        }
+      ],
+      [
+        {
+          "field": "2016"
+        }
+      ],
+      [
+        {
+          "field": "2017"
+        }
+      ],
+      [
+        {
+          "field": "2018"
+        }
+      ],
+      [
+        {
+          "field": "2019"
+        }
+      ],
+      [
+        {
+          "field": "2020"
+        }
+      ]
+    ],
+    "urn:example:hard-cases:dataset:birdstrikes": [
+      [],
+      [
+        {
+          "field": "Airport Name"
+        }
+      ],
+      [
+        {
+          "field": "Aircraft Make Model"
+        }
+      ],
+      [
+        {
+          "field": "Effect Amount of damage"
+        }
+      ],
+      [
+        {
+          "field": "Flight Date"
+        }
+      ],
+      [
+        {
+          "field": "Aircraft Airline Operator"
+        }
+      ],
+      [
+        {
+          "field": "Origin State"
+        }
+      ],
+      [
+        {
+          "field": "Phase of flight"
+        }
+      ],
+      [
+        {
+          "field": "Wildlife Size"
+        }
+      ],
+      [
+        {
+          "field": "Wildlife Species"
+        }
+      ],
+      [
+        {
+          "field": "Time of day"
+        }
+      ],
+      [
+        {
+          "field": "Cost Other"
+        }
+      ],
+      [
+        {
+          "field": "Cost Repair"
+        }
+      ],
+      [
+        {
+          "field": "Cost Total $"
+        }
+      ],
+      [
+        {
+          "field": "Speed IAS in knots"
+        }
+      ]
+    ],
+    "urn:example:hard-cases:dataset:movies": [
+      [],
+      [
+        {
+          "field": "Title"
+        }
+      ],
+      [
+        {
+          "field": "US Gross"
+        }
+      ],
+      [
+        {
+          "field": "Worldwide Gross"
+        }
+      ],
+      [
+        {
+          "field": "US DVD Sales"
+        }
+      ],
+      [
+        {
+          "field": "Production Budget"
+        }
+      ],
+      [
+        {
+          "field": "Release Date"
+        }
+      ],
+      [
+        {
+          "field": "MPAA Rating"
+        }
+      ],
+      [
+        {
+          "field": "Running Time min"
+        }
+      ],
+      [
+        {
+          "field": "Distributor"
+        }
+      ],
+      [
+        {
+          "field": "Source"
+        }
+      ],
+      [
+        {
+          "field": "Major Genre"
+        }
+      ],
+      [
+        {
+          "field": "Creative Type"
+        }
+      ],
+      [
+        {
+          "field": "Director"
+        }
+      ],
+      [
+        {
+          "field": "Rotten Tomatoes Rating"
+        }
+      ],
+      [
+        {
+          "field": "IMDB Rating"
+        }
+      ],
+      [
+        {
+          "field": "IMDB Votes"
+        }
+      ]
+    ],
+    "urn:example:hard-cases:dataset:earthquakes": [
+      []
+    ],
+    "urn:example:hard-cases:dataset:covid19": [
+      [],
+      [
+        {
+          "field": "location_key"
+        }
+      ],
+      [
+        {
+          "field": "date"
+        }
+      ],
+      [
+        {
+          "field": "place_id"
+        }
+      ],
+      [
+        {
+          "field": "wikidata_id"
+        }
+      ],
+      [
+        {
+          "field": "datacommons_id"
+        }
+      ],
+      [
+        {
+          "field": "country_code"
+        }
+      ],
+      [
+        {
+          "field": "country_name"
+        }
+      ],
+      [
+        {
+          "field": "iso_3166_1_alpha_2"
+        }
+      ],
+      [
+        {
+          "field": "iso_3166_1_alpha_3"
+        }
+      ],
+      [
+        {
+          "field": "aggregation_level"
+        }
+      ],
+      [
+        {
+          "field": "new_confirmed"
+        }
+      ],
+      [
+        {
+          "field": "new_deceased"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_confirmed"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_deceased"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_tested"
+        }
+      ],
+      [
+        {
+          "field": "new_persons_vaccinated"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_persons_vaccinated"
+        }
+      ],
+      [
+        {
+          "field": "new_persons_fully_vaccinated"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_persons_fully_vaccinated"
+        }
+      ],
+      [
+        {
+          "field": "new_vaccine_doses_administered"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_vaccine_doses_administered"
+        }
+      ],
+      [
+        {
+          "field": "population"
+        }
+      ],
+      [
+        {
+          "field": "population_male"
+        }
+      ],
+      [
+        {
+          "field": "population_female"
+        }
+      ],
+      [
+        {
+          "field": "population_rural"
+        }
+      ],
+      [
+        {
+          "field": "population_urban"
+        }
+      ],
+      [
+        {
+          "field": "population_density"
+        }
+      ],
+      [
+        {
+          "field": "human_development_index"
+        }
+      ],
+      [
+        {
+          "field": "population_age_00_09"
+        }
+      ],
+      [
+        {
+          "field": "population_age_10_19"
+        }
+      ],
+      [
+        {
+          "field": "population_age_20_29"
+        }
+      ],
+      [
+        {
+          "field": "population_age_30_39"
+        }
+      ],
+      [
+        {
+          "field": "population_age_40_49"
+        }
+      ],
+      [
+        {
+          "field": "population_age_50_59"
+        }
+      ],
+      [
+        {
+          "field": "population_age_60_69"
+        }
+      ],
+      [
+        {
+          "field": "population_age_70_79"
+        }
+      ],
+      [
+        {
+          "field": "population_age_80_and_older"
+        }
+      ],
+      [
+        {
+          "field": "gdp_usd"
+        }
+      ],
+      [
+        {
+          "field": "gdp_per_capita_usd"
+        }
+      ],
+      [
+        {
+          "field": "openstreetmap_id"
+        }
+      ],
+      [
+        {
+          "field": "latitude"
+        }
+      ],
+      [
+        {
+          "field": "longitude"
+        }
+      ],
+      [
+        {
+          "field": "area_sq_km"
+        }
+      ],
+      [
+        {
+          "field": "smoking_prevalence"
+        }
+      ],
+      [
+        {
+          "field": "diabetes_prevalence"
+        }
+      ],
+      [
+        {
+          "field": "infant_mortality_rate"
+        }
+      ],
+      [
+        {
+          "field": "nurses_per_1000"
+        }
+      ],
+      [
+        {
+          "field": "physicians_per_1000"
+        }
+      ],
+      [
+        {
+          "field": "health_expenditure_usd"
+        }
+      ],
+      [
+        {
+          "field": "out_of_pocket_health_expenditure_usd"
+        }
+      ],
+      [
+        {
+          "field": "school_closing"
+        }
+      ],
+      [
+        {
+          "field": "workplace_closing"
+        }
+      ],
+      [
+        {
+          "field": "cancel_public_events"
+        }
+      ],
+      [
+        {
+          "field": "restrictions_on_gatherings"
+        }
+      ],
+      [
+        {
+          "field": "public_transport_closing"
+        }
+      ],
+      [
+        {
+          "field": "stay_at_home_requirements"
+        }
+      ],
+      [
+        {
+          "field": "restrictions_on_internal_movement"
+        }
+      ],
+      [
+        {
+          "field": "international_travel_controls"
+        }
+      ],
+      [
+        {
+          "field": "income_support"
+        }
+      ],
+      [
+        {
+          "field": "debt_relief"
+        }
+      ],
+      [
+        {
+          "field": "fiscal_measures"
+        }
+      ],
+      [
+        {
+          "field": "international_support"
+        }
+      ],
+      [
+        {
+          "field": "public_information_campaigns"
+        }
+      ],
+      [
+        {
+          "field": "testing_policy"
+        }
+      ],
+      [
+        {
+          "field": "contact_tracing"
+        }
+      ],
+      [
+        {
+          "field": "emergency_investment_in_healthcare"
+        }
+      ],
+      [
+        {
+          "field": "investment_in_vaccines"
+        }
+      ],
+      [
+        {
+          "field": "facial_coverings"
+        }
+      ],
+      [
+        {
+          "field": "vaccination_policy"
+        }
+      ],
+      [
+        {
+          "field": "stringency_index"
+        }
+      ],
+      [
+        {
+          "field": "average_temperature_celsius"
+        }
+      ],
+      [
+        {
+          "field": "minimum_temperature_celsius"
+        }
+      ],
+      [
+        {
+          "field": "maximum_temperature_celsius"
+        }
+      ],
+      [
+        {
+          "field": "rainfall_mm"
+        }
+      ],
+      [
+        {
+          "field": "snowfall_mm"
+        }
+      ],
+      [
+        {
+          "field": "dew_point"
+        }
+      ],
+      [
+        {
+          "field": "relative_humidity"
+        }
+      ],
+      [
+        {
+          "field": "new_tested"
+        }
+      ],
+      [
+        {
+          "field": "population_largest_city"
+        }
+      ],
+      [
+        {
+          "field": "population_clustered"
+        }
+      ],
+      [
+        {
+          "field": "human_capital_index"
+        }
+      ],
+      [
+        {
+          "field": "area_rural_sq_km"
+        }
+      ],
+      [
+        {
+          "field": "area_urban_sq_km"
+        }
+      ],
+      [
+        {
+          "field": "life_expectancy"
+        }
+      ],
+      [
+        {
+          "field": "adult_male_mortality_rate"
+        }
+      ],
+      [
+        {
+          "field": "adult_female_mortality_rate"
+        }
+      ],
+      [
+        {
+          "field": "pollution_mortality_rate"
+        }
+      ],
+      [
+        {
+          "field": "comorbidity_mortality_rate"
+        }
+      ],
+      [
+        {
+          "field": "mobility_retail_and_recreation"
+        }
+      ],
+      [
+        {
+          "field": "mobility_grocery_and_pharmacy"
+        }
+      ],
+      [
+        {
+          "field": "mobility_parks"
+        }
+      ],
+      [
+        {
+          "field": "mobility_transit_stations"
+        }
+      ],
+      [
+        {
+          "field": "mobility_workplaces"
+        }
+      ],
+      [
+        {
+          "field": "mobility_residential"
+        }
+      ],
+      [
+        {
+          "field": "hospital_beds_per_1000"
+        }
+      ],
+      [
+        {
+          "field": "subregion1_code"
+        }
+      ],
+      [
+        {
+          "field": "subregion1_name"
+        }
+      ],
+      [
+        {
+          "field": "new_recovered"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_recovered"
+        }
+      ],
+      [
+        {
+          "field": "elevation_m"
+        }
+      ],
+      [
+        {
+          "field": "new_hospitalized_patients"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_hospitalized_patients"
+        }
+      ],
+      [
+        {
+          "field": "new_intensive_care_patients"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_intensive_care_patients"
+        }
+      ],
+      [
+        {
+          "field": "new_confirmed_age_0"
+        }
+      ],
+      [
+        {
+          "field": "new_confirmed_age_1"
+        }
+      ],
+      [
+        {
+          "field": "new_confirmed_age_2"
+        }
+      ],
+      [
+        {
+          "field": "new_confirmed_age_3"
+        }
+      ],
+      [
+        {
+          "field": "new_confirmed_age_4"
+        }
+      ],
+      [
+        {
+          "field": "new_confirmed_age_5"
+        }
+      ],
+      [
+        {
+          "field": "new_confirmed_age_6"
+        }
+      ],
+      [
+        {
+          "field": "new_confirmed_age_7"
+        }
+      ],
+      [
+        {
+          "field": "new_confirmed_age_8"
+        }
+      ],
+      [
+        {
+          "field": "new_confirmed_age_9"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_confirmed_age_0"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_confirmed_age_1"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_confirmed_age_2"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_confirmed_age_3"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_confirmed_age_4"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_confirmed_age_5"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_confirmed_age_6"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_confirmed_age_7"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_confirmed_age_8"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_confirmed_age_9"
+        }
+      ],
+      [
+        {
+          "field": "new_deceased_age_0"
+        }
+      ],
+      [
+        {
+          "field": "new_deceased_age_1"
+        }
+      ],
+      [
+        {
+          "field": "new_deceased_age_2"
+        }
+      ],
+      [
+        {
+          "field": "new_deceased_age_3"
+        }
+      ],
+      [
+        {
+          "field": "new_deceased_age_4"
+        }
+      ],
+      [
+        {
+          "field": "new_deceased_age_5"
+        }
+      ],
+      [
+        {
+          "field": "new_deceased_age_6"
+        }
+      ],
+      [
+        {
+          "field": "new_deceased_age_7"
+        }
+      ],
+      [
+        {
+          "field": "new_deceased_age_8"
+        }
+      ],
+      [
+        {
+          "field": "new_deceased_age_9"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_deceased_age_0"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_deceased_age_1"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_deceased_age_2"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_deceased_age_3"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_deceased_age_4"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_deceased_age_5"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_deceased_age_6"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_deceased_age_7"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_deceased_age_8"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_deceased_age_9"
+        }
+      ],
+      [
+        {
+          "field": "new_tested_age_0"
+        }
+      ],
+      [
+        {
+          "field": "new_tested_age_1"
+        }
+      ],
+      [
+        {
+          "field": "new_tested_age_2"
+        }
+      ],
+      [
+        {
+          "field": "new_tested_age_3"
+        }
+      ],
+      [
+        {
+          "field": "new_tested_age_4"
+        }
+      ],
+      [
+        {
+          "field": "new_tested_age_5"
+        }
+      ],
+      [
+        {
+          "field": "new_tested_age_6"
+        }
+      ],
+      [
+        {
+          "field": "new_tested_age_7"
+        }
+      ],
+      [
+        {
+          "field": "new_tested_age_8"
+        }
+      ],
+      [
+        {
+          "field": "new_tested_age_9"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_tested_age_0"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_tested_age_1"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_tested_age_2"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_tested_age_3"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_tested_age_4"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_tested_age_5"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_tested_age_6"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_tested_age_7"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_tested_age_8"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_tested_age_9"
+        }
+      ],
+      [
+        {
+          "field": "new_hospitalized_patients_age_0"
+        }
+      ],
+      [
+        {
+          "field": "new_hospitalized_patients_age_1"
+        }
+      ],
+      [
+        {
+          "field": "new_hospitalized_patients_age_2"
+        }
+      ],
+      [
+        {
+          "field": "new_hospitalized_patients_age_3"
+        }
+      ],
+      [
+        {
+          "field": "new_hospitalized_patients_age_4"
+        }
+      ],
+      [
+        {
+          "field": "new_hospitalized_patients_age_5"
+        }
+      ],
+      [
+        {
+          "field": "new_hospitalized_patients_age_6"
+        }
+      ],
+      [
+        {
+          "field": "new_hospitalized_patients_age_7"
+        }
+      ],
+      [
+        {
+          "field": "new_hospitalized_patients_age_8"
+        }
+      ],
+      [
+        {
+          "field": "new_hospitalized_patients_age_9"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_hospitalized_patients_age_0"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_hospitalized_patients_age_1"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_hospitalized_patients_age_2"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_hospitalized_patients_age_3"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_hospitalized_patients_age_4"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_hospitalized_patients_age_5"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_hospitalized_patients_age_6"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_hospitalized_patients_age_7"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_hospitalized_patients_age_8"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_hospitalized_patients_age_9"
+        }
+      ],
+      [
+        {
+          "field": "new_intensive_care_patients_age_0"
+        }
+      ],
+      [
+        {
+          "field": "new_intensive_care_patients_age_1"
+        }
+      ],
+      [
+        {
+          "field": "new_intensive_care_patients_age_2"
+        }
+      ],
+      [
+        {
+          "field": "new_intensive_care_patients_age_3"
+        }
+      ],
+      [
+        {
+          "field": "new_intensive_care_patients_age_4"
+        }
+      ],
+      [
+        {
+          "field": "new_intensive_care_patients_age_5"
+        }
+      ],
+      [
+        {
+          "field": "new_intensive_care_patients_age_6"
+        }
+      ],
+      [
+        {
+          "field": "new_intensive_care_patients_age_7"
+        }
+      ],
+      [
+        {
+          "field": "new_intensive_care_patients_age_8"
+        }
+      ],
+      [
+        {
+          "field": "new_intensive_care_patients_age_9"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_intensive_care_patients_age_0"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_intensive_care_patients_age_1"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_intensive_care_patients_age_2"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_intensive_care_patients_age_3"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_intensive_care_patients_age_4"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_intensive_care_patients_age_5"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_intensive_care_patients_age_6"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_intensive_care_patients_age_7"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_intensive_care_patients_age_8"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_intensive_care_patients_age_9"
+        }
+      ],
+      [
+        {
+          "field": "age_bin_0"
+        }
+      ],
+      [
+        {
+          "field": "age_bin_1"
+        }
+      ],
+      [
+        {
+          "field": "age_bin_2"
+        }
+      ],
+      [
+        {
+          "field": "age_bin_3"
+        }
+      ],
+      [
+        {
+          "field": "age_bin_4"
+        }
+      ],
+      [
+        {
+          "field": "age_bin_5"
+        }
+      ],
+      [
+        {
+          "field": "age_bin_6"
+        }
+      ],
+      [
+        {
+          "field": "age_bin_7"
+        }
+      ],
+      [
+        {
+          "field": "age_bin_8"
+        }
+      ],
+      [
+        {
+          "field": "age_bin_9"
+        }
+      ],
+      [
+        {
+          "field": "new_confirmed_male"
+        }
+      ],
+      [
+        {
+          "field": "new_confirmed_female"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_confirmed_male"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_confirmed_female"
+        }
+      ],
+      [
+        {
+          "field": "new_deceased_male"
+        }
+      ],
+      [
+        {
+          "field": "new_deceased_female"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_deceased_male"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_deceased_female"
+        }
+      ],
+      [
+        {
+          "field": "new_tested_male"
+        }
+      ],
+      [
+        {
+          "field": "new_tested_female"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_tested_male"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_tested_female"
+        }
+      ],
+      [
+        {
+          "field": "new_hospitalized_patients_male"
+        }
+      ],
+      [
+        {
+          "field": "new_hospitalized_patients_female"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_hospitalized_patients_male"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_hospitalized_patients_female"
+        }
+      ],
+      [
+        {
+          "field": "new_intensive_care_patients_male"
+        }
+      ],
+      [
+        {
+          "field": "new_intensive_care_patients_female"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_intensive_care_patients_male"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_intensive_care_patients_female"
+        }
+      ],
+      [
+        {
+          "field": "subregion2_code"
+        }
+      ],
+      [
+        {
+          "field": "subregion2_name"
+        }
+      ],
+      [
+        {
+          "field": "current_hospitalized_patients"
+        }
+      ],
+      [
+        {
+          "field": "current_intensive_care_patients"
+        }
+      ],
+      [
+        {
+          "field": "current_ventilator_patients"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_abdominal_obesity"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_abdominal_pain"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_acne"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_actinic_keratosis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_acute_bronchitis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_adrenal_crisis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_ageusia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_alcoholism"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_allergic_conjunctivitis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_allergy"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_amblyopia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_amenorrhea"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_amnesia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_anal_fissure"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_anaphylaxis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_anemia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_angina_pectoris"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_angioedema"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_angular_cheilitis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_anosmia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_anxiety"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_aphasia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_aphonia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_apnea"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_arthralgia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_arthritis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_ascites"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_asperger_syndrome"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_asphyxia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_asthma"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_astigmatism"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_ataxia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_atheroma"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_attention_deficit_hyperactivity_disorder"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_auditory_hallucination"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_autoimmune_disease"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_avoidant_personality_disorder"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_back_pain"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_bacterial_vaginosis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_balance_disorder"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_beaus_lines"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_bells_palsy"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_biliary_colic"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_binge_eating"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_bleeding"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_bleeding_on_probing"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_blepharospasm"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_bloating"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_blood_in_stool"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_blurred_vision"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_blushing"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_boil"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_bone_fracture"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_bone_tumor"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_bowel_obstruction"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_bradycardia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_braxton_hicks_contractions"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_breakthrough_bleeding"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_breast_pain"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_bronchitis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_bruise"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_bruxism"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_bunion"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_burn"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_burning_chest_pain"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_burning_mouth_syndrome"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_candidiasis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_canker_sore"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_cardiac_arrest"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_carpal_tunnel_syndrome"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_cataplexy"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_cataract"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_chancre"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_cheilitis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_chest_pain"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_chills"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_chorea"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_chronic_pain"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_cirrhosis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_cleft_lip_and_cleft_palate"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_clouding_of_consciousness"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_cluster_headache"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_colitis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_coma"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_common_cold"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_compulsive_behavior"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_compulsive_hoarding"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_confusion"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_congenital_heart_defect"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_conjunctivitis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_constipation"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_convulsion"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_cough"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_crackles"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_cramp"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_crepitus"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_croup"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_cyanosis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_dandruff"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_delayed_onset_muscle_soreness"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_dementia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_dentin_hypersensitivity"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_depersonalization"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_depression"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_dermatitis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_desquamation"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_developmental_disability"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_diabetes"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_diabetic_ketoacidosis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_diarrhea"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_dizziness"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_dry_eye_syndrome"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_dysautonomia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_dysgeusia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_dysmenorrhea"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_dyspareunia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_dysphagia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_dysphoria"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_dystonia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_dysuria"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_ear_pain"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_eczema"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_edema"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_encephalitis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_encephalopathy"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_epidermoid_cyst"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_epilepsy"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_epiphora"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_erectile_dysfunction"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_erythema"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_erythema_chronicum_migrans"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_esophagitis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_excessive_daytime_sleepiness"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_eye_pain"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_eye_strain"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_facial_nerve_paralysis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_facial_swelling"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_fasciculation"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_fatigue"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_fatty_liver_disease"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_fecal_incontinence"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_fever"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_fibrillation"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_fibrocystic_breast_changes"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_fibromyalgia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_flatulence"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_floater"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_focal_seizure"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_folate_deficiency"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_food_craving"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_food_intolerance"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_frequent_urination"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_gastroesophageal_reflux_disease"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_gastroparesis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_generalized_anxiety_disorder"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_genital_wart"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_gingival_recession"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_gingivitis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_globus_pharyngis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_goitre"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_gout"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_grandiosity"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_granuloma"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_guilt"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hair_loss"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_halitosis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hay_fever"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_headache"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_heart_arrhythmia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_heart_murmur"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_heartburn"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hematochezia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hematoma"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hematuria"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hemolysis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hemoptysis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hemorrhoids"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hepatic_encephalopathy"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hepatitis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hepatotoxicity"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hiccup"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hip_pain"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hives"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hot_flash"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hydrocephalus"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hypercalcaemia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hypercapnia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hypercholesterolemia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hyperemesis_gravidarum"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hyperglycemia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hyperhidrosis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hyperkalemia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hyperlipidemia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hypermobility"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hyperpigmentation"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hypersomnia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hypertension"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hyperthermia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hyperthyroidism"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hypertriglyceridemia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hypertrophy"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hyperventilation"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hypocalcaemia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hypochondriasis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hypoglycemia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hypogonadism"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hypokalemia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hypomania"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hyponatremia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hypotension"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hypothyroidism"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hypoxemia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_hypoxia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_impetigo"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_implantation_bleeding"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_impulsivity"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_indigestion"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_infection"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_inflammation"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_inflammatory_bowel_disease"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_ingrown_hair"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_insomnia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_insulin_resistance"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_intermenstrual_bleeding"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_intracranial_pressure"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_iron_deficiency"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_irregular_menstruation"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_itch"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_jaundice"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_kidney_failure"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_kidney_stone"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_knee_pain"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_kyphosis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_lactose_intolerance"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_laryngitis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_leg_cramps"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_lesion"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_leukorrhea"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_lightheadedness"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_low_back_pain"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_low_grade_fever"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_lymphedema"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_major_depressive_disorder"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_malabsorption"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_male_infertility"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_manic_disorder"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_melasma"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_melena"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_meningitis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_menorrhagia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_middle_back_pain"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_migraine"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_milium"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_mitral_insufficiency"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_mood_disorder"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_mood_swing"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_morning_sickness"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_motion_sickness"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_mouth_ulcer"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_muscle_atrophy"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_muscle_weakness"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_myalgia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_mydriasis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_myocardial_infarction"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_myoclonus"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_nasal_congestion"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_nasal_polyp"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_nausea"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_neck_mass"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_neck_pain"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_neonatal_jaundice"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_nerve_injury"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_neuralgia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_neutropenia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_night_sweats"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_night_terror"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_nocturnal_enuresis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_nodule"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_nosebleed"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_nystagmus"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_obesity"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_onychorrhexis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_oral_candidiasis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_orthostatic_hypotension"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_osteopenia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_osteophyte"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_osteoporosis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_otitis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_otitis_externa"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_otitis_media"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_pain"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_palpitations"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_pancreatitis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_panic_attack"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_papule"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_paranoia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_paresthesia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_pelvic_inflammatory_disease"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_pericarditis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_periodontal_disease"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_periorbital_puffiness"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_peripheral_neuropathy"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_perspiration"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_petechia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_phlegm"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_photodermatitis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_photophobia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_photopsia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_pleural_effusion"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_pleurisy"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_pneumonia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_podalgia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_polycythemia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_polydipsia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_polyneuropathy"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_polyuria"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_poor_posture"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_post_nasal_drip"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_postural_orthostatic_tachycardia_syndrome"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_prediabetes"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_proteinuria"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_pruritus_ani"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_psychosis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_ptosis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_pulmonary_edema"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_pulmonary_hypertension"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_purpura"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_pus"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_pyelonephritis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_radiculopathy"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_rectal_pain"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_rectal_prolapse"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_red_eye"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_renal_colic"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_restless_legs_syndrome"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_rheum"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_rhinitis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_rhinorrhea"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_rosacea"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_round_ligament_pain"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_rumination"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_scar"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_sciatica"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_scoliosis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_seborrheic_dermatitis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_self_harm"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_sensitivity_to_sound"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_sexual_dysfunction"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_shallow_breathing"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_sharp_pain"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_shivering"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_shortness_of_breath"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_shyness"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_sinusitis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_skin_condition"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_skin_rash"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_skin_tag"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_skin_ulcer"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_sleep_apnea"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_sleep_deprivation"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_sleep_disorder"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_snoring"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_sore_throat"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_spasticity"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_splenomegaly"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_sputum"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_stomach_rumble"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_strabismus"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_stretch_marks"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_stridor"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_stroke"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_stuttering"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_subdural_hematoma"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_suicidal_ideation"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_swelling"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_swollen_feet"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_swollen_lymph_nodes"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_syncope"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_tachycardia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_tachypnea"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_telangiectasia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_tenderness"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_testicular_pain"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_throat_irritation"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_thrombocytopenia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_thyroid_nodule"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_tic"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_tinnitus"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_tonsillitis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_toothache"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_tremor"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_trichoptilosis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_tumor"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_type_2_diabetes"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_unconsciousness"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_underweight"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_upper_respiratory_tract_infection"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_urethritis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_urinary_incontinence"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_urinary_tract_infection"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_urinary_urgency"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_uterine_contraction"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_vaginal_bleeding"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_vaginal_discharge"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_vaginitis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_varicose_veins"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_vasculitis"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_ventricular_fibrillation"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_ventricular_tachycardia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_vertigo"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_viral_pneumonia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_visual_acuity"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_vomiting"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_wart"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_water_retention"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_weakness"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_weight_gain"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_wheeze"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_xeroderma"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_xerostomia"
+        }
+      ],
+      [
+        {
+          "field": "search_trends_yawn"
+        }
+      ],
+      [
+        {
+          "field": "new_recovered_age_0"
+        }
+      ],
+      [
+        {
+          "field": "new_recovered_age_1"
+        }
+      ],
+      [
+        {
+          "field": "new_recovered_age_2"
+        }
+      ],
+      [
+        {
+          "field": "new_recovered_age_3"
+        }
+      ],
+      [
+        {
+          "field": "new_recovered_age_4"
+        }
+      ],
+      [
+        {
+          "field": "new_recovered_age_5"
+        }
+      ],
+      [
+        {
+          "field": "new_recovered_age_6"
+        }
+      ],
+      [
+        {
+          "field": "new_recovered_age_7"
+        }
+      ],
+      [
+        {
+          "field": "new_recovered_age_8"
+        }
+      ],
+      [
+        {
+          "field": "new_recovered_age_9"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_recovered_age_0"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_recovered_age_1"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_recovered_age_2"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_recovered_age_3"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_recovered_age_4"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_recovered_age_5"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_recovered_age_6"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_recovered_age_7"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_recovered_age_8"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_recovered_age_9"
+        }
+      ],
+      [
+        {
+          "field": "new_recovered_male"
+        }
+      ],
+      [
+        {
+          "field": "new_recovered_female"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_recovered_male"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_recovered_female"
+        }
+      ],
+      [
+        {
+          "field": "locality_code"
+        }
+      ],
+      [
+        {
+          "field": "locality_name"
+        }
+      ],
+      [
+        {
+          "field": "new_ventilator_patients"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_ventilator_patients"
+        }
+      ],
+      [
+        {
+          "field": "new_persons_fully_vaccinated_pfizer"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_persons_fully_vaccinated_pfizer"
+        }
+      ],
+      [
+        {
+          "field": "new_vaccine_doses_administered_pfizer"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_vaccine_doses_administered_pfizer"
+        }
+      ],
+      [
+        {
+          "field": "new_persons_fully_vaccinated_moderna"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_persons_fully_vaccinated_moderna"
+        }
+      ],
+      [
+        {
+          "field": "new_vaccine_doses_administered_moderna"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_vaccine_doses_administered_moderna"
+        }
+      ],
+      [
+        {
+          "field": "new_persons_fully_vaccinated_janssen"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_persons_fully_vaccinated_janssen"
+        }
+      ],
+      [
+        {
+          "field": "new_vaccine_doses_administered_janssen"
+        }
+      ],
+      [
+        {
+          "field": "cumulative_vaccine_doses_administered_janssen"
+        }
+      ]
+    ],
+    "urn:example:hard-cases:dataset:ncei-0309698": [
+      []
+    ],
+    "urn:example:hard-cases:dataset:ncei-0317930": [
+      []
+    ],
+    "urn:example:hard-cases:dataset:ncei-0319062": [
+      []
+    ],
+    "urn:example:hard-cases:dataset:ncei-0315508": [
+      []
+    ],
+    "urn:example:hard-cases:dataset:ncei-0086075": [
+      []
+    ]
+  },
+  "projectExtensions": [
+    {
+      "project": {
+        "id": "urn:example:hard-cases:project",
+        "version": "1.0.0"
+      },
+      "extensions": [
+        "urn:ddk:publisher:discovery"
+      ]
+    }
+  ]
+}
