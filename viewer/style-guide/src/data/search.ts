@@ -89,7 +89,9 @@ export function search(entries: Entry[], query: string): Match[] {
   /* The lowest score of a table that has every typed word in its title, name or row meaning. */
   let floor = Infinity;
   for (const entry of entries) {
-    const title = tokens(entry.title);
+    /* A title made from the stored name was never written for readers, so its words count only as that name's. */
+    const made = entry.madeFrom !== undefined && entry.title === columnWords(entry.madeFrom);
+    const title = made ? [] : tokens(entry.title);
     const name = tokens(storedName(entry));
     const row = tokens(entry.row ?? '');
     const publisher = tokens(entry.publisher);
@@ -104,7 +106,7 @@ export function search(entries: Entry[], query: string): Match[] {
       if (inTitle) return (score += 10 * inTitle);
       const inName = fit(name, word);
       if (inName) {
-        why ??= `Stored under the name ${storedName(entry)}`;
+        if (!made) why ??= `Stored under the name ${storedName(entry)}`;
         return (score += (byName ? 10 : 7) * inName);
       }
       const inRow = fit(row, word);
@@ -144,8 +146,8 @@ export function search(entries: Entry[], query: string): Match[] {
       meant.push({ entry, score: score + Math.min(entry.joins, 20) / 50, ...(why ? { why } : {}) });
       continue;
     }
-    if (title.length <= wanted.length + 2) score += 2;
-    if (subjects(entry.title).some((subject) => wanted.some((word) => sameFamily(subject, word)))) score += 3;
+    if (!made && title.length <= wanted.length + 2) score += 2;
+    if (!made && subjects(entry.title).some((subject) => wanted.some((word) => sameFamily(subject, word)))) score += 3;
     if (byName) score += 4;
     score += Math.min(entry.joins, 20) / 10;
     if (!passing) floor = Math.min(floor, score);
