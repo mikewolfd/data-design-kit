@@ -49,6 +49,7 @@ The example metadata is illustrative and does not show that a real run happened.
 | `ddk catalog` | Assemble a catalog, with optional DCAT, OpenLineage, graph and RML exports |
 | `ddk impact` | Compare two versions of a project and list what is affected |
 | `ddk mcp` | Serve a built catalog to an MCP client |
+| `ddk describe` | Draft a description of public Parquet files, ready for `ddk publish-external` |
 | `ddk publish-external` | Build and publish a catalog over existing Parquet files |
 | `ddk federation` | Build or refresh the index that links several catalogs |
 | `ddk indexed-read` | Look up records by key in large public Parquet tables |

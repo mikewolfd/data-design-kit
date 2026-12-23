@@ -220,12 +220,12 @@ def _json_dumps_decimal(value, *, sort_keys=True, compact=False):
     return json.dumps(value, ensure_ascii=not compact, allow_nan=False)
 
 
-def json_dumps(value: Any, *, sort_keys: bool = True, compact: bool = False) -> str:
+def json_dumps(value: Any, *, sort_keys: bool = True, compact: bool = False, indent: int | None = None) -> str:
     """Serialize JSON without turning exact decimals into strings or floats."""
     try:
         return json.dumps(
             value, ensure_ascii=not compact, allow_nan=False, sort_keys=sort_keys,
-            separators=(",", ":") if compact else None,
+            separators=(",", ":") if compact else None, indent=indent,
         )
     except TypeError:
         return _json_dumps_decimal(value, sort_keys=sort_keys, compact=compact)
