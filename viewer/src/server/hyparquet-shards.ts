@@ -109,6 +109,11 @@ export interface RemoteReadOptions extends CatalogReadOptions {
   limit: number;
   offset?: number;
   pointLookup?: boolean;
+  /**
+   * For a filtered, unsorted page: read the files that most likely match first, and return the rows
+   * found when time or budget runs out. Such a page has rows and an unfinished outcome.
+   */
+  findFirst?: boolean;
   deadline: number;
   maxRequests?: number;
   maxBytesFetched?: number;
@@ -122,6 +127,8 @@ export interface RemoteReadOutput {
   columns: string[];
   totalMatched: number;
   hasMore: boolean;
+  /** The likely files were read ahead of others, so the rows are not in file order. */
+  reordered?: boolean;
   nextOffset?: number;
   telemetry: RemoteReadTelemetry;
   reason?: string;
@@ -1936,6 +1943,31 @@ export function shardColumns(
   return { colByName, partitionMap, projCols };
 }
 
+// Shares of a find-first read's time, for looking on once rows are in hand.
+const LOOK_ON_TIME = 1 / 3;
+const FOUND_TIME = 4 / 5;
+
+/**
+ * Whether a file's partition labels suggest that it holds matches. This only decides which file is
+ * read first. A label can disagree with the column inside the file, so it never rules a file out.
+ */
+function likelyFile({ partitionValues }: RemoteParquetShardInput, filters: readonly RemoteFilterSpec[]): boolean {
+  const labels = Object.entries(partitionValues ?? {}).filter(([, label]) => typeof label === 'string' && label);
+  const labelled = new Map(labels);
+  const onLabels = filters.filter(({ column }) => labelled.has(column));
+  if (onLabels.length) {
+    try {
+      return onLabels.every((filter) => scalarMatchesFilter(undefined, labelled.get(filter.column)!, filter));
+    } catch {
+      return false;
+    }
+  }
+  // An identifier often carries its partition, as in ACF-2007-0125-0012.
+  const parts = new Set(filters.flatMap(({ op, value }) =>
+    op === 'eq' && typeof value === 'string' ? value.split(/[^\p{L}\p{N}]+/u) : []));
+  return labels.some(([, label]) => parts.has(label));
+}
+
 export async function queryRemoteParquetShards(options: RemoteReadOptions): Promise<RemoteReadOutput> {
   if (options.liveFile &&
       (options.shards.length !== 1 || !options.shards[0]?.liveExternal || options.shards[0].objectKey))
@@ -1947,6 +1979,20 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
   const offset = options.offset ?? 0;
 
   checkRequestedColumns(options);
+
+  const findFirst = Boolean(options.findFirst && filters.length && !sort.length && !options.pointLookup);
+  let likelyFiles = 0;
+  let reordered = false;
+  let lookUntil = Infinity;
+  const lookTime = options.deadline - Date.now();
+  if (findFirst) {
+    const likely = options.shards.map((shard) => likelyFile(shard, filters));
+    const shards = [true, false].flatMap((first) => options.shards.filter((_, i) => likely[i] === first));
+    options = { ...options, shards };
+    likelyFiles = likely.filter(Boolean).length;
+    reordered = likely.lastIndexOf(true) >= likelyFiles;
+    lookUntil = Date.now() + lookTime * FOUND_TIME;
+  }
 
   const matched: MatchedShardRow[] = [];
   let outputColumns: string[] | undefined;
@@ -1972,6 +2018,11 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
 
   try {
     for (let shardIdx = 0; shardIdx < options.shards.length; shardIdx++) {
+      if (findFirst && matched.length) {
+        if (shardIdx === likelyFiles) lookUntil = Math.min(lookUntil, Date.now() + lookTime * LOOK_ON_TIME);
+        if (Date.now() >= lookUntil)
+          fail('read_interrupted', `Looked in ${shardIdx} of ${options.shards.length} files.`, 408);
+      }
       const shard = options.shards[shardIdx]!;
       const [requestsLeft, bytesLeft] = [maxReq - telemetry.rangeRequests, maxBytes - telemetry.bytesFetched];
       const preopened = shardIdx === 0 ? options.preopened : undefined;
@@ -2410,7 +2461,14 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
       telemetry.bytesFetched += activeSession.bytesFetched;
       activeSession = undefined;
     }
-    return unfinishedRead(err, outputColumns ?? [...(options.columns ?? [])], telemetry);
+    const unfinished = unfinishedRead(err, outputColumns ?? [...(options.columns ?? [])], telemetry);
+    if (!findFirst || !matched.length) return unfinished;
+    return {
+      ...unfinished,
+      rows: matched.slice(0, options.limit).map((item) => item.projected),
+      totalMatched: totalMatchedSoFar,
+      ...(reordered ? { reordered } : {}),
+    };
   } finally {
     ahead.stop(telemetry);
   }
@@ -2439,6 +2497,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
     columns: outputColumns ?? [],
     totalMatched: totalMatchedSoFar,
     hasMore,
+    ...(reordered ? { reordered } : {}),
     ...(hasMore ? { nextOffset: offset + rows.length } : {}),
     telemetry,
   };

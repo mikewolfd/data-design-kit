@@ -336,6 +336,29 @@ test('an end the source did not state is never called the whole table', async ({
   await expect(page.getByText('No row in the whole table matches')).toHaveCount(0);
 });
 
+test('matches found before the time ran out are shown, and never called all of them', async ({
+  page,
+}) => {
+  await answers(page, (body) =>
+    body.filters
+      ? {
+          outcome: 'incomplete',
+          continuation: 'unknown',
+          rows: [{ title: 'Record 3 about something', state: 'Open' }],
+          returned: 1,
+        }
+      : { continuation: 'more', hasMore: true, nextCursor: 'next' },
+  );
+  await page.goto(`/table?${observations}`);
+  const states = page.getByRole('group', { name: 'Filter by State' });
+  await states.getByRole('button', { name: /Open/ }).click();
+  await page.getByRole('button', { name: 'Look through the whole table' }).click();
+  await expect(page.getByText('1 match found so far')).toBeVisible();
+  await expect(page.getByText('so there may be more matches')).toBeVisible();
+  await expect(page.getByText('did not say whether')).toHaveCount(0);
+  await expect(page.getByText('No row in the whole table matches')).toHaveCount(0);
+});
+
 test('an unclear answer is not shown as no match, and there is a way back', async ({ page }) => {
   await answers(page, (body) =>
     body.filters
