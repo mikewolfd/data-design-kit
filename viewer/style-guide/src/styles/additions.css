@@ -752,6 +752,18 @@
   stroke-dasharray: 1 7;
   stroke-linecap: round;
 }
+.map-loose .map-from .map-item.leads::after {
+  border-top-style: dotted;
+}
+@media (max-width: 820px) {
+  .map-loose .map-from .map-item::before {
+    border-top-style: dotted;
+  }
+  .map-loose .map-from .map-item::after,
+  .map-loose .map-from + .map-here .map-head::before {
+    border-left-style: dotted;
+  }
+}
 .made-kinds td:first-child {
   font-weight: 400;
 }
