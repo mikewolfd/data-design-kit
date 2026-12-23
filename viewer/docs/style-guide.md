@@ -67,7 +67,7 @@ Set `CHROMIUM_PATH` to test with a browser that is already installed.
 14. Say who made the values in one sentence near the title, and beside each search result. Only a computer model gets the caution mark. When the publisher hasn't said, the dataset page says so and search leaves it out. Never show level names, and never guess.
 15. In search, records of how other data was collected or matched wait below the results, under one line that counts them. They stay in the results when a title has every word typed, or when there is nothing else. Data that only feeds other data is never tucked away.
 16. “Used to build this dataset” needs a build record that names the dataset. A list of sources that belongs to a whole group says that, and its lines on the map are dotted. A saved question that returns the dataset is not a build record.
-17. The front page leads with rows from a dataset only when its publisher said what a row is, someone other than a computer model is stated to have made the values, it holds a date and an amount, it isn't a record of how other data was collected, and its rows open. With none like that, the page has no picture.
+17. The front page leads with rows from a dataset only when its publisher said what a row is, someone other than a computer model is stated to have made the values, it holds a date and an amount, it isn't a record of how other data was collected, and its rows open. With none like that, the page has no picture. The public site picks from its own short list first (`homeLeads` in `deployments/spicygov.ts`), read newest first, so every visit opens on the same picture. Add to that list only after opening the rows on live data.
 
 `made.html` shows rules 14 to 17 together. They were agreed on December 23, 2026
 

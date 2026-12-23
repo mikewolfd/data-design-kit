@@ -5,6 +5,7 @@ import type {
   CatalogSnapshot,
   CatalogSummary,
 } from '../src/domain/types';
+import type { Lead } from '../src/lib/screens/compact';
 import { matchesCatalogPin } from '../src/lib/catalog-pin';
 
 const pins = new Map<string, Pin>(
@@ -77,3 +78,24 @@ export function federationForSnapshot(snapshot: CatalogSnapshot) {
   const pin = snapshot.federation?.pin ?? pins.get(snapshot.id);
   return pin && matchesCatalogPin(pin, snapshot) ? federation : undefined;
 }
+
+// The home page opens on the first of these that the live catalogs still offer. Each was opened on live data
+// and read as a true run of dates. Rows as their files store them are often in no useful order.
+export const homeLeads: Lead[] = [
+  {
+    id: 'spicygov/congress-party-control',
+    columns: ['majority_party', 'effective_from', 'majority_seats', 'minority_seats', 'congress'],
+    newest: 'effective_from',
+    only: { column: 'chamber', value: 'House' },
+    rows: 'terms of the U.S. House',
+    labels: { effective_from: 'Start date', majority_party: 'Party in control' },
+  },
+  {
+    id: 'spicygov/roll-call-votes',
+    columns: ['question', 'vote_day', 'yea', 'nay', 'result'],
+    newest: 'vote_day',
+    only: { column: 'chamber', value: 'House' },
+    rows: 'recorded votes in the U.S. House',
+    labels: { vote_day: 'Date' },
+  },
+];
