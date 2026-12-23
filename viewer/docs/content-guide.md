@@ -131,7 +131,9 @@ Never let the second look like the first. A reporter could print "there is no re
 
 ## Fix what we say now
 
-These lines are in the viewer or the style guide's sample pages today. Each new line is a proposal and has not been put in the product.
+These are examples. The [content inventory](content-inventory.md) lists every line on the nine pages and says which should change. Each new line is a proposal and has not been put in the product.
+
+When you change words on a page, run `npx tsx scripts/content-inventory.ts` in `viewer/` to update the inventory. A test fails if you forget. To propose a rewrite, add it to [content-review.json](content-review.json).
 
 | Where | Now | Better | What was wrong |
 | --- | --- | --- | --- |

@@ -193,6 +193,7 @@ Numbers travel as `ddk-exact-json-v1`: each one is `{"$number":"original text"}`
 | --- | --- |
 | [Connecting a catalog owner](docs/adapters.md) | Registration, endpoints, local SQL and limits |
 | [Content guide](docs/content-guide.md) | Writing about data for newcomers and data journalists |
+| [Content inventory](docs/content-inventory.md) | Every line of text on the pages, and which should change |
 | [Publisher extension](docs/publisher-extension.md) | Adding approved discovery content and record actions |
 | [Themes](docs/themes.md) | Branding and colors |
 | [Design](docs/design.md) | Reader tasks and information architecture |
