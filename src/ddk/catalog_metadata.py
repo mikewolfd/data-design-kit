@@ -344,11 +344,16 @@ class LocalMetadata:
                 raise CatalogError("CATALOG-JOB-SPEC-MISMATCH",
                                    "Observed DocSpec job_spec_sha256 differs from the declared JobSpec SHA-256.",
                                    step="jobs")
-        allowed_keys = {"id", "scratch", "inputs", "steps", "outputs", "queries"}
+        allowed_keys = {"id", "scratch", "functions", "inputs", "steps", "outputs", "queries"}
         extra_keys = (set(request) | set(spec)) - allowed_keys
         if any(request.get(key) != spec.get(key) for key in extra_keys):
             raise CatalogError("CATALOG-NATIVE-RECEIPT",
                                "The pinned job request modifies non-binding JobSpec fields.", step="jobs")
+        # Function folders may move, like inputs; their pins may not change.
+        if [row.get("sha256") for row in request.get("functions", ())] != [
+                row.get("sha256") for row in spec.get("functions", ())]:
+            raise CatalogError("CATALOG-NATIVE-RECEIPT",
+                               "The pinned job request functions differ from the declared job production.", step="jobs")
         req_inputs = request.get("inputs", ())
         spec_inputs = spec.get("inputs", ())
         if (not isinstance(req_inputs, list) or len(req_inputs) != len(spec_inputs)
@@ -376,7 +381,8 @@ class LocalMetadata:
                                        "A Substrait job step requires a matching pinned entry in stepPlans.",
                                        step="jobs")
                 self._verify_substrait_step_plan(receipt_doc, result, req_row, spec_row, step_plans[req_row["name"]])
-            elif (req_row.get("sql") != spec_row["sql"] or req_row.get("parameters") != spec_row.get("parameters")
+            elif (req_row.get("sql") != spec_row.get("sql") or req_row.get("function") != spec_row.get("function")
+                  or req_row.get("parameters") != spec_row.get("parameters")
                   or bool(req_row.get("materialize", False)) != bool(spec_row.get("materialize", False))):
                 raise CatalogError("CATALOG-NATIVE-RECEIPT",
                                    "The pinned job request steps differ in order, SQL, parameters, or materialization from the job production.",
@@ -403,6 +409,29 @@ class LocalMetadata:
         if len(req_queries) != len(request.get("queries", ())) or req_queries != spec_queries:
             raise CatalogError("CATALOG-NATIVE-RECEIPT",
                                "The pinned job request queries differ from the declared job production.", step="jobs")
+
+    def _run_functions(self, spec, result):
+        """The catalog functions a run used, as DocSpec observed them, checked against the job's calls and pins."""
+        used = result.get("functions", [])
+        if not isinstance(used, list):
+            raise CatalogError("CATALOG-NATIVE-RECEIPT", "The native job functions must be a list.", step="jobs")
+        steps_of = {}
+        for row in used:
+            _need(row, {"name", "version", "kind", "sha256", "repeatable"}, "DocSpec function observation")
+            if row["name"] in steps_of:
+                raise CatalogError("CATALOG-NATIVE-RECEIPT", "The native job repeats a function identity.", step="jobs")
+            steps_of[row["name"]] = set(row.get("steps", ()))
+        completed = {row.get("name") for row in result.get("steps", ()) if isinstance(row, dict)}
+        for step in spec.get("steps", ()):
+            if "function" in step and step["name"] in completed and step["name"] not in steps_of.get(step["function"]["name"], ()):
+                raise CatalogError("CATALOG-NATIVE-RECEIPT",
+                                   f"The native job does not record which function version ran step {step['name']!r}.", step="jobs")
+        pins = [row.get("sha256") for row in spec.get("functions", ())]
+        if used and (not pins or (None not in pins and not {row["sha256"] for row in used} <= set(pins))):
+            raise CatalogError("CATALOG-NATIVE-RECEIPT",
+                               "The native job used function code that the job does not declare.", step="jobs")
+        keep = ("name", "version", "kind", "sha256", "repeatable", "steps", "outputs", "queries")
+        return {"functions": [{key: deepcopy(row[key]) for key in keep if key in row} for row in used]} if used else {}
 
     def _run_job_quality_queries(self, alias, native_queries, output_versions_by_alias, tool, record):
         from .odcs_sql_counters import evaluate_job_quality_queries
@@ -439,13 +468,15 @@ class LocalMetadata:
             raise CatalogError("CATALOG-JOB-SPEC-MISMATCH",
                                "Observed DocSpec job_spec_sha256 differs from the declared JobSpec SHA-256.",
                                step="jobs")
+        # A function step has no SQL of its own; the run's functions record what it ran.
+        function_steps = {row["name"] for row in spec.get("steps", ()) if "function" in row}
         obs_steps = [
             (row.get("name"), row.get("sql_sha256"), bool(row.get("materialize", False)))
-            for row in raw.get("steps", ()) if isinstance(row, dict)
+            for row in raw.get("steps", ()) if isinstance(row, dict) and row.get("name") not in function_steps
         ]
         exp_steps = [
             (row["name"], sha256(row["sql"].encode("utf-8")).hexdigest(), bool(row.get("materialize", False)))
-            for row in spec.get("steps", ())
+            for row in spec.get("steps", ()) if row["name"] not in function_steps
         ]
         if obs_steps != exp_steps:
             raise CatalogError("CATALOG-JOB-SPEC-MISMATCH",
@@ -527,6 +558,7 @@ class LocalMetadata:
             "inputs": sorted(set(observed_inputs)),
             "outputs": sorted(set(outputs)),
             "inputCoverage": {"status": coverage_status, "scope": "Consumption within the native bounded job."},
+            **self._run_functions(spec, raw),
         }
         self.observations["runs"].append(run)
         self.bound_inputs[run["id"]] = bound_inputs
@@ -669,6 +701,8 @@ class LocalMetadata:
                "reference": reference, "outcome": outcome, "observedAt": observed_at, "record": record,
                "inputs": sorted(set(observed_run_inputs)), "outputs": sorted(set(outputs)),
                "inputCoverage": {"status": input_coverage_status, "scope": "Consumption within the native bounded job."}}
+        if alias in self.job_specs and isinstance(receipt["result"], dict):
+            run.update(self._run_functions(request, receipt["result"]))
         if outcome in {"succeeded", "failed"}:
             run["endedAt"] = observed_at
         self.observations["runs"].append(run)

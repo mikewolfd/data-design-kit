@@ -257,8 +257,9 @@ export type CatalogRecipe = {
 };
 export type CatalogProductionStep = {
   id: string;
-  kind: 'sql' | 'view' | 'export' | 'report';
+  kind: 'sql' | 'view' | 'function' | 'export' | 'report';
   sqlSha256?: string;
+  function?: string;
 };
 export type CatalogProduction = {
   alias: string;
@@ -345,6 +346,16 @@ export type Catalog = {
     observedAt: string;
     record: RecordRef;
     inputCoverage: { status: string; scope: string };
+    functions?: {
+      name: string;
+      version: string;
+      kind: 'table' | 'scalar';
+      sha256: string;
+      repeatable: boolean;
+      steps?: string[];
+      outputs?: string[];
+      queries?: string[];
+    }[];
     [key: string]: unknown;
   }[];
   checks: CatalogCheck[];

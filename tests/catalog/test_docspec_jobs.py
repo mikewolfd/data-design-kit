@@ -6,6 +6,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import sys
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -351,6 +352,8 @@ def _execute_real_job(project_dir: Path, run_dir: Path, docspec_bin: str, orders
     out_file = run_dir / "outputs" / "daily_revenue.parquet"
     out_file.parent.mkdir(parents=True, exist_ok=True)
     spec["outputs"][0]["path"] = str(out_file)
+    for row in spec.get("functions", ()):
+        row["path"] = str(project_dir / "jobs" / row["path"])
     runtime_spec_path = run_dir / "request-job.json"
     runtime_spec_path.write_text(json_dumps(spec))
 
@@ -859,3 +862,124 @@ def test_directory_catalog_rejects_incomplete_or_mismatched_native_members(tmp_p
         assert result.report["decision"] == "failed", (fault, result.report)
         assert "CATALOG-NATIVE-RECEIPT" in [d["code"] for c in result.report["checks"] for d in c["diagnostics"]], fault
 
+
+
+REGION_FUNCTION = {
+    "name": "by_region",
+    "version": "1.0.0",
+    "description": "Total paid cents per day and region.",
+    "kind": "table",
+    "command": ["python3", "run.py"],
+    "files": ["run.py"],
+    "inputs": {"rows": [{"name": "order_day", "type": "Date32"}, {"name": "region", "type": "Utf8"},
+                        {"name": "amount_cents", "type": "Int64"}]},
+    "returns": [{"name": "order_day", "type": "Date32"}, {"name": "region", "type": "Utf8"},
+                {"name": "amount_cents", "type": "Int64"}],
+}
+REGION_PROGRAM = """\
+from pathlib import Path
+import sys
+
+from docspec_function import table_function
+
+Path({marker!r}).touch()
+
+
+@table_function
+def by_region(inputs, parameters):
+    return inputs["rows"].group_by(["order_day", "region"]).aggregate([("amount_cents", "sum")]).rename_columns(
+        ["order_day", "region", "amount_cents"])
+"""
+REGION_ROWS = ("SELECT o.order_day, c.region, o.amount_cents FROM clean_orders AS o "
+               "INNER JOIN customers AS c ON o.customer_id = c.customer_id")
+
+
+@pytest.fixture
+def function_project(tmp_path, monkeypatch):
+    """The revenue job with its last step computed by a Python function instead of SQL."""
+    # Function programs run python3 from PATH, and this interpreter is the one known to have pyarrow.
+    monkeypatch.setenv("PATH", os.pathsep.join((str(Path(sys.executable).parent), os.environ["PATH"])))
+    project_dir = tmp_path / "project"
+    project_path = _make_job_project(project_dir)
+    folder = project_dir / "jobs/functions/by_region"
+    folder.mkdir(parents=True)
+    marker = tmp_path / "function-ran"
+    (folder / "function.json").write_text(json_dumps(REGION_FUNCTION))
+    (folder / "run.py").write_text(REGION_PROGRAM.format(marker=str(marker)))
+    spec_path = project_dir / "jobs/daily-revenue.job.json"
+    spec = _load_mutable_json(spec_path)
+    spec["functions"] = [{"path": "functions/by_region"}]
+    spec["steps"][1] = {"name": "daily_revenue", "function": {"name": "by_region", "inputs": {"rows": REGION_ROWS}}}
+    spec_path.write_text(json_dumps(spec))
+    job_path = project_dir / "jobs/daily-revenue.job.ddk.json"
+    job = _load_mutable_json(job_path)
+    del job["steps"]["daily_revenue"]
+    job_path.write_text(json_dumps(job))
+    return project_dir, project_path, folder, marker
+
+
+def _function_run(tmp_path, function_project, docspec_bin):
+    project_dir, project_path, folder, _ = function_project
+    orders_path, customers_path = _write_input_parquets(tmp_path / "data")
+    response = _execute_real_job(project_dir, tmp_path / "run", docspec_bin, orders_path, customers_path)
+    return Path(response["evidence"]["path"])
+
+
+def _assemble_run(tmp_path, project_path, receipt_path):
+    meta_path = tmp_path / "metadata.json"
+    meta_path.write_text(json_dumps({"executions": [{"path": str(receipt_path), "production": "daily-revenue-job"}]}))
+    return assemble_catalog(project_path, metadata=meta_path, metadata_adapter="local", permitted_roots=(tmp_path,))
+
+
+def test_job_functions_are_planned_without_running_them(tmp_path, docspec_bin, function_project):
+    """CASE-CATALOG-012-FUNCTION-PLAN: a check compares a function job's schemas and never starts its programs."""
+    _, project_path, _, marker = function_project
+    result = assemble_catalog(project_path, required_groups=("catalog.jobs",), permitted_roots=(tmp_path,),
+                              docspec=docspec_bin, docspec_evidence_dir=tmp_path / "gate")
+    jobs = [row for row in result.report["checks"] if row["group"] == "catalog.jobs"]
+    assert jobs and all(row["status"] == "passed" for row in jobs), jobs
+    assert not marker.exists()
+    production = next(row for row in result.catalog["productions"] if row["alias"] == "daily-revenue-job")
+    assert production["steps"][1] == {"id": "daily_revenue", "kind": "function", "function": "by_region"}
+
+
+def test_job_run_records_the_function_version_that_made_an_output(tmp_path, docspec_bin, function_project):
+    """CASE-CATALOG-012-FUNCTION-RUN: a run names each function's version and exact code."""
+    _, project_path, folder, marker = function_project
+    result = _assemble_run(tmp_path, project_path, _function_run(tmp_path, function_project, docspec_bin))
+    assert result.report["decision"] == "passed", result.report
+    assert not validate_document(result.catalog, "catalog")
+    assert marker.exists()
+    listing = "".join(f"{sha256((folder / name).read_bytes()).hexdigest()}  {name}\n" for name in ("function.json", "run.py"))
+    assert result.catalog["runs"][0]["functions"] == [{
+        "name": "by_region", "version": "1.0.0", "kind": "table", "sha256": sha256(listing.encode()).hexdigest(),
+        "repeatable": True, "steps": ["daily_revenue"],
+    }]
+
+
+@pytest.mark.parametrize("change", ["unrecorded", "undeclared", "other_code"])
+def test_job_run_with_unproven_function_code_fails(tmp_path, docspec_bin, function_project, change):
+    """CASE-CATALOG-012-FUNCTION-DIFFERS: a run must account for every function step with code the job allows."""
+    project_dir, project_path, _, _ = function_project
+    receipt_path = _function_run(tmp_path, function_project, docspec_bin)
+    receipt = _load_mutable_json(receipt_path)
+    if change == "unrecorded":
+        del receipt["result"]["functions"]
+        receipt_path.write_text(json_dumps(receipt))
+    else:
+        request_path = Path(receipt["request"]["path"])
+        for path in (project_dir / "jobs/daily-revenue.job.json", request_path):
+            spec = _load_mutable_json(path)
+            if change == "undeclared":
+                del spec["functions"]
+            else:
+                spec["functions"][0]["sha256"] = "0" * 64
+            path.write_text(json_dumps(spec))
+        digest = sha256(request_path.read_bytes()).hexdigest()
+        receipt["request"]["sha256"] = digest
+        receipt["operation"]["requestIdentity"]["value"] = digest
+        receipt["result"]["job_spec_sha256"] = digest
+        receipt_path.write_text(json_dumps(receipt))
+    result = _assemble_run(tmp_path, project_path, receipt_path)
+    assert result.report["decision"] == "failed", result.report
+    assert "CATALOG-NATIVE-RECEIPT" in {d["code"] for c in result.report["checks"] for d in c["diagnostics"]}

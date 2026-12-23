@@ -431,6 +431,51 @@
       }
     },
     {
+      "id": "CASE-CATALOG-012-FUNCTION-PLAN",
+      "requirements": [
+        "DDK-CATALOG-012"
+      ],
+      "profile": "catalog.jobs",
+      "runtimeStatus": "planned",
+      "scenario": "A job runs a Python function as a step. The whole-job check compares its declared output schema and starts no program.",
+      "expected": {
+        "decision": "passed",
+        "checkStatus": "passed",
+        "exitCode": 0,
+        "diagnostic": null
+      }
+    },
+    {
+      "id": "CASE-CATALOG-012-FUNCTION-RUN",
+      "requirements": [
+        "DDK-CATALOG-012"
+      ],
+      "profile": "catalog.jobs",
+      "runtimeStatus": "planned",
+      "scenario": "A run used one Python function. The catalog names its version, code fingerprint and step.",
+      "expected": {
+        "decision": "passed",
+        "checkStatus": "passed",
+        "exitCode": 0,
+        "diagnostic": null
+      }
+    },
+    {
+      "id": "CASE-CATALOG-012-FUNCTION-DIFFERS",
+      "requirements": [
+        "DDK-CATALOG-012"
+      ],
+      "profile": "catalog.jobs",
+      "runtimeStatus": "planned",
+      "scenario": "A run does not say which function version ran a step, or used code that the job does not declare or pin.",
+      "expected": {
+        "decision": "failed",
+        "checkStatus": "failed",
+        "exitCode": 1,
+        "diagnostic": "CATALOG-NATIVE-RECEIPT"
+      }
+    },
+    {
       "id": "CASE-CATALOG-012-SPEC-DIGEST-DIFFERS",
       "requirements": [
         "DDK-CATALOG-012"

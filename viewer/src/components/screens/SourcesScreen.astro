@@ -85,7 +85,7 @@ const groups = [...Map.groupBy([...said.checks].sort((a, b) => order.indexOf(a.s
 
   <section class="wrap section" id="checks">
     <div class="head"><h2>Has anyone checked it?</h2></div>
-    {said.built && <p class="read" style="margin-bottom:12px">It was last built on {said.built.on}, and the build {said.built.ended ? 'finished' : 'did not finish'}.{said.built.inputs === 'partial' ? ' It read only some of its inputs, so rows that are normally here may be missing.' : said.built.inputs !== 'complete' && ' The record doesn’t say everything it read.'}</p>}
+    {said.built && <p class="read" style="margin-bottom:12px">It was last built on {said.built.on}, and the build {said.built.ended ? 'finished' : 'did not finish'}.{said.built.inputs === 'partial' ? ' It read only some of its inputs, so rows that are normally here may be missing.' : said.built.inputs !== 'complete' && ' The record doesn’t say everything it read.'}{said.built.functions.length > 0 && ` The build used ${count(said.built.functions.length, 'shared function')}: ${said.built.functions.join(', ')}.`}</p>}
     {said.checks.length ? <>
       <p class="read"><b>{verdict.says}.</b> {verdict.rest && `${verdict.rest}. `}These checks look at how the file was built. They do not show that every fact in it is true.</p>
       <ul class="rules begin" style="margin-top:16px">

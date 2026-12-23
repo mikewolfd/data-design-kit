@@ -2049,6 +2049,39 @@
       "evidence": "Refuses a DocSpec run receipt whose pinned request reorders steps or alters step/output SQL."
     },
     {
+      "id": "CASE-CATALOG-012-FUNCTION-PLAN",
+      "profile": "catalog.jobs",
+      "status": "verified",
+      "expectedDecision": "passed",
+      "expectedDiagnostic": null,
+      "tests": [
+        "tests/catalog/test_docspec_jobs.py::test_job_functions_are_planned_without_running_them"
+      ],
+      "evidence": "Passes from prepare-job alone; the function's program leaves no trace that it ran."
+    },
+    {
+      "id": "CASE-CATALOG-012-FUNCTION-RUN",
+      "profile": "catalog.jobs",
+      "status": "verified",
+      "expectedDecision": "passed",
+      "expectedDiagnostic": null,
+      "tests": [
+        "tests/catalog/test_docspec_jobs.py::test_job_run_records_the_function_version_that_made_an_output"
+      ],
+      "evidence": "The run's function fingerprint equals one computed independently from the function's files."
+    },
+    {
+      "id": "CASE-CATALOG-012-FUNCTION-DIFFERS",
+      "profile": "catalog.jobs",
+      "status": "verified",
+      "expectedDecision": "failed",
+      "expectedDiagnostic": "CATALOG-NATIVE-RECEIPT",
+      "tests": [
+        "tests/catalog/test_docspec_jobs.py::test_job_run_with_unproven_function_code_fails"
+      ],
+      "evidence": "Refuses unrecorded, undeclared and differently pinned function code."
+    },
+    {
       "id": "CASE-CATALOG-012-SPEC-DIGEST-DIFFERS",
       "profile": "catalog.jobs",
       "status": "verified",
