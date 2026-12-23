@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Looked, type Look } from '../../../style-guide/src/components/Looked';
-import { named, search, words, type Match } from '../../../style-guide/src/data/search';
+import { marked, named, search, words, type Match } from '../../../style-guide/src/data/search';
 import { madeBy } from '../../../style-guide/src/data/made';
 import { linkCounts, type Entry, type LinkEnds } from '../../lib/screens/compact';
 import { datasetHref } from '../../lib/screens/links';
@@ -13,15 +13,9 @@ type Answer = { entries: Entry[]; searchable: boolean; ends?: LinkEnds };
 const page = 10;
 
 function Marked({ text, query }: { text: string; query: string }) {
-  const wanted = words(query).filter((word) => word.length > 2);
-  if (!wanted.length) return text;
-  const parts = text.split(
-    new RegExp(
-      `(\\b(?:${wanted.map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\\w*)`,
-      'gi',
-    ),
+  return marked(text, query).map((part, index) =>
+    index % 2 ? <mark key={index}>{part}</mark> : part,
   );
-  return parts.map((part, index) => (index % 2 ? <mark key={index}>{part}</mark> : part));
 }
 
 /** Where long titles start the same way, the shared start goes quiet so the difference can be seen. */
@@ -335,7 +329,7 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
       {!looking && missing.length === 0 && matches.length === 0 && query && (
         <div className="outcome" style={{ borderTop: 0, paddingTop: 12 }}>
           <p>
-            We checked the title, row description and column names of{' '}
+            We checked the title, stored name, description and column names of{' '}
             {total === 1 ? 'the one dataset' : `all ${total} datasets`}.{' '}
             {near.length > 0
               ? 'Fewer words find more:'

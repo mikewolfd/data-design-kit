@@ -8,6 +8,8 @@ import { datasetBriefSummary, excerptText, extractLookupKeys, extractReadPresets
 import { publisherMetadata } from '../../features/publisher-metadata';
 import { datasetLayer } from '../../lib/dataset-layer';
 import { madeBy } from '../../../style-guide/src/data/made';
+import { search } from '../../../style-guide/src/data/search';
+import { plainTitle } from '../../lib/screens/names';
 import { buildCatalogProductIndex, isWithheldDataset } from '../../lib/dataset-products';
 import { buildCatalogSeriesIndex } from '../../lib/dataset-series';
 import { createNoEvalJsonSchemaValidator } from '../../lib/json-schema';
@@ -891,7 +893,26 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
             }
             selectedDatasets = [matched];
           } else if (queryFilter) {
+            /* Matched and ordered the way the Find page does it, with anything that holds the text as typed after that. */
+            const found = search(
+              visibleDatasets.map((d) => {
+                const intro = datasetBriefSummary(snapshot, d);
+                return {
+                  id: `${snapshot.id}/${d.alias}`,
+                  publisher: '',
+                  title: plainTitle(snapshot, d).title,
+                  ...(intro.rowMeaning ? { row: intro.rowMeaning } : {}),
+                  ...(intro.purpose ? { about: intro.purpose } : {}),
+                  columns: [...(disclosedDatasetColumns(snapshot, d.id) ?? [])],
+                  joins: 0,
+                };
+              }),
+              queryFilter,
+            );
+            const rank = new Map(found.map(({ entry }, at) => [entry.id, at]));
+            const rankOf = (d: (typeof visibleDatasets)[number]) => rank.get(`${snapshot.id}/${d.alias}`) ?? found.length;
             selectedDatasets = visibleDatasets.filter((d) => {
+              if (rankOf(d) < found.length) return true;
               const intro = datasetBriefSummary(snapshot, d);
               const dsLayer = datasetLayer(d);
               const dsProducts = productIndex.productBadgesForDataset(d.id);
@@ -914,7 +935,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
                 .join(' ')
                 .toLowerCase();
               return haystack.includes(queryFilter);
-            });
+            }).sort((a, b) => rankOf(a) - rankOf(b));
           }
           const singleDataset = Boolean(datasetFilter) && selectedDatasets.length === 1;
           const selectedAliases = new Set(selectedDatasets.map((d) => d.alias));

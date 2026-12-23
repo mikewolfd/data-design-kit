@@ -105,7 +105,7 @@ export function catalogFile(slug: string): CatalogFile {
   if (!catalog) throw new Error(`No catalog ${slug}`);
   return {
     publisher: catalog.publisher,
-    entries: catalog.datasets.map(({ about: _about, intro, columns, ...item }) => ({
+    entries: catalog.datasets.map(({ intro, columns, ...item }) => ({
       ...item,
       ...(item.row ? { row: firstSentence(item.row) } : intro ? { row: intro } : {}),
       columns: columns.map((column) => column.name),

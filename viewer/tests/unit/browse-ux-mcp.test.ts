@@ -435,6 +435,22 @@ test('ddk-hc8d: MCP catalog_browse returns filtered top-level products matching 
   );
   assert.equal(prodQueryRes.result.structuredContent.datasets.length, 2);
 
+  // Words match in any form and order, as on the Find page, where the exact phrase is nowhere
+  const wordsRes = (await handleMcpRequest(
+    {
+      jsonrpc: '2.0',
+      id: 26,
+      method: 'tools/call',
+      params: { name: 'catalog_browse', arguments: { catalogId: snap.id, query: 'checkbook vendors' } },
+    },
+    deps,
+  )) as any;
+  assert.equal(wordsRes.error, undefined);
+  assert.deepEqual(
+    wordsRes.result.structuredContent.datasets.map((d: any) => d.alias),
+    ['election_vendor_checkbooks'],
+  );
+
   // 5. Query matching zero datasets omits top-level products completely
   const emptyRes = (await handleMcpRequest(
     {

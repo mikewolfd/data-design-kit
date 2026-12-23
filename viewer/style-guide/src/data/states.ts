@@ -102,7 +102,7 @@ export const groups: { screen: string; href: string; states: State[] }[] = [
         where: 'Everyone answered',
         ending: 'none',
         says: 'No dataset matches “bridge inspection bills”',
-        more: 'We checked the title, row description and column names of all 246 datasets.',
+        more: 'We checked the title, stored name, description and column names of all 246 datasets.',
         offers: 'Use fewer words',
       },
       {

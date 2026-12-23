@@ -8,7 +8,7 @@ import { compare, mentioned } from '../../style-guide/src/data/changes';
 import { branches, reach, trail } from '../../style-guide/src/data/graph';
 import { drawMap, mapOf, nameGroups } from '../../style-guide/src/data/map';
 import { palettes } from '../../style-guide/src/data/palettes';
-import { search } from '../../style-guide/src/data/search';
+import { marked, named, sameFamily, search } from '../../style-guide/src/data/search';
 import { heard, senators, voteId } from '../../style-guide/src/data/senate';
 import { contrast, planeTheme } from '../../style-guide/src/data/theme';
 import { columnWords, firstSentence, sharedThing, splitTitle } from '../../style-guide/src/data/words';
@@ -187,6 +187,64 @@ test('a title that names the thing asked for comes before titles that only menti
   const found = search(titles.map((title, at) => entry(title, at ? 1 : 9)), 'votes').map(({ entry: { title } }) => title);
   assert.deepEqual(new Set(found.slice(0, 2)), new Set(titles.slice(2)));
   assert.equal(found.length, titles.length);
+});
+
+/* Titles and IDs as SpicyGov and Congressional Tech published them on December 23, 2026. */
+const published = [
+  ['spicygov/congress-bills', 'Bills and resolutions in Congress', 'One bill or resolution.'],
+  ['spicygov/bill-family-archives', 'Bill download checkpoints', 'One saved step.'],
+  ['spicygov/laws', 'Laws passed by Congress', 'One law.'],
+  ['spicygov/statute-compilations', 'Major federal laws with their amendments', 'One law.'],
+  ['spicygov/roll-call-votes', 'House and Senate roll-call votes', 'One vote.'],
+  ['spicygov/member-votes', 'How each member voted', 'One member in one vote.'],
+  ['spicygov/ofac-entity-observations', 'People and organizations under U.S. sanctions', 'One person or organization.'],
+  ['spicygov/court-dockets', 'Lawsuits challenging federal agency actions', 'One lawsuit.'],
+  ['spicygov/court-docket-groups', 'Court dockets that belong to the same case', 'One group.'],
+  ['congressional-tech/bills', 'Bills linked to committee work', 'One bill.'],
+  ['congressional-tech/committee-records', 'Amendment and vote papers from House meetings', 'One paper.'],
+].map(([id = '', title = '', row = '']) => ({ id, title, row, publisher: id.startsWith('spicygov') ? 'SpicyGov' : 'Congressional Tech', columns: ['congress'], joins: 0 }));
+const foundFor = (query: string) => search(published, query).map(({ entry }) => entry.id);
+
+test('ordinary words find the table they name, in any form and by its stored name', () => {
+  assert.equal(foundFor('congressional bills')[0], 'spicygov/congress-bills');
+  assert.equal(foundFor('congress-bills')[0], 'spicygov/congress-bills');
+  assert.equal(foundFor('congress_bills')[0], 'spicygov/congress-bills');
+  assert.equal(foundFor('law')[0], 'spicygov/laws');
+  assert.equal(foundFor('court dockets')[0], 'spicygov/court-dockets');
+  assert.deepEqual(foundFor('OFAC'), ['spicygov/ofac-entity-observations']);
+  assert.deepEqual(foundFor('US sanctions'), ['spicygov/ofac-entity-observations']);
+  assert.deepEqual(foundFor('voting'), foundFor('votes'));
+  assert.ok(foundFor('votes').includes('spicygov/member-votes'));
+  assert.deepEqual(foundFor('zebra bills'), []);
+});
+
+test('a match the title does not show says where it was', () => {
+  const why = (query: string, about?: string) => search(published.slice(6, 7).map((entry) => ({ ...entry, ...(about ? { about } : {}) })), query)[0]?.why;
+  assert.equal(why('ofac'), 'Stored under the name ofac-entity-observations');
+  assert.equal(why('sanctions'), undefined);
+  assert.equal(why('treasury', 'From the Treasury Department.'), 'Mentioned in its description');
+  assert.equal(why('treasury'), undefined);
+});
+
+test('forms of one word match, and words that only look alike do not', () => {
+  for (const [one, other] of [['congressional', 'congress'], ['vote', 'voting'], ['voter', 'voted'], ['legislator', 'legislation'], ['regulation', 'regulatory'], ['nominee', 'nomination'], ['lobbyist', 'lobbying'], ['compared', 'comparison']] as const) {
+    assert.ok(sameFamily(one, other), `${one} and ${other}`);
+    assert.ok(sameFamily(other, one), `${other} and ${one}`);
+  }
+  for (const [one, other] of [['count', 'county'], ['general', 'generation'], ['state', 'station'], ['treaty', 'treated'], ['public', 'publication'], ['community', 'communication'], ['part', 'party']] as const)
+    assert.ok(!sameFamily(one, other), `${one} and ${other}`);
+});
+
+test('a dataset is asked for by name through its title or its whole stored name', () => {
+  const archive = published[1]!;
+  assert.ok(named(archive, 'bill checkpoints'));
+  assert.ok(named(archive, 'bill-family-archives'));
+  assert.ok(!named(archive, 'archives'));
+});
+
+test('the words that matched are marked in the text as it is written', () => {
+  assert.deepEqual(marked('Bills and resolutions in Congress', 'congressional bills'), ['', 'Bills', ' and resolutions in ', 'Congress', '']);
+  assert.deepEqual(marked('House and Senate roll-call votes', 'zebra'), ['House and Senate roll-call votes']);
 });
 
 test('the two-table answer matches what its SQL returns', () => {

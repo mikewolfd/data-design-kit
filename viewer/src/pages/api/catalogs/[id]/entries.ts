@@ -4,7 +4,7 @@ import { json, withApi } from '../../../../server/http';
 import { linkEndsOf } from '../../../../lib/screens/compact';
 import { compactById } from '../../../../server/screens';
 
-/** The short list search reads: titles, row meanings and column names, without the full catalog. */
+/** The short list search reads: titles, row meanings, descriptions and column names, without the full catalog. */
 export const GET: APIRoute = ({ params, locals }) =>
   withApi(async () => {
     const view = await compactById(await resolveRequestContainer(locals), params.id ?? '');
