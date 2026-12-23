@@ -159,7 +159,7 @@ The [content inventory](content-inventory.md) lists every line on the pages. Whe
 
 ## Introduce DDK
 
-The site is the **DDK Data Dashboard**, by TealWolf Consulting. Use the full name once, then "DDK" or "this site".
+The site is the **DDK Data Warehouse**, by TealWolf Consulting. Use the full name once, then "DDK" or "this site". "Warehouse" can suggest that DDK holds copies, so say early that the data stays with its publishers.
 
 **In one line:** DDK shows what a public dataset covers, what it leaves out and where it came from.
 

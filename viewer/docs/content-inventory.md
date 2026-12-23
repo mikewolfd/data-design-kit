@@ -652,7 +652,7 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | We couldn’t open the list of catalogs | Keep |
 | The same things turn up across the data | Keep |
 | The links between datasets can’t be shown just now. Try again | Keep |
-| … through another dataset. | Keep |
+| … through other datasets. | Keep |
 | more dataset | Keep |
 | No other datasets connect through these. | Keep |
 | No publisher has linked its rows to another dataset. | Keep |
