@@ -2,6 +2,17 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 23, 2026 content guide
+
+Replaces the viewer's content guide. The guide's examples were compared with the vote sample and the Spicy Regs catalog capture in this repository. Node 22 and Chromium on Linux.
+
+| Check | Result |
+| --- | --- |
+| Relative links in the changed Markdown files | All resolve |
+| Style, page, formatting and code standard unit tests | 33 passed |
+| `npm run guide:test` | 62 passed |
+| Wording tried with newcomers or journalists | `not_run` |
+
 ## December 22, 2026 codes for older Python errors
 
 Gives a code to 205 of the 251 plain `ValueError`s counted for rule C19 of the [code standard](standards/code.md). The other 46 report programming mistakes and stay as they are, listed with a reason in `tests/test_code_standard_proposed.py`. The baseline is now empty. Python 3.13 on Linux, without a DocSpec program.

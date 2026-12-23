@@ -66,7 +66,7 @@ Nine pages are for everyone: the front page, search (`/find`), a dataset (`/data
 
 The viewer does not execute pipelines, schedule work, choose releases or publish data. An available file does not mean a reader is connected, and a successful read does not show that the data passed its checks.
 
-The [style guide](docs/style-guide.md) sets the type, colors, spacing and wording of the nine pages. The viewer imports its stylesheets, palettes and small components directly, so a change there changes the viewer.
+The [style guide](docs/style-guide.md) sets the type, colors and spacing of the nine pages, and the [content guide](docs/content-guide.md) sets the wording. The viewer imports its stylesheets, palettes and small components directly, so a change there changes the viewer.
 
 ## Follow a record in either direction
 
@@ -192,7 +192,7 @@ Numbers travel as `ddk-exact-json-v1`: each one is `{"$number":"original text"}`
 | Guide | Covers |
 | --- | --- |
 | [Connecting a catalog owner](docs/adapters.md) | Registration, endpoints, local SQL and limits |
-| [Content guide](docs/content-guide.md) | Writing descriptions visitors can use |
+| [Content guide](docs/content-guide.md) | Writing about data for newcomers and data journalists |
 | [Publisher extension](docs/publisher-extension.md) | Adding approved discovery content and record actions |
 | [Themes](docs/themes.md) | Branding and colors |
 | [Design](docs/design.md) | Reader tasks and information architecture |

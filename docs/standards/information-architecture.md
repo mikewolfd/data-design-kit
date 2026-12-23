@@ -2,7 +2,7 @@
 
 How DDK organizes publishers, datasets, tables, columns and sources, and how it shows the ways they connect. It is for anyone who adds a page, a link or a new kind of thing to the viewer, or who decides how a catalog is divided.
 
-The [specification](../specification.md) defines the records. The [viewer design](../../viewer/docs/design.md) describes the viewer as built. The [style guide](../../viewer/docs/style-guide.md) owns how a page looks, how it speaks and how each state is worded. The [data standard](data.md) says what a catalog must record.
+The [specification](../specification.md) defines the records. The [viewer design](../../viewer/docs/design.md) describes the viewer as built. The [style guide](../../viewer/docs/style-guide.md) owns how a page looks and lists its states. The [content guide](../../viewer/docs/content-guide.md) owns the words. The [data standard](data.md) says what a catalog must record.
 
 **Must** is required. **Should** is the default; say why in the pull request when you do otherwise. Rules marked **new** start with this page.
 
