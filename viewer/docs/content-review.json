@@ -1,0 +1,565 @@
+[
+  {
+    "file": "src/pages/index.astro",
+    "now": "Find public data and see what’s in it",
+    "better": "Find public data and know what you’re using",
+    "why": "It does not say why to use this site."
+  },
+  {
+    "file": "src/pages/index.astro",
+    "now": "See what a dataset holds, who made it and what it connects to before you download anything.",
+    "better": "See what each dataset covers, what it leaves out and who to credit, before you use a number from it.",
+    "why": "It describes features, not what the reader gets."
+  },
+  {
+    "file": "src/components/screens/HomeBody.astro",
+    "now": "Which data covers both … and …?Compares every dataset here",
+    "better": "Which datasets mention both … and …? Uses the links publishers have listed",
+    "why": "It checks links that publishers listed. It does not look inside every dataset.",
+    "misleads": true
+  },
+  {
+    "file": "src/components/screens/HomeBody.astro",
+    "now": "Open one, then change it",
+    "better": "Pick a question and fill in your own words",
+    "why": "“Change it” does not say what can change."
+  },
+  {
+    "file": "style-guide/src/components/Looked.tsx",
+    "now": "… through all … datasets",
+    "better": "Checked the titles, descriptions and columns of … datasets",
+    "why": "It sounds as if the data itself was searched.",
+    "misleads": true
+  },
+  {
+    "file": "style-guide/src/components/Looked.tsx",
+    "now": "Looked through all …",
+    "better": "Checked all … descriptions",
+    "why": "It sounds as if the data itself was searched.",
+    "misleads": true
+  },
+  {
+    "file": "src/components/screens/SearchScreen.tsx",
+    "now": "We read the title, row meaning and column names of …. …",
+    "better": "We checked the title, row description and column names of …. …",
+    "why": "“Row meaning” is our own term."
+  },
+  {
+    "file": "src/components/screens/SearchScreen.tsx",
+    "now": "supporting or earlier dataset",
+    "better": "earlier or supporting dataset, not the publisher’s main data",
+    "why": "It does not say why these are set apart."
+  },
+  {
+    "file": "src/components/screens/SearchScreen.tsx",
+    "now": "… did not answer, so … went unread. …",
+    "better": "… did not answer, so … weren’t checked. …",
+    "why": "“Went unread” is hard to follow."
+  },
+  {
+    "file": "src/components/screens/RowHits.tsx",
+    "now": "Search again",
+    "better": "Try again",
+    "why": "The same action has three names across the site."
+  },
+  {
+    "file": "src/components/screens/DatasetScreen.astro",
+    "now": "Updated ….",
+    "better": "Published …. / Data updated ….",
+    "why": "The date can be the publishing date when no update date is listed. Say which one it is.",
+    "misleads": true
+  },
+  {
+    "file": "src/components/screens/DatasetScreen.astro",
+    "now": "Open the table",
+    "better": "Browse the rows",
+    "why": "One action should have one name."
+  },
+  {
+    "file": "src/components/screens/FirstStep.tsx",
+    "now": "Try the rows",
+    "better": "Browse the rows",
+    "why": "One action should have one name."
+  },
+  {
+    "file": "src/components/screens/DatasetScreen.astro",
+    "now": "Show this one",
+    "better": "Show this version",
+    "why": "It names nothing."
+  },
+  {
+    "file": "src/components/screens/DatasetScreen.astro",
+    "now": "Its title is all there is to go on here.",
+    "better": "Only its title is available here. Ask the publisher what it holds.",
+    "why": "It gives no next step."
+  },
+  {
+    "file": "src/components/screens/DatasetScreen.astro",
+    "now": "And …",
+    "better": "Also here: …",
+    "why": "A label should say what follows it."
+  },
+  {
+    "file": "src/components/screens/ColumnFinder.tsx",
+    "now": "This is the publisher’s public list of columns. It can hold some back.",
+    "better": "The publisher may have columns it doesn’t list here.",
+    "why": "It is not clear what “it” is or what is held back."
+  },
+  {
+    "file": "src/components/screens/Seat.astro",
+    "now": "Joins straight to … other …",
+    "better": "Connects directly to … other …",
+    "why": "“Joins” is a database word."
+  },
+  {
+    "file": "src/components/screens/Seat.astro",
+    "now": "Where it sits",
+    "better": "What it connects to",
+    "why": "You have to know the diagram to read its label."
+  },
+  {
+    "file": "src/components/screens/Map.astro",
+    "now": "Shares something with",
+    "better": "Connects directly to",
+    "why": "It does not say what kind of link this is."
+  },
+  {
+    "file": "src/components/screens/Map.astro",
+    "now": "And from there",
+    "better": "Through another dataset",
+    "why": "It only makes sense after the label before it."
+  },
+  {
+    "file": "src/lib/screens/use.ts",
+    "now": "What it leaves out: …",
+    "better": "What it covers: … What it leaves out: …",
+    "why": "The text for an AI assistant drops the coverage note, so a sample can be read as the full data. The code comments drop it too.",
+    "misleads": true
+  },
+  {
+    "file": "src/lib/screens/use.ts",
+    "now": "The publisher gave no citation, so this one is built from the catalog and links to exactly what you see.",
+    "better": "The publisher gave no citation. This one names the catalog, so add the original source if you know it.",
+    "why": "It credits the catalog as if it were the original source.",
+    "misleads": true
+  },
+  {
+    "file": "src/lib/screens/dataset-view.ts",
+    "now": "Not known: …",
+    "better": "…",
+    "why": "The text after it already says what isn’t stated, so readers get it twice."
+  },
+  {
+    "file": "style-guide/src/components/ColumnCodes.tsx",
+    "now": "Nothing says the list was compared with the data, so other values can turn up.",
+    "better": "The publisher hasn’t said whether it checked this list against the data. Other values may appear.",
+    "why": "Say who has not said it."
+  },
+  {
+    "file": "src/components/screens/RowsFront.tsx",
+    "now": "These rows are too large to show here. The data itself is fine. The original file has all of it.",
+    "better": "These rows are too large to show on this page. Open the publisher’s file to read them.",
+    "why": "This site has not checked the file, so it cannot say the data is fine or complete.",
+    "misleads": true
+  },
+  {
+    "file": "src/components/screens/TableExplorer.tsx",
+    "now": "The data itself is fine, but even a few rows are more than this page can open. The original file has all of it.",
+    "better": "Even a few of these rows are more than this page can open. Open the publisher’s file to read them.",
+    "why": "This site has not checked the file, so it cannot say the data is fine or complete.",
+    "misleads": true
+  },
+  {
+    "file": "src/components/screens/TableExplorer.tsx",
+    "now": "Rows that match the filters above",
+    "better": "With no filter: Rows of this table. With filters: Rows that match your filters",
+    "why": "Screen readers hear this even when no filter is set.",
+    "misleads": true
+  },
+  {
+    "file": "src/components/screens/TableExplorer.tsx",
+    "now": "Its reader turned the question down, so no rows were looked at. Rows where … may still be there.",
+    "better": "This site can’t search this table that way, so no rows were checked. Rows where … may still be there.",
+    "why": "“Reader” sounds like a person."
+  },
+  {
+    "file": "src/components/screens/TableExplorer.tsx",
+    "now": "The whole table was asked. More matches have not been opened yet….",
+    "better": "We searched the whole table. More matches haven’t been opened yet….",
+    "why": "Nobody asks a table."
+  },
+  {
+    "file": "src/components/screens/TableExplorer.tsx",
+    "now": "The whole table has … . The rest are not counted here.",
+    "better": "These counts cover only the rows opened here, out of … in the whole table.",
+    "why": "The reader has to work out what the counts cover."
+  },
+  {
+    "file": "src/components/screens/TableExplorer.tsx",
+    "now": "Only the rows shown on this page, not the full dataset. Numbers are kept as exact text under $number.",
+    "better": "Only the rows shown on this page, not the full dataset. Large or exact numbers are stored as text, labelled $number.",
+    "why": "The second sentence only makes sense to a programmer."
+  },
+  {
+    "file": "src/components/screens/TableExplorer.tsx",
+    "now": "Fewer filters",
+    "better": "Hide filters",
+    "why": "It sounds as if filters will be removed."
+  },
+  {
+    "file": "src/components/screens/FollowRow.tsx",
+    "now": "Find this row in other datasets",
+    "better": "Find matching rows in other datasets",
+    "why": "It finds rows that share a value, not the same row.",
+    "misleads": true
+  },
+  {
+    "file": "src/components/screens/Ask.tsx",
+    "now": "How this … worked out",
+    "better": "Before an answer: How this will be worked out. After: How this was worked out",
+    "why": "It says “was” before any answer exists.",
+    "misleads": true
+  },
+  {
+    "file": "src/components/screens/AskScreen.astro",
+    "now": "Nobody has written a question for this data yet",
+    "better": "This publisher has no questions for this dataset yet",
+    "why": "We can only speak for the publisher."
+  },
+  {
+    "file": "src/components/screens/Ask.tsx",
+    "now": "What the reader reported",
+    "better": "The exact error",
+    "why": "“Reader” sounds like a person."
+  },
+  {
+    "file": "src/components/screens/Ask.tsx",
+    "now": "Write these into the SQL",
+    "better": "Add these values to the SQL",
+    "why": "“These” is not explained."
+  },
+  {
+    "file": "src/components/screens/Ask.tsx",
+    "now": "Put it back",
+    "better": "Undo my changes",
+    "why": "It does not say what goes back."
+  },
+  {
+    "file": "src/components/screens/SqlTables.tsx",
+    "now": "Take out …",
+    "better": "Remove …",
+    "why": "The site says “Remove” elsewhere."
+  },
+  {
+    "file": "src/components/screens/SqlTables.tsx",
+    "now": "Take out",
+    "better": "Remove",
+    "why": "The site says “Remove” elsewhere."
+  },
+  {
+    "file": "src/components/screens/SqlTables.tsx",
+    "now": "The publisher says they join this way …",
+    "better": "The publisher says to match them like this …",
+    "why": "“Join” needs explaining outside SQL."
+  },
+  {
+    "file": "src/components/screens/SqlTables.tsx",
+    "now": "The catalog doesn’t list these tables under the same release, so their rows may not line up.",
+    "better": "These tables may come from different versions, so their rows may not match.",
+    "why": "“Release” and “line up” hide the risk."
+  },
+  {
+    "file": "src/components/screens/GuideNote.tsx",
+    "now": "What this covers and rests on",
+    "better": "What this covers and what it’s based on",
+    "why": "“Rests on” is unclear."
+  },
+  {
+    "file": "src/components/screens/AskAll.astro",
+    "now": "… did not answer, so … questions may be missing. Try again",
+    "better": "When the list itself fails: We couldn’t open the list of catalogs, so questions may be missing. Try again",
+    "why": "When the whole list fails, the line reads “The list of catalogs did not answer, so its questions may be missing”."
+  },
+  {
+    "file": "src/lib/screens/ask.ts",
+    "now": "This site can’t put together the exact copies it needs. You can still copy it.",
+    "better": "This site can’t open the exact versions this question needs. You can copy it and run it on your own copy.",
+    "why": "“Put together the exact copies” is unclear, and “copy” is used in two senses."
+  },
+  {
+    "file": "src/lib/screens/ask.ts",
+    "now": "The publisher has not connected this question to its rows here. You can still copy it.",
+    "better": "This question can’t run here, because the publisher hasn’t linked it to rows. You can copy it and run it yourself.",
+    "why": "Lead with what it means for the reader."
+  },
+  {
+    "file": "src/components/screens/ConnectionsScreen.astro",
+    "now": "… straight to this one",
+    "better": "… directly to this one",
+    "why": "Use the same words as the dataset page."
+  },
+  {
+    "file": "src/components/screens/ConnectionsScreen.astro",
+    "now": "joins",
+    "better": "connects",
+    "why": "“Joins” is a database word."
+  },
+  {
+    "file": "src/components/screens/ConnectionsScreen.astro",
+    "now": "join",
+    "better": "connect",
+    "why": "“Join” is a database word."
+  },
+  {
+    "file": "src/components/screens/ConnectionsScreen.astro",
+    "now": "Nobody has written down a link from this data to any other. That does not mean none exists.",
+    "better": "No publisher here lists a link to this dataset. There may be links they haven’t listed.",
+    "why": "We can’t speak for everybody.",
+    "misleads": true
+  },
+  {
+    "file": "src/components/screens/ConnectionsScreen.astro",
+    "now": "… of the … datasets have no stated links. That means nobody has written one down, not that none exists.",
+    "better": "… of the … datasets have no listed links. There may be links the publishers haven’t listed.",
+    "why": "We can’t speak for everybody.",
+    "misleads": true
+  },
+  {
+    "file": "src/components/screens/ConnectionsScreen.astro",
+    "now": "… of … are linked to another by something they both mention. Open one to see who carries it.",
+    "better": "… of … are linked to another by something they both mention. Open one to see which datasets include it.",
+    "why": "Datasets don’t carry things."
+  },
+  {
+    "file": "src/components/screens/ConnectionsScreen.astro",
+    "now": "… did not answer, so some links may be missing. Look again",
+    "better": "… did not answer, so some links may be missing. Try again",
+    "why": "The same action has three names across the site."
+  },
+  {
+    "file": "src/components/screens/ConnectionsScreen.astro",
+    "now": "… can be reached by following the links onward.",
+    "better": "… more connect through another dataset.",
+    "why": "“Onward” leaves the reader to picture the diagram."
+  },
+  {
+    "file": "src/components/screens/ConnectionsScreen.astro",
+    "now": "Nothing more is reached by following the links onward.",
+    "better": "No other datasets connect through these.",
+    "why": "“Onward” leaves the reader to picture the diagram."
+  },
+  {
+    "file": "style-guide/src/components/Both.tsx",
+    "now": "Each row must mention",
+    "better": "Find datasets that include",
+    "why": "It checks each dataset’s listed links, not each row.",
+    "misleads": true
+  },
+  {
+    "file": "style-guide/src/components/Both.tsx",
+    "now": "carries",
+    "better": "includes",
+    "why": "Datasets don’t carry things."
+  },
+  {
+    "file": "style-guide/src/components/Both.tsx",
+    "now": "carry",
+    "better": "include",
+    "why": "Datasets don’t carry things."
+  },
+  {
+    "file": "style-guide/src/components/Both.tsx",
+    "now": "No dataset is stated to carry …",
+    "better": "No publisher lists a dataset with …",
+    "why": "Datasets don’t carry things."
+  },
+  {
+    "file": "style-guide/src/components/Both.tsx",
+    "now": "No publisher has stated a way to bring them together either. That means nobody has written one down.",
+    "better": "No publisher here lists a way to connect them either. There may be one they haven’t listed.",
+    "why": "We can’t speak for everybody.",
+    "misleads": true
+  },
+  {
+    "file": "src/components/screens/Web.astro",
+    "now": "This dataset keeps the list. … to it.",
+    "better": "This dataset is the main list. … to it.",
+    "why": "“Keeps the list” is unclear."
+  },
+  {
+    "file": "src/components/screens/Web.astro",
+    "now": "… keeps the list….…",
+    "better": "… is the main list….…",
+    "why": "“Keeps the list” is unclear."
+  },
+  {
+    "file": "src/components/screens/ChangesScreen.astro",
+    "now": "Whether any rows changed. Nothing here compares rows",
+    "better": "Which rows changed. This page compares row counts and columns, not the rows themselves",
+    "why": "It can sit under a table that shows 3 rows before and 14 now.",
+    "misleads": true
+  },
+  {
+    "file": "src/components/screens/ChangesScreen.astro",
+    "now": "The columns are the same",
+    "better": "The columns are the same. The rows may not be",
+    "why": "As the page’s title it can be read as “nothing changed”.",
+    "misleads": true
+  },
+  {
+    "file": "src/components/screens/ChangesScreen.astro",
+    "now": "… changed kind",
+    "better": "… now hold a different kind of value",
+    "why": "“Changed kind” is unclear."
+  },
+  {
+    "file": "src/components/screens/ChangesScreen.astro",
+    "now": "…This compares the columns of two layouts: … and ….",
+    "better": "…This compares the columns of two versions: … and ….",
+    "why": "“Layout” is our own term."
+  },
+  {
+    "file": "src/components/screens/ChangesScreen.astro",
+    "now": "When the layout changed. The report gives no date",
+    "better": "When the columns changed. The report gives no date",
+    "why": "“Layout” is our own term."
+  },
+  {
+    "file": "src/server/changes.ts",
+    "now": "The layout the publisher compared it with",
+    "better": "The version the publisher compared it with",
+    "why": "“Layout” is our own term."
+  },
+  {
+    "file": "src/server/changes.ts",
+    "now": "The publisher’s earlier layout",
+    "better": "The publisher’s earlier version",
+    "why": "“Layout” is our own term."
+  },
+  {
+    "file": "src/components/screens/ChangesScreen.astro",
+    "now": "Its link uses …, which changed.",
+    "better": "It connects by …, which changed. Matching rows may no longer be found.",
+    "why": "It does not say what the change does to the reader’s work."
+  },
+  {
+    "file": "src/components/screens/ChangesScreen.astro",
+    "now": "… left",
+    "better": "… removed",
+    "why": "“Four columns left” can mean four remain."
+  },
+  {
+    "file": "src/components/screens/ChangesScreen.astro",
+    "now": "… arrived",
+    "better": "… added",
+    "why": "Use the plain opposite of “removed”."
+  },
+  {
+    "file": "src/components/screens/SourcesScreen.astro",
+    "now": "Its one check has no clear result",
+    "better": "When it wasn’t run: One check is listed, but it wasn’t run. When the result is unknown: One check is listed, but its result isn’t known",
+    "why": "A check that was never run is described as if it ran.",
+    "misleads": true
+  },
+  {
+    "file": "src/components/screens/SourcesScreen.astro",
+    "now": "None of its … checks has a clear result",
+    "better": "… checks are listed. … weren’t run, and … have no known result",
+    "why": "Checks that were never run are described as if they ran.",
+    "misleads": true
+  },
+  {
+    "file": "src/components/screens/SourcesScreen.astro",
+    "now": "… Used to build this dataset",
+    "better": "Listed as an input to the group of datasets this one belongs to. It may not have been used for this one.",
+    "why": "Catalogs often list inputs for the whole group.",
+    "misleads": true
+  },
+  {
+    "file": "src/components/screens/SourcesScreen.astro",
+    "now": "The catalog names no publisher other than ….",
+    "better": "Prepared by …. The catalog doesn’t name the original source.",
+    "why": "It makes the catalog sound like the original source.",
+    "misleads": true
+  },
+  {
+    "file": "src/components/screens/SourcesScreen.astro",
+    "now": "… ended without a clear result",
+    "better": "… ran but the result isn’t known",
+    "why": "Say what happened."
+  },
+  {
+    "file": "src/components/screens/SourcesScreen.astro",
+    "now": "Who ran it",
+    "better": "Who ran the checks",
+    "why": "“It” is not explained."
+  },
+  {
+    "file": "src/components/screens/SourcesScreen.astro",
+    "now": "The file is the one the publisher accepted",
+    "better": "The file matches the one the publisher approved",
+    "why": "“Accepted” is a term from our build process."
+  },
+  {
+    "file": "src/components/screens/SourcesScreen.astro",
+    "now": "The file was made with the stated recipe",
+    "better": "The file was built the way the publisher described",
+    "why": "“Recipe” is a figure of speech."
+  },
+  {
+    "file": "src/components/screens/KnownGaps.astro",
+    "now": "The catalog records no gaps for this data.",
+    "better": "The catalog lists no specific gaps. See what it covers above, because it may still be a sample.",
+    "why": "It appears on a dataset whose own coverage note says it is sampled.",
+    "misleads": true
+  },
+  {
+    "file": "src/components/screens/KnownGaps.astro",
+    "now": "Nobody has measured how often its columns are filled in either.",
+    "better": "The catalog doesn’t say how often its columns are filled in.",
+    "why": "We can’t speak for everybody."
+  },
+  {
+    "file": "src/lib/screens/gaps.ts",
+    "now": "… here. Nobody knows how many there should be.",
+    "better": "… here. The publisher says the full number isn’t known.",
+    "why": "We can’t speak for everybody."
+  },
+  {
+    "file": "src/lib/screens/gaps.ts",
+    "now": "Not part of this catalog. Nobody has collected it for it.",
+    "better": "Not collected for this catalog.",
+    "why": "“For it” is unclear."
+  },
+  {
+    "file": "src/lib/screens/gaps.ts",
+    "now": "hold something nobody has read",
+    "better": "hold content that hasn’t been read yet",
+    "why": "We can’t speak for everybody."
+  },
+  {
+    "file": "src/server/screens.ts",
+    "now": "It may be a short problem. The data itself is with its publisher and has not changed.",
+    "better": "It may be a short problem. This tells you nothing about the data itself, so try again before you draw a conclusion.",
+    "why": "This site can’t know whether the data changed.",
+    "misleads": true
+  },
+  {
+    "file": "src/lib/screens/dataset-view.ts",
+    "now": "This site describes the data but is not connected to its rows.",
+    "better": "This site has a description of this data, but can’t open its rows.",
+    "why": "“Not connected” sounds like a fault the reader can fix."
+  },
+  {
+    "file": "src/lib/screens/read.ts",
+    "now": "The answer was unclear.",
+    "better": "This site got a reply it couldn’t read.",
+    "why": "It does not say whose answer it was."
+  },
+  {
+    "file": "src/lib/screens/follow.ts",
+    "now": "A row with no short values",
+    "better": "A row with only long text",
+    "why": "It describes our code, not the row."
+  }
+]
