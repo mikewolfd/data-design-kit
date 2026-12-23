@@ -18,7 +18,7 @@ import { columnWords } from '../../lib/screens/names';
 import { columnsIn, endOf, isRefused, openRows } from '../../lib/screens/read';
 import type { Row } from '../../lib/screens/rows';
 import { resolveRequestContainer } from '../../server/container';
-import { rowsMentioning } from '../../server/cross-catalog';
+import { rowsMentioning, until } from '../../server/cross-catalog';
 import { withApi } from '../../server/http';
 import { datasetPage } from '../../server/page';
 import type { CatalogServicePort } from '../../server/ports';
@@ -42,16 +42,6 @@ const ranOut = (error: unknown) =>
   typeof error === 'object' &&
   (('name' in error && error.name === 'TimeoutError') ||
     ('code' in error && /^(remote_budget|read_interrupted|deadline)$/.test(String(error.code))));
-
-/** Settles with the signal, for readers that don't watch it themselves. */
-function until<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise((done, failed) => {
-    const stop = () => failed(signal.reason);
-    if (signal.aborted) stop();
-    signal.addEventListener('abort', stop, { once: true });
-    work.then(done, failed).finally(() => signal.removeEventListener('abort', stop));
-  });
-}
 
 const plain = (text: string) =>
   new Response(`${text}\n`, {

@@ -114,7 +114,7 @@ export async function loadCrossCatalogSnapshots(
 const patienceMs = 10_000;
 
 /** Settles with the signal, for work that doesn't watch it itself. */
-function until<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+export function until<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise((done, failed) => {
     const stop = () => failed(signal.reason);
     if (signal.aborted) stop();
