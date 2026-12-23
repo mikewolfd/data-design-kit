@@ -1,43 +1,215 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { lineUp } from '../data/opening';
 import type { Column } from '../data/types';
-import { columnWords, typeWords } from '../data/words';
-
+import { columnWords, count, typeWords } from '../data/words';
+import { SideScroll } from './SideScroll';
 import { useEarly } from './useEarly';
 
-const page = 30;
+const page = 12;
+const rowsShown = 25;
+/** Short capitals such as "TQ" are the publisher's own label, not a word. */
+const called = (name: string) => (/^[A-Z]{2,4}$/.test(name) ? name : columnWords(name));
 
-/** A table with hundreds of columns starts with a few. Readers add the ones they need and keep the row label in view. */
-export function ColumnChooser({ columns, start }: { columns: Column[]; start: string[] }) {
+/** A wide table opens with some of its columns. The link beside the count, above the table, chooses others. */
+export function ColumnChooser({
+  columns,
+  start,
+  rows,
+}: {
+  columns: Column[];
+  start: string[];
+  /** Rows in the publisher's column order. Without them the cells are drawn blank. */
+  rows?: string[][];
+}) {
   const [chosen, setChosen] = useState(start);
+  const [choosing, setChoosing] = useState(false);
   const [text, setText] = useState('');
   const field = useEarly<HTMLInputElement>('', setText);
   const [shown, setShown] = useState(page);
+  const [deep, setDeep] = useState(rowsShown);
+  const opener = useRef<HTMLButtonElement>(null);
+  const table = useRef<HTMLDivElement>(null);
   const wanted = text.toLowerCase().split(/\s+/).filter(Boolean);
-  const found = columns.filter((column) => wanted.every((word) => `${column.name} ${columnWords(column.name)}`.toLowerCase().includes(word)));
-  const toggle = (name: string) => setChosen((now) => (now.includes(name) ? now.filter((item) => item !== name) : [...now, name]));
-  const table = chosen.map((name) => columns.find((column) => column.name === name)).filter((column): column is Column => Boolean(column));
+  const found = columns.filter((column) =>
+    wanted.every((word) => `${column.name} ${called(column.name)}`.toLowerCase().includes(word)),
+  );
+  /* A column that is added lands beside the row's name, where it can be seen to arrive. */
+  const toggle = (name: string) =>
+    setChosen((now) =>
+      now.includes(name)
+        ? now.filter((item) => item !== name)
+        : [...now.slice(0, 1), name, ...now.slice(1)],
+    );
+  const open = chosen.flatMap((name) => {
+    const at = columns.findIndex((column) => column.name === name);
+    const column = columns[at];
+    if (!column) return [];
+    return [{ ...column, at, right: lineUp((rows ?? []).map((row) => row[at] ?? '')) }];
+  });
+  useEffect(() => {
+    if (choosing) field.current?.focus();
+  }, [choosing, field]);
+  /* The line above the table counts the columns in view, so it has to look again when they change. */
+  useEffect(() => {
+    table.current?.querySelector('.side-box')?.dispatchEvent(new Event('scroll'));
+  }, [chosen]);
+  const same = chosen.length === start.length && chosen.every((name, at) => name === start[at]);
+  const close = () => {
+    setChoosing(false);
+    setText('');
+    setShown(page);
+    opener.current?.focus();
+  };
   return (
     <>
-      <div className="head" style={{ marginBottom: 12 }}><h2>Your table</h2><p role="status" className="quiet">{chosen.length} of {columns.length} columns showing</p></div>
-      {table.length > 0 ? (
-        <div className="scroll" tabIndex={0} role="region" aria-label="Your table, scrolls sideways">
-          <table className="table chosen">
-            <thead><tr>{table.map((column) => <th key={column.name} scope="col">{columnWords(column.name)}<small>{typeWords(column.type)}</small><button type="button" className="link" onClick={() => toggle(column.name)} aria-label={`Remove ${columnWords(column.name)}`}>Remove</button></th>)}</tr></thead>
-            <tbody>{[0, 1, 2].map((row) => <tr key={row} aria-hidden="true">{table.map((column) => <td key={column.name}><i className="gap" /></td>)}</tr>)}</tbody>
-          </table>
-        </div>
-      ) : <p>No columns chosen. Add one below.</p>}
-      <p className="quiet" style={{ marginTop: 12 }}>No rows are connected here, so the cells are blank. The columns are real.</p>
-      <div className="section">
-        <div className="head"><h2>Add columns</h2><p className="quiet" role="status">{found.length === columns.length ? `All ${columns.length}` : `${found.length} of ${columns.length} match`}</p></div>
-        <label className="field"><span className="sr">Find a column</span><input id="choose-column" type="search" ref={field} placeholder="Find a column, such as “deceased”" autoComplete="off" onChange={(event) => { setText(event.target.value); setShown(page); }} style={{ fontSize: 'var(--size-lead)' }} /></label>
-        {found.length > 0 ? (
-          <ul className="picker">
-            {found.slice(0, shown).map((column) => <li key={column.name}><label className="tick"><input type="checkbox" checked={chosen.includes(column.name)} onChange={() => toggle(column.name)} /><span>{columnWords(column.name)}</span></label></li>)}
-          </ul>
-        ) : <p style={{ marginTop: 16 }}>No column name contains “{text}”. We looked through all {columns.length}.</p>}
-        {found.length > shown && <button type="button" className="link strong" onClick={() => setShown(shown + page)}>Show {Math.min(page, found.length - shown)} more</button>}
+      <div className="status columns-line">
+        <p>
+          {rows ? (
+            <>
+              Showing{' '}
+              <b>
+                {rows.length > deep
+                  ? `${deep} of ${count(rows.length, 'row')}`
+                  : `all ${count(rows.length, 'row')}`}
+              </b>
+            </>
+          ) : (
+            'No rows are connected here'
+          )}
+        </p>
+        <p>
+          <span role="status">
+            <b>{chosen.length}</b> of {columns.length} columns
+          </span>{' '}
+          <button
+            ref={opener}
+            type="button"
+            className="link strong"
+            aria-expanded={choosing}
+            onClick={() => (choosing ? close() : setChoosing(true))}
+          >
+            Choose columns
+          </button>
+        </p>
       </div>
+      {choosing && (
+        <section className="columns-panel" aria-label="Choose columns">
+          <label className="field">
+            <span className="sr">Find a column</span>
+            <input
+              id="choose-column"
+              type="search"
+              ref={field}
+              placeholder="Find a column by name"
+              autoComplete="off"
+              onChange={(event) => {
+                setText(event.target.value);
+                setShown(page);
+              }}
+              style={{ fontSize: 'var(--size-lead)' }}
+            />
+          </label>
+          {found.length > 0 ? (
+            <ul className="picker">
+              {found.slice(0, shown).map((column) => (
+                <li key={column.name}>
+                  <label className="tick">
+                    <input
+                      type="checkbox"
+                      checked={chosen.includes(column.name)}
+                      onChange={() => toggle(column.name)}
+                    />
+                    <span>{called(column.name)}</span>
+                  </label>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p style={{ marginTop: 16 }}>
+              No column name contains “{text}”. We looked through all {columns.length}.
+            </p>
+          )}
+          <p className="actions">
+            <button type="button" className="link strong" onClick={close}>
+              Done
+            </button>
+            {found.length > shown && (
+              <button type="button" className="link" onClick={() => setShown(shown + page * 3)}>
+                Show {Math.min(page * 3, found.length - shown)} more
+              </button>
+            )}
+            {!same && (
+              <button type="button" className="link" onClick={() => setChosen(start)}>
+                Back to the first {start.length}
+              </button>
+            )}
+          </p>
+        </section>
+      )}
+      <div ref={table}>
+        {open.length > 0 ? (
+          <SideScroll label="Your table, scrolls sideways">
+            <table className="table side-table chosen">
+              <thead>
+                <tr>
+                  {open.map((column) => (
+                    <th key={column.name} scope="col" className={column.right ? 'num' : undefined}>
+                      {called(column.name)}
+                      {!rows && <small>{typeWords(column.type)}</small>}
+                      {choosing && (
+                        <button
+                          type="button"
+                          className="link"
+                          onClick={() => toggle(column.name)}
+                          aria-label={`Remove ${called(column.name)}`}
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {(rows ?? [[], [], []]).slice(0, deep).map((row, line) => (
+                  <tr key={line} aria-hidden={rows ? undefined : true}>
+                    {open.map((column, place) => {
+                      const cell = rows ? row[column.at] : <i className="gap" />;
+                      const right = column.right ? 'num' : undefined;
+                      return place === 0 && rows ? (
+                        <th key={column.name} scope="row">
+                          {cell}
+                        </th>
+                      ) : (
+                        <td key={column.name} className={right}>
+                          {cell}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </SideScroll>
+        ) : (
+          <p>No columns chosen. Choose one above.</p>
+        )}
+      </div>
+      {rows && rows.length > deep && (
+        <button
+          type="button"
+          className="link strong"
+          style={{ marginTop: 12 }}
+          onClick={() => setDeep(deep + rowsShown)}
+        >
+          Show {Math.min(rowsShown, rows.length - deep)} more rows
+        </button>
+      )}
+      {!rows && (
+        <p className="quiet" style={{ marginTop: 12 }}>
+          The cells are blank. The columns are real.
+        </p>
+      )}
     </>
   );
 }

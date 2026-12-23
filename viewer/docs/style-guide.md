@@ -29,6 +29,7 @@ Set `CHROMIUM_PATH` to test with a browser that is already installed.
 | Questions, their answers and their SQL | `src/data/ask.ts` |
 | Joining tables in SQL | `src/data/tables.ts`, `src/components/JoinUp.tsx` |
 | What a column's codes mean | `src/data/codes.ts`, `src/components/ColumnCodes.tsx` |
+| Which columns a wide table opens with, and choosing others | `src/data/opening.ts`, `src/components/ColumnChooser.tsx` |
 | Looking up one value | `src/data/lookup.ts`, `src/components/FindLine.tsx` |
 | What is missing, and how full each column is | `src/data/gaps.ts`, `src/components/Short.astro` |
 | A publisher's written guide | `src/data/guide.ts`, `src/components/HowTo.astro` |
@@ -53,12 +54,13 @@ Set `CHROMIUM_PATH` to test with a browser that is already installed.
 10. A state's line comes from what happened. “Try again” appears only when trying again could help.
 11. Open on a worked example, never an empty box, and keep the question in the address.
 12. Searching rows says which rows were not searched. It finds rows and never ranks or sums them up.
+13. Past 60 columns, a table opens with 40: what each row is called, then dates, amounts, other words, and codes last. Inside each group the publisher's order stays. When the amounts are years and don't all fit, the newest open. “Choose columns” sits above the table, beside the column count.
 
 ## Data in the guide
 
 Pages are built from the catalog captures in `fixtures/applications`: `spicy-regs` (its 223 current definitions), `congress-authored` and `hard-cases`. A build note at the end of a title, such as “native output definition”, is dropped from display. A table name standing in for a title is shown in words, with the exact name beside the columns.
 
-The row data is Senate votes and nothing else. `src/data/votes.json` holds 132 U.S. Senate votes, numbers 209 to 340 of 2026, read from the vote menu on senate.gov on December 22, 2026. The vote titles are shortened. The catalog fixtures hold no real rows, so this is a labelled sample and not a reader.
+The row data is Senate votes, and on `table-amounts.html` all 237 federal receipts from `examples/hard-cases/rows/budget.json`. `src/data/votes.json` holds 132 U.S. Senate votes, numbers 209 to 340 of 2026, read from the vote menu on senate.gov on December 22, 2026. The vote titles are shortened. The catalog fixtures hold no real rows, so this is a labelled sample and not a reader.
 
 `src/data/positions.json` holds how each senator voted in four of them (307, 315, 317 and 340), read from senate.gov's file for each roll call on the same day. A unit test loads both files into DuckDB and checks every answer on the Ask screen against its own SQL. `changes.html` compares two layouts that Spicy Regs keeps in its catalog, and `ask-saved.html` lists the queries that Congressional Tech publishes.
 

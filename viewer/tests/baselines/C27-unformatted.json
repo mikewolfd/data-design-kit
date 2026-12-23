@@ -56,7 +56,6 @@
   "src/server/theme.ts",
   "style-guide/playwright.config.ts",
   "style-guide/src/components/Bars.tsx",
-  "style-guide/src/components/ColumnChooser.tsx",
   "style-guide/src/components/ColumnFinder.tsx",
   "style-guide/src/components/Looked.tsx",
   "style-guide/src/components/Marks.tsx",

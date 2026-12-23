@@ -1,0 +1,24 @@
+---
+import Page from '../layouts/Page.astro';
+import { ColumnChooser } from '../components/ColumnChooser';
+import { find } from '../data/catalogs';
+import { openWith } from '../data/opening';
+import { receipts } from '../data/receipts';
+
+const data = find('hard-cases/budget');
+const columns = data.columns.map(({ name, type }) => ({ name, type }));
+const rows = receipts(columns.map(({ name }) => name));
+---
+
+<Page
+  title={`${data.title}, rows`}
+  says="Table page of a public data catalog for a dataset with 72 columns. It opens with names and amounts, and codes wait behind a link above the table."
+>
+  <div class="wrap last" style="padding-top:clamp(16px,2vw,32px)">
+    <h1 class="long" style="margin:0 0 20px">{data.title}</h1>
+    <ColumnChooser client:load columns={columns} rows={rows} start={openWith(columns, rows)} />
+    <p class="quiet read" style="margin-top:16px">
+      The publisher does not state the unit of these amounts, or describe its columns.
+    </p>
+  </div>
+</Page>
