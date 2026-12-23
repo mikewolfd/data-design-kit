@@ -167,7 +167,7 @@ The site is the **DDK Data Warehouse**, by TealWolf Consulting. Use the full nam
 
 DDK is the viewer for the tables. It isn't a search engine for government records, and other kinds of data can join. Don't name a subject in the headline. Examples can come from any table here, named as a table.
 
-**Don't open with how the site is built.** "Federated", "many publishers" and "the data stays where it is" answer a publisher's question, not a visitor's. Keep them for [Add your data](../src/pages/add-data.astro), where they are the reason to join.
+**Don't open with how the site is built.** "Federated", "many publishers" and "the data stays where it is" answer a publisher's question, not a visitor's. Keep them for [Add your data](../src/pages/add-data.astro), where they are the reason to join. Do name the publishers under the first line, as tags that open their tables: "every table" needs a "whose".
 
 **Then why to rely on it:** DDK shows what a public dataset covers, what it leaves out and where it came from.
 

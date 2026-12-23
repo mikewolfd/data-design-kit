@@ -1,5 +1,6 @@
 ---
 import Screen from '../layouts/Screen.astro';
+import FrontLead from '../components/screens/FrontLead.astro';
 import FindForm from '../components/screens/FindForm.astro';
 import HomeBody from '../components/screens/HomeBody.astro';
 import { aiNote, opening } from '../../style-guide/src/data/brand';
@@ -7,13 +8,13 @@ import { oldLinkTarget } from '../lib/screens/links';
 /* Links shared before these screens existed all began here. */
 const moved = oldLinkTarget(Astro.url.searchParams);
 if (moved) return Astro.redirect(moved, 302);
-const { title, says, headline, lead, example } = opening;
+const { title, says, headline, example } = opening;
 ---
 <Screen title={title} says={says}>
   <div class="wrap front">
     <h1>{headline}</h1>
     <div class="front-side">
-      <p class="lead">{lead}</p>
+      <FrontLead />
       <FindForm example={example} button="Find a table" />
       <div class="front-ai"><button type="button" class="main second" data-explore-ai>Explore with AI</button><p class="quiet small">{aiNote}</p></div>
     </div>
