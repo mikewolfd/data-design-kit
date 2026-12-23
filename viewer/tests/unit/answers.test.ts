@@ -201,6 +201,8 @@ test('the text people copy carries the publisher’s cautions, and code only com
     covers: ['Sampled, and still growing.'],
     made: { origin: 'publisher' },
     leavesOut: ['Voice votes'],
+    noRows: 'The rows are not shared.',
+    place: { catalog: 'senate', dataset: 'votes' },
     downloads: [{ url: 'https://x.test/v.parquet', says: 'Parquet file, 2 MB' }],
     citation: 'Senate office. Votes.',
     citationIsOurs: true,

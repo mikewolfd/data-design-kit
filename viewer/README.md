@@ -62,7 +62,7 @@ Nine pages are for everyone: the front page, search (`/find`), a dataset (`/data
 - **Run queries.** Run a catalog's recipes, or write SQL across any of its tables when a DocSpec executable is connected. Public viewers must [turn custom SQL on](docs/adapters.md#local-sql-and-originals).
 - **Check the evidence.** See checks, sources, runs, releases and publisher selections. `unknown` and `not_run` are shown as they are, never as passes.
 - **Compare versions.** See what a recorded change affects, and share a link to an exact catalog copy, dataset and version.
-- **Use it from an AI client.** The `/api/mcp` endpoint offers the same catalogs and record links.
+- **Use it from an AI assistant.** "Explore with AI" copies a prompt that works in any assistant. The `/api/mcp` endpoint offers the same catalogs and record links to assistants that can connect. `GET /api/ai` gives the site as plain text to those that can only open links: every catalog, a search (`?q=`), a dataset with its first 20 rows (`?catalog=…&dataset=…`), and rows that hold one exact value (`&column=…&value=…`).
 
 The viewer does not execute pipelines, schedule work, choose releases or publish data. An available file does not mean a reader is connected, and a successful read does not show that the data passed its checks.
 

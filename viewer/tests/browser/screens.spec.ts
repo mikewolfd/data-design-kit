@@ -104,7 +104,11 @@ test('the chart, its words and the rows under it follow one choice', async ({ pa
   await page.keyboard.press('ArrowRight');
   await expect(chart).not.toHaveAttribute('aria-valuetext', before!);
   await expect(page.locator('tr[aria-current]')).toHaveCount(1);
-  await expect(page.getByText('Example data. These rows are made up')).toBeVisible();
+  await expect(
+    page.getByText('Example data. These rows are made up to show how the site works.', {
+      exact: true,
+    }),
+  ).toBeVisible();
   await page.locator('.front-side').getByRole('link', { name: 'Browse the rows' }).click();
   await expect(page).toHaveURL(/\/table\?/);
 });
@@ -793,6 +797,53 @@ test('the text for an AI assistant names every column and can be copied', async 
   const use = page.locator('#use');
   await use.getByRole('button', { name: 'AI assistant' }).click();
   await expect(use).toContainText('concentration');
+});
+
+test('Explore with AI copies a prompt about what is on screen', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const copied = () => page.evaluate(() => navigator.clipboard.readText());
+  const press = () =>
+    page
+      .getByRole('navigation', { name: 'Main' })
+      .getByRole('button', { name: 'Explore with AI' })
+      .click();
+  const box = page.getByRole('dialog', { name: 'Explore with AI' });
+
+  await page.goto('/');
+  await press();
+  await expect(box.getByRole('status').first()).toHaveText('Copied');
+  const site = await copied();
+  const { origin } = new URL(page.url());
+  expect(site).toContain(`${origin}/api/ai`);
+  expect(site).toContain(`${origin}/api/mcp`);
+
+  await page.goto(`/table?${observations}`);
+  await press();
+  await expect(box.getByRole('status').first()).toHaveText('Copied');
+  const text = await copied();
+  expect(text).toContain('Watershed observations');
+  expect(text).toContain('- concentration (number)');
+  /* The address in the prompt has to open, and lead to the rows. */
+  const address = /open (\S+dataset=observations)\./.exec(text)?.[1];
+  const answer = await page.request.get(address!);
+  expect(answer.headers()['content-type']).toContain('text/plain');
+  expect(await answer.text()).toContain('9007199254740993,ALDER,0.200000000000000001');
+
+  const { violations } = await new AxeBuilder({ page }).withTags(rules).analyze();
+  expect(violations.map((item) => item.id)).toEqual([]);
+  await page.keyboard.press('Escape');
+  await expect(box).toBeHidden();
+});
+
+test('Explore with AI says so when the browser refuses to copy', async ({ page }) => {
+  await page.addInitScript(() => {
+    navigator.clipboard.writeText = () => Promise.reject(new Error('refused'));
+  });
+  await page.goto('/');
+  await page.getByRole('main').getByRole('button', { name: 'Explore with AI' }).click();
+  const box = page.getByRole('dialog', { name: 'Explore with AI' });
+  await expect(box.getByRole('status').first()).toContainText('blocked copying');
+  expect(await page.evaluate(() => String(getSelection()))).toContain('My question:');
 });
 
 test('bars on a phone are as long as their numbers say', async ({ page }) => {

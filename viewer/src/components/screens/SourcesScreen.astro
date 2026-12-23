@@ -1,5 +1,6 @@
 ---
 import Screen from '../../layouts/Screen.astro';
+import { datasetPrompt } from '../../lib/screens/assistant';
 import Exact from '../../../style-guide/src/components/Exact.astro';
 import Made from '../../../style-guide/src/components/Made.astro';
 import { madeShort } from '../../../style-guide/src/data/made';
@@ -53,7 +54,7 @@ const verdict = verdictOf(said.checks);
 const order: CheckLine['status'][] = ['failed', 'unknown', 'not_run', 'passed'];
 const groups = [...Map.groupBy([...said.checks].sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status)), (check) => `${check.status}|${check.says}`).values()];
 ---
-<Screen title={`Sources of ${view.title}`} says={`Where ${view.title} came from, whether anyone has checked it, and how to credit it.`}>
+<Screen prompt={datasetPrompt(view, Astro.url.origin)} title={`Sources of ${view.title}`} says={`Where ${view.title} came from, whether anyone has checked it, and how to credit it.`}>
   <DatasetBar page={page} here="Sources" />
   <Notices view={view} screen="sources" />
   <section class="wrap" style="padding-top:clamp(20px,3vw,44px)">

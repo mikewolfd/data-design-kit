@@ -1,5 +1,6 @@
 ---
 import Screen from '../../layouts/Screen.astro';
+import { datasetPrompt } from '../../lib/screens/assistant';
 import { reach } from '../../../style-guide/src/data/graph';
 import { datasetHref } from '../../lib/screens/links';
 import { count } from '../../lib/screens/names';
@@ -38,7 +39,7 @@ const links = Object.fromEntries(names.map((item) => [item.id, datasetHref(item.
 const title = here ? `How ${page!.view.title} connects` : 'How the data connects';
 const joins = atlas.joins.map(({ from, to, fromColumns, toColumns, thing }) => ({ from, to, fromColumns, toColumns, thing }));
 ---
-<Screen title={title} here="connections" says={here ? `What ${page!.view.title} shares with other datasets, and the steps between any two.` : 'See which datasets mention the same things, and find the steps from one to another.'}>
+<Screen {...(page ? { prompt: datasetPrompt(page.view, Astro.url.origin) } : {})} title={title} here="connections" says={here ? `What ${page!.view.title} shares with other datasets, and the steps between any two.` : 'See which datasets mention the same things, and find the steps from one to another.'}>
   {page && <DatasetBar page={page} here="Connections" />}
   <section class="wrap" style="padding-top:clamp(20px,3vw,44px)">
     <h1 class="long" style="max-width:24ch;font-size:var(--size-title)">{here ? (oneStep ? `${count(oneStep, 'dataset')} ${oneStep === 1 ? 'connects' : 'connect'} directly to this one` : made ? 'Built from other data here' : listed ? `Its group of datasets lists ${count(listed, 'source')}` : 'No stated links yet') : atlas.unlisted ? 'We couldn’t open the list of catalogs' : 'The same things turn up across the data'}</h1>

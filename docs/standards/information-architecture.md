@@ -48,7 +48,7 @@ Each thing has one parent and one home. Everything else links to that home.
 | I9 | The dataset page is the center. Every other page about a dataset must link back to it, and shows a link only to pages that dataset has. |
 | I10 | A dataset page must keep this order: what it is, one picture, cautions, what it covers and leaves out, connections, columns, how to use it. Cautions must come before the columns and the ways to use it. |
 | I11 | Plain words come first. Exact names, fingerprints and formats go one step deeper, never missing. |
-| I12 | The main menu holds only what a newcomer needs: find data, and connections. |
+| I12 | The main menu links only to what a newcomer needs: find data, and connections. The Explore with AI button sits beside those links, because it opens no page. |
 | I13 | **New.** Add a page only for a thing in the table above or a question the current pages cannot answer. Otherwise add a section. |
 
 | Page | The question it answers |

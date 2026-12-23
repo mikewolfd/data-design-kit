@@ -1,5 +1,6 @@
 ---
 import Screen from '../../layouts/Screen.astro';
+import { datasetPrompt } from '../../lib/screens/assistant';
 import { plainQuestions, questionsOf } from '../../lib/screens/ask';
 import { guidesOf } from '../../lib/screens/guides';
 import { nearOf } from '../../lib/screens/tables';
@@ -21,7 +22,7 @@ const labels = Object.fromEntries(view.columns.map(({ name, label }) => [name, l
 const more = snapshot.catalog.recipes.length - questions.length;
 const all = more > 0 ? { href: `/ask?${new URLSearchParams({ catalog: snapshot.id })}`, says: `Questions about other data from ${snapshot.title}` } : undefined;
 ---
-<Screen title={`Ask ${view.title} a question`} says={`Fill in a plain question about ${view.title}, read the answer and its rows, then see and change the SQL behind it.`}>
+<Screen prompt={datasetPrompt(view, Astro.url.origin)} title={`Ask ${view.title} a question`} says={`Fill in a plain question about ${view.title}, read the answer and its rows, then see and change the SQL behind it.`}>
   <DatasetBar page={page} here="Ask" />
   <Notices view={view} screen="ask" />
   <div class="wrap last" style="padding-top:clamp(20px,3vw,44px)">
