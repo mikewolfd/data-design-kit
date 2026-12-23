@@ -616,6 +616,312 @@
           "described_opinion_id"
         ]
       }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-person-identity-decisions-hearing-witness",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "person-identity-decisions",
+        "fields": [
+          "witness_key"
+        ]
+      },
+      "target": {
+        "catalog": "congressional-tech",
+        "dataset": "witnesses",
+        "fields": [
+          "witness_key"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-federal-register-agencies-agency-record",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "federal-register-agencies",
+        "fields": [
+          "slug"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-registry-organizations",
+        "fields": [
+          "slug"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicyentities-organization-crosswalk-agency-name",
+      "source": {
+        "catalog": "spicyentities",
+        "dataset": "organization-crosswalk",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-projection",
+        "fields": [
+          "source_value"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-agency-lifecycle-stats-agency-name",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "agency-lifecycle-stats",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-projection",
+        "fields": [
+          "source_value"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-agency-monthly-volume-agency-name",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "agency-monthly-volume",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-projection",
+        "fields": [
+          "source_value"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-agency-stats-agency-name",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "agency-stats",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-projection",
+        "fields": [
+          "source_value"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-comments-index-agency-name",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "comments-index",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-projection",
+        "fields": [
+          "source_value"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-discovery-signals-agency-name",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "discovery-signals",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-projection",
+        "fields": [
+          "source_value"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-rulemaking-lifecycles-agency-name",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "rulemaking-lifecycles",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-projection",
+        "fields": [
+          "source_value"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicyregs-agency-monthly-volume-agency-name",
+      "source": {
+        "catalog": "spicyregs",
+        "dataset": "agency-monthly-volume",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-projection",
+        "fields": [
+          "source_value"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicyregs-agency-stats-agency-name",
+      "source": {
+        "catalog": "spicyregs",
+        "dataset": "agency-stats",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-projection",
+        "fields": [
+          "source_value"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicyregs-comments-index-agency-name",
+      "source": {
+        "catalog": "spicyregs",
+        "dataset": "comments-index",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-projection",
+        "fields": [
+          "source_value"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicyregs-discovery-signals-agency-name",
+      "source": {
+        "catalog": "spicyregs",
+        "dataset": "discovery-signals",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-projection",
+        "fields": [
+          "source_value"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicyregs-docket-daily-comment-volume-agency-name",
+      "source": {
+        "catalog": "spicyregs",
+        "dataset": "docket-daily-comment-volume",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-projection",
+        "fields": [
+          "source_value"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicyregs-dockets-agency-name",
+      "source": {
+        "catalog": "spicyregs",
+        "dataset": "dockets",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-projection",
+        "fields": [
+          "source_value"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicyregs-documents-agency-name",
+      "source": {
+        "catalog": "spicyregs",
+        "dataset": "documents",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-projection",
+        "fields": [
+          "source_value"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicyregs-feed-summary-agency-name",
+      "source": {
+        "catalog": "spicyregs",
+        "dataset": "feed-summary",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-projection",
+        "fields": [
+          "source_value"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicyregs-rulemaking-lifecycles-agency-name",
+      "source": {
+        "catalog": "spicyregs",
+        "dataset": "rulemaking-lifecycles",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-projection",
+        "fields": [
+          "source_value"
+        ]
+      }
     }
   ],
   "example": {
