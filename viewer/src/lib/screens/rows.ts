@@ -245,7 +245,7 @@ export const lower = (text: string) =>
 
 /** Codes, positions and years are numbers nobody measures, so they are never drawn as amounts. */
 const notMeasured =
-  /(^|[_\s.-])(since[_\s]1970|epoch|unix|unix[_\s]time|timestamp|date|(sub)?category|id|ids|key|code|number|num|no|year|yr|month|day|zip|fips|lat|lon|lng|latitude|longitude|index|idx|rank|row|page|version|district|congress|session|roll|roll[_\s]?call|phone|cik|ein|uei|duns|sha256|hash|ordinal|position|sequence|seq|offset|bytes|(identifier|id|code|key|source|record|version|conflict)s?[_\s]count)$/i;
+  /(^|[_\s.-])(since[_\s]1970|epoch|unix|unix[_\s]time|timestamp|date|(sub)?category|id|ids|key|code|number|num|no|year|yr|month|day|zip|fips|lat|lon|lng|latitude|longitude|index|idx|rank|row|page|version|district|congress|session|roll|roll[_\s]?call|phone|cik|ein|uei|duns|sha256|hash|ordinal|order|position|sequence|seq|offset|bytes|(identifier|id|code|key|source|record|version|conflict)s?[_\s]count)$/i;
 
 /** Seconds or smaller units since 1970, under a name that says it is a time. */
 const clockName = /(^|[_\s.-])(time|at|on|updated|modified|created|seen|start|end)$/i;
@@ -257,7 +257,7 @@ const share = (rows: Row[], test: (row: Row) => boolean) =>
 
 /** The date something happened says more than the date a file was handled. */
 const handled =
-  /(updated|modified|created|retrieved|fetched|loaded|ingest|scraped|extracted|captured|checked|synced)/i;
+  /(updated|modified|created|retrieved|fetched|loaded|ingest|scraped|extracted|captured|checked|synced|dump|snapshot|harvest|crawled|imported|exported|generated|processed|accessed|(observed|recorded|collected)[_\s]?at)/i;
 /** Dates that lie ahead, or that belong to a person, don't say which rows are new. */
 const notRecent =
   /(^|[_\s.-])(expir\w*|ends?|ended|due|deadline|until|through|thru|birth|born|dob|death|died)([_\s.-]|$)/i;
@@ -280,10 +280,21 @@ export function dateColumn(rows: Row[], columns: RowColumn[]): RowColumn | undef
   return varied.find((column) => !handled.test(column.name)) ?? varied[0];
 }
 
-/** The date that says how new a row is. With no rows in hand, only what the catalog calls a date will do. */
+/** A date by its name, for the many catalogs that call every date text. */
+const dateName = /(^|[_\s.-])(date|day|timestamp|datetime|at|on)$/i;
+/** The date that says how new a row is. With no rows in hand it is a guess from the catalog, for the rows to confirm. */
 export function newestColumn(columns: RowColumn[], rows?: Row[]): RowColumn | undefined {
-  if (!rows)
-    return columns.find((column) => /^(date|timestamp)/i.test(column.type) && tellsAge(column));
+  if (!rows) {
+    const likely = columns.filter(tellsAge);
+    return (
+      likely.find((column) => /^(date|timestamp)/i.test(column.type)) ??
+      likely.find(
+        (column) =>
+          /^(|string|text|varchar|utf8)$/i.test(column.type) &&
+          dateName.test(plainName(column.name)),
+      )
+    );
+  }
   const dated = columns.filter((column) => isDated(rows, column) && tellsAge(column));
   /* The first rows may all be from one day, and their date still says how new they are. */
   return dateColumn(rows, dated) ?? dated[0];
@@ -293,8 +304,21 @@ const yearMs = 31_557_600_000;
 /** Whether rows that were asked for newest first begin with a real date, not a blank or a stand-in such as 9999-12-31. */
 export function beginsNewest(rows: Row[], column: string): boolean {
   const first = rows[0] && drawnTime(cell(rows[0], column));
-  return first !== undefined && first <= Date.now() + yearMs;
+  return (
+    first !== undefined &&
+    first <= Date.now() + yearMs &&
+    share(rows, (row) => drawnTime(cell(row, column)) !== undefined) >= 0.8
+  );
 }
+
+/** Whether the rows hold more than one day. When all are from the same day, an order by that day means nothing. */
+export const manyDays = (rows: Row[], column: string): boolean =>
+  new Set(
+    rows.flatMap((row) => {
+      const time = drawnTime(cell(row, column));
+      return time === undefined ? [] : [Math.floor(time / 86_400_000)];
+    }),
+  ).size > 1;
 
 /** An amount some files keep as text, such as "38,086". A leading zero makes it a code. It is put in its place, never drawn. */
 const amountText = /^[-−+(]?[$€£]?(?:0|[1-9]\d{0,2}(?:,\d{3})+|[1-9]\d*)(?:\.\d+)?%?\)?$/;
@@ -602,6 +626,8 @@ export function pictureWorth(picture: Picture): number {
   return picture.kind === 'kinds' && picture.tallies.length > 2 ? 1 : 0;
 }
 
+const groupName = /(^|[_\s.-])(organi[sz]ation|agency|employer|affiliation|company|institution)$/i;
+const aboutSource = /(^|[_\s.-])source([_\s.-]|$)/i;
 /** The few columns a page's front shows: a name, a date, what came of it, a kind and an amount, then the ones the table opens with. */
 function frontColumns(
   rows: Row[],
@@ -610,15 +636,22 @@ function frontColumns(
   room = linked?.joins ? 4 : 6,
 ): string[] {
   const opening = openingColumns(rows, columns, columns.length);
-  const outcome = columns.find((column) => outcomeName.test(plainName(column.name)));
   const filled = columns.filter(
     (column) => share(rows, (row) => blankWords(cell(row, column.name)) === undefined) > 0.2,
+  );
+  const names = new Set(columns.map((column) => plainName(column.name).toLowerCase()));
+  const read = filled.filter((column) =>
+    ['outcome', 'words'].includes(weightOf(rows, column, names)),
   );
   const chosen = [
     nameColumn(rows, filled),
     dateColumn(rows, filled) ?? newestColumn(filled, rows),
-    outcome && filled.includes(outcome) && !holdsNumbers(rows, outcome.name) ? outcome : undefined,
-    kindColumn(rows, filled),
+    read.find((column) => outcomeName.test(plainName(column.name))),
+    read.find((column) => groupName.test(plainName(column.name))),
+    kindColumn(
+      rows,
+      read.filter((column) => !aboutSource.test(plainName(column.name))),
+    ),
     amountColumn(rows, filled),
   ].flatMap((column) => (column ? [column.name] : []));
   const leads = (linked?.show ?? []).filter((name) =>

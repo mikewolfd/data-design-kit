@@ -434,6 +434,23 @@ The analyzer MUST find direct and transitive consumers of changed components, da
 
 When non-weakening is requested for a shared definition or override, the analyzer MUST compare effective supported restrictions and identify changed provenance. It MUST report unknown portions rather than assuming that a syntactically valid override is safe. Missing external projects MUST be listed as uncovered scope; automatic organization-wide consumer discovery is outside this profile.
 
+<a id="DDK-IMPACT-005"></a>
+### DDK-IMPACT-005 — Table comparison
+
+`ddk compare BASE CANDIDATE` compares two Parquet files that hold one table: the one that readers have, and the one that would replace it. It reads rows, so it MUST run only when a person or a release step asks for it, and never as part of `check`. It changes neither file.
+
+`--group` names columns, such as a state and a year, whose every combination is compared alone. The comparison MUST fail when, beyond the tolerance given for each:
+
+- a group is gone (`IMPACT-DATA-GROUP-LOST`), or its number of rows changed (`IMPACT-DATA-ROWS`);
+- a column is gone (`IMPACT-DATA-COLUMN-LOST`) or holds another kind of value (`IMPACT-DATA-TYPE`);
+- within a group, a column lost values (`IMPACT-DATA-BLANK`), gained zeros (`IMPACT-DATA-ZERO`), gained values where it had none (`IMPACT-DATA-FILLED`), or moved its average (`IMPACT-DATA-SHIFT`).
+
+Each column in a group reports its first finding in that order. Empty text and NaN count as blank. New groups and new columns are reported and do not fail.
+
+A person MAY accept expected differences in a JSON file: `base` is the SHA-256 of the older file, and each entry in `accept` has a `rule`, a `reason`, and optionally the `column` and `group` it covers. An acceptance MUST NOT apply to another base file, so it ends with the release it was written for. An acceptance that matches nothing MUST be a warning. The report MUST list what was accepted and why, and MUST say when it leaves findings out.
+
+A pass says that the new file is close to the old one. It does not say that either is right.
+
 <a id="locks"></a>
 ## 12. Locks and reproducibility
 
@@ -564,6 +581,7 @@ Commands MUST allow additional required check groups without editing project fil
 ```sh
 ddk check examples/commerce/project.ddk.json --format json
 ddk impact --base base/project.ddk.json --candidate candidate/project.ddk.json
+ddk compare released/turnout.parquet built/turnout.parquet --group state --group year
 ddk catalog examples/commerce/project.ddk.json --metadata examples/commerce/catalog/metadata.example.json --metadata-adapter local --current-selection https://data.example.org/commerce public-revenue --export dcat --export openlineage --output build/catalog
 ddk managed --help
 ```

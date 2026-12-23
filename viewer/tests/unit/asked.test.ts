@@ -45,6 +45,29 @@ test('a sentence finds tables although no table has every word', () => {
   assert.deepEqual(likeTables('zebra crossings', [passing]), []);
 });
 
+test('a question about how many finds the tables that already hold the count', () => {
+  const totals = {
+    ...entry('totals', 'Agency totals', ['agency', 'comment_count']),
+    row: 'One agency with its comments',
+  };
+  const links = entry('links', 'Committee links', ['comment_count', 'page_count']);
+  const comments = entry('comments', 'Public comments');
+  const all = [comments, links, totals];
+  assert.deepEqual(titles(likeTables('How many comments did the EPA get?', all)), [
+    'Agency totals',
+    'Committee links',
+    'Public comments',
+  ]);
+  /* Without "how many", and for a count of something else, nothing changes. */
+  assert.equal(titles(likeTables('Which comments mention water?', all))[0], 'Public comments');
+  assert.ok(!titles(likeTables('How many votes?', all)).includes('Committee links'));
+  assert.ok(
+    !titles(likeTables('How many votes did the comments get?', [links])).includes(
+      'Committee links',
+    ),
+  );
+});
+
 test('an earlier copy of a table is never offered', () => {
   const old = { ...tables[1]!, kept: true };
   assert.deepEqual(likeTables('Medicare spending', [old]), []);
@@ -85,4 +108,13 @@ test('a plain question is filled in only from columns the reader named', () => {
     'clean water',
   );
   assert.deepEqual(readyOf('What about the weather?', plain), []);
+  const counts = {
+    ...plain,
+    amounts: [column('comment_count', 'Comment count', 'integer')],
+  } as unknown as Plain;
+  assert.deepEqual(
+    readyOf('How many comments did the EPA get?', counts).map(({ title }) => title),
+    ['Which rows have the highest Comment count?'],
+  );
+  assert.deepEqual(readyOf('Which comments did the EPA get?', counts), []);
 });

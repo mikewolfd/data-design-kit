@@ -8,6 +8,7 @@ import {
   beginsNewest,
   cell,
   frontOf,
+  manyDays,
   newestColumn,
   openingColumns,
   type End,
@@ -158,6 +159,8 @@ export type Opened = {
   large: string[];
   /** The date these rows are sorted by, newest first. */
   newest?: RowColumn;
+  /** A date they could be sorted by, if someone is willing to wait for it. */
+  later?: RowColumn;
 };
 
 /**
@@ -219,40 +222,73 @@ export const newestFirst = (request: ReadRequest, column: string): ReadRequest =
   sort: [{ column, direction: 'desc' }],
 });
 
+/** How much longer than the plain rows a page waits for the newest ones, and how long when someone asked for them. */
+const grace = 700;
+const patience = 15_000;
+
 /**
  * A table's own first page: its newest rows where it has a date and is small enough to sort, and otherwise its
- * rows in the source's order. A sort that fails or is slow never keeps the rows from opening.
+ * rows in the source's order. Both are asked for at once, so a sort that fails or is slow barely delays the rows.
  */
 export async function openNewest(
   ask: Ask,
   request: ReadRequest,
   table: Table,
-  before?: string[],
+  {
+    before,
+    wanted,
+  }: { before?: string[]; /** The date someone asked to sort by. */ wanted?: RowColumn } = {},
 ): Promise<Opened> {
-  const kept = before ? { before } : {};
-  const plain = () => openRows(ask, request, table, undefined, kept);
-  if (!table.structured || !table.sortable || request.sort || request.filters) return plain();
-  const sorted = async (column: RowColumn, columns = before): Promise<Opened | undefined> => {
-    const slow = new Promise<undefined>((done) => setTimeout(done, 5000));
-    const opened = await Promise.race([
-      openRows(ask, newestFirst(request, column.name), table, undefined, {
-        ...(columns ? { before: columns } : {}),
-        also: column.name,
-      }).catch(() => undefined),
-      slow,
-    ]);
-    return opened && beginsNewest(opened.result.rows, column.name)
-      ? { ...opened, newest: column }
+  const sortable =
+    table.structured && table.sortable && !request.sort && !request.filters && !request.cursor;
+  const guess = sortable ? (wanted ?? newestColumn(table.known)) : undefined;
+  /* A very wide table chooses its columns once, for both questions. */
+  const askable = table.known.filter((column) => column.name && column.name.length <= 128);
+  const columns =
+    before ??
+    (guess && table.telling && askable.length > many
+      ? await tellingColumns(ask, request, askable)
+      : undefined);
+  const kept = columns ? { before: columns } : {};
+  const plain = openRows(ask, request, table, undefined, kept);
+  let refused = false;
+  const later = (opened: Opened): Opened => {
+    const found = sortable
+      ? newestColumn(columnsIn(opened.result, table.known), opened.result.rows)
       : undefined;
+    const worth =
+      found &&
+      !(refused && found.name === guess?.name) &&
+      (endOf(opened.result) !== 'whole' || manyDays(opened.result.rows, found.name));
+    return worth ? { ...opened, later: found } : opened;
   };
-  const said = newestColumn(table.known);
-  const first = said && (await sorted(said));
-  if (first) return first;
-  /* Many catalogs call a date text, so the rows are looked at before giving up. */
-  const opened = await plain();
-  const found = newestColumn(columnsIn(opened.result, table.known), opened.result.rows);
-  if (!found || found.name === said?.name) return opened;
-  return (await sorted(found, opened.asked)) ?? opened;
+  if (!guess) return later(await plain);
+
+  const sorted = openRows(ask, newestFirst(request, guess.name), table, undefined, {
+    ...kept,
+    also: guess.name,
+  }).then(
+    async (opened): Promise<Opened | undefined> => {
+      const { rows } = opened.result;
+      /* Rows that all share one day are the newest only if the table holds another day. */
+      const other = async () => {
+        const rest = await plain.catch(() => undefined);
+        return manyDays([...rows, ...(rest?.result.rows ?? [])], guess.name);
+      };
+      if (beginsNewest(rows, guess.name) && (manyDays(rows, guess.name) || (await other())))
+        return { ...opened, newest: guess };
+      refused = true;
+      return undefined;
+    },
+    () => undefined,
+  );
+  const wait = (ms: number) =>
+    new Promise<undefined>((done) => setTimeout(() => done(undefined), ms));
+  const slow = plain.then(
+    () => wait(wanted ? patience : grace),
+    () => wait(patience),
+  );
+  return (await Promise.race([sorted, slow])) ?? later(await plain);
 }
 
 /**

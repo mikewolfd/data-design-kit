@@ -201,6 +201,31 @@
       "coverage": "exercised"
     },
     {
+      "id": "CASE-IMPACT-005-LOST-GROUP",
+      "tests": [
+        "tests/test_table_compare.py::test_a_lost_state_and_year_is_found_when_every_other_row_is_right",
+        "tests/test_table_compare.py::test_the_command_fails_on_a_loss_and_passes_once_it_is_accepted"
+      ],
+      "coverage": "exercised"
+    },
+    {
+      "id": "CASE-IMPACT-005-COLUMN-CHANGE",
+      "tests": [
+        "tests/test_table_compare.py::test_one_changed_column_in_one_group",
+        "tests/test_table_compare.py::test_blanks_stored_as_zero_are_found",
+        "tests/test_table_compare.py::test_blanks_that_were_filled_in_are_found"
+      ],
+      "coverage": "exercised"
+    },
+    {
+      "id": "CASE-IMPACT-005-ACCEPTED",
+      "tests": [
+        "tests/test_table_compare.py::test_an_accepted_difference_covers_only_what_it_names",
+        "tests/test_table_compare.py::test_an_accepted_difference_expires_with_its_base_file"
+      ],
+      "coverage": "exercised"
+    },
+    {
       "id": "CASE-LOCK-001",
       "tests": [
         "tests/core/test_case_coverage.py::test_development_tool_identity_distinguishes_equal_version_strings",

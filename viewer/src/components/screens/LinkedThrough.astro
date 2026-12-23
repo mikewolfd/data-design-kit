@@ -22,7 +22,7 @@ const shown: Shown[] = await Promise.all(tables.slice(0, open).map(async (entry)
   const page = await datasetPage(Astro.locals, new URL(`/dataset?${new URLSearchParams({ catalog: catalog!, dataset: dataset! })}`, Astro.url));
   if ('status' in page) return { entry };
   const { view, container, snapshot } = page;
-  return { entry, view, ...(view.read ? { linked: await linkedColumns(container.catalogService, snapshot, page.dataset.id) } : {}) };
+  return { entry, view, ...(view.read ? { linked: await linkedColumns(container.catalogService, snapshot, page.dataset.id).catch(() => ({ joins: true, show: [], carry: [] })) } : {}) };
 }));
 const rest = tables.slice(open);
 ---

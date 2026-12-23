@@ -4,7 +4,7 @@ import argparse
 import logging
 import re
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn
 import sys
 import tempfile
 
@@ -95,6 +95,22 @@ def _parser():
     review.add_argument("catalog", nargs="+", metavar="ALIAS=DIR", help="A compiled catalog's directory and a short name for it")
     review.add_argument("--format", choices=("json", "human"), default="human")
     review.set_defaults(severity=(), output=None)
+
+    compare = commands.add_parser(
+        "compare", help="Compare a new version of a Parquet table with the one readers have, and fail on losses")
+    compare.add_argument("base", help="The Parquet file that readers have now")
+    compare.add_argument("candidate", help="The Parquet file that would replace it")
+    compare.add_argument("--group", action="append", default=[], metavar="COLUMN",
+                         help="A column whose every value must survive, such as a state or a year (repeatable)")
+    compare.add_argument("--accept", metavar="FILE", help="JSON list of expected differences, each with a reason")
+    compare.add_argument("--row-tolerance", type=float, default=0.05,
+                         help="Share of a group's rows that may come or go (default: 0.05)")
+    compare.add_argument("--filled-tolerance", type=float, default=0.05,
+                         help="Share of a group's rows that may become blank or zero in a column (default: 0.05)")
+    compare.add_argument("--value-tolerance", type=float, default=0.20,
+                         help="How far a group's average may move, as a share of its size (default: 0.20)")
+    compare.add_argument("--format", choices=("json", "human"), default="human")
+    compare.set_defaults(severity=(), output=None)
 
     run = commands.add_parser("run", help="Build a project's tables from their contracts with DocSpec, and catalog the result")
     run.add_argument("project")
@@ -279,6 +295,26 @@ def _native(args, folder):
 
 def _peer_catalogs(args):
     return _named_directories(getattr(args, "peer_catalog", ()), "--peer-catalog")
+
+
+def _compare(args: argparse.Namespace) -> dict[str, Any]:
+    """Compare two versions of a table. A finding fails the check, so a release step can stop on the exit code."""
+    from .table_compare import Tolerance, compare_tables, comparison_diagnostics, comparison_record
+
+    found = compare_tables(
+        args.base, args.candidate, groups=args.group,
+        limits=Tolerance(args.row_tolerance, args.filled_tolerance, args.value_tolerance),
+        acceptances=read_json(args.accept).value if args.accept else None,
+    )
+    builder = ReportBuilder("urn:ddk:command:compare", required_groups=("impact.data",))
+    builder.add(
+        "DDK-IMPACT-005", "impact.data", Path(args.candidate).name, "failed" if found.findings else "passed",
+        evidence="executed", diagnostics=comparison_diagnostics(found, args.candidate),
+        evidence_records=[{"kind": "dataset-snapshot", "path": str(path), "sha256": digest} for path, digest in (
+            (args.base, found.base_sha256), (args.candidate, found.candidate_sha256))],
+    )
+    builder.metadata["comparison"] = comparison_record(found)
+    return builder.build()
 
 
 def _named_directories(arguments, option):
@@ -975,6 +1011,8 @@ def main(argv: list[str] | None = None) -> int:
             report = builder.build()
         elif args.command == "describe":
             report = _describe(args)
+        elif args.command == "compare":
+            report = _compare(args)
         elif args.command == "review":
             report = _review(args)
         elif args.command == "publish-external":
