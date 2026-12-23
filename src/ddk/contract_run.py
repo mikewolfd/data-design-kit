@@ -373,11 +373,11 @@ def _show_rows(report: dict[str, Any], declaration: Mapping[str, Any], done: Map
     """Add one check for each rule that listed rows, with a line for each row."""
     builder = ReportBuilder(report["scope"]["projects"][0], required_groups=(GROUP,))
     for query in done["result"]["queries"]:
-        rule = query["name"].removeprefix("rows_")
-        if rule == query["name"] or rule not in declaration["qualityQueries"] or not query["data"]:
+        binding = declaration["qualityQueries"].get(query["name"].removeprefix("rows_"))
+        if not query["name"].startswith("rows_") or binding is None or not query["data"]:
             continue
         lines = sorted(", ".join(f"{name} {value}" for name, value in row.items() if value is not None) for row in query["data"])
-        builder.add(REQUIREMENT, GROUP, f"{declaration['qualityQueries'][rule]['dataset']}/{rule}", "failed", required=True,
+        builder.add(REQUIREMENT, GROUP, f"{binding['dataset']}/{binding['rules'][0]}", "failed", required=True,
                     evidence="executed", diagnostics=[diagnostic("CATALOG-RUN-ROWS", line, path="job.json") for line in lines],
                     evidence_records=[done["evidence"]])
     if builder.checks:

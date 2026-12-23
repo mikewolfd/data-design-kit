@@ -580,7 +580,8 @@ def compile_odcs_quality_counters(
                                  "and may name the other tables it reads in `from`."})
                 continue
             rid = unique_id(raw_id)
-            q_name = unique_query_name(q.get("id") or q.get("name") or f"odcs_rows_{table_slug}_{q_index}")
+            # Two tables of one job can each have a rule with this name.
+            q_name = unique_query_name(f"odcs_rows_{table_slug}_{_safe_query_suffix(rid)}")
             rows_sql = _substitute_template(listed["rows"], quoted_table)
             # The line break keeps a comment on the last line from hiding the bracket.
             count_sql = f"SELECT COUNT(*) FROM ({rows_sql}\n) AS _rows"

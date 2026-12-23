@@ -242,6 +242,9 @@ def _expect_steady_votes(project: Path) -> None:
     _edit(project, lambda value: value["artifacts"].update(answers={
         "kind": "dataset", "path": "answers.odcs.json", "object": "answers",
         "catalogId": "urn:example:dataset:answers", "role": "derived"}))
+    # Another table may use the same name for a rule of its own.
+    _edit(folder / "places.odcs.json", lambda value: value["schema"][0].update(quality=[{
+        "id": "steady_votes", "type": "custom", "engine": "ddk", "implementation": {"rows": "SELECT 1 AS n WHERE false"}}]))
     _edit(folder / "votes.odcs.json", lambda value: value["schema"][0].update(quality=[{
         "id": "steady_votes", "type": "custom", "engine": "ddk", "implementation": {"from": ["answers"], "rows": """
             SELECT later."Code", later.year, later.votes, earlier.votes AS votes_before
@@ -257,6 +260,7 @@ def test_a_rule_can_list_the_wrong_rows_until_each_has_an_answer(project: Path, 
     report = _run(project, output)
     assert report["decision"] == "failed"
     found = {item["code"]: item["message"] for check in report["checks"] for item in check["diagnostics"]}
+    assert "votes/steady_votes" in {check["subject"] for check in report["checks"]}
     assert found["CATALOG-RUN-ROWS"] == "Code 01, votes 7, votes_before 10, year 2022"
     assert "'steady_votes' observed 1 violation" in found["CATALOG-QUALITY-FAILED"]
     assert not (output / "catalog").exists()
