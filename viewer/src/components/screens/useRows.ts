@@ -20,6 +20,8 @@ export type Loaded = {
   request: ReadRequest;
   /** The date they are sorted by, newest first. */
   newest?: RowColumn;
+  /** A date they could be sorted by, if the reader asks. */
+  later?: RowColumn;
   rows: Row[];
   /** The columns these rows were opened with, in the order they arrived. */
   columns: RowColumn[];
@@ -45,8 +47,8 @@ export type RowsState = { loaded?: Loaded; busy: boolean; failed?: Failure };
 export function useRows(
   read: ReadRequest,
   table: Table,
-  /** Whether the page should open in the source's own order, even where the newest rows could come first. */
-  filed: () => boolean,
+  /** Whether the page should open in the source's own order, even where the newest rows could come first, or the date it must be sorted by. */
+  filed: () => boolean | RowColumn,
 ) {
   const [state, setState] = useState<RowsState>({ busy: true });
   const turn = useRef<AbortController | null>(null);
@@ -62,12 +64,17 @@ export function useRows(
   };
 
   const load = useCallback(
-    async (wanted: ReadRequest, onto?: Loaded, also?: string, inOrder = false) => {
+    async (
+      wanted: ReadRequest,
+      onto?: Loaded,
+      also?: string,
+      inOrder: boolean | RowColumn = false,
+    ) => {
       const { signal, ask } = begin();
       setState({ busy: true, ...(onto ? { loaded: onto } : {}) });
       try {
         const opened =
-          onto || inOrder || wanted.filters
+          onto || inOrder === true || wanted.filters
             ? await openRows(
                 ask,
                 { ...wanted, ...onto?.next },
@@ -83,7 +90,10 @@ export function useRows(
                   ...(also ? { also } : {}),
                 },
               )
-            : await openNewest(ask, wanted, table, kept.current?.asked);
+            : await openNewest(ask, wanted, table, {
+                ...(kept.current ? { before: kept.current.asked } : {}),
+                ...(inOrder ? { wanted: inOrder } : {}),
+              });
         const { result, limit, asked, large } = opened;
         const newest = onto?.newest ?? opened.newest;
         if (signal.aborted) return;
@@ -103,6 +113,7 @@ export function useRows(
           loaded: {
             request: newest && !onto ? newestFirst(wanted, newest.name) : wanted,
             ...(newest ? { newest } : {}),
+            ...((onto ?? opened).later ? { later: (onto ?? opened).later! } : {}),
             rows: [...(onto?.rows ?? []), ...result.rows],
             columns,
             ...(asked ? { asked } : {}),

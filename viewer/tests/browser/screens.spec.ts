@@ -176,33 +176,48 @@ async function largeTable(page: Page, asked: Record<string, any>[] = []) {
   });
 }
 
+/* The example tables have no date, so this catalog lists one, as text, as many real ones do. */
+async function listsDay(page: Page) {
+  await page.route('**/table?**', async (route) => {
+    const response = await route.fetch();
+    const listed = await response.text();
+    const body = listed.replace(
+      '&quot;name&quot;:[0,&quot;note&quot;],&quot;label&quot;:[0,&quot;Record note&quot;]',
+      '&quot;name&quot;:[0,&quot;day&quot;],&quot;label&quot;:[0,&quot;Day&quot;]',
+    );
+    expect(body).not.toBe(listed);
+    await route.fulfill({ response, body });
+  });
+}
+
 test('filters say how many rows were looked at, and the whole table can be asked', async ({
   page,
 }) => {
   const asked: Record<string, any>[] = [];
   await largeTable(page, asked);
   await page.goto(`/table?${observations}`);
-  await expect(page.getByText('Showing the newest 100 rows')).toBeVisible();
+  await expect(page.getByText('Showing the first 100 rows')).toBeVisible();
   await page
     .getByRole('group', { name: 'Filter by State' })
     .getByRole('button', { name: /Open/ })
     .click();
-  await expect(page.getByText('34 rows in the newest 100 rows')).toBeVisible();
+  await expect(page.getByText('34 rows in the first 100 rows')).toBeVisible();
   await page.getByRole('button', { name: 'Look through the whole table' }).click();
   await expect(page.getByText('Where State is Open')).toBeVisible();
   expect(asked.at(-1)!.filters).toEqual([{ column: 'state', op: 'eq', value: 'Open' }]);
   await page.getByRole('button', { name: 'Clear filters' }).click();
-  await expect(page.getByText('Showing the newest 100 rows')).toBeVisible();
+  await expect(page.getByText('Showing the first 100 rows')).toBeVisible();
 });
 
 test('a table opens newest first, says so, and can go back to the order of its file', async ({
   page,
 }) => {
+  await listsDay(page);
   const asked: Record<string, any>[] = [];
   await largeTable(page, asked);
   await page.goto(`/table?${observations}`);
   await expect(page.getByText(/^Newest first, by day\.$/i)).toBeVisible();
-  expect(asked.at(-1)!.sort).toEqual([{ column: 'day', direction: 'desc' }]);
+  expect(asked.map(({ sort }) => sort)).toContainEqual([{ column: 'day', direction: 'desc' }]);
   /* More rows come from the same question. */
   await page.getByRole('button', { name: 'Show 20 more' }).click();
   await page.getByRole('button', { name: 'Show the file’s own order' }).click();
@@ -222,6 +237,19 @@ test('a table opens newest first, says so, and can go back to the order of its f
   await page.goto(`/table?${observations}&row=2&newest=another`);
   await expect(page.getByText('Showing the newest 100 rows')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Record 2 about something' })).toHaveCount(0);
+});
+
+test('a date that only the rows reveal is offered, and sorted by when someone asks', async ({
+  page,
+}) => {
+  const asked: Record<string, any>[] = [];
+  await largeTable(page, asked);
+  await page.goto(`/table?${observations}`);
+  await expect(page.getByText('Showing the first 100 rows')).toBeVisible();
+  expect(asked.some(({ sort }) => sort)).toBe(false);
+  await page.getByRole('button', { name: 'Show the newest first' }).click();
+  await expect(page.getByText(/^Newest first, by day\.$/i)).toBeVisible();
+  expect(asked.at(-1)!.sort).toEqual([{ column: 'day', direction: 'desc' }]);
 });
 
 test('a row opens with every exact value, and 500 columns stay out of the way until asked for', async ({
@@ -1025,7 +1053,7 @@ test('a typed value is looked up in the whole table, and the address keeps it', 
   await page.reload();
   await expect(page.getByText('Where State is exactly “Open”')).toBeVisible();
   await page.getByRole('button', { name: 'Clear filters' }).click();
-  await expect(page.getByText('Showing the newest 100 rows')).toBeVisible();
+  await expect(page.getByText('Showing the first 100 rows')).toBeVisible();
   await expect(page).not.toHaveURL(/find=/);
 });
 
@@ -1229,6 +1257,8 @@ test('a reader’s SQL can use another table, and an old answer says it is old',
   await page.reload();
   await expect(answer).toContainText('This link came with its own SQL');
   await expect(page.getByRole('button', { name: /^Remove/ })).toBeVisible();
+  /* The tab names the SQL that is open, not the question it started from. */
+  await expect(page).toHaveTitle(/^Your own SQL · /);
   expect(asked).toHaveLength(1);
 });
 
@@ -1344,6 +1374,7 @@ const manyRows = () => ({
 test('the rows on the page are saved as a spreadsheet with dates, named as only the newest', async ({
   page,
 }) => {
+  await listsDay(page);
   await answers(page, manyRows);
   await page.goto(`/table?${observations}`);
   const download = page.waitForEvent('download');
@@ -1473,8 +1504,52 @@ test('a table wider than a phone says so, and its arrows bring each column in', 
   await expect(page.getByText(/^Column 1, and column.* 7 of 7$/)).toBeVisible();
   await expect(later).toBeDisabled();
   await expect(last).toBeInViewport();
+  /* The nested column shows its JSON here, which is wide. Without it the rest fits a desktop. */
   await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByRole('button', { name: 'Choose columns' }).click();
+  await page.getByRole('button', { name: 'Remove Nested readings' }).click();
   await expect(later).toHaveCount(0);
+});
+
+test('the About page rounds and says JSON in words, and the Rows page keeps values as published', async ({
+  page,
+}) => {
+  const code = (at: number) => `${at}b`.padStart(8, '0').repeat(8);
+  await answers(page, () => ({
+    columns: ['record_id', 'title', 'cost', 'office'],
+    rows: Array.from({ length: 30 }, (_, at) => ({
+      record_id: code(at),
+      title: `Record ${at}`,
+      cost: { $number: `${at + 1}.123456` },
+      office: JSON.stringify({ name: `Office ${at}`, open: true }),
+    })),
+    returned: 30,
+    total: 30,
+  }));
+  await page.goto(`/table?${observations}`);
+  await expect(page.getByRole('cell', { name: '1.123456', exact: true })).toBeVisible();
+  await expect(page.getByRole('cell', { name: '{"name":"Office 0","open":true}' })).toBeVisible();
+  await expect(page.getByRole('columnheader', { name: 'Record ID' })).toHaveCount(0);
+  await expect(page.getByText('“Record ID” is hidden')).toBeVisible();
+  await page.getByRole('button', { name: 'Show the long codes' }).click();
+  await expect(page.getByRole('cell', { name: code(0) })).toBeVisible();
+  await page.getByRole('button', { name: 'Record 0' }).click();
+  const row = page.getByRole('region', { name: 'Record 0' });
+  await expect(row.getByText('Office 0')).toBeVisible();
+  await expect(row.getByText(code(0))).toHaveCount(0);
+  await row.getByRole('button', { name: 'Show 1 long code' }).click();
+  await expect(row.getByText(code(0))).toBeVisible();
+  /* The server's own first rows are taken out, so the page asks for these. */
+  await page.route('**/dataset?**', async (route) => {
+    const response = await route.fetch();
+    const body = (await response.text()).replace(/&quot;front&quot;:\[0,/, '&quot;gone&quot;:[0,');
+    await route.fulfill({ response, body });
+  });
+  await page.goto(`/dataset?${observations}`);
+  const rows = page.getByRole('region', { name: 'The first rows' });
+  await expect(rows.getByRole('cell', { name: /^\d+\.12$/ }).first()).toBeVisible();
+  await expect(rows.getByText(/Name: Office \d+; Open: Yes/).first()).toBeVisible();
+  await expect(rows.getByText('Numbers are rounded here.')).toBeVisible();
 });
 
 test('an opened row reads as words, and keeps the exact value', async ({ page }) => {
@@ -1568,4 +1643,39 @@ test('what the publisher wrote sits below the answer, with its author and date',
 test('nothing recorded as missing is not said to be complete', async ({ page }) => {
   await page.goto(`/sources?${observations}`);
   await expect(page.getByText('That is not proof that nothing is missing.')).toBeVisible();
+});
+
+test('a dataset’s own page says what its IDs stand for, and the table keeps them as published', async ({
+  page,
+}) => {
+  await page.goto('/dataset?catalog=grants&dataset=awards');
+  const rows = page.locator('.picture table.rows');
+  const name = rows.getByRole('link', { name: 'Neighborhood support' });
+  await expect(name).toBeVisible();
+  await expect(rows.getByRole('button', { name: 'NEIGHBOR' })).toBeVisible();
+  await page.goto('/table?catalog=grants&dataset=awards');
+  await expect(page.getByText('NEIGHBOR').first()).toBeVisible();
+  await expect(page.getByText('Neighborhood support')).toHaveCount(0);
+  await page.goBack();
+  await name.click();
+  await expect(page).toHaveURL(/dataset=programs/);
+  await expect(page.getByText('Neighborhood support').first()).toBeVisible();
+});
+
+test('a dataset’s page keeps its IDs and says so when the names can’t be read', async ({
+  page,
+}) => {
+  await page.route('**/api/read', (route) =>
+    route.request().postData()?.includes(':programs')
+      ? route.fulfill({ status: 503, json: { error: { code: 'down', message: 'down' } } })
+      : route.continue(),
+  );
+  await page.goto('/dataset?catalog=grants&dataset=awards');
+  await expect(page.getByText('We couldn’t look up the names for')).toBeVisible();
+  await expect(page.locator('.picture table.rows')).toContainText('NEIGHBOR');
+});
+
+test('the row read out under a chart goes by its name too', async ({ page }) => {
+  await page.goto(`/dataset?${observations}`);
+  await expect(page.locator('.readout .what')).toHaveText('Alder Creek (current register)');
 });

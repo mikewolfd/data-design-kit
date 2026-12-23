@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { mostWords } from '../../lib/screens/ask';
+import { easyTexts } from '../../lib/screens/easy';
 import { apart, count } from '../../lib/screens/names';
 import {
   cell,
@@ -91,7 +92,7 @@ export function Answer({
         {bars && leading
           ? mostWords(rows, leading.name, bars, more)
           : end
-            ? `The ${end.way} is ${shownText(cell(rows[0]!, end.column))}`
+            ? `The ${end.way} is ${easyTexts(rows, end.column)(cell(rows[0]!, end.column))}`
             : total !== undefined && total > rows.length
               ? count(total, 'row')
               : more
@@ -150,6 +151,7 @@ export function Answer({
           <RowsTable
             wide
             rows={rows.slice(0, shown)}
+            among={rows}
             columns={showing}
             {...(open === undefined ? {} : { open })}
             onOpen={(at) => setOpen(at === open ? undefined : at)}

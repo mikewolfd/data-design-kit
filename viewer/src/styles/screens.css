@@ -50,6 +50,17 @@ h1.name {
 .rows .num .cut {
   display: block;
 }
+.rows .named-cell {
+  padding: 8px 0;
+}
+.rows .named-cell > a {
+  font-weight: 600;
+}
+.rows .named-cell > .small {
+  display: block;
+  padding-inline: 0;
+  overflow-wrap: anywhere;
+}
 .rows .blank-cell {
   color: var(--quiet);
 }

@@ -24,7 +24,7 @@ import { rowAsked, trailHref, whereOf } from '../../lib/screens/follow';
 import type { Place } from '../../lib/screens/links';
 import { columnWords, count } from '../../lib/screens/names';
 import { request } from '../../lib/client';
-import { beside, largeWords, readWhole, type Label } from '../../lib/screens/read';
+import { beside, codeWords, largeWords, readWhole, type Label } from '../../lib/screens/read';
 import {
   cell,
   filtersOf,
@@ -33,8 +33,10 @@ import {
   newestColumn,
   openingColumns,
   shownText,
+  withoutHashes,
   type Filter,
   type Row,
+  type RowColumn,
 } from '../../lib/screens/rows';
 import { rowsTitle } from '../../lib/screens/titles';
 import { ColumnPicker, Remove, toggled } from './ColumnPicker';
@@ -188,8 +190,16 @@ export function TableExplorer({
     [known, structured, sortable],
   );
   /** Whether the reader wants the source's own order. Until they say so, only a link can. */
-  const filed = useRef<boolean | undefined>(undefined);
-  const inOrder = () => (filed.current ??= !orderMatches(undefined));
+  const filed = useRef<boolean | RowColumn | undefined>(undefined);
+  const inOrder = () => {
+    if (filed.current === undefined) {
+      /* A link to a row by its place is worth waiting for the order it was made in. */
+      const made = new URLSearchParams(location.search).get('newest');
+      filed.current =
+        !orderMatches(undefined) || (known.find(({ name }) => name === made) ?? false);
+    }
+    return filed.current;
+  };
   const { loaded, busy, failed, load, add } = useRows(read, table, inOrder);
   const again = () => void load(read, undefined, undefined, inOrder());
   const [picks, setPicks] = useState<Picks>(new Map());
@@ -269,6 +279,14 @@ export function TableExplorer({
       setOpen(Number(asked));
   }, [loaded]);
 
+  /** Set while someone waits for the newest rows, so a sort that fails is said. */
+  const asking = useRef(false);
+  useEffect(() => {
+    if (!loaded || !asking.current) return;
+    asking.current = false;
+    if (!loaded.newest)
+      setProblem('We couldn’t put the newest rows first, so these are in the file’s own order.');
+  }, [loaded]);
   useEffect(() => {
     if (loaded && !whole && !front.length) setFront(loaded.rows);
   }, [loaded, whole]);
@@ -381,6 +399,8 @@ export function TableExplorer({
   }, [loaded]);
 
   const showing = chosen ?? start;
+  const codes = useMemo(() => withoutHashes(rows, columns).hidden, [loaded?.rows, loaded?.columns]);
+  const unseen = codes.filter((column) => !showing.includes(column.name));
   const opened = new Set(columns.map((column) => column.name));
   const large = new Set(loaded?.large);
   /* A table opened with only some of its columns still offers all of them. */
@@ -600,11 +620,13 @@ export function TableExplorer({
         : `${count(rows.length, 'row')}, which is the whole table`;
   /* Rows of a whole small table say all there is to say without an order. */
   const dated = whole ? undefined : (loaded.newest ?? newestColumn(columns, rows));
-  /* Newest first is offered again only to someone who left it. Where it was tried and failed, it would fail again. */
-  const canReorder =
-    sortable && dated && !filtered && Boolean(loaded.newest || filed.current === true);
-  const reorder = (toFiled: boolean) => {
-    filed.current = toFiled;
+  /* Newest first is offered to someone who left it, or where sorting would have kept the rows waiting. */
+  const could = loaded.newest ?? loaded.later ?? (filed.current === true ? dated : undefined);
+  const canReorder = sortable && !whole && !filtered && Boolean(could);
+  const reorder = () => {
+    filed.current = loaded.newest ? true : (could ?? false);
+    asking.current = !loaded.newest;
+    setProblem('');
     write();
     setPicks(new Map());
     setOpen(undefined);
@@ -728,6 +750,11 @@ export function TableExplorer({
               </>
             )}
           </p>
+          {unseen.length > 0 && (
+            <p className="quiet small" style={{ fontSize: 'var(--size-small)' }}>
+              {codeWords(unseen.map((column) => column.label))}
+            </p>
+          )}
           {dated && (loaded.newest || !ended) && (
             <p className="quiet small" style={{ fontSize: 'var(--size-small)' }}>
               {loaded.newest
@@ -751,14 +778,23 @@ export function TableExplorer({
             </p>
           )}
         </div>
-        {(canAskWhole || filtered || whole || canReorder) && (
+        {(canAskWhole || filtered || whole || canReorder || unseen.length > 0) && (
           <div className="actions">
+            {unseen.length > 0 && (
+              <button
+                type="button"
+                className="link strong"
+                onClick={() => choose([...showing, ...unseen.map((column) => column.name)])}
+              >
+                Show the long codes
+              </button>
+            )}
             {canReorder && (
               <button
                 type="button"
                 className="link strong"
                 aria-disabled={busy}
-                onClick={() => !busy && reorder(Boolean(loaded.newest))}
+                onClick={() => !busy && reorder()}
               >
                 {loaded.newest ? 'Show the file’s own order' : 'Show the newest first'}
               </button>
@@ -817,6 +853,7 @@ export function TableExplorer({
           <SideScroll label="Rows, scrolls sideways">
             <RowsTable
               wide
+              raw
               {...(choosing
                 ? {
                     head: (column: Label) => (

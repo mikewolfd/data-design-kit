@@ -19,7 +19,7 @@ import { guidesFor, type Guide } from '../../lib/screens/guides';
 import { datasetHref } from '../../lib/screens/links';
 import type { Column } from '../../lib/screens/names';
 import { visit } from '../../lib/screens/place';
-import { askTitle } from '../../lib/screens/titles';
+import { askTitle, ownSql } from '../../lib/screens/titles';
 import { mostTables, tableName, type Near, type SqlTable } from '../../lib/screens/tables';
 import { Answer } from './Answer';
 import { GuideNote } from './GuideNote';
@@ -143,7 +143,8 @@ export function Ask({
   const started = useRef(false);
   const question = questions.find((item) => item.id === at);
   const plainId = own.find((item) => item === at);
-  const words = question?.title ?? (plainId && plainNames[plainId]);
+  const words =
+    draft !== undefined ? ownSql : (question?.title ?? (plainId && plainNames[plainId]));
   useTitle(askTitle(dataset, words));
   const defaults = (id: string): Choices => {
     const found = questions.find((item) => item.id === id);

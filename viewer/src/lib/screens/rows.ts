@@ -8,6 +8,7 @@ import {
   isExactNumber,
   isNonFinite,
   isObject,
+  parseExactData,
 } from '../../domain/exact';
 import {
   dateText,
@@ -17,7 +18,10 @@ import {
   timestampTick,
 } from '../../domain/temporal';
 import type { ExactObject } from '../../domain/types';
+import type { Linked } from './named';
 import { codeWord, few } from '../../../style-guide/src/data/opening';
+import { columnWords } from '../../../style-guide/src/data/words';
+import { isHash } from './hashes';
 
 export type RowColumn = { name: string; label: string; type: string };
 export type Row = ExactObject;
@@ -90,6 +94,55 @@ export const isGroup = (value: unknown): value is ExactObject | unknown[] =>
   typeof value === 'object' &&
   !isExactNumber(value) &&
   ownText(value) === undefined;
+
+/** The list or group in a value, also when the publisher keeps it as JSON text. Text such as “[1]” stays text. */
+export function groupIn(value: unknown): ExactObject | unknown[] | undefined {
+  if (isGroup(value)) return value;
+  if (typeof value !== 'string' || !/^\s*(\{[^]*\}|\[(?:\s*|[^]*["{,][^]*)\])\s*$/.test(value))
+    return undefined;
+  try {
+    const read = parseExactData(value);
+    return isGroup(read) ? read : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const callsItself = /^(name|title|label)$|[_\s](name|title|label)$/i;
+/** What a list or group holds, in one line: a few names with their values, or what a list's items are called. */
+export function partsText(
+  value: ExactObject | unknown[],
+  say: (item: unknown) => string = shownText,
+  deep = false,
+): string {
+  if (Array.isArray(value)) {
+    if (!value.length) return 'Empty list';
+    const some = value.slice(0, 6);
+    const more = value.length > some.length ? ', …' : '';
+    if (!value.some(isGroup)) return `${some.map(say).join(', ')}${more}`;
+    const total = `${value.length} ${value.length === 1 ? 'item' : 'items'}`;
+    const own = some.map((item) =>
+      isObject(item) && !isExactNumber(item)
+        ? exactObjectEntries(item).find(
+            ([key, name]) => callsItself.test(key) && textual(name),
+          )?.[1]
+        : undefined,
+    );
+    return own.every(Boolean) ? `${total}: ${own.join(', ')}${more}` : total;
+  }
+  const parts = exactObjectEntries(value);
+  if (!parts.length) return 'Empty group';
+  const filled = parts.filter(([, item]) => blankWords(item) === undefined);
+  if (deep || !filled.length) return `${parts.length} ${parts.length === 1 ? 'value' : 'values'}`;
+  const said = filled
+    .slice(0, 4)
+    .map(([key, item]) => {
+      const text = isGroup(item) ? partsText(item, say, true) : say(item);
+      return `${columnWords(key)}: ${text.length > 60 ? `${text.slice(0, 60)}…` : text}`;
+    })
+    .join('; ');
+  return filled.length > 4 ? `${said}; …` : said;
+}
 
 /** A list or group with the dates and bytes inside it written as text. */
 function written(value: unknown): unknown {
@@ -192,7 +245,7 @@ export const lower = (text: string) =>
 
 /** Codes, positions and years are numbers nobody measures, so they are never drawn as amounts. */
 const notMeasured =
-  /(^|[_\s.-])(since[_\s]1970|epoch|unix|unix[_\s]time|timestamp|date|(sub)?category|id|ids|key|code|number|num|no|year|yr|month|day|zip|fips|lat|lon|lng|latitude|longitude|index|idx|rank|row|page|version|district|congress|session|roll|roll[_\s]?call|phone|cik|ein|uei|duns|sha256|hash|ordinal|position|sequence|seq|offset|bytes|(identifier|id|code|key|source|record|version|conflict)s?[_\s]count)$/i;
+  /(^|[_\s.-])(since[_\s]1970|epoch|unix|unix[_\s]time|timestamp|date|(sub)?category|id|ids|key|code|number|num|no|year|yr|month|day|zip|fips|lat|lon|lng|latitude|longitude|index|idx|rank|row|page|version|district|congress|session|roll|roll[_\s]?call|phone|cik|ein|uei|duns|sha256|hash|ordinal|order|position|sequence|seq|offset|bytes|(identifier|id|code|key|source|record|version|conflict)s?[_\s]count)$/i;
 
 /** Seconds or smaller units since 1970, under a name that says it is a time. */
 const clockName = /(^|[_\s.-])(time|at|on|updated|modified|created|seen|start|end)$/i;
@@ -204,7 +257,7 @@ const share = (rows: Row[], test: (row: Row) => boolean) =>
 
 /** The date something happened says more than the date a file was handled. */
 const handled =
-  /(updated|modified|created|retrieved|fetched|loaded|ingest|scraped|extracted|captured|checked|synced)/i;
+  /(updated|modified|created|retrieved|fetched|loaded|ingest|scraped|extracted|captured|checked|synced|dump|snapshot|harvest|crawled|imported|exported|generated|processed|accessed|(observed|recorded|collected)[_\s]?at)/i;
 /** Dates that lie ahead, or that belong to a person, don't say which rows are new. */
 const notRecent =
   /(^|[_\s.-])(expir\w*|ends?|ended|due|deadline|until|through|thru|birth|born|dob|death|died)([_\s.-]|$)/i;
@@ -227,10 +280,21 @@ export function dateColumn(rows: Row[], columns: RowColumn[]): RowColumn | undef
   return varied.find((column) => !handled.test(column.name)) ?? varied[0];
 }
 
-/** The date that says how new a row is. With no rows in hand, only what the catalog calls a date will do. */
+/** A date by its name, for the many catalogs that call every date text. */
+const dateName = /(^|[_\s.-])(date|day|timestamp|datetime|at|on)$/i;
+/** The date that says how new a row is. With no rows in hand it is a guess from the catalog, for the rows to confirm. */
 export function newestColumn(columns: RowColumn[], rows?: Row[]): RowColumn | undefined {
-  if (!rows)
-    return columns.find((column) => /^(date|timestamp)/i.test(column.type) && tellsAge(column));
+  if (!rows) {
+    const likely = columns.filter(tellsAge);
+    return (
+      likely.find((column) => /^(date|timestamp)/i.test(column.type)) ??
+      likely.find(
+        (column) =>
+          /^(|string|text|varchar|utf8)$/i.test(column.type) &&
+          dateName.test(plainName(column.name)),
+      )
+    );
+  }
   const dated = columns.filter((column) => isDated(rows, column) && tellsAge(column));
   /* The first rows may all be from one day, and their date still says how new they are. */
   return dateColumn(rows, dated) ?? dated[0];
@@ -240,12 +304,25 @@ const yearMs = 31_557_600_000;
 /** Whether rows that were asked for newest first begin with a real date, not a blank or a stand-in such as 9999-12-31. */
 export function beginsNewest(rows: Row[], column: string): boolean {
   const first = rows[0] && drawnTime(cell(rows[0], column));
-  return first !== undefined && first <= Date.now() + yearMs;
+  return (
+    first !== undefined &&
+    first <= Date.now() + yearMs &&
+    share(rows, (row) => drawnTime(cell(row, column)) !== undefined) >= 0.8
+  );
 }
+
+/** Whether the rows hold more than one day. When all are from the same day, an order by that day means nothing. */
+export const manyDays = (rows: Row[], column: string): boolean =>
+  new Set(
+    rows.flatMap((row) => {
+      const time = drawnTime(cell(row, column));
+      return time === undefined ? [] : [Math.floor(time / 86_400_000)];
+    }),
+  ).size > 1;
 
 /** An amount some files keep as text, such as "38,086". A leading zero makes it a code. It is put in its place, never drawn. */
 const amountText = /^[-−+(]?[$€£]?(?:0|[1-9]\d{0,2}(?:,\d{3})+|[1-9]\d*)(?:\.\d+)?%?\)?$/;
-const plainName = (name: string) => name.replace(/([a-z])([A-Z])/g, '$1_$2');
+export const plainName = (name: string) => name.replace(/([a-z])([A-Z])/g, '$1_$2');
 
 /** Whether every value a column has is a number, also when the file keeps its numbers as text. */
 export function holdsNumbers(rows: Row[], column: string): boolean {
@@ -293,6 +370,7 @@ function weightOf(rows: Row[], column: RowColumn, names: Set<string>): Weight {
     return notMeasured.test(name) ? 'order' : 'amount';
   }
   const texts = values.filter(textual);
+  if (values.length && values.every((value) => groupIn(value))) return 'long';
   const most = (test: (text: string) => boolean) =>
     texts.length > 0 && texts.filter(test).length >= texts.length * 0.8;
   if (most((text) => codeValue.test(text) || /^\d+$/.test(text))) return 'code';
@@ -301,15 +379,41 @@ function weightOf(rows: Row[], column: RowColumn, names: Set<string>): Weight {
   return outcomeName.test(name) ? 'outcome' : 'words';
 }
 
+const holdsHash = (value: unknown): boolean =>
+  Array.isArray(value) ? value.length > 0 && value.every(isHash) : isHash(value);
+
+/**
+ * The columns without the ones that hold only long made codes, which tell a reader nothing. The ones named in
+ * `keep` stay, and so does everything when nothing else would be left.
+ */
+export function withoutHashes<Column extends { name: string }>(
+  rows: Row[],
+  columns: Column[],
+  keep: readonly string[] = [],
+): { shown: Column[]; hidden: Column[] } {
+  const hashed = (column: Column) => {
+    const values = rows.flatMap((row) => {
+      const value = cell(row, column.name);
+      return blankWords(value) === undefined ? [value] : [];
+    });
+    return values.length > 0 && values.filter(holdsHash).length >= values.length * 0.8;
+  };
+  const hidden = columns.filter((column) => !keep.includes(column.name) && hashed(column));
+  return hidden.length < columns.length
+    ? { shown: columns.filter((column) => !hidden.includes(column)), hidden }
+    : { shown: columns, hidden: [] };
+}
+
 /** With more amounts than this, a few words that place the row, such as its state, go before them. */
 const manyAmounts = 8;
 
 /**
  * The columns a table opens with: what names a row, when it happened, what came of it, amounts, other words,
  * positions in a list, long text, codes, and at last what only a computer needs and what is mostly blank.
- * Inside each group the publisher's order stays.
+ * Inside each group the publisher's order stays. Columns of long made codes are left out.
  */
-export function openingColumns(rows: Row[], columns: RowColumn[], limit = few): string[] {
+export function openingColumns(rows: Row[], given: RowColumn[], limit = few): string[] {
+  const columns = withoutHashes(rows, given).shown;
   const filled = columns.filter(
     (column) => share(rows, (row) => blankWords(cell(row, column.name)) === undefined) > 0.2,
   );
@@ -382,7 +486,8 @@ export function nameColumn(rows: Row[], columns: RowColumn[]): RowColumn | undef
     const values = rows.map((row) => cell(row, column.name)).filter(textual);
     if (
       values.length < rows.length * 0.7 ||
-      values.some((value) => drawnTime(value) !== undefined || /^https?:\/\//.test(value))
+      values.some((value) => drawnTime(value) !== undefined || /^https?:\/\//.test(value)) ||
+      values.filter((value) => isHash(value) || groupIn(value)).length > values.length / 2
     )
       return [];
     const varied = new Set(values).size / values.length;
@@ -418,6 +523,8 @@ export function kindColumn(rows: Row[], columns: RowColumn[]): RowColumn | undef
       rows,
       (row) => textual(cell(row, column.name)) || typeof cell(row, column.name) === 'boolean',
     );
+    /* JSON kept as text is a record of its own, not a kind. */
+    if (rows.some((row) => groupIn(cell(row, column.name)))) return false;
     return said >= 0.6 && kinds.length >= 2 && kinds.length <= Math.min(12, rows.length * 0.6);
   });
 }
@@ -519,25 +626,41 @@ export function pictureWorth(picture: Picture): number {
   return picture.kind === 'kinds' && picture.tallies.length > 2 ? 1 : 0;
 }
 
+const groupName = /(^|[_\s.-])(organi[sz]ation|agency|employer|affiliation|company|institution)$/i;
+const aboutSource = /(^|[_\s.-])source([_\s.-]|$)/i;
 /** The few columns a page's front shows: a name, a date, what came of it, a kind and an amount, then the ones the table opens with. */
-function frontColumns(rows: Row[], columns: RowColumn[], room = 6): string[] {
+function frontColumns(
+  rows: Row[],
+  columns: RowColumn[],
+  linked: string[] = [],
+  room = 6,
+): string[] {
   const opening = openingColumns(rows, columns, columns.length);
-  const outcome = columns.find((column) => outcomeName.test(plainName(column.name)));
   const filled = columns.filter(
     (column) => share(rows, (row) => blankWords(cell(row, column.name)) === undefined) > 0.2,
+  );
+  const names = new Set(columns.map((column) => plainName(column.name).toLowerCase()));
+  const read = filled.filter((column) =>
+    ['outcome', 'words'].includes(weightOf(rows, column, names)),
   );
   const chosen = [
     nameColumn(rows, filled),
     dateColumn(rows, filled) ?? newestColumn(filled, rows),
-    outcome && filled.includes(outcome) && !holdsNumbers(rows, outcome.name) ? outcome : undefined,
-    kindColumn(rows, filled),
+    read.find((column) => outcomeName.test(plainName(column.name))),
+    read.find((column) => groupName.test(plainName(column.name))),
+    kindColumn(
+      rows,
+      read.filter((column) => !aboutSource.test(plainName(column.name))),
+    ),
     amountColumn(rows, filled),
   ].flatMap((column) => (column ? [column.name] : []));
-  return [...new Set([...chosen, ...opening])].slice(0, room);
+  const leads = linked.filter((name) => filled.some((column) => column.name === name));
+  return [...new Set([...chosen.slice(0, 1), ...leads, ...chosen, ...opening])].slice(0, room);
 }
 
 /** A few columns worth showing first: a name, a date, an amount and a kind, then whatever comes next. */
-export function firstColumns(rows: Row[], columns: RowColumn[], room = 6): string[] {
+export function firstColumns(rows: Row[], given: RowColumn[], room = 6): string[] {
+  const columns = withoutHashes(rows, given).shown;
   const filled = columns.filter(
     (column) => share(rows, (row) => blankWords(cell(row, column.name)) === undefined) > 0.2,
   );
@@ -565,10 +688,16 @@ export type Front = {
   filed?: boolean;
   /** Columns whose values are too large to show here. */
   large?: string[];
+  /** Columns left out because they hold only long made codes. */
+  codes?: string[];
 };
 
-const clipped = (value: unknown): unknown =>
-  typeof value === 'string' && value.length > 400 ? `${value.slice(0, 400)}…` : value;
+const clipped = (value: unknown): unknown => {
+  if (typeof value !== 'string' || value.length <= 400) return value;
+  /* JSON that is cut short can't be read, so what it holds is said here. */
+  const group = groupIn(value);
+  return group ? partsText(group) : `${value.slice(0, 400)}…`;
+};
 
 /** How to tell rows that were chosen for a page and asked for newest first. */
 export type Told = {
@@ -614,12 +743,16 @@ export function toldOf(row: Row, told: Told): string[] {
 /** `every` keeps all the columns, for a page that asked for only the ones it shows. */
 export function frontOf(
   rows: Row[],
-  columns: RowColumn[],
+  given: RowColumn[],
   end: End,
   total?: number,
   every = false,
   newest?: RowColumn,
+  linked?: Linked,
 ): Front {
+  const { shown: columns, hidden } = every
+    ? { shown: given, hidden: [] }
+    : withoutHashes(rows, given, linked?.show);
   /* The first rows of a file are in no order that means anything, so a picture of them would mislead. */
   const picture: Picture =
     end === 'whole' || newest || every ? pictureOf(rows, columns) : { kind: 'rows' };
@@ -634,7 +767,7 @@ export function frontOf(
           : [];
   /* A yes and a no read as one fact, so they sit side by side. */
   const pair = 'against' in picture && picture.against ? picture : undefined;
-  const first = frontColumns(rows, columns).flatMap((item) =>
+  const first = frontColumns(rows, columns, linked?.show).flatMap((item) =>
     item === pair?.amount.name ? [item, pair.against!.name] : [item],
   );
   const wanted = [
@@ -649,10 +782,15 @@ export function frontOf(
     end,
     ...(newest ? { newest } : {}),
     ...(name ? { name } : {}),
+    ...(hidden.length ? { codes: hidden.map((column) => column.label) } : {}),
     ...(total === undefined ? {} : { total }),
     columns: wanted.flatMap((item) => columns.find((column) => column.name === item) ?? []),
     rows: rows.map((row) =>
-      Object.fromEntries(wanted.map((item) => [item, clipped(cell(row, item))])),
+      Object.fromEntries(
+        [...wanted, ...(linked?.carry ?? [])]
+          .filter((item) => cell(row, item) !== undefined)
+          .map((item) => [item, clipped(cell(row, item))]),
+      ),
     ) as Row[],
   };
 }
@@ -816,7 +954,7 @@ export function filtersOf(rows: Row[], columns: RowColumn[], room = 4): Filter[]
   if (rows.length < 5) return [];
   const amount = amountColumn(rows, columns);
   const date = dateColumn(rows, columns);
-  const kinds = columns.filter(
+  const kinds = withoutHashes(rows, columns).shown.filter(
     (column) => column !== amount && column !== date && kindColumn(rows, [column]),
   );
   return [
