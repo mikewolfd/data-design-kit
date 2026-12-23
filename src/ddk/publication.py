@@ -49,6 +49,23 @@ from .catalog_access import (
 from .catalog_delivery import CatalogArtifacts, FrozenCatalogRelease, export_frozen_catalog_release
 from .catalog_managed_jobs import managed_job_publication_inputs
 from .documents import json_dumps, parse_json, read_json
+from .iceberg_avro import (
+    AVRO_CONTENT_TYPE,
+    IcebergAvroArtifact,
+    IcebergDataFileSpec,
+    ParquetFooterStats,
+    build_iceberg_name_mapping,
+    build_iceberg_v2_manifest_and_list,
+    decode_iceberg_manifest_data_files,
+    decode_iceberg_manifest_list,
+    iceberg_leaf_field_ids,
+    iceberg_schema_leaf_field_ids,
+    inspect_avro_ocf_header,
+    read_parquet_footer_stats,
+    validate_iceberg_manifest_avro_schema,
+    validate_iceberg_manifest_list_avro_schema,
+    validate_iceberg_name_mapping,
+)
 from .locks import verify_remote_release_lock_pin
 
 
@@ -568,6 +585,7 @@ class IcebergTableSnapshotSpec:
     table_uuid: str | None = None
     metadata_bytes: bytes | None = None
     remote_rel_key: str | None = None
+    avro_artifacts: tuple[IcebergAvroArtifact, ...] = ()
 
     def __post_init__(self):
         _need(isinstance(self.metadata_location, str) and bool(self.metadata_location.strip()),
@@ -592,10 +610,31 @@ class IcebergTableSnapshotSpec:
             _need(sha256(raw).hexdigest() == self.metadata_sha256,
                   "Supplied Iceberg metadata_bytes SHA-256 differs from metadata_sha256")
             object.__setattr__(self, "metadata_bytes", raw)
+        _need(
+            isinstance(self.avro_artifacts, Sequence) and not isinstance(self.avro_artifacts, (str, bytes)),
+            "Iceberg snapshot avro_artifacts must be a sequence of IcebergAvroArtifact",
+        )
+        arts = tuple(self.avro_artifacts)
+        for art in arts:
+            _need(
+                isinstance(art, IcebergAvroArtifact),
+                "Iceberg snapshot avro_artifacts entries must be IcebergAvroArtifact",
+            )
+            _need(
+                art.kind in {"manifest", "manifest_list"},
+                f"Invalid Iceberg Avro artifact kind: {art.kind!r}",
+            )
+            _safe_rel_path(art.rel_key, allow_equals=False)
+            _need(
+                sha256(art.data).hexdigest() == art.sha256,
+                f"Supplied Iceberg Avro artifact {art.rel_key!r} SHA-256 differs from sha256",
+            )
+        object.__setattr__(self, "avro_artifacts", arts)
 
     @classmethod
     def from_metadata(cls, metadata_json_bytes_or_path, *, metadata_location=None,
-                      table_name=None, remote_rel_key=None, include_bytes=False):
+                      table_name=None, remote_rel_key=None, include_bytes=False,
+                      avro_artifacts: Sequence[IcebergAvroArtifact] = ()):
         raw = _read_iceberg_metadata_bytes(metadata_json_bytes_or_path)
         inspected = inspect_iceberg_table_metadata(raw)
         loc = metadata_location or inspected.get("location")
@@ -617,6 +656,7 @@ class IcebergTableSnapshotSpec:
             table_uuid=inspected["table_uuid"],
             metadata_bytes=raw if include_bytes else None,
             remote_rel_key=remote_rel_key,
+            avro_artifacts=tuple(avro_artifacts),
         )
 
     def to_catalog_dict(self):
@@ -1077,7 +1117,17 @@ def build_remote_publication_plan(
         seen_snap_locs.add(extra_snap.metadata_location)
         collected_snapshots.append(extra_snap)
 
-    snap_id_basis = [s.to_manifest_dict() for s in collected_snapshots]
+    snap_id_basis = [
+        {
+            **s.to_manifest_dict(),
+            **(
+                {"avro_artifacts": [{"rel_key": a.rel_key, "sha256": a.sha256} for a in s.avro_artifacts]}
+                if s.avro_artifacts
+                else {}
+            ),
+        }
+        for s in collected_snapshots
+    ]
 
     if release_id is None:
         id_basis = []
@@ -1138,6 +1188,28 @@ def build_remote_publication_plan(
                     "bytes": snap.metadata_bytes,
                 },
                 remote_key,
+            ))
+        for art in snap.avro_artifacts:
+            _safe_rel_path(art.rel_key, allow_equals=False)
+            art_remote_key = f"{prefix}/{art.rel_key}"
+            if art.remote_key is not None:
+                _need(
+                    art.remote_key == art_remote_key,
+                    f"Iceberg Avro artifact remote_key {art.remote_key!r} differs from {art_remote_key!r}",
+                )
+            _need(art_remote_key not in used_remote_keys, f"Duplicate remote key {art_remote_key!r}")
+            used_remote_keys.add(art_remote_key)
+            all_remote_keys.append(art_remote_key)
+            staged_iceberg_artifacts.append((
+                {
+                    "name": art.rel_key,
+                    "content_type": AVRO_CONTENT_TYPE,
+                    "size": len(art.data),
+                    "sha256": art.sha256,
+                    "blake3": blake3(art.data).hexdigest(),
+                    "bytes": art.data,
+                },
+                art_remote_key,
             ))
 
     for table, members in rel_member_specs:
@@ -2100,6 +2172,30 @@ def verify_http_consumer_readback(
             ),
         )
 
+    catalog_entries_by_remote_key: dict[str, tuple[Mapping[str, Any], bytes]] = {}
+    for entry in manifest_doc.get("catalog_artifacts", ()):
+        rkey = entry.get("remote_key")
+        name = entry.get("name")
+        if isinstance(rkey, str) and isinstance(name, str) and name in catalog_bytes_by_name:
+            catalog_entries_by_remote_key[rkey] = (entry, catalog_bytes_by_name[name])
+
+    def _find_staged_avro(uri: str) -> tuple[Mapping[str, Any], bytes] | None:
+        if not isinstance(uri, str) or not uri:
+            return None
+        if pub_base and uri.startswith(pub_base + "/"):
+            cand_key = uri[len(pub_base) + 1 :]
+            hit = catalog_entries_by_remote_key.get(cand_key)
+            if hit is not None and str(hit[0].get("name", "")).endswith(".avro"):
+                return hit
+            return None
+        for rkey, pair in catalog_entries_by_remote_key.items():
+            entry, _ = pair
+            if str(entry.get("name", "")).endswith(".avro") and (
+                uri == rkey or uri.endswith("/" + rkey.lstrip("/"))
+            ):
+                return pair
+        return None
+
     verified_iceberg_snapshots = []
     verified_iceberg_by_loc: dict[str, Mapping[str, Any]] = {}
     for snap in manifest_doc.get("iceberg_snapshots", ()):
@@ -2155,6 +2251,7 @@ def verify_http_consumer_readback(
                 raw_meta = bytes(fetched_meta)
                 total_bytes_read += len(raw_meta)
 
+        snap_table_name = str(snap.get("table_name") or "<unknown>")
         if raw_meta is not None:
             if sha256(raw_meta).hexdigest() != snap["metadata_sha256"]:
                 raise ValueError(f"Remote Iceberg metadata {meta_label} failed SHA-256 verification")
@@ -2165,6 +2262,80 @@ def verify_http_consumer_readback(
                 or inspected["manifest_list"] != snap["manifest_list"]
             ):
                 raise ValueError(f"Remote Iceberg metadata {meta_label} disagrees with pinned snapshot")
+            meta_doc = parse_json(raw_meta)
+            if (
+                isinstance(meta_doc, Mapping)
+                and isinstance(meta_doc.get("properties"), Mapping)
+                and "schema.name-mapping.default" in meta_doc["properties"]
+            ):
+                active_schema = next(
+                    (
+                        s for s in (meta_doc.get("schemas") or ())
+                        if isinstance(s, Mapping) and s.get("schema-id") == snap["schema_id"]
+                    ),
+                    None,
+                )
+                if active_schema is not None:
+                    nm_violations = validate_iceberg_name_mapping(
+                        meta_doc, active_schema, table_name=snap_table_name
+                    )
+                    if nm_violations:
+                        raise ValueError(nm_violations[0])
+
+        ml_uri = snap.get("manifest_list")
+        staged_ml = _find_staged_avro(ml_uri) if isinstance(ml_uri, str) else None
+        if staged_ml is not None:
+            ml_art_entry, ml_bytes = staged_ml
+            if sha256(ml_bytes).hexdigest() != ml_art_entry["sha256"]:
+                raise ValueError(f"Remote Iceberg manifest_list {ml_uri!r} failed SHA-256 verification")
+            ml_ocf = inspect_avro_ocf_header(ml_bytes)
+            ml_violations = validate_iceberg_manifest_list_avro_schema(
+                ml_ocf["schema"], table_name=snap_table_name
+            )
+            if ml_violations:
+                raise ValueError(ml_violations[0])
+            ml_snap_meta = ml_ocf["metadata"].get("snapshot-id")
+            if isinstance(ml_snap_meta, str) and ml_snap_meta != str(snap["snapshot_id"]):
+                raise ValueError(
+                    f"Remote Iceberg manifest_list {ml_uri!r} header snapshot-id {ml_snap_meta!r} "
+                    f"!= pinned snapshot_id {snap['snapshot_id']}"
+                )
+            ml_entries = decode_iceberg_manifest_list(ml_bytes)
+            if not ml_entries:
+                raise ValueError(f"Remote Iceberg manifest_list {ml_uri!r} contains no manifest entries")
+            for ml_rec in ml_entries:
+                man_uri = ml_rec["manifest_path"]
+                staged_man = _find_staged_avro(man_uri)
+                if staged_man is None:
+                    raise ValueError(
+                        f"Remote Iceberg manifest_list {ml_uri!r} references manifest_path {man_uri!r} "
+                        "not staged in catalog_artifacts"
+                    )
+                man_art_entry, man_bytes = staged_man
+                if sha256(man_bytes).hexdigest() != man_art_entry["sha256"]:
+                    raise ValueError(f"Remote Iceberg manifest {man_uri!r} failed SHA-256 verification")
+                if len(man_bytes) != ml_rec["manifest_length"]:
+                    raise ValueError(
+                        f"Remote Iceberg manifest {man_uri!r} byte length {len(man_bytes)} "
+                        f"!= manifest_list manifest_length {ml_rec['manifest_length']}"
+                    )
+                man_ocf = inspect_avro_ocf_header(man_bytes)
+                man_violations = validate_iceberg_manifest_avro_schema(
+                    man_ocf["schema"], table_name=snap_table_name
+                )
+                if man_violations:
+                    raise ValueError(man_violations[0])
+                df_entries = decode_iceberg_manifest_data_files(man_bytes)
+                if (
+                    ml_rec["existing_files_count"] == 0
+                    and ml_rec["deleted_files_count"] == 0
+                    and len(df_entries) != ml_rec["added_files_count"]
+                ):
+                    raise ValueError(
+                        f"Remote Iceberg manifest {man_uri!r} decoded {len(df_entries)} data file(s), "
+                        f"manifest_list declared added_files_count={ml_rec['added_files_count']}"
+                    )
+
         if isinstance(meta_loc, str):
             verified_iceberg_by_loc[meta_loc] = snap
         verified_iceberg_snapshots.append(dict(snap))
@@ -2291,6 +2462,12 @@ def synthesize_iceberg_v2_snapshot(
     remote_rel_key: str | None = None,
     include_bytes: bool = True,
     default_integer: str = "int",
+    include_name_mapping: bool = True,
+    properties_extra: Mapping[str, str] | None = None,
+    data_files: Sequence[IcebergDataFileSpec] | None = None,
+    manifest_url: str | None = None,
+    manifest_rel_key: str | None = None,
+    manifest_list_rel_key: str | None = None,
 ) -> IcebergTableSnapshotSpec:
     """Synthesize, validate, and optionally write an Apache Iceberg v2 table ``metadata.json`` snapshot."""
     next_id = [0]
@@ -2315,6 +2492,7 @@ def synthesize_iceberg_v2_snapshot(
             field_entry["doc"] = str(prop["description"])
         fields.append(field_entry)
 
+    real_partition_keys = [pkey for pkey in partition_keys if pkey in col_id_by_name]
     part_fields = [
         {
             "source-id": col_id_by_name[pkey],
@@ -2322,12 +2500,16 @@ def synthesize_iceberg_v2_snapshot(
             "name": pkey,
             "transform": "identity",
         }
-        for offset, pkey in enumerate(partition_keys)
-        if pkey in col_id_by_name
+        for offset, pkey in enumerate(real_partition_keys)
     ]
 
     clean_location = table_location.rstrip("/")
-    iceberg_doc = {
+    schema_doc = {
+        "type": "struct",
+        "schema-id": 0,
+        "fields": fields,
+    }
+    iceberg_doc: dict[str, Any] = {
         "format-version": 2,
         "table-uuid": table_uuid,
         "location": clean_location,
@@ -2335,13 +2517,7 @@ def synthesize_iceberg_v2_snapshot(
         "last-updated-ms": timestamp_ms,
         "last-column-id": next_id[0],
         "current-schema-id": 0,
-        "schemas": [
-            {
-                "type": "struct",
-                "schema-id": 0,
-                "fields": fields,
-            }
-        ],
+        "schemas": [schema_doc],
         "default-spec-id": 0,
         "partition-specs": [{"spec-id": 0, "fields": part_fields}],
         "last-partition-id": 999 + len(part_fields),
@@ -2360,6 +2536,67 @@ def synthesize_iceberg_v2_snapshot(
         ],
     }
 
+    table_props: dict[str, str] = {}
+    if properties_extra is not None:
+        _need(isinstance(properties_extra, Mapping), "Iceberg properties_extra must be a mapping")
+        for k, v in properties_extra.items():
+            _need(
+                isinstance(k, str) and isinstance(v, str),
+                f"Iceberg properties_extra must map str to str, got ({k!r}, {v!r})",
+            )
+            table_props[k] = v
+    if include_name_mapping:
+        table_props["schema.name-mapping.default"] = json_dumps(
+            build_iceberg_name_mapping(schema_doc),
+            sort_keys=True,
+        )
+    if table_props:
+        iceberg_doc["properties"] = table_props
+
+    avro_artifacts: tuple[IcebergAvroArtifact, ...] = ()
+    if data_files is not None:
+        _need(
+            isinstance(manifest_url, str) and bool(manifest_url.strip()),
+            "synthesize_iceberg_v2_snapshot requires manifest_url when data_files is provided",
+        )
+        _need(
+            isinstance(manifest_rel_key, str) and bool(manifest_rel_key.strip()),
+            "synthesize_iceberg_v2_snapshot requires manifest_rel_key when data_files is provided",
+        )
+        _need(
+            isinstance(manifest_list_rel_key, str) and bool(manifest_list_rel_key.strip()),
+            "synthesize_iceberg_v2_snapshot requires manifest_list_rel_key when data_files is provided",
+        )
+        _safe_rel_path(manifest_rel_key, allow_equals=False)
+        _safe_rel_path(manifest_list_rel_key, allow_equals=False)
+        manifest_bytes, manifest_list_bytes = build_iceberg_v2_manifest_and_list(
+            iceberg_schema=schema_doc,
+            snapshot_id=snapshot_id,
+            manifest_url=manifest_url,
+            data_files=data_files,
+            partition_spec=part_fields,
+            partition_spec_id=0,
+            sequence_number=1,
+        )
+        avro_artifacts = (
+            IcebergAvroArtifact(
+                table_name=table_name,
+                kind="manifest",
+                rel_key=manifest_rel_key,
+                url=manifest_url,
+                data=manifest_bytes,
+                sha256=sha256(manifest_bytes).hexdigest(),
+            ),
+            IcebergAvroArtifact(
+                table_name=table_name,
+                kind="manifest_list",
+                rel_key=manifest_list_rel_key,
+                url=manifest_list,
+                data=manifest_list_bytes,
+                sha256=sha256(manifest_list_bytes).hexdigest(),
+            ),
+        )
+
     raw_bytes = (json_dumps(iceberg_doc, sort_keys=True) + "\n").encode("utf-8")
     inspect_iceberg_table_metadata(raw_bytes)
     if metadata_out_path is not None:
@@ -2372,6 +2609,7 @@ def synthesize_iceberg_v2_snapshot(
         table_name=table_name,
         include_bytes=include_bytes,
         remote_rel_key=remote_rel_key,
+        avro_artifacts=avro_artifacts,
     )
 
 
@@ -4414,6 +4652,87 @@ def normalize_external_generation_descriptor(
     }
 
 
+def _iceberg_leaf_field_ids_for_physical_columns(
+    properties: Sequence[Mapping[str, Any]],
+    physical_top_names: set[str] | None,
+) -> tuple[int, ...]:
+    """Return Iceberg leaf field IDs matching physical Parquet columns while preserving full schema IDs."""
+    next_id = [0]
+    leaf_ids: list[int] = []
+
+    def _alloc_id() -> int:
+        next_id[0] += 1
+        return next_id[0]
+
+    def _visit_type(prop: Mapping[str, Any], current_id: int, include: bool) -> None:
+        logical = str(prop.get("logicalType") or "string").lower()
+        if logical == "object":
+            for sub in prop.get("properties") or ():
+                if not isinstance(sub, Mapping) or "name" not in sub:
+                    continue
+                sub_id = _alloc_id()
+                _visit_type(sub, sub_id, include)
+        elif logical == "array" and isinstance(prop.get("items"), Mapping):
+            elem_id = _alloc_id()
+            _visit_type(prop["items"], elem_id, include)
+        elif include:
+            leaf_ids.append(current_id)
+
+    for prop in properties:
+        fid = _alloc_id()
+        include = physical_top_names is None or str(prop.get("name")) in physical_top_names
+        _visit_type(prop, fid, include)
+    return tuple(leaf_ids)
+
+
+def _read_member_footer_stats_for_bundle(
+    table: ExternalTableSpec,
+    member: ExternalParquetObjectSpec,
+    properties: Sequence[Mapping[str, Any]],
+    *,
+    local_path: Path | None,
+    storage: Any | None,
+    strict_column_count: bool,
+) -> ParquetFooterStats | None:
+    """Zero-copy read of ParquetFooterStats for one external member when local_path or storage is available."""
+    if member.size is None or (local_path is None and storage is None):
+        return None
+    full_leaf_ids = iceberg_leaf_field_ids(properties)
+    if not table.partition_keys:
+        return read_parquet_footer_stats(
+            local_path=local_path,
+            storage=storage,
+            remote_key=member.remote_key,
+            expected_size=member.size,
+            leaf_field_ids=full_leaf_ids,
+            strict_column_count=strict_column_count,
+        )
+    # Partitioned tables may either keep partition columns inside Parquet (hive_partitioning=false)
+    # or omit Hive partition columns from the physical Parquet schema.
+    import pyarrow.parquet as pq
+
+    if local_path is not None and local_path.is_file():
+        pf = pq.ParquetFile(local_path)
+    else:
+        reader = _ObjectStorageRangeFile(storage, member.remote_key, expected_size=member.size)
+        pf = pq.ParquetFile(reader)
+    physical_top = set(pf.schema_arrow.names)
+    declared_top = {str(p["name"]) for p in properties if isinstance(p, Mapping) and "name" in p}
+    omitted = declared_top - physical_top
+    if omitted and omitted <= set(table.partition_keys):
+        eff_leaf_ids = _iceberg_leaf_field_ids_for_physical_columns(properties, physical_top)
+    else:
+        eff_leaf_ids = full_leaf_ids
+    return read_parquet_footer_stats(
+        local_path=local_path,
+        storage=storage,
+        remote_key=member.remote_key,
+        expected_size=member.size,
+        leaf_field_ids=eff_leaf_ids,
+        strict_column_count=strict_column_count,
+    )
+
+
 def _default_iceberg_snapshot_for_table(
     table: ExternalTableSpec,
     schema_obj: Mapping[str, Any],
@@ -4423,17 +4742,24 @@ def _default_iceberg_snapshot_for_table(
     seed_release_key: str,
     timestamp_ms: int,
     audience: str,
+    emit_avro_manifests: bool = False,
+    resolved_member_urls: Mapping[tuple[str, str], str] | None = None,
+    footer_stats_by_member: Mapping[tuple[str, str], ParquetFooterStats] | None = None,
 ) -> IcebergTableSnapshotSpec:
     public_base = (destination.properties.get("public_base_url") or "").rstrip("/")
     use_https_uris = bool(public_base) and (audience == "public" or public_base.startswith(("http://", "https://")))
     rel_meta_key = f"iceberg/{table.table_name}/metadata/{seed_release_key[:16]}.metadata.json"
+    rel_manifest_key = f"iceberg/{table.table_name}/metadata/manifest-{seed_release_key[:16]}.avro"
+    rel_list_key = f"iceberg/{table.table_name}/metadata/snap-{seed_release_key[:16]}.avro"
     if use_https_uris:
         table_loc = f"{public_base}/{destination.release_prefix}/{seed_release_key}/iceberg/{table.table_name}"
         meta_loc = f"{public_base}/{destination.release_prefix}/{seed_release_key}/{rel_meta_key}"
+        manifest_loc = f"{table_loc}/metadata/manifest-{seed_release_key[:16]}.avro"
         manifest_list = f"{table_loc}/metadata/snap-{seed_release_key[:16]}.avro"
     else:
         table_loc = f"{destination.owned_prefix.rstrip('/')}/{destination.release_prefix}/{seed_release_key}/iceberg/{table.table_name}"
         meta_loc = f"{destination.owned_prefix.rstrip('/')}/{destination.release_prefix}/{seed_release_key}/{rel_meta_key}"
+        manifest_loc = f"{table_loc}/metadata/manifest-{seed_release_key[:16]}.avro"
         manifest_list = f"{table_loc}/metadata/snap-{seed_release_key[:16]}.avro"
 
     table_uuid = str(uuid5(NAMESPACE_URL, f"{catalog_id}:{table.table_name}"))
@@ -4461,7 +4787,33 @@ def _default_iceberg_snapshot_for_table(
     snapshot_id = int.from_bytes(sha256(_canonical_json_bytes(snapshot_seed)).digest()[:8], "big") & ((1 << 63) - 1)
     if snapshot_id == 0:
         snapshot_id = 1
-    return synthesize_iceberg_v2_snapshot(
+
+    data_files_arg: tuple[IcebergDataFileSpec, ...] | None = None
+    if emit_avro_manifests:
+        df_list: list[IcebergDataFileSpec] = []
+        for m in table.members:
+            _need(
+                m.size is not None and m.rows is not None,
+                f"emit_avro_manifests requires concrete size and rows on {table.table_name!r} member {m.remote_key!r}",
+            )
+            m_url = (resolved_member_urls or {}).get((table.table_name, m.remote_key)) or m.url
+            if not m_url:
+                if use_https_uris:
+                    m_url = f"{public_base}/{m.remote_key.lstrip('/')}"
+                else:
+                    m_url = f"{destination.owned_prefix.rstrip('/')}/{m.remote_key.lstrip('/')}"
+            df_list.append(
+                IcebergDataFileSpec(
+                    file_path=m_url,
+                    file_size_in_bytes=m.size,
+                    record_count=m.rows,
+                    partition_values=m.partition_values,
+                    footer_stats=(footer_stats_by_member or {}).get((table.table_name, m.remote_key)),
+                )
+            )
+        data_files_arg = tuple(df_list)
+
+    snap = synthesize_iceberg_v2_snapshot(
         table_name=table.table_name,
         properties=schema_obj.get("properties") or (),
         table_location=table_loc,
@@ -4480,7 +4832,39 @@ def _default_iceberg_snapshot_for_table(
         remote_rel_key=rel_meta_key,
         include_bytes=True,
         default_integer=table.default_integer,
+        include_name_mapping=True,
+        data_files=data_files_arg,
+        manifest_url=manifest_loc if emit_avro_manifests else None,
+        manifest_rel_key=rel_manifest_key if emit_avro_manifests else None,
+        manifest_list_rel_key=rel_list_key if emit_avro_manifests else None,
     )
+    if snap.avro_artifacts:
+        prefix = f"{destination.release_prefix}/{seed_release_key}"
+        bound_arts = tuple(
+            IcebergAvroArtifact(
+                table_name=art.table_name,
+                kind=art.kind,
+                rel_key=art.rel_key,
+                url=art.url,
+                data=art.data,
+                sha256=art.sha256,
+                remote_key=f"{prefix}/{art.rel_key}",
+            )
+            for art in snap.avro_artifacts
+        )
+        snap = IcebergTableSnapshotSpec(
+            metadata_location=snap.metadata_location,
+            metadata_sha256=snap.metadata_sha256,
+            snapshot_id=snap.snapshot_id,
+            schema_id=snap.schema_id,
+            manifest_list=snap.manifest_list,
+            table_name=snap.table_name,
+            table_uuid=snap.table_uuid,
+            metadata_bytes=snap.metadata_bytes,
+            remote_rel_key=snap.remote_rel_key,
+            avro_artifacts=bound_arts,
+        )
+    return snap
 
 
 def build_external_generation_bundle(
@@ -4518,6 +4902,7 @@ def build_external_generation_bundle(
     normalize_arrow_encodings: bool = False,
     check_column_order: bool = True,
     synthesize_iceberg: bool = True,
+    emit_iceberg_avro: bool = False,
     storage: Any | None = None,
     local_parquet_paths: Mapping[str, Path | str] | None = None,
     base_url: str | None = None,
@@ -5050,6 +5435,7 @@ def build_external_generation_bundle(
         "source_release_id": parsed_desc.get("source_release_id"),
         "disclosure_policy_sha256": policy_digest,
         "synthesize_iceberg": synthesize_iceberg,
+        **({"emit_iceberg_avro": True} if emit_iceberg_avro else {}),
         "owned_prefix": destination.owned_prefix,
         "release_prefix": destination.release_prefix,
         "pointer_key": destination.pointer_key,
@@ -5077,6 +5463,26 @@ def build_external_generation_bundle(
     eff_operation = operation or f"external-{seed_hex[:16]}"
     ts_ms = int(datetime.fromisoformat(eff_observed_at.replace("Z", "+00:00")).timestamp() * 1000)
 
+    footer_stats_by_member: dict[tuple[str, str], ParquetFooterStats] = {}
+    if emit_iceberg_avro and synthesize_iceberg:
+        for t in resolved_tables:
+            if t.iceberg_snapshot is not None:
+                continue
+            schema_obj, _ = schema_objs[t.table_name]
+            props = schema_obj.get("properties") or ()
+            for m in t.members:
+                lpath = Path(local_paths[m.remote_key]) if m.remote_key in local_paths else None
+                fstats = _read_member_footer_stats_for_bundle(
+                    t,
+                    m,
+                    props,
+                    local_path=lpath,
+                    storage=storage,
+                    strict_column_count=verify_schema_parity,
+                )
+                if fstats is not None:
+                    footer_stats_by_member[(t.table_name, m.remote_key)] = fstats
+
     iceberg_specs: list[IcebergTableSnapshotSpec] = []
     iceberg_by_table: dict[str, IcebergTableSnapshotSpec] = {}
     for t in resolved_tables:
@@ -5093,6 +5499,7 @@ def build_external_generation_bundle(
                     table_uuid=snap.table_uuid,
                     metadata_bytes=snap.metadata_bytes,
                     remote_rel_key=snap.remote_rel_key,
+                    avro_artifacts=snap.avro_artifacts,
                 )
             iceberg_specs.append(snap)
             iceberg_by_table[t.table_name] = snap
@@ -5106,6 +5513,9 @@ def build_external_generation_bundle(
                 seed_release_key=seed_hex,
                 timestamp_ms=ts_ms,
                 audience=audience,
+                emit_avro_manifests=emit_iceberg_avro,
+                resolved_member_urls=resolved_member_urls,
+                footer_stats_by_member=footer_stats_by_member,
             )
             iceberg_specs.append(snap)
             iceberg_by_table[t.table_name] = snap
@@ -5821,6 +6231,10 @@ def build_external_generation_bundle(
                 snap_path = bdir / snap.remote_rel_key
                 snap_path.parent.mkdir(parents=True, exist_ok=True)
                 snap_path.write_bytes(snap.metadata_bytes)
+            for art in snap.avro_artifacts:
+                art_path = bdir / art.rel_key
+                art_path.parent.mkdir(parents=True, exist_ok=True)
+                art_path.write_bytes(art.data)
 
     return ExternalGenerationBundle(
         release_id=plan.release_id,

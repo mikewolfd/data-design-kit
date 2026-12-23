@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "data-design-kit"
-version = "0.3.4"
+version = "0.3.5"
 description = "Data Design Kit: offline checks, evidence-bound catalogs, and explicitly selected integrations"
 readme = "README.md"
 license = "Apache-2.0"
