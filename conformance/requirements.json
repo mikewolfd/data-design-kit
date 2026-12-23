@@ -192,6 +192,12 @@
     "owner": "WP-06"
   },
   {
+    "id": "DDK-IMPACT-005",
+    "title": "Table comparison",
+    "specification": "docs/specification.md#DDK-IMPACT-005",
+    "owner": "WP-06"
+  },
+  {
     "id": "DDK-LOCK-001",
     "title": "Byte inventory",
     "specification": "docs/specification.md#DDK-LOCK-001",
