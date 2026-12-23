@@ -490,5 +490,11 @@
     "title": "Cross-stack catalog federation",
     "specification": "docs/specification.md#DDK-CATALOG-015",
     "owner": "WP-13"
+  },
+  {
+    "id": "DDK-CATALOG-016",
+    "title": "Runs from contracts",
+    "specification": "docs/specification.md#DDK-CATALOG-016",
+    "owner": "WP-15"
   }
 ]

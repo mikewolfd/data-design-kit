@@ -1012,7 +1012,7 @@ def evaluate_job_quality_queries(
                     **identity,
                     "status": "failed",
                     "record": record,
-                    "reason": f"Zero-counter SQL rule {rule['id']!r} observed {value} violation(s) (expected {must_be}).",
+                    "reason": f"{ds_alias}: Zero-counter SQL rule {rule['id']!r} observed {value} violation(s) (expected {must_be}).",
                 })
             obligations.append(identity)
 

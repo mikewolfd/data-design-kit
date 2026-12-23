@@ -96,6 +96,7 @@ cargo build --locked --release --features remote,substrait --bin docspec
 | Where | How the executable is chosen |
 | --- | --- |
 | `ddk managed`, `ddk mcp` | `--docspec PATH`, which also requires `--limits FILE` |
+| `ddk run` | `--docspec PATH` and `--limits FILE`, both required |
 | `ddk catalog` | `--docspec PATH`, with limits from `--docspec-limits` or `--limits` |
 | `ddk managed observe` | `--docspec PATH`, or `docspec` on `PATH` |
 | Viewer | `docspecBinary` in the owner file, then `DDK_VIEWER_DOCSPEC_BINARY`, `DDK_DOCSPEC_BIN`, `DDK_DOCSPEC_BINARY`, the local `.cache/docspec-runtime/`, then `PATH` |

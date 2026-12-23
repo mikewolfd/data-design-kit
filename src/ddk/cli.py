@@ -96,6 +96,19 @@ def _parser():
     review.add_argument("--format", choices=("json", "human"), default="human")
     review.set_defaults(severity=(), output=None)
 
+    run = commands.add_parser("run", help="Build a project's tables from their contracts with DocSpec, and catalog the result")
+    run.add_argument("project")
+    run.add_argument("table", nargs="*", help="Build only these tables and the ones they read")
+    run.add_argument("--output", required=True, help="Folder for the data, the run's evidence and the catalog")
+    run.add_argument("--docspec", required=True, help="Path to the DocSpec program")
+    run.add_argument("--limits", required=True, help="DocSpec limits, as a JSON file")
+    run.add_argument("--refresh", action="store_true", help="Tell the project's reader to download its files again")
+    run.add_argument("--timeout", type=float, default=3600, help="Seconds allowed for the reader, and again for DocSpec")
+    run.add_argument("--export", action="append", default=[])
+    run.add_argument("--permit-root", action="append", default=[])
+    run.add_argument("--format", choices=("json", "human"), default="human")
+    run.set_defaults(severity=())
+
     describe = commands.add_parser("describe", help="Draft a publish-external descriptor from public Parquet files")
     describe.add_argument("url", nargs="+", help="Public https address of a Parquet file")
     describe.add_argument("-o", "--output", required=True, help="New JSON file for the draft")
@@ -281,6 +294,11 @@ def _named_directories(arguments, option):
 
 
 def _execute(args):
+    if args.command == "run":
+        from .contract_run import run_project
+        return run_project(args.project, args.output, docspec=args.docspec, limits=read_json(args.limits).value,
+                           tables=args.table, refresh=args.refresh, timeout=args.timeout, exports=args.export,
+                           permitted_roots=args.permit_root)
     shared = {"required_groups": args.require, "permitted_roots": args.permit_root}
     if args.command == "impact":
         return impact_projects(args.base, args.candidate, non_weakening=args.non_weakening, selection=args.select,
@@ -417,6 +435,12 @@ def _render_human(report, severities):
         print(f"  Wrote {draft['output']}. Replace each text that starts with FILL IN:")
         for item in draft["fillIn"]:
             print(f"  {item['pointer'].rsplit('/', 1)[-1]}: {item['text']}")
+    if run := report.get("metadata", {}).get("run"):
+        for name, table in run["tables"].items():
+            read = f" from {sum(table['read'].values()):,} read" if table["read"] else ""
+            missed = "".join(f", {count:,} with no match in {join}" for join, count in table["unmatched"].items())
+            print(f"  {name}: {table['rows']:,} rows{read}{missed}, {table['rules']} rules checked")
+        print(f"  {'Tables' if report['decision'] == 'passed' else 'Tables that did not pass'}: {run['data']}")
     for item in report["checks"]:
         visible = [record for record in item["diagnostics"]
                    if not severities or record["severity"] in severities]
