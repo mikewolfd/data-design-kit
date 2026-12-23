@@ -30,29 +30,23 @@ export const joinSteps: JoinStep[] = [
     },
   },
   {
-    title: 'List your columns and their types',
-    says: 'Run this on a copy of the file on your computer. You will need the names and types in the next step.',
+    title: 'Describe your file',
+    says: 'Use your file’s address here. DDK reads its column names and types and writes permits.json. It copies no rows.',
     code: {
-      text: `python -c "import pyarrow.parquet as pq; print(pq.read_schema('permits.parquet'))"`,
-      label: 'Command that lists columns',
+      text: 'ddk describe https://data.example.org/permits.parquet --output permits.json',
+      label: 'Command that describes a file',
       copy: 'Copy the command',
     },
   },
   {
-    title: 'Describe your file',
-    says: 'Save this as permits.json, then change it to match your file. The city in it is made up.',
-    code: { text: example.trim(), label: 'Example description file', copy: 'Copy the file' },
+    title: 'Add what only you know',
+    says: 'Open permits.json and replace each text that starts with FILL IN. This is a finished example. The city in it is made up.',
+    code: { text: example.trim(), label: 'Finished example', copy: 'Copy the example' },
     change: [
-      ['url', 'Where your Parquet file is. remote_key is the last part of that address'],
-      ['public_base_url', 'A folder on your site for the finished description. It can be new'],
       ['businessName', 'The name people will see'],
       ['description', 'What it covers, and what it leaves out'],
       ['dataGranularityDescription', 'What one row is'],
-      [
-        'properties',
-        'Every column, in the same order as the file. logicalType is string, integer, number, boolean, date or timestamp. physicalType is the type step 2 printed',
-      ],
-      ['owned_prefix', 'Leave this as it is, unless you publish to S3 storage'],
+      ['public_base_url', 'A folder on your site for the finished description. It can be new'],
     ],
   },
   {
