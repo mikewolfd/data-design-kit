@@ -6,7 +6,7 @@ import { answer, first, months, type Choices, type QuestionId } from '../../styl
 import { billIn } from '../../style-guide/src/data/bills';
 import { compare, mentioned } from '../../style-guide/src/data/changes';
 import { branches, reach, trail } from '../../style-guide/src/data/graph';
-import { mapOf, nameGroups } from '../../style-guide/src/data/map';
+import { drawMap, mapOf, nameGroups } from '../../style-guide/src/data/map';
 import { palettes } from '../../style-guide/src/data/palettes';
 import { search } from '../../style-guide/src/data/search';
 import { heard, senators, voteId } from '../../style-guide/src/data/senate';
@@ -67,8 +67,27 @@ test('a dataset map takes turns between shared things and counts what it leaves 
   assert.deepEqual(map.near.map((item) => item.id), ['positions', 'bills']);
   assert.deepEqual(map.far, [{ id: 'laws', through: 1 }, { id: 'notes', through: 1 }]);
   assert.equal(map.farMore, 2);
+  assert.equal(map.farMoreFrom, 1);
   assert.equal(mapOf(many, 'bills', 2).nearMore, 3);
   assert.deepEqual(mapOf(many, 'weather'), { near: [], nearMore: 0, far: [], farMore: 0 });
+});
+
+test('a dataset map draws a line only where one dataset leads to another', () => {
+  const linked = [['here', 'a'], ['here', 'b'], ['a', 'far1'], ['b', 'far2'], ['a', 'far3'], ['b', 'far4']]
+    .map(([from, to]) => ({ from: from!, to: to!, fromColumns: ['id'], toColumns: ['id'] }));
+  /* What is left out lies beyond both, so no single line may claim it. */
+  const map = mapOf(linked, 'here', 4, 2);
+  assert.equal(map.farMore, 2);
+  assert.equal('farMoreFrom' in map, false);
+  const drawn = drawMap([
+    { kind: 'from', head: 'Built from', items: [] },
+    { kind: 'here', head: 'This dataset', items: [{ title: 'here' }] },
+    { kind: 'near', head: 'Near', items: [{ title: 'a' }, { title: 'b' }] },
+    { kind: 'far', head: 'Far', items: [{ title: 'far1', from: 0 }, { title: '2 more', more: true, from: map.farMoreFrom }] },
+  ]);
+  assert.deepEqual(drawn.columns.map((column) => column.kind), ['here', 'near', 'far']);
+  assert.equal(drawn.lines.length, 3);
+  assert.deepEqual(drawn.columns[1]!.items.map((item) => item.leads), [true, false]);
 });
 
 test('column names are only drawn when groups cover at least half of a wide table', () => {

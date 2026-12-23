@@ -46,7 +46,7 @@ Set `CHROMIUM_PATH` to test with a browser that is already installed.
 2. One color draws the data and the links. A second appears only against it, and position always says the same thing.
 3. Lines carry meaning. Thin divides, medium begins, thick connects, dotted stops.
 4. “No matches” appears only when every catalog answered. Otherwise the page says it could not finish, names who was silent and offers to ask again.
-5. Draw only links that a publisher has stated. Say when nobody has measured how many rows match.
+5. Draw only links that a publisher has stated. Say when nobody has measured how many rows match. A line runs from one named thing to another and stops there. “3 more” gets a line only when a single dataset leads to all of them.
 6. Warn only when it could change someone's decision.
 7. There is no tools menu. Each tool sits where its question comes up, and a dataset's bar lists only the places that dataset has.
 8. Answer first, method under it. The SQL shown must be the SQL that gives the answer.
