@@ -1,13 +1,15 @@
 import type { APIRoute } from 'astro';
 import { madeShort } from '../../../style-guide/src/data/made';
 import { search } from '../../../style-guide/src/data/search';
-import type { ReadRequest, ReadResult } from '../../domain/types';
+import type { QueryResult, ReadRequest, ReadResult } from '../../domain/types';
 import {
   catalogText,
   datasetText,
   rowHitsOnPage,
   searchText,
+  sqlRowsOnPage,
   startText,
+  workedText,
   type Asked,
   type RowsRead,
 } from '../../lib/screens/assistant';
@@ -22,6 +24,7 @@ import { rowsMentioning, until } from '../../server/cross-catalog';
 import { withApi } from '../../server/http';
 import { datasetPage } from '../../server/page';
 import type { CatalogServicePort } from '../../server/ports';
+import { inferSqlDatasetBindings } from '../../server/read-binding';
 import { compactById, loadAtlas } from '../../server/screens';
 import { boundedText, fail } from '../../server/shared';
 import { configuredViewerTheme } from '../../server/theme';
@@ -121,6 +124,28 @@ async function lookUp(
   return (await rowsOf(service, view, { ...view.read, filters }, late, asked.column)).read;
 }
 
+/** Runs SQL over the datasets of one catalog that it names. */
+async function workOut(service: CatalogServicePort, catalogId: string, sql: string) {
+  const snapshot = await service.snapshot(catalogId);
+  const bindings = inferSqlDatasetBindings(snapshot, sql);
+  if (!Object.keys(bindings).length)
+    fail(
+      'invalid_binding',
+      'Name a dataset of this catalog after FROM, by the name in its address and in double quotes.',
+    );
+  const { catalogSha256 } = snapshot.identity;
+  const result = (await service.sql({
+    catalogId,
+    catalogSha256,
+    bindings,
+    sql,
+    limit: sqlRowsOnPage,
+  })) as QueryResult;
+  if (result.status !== 'ok') fail('not_open', result.reason ?? 'This can’t be worked out.', 422);
+  const { rows, columns, hasMore } = result;
+  return { sql, rows, columns, more: hasMore === true };
+}
+
 /** The site as plain text, for assistants that can open a link but not run a page's scripts or call an API. */
 export const GET: APIRoute = ({ url, request, locals }) =>
   withApi(async () => {
@@ -128,6 +153,13 @@ export const GET: APIRoute = ({ url, request, locals }) =>
     const catalog = get('catalog');
     const query = get('q');
     const container = await resolveRequestContainer(locals);
+    const sql = get('sql');
+    if (sql) {
+      if (!catalog) fail('invalid_request', 'Add catalog to say which catalog the SQL reads.');
+      boundedText(sql, 'sql');
+      const worked = await workOut(container.catalogService, catalog, sql);
+      return plain(workedText(url.origin, catalog, worked));
+    }
     if (catalog && get('dataset')) {
       const page = await datasetPage(locals, url);
       if ('status' in page)
@@ -161,8 +193,10 @@ export const GET: APIRoute = ({ url, request, locals }) =>
               return text && text.length <= 40 ? [{ column: name, value: text }] : [];
             })
           : [];
+      const { capabilities } = await service.snapshot(view.place.catalog);
       return plain(
         datasetText(url.origin, view, {
+          sql: capabilities.sql === true || capabilities.assistantSql === true,
           own: await compactById(container, view.place.catalog),
           ...(read ? { read } : {}),
           ...(asked ? { asked } : {}),

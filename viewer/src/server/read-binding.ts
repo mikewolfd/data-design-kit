@@ -233,3 +233,36 @@ export function resolveCatalogDatasetBinding(
   };
 }
 
+/** The datasets of one catalog that SQL names after FROM or JOIN, each at the version it is read at. */
+export function inferSqlDatasetBindings(
+  snapshot: CatalogSnapshot,
+  sql: string,
+  defaultReleaseId?: string,
+): Record<string, ExactBinding> {
+  const stripped = sql
+    .replace(/'(?:''|[^'])*'/g, "''")
+    .replace(/--[^\n]*/g, ' ')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ');
+  const cteNames = new Set<string>();
+  const cteRegex = /\b(?:WITH(?:\s+RECURSIVE)?|,)\s*(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*))\s+AS\s*\(/gi;
+  let match: RegExpExecArray | null;
+  while ((match = cteRegex.exec(stripped)) !== null) {
+    cteNames.add((match[1] ?? match[2]!).toLowerCase());
+  }
+  const out: Record<string, ExactBinding> = {};
+  const tableRegex = /\b(?:FROM|JOIN)\s+(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_/-]*))/gi;
+  while ((match = tableRegex.exec(stripped)) !== null) {
+    const rawIdent = (match[1] ?? match[2]!).trim();
+    if (!rawIdent || cteNames.has(rawIdent.toLowerCase())) continue;
+    const ds = findDatasetByAliasOrId(snapshot, rawIdent);
+    if (!ds) continue;
+    const key = /^[A-Za-z_][A-Za-z0-9_-]*$/.test(rawIdent) ? rawIdent : ds.alias;
+    if (!out[key]) {
+      out[key] = resolveCatalogDatasetBinding(snapshot, {
+        datasetRef: ds.id,
+        releaseId: defaultReleaseId,
+      });
+    }
+  }
+  return out;
+}

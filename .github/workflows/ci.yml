@@ -141,6 +141,33 @@ jobs:
       - name: Build Node standalone bundle
         run: npm --prefix viewer run build:node
 
+  query-server:
+    name: Query Server Limits & Image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            viewer/package-lock.json
+            viewer/query-server/package-lock.json
+      - run: npm --prefix viewer ci
+      - run: npm --prefix viewer/query-server ci
+      - run: npm --prefix viewer/query-server run check
+      - run: npm --prefix viewer/query-server test
+      - name: Build the image, then ask it one question about a file on the web
+        run: |
+          set -euo pipefail
+          docker build -t ddk-query-server -f viewer/query-server/Dockerfile viewer
+          docker run -d --rm --memory 4g --cpus 0.5 -p 8080:8080 --name query ddk-query-server
+          curl -sf --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:8080/
+          curl -s http://127.0.0.1:8080/ --json '{"tables":[{"name":"region","urls":["https://shell.duckdb.org/data/tpch/0_01/parquet/region.parquet"]}],"sql":"SELECT count(*) AS n FROM region","limit":1}' | tee answer.json
+          docker logs query
+          jq -e '.rows[0].n == 5' answer.json
+
   browser:
     name: Viewer Playwright Accessibility & UI Suite
     needs: [docspec]

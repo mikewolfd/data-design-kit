@@ -473,6 +473,8 @@ export type CatalogSnapshot = CatalogSummary & {
     sql?: boolean;
     /** The reader's browser may work answers out from the publisher's files, where this server can't. */
     inBrowser?: boolean;
+    /** A small query server answers assistants. Pages for people use the reader's browser instead. */
+    assistantSql?: boolean;
     evidence?: boolean;
     search?: boolean;
     rowAction?: boolean;

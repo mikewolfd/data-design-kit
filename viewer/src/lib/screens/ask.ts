@@ -54,7 +54,7 @@ export type Question = {
 };
 
 const kinds = ['string', 'integer', 'number', 'boolean'] as const;
-const written = (value: unknown): string =>
+export const writtenValue = (value: unknown): string =>
   typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean'
     ? String(value)
     : typeof objectOf(value).$number === 'string'
@@ -70,13 +70,13 @@ function blanksOf(recipe: CatalogRecipe, given: Record<string, string>): Blank[]
     const type = kinds.find((kind) => kind === (field.type ?? 'string'));
     if (!type) return undefined;
     const examples = Array.isArray(field.examples) ? field.examples : [];
-    const options = Array.isArray(field.enum) ? field.enum.map(written) : undefined;
+    const options = Array.isArray(field.enum) ? field.enum.map(writtenValue) : undefined;
     return {
       name,
       label: typeof field.title === 'string' ? field.title : columnWords(name),
       type,
       ...(typeof field.description === 'string' ? { says: field.description } : {}),
-      start: given[name] ?? (written(field.default ?? examples[0]) || options?.[0] || ''),
+      start: given[name] ?? (writtenValue(field.default ?? examples[0]) || options?.[0] || ''),
       ...(options?.length ? { options } : {}),
       required: required.includes(name),
     };

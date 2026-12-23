@@ -88,7 +88,7 @@ Older configurations may still have a `localSql` object from the retired Python 
 
 ## Answers worked out in the reader's browser
 
-Where the server can't run a query, `/ask` can work it out in the reader's own browser with [DuckDB](https://duckdb.org/docs/current/clients/wasm/overview.html). This is always the case on Cloudflare. On the Node server it applies when the owner has a reader and no SQL. The snapshot says so with `capabilities.inBrowser`. The server only says where the files are, and `/api/sql`, `/api/query` and the MCP tools still refuse.
+Where the server can't run a query, `/ask` can work it out in the reader's own browser with [DuckDB](https://duckdb.org/docs/current/clients/wasm/overview.html). This is always the case on Cloudflare. On the Node server it applies when the owner has a reader and no SQL. The snapshot says so with `capabilities.inBrowser`. The server only says where the files are, and `/api/sql`, `/api/query` and the MCP tools still refuse, unless the site has the query server described next.
 
 A question can run this way when every table it reads is one or more whole Parquet files at `https` addresses, 250 at most. The host must let other sites read its files and accept range requests. If it doesn't, the reader sees that the answer didn't arrive.
 
@@ -98,6 +98,29 @@ A question can run this way when every table it reads is one or more whole Parqu
 - **Columns the catalog hides are left out** of the tables, and so are groups with hidden parts. This isn't access control: the files are public, so anyone can open them directly.
 
 Tables split into many files are slow, because each file takes several requests. Counting 27 million comments in 181 files took longer than the limit.
+
+## The query server for AI assistants
+
+An assistant has no browser to work answers out in, so a small server does it: [`query-server/`](../query-server), a Cloudflare Container with DuckDB. A site has it when its Worker has a `QUERY_SERVER` service binding. The snapshot then says `capabilities.assistantSql`, and these answer: MCP `catalog_query`, `/api/sql`, `/api/query`, and `GET /api/ai?catalog=…&sql=…` for assistants that can only open links. Pages for people still use the reader's browser.
+
+- **The cost is capped by the number of machines, which is one.** It has half a processor and 4 GiB, and sleeps two minutes after the last question. If it never slept it would cost about $59 a month, $5 plan included, at the prices read on December 23, 2026. Raising `max_instances` or `instance_type` raises that.
+- **It has no public address.** The site's Worker checks the catalog, the versions and the columns, then sends it the files' addresses and the SQL. It holds no keys.
+- **Each question gets a process of its own**, one at a time, for 25 seconds and 2.5 GiB at most. Up to five may be in line, and later ones are told to try again. An answer is 100 rows and 480 KB at most.
+- **The same SQL rules apply** as in the browser: one prepared question, the named files, the columns the catalog shows. `explain` and `columnsByBinding` are refused.
+
+To run it, deploy the server first, from `query-server/`. This needs Docker, and a Cloudflare token that may edit Workers and Containers. Name the settings file, because Wrangler otherwise finds the viewer's build settings:
+
+```sh
+npx wrangler deploy --config wrangler.jsonc
+```
+
+Then add the binding to the viewer's Worker and deploy that:
+
+```json
+"services": [{ "binding": "QUERY_SERVER", "service": "ddk-query-server" }]
+```
+
+Remove the binding to turn it off.
 
 ## Work and retention limits
 

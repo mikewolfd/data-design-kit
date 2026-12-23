@@ -153,6 +153,8 @@ export function createPlatformContainer(
       searchEngine.isConfigured(),
       options.fetchImpl,
       isLiveCloudflareEdge ? 30_000 : 0,
+      undefined,
+      env.QUERY_SERVER,
     );
 
   return {
@@ -178,6 +180,7 @@ function cloudflareCacheKey(env: CloudflareWorkerEnv): string {
     typeof env.DDK_R2_PUBLIC_URL === 'string' ? env.DDK_R2_PUBLIC_URL : '',
     typeof env.DDK_SERENEDB_URL === 'string' ? env.DDK_SERENEDB_URL : (typeof env.SERENEDB_URL === 'string' ? env.SERENEDB_URL : ''),
     typeof env.DDK_VIEWER_AUDIENCE === 'string' ? env.DDK_VIEWER_AUDIENCE : '',
+    env.QUERY_SERVER ? 'query-server' : '',
     typeof env.DO_DROPLET_ID === 'string' ? env.DO_DROPLET_ID : '',
     typeof env.DO_DROPLET_TAG === 'string' ? env.DO_DROPLET_TAG : '',
   ].join('|');
