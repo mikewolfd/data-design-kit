@@ -45,7 +45,7 @@ Each entry pins an `id`, a catalog `directory` and its `lockSha256`. Add `permit
 | `DDK_VIEWER_AUDIENCE` | `public` by default. `local` also permits internal catalogs; use it only on a private machine |
 | `DDK_VIEWER_APPLICATIONS` | Comma-separated catalogs to show: IDs from your owner file, or the bundled `spicy-regs`, `congress`, `hard-cases`, `commerce-native` and `congress-authored` |
 | `DDK_VIEWER_INCLUDE_EXAMPLES` | `0` hides the two synthetic catalogs |
-| `DDK_VIEWER_THEME_CONFIG`, `DDK_VIEWER_THEME_JSON` | [Branding and layout](docs/themes.md), from a file on Node or inline JSON on either platform |
+| `DDK_VIEWER_THEME_CONFIG`, `DDK_VIEWER_THEME_JSON` | [Branding and colors](docs/themes.md), from a file on Node or inline JSON on either platform |
 | `DDK_VIEWER_DOCSPEC_BINARY` | Default DocSpec executable. `DDK_DOCSPEC_BIN` and `DDK_DOCSPEC_BINARY` are also read |
 | `DDK_SERENEDB_URL` | Full-text search service. Without it, record search is not configured |
 | `DDK_CATALOG_REGISTRATIONS` | Catalog list for the Cloudflare build |
@@ -54,7 +54,7 @@ The bundled `spicy-regs` and `congress` entries are captured metadata from Novem
 
 ## What you can do
 
-Nine pages are for everyone: the front page, search (`/find`), a dataset (`/dataset`), its rows (`/table`), questions and their answers (`/ask`), one row and what it leads to (`/follow`), what a dataset connects to (`/connections`), how it changed (`/changes`) and where it came from (`/sources`). Every word and picture on them comes from the catalog or from rows it can open. The older expert tools are still at `/workbench`, `/datamap` and `/ontology`. Links made before these pages existed, such as `/?catalog=…&tab=Data`, still open the right one.
+Nine pages are for everyone: the front page, search (`/find`), a dataset (`/dataset`), its rows (`/table`), questions and their answers (`/ask`), one row and what it leads to (`/follow`), what a dataset connects to (`/connections`), how it changed (`/changes`) and where it came from (`/sources`). Every word and picture on them comes from the catalog or from rows it can open. Links made before these pages existed, such as `/?catalog=…&tab=Data`, `/workbench`, `/datamap` and `/ontology`, open the page that took their place.
 
 - **Find data.** Search titles, descriptions and identifiers, browse collections and fields, and filter to datasets with records you can open.
 - **Read records.** Pick an exact version, page and filter its rows, look one value up across the whole table, inspect nested values and export a page with its request.
@@ -70,10 +70,10 @@ The [style guide](docs/style-guide.md) sets the type, colors, spacing and wordin
 
 ## Follow a record in either direction
 
-In **Data**, select a record number and expand **Related records**. Choose a
-link to read matches inline. **Reverse** finds records that refer to the
-current row. Use the back button in the inspector to return to your starting
-record. Shared concepts alone do not create record links.
+On `/table`, open a row and choose where it leads. `/follow` lists every stated
+link from that row in both directions, and the rows at the other end. Each row
+you follow joins a trail in the address, so you can go back to any of them or
+share it. Shared concepts alone do not create record links.
 
 DDK uses the original equality declaration and the ordered keys and conditions
 on both endpoints. Cross-catalog links require a registered peer with the
@@ -83,8 +83,8 @@ Links with unavailable data, ambiguous versions or unsupported key paths may
 be absent. A working link can still have no matches for a given key.
 
 The [SpicyGov federation](../deploy/spicygov/federation.json) declares additional record links
-for public catalogs released independently. Under **Ontology**, expand
-**Additional record links** and choose either dataset. For example, open
+for public catalogs released independently. `/connections` shows them beside
+a catalog's own links. For example, open
 SpicyRegs agency stats and follow an agency code to SpicyGov agency totals or
 to SpicyEntities. Congressional Tech members use Bioguide IDs. Identifier
 lookups check the entity kind and source system in both directions.
@@ -109,8 +109,7 @@ for the next step.
 
 A page holds up to 25 matches, and fewer when the rows are large. If the result has a `cursor`,
 more matches follow: send it back as `cursor` with the same arguments and row. The cursor fits only
-that link, direction, key and pair of catalog versions. **Related records** does this when
-**Next match** passes the last loaded record, and shows a total once it has reached the end.
+that link, direction, key and pair of catalog versions. `/follow` does this too.
 
 When the destination catalog names a key index for the lookup's columns
 (`urn:ddk:catalog:key-indexes`), the viewer reads the matching rows directly
@@ -124,37 +123,12 @@ Filters and links compare dates, timestamps and decimals exactly, down to the na
 accept the values a read returns and ISO text. Text without an offset is UTC. A value finer than
 its column's unit or scale equals no row.
 
-**Ontology** links to the [public federation index](https://data.spicygov.ai/ddk-catalogs/federation/current.json).
+The [public federation index](https://data.spicygov.ai/ddk-catalogs/federation/current.json) covers every catalog in the federation.
 `GET /api/catalogs` and MCP `catalog_browse` advertise `federation.url` for this deployment.
 A single-catalog response includes the link only when the public catalog identity and lock match.
 See [offline discovery and DuckDB queries](../docs/federation.md) for use outside the viewer.
 
-## Find a path through several records
-
-In **Related records**, choose **Find a path**. Pick a destination catalog,
-dataset and suggested route. **Follow path** checks the keys on each record.
-For example, start in SpicyGov **Legislators** and follow a member's Bioguide ID
-through the SpicyEntities identifier index to Congressional Tech **Current and
-historical members**. **Reverse path** runs fresh lookups from the result.
-A key may match several records on the way back. **Open record** brings the
-selected result into the inspector. Use **Back** to inspect its intermediate
-records.
-
-The viewer loads DuckDB WebAssembly from its own origin on demand. A browser
-worker uses recursive SQL to find routes in the metadata from
-`GET /api/record-graph`. For the selected route, the browser sends only the
-required keys, conditions and binding information to `POST /api/relationships`.
-The existing reader checks each hop. DuckDB walks an in-memory index of those
-matches to assemble the verified paths. SQL uses only local numeric indices.
-Closing the path finder releases the worker and its index. The page keeps
-the compressed engine for reuse. Direct links and search run independently.
-
-Suggestions cover two through six steps without repeating a dataset, with up
-to eight alternatives per destination and depth. One traversal makes at most
-20 lookups and expands up to 25 records per step. The viewer flags unavailable
-catalogs and partial results. Missing records and failed reads are distinct.
-
-### Connect another catalog
+## Connect another catalog
 
 Register the catalog with a working row reader. Declare an equality relationship
 using disclosed, ordered top-level keys on both datasets. Use a pinned
@@ -163,7 +137,7 @@ using disclosed, ordered top-level keys on both datasets. Use a pinned
 Include conditions that distinguish identifier systems. The viewer discovers
 both directions from that declaration. No browser catalog list or separate
 graph export is required. Check a known record in each direction and confirm
-that changing a lock or withholding a key removes the affected path.
+that changing a lock or withholding a key removes the affected link.
 
 ## Timing a remote read
 
@@ -211,7 +185,7 @@ Numbers travel as `ddk-exact-json-v1`: each one is `{"$number":"original text"}`
 | [Connecting a catalog owner](docs/adapters.md) | Registration, endpoints, local SQL and limits |
 | [Content guide](docs/content-guide.md) | Writing descriptions visitors can use |
 | [Publisher extension](docs/publisher-extension.md) | Adding approved discovery content and record actions |
-| [Themes](docs/themes.md) | Branding and layout |
+| [Themes](docs/themes.md) | Branding and colors |
 | [Design](docs/design.md) | Reader tasks and information architecture |
 
 ## Evidence archive

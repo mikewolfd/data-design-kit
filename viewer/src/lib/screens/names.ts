@@ -1,4 +1,5 @@
 /** Words the new screens show in place of publisher and storage names. Exact names stay one step away. */
+import type { CodeList } from './codes';
 import {
   columnWords,
   looksLikeName,
@@ -52,6 +53,8 @@ export type Column = {
   says?: string;
   /** Names inside a list or group, so they can be found too. */
   inside?: string[];
+  /** What its values stand for, where the publisher says. */
+  codes?: CodeList[];
 };
 
 function inner(field: CatalogField, depth = 0): string[] {

@@ -1,10 +1,6 @@
 {
-  "src/components/AvailabilityPanel.tsx": 2,
-  "src/components/SearchPanel.tsx": 2,
-  "src/components/SourceGaps.tsx": 1,
   "src/domain/exact.ts": 12,
   "src/domain/source-gaps.ts": 3,
-  "src/features/publisher-metadata/row-actions.ts": 7,
   "src/features/publisher-metadata/workflows.ts": 2,
   "src/pages/api/iceberg/[...path].ts": 1,
   "src/pages/api/mcp.ts": 19,

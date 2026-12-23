@@ -7,8 +7,7 @@ export type Place = {
   release?: string;
   snapshot?: string;
 };
-type Screen =
-  'dataset' | 'table' | 'ask' | 'follow' | 'connections' | 'changes' | 'sources' | 'workbench';
+type Screen = 'dataset' | 'table' | 'ask' | 'follow' | 'connections' | 'changes' | 'sources';
 
 export function screenHref(
   screen: Screen,
@@ -30,47 +29,59 @@ export function placeOf(key: string): { catalog: string; dataset: string } {
 }
 export const datasetHref = (key: string) => screenHref('dataset', placeOf(key));
 
-const newScreens: Record<string, Screen> = {
+/** Where each tab of the old viewer went. */
+const newScreens: Record<string, Screen | 'find'> = {
   Overview: 'dataset',
   Data: 'table',
+  Search: 'find',
   Connections: 'connections',
+  Query: 'ask',
   Evidence: 'sources',
+  Activity: 'sources',
+  Compare: 'changes',
+  Guides: 'ask',
 };
 
-/** Links shared before these screens existed all began at the front page. Send each to the screen that took its place. */
-export function oldLinkTarget(query: URLSearchParams): string | undefined {
-  const view = query.get('view');
-  const tab = query.get('tab') ?? 'Overview';
-  if (
-    !['catalog', 'dataset', 'tab', 'q', 'view', 'version', 'guide', 'recipe', 'layer'].some((key) =>
-      query.get(key),
-    )
-  )
-    return undefined;
-  if (
-    view === 'datamap' ||
-    view === 'ontology' ||
-    query.get('guide') ||
-    query.get('recipe') ||
-    query.get('layer')
-  )
-    return `/workbench?${query}`;
-  const screen = newScreens[tab];
-  if (!screen) return `/workbench?${query}`;
-  const catalog = query.get('catalog') ?? '';
-  const dataset = query.get('dataset') ?? '';
-  if (dataset && catalog)
-    return screenHref(screen, {
-      catalog,
-      dataset,
-      version: query.get('version') ?? '',
-      resource: query.get('resource') ?? '',
-      release: query.get('release') ?? '',
-      snapshot: query.get('snapshot') ?? '',
-    });
-  if (tab !== 'Overview' || query.get('version')) return `/workbench?${query}`;
+/**
+ * Links shared before these screens existed began at the front page, or at `/workbench`, `/datamap` or `/ontology`.
+ * Each leads to the screen that took its place and keeps every choice that screen understands.
+ */
+export function oldLinkTarget(query: URLSearchParams, path = '/'): string | undefined {
+  const get = (name: string) => query.get(name) ?? '';
+  const known = ['catalog', 'dataset', 'tab', 'q', 'view', 'version', 'guide', 'recipe', 'layer'];
+  if (path === '/' && !known.some(get)) return undefined;
+  const map = /datamap|ontology/.test(get('view') || path) || get('layer');
+  const [catalog, dataset] = [get('catalog'), get('dataset')];
+  /* A guide now sits below the questions it was written for. */
+  const guide = get('guide') && !get('recipe') ? `#${encodeURIComponent(get('guide'))}` : '';
+  const screen = map
+    ? 'connections'
+    : get('recipe') || get('guide')
+      ? 'ask'
+      : Object.hasOwn(newScreens, get('tab'))
+        ? newScreens[get('tab')]!
+        : 'dataset';
+  if (screen !== 'find' && catalog && dataset && !(guide && screen === 'ask'))
+    return screenHref(
+      screen,
+      {
+        catalog,
+        dataset,
+        version: get('version'),
+        resource: get('resource'),
+        release: get('release'),
+        snapshot: get('snapshot'),
+      },
+      screen === 'ask' ? { q: get('recipe') } : {},
+    );
+  if (map) return '/connections';
+  if (screen === 'ask') {
+    const ask = new URLSearchParams(catalog ? { catalog } : {});
+    if (catalog && get('recipe')) ask.set('q', get('recipe'));
+    return `/ask${ask.size ? `?${ask}` : ''}${guide}`;
+  }
   const find = new URLSearchParams();
-  if (query.get('q')) find.set('q', query.get('q')!);
+  if (get('q')) find.set('q', get('q'));
   if (catalog) find.set('catalog', catalog);
   return `/find${find.size ? `?${find}` : ''}`;
 }

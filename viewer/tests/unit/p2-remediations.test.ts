@@ -4,8 +4,6 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { createElement } from 'react';
 import {
   exactSafeInteger,
   exactToIntegralBigInt,
@@ -18,9 +16,6 @@ import {
   isCompositeDeclaredField,
   LOOKUP_KEYS_EXT,
 } from '../../src/domain/read-presets';
-import { buildDataMapGraph } from '../../src/lib/layers';
-import { FieldTree } from '../../src/features/field-dictionary/FieldTree';
-import { DataMapInspector } from '../../src/components/datamap/DataMapInspector';
 import { definedColumnKind } from '../../src/server/read-disclosure';
 import { buildWirePayload, buildSingleFacetWire } from '../../src/server/serenedb-policy';
 import { SereneDbSearchClient } from '../../src/server/serenedb-search';
@@ -215,57 +210,6 @@ test('ddk-erdu: catalog.schema.json matches pinned digest and lookup-keys stay i
     meaning: 'Present when linked to a Regulations.gov docket',
   });
 
-  // FieldTree renders "Key" for review_id and distinct "Lookup" badge for rin & docket_id.
-  const fieldTreeHtml = renderToStaticMarkup(
-    createElement(FieldTree, {
-      fields: snapshot.definitions.oira_reviews!.properties!,
-      identities: snapshot.catalog.identities,
-      lookupKeys: keys,
-    }),
-  );
-  assert.match(fieldTreeHtml, />Key<\/span>/);
-  assert.match(fieldTreeHtml, />Lookup<\/span>/);
-  assert.match(fieldTreeHtml, /one-to-many/);
-  assert.match(fieldTreeHtml, /partial/);
-
-  // DataMap marks review_id as PK and rin/docket_id as Lookup (never PK).
-  const dataMap = buildDataMapGraph(snapshot);
-  const oiraNode = dataMap.nodes.find((n) => n.alias === 'oira_reviews');
-  assert.ok(oiraNode);
-  const byName = new Map(oiraNode.columns.map((c) => [c.name, c]));
-  assert.equal(byName.get('review_id')?.isPrimaryKey, true);
-  assert.equal(byName.get('rin')?.isPrimaryKey, false);
-  assert.equal(byName.get('rin')?.isLookupKey, true);
-  assert.equal(byName.get('rin')?.lookupCardinality, 'one-to-many');
-  assert.equal(byName.get('docket_id')?.isPrimaryKey, false);
-  assert.equal(byName.get('docket_id')?.isLookupKey, true);
-  assert.equal(byName.get('docket_id')?.lookupCardinality, 'partial');
-
-  const inspectorHtml = renderToStaticMarkup(
-    createElement(DataMapInspector, {
-      focusedNode: oiraNode,
-      onOpenDataset: () => {},
-      inspectorTab: 'schema',
-      setInspectorTab: () => {},
-      tabLineageId: 'tab-lineage',
-      tabSchemaId: 'tab-schema',
-      panelLineageId: 'panel-lineage',
-      panelSchemaId: 'panel-schema',
-      tabLineageRef: { current: null },
-      tabSchemaRef: { current: null },
-      selectNode: () => {},
-      selectedConcept: '',
-      setSelectedConcept: () => {},
-      nodeById: new Map([[oiraNode.id, oiraNode]]),
-      isLiveSample: false,
-      inspectorSampleRows: [],
-      columnFilter: '',
-      setColumnFilter: () => {},
-      visibleColumns: oiraNode.columns,
-    }),
-  );
-  assert.match(inspectorHtml, />PK</);
-  assert.match(inspectorHtml, />Lookup</);
 });
 
 test('ddk-1yg9 Sol 10 / Astra W3: integral decimal and exponent JSON tokens align across parser, limits, and INT64 filters', async () => {

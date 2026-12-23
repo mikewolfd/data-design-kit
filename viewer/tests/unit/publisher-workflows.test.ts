@@ -7,10 +7,6 @@ import {
   PUBLISHER_DISCOVERY,
   type PublisherRowAction,
 } from '../../src/features/publisher-metadata';
-import {
-  recordMetadata,
-  resolveRowAction,
-} from '../../src/features/publisher-metadata/row-actions';
 
 function fixture() {
   const catalog = JSON.parse(
@@ -119,15 +115,10 @@ function fixture() {
 }
 
 test('publisher tasks bind every exact input and version-scoped reading action', () => {
-  const { snapshot, binding } = fixture();
+  const { snapshot } = fixture();
   const metadata = publisherMetadata(snapshot);
   assert.deepEqual(metadata.refusals, []);
   assert.equal(metadata.workflows.length, 1);
-  assert.equal(recordMetadata(snapshot, binding)?.rowActions?.length, 2);
-  assert.equal(
-    recordMetadata(snapshot, { ...binding, representationId: 'wrong-resource' }),
-    undefined,
-  );
 });
 
 test('malformed workflow and action bindings refuse the entire publisher extension', () => {
@@ -162,34 +153,4 @@ test('malformed workflow and action bindings refuse the entire publisher extensi
     assert.equal(metadata.workflows.length, 0);
     assert.equal(metadata.versions.size, 0);
   }
-});
-
-test('related lookup keeps every key and treats SQL-looking values as literal parameters', () => {
-  const { snapshot, row, lookup } = fixture();
-  const result = resolveRowAction(snapshot, { ...row, key: "' OR 1=1 --" }, lookup);
-  assert.equal(result.kind, 'recipe');
-  if (result.kind === 'recipe')
-    assert.deepEqual(result.parameters, { key: "' OR 1=1 --", parent: 'P' });
-  for (const missing of [undefined, null, '', '   ']) {
-    const changed = { ...row, parent: missing } as ExactObject;
-    assert.equal(resolveRowAction(snapshot, changed, lookup).kind, 'unavailable');
-  }
-});
-
-test('an original requires one matching URI, digest, and native version', () => {
-  const { snapshot, row, original } = fixture();
-  const found = resolveRowAction(snapshot, row, original);
-  assert.deepEqual(found, {
-    kind: 'original',
-    record: { uri: 'file:///fixture/original.json', sha256: 'a'.repeat(64) },
-  });
-  for (const field of ['source_uri', 'source_sha256', 'source_version'])
-    assert.equal(
-      resolveRowAction(snapshot, { ...row, [field]: 'changed' }, original).kind,
-      'unavailable',
-    );
-  snapshot.catalog.sources.push({ ...snapshot.catalog.sources.at(-1)!, id: 'urn:test:duplicate' });
-  const ambiguous = resolveRowAction(snapshot, row, original);
-  assert.equal(ambiguous.kind, 'unavailable');
-  if (ambiguous.kind === 'unavailable') assert.match(ambiguous.reason, /More than one/);
 });
