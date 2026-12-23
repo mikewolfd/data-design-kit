@@ -2,6 +2,14 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 23, 2026 content inventory
+
+`viewer/scripts/content-inventory.ts` lists the text of the nine pages from their source. Node 22 and Chromium on Linux.
+
+- **Coverage:** the text of 26 rendered addresses, from the bundled catalogs, was compared with the inventory. Every line not matched was read by hand. All were catalog content, or counts and labels built from it.
+- **Tests:** the new inventory test and the page, style guide, code standard and formatting tests pass. `astro check` reports no errors.
+- **Not covered:** text inside catalogs, messages from the search service and the server, and live catalogs. The verdicts are one reviewer's judgment and have not been tested with readers.
+
 ## December 23, 2026 content guide
 
 Replaces the viewer's content guide. The guide's examples were compared with the vote sample and the Spicy Regs catalog capture in this repository. Node 22 and Chromium on Linux.
