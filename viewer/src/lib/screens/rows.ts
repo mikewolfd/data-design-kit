@@ -138,6 +138,16 @@ const dayShort = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeZon
 /** Dates are easier to read as words. The open row keeps the exact value. */
 export function shownText(value: unknown): string {
   const text = momentText(value) ?? value;
+  /* A moment written out in full, as most publishers send it. One in another time zone stays exact. */
+  const full =
+    typeof value === 'string' &&
+    /^(\d{4}-\d{2}-\d{2})T(\d\d:\d\d)(?::(\d\d)(?:\.\d+)?)?(Z|[+-]00:?00)?$/.exec(value);
+  const day = full ? drawnTime(full[1]) : undefined;
+  if (full && day !== undefined && drawnTime(value) !== undefined) {
+    const [, , minutes, seconds = '00', zone] = full;
+    const clock = seconds === '00' ? minutes : `${minutes}:${seconds}`;
+    return `${dayShort.format(day)}${clock === '00:00' ? '' : `, ${clock}${zone ? ' UTC' : ''}`}`;
+  }
   const said = typeof text === 'string' && /^(\d{4}-\d{2}-\d{2})(?: (\S+))?$/.exec(text);
   const time = said ? drawnTime(said[1]) : undefined;
   if (!said || time === undefined || (said[2] && text === value)) return cellText(value);

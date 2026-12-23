@@ -11,7 +11,7 @@ const publishers = atlas.catalogs.map((catalog) => ({ id: catalog.id, title: cat
 /* One question from each publisher before a second from any of them, and real data before made-up data. */
 const asking = atlas.catalogs.filter((catalog) => catalog.asks.length).sort((a, b) => Number(a.example) - Number(b.example));
 const asks = [0, 1, 2].flatMap((turn) => asking.flatMap((catalog) => catalog.asks[turn] ?? [])).slice(0, 2);
-const askCount = asking.reduce((sum, catalog) => sum + catalog.askCount, 0);
+const askCount = atlas.catalogs.reduce((sum, catalog) => sum + catalog.askCount, 0);
 const pair = plainPair(sharedThings(atlas));
 const a = (name: string) => `${/^[aeiou]/.test(name) ? 'an' : 'a'} ${name}`;
 ---

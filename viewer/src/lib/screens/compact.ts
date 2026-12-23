@@ -6,6 +6,7 @@ import { columnsOf, firstSentence, plainTitle, thingOf } from './names';
 import { mayHoldAmountsOverTime } from './rows';
 import { madeBy, madeShort } from '../../../style-guide/src/data/made';
 import { questionsOf } from './ask';
+import { guidesOf } from './guides';
 import { keyOf } from './links';
 
 export type Entry = {
@@ -61,6 +62,7 @@ export type CompactCatalog = {
   groupInputs: [string, string[]][];
   /** A few of the publisher's own questions, the ones that open with an answer first. */
   asks: { id: string; title: string; key: string; reads: string }[];
+  /** Every question the Ask page lists, with the ones explained in words. */
   askCount: number;
 };
 
@@ -207,7 +209,7 @@ export function compactCatalog(
     }),
     joins,
     outside,
-    askCount: asks.length,
+    askCount: asks.length + guidesOf(snapshot).length,
     asks: [...asks]
       .sort((a, b) => Number(Boolean(b.run)) - Number(Boolean(a.run)))
       .flatMap(({ id, title, inputs }) => {
@@ -235,6 +237,71 @@ export type Atlas = {
   groupInputs: Map<string, string[]>;
 };
 
+/** Which dataset a link into another catalog lands on, if that catalog is here and lists it. */
+function landsOn(
+  catalogs: { id: string; catalogId: string }[],
+  has: (key: string) => boolean,
+  link: Pick<OutsideJoin, 'catalogId' | 'registration' | 'dataset'>,
+): string | undefined {
+  const home = catalogs.find(
+    (item) =>
+      (link.registration ? item.id === link.registration : true) &&
+      item.catalogId === link.catalogId,
+  );
+  const to = home && keyOf(home.id, link.dataset);
+  return to && has(to) ? to : undefined;
+}
+
+/** The datasets each one is linked to, whichever side stated the link. */
+function neighbours(links: Iterable<readonly [string, string]>): Map<string, Set<string>> {
+  const near = new Map<string, Set<string>>();
+  for (const [from, to] of links)
+    for (const [one, other] of [
+      [from, to],
+      [to, from],
+    ] as const)
+      near.set(one, (near.get(one) ?? new Set()).add(other));
+  return near;
+}
+
+/** Only the ends of a catalog's links, which is all a count of them needs. */
+export type LinkEnds = {
+  catalogId: string;
+  links: [string, string][];
+  outside: Pick<OutsideJoin, 'from' | 'catalogId' | 'registration' | 'dataset'>[];
+};
+export const linkEndsOf = ({ catalogId, joins, outside }: CompactCatalog): LinkEnds => ({
+  catalogId,
+  links: [...new Map(joins.map(({ from, to }) => [`${from} ${to}`, [from, to]])).values()] as [
+    string,
+    string,
+  ][],
+  outside: outside.map(({ from, catalogId, registration, dataset }) => ({
+    from,
+    ...(catalogId ? { catalogId } : {}),
+    ...(registration ? { registration } : {}),
+    dataset,
+  })),
+});
+
+/** How many datasets each one connects to, across every catalog that has answered so far. */
+export function linkCounts(
+  catalogs: (LinkEnds & { id: string; entries: { id: string }[] })[],
+): Map<string, number> {
+  const known = new Set(catalogs.flatMap(({ entries }) => entries.map(({ id }) => id)));
+  const has = (key: string) => known.has(key);
+  const near = neighbours(
+    catalogs.flatMap(({ links, outside }) => [
+      ...links,
+      ...outside.flatMap((link): [string, string][] => {
+        const to = landsOn(catalogs, has, link);
+        return to && has(link.from) ? [[link.from, to]] : [];
+      }),
+    ]),
+  );
+  return new Map([...near].map(([id, others]) => [id, others.size]));
+}
+
 export function atlasOf(catalogs: CompactCatalog[], silent: Silent[] = []): Atlas {
   const entries = new Map<string, Entry>(
     catalogs.flatMap((catalog) =>
@@ -244,14 +311,7 @@ export function atlasOf(catalogs: CompactCatalog[], silent: Silent[] = []): Atla
   const joins = catalogs.flatMap((catalog) => catalog.joins);
   for (const catalog of catalogs)
     for (const link of catalog.outside) {
-      const home = catalogs.find(
-        (item) =>
-          (link.registration ? item.id === link.registration : true) &&
-          item.catalogId === link.catalogId,
-      );
-      const to =
-        home &&
-        (entries.has(keyOf(home.id, link.dataset)) ? keyOf(home.id, link.dataset) : undefined);
+      const to = landsOn(catalogs, (key) => entries.has(key), link);
       if (!to || !entries.has(link.from)) continue;
       const {
         catalogId: _catalogId,
@@ -265,13 +325,7 @@ export function atlasOf(catalogs: CompactCatalog[], silent: Silent[] = []): Atla
         thing: thingOf(link.fromColumns, link.toColumns, entries.get(to)!.title),
       });
     }
-  const near = new Map<string, Set<string>>();
-  for (const { from, to } of joins)
-    for (const [one, other] of [
-      [from, to],
-      [to, from],
-    ] as const)
-      near.set(one, (near.get(one) ?? new Set()).add(other));
+  const near = neighbours(joins.map(({ from, to }) => [from, to] as const));
   for (const entry of entries.values()) entry.joins = near.get(entry.id)?.size ?? 0;
   return {
     catalogs,

@@ -5,7 +5,7 @@ import { nameGroups } from '../../../style-guide/src/data/map';
 import { screenHref } from '../../lib/screens/links';
 import { columnWords, count, typeWords } from '../../lib/screens/names';
 import { plainQuestions, questionsOf } from '../../lib/screens/ask';
-import { waysToUse } from '../../lib/screens/use';
+import { waysToUse, wholeFile } from '../../lib/screens/use';
 import type { DatasetPage } from '../../server/page';
 import { compactById, frontInTime } from '../../server/screens';
 import Caution from './Caution.astro';
@@ -64,7 +64,7 @@ const choices = view.versions.length > 1 || view.resources.length > 1;
   {view.example && <p class="wrap note" style="padding-top:20px"><b>{view.example}</b></p>}
   {picture === 'map' ? <Seat id={view.key} place={place} lead /> : (
     <section class="wrap picture" aria-label={picture === 'rows' ? 'The first rows' : undefined}>
-      {picture === 'rows' && <RowsFront client:load read={view.read!} known={known} structured={view.structured} {...(front ? { front } : {})} tableHref={table} {...(view.rows ? { rows: view.rows } : {})} />}
+      {picture === 'rows' && <RowsFront client:load read={view.read!} known={known} structured={view.structured} {...(front ? { front } : {})} tableHref={table} file={wholeFile(view)} {...(view.rows ? { rows: view.rows } : {})} />}
       {picture === 'names' && <>
         <div class="picture-says"><h2 class="lead" style="font-family:var(--sans);letter-spacing:0;max-width:none">What the {columns.length} column names <b class="yes">begin with</b></h2></div>
         <ul class="names">{groups.map((group) => <li><b>{columnWords(group.word)}</b><i aria-hidden="true" style={`--w:${(group.count / most) * 100}%`}></i><span>{count(group.count, 'column')}</span></li>)}</ul>

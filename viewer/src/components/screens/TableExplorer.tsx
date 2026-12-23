@@ -3,6 +3,8 @@ import type { CSSProperties } from 'react';
 import { SideScroll } from '../../../style-guide/src/components/SideScroll';
 import type { ExactValue, ReadRequest, ReadResult } from '../../domain/types';
 import { downloadJson } from '../../lib/display';
+import type { WholeFile } from '../../lib/screens/use';
+import { FullFile } from './FullFile';
 import {
   sampleOf,
   typedColumns,
@@ -37,6 +39,8 @@ type Props = {
   known: Label[];
   title: string;
   catalogTitle: string;
+  /** Where all of the data can be had, for rows too large to open here. */
+  file?: WholeFile | undefined;
   /** Rows the publisher says the whole table has, when it says. */
   total?: string | undefined;
   structured: boolean;
@@ -140,6 +144,7 @@ export function TableExplorer({
   known,
   title,
   catalogTitle,
+  file,
   total,
   structured,
   keys,
@@ -372,9 +377,14 @@ export function TableExplorer({
               ? `This site can’t search this table that way, so no rows were checked. Rows where ${whole.says} may still be there.`
               : `Rows where ${whole.says} may still be there. This site could not get a clear answer.`
             : failed === 'large'
-              ? 'Even a few of these rows are more than this page can open. Open the publisher’s file to read them.'
+              ? 'Even a few of these rows are more than this page can open.'
               : 'The data may still be fine. This site could not read it just now.'}
         </p>
+        {!whole && failed === 'large' && (
+          <p>
+            <FullFile file={file} />
+          </p>
+        )}
         <div className="actions">
           {failed === 'other' && (
             <button type="button" className="main" onClick={() => void load(whole?.read ?? read)}>

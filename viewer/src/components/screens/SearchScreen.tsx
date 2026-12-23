@@ -1,15 +1,15 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Looked, type Look } from '../../../style-guide/src/components/Looked';
 import { named, search, words, type Match } from '../../../style-guide/src/data/search';
 import { madeBy } from '../../../style-guide/src/data/made';
-import type { Entry } from '../../lib/screens/compact';
+import { linkCounts, type Entry, type LinkEnds } from '../../lib/screens/compact';
 import { datasetHref } from '../../lib/screens/links';
 import { count } from '../../lib/screens/names';
 import { hitsIn, RowHits, useRowHits } from './RowHits';
 
 export type Shelf = { id: string; title: string };
 type Props = { shelves: Shelf[]; start: string; only?: string | undefined };
-type Answer = { entries: Entry[]; searchable: boolean };
+type Answer = { entries: Entry[]; searchable: boolean; ends?: LinkEnds };
 const page = 10;
 
 function Marked({ text, query }: { text: string; query: string }) {
@@ -183,8 +183,21 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
         ? { publisher: shelf.title, state: 'failed' }
         : { publisher: shelf.title, state: 'done', datasets: answer.entries.length };
   });
+  /* Counted over every catalog, even when only one is searched, so this agrees with the Connections page. */
+  const linked = useMemo(
+    () =>
+      linkCounts(
+        Object.entries(found).flatMap(([id, answer]) =>
+          answer !== 'failed' && answer.ends
+            ? [{ id, entries: answer.entries, ...answer.ends }]
+            : [],
+        ),
+      ),
+    [found],
+  );
   const entries = answers
     .flatMap((answer) => answer.entries)
+    .map((entry) => ({ ...entry, joins: linked.get(entry.id) ?? entry.joins }))
     .filter((entry) => !rowsOnly || entry.rows);
   const inOrder = (list: Entry[]): Match[] =>
     [...list]

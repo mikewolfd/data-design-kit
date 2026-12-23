@@ -52,12 +52,12 @@ export async function choicesOf({ container, snapshot, view }: Page) {
   const reported =
     said && said.gone.length + said.arrived.length + said.retyped.length ? said : undefined;
   const at = view.editions.findIndex((edition) => edition.here);
-  /* The edition listed just before this one is the likeliest question, so it leads. */
+  /* Editions are listed newest first, so the next one is the one this replaced. It is the likeliest question, so it leads. */
   const editions = view.editions
     .filter((edition) => !edition.here)
     .sort(
       (a, b) =>
-        Number(b.key === view.editions[at - 1]?.key) - Number(a.key === view.editions[at - 1]?.key),
+        Number(b.key === view.editions[at + 1]?.key) - Number(a.key === view.editions[at + 1]?.key),
     );
   const choices: Comparison[] = [
     ...(reported ? [{ id: 'report', label: 'The version the publisher compared it with' }] : []),
@@ -89,12 +89,16 @@ export async function comparedWith(
   if (chosen.id.startsWith('edition:')) {
     const alias = chosen.id.slice('edition:'.length);
     const other = columnsOf(snapshot.definitions?.[alias]?.properties);
-    const here = view.editions.find((edition) => edition.here)?.label ?? 'this one';
+    const at = view.editions.findIndex((edition) => edition.here);
+    const here = `Edition ${view.editions[at]?.label ?? 'this one'}`;
+    /* Editions are listed newest first. The earlier of the two is always the one before. */
+    const later = view.editions.findIndex((edition) => edition.key === alias) < at;
+    const [old, now] = later ? [view.columns, other] : [other, view.columns];
     return {
       ...shared,
-      ...(other.length && view.columns.length ? { columns: compare(other, view.columns) } : {}),
-      before: chosen.label,
-      now: `Edition ${here}`,
+      ...(old.length && now.length ? { columns: compare(old, now) } : {}),
+      before: later ? here : chosen.label,
+      now: later ? chosen.label : here,
     };
   }
   const versions = snapshot.catalog.versions;
