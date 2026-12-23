@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { zstdCompressSync } from 'node:zlib';
 import { parquetSchema, type FileMetaData } from 'hyparquet';
@@ -1579,12 +1578,7 @@ test('Phase 3 B5 + W5: 56-source heterogeneous collection uses 1 HTTP request vi
   );
 });
 
-test('Phase 3 W1 + W2 + W3: SearchPanel defaults matching to auto, withheld output-key collisions fail closed, and nullable compound PKs decode trailing @ as null', () => {
-  // W1: Verify SearchPanel.tsx defaults matching to 'auto' and omits matching on wire when 'auto'
-  const panelSource = readFileSync(resolve(process.cwd(), 'src/components/SearchPanel.tsx'), 'utf8');
-  assert.match(panelSource, /useState<'auto' \| 'all' \| 'any'>\('auto'\)/);
-  assert.match(panelSource, /matching !== 'auto' \? \{ matching \} : \{\}/);
-
+test('Phase 3 W2 + W3: withheld output-key collisions fail closed, and nullable compound PKs decode trailing @ as null', () => {
   // W2: Withheld output-key collision guard in sanitizeSearchRecord
   const meta = makeMeta('col', '6'.repeat(64), {
     preparedFields: { key: 'member_key', title: 'title', url: 'source_url', identifiers: null, text: ['body'], date_default: null },

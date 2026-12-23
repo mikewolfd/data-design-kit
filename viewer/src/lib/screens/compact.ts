@@ -1,5 +1,6 @@
 /** The little that home, search and connections need from a catalog, so a phone never downloads the whole thing. */
 import type { CatalogSnapshot, FieldPath } from '../../domain/types';
+import { isWithheldDataset } from '../dataset-products';
 import { datasetIntroduction, datasetRecordAccess } from '../content';
 import { columnsOf, firstSentence, plainTitle, thingOf } from './names';
 import { questionsOf } from './ask';
@@ -80,8 +81,9 @@ export function compactCatalog(
   const offered = new Set(
     catalog.products.flatMap((product) => product.ports.map((port) => port.dataset)),
   );
+  const datasets = catalog.datasets.filter((item) => !isWithheldDataset(item));
   const aliases = new Map(
-    catalog.datasets.flatMap((item) => [
+    datasets.flatMap((item) => [
       [item.alias, item.alias],
       [item.id, item.alias],
     ]),
@@ -154,7 +156,7 @@ export function compactCatalog(
     title: snapshot.title,
     example: snapshot.mode === 'fixture' || Boolean(snapshot.exampleData),
     searchable: snapshot.capabilities.search === true,
-    entries: catalog.datasets.map((dataset) => {
+    entries: datasets.map((dataset) => {
       const intro = datasetIntroduction(snapshot, dataset);
       const row = firstSentence(intro.rowMeaning ?? '') || firstSentence(intro.purpose ?? '');
       return {

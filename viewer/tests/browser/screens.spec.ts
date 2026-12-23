@@ -274,8 +274,18 @@ test('old links open the screen that took their place, and lost versions are sai
 }) => {
   await page.goto(`/?${observations}&tab=Data`);
   await expect(page).toHaveURL(/\/table\?catalog=watershed&dataset=observations/);
-  await page.goto('/?catalog=watershed&tab=Query');
-  await expect(page).toHaveURL(/\/workbench\?/);
+  for (const [from, to] of [
+    ['/?catalog=watershed&tab=Query', '/ask?catalog=watershed'],
+    ['/workbench', '/find'],
+    [`/workbench?${observations}&tab=Compare`, `/changes?${observations}`],
+    [`/workbench?${observations}&tab=Evidence`, `/sources?${observations}`],
+    [`/datamap?${observations}`, `/connections?${observations}`],
+    ['/ontology', '/connections'],
+  ]) {
+    const response = await page.goto(from!);
+    expect(new URL(page.url()).pathname + new URL(page.url()).search).toBe(to);
+    expect(response!.status()).toBe(200);
+  }
   await page.goto(`/dataset?${observations}&version=gone`);
   await expect(page.getByText('The version in your link is not listed here.')).toBeVisible();
   await page.goto(`/dataset?${observations}&snapshot=older`);
@@ -283,9 +293,7 @@ test('old links open the screen that took their place, and lost versions are sai
   expect((await page.goto('/dataset?catalog=nowhere&dataset=x'))!.status()).toBe(404);
 });
 
-test('a reader’s light or dark choice holds on every screen and in the expert tools', async ({
-  page,
-}) => {
+test('a reader’s light or dark choice holds on every screen', async ({ page }) => {
   await page.emulateMedia({ colorScheme: 'light' });
   await page.goto('/');
   await page.getByRole('radio', { name: 'Dark' }).check();
@@ -293,11 +301,6 @@ test('a reader’s light or dark choice holds on every screen and in the expert 
   const dark = await ground();
   await page.goto(`/sources?${observations}`);
   expect(await ground()).toBe(dark);
-  await page.goto('/workbench?catalog=watershed');
-  await expect(page.locator('html')).toHaveAttribute('data-mode', 'dark');
-  expect(
-    await page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor),
-  ).toBe(dark);
 });
 
 test('unchecked is never called passed', async ({ page }) => {

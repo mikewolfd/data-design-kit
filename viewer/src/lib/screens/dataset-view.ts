@@ -9,8 +9,8 @@ import type {
   ReadRequest,
 } from '../../domain/types';
 import { contextScopes } from '../../features/dataset-context/scope';
-import { resourceRecordAccess } from '../../features/resource-details';
 import { datasetIntroduction, formatLabel, isRecordResource, recordAccess } from '../content';
+import { resourceRecordAccess } from '../resource-access';
 import { resolveCatalogSeries } from '../dataset-series';
 import { objectOf, releaseFor, safeLink, selectedVersion, versionsOf } from '../display';
 import {
@@ -23,6 +23,8 @@ import {
   type Column,
   type PlainTitle,
 } from './names';
+import { isWithheldDataset } from '../dataset-products';
+import { codesOf } from './codes';
 import { fillsOf, gapsOf, gapWarning, type Fills, type Gap } from './gaps';
 import { screenHref, type Place } from './links';
 
@@ -96,7 +98,9 @@ export type DatasetView = PlainTitle & {
 };
 
 export function findDataset(snapshot: CatalogSnapshot, name: string): CatalogDataset | undefined {
-  return snapshot.catalog.datasets.find((item) => item.alias === name || item.id === name);
+  return snapshot.catalog.datasets.find(
+    (item) => (item.alias === name || item.id === name) && !isWithheldDataset(item),
+  );
 }
 
 function keysOf(snapshot: CatalogSnapshot, dataset: CatalogDataset): string[] {
@@ -181,7 +185,15 @@ export function datasetView(
   });
   const metadata = scopes.flatMap((scope) => (scope.metadata ? [scope.metadata] : []));
   const lead = firstSentence(intro.rowMeaning ?? '') || firstSentence(intro.purpose ?? '');
-  const columns = columnsOf(snapshot.definitions?.[dataset.alias]?.properties);
+  const fields = snapshot.definitions?.[dataset.alias]?.properties;
+  const codes = codesOf(
+    fields,
+    metadata.flatMap((item) => ('documentedValues' in item ? (item.documentedValues ?? []) : [])),
+  );
+  const columns = columnsOf(fields).map((column) => {
+    const lists = codes.get(column.name);
+    return lists ? { ...column, codes: lists } : column;
+  });
   const rows = rowTotal(version, resource);
   const canRead = version && resource && readable.includes(resource);
   const access = recordAccess(snapshot, dataset, version);

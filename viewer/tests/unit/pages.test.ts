@@ -22,9 +22,6 @@ const QUESTIONS: Record<string, string> = {
   'changes.astro': 'What changed, and will my work still run?',
   'connections.astro': 'What does this join to, and how sure is that?',
   'sources.astro': 'Where did it come from, and was it checked?',
-  'workbench.astro': 'Expert: what does this exact query return?',
-  'datamap.astro': 'Expert: how do the layers and history fit together?',
-  'ontology.astro': 'Expert: which datasets share this concept?',
 };
 
 test('I13: every page answers a question of its own', () => {

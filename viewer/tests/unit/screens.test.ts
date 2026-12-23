@@ -25,7 +25,7 @@ import {
   type Row,
   type RowColumn,
 } from '../../src/lib/screens/rows';
-import { parseViewerTheme, themeStyles, workbenchStyles } from '../../src/lib/theme';
+import { parseViewerTheme } from '../../src/lib/theme';
 
 const old = (query: string) => oldLinkTarget(new URLSearchParams(query));
 
@@ -39,14 +39,22 @@ test('links shared before the new screens lead to the screen that took their pla
   );
   assert.equal(old('catalog=a&dataset=b&tab=Connections'), '/connections?catalog=a&dataset=b');
   assert.equal(old('catalog=a&dataset=b&tab=Evidence'), '/sources?catalog=a&dataset=b');
-  assert.equal(old('catalog=a&dataset=b&tab=Query'), '/workbench?catalog=a&dataset=b&tab=Query');
-  assert.equal(
-    old('catalog=a&dataset=b&tab=Connections&recipe=r'),
-    '/workbench?catalog=a&dataset=b&tab=Connections&recipe=r',
-  );
-  assert.equal(old('view=datamap'), '/workbench?view=datamap');
+  assert.equal(old('catalog=a&dataset=b&tab=Query'), '/ask?catalog=a&dataset=b');
+  assert.equal(old('catalog=a&dataset=b&tab=Connections&recipe=r'), '/ask?catalog=a&dataset=b&q=r');
+  assert.equal(old('catalog=a&dataset=b&tab=Compare'), '/changes?catalog=a&dataset=b');
+  assert.equal(old('catalog=a&guide=g%201'), '/ask?catalog=a#g%201');
+  assert.equal(old('view=datamap'), '/connections');
+  assert.equal(old('catalog=a&tab=Query'), '/ask?catalog=a');
   assert.equal(old('catalog=a'), '/find?catalog=a');
   assert.equal(old('catalog=a&q=two+words'), '/find?q=two+words&catalog=a');
+  const at = (path: string, query = '') => oldLinkTarget(new URLSearchParams(query), path);
+  assert.equal(at('/workbench'), '/find');
+  assert.equal(
+    at('/workbench', 'catalog=a&dataset=b&tab=Activity'),
+    '/sources?catalog=a&dataset=b',
+  );
+  assert.equal(at('/datamap', 'catalog=a&dataset=b'), '/connections?catalog=a&dataset=b');
+  assert.equal(at('/ontology'), '/connections');
 });
 
 test('a dataset name with a slash or space survives its address', () => {
@@ -340,21 +348,10 @@ test('links between catalogs appear only once both have answered', () => {
   );
 });
 
-test('a theme names one of the ready-made palettes and an operator’s own colors still win', () => {
+test('a theme names one of the ready-made palettes, and nothing else', () => {
   assert.equal(parseViewerTheme().palette, 'grove');
   assert.equal(parseViewerTheme({ palette: 'newsprint' }).palette, 'newsprint');
   assert.throws(() => parseViewerTheme({ palette: 'red}' }), /palette must be/);
-  const own = workbenchStyles(parseViewerTheme({ colors: { accent: '#123456' } }));
-  assert.deepEqual(
-    [own.palette, own.style],
-    [false, themeStyles(parseViewerTheme({ colors: { accent: '#123456' } }))],
-  );
-  const shared = workbenchStyles(parseViewerTheme());
-  assert.ok(
-    shared.palette &&
-      shared.style.includes('--accent: var(--mark)') &&
-      !shared.style.includes('--ink:'),
-  );
 });
 
 test('the site serves the same fonts the style guide was drawn with', () => {

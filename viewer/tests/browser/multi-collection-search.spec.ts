@@ -179,7 +179,7 @@ test.beforeAll(() => {
   ensureNodeViewerBuild();
 });
 
-test('single-URL multi-collection search supports SpicyEntities single search, cross-catalog RRF, and inline record inspection', async ({
+test('single-URL multi-collection search supports SpicyEntities single search, cross-catalog RRF, and record disclosure', async ({
   page,
 }) => {
   test.setTimeout(60_000);
@@ -543,88 +543,46 @@ test('single-URL multi-collection search supports SpicyEntities single search, c
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
-    await page.goto(`${viewerUrl}/workbench?catalog=spicyentities&dataset=organizations&tab=Search`);
-
-    // 1) Verify Scope selector lists SpicyEntities datasets AND cross-catalog RRF option
-    const scopeSelect = page.getByRole('combobox', { name: 'Scope', exact: true });
-    await expect(scopeSelect).toBeVisible();
-    await expect(scopeSelect).toHaveValue('organizations');
-    await expect(scopeSelect.locator('optgroup[label="Cross-catalog"] option')).toHaveText(
-      'All indexed catalogs (RRF)',
+    // 1) One catalog: the screen shows the row, and its record keeps withheld columns out.
+    await page.goto(`${viewerUrl}/find?q=Acme&catalog=spicyentities`);
+    await expect(page.getByRole('heading', { name: '1 row in Organizations' })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Acme Clean Energy LLC' })).toHaveAttribute(
+      'href',
+      /\/follow\?.*organizations.*org_id/,
     );
 
-    // 2) Single-catalog search on SpicyEntities -> org_id locator + inline Inspect record
-    await page.getByRole('searchbox', { name: 'Search terms' }).fill('Acme');
-    await page.getByRole('button', { name: 'Search records' }).click();
-
-    const singleCard = page.locator('.search-hit-card').first();
-    await expect(singleCard).toContainText('Acme Clean Energy LLC');
-    await expect(singleCard).toContainText('org_id: org:acme');
-    await expect(singleCard).toContainText('BM25 13.42');
-
-    await singleCard.getByRole('button', { name: 'Inspect record' }).click();
-    const drawer = singleCard.getByRole('region', { name: 'Matched record details' });
-    await expect(drawer).toBeVisible();
-    await expect(drawer).toContainText('org:acme');
-    await expect(drawer).toContainText('Acme Clean Energy LLC');
-    await expect(drawer).not.toContainText('99-0000000-SECRET');
+    const post = async (path: string, data: Record<string, unknown>) => {
+      const response = await page.request.post(`${viewerUrl}${path}`, { data });
+      expect(response.ok()).toBe(true);
+      return response.json();
+    };
+    const recordId = 'organizations:org:acme';
+    const record = JSON.stringify(
+      await post('/api/search', { catalogId: 'spicyentities', recordId }),
+    );
+    expect(record).toContain('Acme Clean Energy LLC');
+    expect(record).not.toContain('99-0000000-SECRET');
     expect(backendRecordRequests.some((r) => r.includes('collection=spicy_entities'))).toBe(true);
 
-    // 3) Switch Scope to "All indexed catalogs (RRF)" and run cross-catalog search
-    await scopeSelect.selectOption('__all_catalogs__');
-    await expect(page.getByText('Facets are available when searching a single catalog.')).toBeVisible();
-
-    const apiSearchCalls: any[] = [];
-    let apiFacetsCalls = 0;
-    page.on('request', (req) => {
-      const path = new URL(req.url()).pathname;
-      if (path === '/api/search' && req.method() === 'POST') {
-        apiSearchCalls.push(req.postDataJSON());
-      } else if (path === '/api/facets') {
-        apiFacetsCalls++;
-      }
-    });
-
-    await page.getByRole('searchbox', { name: 'Search terms' }).fill('clean energy');
-    await page.getByRole('button', { name: 'Search records' }).click();
-
-    const cards = page.locator('.search-hit-card');
-    await expect(cards).toHaveCount(3);
-    expect(apiSearchCalls.length).toBe(1);
-    expect(apiSearchCalls[0].catalogIds).toBe('all');
-    expect(apiFacetsCalls).toBe(0);
-
-    // Verify backend received ONE federated POST /v1/search across all 3 collections
-    const fedWire = backendSearchBodies.find((b) => Array.isArray(b.collections));
-    expect(fedWire).toBeTruthy();
-    expect(fedWire.collections).toEqual(['ct', 'federal_register', 'spicy_entities']);
-    expect(fedWire.collection_scopes.spicy_entities.search_fields).toEqual({
+    // 2) Every catalog at once: ONE federated search, with each publisher's own disclosed fields.
+    const all = await post('/api/search', { catalogIds: 'all', query: 'clean energy' });
+    const federated = backendSearchBodies.filter((b) => b.collections?.length > 1);
+    expect(federated).toHaveLength(1);
+    expect(federated[0].collections).toEqual(['ct', 'federal_register', 'spicy_entities']);
+    expect(federated[0].collection_scopes.spicy_entities.search_fields).toEqual({
       by_source: {
         organizations: { text: ['canonical_name'], include_title: true, include_identifiers: false },
         people: { text: ['canonical_name'], include_title: true, include_identifiers: false },
         entity_labels: { text: ['label'], include_title: true, include_identifiers: false },
       },
     });
-
-    // Verify mixed CT + FR + SpicyEntities cards with Catalog badges + RRF chips
-    await expect(cards.nth(0)).toContainText('Catalog: Congressional Tech');
-    await expect(cards.nth(0)).toContainText('RRF 0.0164');
-    await expect(cards.nth(1)).toContainText('Catalog: SpicyGov');
-    await expect(cards.nth(1)).toContainText('RRF 0.0161');
-    await expect(cards.nth(2)).toContainText('Catalog: SpicyEntities');
-    await expect(cards.nth(2)).toContainText('RRF 0.0159');
-
-    // 4) Click "Inspect record" on the SpicyEntities hit from cross-catalog results
-    const crossSeCard = cards.nth(2);
-    await crossSeCard.getByRole('button', { name: 'Inspect record' }).click();
-    const crossDrawer = crossSeCard.getByRole('region', { name: 'Matched record details' });
-    await expect(crossDrawer).toBeVisible();
-    await expect(crossDrawer).toContainText('Acme Clean Energy LLC');
-    await expect(crossDrawer).not.toContainText('99-0000000-SECRET');
-    expect(apiSearchCalls[1]).toEqual({
-      catalogId: 'spicyentities',
-      recordId: 'organizations:org:acme',
-    });
+    expect(
+      all.results.map((hit: any) => [hit.locator.catalogId, hit.locator.dataset, hit.rrf_score]),
+    ).toEqual([
+      ['congressional-tech', 'detail', '0.016393'],
+      ['spicy-regs', 'federal_register_document_bodies', '0.016129'],
+      ['spicyentities', 'organizations', '0.015873'],
+    ]);
 
     expect(pageErrors).toEqual([]);
   } finally {
@@ -637,7 +595,7 @@ test('single-URL multi-collection search supports SpicyEntities single search, c
   }
 });
 
-test('per-source searchCollection routes Scope switching, facets, record inspection, and cross-catalog RRF fan-out', async ({
+test('per-source searchCollection routes search, facets, records, and cross-catalog RRF fan-out', async ({
   page,
 }) => {
   test.setTimeout(60_000);
@@ -1019,70 +977,45 @@ test('per-source searchCollection routes Scope switching, facets, record inspect
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
-    await page.goto(`${viewerUrl}/workbench?catalog=spicyregs&dataset=state-comments&tab=Search`);
+    const post = async (path: string, data: Record<string, unknown>) => {
+      const response = await page.request.post(`${viewerUrl}${path}`, { data });
+      expect(response.ok()).toBe(true);
+      return response.json();
+    };
 
-    const scopeSelect = page.getByRole('combobox', { name: 'Scope', exact: true });
-    await expect(scopeSelect).toHaveValue('state_comments');
+    // 1) Each source goes to its own collection for search, facets and one record.
+    for (const [source, dataset, query, title, facet, secret] of [
+      ['state_comments', 'state-comments', 'utility', 'California Utility Comment', 'California', 'hidden-email@example.org'],
+      ['fcc_filings', 'fcc-filings', 'broadband', 'FCC Broadband Filing', 'Restoring Internet Freedom', '555-SECRET-PHONE'],
+    ] as const) {
+      const asked = { catalogId: 'spicyregs', query, filters: { source_id: [source] } };
+      const found = await post('/api/search', asked);
+      expect(found.results[0]).toMatchObject({ title, locator: { catalogId: 'spicyregs', dataset } });
+      expect(backendSearchBodies.at(-1)?.collection).toBe(source);
+      expect(JSON.stringify(await post('/api/facets', asked))).toContain(facet);
+      expect(backendFacetBodies.at(-1)?.collection).toBe(source);
+      const recordId = found.results[0].id;
+      const record = JSON.stringify(await post('/api/search', { catalogId: 'spicyregs', recordId }));
+      expect(record).toContain(title);
+      expect(record).not.toContain(secret);
+      expect(backendRecordRequests.at(-1)).toContain(`collection=${source}`);
+    }
 
-    // 1) Search state_comments -> routes to state_comments collection + facets + record
-    await page.getByRole('searchbox', { name: 'Search terms' }).fill('utility');
-    await page.getByRole('button', { name: 'Search records' }).click();
+    // 2) Every catalog at once: ONE federated search across all three collections.
+    const all = await post('/api/search', { catalogIds: 'all', query: 'broadband' });
+    const federated = backendSearchBodies.filter((b) => b.collections?.length > 1);
+    expect(federated).toHaveLength(1);
+    expect(federated[0].collections).toEqual(['ct', 'state_comments', 'fcc_filings']);
+    expect(all.results.map((hit: any) => [hit.locator.catalogId, hit.locator.dataset])).toEqual([
+      ['congressional-tech', 'detail'],
+      ['spicyregs', 'state-comments'],
+      ['spicyregs', 'fcc-filings'],
+    ]);
 
-    const scCard = page.locator('.search-hit-card').first();
-    await expect(scCard).toContainText('California Utility Comment');
-    await expect(page.getByRole('button', { name: 'California (7)' })).toBeVisible();
-    expect(backendSearchBodies.at(-1)?.collection).toBe('state_comments');
-    expect(backendFacetBodies.at(-1)?.collection).toBe('state_comments');
-
-    await scCard.getByRole('button', { name: 'Inspect record' }).click();
-    await expect(scCard.getByRole('region', { name: 'Matched record details' })).toContainText('ca-42');
-    await expect(scCard.getByRole('region', { name: 'Matched record details' })).not.toContainText('hidden-email@example.org');
-    expect(backendRecordRequests.at(-1)).toContain('collection=state_comments');
-
-    // 2) Switch Scope to fcc_filings -> seamlessly routes /api/search, /api/facets, and /api/record to fcc_filings!
-    await scopeSelect.selectOption('fcc_filings');
-    await page.getByRole('searchbox', { name: 'Search terms' }).fill('broadband');
-    await page.getByRole('button', { name: 'Search records' }).click();
-
-    const fccCard = page.locator('.search-hit-card').first();
-    await expect(fccCard).toContainText('FCC Broadband Filing');
-    await expect(page.getByRole('button', { name: 'Restoring Internet Freedom (12)' })).toBeVisible();
-    expect(backendSearchBodies.at(-1)?.collection).toBe('fcc_filings');
-    expect(backendFacetBodies.at(-1)?.collection).toBe('fcc_filings');
-
-    await fccCard.getByRole('button', { name: 'Inspect record' }).click();
-    await expect(fccCard.getByRole('region', { name: 'Matched record details' })).toContainText('ecfs-900');
-    await expect(fccCard.getByRole('region', { name: 'Matched record details' })).not.toContainText('555-SECRET-PHONE');
-    expect(backendRecordRequests.at(-1)).toContain('collection=fcc_filings');
-
-    // 3) Switch Scope to "All indexed catalogs (RRF)" -> ONE federated search across ct + state_comments + fcc_filings!
-    // Also verify switching to __all_catalogs__ does NOT fire an unused /api/search?catalogs=1 fan-out.
-    const catalogsMetaRequestsInAllMode: string[] = [];
-    page.on('request', (req) => {
-      const reqUrl = new URL(req.url());
-      if (reqUrl.pathname === '/api/search' && reqUrl.searchParams.get('catalogs') === '1') {
-        catalogsMetaRequestsInAllMode.push(reqUrl.search);
-      }
-    });
-    await scopeSelect.selectOption('__all_catalogs__');
-    await page.getByRole('searchbox', { name: 'Search terms' }).fill('broadband');
-    await page.getByRole('button', { name: 'Search records' }).click();
-
-    const cards = page.locator('.search-hit-card');
-    await expect(cards).toHaveCount(3);
-    expect(catalogsMetaRequestsInAllMode).toEqual([]);
-    const fedWire = backendSearchBodies.find((b) => Array.isArray(b.collections));
-    expect(fedWire?.collections).toEqual(['ct', 'state_comments', 'fcc_filings']);
-    await expect(cards.nth(1)).toContainText('Catalog: SpicyRegs');
-    await expect(cards.nth(1)).toContainText('state-comments');
-    await expect(cards.nth(2)).toContainText('Catalog: SpicyRegs');
-    await expect(cards.nth(2)).toContainText('fcc-filings');
-
-    // Inspect record directly on the cross-catalog fcc_filings hit
-    await cards.nth(2).getByRole('button', { name: 'Inspect record' }).click();
-    await expect(cards.nth(2).getByRole('region', { name: 'Matched record details' })).toContainText('ecfs-900');
-    await expect(cards.nth(2).getByRole('region', { name: 'Matched record details' })).not.toContainText('555-SECRET-PHONE');
-    expect(backendRecordRequests.at(-1)).toContain('collection=fcc_filings');
+    // 3) The search screen names the dataset each row is in.
+    await page.goto(`${viewerUrl}/find?q=utility&catalog=spicyregs`);
+    await expect(page.getByRole('heading', { name: '1 row in State comments' })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'California Utility Comment' })).toBeVisible();
 
     expect(pageErrors).toEqual([]);
   } finally {

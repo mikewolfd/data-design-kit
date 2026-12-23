@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useEarly } from '../../../style-guide/src/components/useEarly';
+import { ColumnCodes } from './ColumnCodes';
 import { count, typeWords, type Column } from '../../lib/screens/names';
 
 const first = 8;
@@ -24,6 +25,11 @@ function groupsOf(columns: Column[]) {
   ];
 }
 
+const codesIn = (column: Column) =>
+  (column.codes ?? [])
+    .flatMap((list) => list.codes.map(({ value, means }) => `${value} ${means ?? ''}`))
+    .join(' ');
+
 /** Finds one column among hundreds. Search first, then groups; never five hundred rows at once. */
 export function ColumnFinder({ columns, partial }: { columns: Column[]; partial: boolean }) {
   const groups = useMemo(() => groupsOf(columns), [columns]);
@@ -35,7 +41,7 @@ export function ColumnFinder({ columns, partial }: { columns: Column[]; partial:
   const inGroup = groups.find((item) => item.name === group);
   const found = columns.filter((column) => {
     const hay =
-      `${column.name} ${column.label} ${column.says ?? ''} ${column.inside?.join(' ') ?? ''}`.toLowerCase();
+      `${column.name} ${column.label} ${column.says ?? ''} ${column.inside?.join(' ') ?? ''} ${codesIn(column)}`.toLowerCase();
     return (
       (!inGroup || inGroup.names.has(column.name)) && wanted.every((word) => hay.includes(word))
     );
@@ -144,6 +150,9 @@ export function ColumnFinder({ columns, partial }: { columns: Column[]; partial:
                     {within(column).length > 8 && ` and ${within(column).length - 8} more`}
                   </p>
                 )}
+                {column.codes?.map((list, at) => (
+                  <ColumnCodes key={at} list={list} wanted={wanted} />
+                ))}
                 <p className="small quiet">
                   <code>{column.name}</code>
                 </p>
