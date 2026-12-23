@@ -5156,6 +5156,21 @@
       }
     },
     {
+      "id": "CASE-CATALOG-016-ROWS",
+      "requirements": [
+        "DDK-CATALOG-016"
+      ],
+      "profile": "catalog.jobs",
+      "runtimeStatus": "planned",
+      "scenario": "A contract rule lists the rows that look wrong. The run fails and shows them until each has an answer in a table that the rule reads.",
+      "expected": {
+        "decision": "failed",
+        "checkStatus": "failed",
+        "exitCode": 1,
+        "diagnostic": "CATALOG-RUN-ROWS"
+      }
+    },
+    {
       "id": "CASE-CATALOG-016-EMPTY",
       "requirements": [
         "DDK-CATALOG-016"

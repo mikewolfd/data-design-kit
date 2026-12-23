@@ -128,6 +128,23 @@ def _is_number(value):
     return isinstance(value, (int, float, Decimal)) and not isinstance(value, bool)
 
 
+def row_rule(quality: Any) -> dict[str, Any] | None:
+    """The settings of a rule whose SQL lists the wrong rows: `type: custom`, `engine: ddk`, `implementation: {rows, from}`."""
+    if not isinstance(quality, Mapping) or (quality.get("type"), quality.get("engine")) != ("custom", "ddk"):
+        return None
+    found = quality.get("implementation")
+    if not isinstance(found, Mapping) or set(found) - {"rows", "from"} or not _is_text(found.get("rows")):
+        return {}
+    tables = found.get("from", [])
+    if not isinstance(tables, list) or not all(_is_text(name) for name in tables):
+        return {}
+    return {"rows": found["rows"], "from": tables}
+
+
+def _is_text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
 def compile_odcs_quality_counters(
     schema_obj: dict[str, Any],
     table_name: str,
@@ -554,6 +571,23 @@ def compile_odcs_quality_counters(
                 "sql": rendered_sql,
                 "mustBe": must_be,
                 "description": desc,
+            })
+            continue
+
+        if (listed := row_rule(q)) is not None:
+            if not listed:
+                unmapped.append({"id": str(raw_id), "reason": "A ddk rule needs `rows`, a query that lists the wrong rows, "
+                                 "and may name the other tables it reads in `from`."})
+                continue
+            rid = unique_id(raw_id)
+            q_name = unique_query_name(q.get("id") or q.get("name") or f"odcs_rows_{table_slug}_{q_index}")
+            rows_sql = _substitute_template(listed["rows"], quoted_table)
+            # The line break keeps a comment on the last line from hiding the bracket.
+            count_sql = f"SELECT COUNT(*) FROM ({rows_sql}\n) AS _rows"
+            explicit_queries.append({"name": q_name, "sql": count_sql})
+            rules.append({
+                "id": rid, "kind": "rows", "query": q_name, "column": None, "sql": count_sql, "mustBe": 0,
+                "description": desc, "rowsSql": rows_sql, "from": listed["from"],
             })
             continue
 

@@ -16,15 +16,16 @@ from typing import Any, TYPE_CHECKING
 
 from .core import load_project
 from .documents import CodedError, json_dumps, parse_json, resolve_path
-from .odcs_sql_counters import compile_odcs_quality_counters
+from .odcs_sql_counters import compile_odcs_quality_counters, row_rule
 from .policies import ddk_annotations
-from .results import ReportBuilder, decision
+from .results import ReportBuilder, decision, diagnostic
 
 if TYPE_CHECKING:
     from .inventory import Artifact, ProjectInventory
 
 REQUIREMENT, GROUP = "DDK-CATALOG-016", "catalog.run"
 JOB_ALIAS = "contract-run"
+SHOWN_ROWS = 200
 READER_OUTPUT_LIMIT = 16 << 20
 _NAME = re.compile(r"[a-z][a-z0-9_]*")
 _PARAMETER = re.compile(r"\{([a-z_]+)\}")
@@ -93,7 +94,8 @@ def plan_tables(inventory: ProjectInventory, selected: Iterable[str] = ()) -> li
         aliases = [_alias(joins, join) for join in build.get("join", {})]
         if len(set(aliases)) < len(aliases):
             raise CodedError("CATALOG-RUN-SETTING", f"Two joins of {name} use the same name for their rows: {sorted(aliases)}.")
-        needs = (*build.get("from", ()), *(joins[join]["table"] for join in build.get("join", {})))
+        needs = (*build.get("from", ()), *(joins[join]["table"] for join in build.get("join", {})),
+                 *(other for rule in artifact.effective.get("quality", ()) for other in (row_rule(rule) or {}).get("from", ())))
         tables[name] = Table(alias, name, artifact, build, needs)
     wanted = list(selected) or sorted(tables)
     ordered: dict[str, Table] = {}
@@ -234,6 +236,9 @@ def write_job(
             queries.append(query)
             bindings[query["name"]] = {"dataset": table.alias, "rules": [
                 rule["id"] for rule in rules["rules"] if rule["query"] == query["name"]]}
+        # A separate query shows the rows, because a rule's own query returns one count.
+        queries += [{"name": f"rows_{rule['query']}", "sql": f"SELECT * FROM ({rule['rowsSql']}\n) AS _rows LIMIT {SHOWN_ROWS}"}
+                    for rule in rules["rules"] if rule["kind"] == "rows"]
     spec = {
         "id": job_id, "scratch": str(output / "scratch"), "inputs": inputs, "steps": steps,
         "outputs": [_output(table, output / "data" / f"{table.name}.parquet") for table in tables], "queries": queries,
@@ -364,6 +369,23 @@ def _compare_with_previous(
     return records
 
 
+def _show_rows(report: dict[str, Any], declaration: Mapping[str, Any], done: Mapping[str, Any]) -> None:
+    """Add one check for each rule that listed rows, with a line for each row."""
+    builder = ReportBuilder(report["scope"]["projects"][0], required_groups=(GROUP,))
+    for query in done["result"]["queries"]:
+        rule = query["name"].removeprefix("rows_")
+        if rule == query["name"] or rule not in declaration["qualityQueries"] or not query["data"]:
+            continue
+        lines = sorted(", ".join(f"{name} {value}" for name, value in row.items() if value is not None) for row in query["data"])
+        builder.add(REQUIREMENT, GROUP, f"{declaration['qualityQueries'][rule]['dataset']}/{rule}", "failed", required=True,
+                    evidence="executed", diagnostics=[diagnostic("CATALOG-RUN-ROWS", line, path="job.json") for line in lines],
+                    evidence_records=[done["evidence"]])
+    if builder.checks:
+        report["checks"] += builder.checks
+        report["coverage"]["requestedGroups"] = [*report["coverage"]["requestedGroups"], GROUP]
+        report["decision"] = decision(report)
+
+
 def _set_aside(tables: list[Table], output: Path) -> Path:
     """Move tables that did not pass out of the folder that a release would take them from."""
     failed = output / "failed"
@@ -421,6 +443,7 @@ def run_project(
         _staged_project(inventory, output), metadata=metadata, metadata_adapter="local", output=output / "catalog",
         required_groups=("catalog.qualification",), permitted_roots=(*inventory.permitted_roots, output), exports=exports,
     )
+    _show_rows(report, declaration, done)
     counts = {item["name"]: item["data"][0]["n"] for item in done["result"]["queries"] if item["name"].startswith(("read_", "unmatched_"))}
     summary = {table.name: {
         "read": {server["server"]: counts[f"read_{table.name}_raw_{index}"] for index, server in enumerate(table.servers)},

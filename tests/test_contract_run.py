@@ -13,7 +13,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from ddk.cli import main
-from ddk.contract_run import plan_tables, read_files, run_project, table_sql
+from ddk.contract_run import plan_tables, read_files, run_project, table_sql, write_job
 from ddk.core import load_project
 from ddk.docspec_recipe_gate import DEFAULT_DOCSPEC_GATE_LIMITS
 from ddk.documents import CodedError, read_json, validate_document
@@ -228,6 +228,53 @@ def test_a_broken_rule_leaves_no_catalog_and_names_the_table(project: Path, tmp_
     assert "votes: " in found[0]["message"] and "observed 1 violation" in found[0]["message"]
     assert not (output / "catalog").exists() and not list((output / "data").glob("*.parquet"))
     assert (output / "failed/votes.parquet").exists()
+
+
+def _expect_steady_votes(project: Path) -> None:
+    """A rule in the votes contract: a place may not lose more than a tenth of its votes, unless someone answered."""
+    folder = project.parent
+    (folder / "answers.csv").write_text("code,name\n99,A town that merged\n")
+    answers = _contract("answers", [_text("Code", required=True, primaryKey=True), _text("name", required=True)], {},
+                        [_server("answers", "answers.csv")])
+    (folder / "answers.odcs.json").write_text(json.dumps(answers))
+    _edit(folder / "product.odps.json", lambda value: value["outputPorts"].append(
+        {"name": "answers", "contractId": answers["id"], "version": "1.0.0"}))
+    _edit(project, lambda value: value["artifacts"].update(answers={
+        "kind": "dataset", "path": "answers.odcs.json", "object": "answers",
+        "catalogId": "urn:example:dataset:answers", "role": "derived"}))
+    _edit(folder / "votes.odcs.json", lambda value: value["schema"][0].update(quality=[{
+        "id": "steady_votes", "type": "custom", "engine": "ddk", "implementation": {"from": ["answers"], "rows": """
+            SELECT later."Code", later.year, later.votes, earlier.votes AS votes_before
+            FROM ${object} later JOIN ${object} earlier ON earlier."Code" = later."Code" AND earlier.year = later.year - 2
+            WHERE later.votes < earlier.votes * 0.9 AND later."Code" NOT IN (SELECT "Code" FROM answers) -- answered"""}}]))
+
+
+def test_a_rule_can_list_the_wrong_rows_until_each_has_an_answer(project: Path, tmp_path: Path) -> None:
+    """CASE-CATALOG-016-ROWS: the report names each row, and an answer in a table of its own settles it."""
+    _expect_steady_votes(project)
+    assert [table.name for table in plan_tables(load_project(project), ["votes"])] == ["places", "answers", "votes"]
+    output = tmp_path / "out"
+    report = _run(project, output)
+    assert report["decision"] == "failed"
+    found = {item["code"]: item["message"] for check in report["checks"] for item in check["diagnostics"]}
+    assert found["CATALOG-RUN-ROWS"] == "Code 01, votes 7, votes_before 10, year 2022"
+    assert "'steady_votes' observed 1 violation" in found["CATALOG-QUALITY-FAILED"]
+    assert not (output / "catalog").exists()
+    project.with_name("answers.csv").write_text("code,name\n01,Adams lost a town\n")
+    assert _run(project, output)["decision"] == "passed"
+
+
+@pytest.mark.parametrize("rule", [
+    {"implementation": "SELECT 1"}, {"implementation": {"from": ["places"]}},
+    {"implementation": {"rows": "SELECT 1", "limit": 5}},
+])
+def test_a_rule_that_lists_rows_must_be_whole(project: Path, tmp_path: Path, rule: dict) -> None:
+    _edit(project.with_name("votes.odcs.json"),
+          lambda value: value["schema"][0].update(quality=[{"type": "custom", "engine": "ddk", **rule}]))
+    inventory = load_project(project)
+    with pytest.raises(CodedError, match="lists the wrong rows") as refused:
+        write_job(inventory, plan_tables(inventory), dict.fromkeys(("places", "votes"), [tmp_path / "raw.parquet"]), tmp_path)
+    assert refused.value.code == "CATALOG-RUN-RULE"
 
 
 def test_a_row_that_a_join_misses_is_counted(project: Path, tmp_path: Path) -> None:

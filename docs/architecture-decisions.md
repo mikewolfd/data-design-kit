@@ -286,6 +286,8 @@
 
 **Consequence.** ADR-015's sentence that DDK "does not author transformations" and [DDK-CONF-005](specification.md#DDK-CONF-005) have an exception for JobSpecs generated from declared `transformLogic`. The reader runs with the permissions of the person who starts the run.
 
+**Added December 23, 2026: rules that list rows.** A rule that compares rows, such as "this count does not fit the years around it", is useful only when the report names the rows and a person can answer each one. ODCS leaves `type: custom` to the engine that runs it, so DDK takes `engine: ddk` with a query that lists the wrong rows. Answers are an ordinary table with its own contract, read by the same query. The alternatives were a checking script in each project, or an exceptions list in DDK. The script is a second system beside the contracts, and the list would be a second format for data that a contract already describes.
+
 **Evidence so far.** dad_data builds three real sources this way (a CSV, an Excel file and a data service) with 116 contract rules checked in DocSpec. The CDC table matches its Python version on every value, and the two Pennsylvania tables match except for an intended change to county names.
 
 **Requirement links:** [DDK-CATALOG-012](specification.md#DDK-CATALOG-012), [DDK-CATALOG-016](specification.md#DDK-CATALOG-016), [DDK-CONF-005](specification.md#DDK-CONF-005).
