@@ -1,55 +1,44 @@
 ---
 /* What feeds a dataset, what it shares and what lies beyond, drawn from the links publishers state. */
 import { find, builtFrom, joins } from '../data/catalogs';
-import { mapOf } from '../data/map';
+import { drawMap, mapOf, type MapEntry } from '../data/map';
 import { links } from '../data/screens';
 import { sharedThing } from '../data/words';
 interface Props { id: string; from?: string[]; name?: string }
 const { id, name } = Astro.props;
 const here = find(id);
 const from = Astro.props.from ?? (builtFrom.get(id) ?? []).map((source) => find(source).title);
-const { near, nearMore, far, farMore } = mapOf(joins, id);
+const { near, nearMore, far, farMore, farMoreFrom } = mapOf(joins, id);
 const inSentence = (title: string) => (/^[A-Z][a-z]/.test(title) ? title.charAt(0).toLowerCase() + title.slice(1) : title);
-type Item = { title: string; says?: string; href?: string; to?: number; more?: boolean };
-const nearItems: Item[] = [
+const nearItems: MapEntry[] = [
   ...near.map((item) => ({ title: find(item.id).title, says: `same ${sharedThing(item.hubColumns, find(item.hub).title)}`, href: links[item.id] })),
   ...(nearMore ? [{ title: `${nearMore} more`, more: true }] : []),
 ];
-const farItems: Item[] = [
-  ...far.map((item) => ({ title: find(item.id).title, says: `through ${inSentence(find(near[item.through]!.id).title)}`, href: links[item.id], to: item.through })),
-  ...(farMore ? [{ title: `${farMore} more`, more: true, to: far.at(-1)?.through }] : []),
+const farItems: MapEntry[] = [
+  ...far.map((item) => ({ title: find(item.id).title, says: `through ${inSentence(find(near[item.through]!.id).title)}`, href: links[item.id], from: item.through })),
+  ...(farMore ? [{ title: `${farMore} more`, more: true, from: farMoreFrom }] : []),
 ];
-const columns = [
-  { head: 'Comes from', items: from.map((title): Item => ({ title })) },
-  { head: 'This dataset', here: true, items: [{ title: name ?? here.title, says: `published by ${here.publisher}` }] as Item[] },
-  { head: 'Shares something with', items: nearItems },
-  { head: 'And from there', items: farItems },
-].filter((column) => column.items.length);
-const four = { 4: [[0, 18], [25, 21], [54, 20], [80, 20]], 3: from.length ? [[0, 24], [34, 28], [72, 28]] : [[0, 27], [38, 25], [73, 27]], 2: [[0, 34], [52, 40]], 1: [[0, 100]] }[columns.length] as [number, number][];
-const y = (at: number, n: number) => ((at + 0.5) / n) * 100;
-const curve = (x1: number, y1: number, x2: number, y2: number) => { const mid = (x1 + x2) / 2; return `M${x1} ${y1}C${mid} ${y1} ${mid} ${y2} ${x2} ${y2}`; };
-const at = columns.findIndex((column) => column.here);
-const lines = columns.slice(1).flatMap((column, index) => {
-  const left = columns[index]!;
-  const [x1, x2] = [four[index]![0] + four[index]![1], four[index + 1]![0]];
-  if (index + 1 <= at) return left.items.map((_, i) => curve(x1, y(i, left.items.length), x2, 50));
-  if (index === at) return column.items.map((_, i) => curve(x1, 50, x2, y(i, column.items.length)));
-  return column.items.map((item, i) => curve(x1, y(item.to ?? 0, left.items.length), x2, y(i, column.items.length)));
-});
-const tall = Math.max(260, Math.max(...columns.map((column) => column.items.length)) * 88);
+const { columns, lines, rows } = drawMap([
+  { kind: 'from', head: 'Comes from', items: from.map((title) => ({ title })) },
+  { kind: 'here', head: 'This dataset', items: [{ title: name ?? here.title, says: `published by ${here.publisher}` }] },
+  { kind: 'near', head: 'Shares something with', items: nearItems },
+  { kind: 'far', head: 'And from there', items: farItems },
+]);
 ---
 <div>
-  <div class="map-heads wide" aria-hidden="true">{columns.map((column, index) => <span class="map-head" style={`--x:${four[index]![0]}%;--w:${four[index]![1]}%`}>{column.head}</span>)}</div>
-  <div class="map" style={`--tall:${tall}px`}>
+  <div class="map-heads wide" aria-hidden="true">{columns.map((column) => <span class={`map-head map-${column.kind}`} style={`--x:${column.left}%;--w:${column.width}%`}>{column.head}</span>)}</div>
+  <div class="map" style={`--rows:${rows}`}>
     <svg class="wide" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">{lines.map((d) => <path vector-effect="non-scaling-stroke" d={d}></path>)}</svg>
-    {columns.map((column, index) => (
-      <div class={index ? 'map-col' : 'map-col map-first'} style={`--x:${four[index]![0]}%;--w:${four[index]![1]}%`}>
+    {columns.map((column) => (
+      <div class={`map-col map-${column.kind}`} style={`--x:${column.left}%;--w:${column.width}%`}>
         <p class="map-head phone">{column.head}</p>
-        <ul>
-          {column.items.map((item, i) => (
-            <li class={column.here ? 'map-item map-here' : 'map-item'} style={`--y:${y(i, column.items.length)}%`}>
-              {item.href ? <a href={item.href}><span class="cut">{item.title}</span></a> : <b class={item.more ? 'quiet' : undefined}><span class="cut">{item.title}</span></b>}
-              {item.says && <small>{item.says}</small>}
+        <ul aria-label={column.head}>
+          {column.items.map((item) => (
+            <li class:list={['map-item', { 'map-this': column.kind === 'here', leads: item.leads && column.kind !== 'here' }]} style={`--y:${item.y}%`}>
+              <div>
+                {item.href ? <a href={item.href}><span class="cut">{item.title}</span></a> : <b class={item.more ? 'quiet' : undefined}><span class="cut">{item.title}</span></b>}
+                {item.says && <small class="cut">{item.says}</small>}
+              </div>
             </li>
           ))}
         </ul>
