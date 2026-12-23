@@ -186,4 +186,4 @@ jobs:
           PLAYWRIGHT_AUTO_SERVER: '1'
           DDK_VIEWER_AUDIENCE: local
           DDK_VIEWER_APPLICATIONS: congress-authored,commerce-native
-        run: npx playwright test tests/browser/congress-authored.spec.ts tests/browser/recorded-acceptance.spec.ts tests/browser/owner-commerce.spec.ts
+        run: npx playwright test tests/browser/congress-authored.spec.ts tests/browser/owner-commerce.spec.ts

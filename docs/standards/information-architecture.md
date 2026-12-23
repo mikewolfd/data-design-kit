@@ -24,7 +24,7 @@ Each thing has one parent and one home. Everything else links to that home.
 | Column | A dataset | One fact about each row | `/dataset`, in the columns section |
 | Row | A version | One record | `/table`, and `/follow` for what it leads to |
 | Connection | Two datasets | A stated reason their rows belong together | `/connections` |
-| Shared thing | The vocabulary | What several datasets identify, such as a senator | `/ontology` |
+| Shared thing | The vocabulary | What several datasets identify, such as a senator | `/connections` |
 | Source | A dataset or version | Where the data was taken from | `/sources` |
 | Check | A version | What was tested, and the result | `/sources` |
 
@@ -48,7 +48,7 @@ Each thing has one parent and one home. Everything else links to that home.
 | I9 | The dataset page is the center. Every other page about a dataset must link back to it, and shows a link only to pages that dataset has. |
 | I10 | A dataset page must keep this order: what it is, one picture, cautions, what it covers and leaves out, connections, columns, how to use it. Cautions must come before the columns and the ways to use it. |
 | I11 | Plain words come first. Exact names, fingerprints and formats go one step deeper, never missing. |
-| I12 | The main menu holds only what a newcomer needs: find data, and connections. Expert tools stay in the footer. |
+| I12 | The main menu holds only what a newcomer needs: find data, and connections. |
 | I13 | **New.** Add a page only for a thing in the table above or a question the current pages cannot answer. Otherwise add a section. |
 
 | Page | The question it answers |
@@ -62,13 +62,12 @@ Each thing has one parent and one home. Everything else links to that home.
 | `/follow` | What does this one row lead to? |
 | `/changes` | How does this differ from an earlier one? |
 | `/sources` | Where did it come from, was it checked, and what is known to be missing? |
-| `/workbench`, `/datamap`, `/ontology` | Expert questions about queries, history, structure and concepts |
 
 ## Addresses
 
 | ID | Rule |
 | --- | --- |
-| I14 | What a reader is looking at must be in the address, so that a shared link opens the same thing. Use `catalog`, `dataset`, `version`, `resource`, `release` and `snapshot`, spelled the same on every page. A question (`q`, `with.…`, and `sql` with each added `table`), a value looked up in a table (`find`, `is`) and a followed row (`row`, `then`) are in it too. |
+| I14 | What a reader is looking at must be in the address, so that a shared link opens the same thing. Use `catalog`, `dataset`, `version`, `resource`, `release` and `snapshot`, spelled the same on every page. A question (`q`, `with.…`, and `sql` with each added `table`), a value looked up in a table (`find`, `is`, and `as` where the rows hold another kind of value than the catalog says) and a followed row (`row`, `then`) are in it too. |
 | I15 | A link to a version that is gone must say so. Never show a different version silently. |
 | I16 | A published address must keep working. When a page moves, redirect the old address and keep its choices. |
 
@@ -90,7 +89,7 @@ There are several kinds of connection, and they promise different things. Name t
 | ID | Rule |
 | --- | --- |
 | I17 | Draw a connection only when a catalog states it. Columns with the same name are not a connection. |
-| I18 | A shared thing alone must not be drawn as rows that join. A possible join must be labelled as possible and kept in the expert tools. |
+| I18 | A shared thing alone must not be drawn as rows that join. A possible join must be labelled as possible. |
 | I19 | Show each row-to-row connection as a sentence first, then the columns, then how many rows match. If nobody measured the match, say so. |
 | I20 | Start from one dataset and show what is one step away. Let the reader move the center. Never draw the whole catalog as one web of lines. |
 | I21 | **New.** A connection must be reachable from both ends. If A links to B, B's page shows A. |

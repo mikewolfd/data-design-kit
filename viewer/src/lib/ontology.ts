@@ -595,25 +595,3 @@ export function filterCrossStackOntology(
   };
 }
 
-export function otherStackOccurrencesForConcept(
-  ontology: CrossStackOntology,
-  conceptUri: string,
-  currentCatalogId: string,
-): CrossStackConceptOccurrence[] {
-  const canonicalId = ontology.catalogs.find((entry) => entry.id === currentCatalogId)?.catalogId ?? currentCatalogId;
-  const matched = ontology.concepts.filter(
-    (c) => c.concept === conceptUri || c.exactMatch.includes(conceptUri),
-  );
-  const out: CrossStackConceptOccurrence[] = [];
-  const seen = new Set<string>();
-  for (const concept of matched) {
-    for (const occ of concept.occurrences) {
-      if (occ.canonicalCatalogId === canonicalId) continue;
-      const key = occurrenceKey(occ);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push(occ);
-    }
-  }
-  return out;
-}

@@ -1,6 +1,18 @@
 import type { CatalogField, CatalogSnapshot, FieldPath } from '../../domain/types';
-import type { DocumentedFieldValues } from '../field-dictionary/FieldValues';
 import { calendarDate, safeWebUrl, type PublisherRecord } from './schema';
+
+type DocumentedFieldValues = {
+  path: FieldPath;
+  domain: string;
+  locator: string;
+  sourceUrl: string;
+  checked: boolean;
+  values: { value: string; label?: string }[];
+  observedAt?: string;
+  observedOffList?: { value: string; reason: string }[];
+  unobserved?: string[];
+  caveat?: string;
+};
 
 export const SPICY_DISCOVERY = 'urn:spicy-regs:discovery';
 export const CONGRESS_RELATIONS = 'urn:congressional-tech:archive:upstream-relations';

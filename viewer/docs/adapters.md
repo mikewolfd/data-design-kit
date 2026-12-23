@@ -69,7 +69,7 @@ If the publisher cannot provide a strong tag, the viewer returns
 
 ## Local SQL and originals
 
-Query lab runs read-only `SELECT` or `WITH` SQL in the native `docspec owner-worker`, the same worker that reads records and runs recipes. It needs a working DocSpec executable and depends on the audience:
+`/ask` runs read-only `SELECT` or `WITH` SQL in the native `docspec owner-worker`, the same worker that reads records and runs recipes. It needs a working DocSpec executable and depends on the audience:
 
 - **Local mode:** on by default when the entry sets `permittedRoots` or `localSql`.
 - **Public mode on the Node server:** off by default. Set `"enablePublicSql": true` on the entry to accept SQL from visitors.
@@ -77,13 +77,13 @@ Query lab runs read-only `SELECT` or `WITH` SQL in the native `docspec owner-wor
 
 `enablePublicSql` controls custom SQL only. Record reads and the catalog's own recipes work in public mode without it, whenever a public owner is attached. That happens when the entry sets `enablePublicOwner`, or when it has no `pairedLocalDirectory` and its catalog lists an available file that visitors may read. A local file also needs `permittedRoots`. The setting does not attach an owner by itself.
 
-Public queries see only disclosed columns, and a dataset with none is refused. When SQL is off, Query lab says it is not connected, and `/api/sql` and the MCP `catalog_query` tool refuse SQL text.
+Public queries see only disclosed columns, and a dataset with none is refused. When SQL is off, `/ask` does not offer to change it, and `/api/sql` and the MCP `catalog_query` tool refuse SQL text.
 
 A request names the catalog, its exact input versions, the SQL and a row limit. It cannot supply a file path or executable. Bind between 1 and 32 table names, and quote any that contain hyphens. Every input must be local Parquet; remote files are refused here even when record paging supports them. Pages default to 25 rows and allow 100. Results use the same exact number format as record reads, and carry a receipt with the SQL digest and input versions.
 
 Older configurations may still have a `localSql` object from the retired Python bridge. The loader checks that its paths are absolute, but only `maxInputBytes` has an effect. It limits the size of a file whose digest is verified, up to the default of 4 GiB. `python`, `pythonPath`, `evidenceDirectory` and `maxMembers` do nothing.
 
-The generic source inspector reads only original URI/digest pairs declared by the pinned catalog, within permitted roots and byte limits. A known URI with a different digest refuses. Catalog-wide captured originals do not imply a link to every displayed row or version; missing version-level lineage stays explicit.
+`POST /api/evidence` reads only original URI/digest pairs declared by the pinned catalog, within permitted roots and byte limits. A known URI with a different digest refuses. Catalog-wide captured originals do not imply a link to every displayed row or version; missing version-level lineage stays explicit.
 
 ## Work and retention limits
 
@@ -91,7 +91,7 @@ The implementation declares separate limits: 4 MiB per `catalog.lock.json`, 16 M
 
 These accounting limits are not a measured JavaScript heap or whole-process RSS guarantee. Parsed objects, active responses and concurrent calls add overhead. Native adapters own their own memory, read, scan, timeout and cancellation budgets. A row limit alone does not bound scanned bytes or guarantee streaming.
 
-The browser retains only the active snapshot and task state, with no localStorage, IndexedDB, service worker, persistent row cache or automatic prefetch. Incoming catalog responses are capped at 16 MiB, SQL previews at 1 MiB, and page/reference downloads at 1 MiB. Blob URLs are revoked. Switching exact contexts aborts requests, stale responses cannot overwrite the new task, and failures retain filters/parameters for retry. Server catalog cache retirement releases both raw bytes and parsed metadata. Disposable build and test files stay in this application workspace.
+The browser retains only what the open page needs and the choice of light or dark, with no IndexedDB, service worker, persistent row cache or automatic prefetch. Incoming catalog responses are capped at 16 MiB, SQL previews at 1 MiB, and page/reference downloads at 1 MiB. Blob URLs are revoked. Switching exact contexts aborts requests, stale responses cannot overwrite the new task, and failures retain filters/parameters for retry. Server catalog cache retirement releases both raw bytes and parsed metadata. Disposable build and test files stay in this application workspace.
 
 ## Impact reports
 

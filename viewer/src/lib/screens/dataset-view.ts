@@ -9,8 +9,8 @@ import type {
   ReadRequest,
 } from '../../domain/types';
 import { contextScopes } from '../../features/dataset-context/scope';
-import { resourceRecordAccess } from '../../features/resource-details';
 import { datasetIntroduction, formatLabel, isRecordResource, recordAccess } from '../content';
+import { resourceRecordAccess } from '../resource-access';
 import { resolveCatalogSeries } from '../dataset-series';
 import { objectOf, releaseFor, safeLink, selectedVersion, versionsOf } from '../display';
 import {

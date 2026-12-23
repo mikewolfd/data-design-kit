@@ -197,7 +197,7 @@ metadata.
   available for readers finishing a page. Deploy the same declarations
   with the viewer.
 
-**Related records** uses a published index automatically from either table.
+`/follow` uses a published index automatically from either table.
 It reads the matching ranges and pages through the records on the other side.
 Without an index it uses the ordinary relationship reader. If a selected
 file changes, the viewer asks for a rebuild. It never starts a build in a
@@ -256,7 +256,7 @@ means neither source listed that exact name.
 
 ### Use the viewer
 
-The viewer offers **Related records → FCC filings** on a proceeding in
+`/follow` offers FCC filings on a proceeding in
 either selected public catalog when the index is available. It checks both
 catalogs and live source versions, then reads only the required parts of the
 index. A filing link opens the original submission on the FCC website.

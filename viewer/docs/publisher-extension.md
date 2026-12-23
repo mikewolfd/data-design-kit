@@ -50,6 +50,8 @@ Reject duplicate root declarations, target records, guide IDs, workflow IDs, dat
 
 ## Record lookups and follow-up actions
 
+A workflow opens as a question on `/ask`. The viewer still checks `rowActions`, `readableFields` and `preparedViews`, but since the old viewer was removed no page draws them. The rules below say what they mean to a tool that does.
+
 `workflows` presents publisher-authored questions at the catalog entry. Each workflow requires `id`, `title`, `summary`, `recipeId`, and `bindings`. The recipe remains the maintained owner of SQL, parameter meaning and matching rules. Each binding is keyed by the recipe's input name and contains exactly `datasetId`, `versionId`, and `representationId`; it must match a disclosed input and the complete dataset/version/resource chain. One to sixteen inputs are supported. This profile does not accept `releaseId`, choose a latest version, or establish publisher selection.
 
 The small lookup form supports recipes whose declared parameter properties all have JSON Schema `type:"string"`. Optional `defaults` maps up to sixteen declared parameter names to strings of at most 4,096 characters; optional `emptyMessage` describes a completed no-match within these exact inputs. A missing required key prevents submission. Other parameter types retain their existing recipe UI and API; this profile does not convert numeric or compound native identities into text. The connected owner must support the recipe before the viewer enables execution. A catalog-search miss can lead to these lookups and explicitly copy the searched identifier into a single-key form; catalog search itself still searches metadata.
@@ -63,7 +65,7 @@ Version-targeted records may supply up to eight `rowActions` and eight unique `r
 
 An original action opens the matched source's digest-pinned `urn:ddk:version:local-file-sha256` content through the existing evidence reader. Publisher-native URI/version identity and the retained file's URI/digest serve different purposes. The source owner supplies their mapping. Matching these explicit keys enables the action; it does not create normalized-version lineage or establish source completeness.
 
-For query results, row actions apply only when the recipe declares `resultDataset` and that dataset has exactly one matching exact input binding in the workflow. The viewer does not infer a result's origin from its column names. Related lookups retain the starting record, offer a return action, and stop opening further nested lookups after four levels.
+For query results, row actions apply only when the recipe declares `resultDataset` and that dataset has exactly one matching exact input binding in the workflow. The viewer does not infer a result's origin from its column names.
 
 `readableFields` lists the publisher's plain-text presentation fields. The viewer renders their values as text, uses an ODCS business name when supplied, and keeps every returned field available under **All fields, including original source text**. Publishers own decoding and normalization and must retain original text separately when they derive a readable field. The declaration never authorizes HTML execution or replacement of the source value.
 
@@ -120,10 +122,6 @@ This example shows the profile shape. Its recipes, field names and exact identit
   ]
 }
 ```
-
-The workspace retains the six most recent data/query/related-data views for the current session, including drafts, exact input choices, returned pages, page search and selected records. Metadata tabs do not consume that budget. Catalog entry separately retains six recent publisher lookups. Eviction is explained; page refresh clears this in-memory state. A catalog ID or catalog/report/lock digest change invalidates the retained tasks. Leaving an active request stops waiting and rejects late replies; native completion may remain unknown.
-
-In Query lab, **Insert table name** preserves the authored draft and prior bindings. **Start query**, or **Replace with new query** for a nonempty draft, replaces it explicitly and offers **Undo query edit**. A relevant explicitly chosen version/resource is retained; otherwise the viewer requests an exact choice. Results sit below the editor, the table picker is bounded and collapsible, and completion receives focus. [Workflow regressions](../tests/browser/workflow-state.spec.ts) · [Publisher journey examples](../tests/browser/publisher-workflows.spec.ts)
 
 ## Regeneration and review
 

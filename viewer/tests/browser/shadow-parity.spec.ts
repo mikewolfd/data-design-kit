@@ -43,47 +43,25 @@ test.describe('Shadow-mode live R2 + SereneDB parity (opt-in)', () => {
     }
     expect(searchJson.results[0].locator?.dataset).toBe('detail');
 
-    // Congressional Tech Overview + Data + Download + Axe
-    await page.goto('/workbench?catalog=congressional-tech');
-    await expect(page.locator('#catalog-choice option')).toHaveCount(2);
-    await expect(page.locator('.nav-label span[aria-live="polite"]')).toHaveText('35');
-
-    const ctReadPromise = page.waitForResponse(
-      (res) => res.url().endsWith('/api/read') && res.request().method() === 'POST',
-    );
-    await page.goto('/workbench?catalog=congressional-tech&dataset=meetings&tab=Data');
-    const ctReadRes = await ctReadPromise;
-    expect(ctReadRes.ok()).toBe(true);
-    const ctReadJson = await ctReadRes.json();
-    expect(ctReadJson.status).toBe('ok');
-    expect(ctReadJson.rows.length).toBeGreaterThan(0);
-    await expect(page.locator('.data-table tbody tr').first()).toBeVisible();
-
-    const downloadPromise = page.waitForEvent('download');
-    await page.getByRole('button', { name: 'Download this page (JSON) ↓', exact: true }).click();
-    const saved = JSON.parse(await readFile((await (await downloadPromise).path())!, 'utf8'));
-    expect(saved.result.rows.length).toBe(ctReadJson.rows.length);
-
-    const ctAxe = await new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze();
-    expect(ctAxe.violations).toEqual([]);
-
-    // Switch via Catalog selector to SpicyRegs + Data + Axe
-    await page.locator('#catalog-choice').selectOption('spicy-regs');
-    await expect(page.locator('.nav-label span[aria-live="polite"]')).toHaveText('40');
-
-    const srReadPromise = page.waitForResponse(
-      (res) => res.url().endsWith('/api/read') && res.request().method() === 'POST',
-    );
-    await page.goto('/workbench?catalog=spicy-regs&dataset=federal-register&tab=Data');
-    const srReadRes = await srReadPromise;
-    expect(srReadRes.ok()).toBe(true);
-    const srReadJson = await srReadRes.json();
-    expect(srReadJson.status).toBe('ok');
-    expect(srReadJson.rows.length).toBeGreaterThan(0);
-    await expect(page.locator('.data-table tbody tr').first()).toBeVisible();
-
-    const srAxe = await new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze();
-    expect(srAxe.violations).toEqual([]);
+    // Real rows of one dataset from each publisher, on the rows screen.
+    for (const [catalog, dataset] of [
+      ['congressional-tech', 'meetings'],
+      ['spicy-regs', 'federal-register'],
+    ]) {
+      const reading = page.waitForResponse(
+        (res) => res.url().endsWith('/api/read') && res.request().method() === 'POST',
+      );
+      await page.goto(`/table?catalog=${catalog}&dataset=${dataset}`);
+      const read = await (await reading).json();
+      expect(read.status).toBe('ok');
+      expect(read.rows.length).toBeGreaterThan(0);
+      await expect(page.locator('tbody tr').first()).toBeVisible();
+      const download = page.waitForEvent('download');
+      await page.getByRole('button', { name: /^Download th/ }).click();
+      const saved = JSON.parse(await readFile((await (await download).path())!, 'utf8'));
+      expect(saved.rows).toEqual(read.rows);
+      expect((await new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze()).violations).toEqual([]);
+    }
     expect(errors).toEqual([]);
   });
 });

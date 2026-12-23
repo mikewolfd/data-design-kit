@@ -206,20 +206,16 @@ for (const [id, title, folders, check] of rules)
     assert.deepEqual(found, [], `See ${id} in docs/standards/code.md`);
   });
 
-/** datamap, workspace and workbench are the expert tools, which came before the style guide. */
-const OLDER_STYLES = new Set(['datamap.css', 'workspace.css', 'workbench.css']);
 const COLOR = /#[0-9a-f]{3,8}\b(?=\s*[;,)'"!]|$)|\b(?:rgba?|hsla?|oklch|oklab|lab|lch)\(/i;
 
 test('C28: screens take colors from the theme', () => {
-  const found = files('src', /\.(?:astro|tsx|css)$/)
-    .filter((path) => !OLDER_STYLES.has(path.split('/').at(-1)!))
-    .flatMap((path) =>
-      readFileSync(join(VIEWER, path), 'utf8')
-        .split('\n')
-        .flatMap((line, index) =>
-          COLOR.test(line) ? [`viewer/${path}:${index + 1} ${line.trim()}`] : [],
-        ),
-    );
+  const found = files('src', /\.(?:astro|tsx|css)$/).flatMap((path) =>
+    readFileSync(join(VIEWER, path), 'utf8')
+      .split('\n')
+      .flatMap((line, index) =>
+        COLOR.test(line) ? [`viewer/${path}:${index + 1} ${line.trim()}`] : [],
+      ),
+  );
   assert.deepEqual(found, [], 'See C28 in docs/standards/code.md');
 });
 
