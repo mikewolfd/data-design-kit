@@ -14,6 +14,7 @@ import { columnWords, firstSentence, sharedThing, splitTitle } from '../../style
 import { votes } from '../../style-guide/src/data/votes';
 import { fields, lookUp } from '../../style-guide/src/data/lookup';
 import { codesOf } from '../../style-guide/src/data/codes';
+import { openWith } from '../../style-guide/src/data/opening';
 import { columnsUsed, partyRows, partySql, reads, withColumn, withJoin } from '../../style-guide/src/data/tables';
 import { amount, fills, gaps, whole } from '../../style-guide/src/data/gaps';
 import { endings, groups } from '../../style-guide/src/data/states';
@@ -215,4 +216,17 @@ test('a code list keeps what the publisher did and did not check', () => {
   assert.equal(codes.compared, undefined);
   assert.match(codes.caution ?? '', /does not exist/);
   assert.equal(codesOf('current-unified-agenda', 'related_rins.rin_relation').part, 'rin relation');
+});
+
+test('a wide table opens with names, dates and amounts, and leaves codes for last', () => {
+  const column = (name: string, type = 'string') => ({ name, type });
+  const columns = [column('plant_id', 'integer'), column('fips'), column('Agency', 'integer'), column('Agency name'), column('area'), column('Account name'), column('paid on', 'date'), column('amount'), column('zone')];
+  const rows = [
+    [1, '04013', 9, 'Health', '02', 'Premiums', '2026-01-01', '-566,000', 'a'],
+    [2, '04015', 9, 'Health', '03', 'Refunds', '2026-01-02', '', 'a'],
+  ];
+  assert.deepEqual(openWith(columns, rows), ['Account name', 'paid on', 'amount', 'Agency name', 'zone', 'plant_id', 'fips', 'Agency', 'area']);
+  /* Years that don't all fit give way from the oldest. */
+  const years = ['2017', '2018', '2019', '2020'].map((name) => column(name));
+  assert.deepEqual(openWith([column('Account'), ...years], [['x', '1', '2', '3', '4']], 3), ['Account', '2019', '2020']);
 });

@@ -1,6 +1,7 @@
 ---
 import Page from '../layouts/Page.astro';
 import { ColumnChooser } from '../components/ColumnChooser';
+import { openWith } from '../data/opening';
 import { find } from '../data/catalogs';
 const data = find('hard-cases/covid19');
 const columns = data.columns.map(({ name, type }) => ({ name, type }));
@@ -9,6 +10,6 @@ const columns = data.columns.map(({ name, type }) => ({ name, type }));
   <div class="wrap last" style="padding-top:clamp(16px,2vw,32px)">
     <p><a href="dataset-wide.html">{data.title}</a></p>
     <h1 class="long" style="margin:8px 0 32px">Choose from {columns.length} columns</h1>
-    <ColumnChooser client:load columns={columns} start={['location_key', 'date', 'country_name', 'new_confirmed', 'new_deceased']} />
+    <ColumnChooser client:load columns={columns} start={openWith(columns, [], 12)} />
   </div>
 </Page>

@@ -21,7 +21,7 @@ const screens = [
   { name: 'Home', href: 'home.html', job: 'Search, or start from a bill, an agency or a plant', more: [] },
   { name: 'Search', href: 'search.html', job: 'Say what one row of each result holds', more: [['No matches', 'search-none.html'], ['Couldn’t finish', 'search-unfinished.html'], ['A bill number', 'search-id.html'], ['Rows only', 'search-rows.html'], ['Very long titles', 'search-long.html']] },
   { name: 'Dataset', href: 'dataset.html', job: 'Lead with one picture, then say what the data can’t tell you', more: [['No dates or counts', 'dataset-bills.html'], ['No links', 'dataset-plain.html'], ['Two pages only', 'dataset-matches.html'], ['No description', 'dataset-undescribed.html'], ['431-character title', 'dataset-long-title.html'], ['700 columns', 'dataset-wide.html'], ['No title', 'dataset-generators.html']] },
-  { name: 'Table', href: 'table.html', job: 'Narrow the rows by choosing a bar, or ask for one value', more: [['700 columns', 'table-wide.html']] },
+  { name: 'Table', href: 'table.html', job: 'Narrow the rows by choosing a bar, or ask for one value', more: [['Amounts before codes', 'table-amounts.html'], ['700 columns', 'table-wide.html']] },
   { name: 'Ask', href: 'ask.html', job: 'Fill in a question, read the answer, then change the SQL', more: [['Two tables joined', 'ask-tables.html'], ['Explained in words', 'ask-guide.html'], ['Rows can’t be read', 'ask-saved.html']] },
   { name: 'Connections', href: 'connections.html', job: 'Show what a dataset shares, and the way to any other', more: [['Shared sources', 'connections-source.html']] },
   { name: 'Follow', href: 'follow.html', job: 'Go from a bill to a vote to a senator, one row at a time', more: [['Start from a senator', 'follow.html?senator=S389']] },
@@ -147,7 +147,7 @@ const voice = [
   <section class="wrap section" id="charts">
     <div class="head"><h2>A small chart for every column</h2><p class="quiet">The newest {votes.length} Senate votes</p></div>
     <Columns />
-    <ul class="rules" style="margin-top:24px;max-width:var(--read)"><li>One color, or two for two sides of a count. Position or length says the same thing, so nothing depends on telling colors apart</li><li>Print both ends of the range under the chart</li><li>On the <a href="table.html">table screen</a> each chart is also the filter</li><li>Wide tables start with a few columns. <a href="table-wide.html">People add more by name</a></li></ul>
+    <ul class="rules" style="margin-top:24px;max-width:var(--read)"><li>One color, or two for two sides of a count. Position or length says the same thing, so nothing depends on telling colors apart</li><li>Print both ends of the range under the chart</li><li>On the <a href="table.html">table screen</a> each chart is also the filter</li><li>Past 60 columns, a table opens with 40: what each row is called, then dates, amounts, other words, and codes last. <a href="table-amounts.html">See it on 72 columns</a></li><li>“Choose columns” sits above the table, beside the count of columns. <a href="table-wide.html">People add more by name</a></li></ul>
   </section>
 
   <section class="wrap section" id="connections">

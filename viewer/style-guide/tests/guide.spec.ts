@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test';
 
 const pages = [
   'index', 'home', 'search', 'search-none', 'search-unfinished', 'search-long', 'dataset', 'dataset-bills', 'dataset-plain', 'dataset-undescribed',
-  'dataset-long-title', 'dataset-wide', 'dataset-generators', 'table', 'table-wide', 'connections', 'connections-source', 'sources', 'sources-checked',
+  'dataset-long-title', 'dataset-wide', 'dataset-generators', 'table', 'table-wide', 'table-amounts', 'connections', 'connections-source', 'sources', 'sources-checked',
   'whole', 'ask', 'ask-saved', 'follow', 'changes', 'dataset-matches', 'search-id', 'search-rows',
   'ask-tables', 'ask-guide', 'sources-gaps', 'states', 'parts',
 ];
@@ -105,11 +105,33 @@ test('filters count only the rows that were read', async ({ page }) => {
 
 test('700 columns can be searched, added and removed', async ({ page }) => {
   await page.goto('/table-wide.html');
+  await page.getByRole('button', { name: 'Choose columns' }).click();
+  await expect(page.getByRole('searchbox', { name: 'Find a column' })).toBeFocused();
   await page.getByRole('searchbox', { name: 'Find a column' }).fill('population density');
   await page.getByRole('checkbox', { name: 'Population density' }).check();
   await expect(page.locator('.chosen')).toContainText('Population density');
   await page.getByRole('button', { name: 'Remove Date' }).click();
-  await expect(page.getByText('5 of 700 columns showing')).toBeVisible();
+  await expect(page.getByText('12 of 700 columns')).toBeVisible();
+  await page.getByRole('button', { name: 'Done' }).click();
+  await expect(page.getByRole('button', { name: 'Choose columns' })).toBeFocused();
+});
+
+test('a wide table opens with amounts, and its codes can be added from above it', async ({ page }) => {
+  await page.goto('/table-amounts.html');
+  const heads = page.locator('.chosen thead th');
+  await expect(heads).toHaveCount(40);
+  await expect(heads.first()).toHaveText('Account name');
+  await expect(heads.last()).toHaveText('2020');
+  await expect(page.locator('.chosen')).not.toContainText('Agency code');
+  const link = page.getByRole('button', { name: 'Choose columns' });
+  expect((await link.boundingBox())!.y).toBeLessThan((await page.locator('.chosen').boundingBox())!.y);
+  await link.click();
+  await page.getByRole('searchbox', { name: 'Find a column' }).fill('agency code');
+  await page.getByRole('checkbox', { name: 'Agency code', exact: true }).check();
+  await expect(heads).toHaveCount(41);
+  await expect(heads.nth(1)).toContainText('Agency code');
+  await page.getByRole('button', { name: 'Back to the first 40' }).click();
+  await expect(heads).toHaveCount(40);
 });
 
 test('a trail crosses publishers, and says so when there is none', async ({ page }) => {
