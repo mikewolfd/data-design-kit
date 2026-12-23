@@ -26,8 +26,11 @@ import { configuredViewerTheme } from '../../server/theme';
 /** Few enough to read in a chat, whatever the table holds. */
 const rowsOnPage = 20;
 
-/** Assistants give up on a page that takes too long and learn nothing, so the rows get this long and no longer. */
-const patienceMs = 15_000;
+/**
+ * Assistants give up on a page that takes too long and learn nothing. Claude's web fetch gave up on one that
+ * took 16 seconds. A value that is really there, among 27 million rows, took 7 with everything else on the page.
+ */
+const patienceMs = 8_000;
 const tookTooLong =
   'reading took too long and was stopped before everything was checked. This does not mean there are none.';
 /** The reader ran out of time or of what it may read. */

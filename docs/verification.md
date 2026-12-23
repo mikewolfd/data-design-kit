@@ -46,7 +46,8 @@ The test copy at 5dd29c6, opened through Claude Code's web fetch, which passes p
 | The copied site prompt with a question about one federal rule, given to a fresh Claude Haiku model | Found the three organizations that asked for meetings, with dates and the column used. A separate lookup gave the same three |
 | The same prompt with no question | Described the catalogs and offered three questions |
 | Start page, search, two catalogs and three datasets, the largest with 27 million rows | Opened, with 20 rows for each dataset |
-| Looking up a comment ID that does not exist | Failed: the fetch got a server error. The page now stops reading after 15 seconds and says so, tested only with a stand-in reader |
+| Looking up a comment ID that does not exist | Failed: the fetch got a server error, on a page that took 16 seconds from another computer. An ID that exists took 7 and worked. Reading rows now stops after 8 seconds and the page says so, tested only with a stand-in reader |
+| Row search at de88495, for three words | Opened each time with 20 matching rows, and named the two catalogs whose rows were not all searched |
 | Dataset prompts, a live MCP connection, ChatGPT, Gemini, Copilot and claude.ai | `not_run` |
 
 ## December 23, 2026 content inventory
