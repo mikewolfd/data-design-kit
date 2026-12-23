@@ -376,7 +376,7 @@ export function TableExplorer({
               : 'The data may still be fine. This site could not read it just now.'}
         </p>
         <div className="actions">
-          {failed !== 'refused' && (whole || failed !== 'large') && (
+          {failed === 'other' && (
             <button type="button" className="main" onClick={() => void load(whole?.read ?? read)}>
               Try again
             </button>

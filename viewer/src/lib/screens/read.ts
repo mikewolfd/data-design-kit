@@ -41,6 +41,8 @@ const many = 60;
 /** The most columns one question may name. */
 const most = 256;
 const pageTooLarge = /^(result_budget|column_budget|browser_budget)$/;
+/** One answer was too large to send, so fewer rows or columns may fit. */
+export const isPageTooLarge = (error: unknown): boolean => pageTooLarge.test(codeOf(error));
 const codeOf = (error: unknown) =>
   error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
 /** Asking again will not help, because it is the size of the values, or of the file, that stops them. */
@@ -124,7 +126,8 @@ async function sortBySize(
           await readRows(ask, { ...request, columns: names }, least);
           for (const name of names) fits.add(name);
         } catch (error) {
-          if (!isTooLarge(error)) throw error;
+          /* A read that ran out says nothing about the size of any one column. */
+          if (!isTooLarge(error) || codeOf(error) === 'remote_budget') throw error;
           if (names.length === 1) large.push(names[0]!);
           else queue.push(...halves(names));
         }
