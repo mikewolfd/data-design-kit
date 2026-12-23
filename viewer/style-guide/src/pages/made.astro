@@ -1,0 +1,83 @@
+---
+/* The proposal for telling datasets apart: what readers see, where, and what DDK would have to record. */
+import Page from '../layouts/Page.astro';
+import Made from '../components/Made.astro';
+import { liveTotal } from '../data/live';
+const kinds: { data: { origin?: string; role?: string }; example: string; n: string }[] = [
+  { data: { origin: 'publisher' }, example: 'Congressional bills', n: '244' },
+  { data: { origin: 'rule' }, example: 'Time to final rule by agency', n: '229' },
+  { data: { origin: 'third_party' }, example: 'Court opinion citation map', n: '75' },
+  { data: { origin: 'model' }, example: 'Bill summaries (model)', n: '9' },
+  { data: { origin: 'human' }, example: 'Curated committee YouTube channel directory', n: '3' },
+  { data: { origin: 'derived' }, example: 'An older catalog', n: 'None' },
+  { data: { origin: 'aggregation' }, example: 'Made up', n: 'None' },
+  { data: {}, example: 'Spicy Regs’ older catalog, in this guide', n: 'None' },
+];
+const places = [
+  ['A dataset', 'dataset-model.html', 'One sentence near the title. A computer model gets the caution mark, before the picture'],
+  ['Search', 'search-made.html', 'The sentence sits beside each result, so two sets of bill summaries can’t be mixed up'],
+  ['Search, supporting data', 'search-supporting.html', 'Records of how other data was matched wait under one line, below the results. The heading still counts them'],
+  ['Sources', 'sources-inputs.html', 'A list that belongs to a whole group says so. “Used to build this dataset” needs a build record'],
+  ['Connections', 'connections-model.html', 'Only two kinds are marked in lists: those that use a model, and records of how data was collected or matched'],
+  ['The map', 'dataset-generators.html', 'Dots lead from a group’s sources, because nobody said which ones this dataset used'],
+  ['Unusual cases', 'states.html#dataset', 'Retired, a sample, no rows yet, a copy that can change, and a word this site doesn’t know'],
+];
+const lead = [
+  ['Its publisher said what one row is', 'Dim state, today’s front page, doesn’t'],
+  ['It has a date and a count or an amount', 'Dim state has neither, so the page counts territories'],
+  ['Its values don’t come from a model, and someone said who made them', 'Bill summaries (model) can’t lead'],
+  ['It isn’t a record of how other data was collected or matched', 'Agenda item to proceeding links can’t lead'],
+  ['Its rows open', 'An empty or silent dataset is passed over'],
+];
+const record: [string, string, string][] = [
+  ['A dataset’s level is a loose tag, a folder name or a guess', 'One optional field, `layer`, with the five levels DDK already names. The tag and folder still work until each catalog is published again', 'The same dataset can’t have two levels at once'],
+  ['With nothing recorded, DDK answers “answers”, the most finished level', '“Not stated”. No more guessing from words in a name, such as “body” or “section”', 'A raw log is never called finished'],
+  ['The field, the tag and the folder can disagree, and nobody hears', '`ddk check` fails and names all three', 'The publisher fixes it before readers meet it'],
+  ['`ddk check` passes a dataset with no purpose (`role`), then the graph export crashes', 'The check reports it. The export carries on and says “not stated”', 'No crash after a pass'],
+  ['One design decision (ADR-016) uses a purpose, `external-observed`, that the schema refuses', 'Take it out of the decision. How rows are read is already recorded as `live_external`', 'Purpose means one thing'],
+  ['The viewer’s code allows a maker, `aggregation`, that the schema doesn’t', 'Remove it', 'One list everywhere'],
+  ['AI assistants are told level and purpose, but not who made the values', 'Send that too, with the same sentence people see', 'An assistant can’t pass off a model’s output as the source’s'],
+];
+const code = (text: string) => text.split('`').map((part, at) => ({ part, code: at % 2 === 1 }));
+---
+<Page title="Who made the values" says="Design proposal in a style guide. Shows how each screen of a public data catalog says who made a dataset’s values, how records about other data are kept apart, and what the catalog must record.">
+  <div class="wrap front">
+    <h1>Say who made the values</h1>
+    <div class="front-side"><p class="lead">People don’t need to know which layer a dataset sits in. They need to know whether the numbers are the source’s own.</p><p class="quiet">Proposed December 23, 2026. Not in the viewer yet.</p></div>
+  </div>
+  <section class="wrap picture">
+    <table class="say made-kinds"><thead><tr><th scope="col">What the page says</th><th scope="col">Example</th><th scope="col">Of {liveTotal} public datasets</th></tr></thead><tbody>
+      {kinds.map(({ data, example, n }) => <tr><td><Made data={data} /></td><td data-l="Example">{example}</td><td data-l="Public datasets">{n}</td></tr>)}
+    </tbody></table>
+    <p class="read" style="margin-top:20px">60 of them also show how other data was collected or matched. Those add a second sentence, like this one:</p>
+    <div class="read" style="margin-top:12px;border-left:var(--line-connect);padding-left:16px"><p><b>Reviewed witness and lobbyist matches</b></p><Made data={{ origin: 'human', role: 'evidence' }} /></div>
+  </section>
+  <section class="wrap section">
+    <div class="head"><h2>Where people see it</h2><p class="quiet">Open each one</p></div>
+    <table class="say made-places"><thead><tr><th scope="col">Screen</th><th scope="col">What changes</th></tr></thead><tbody>{places.map(([name, href, says]) => <tr><td><a class="link strong" href={href}>{name}</a></td><td data-l="Change">{says}</td></tr>)}</tbody></table>
+  </section>
+  <section class="wrap section">
+    <div class="head"><h2>Which dataset may lead the front page</h2><p class="quiet">All five must hold</p></div>
+    <ul class="rules begin">{lead.map(([rule, why]) => <li class="two" style="gap:4px 40px"><b>{rule}</b><p class="quiet">{why}</p></li>)}</ul>
+    <p class="read" style="margin-top:16px">Among those that pass, the best-connected leads. If none does, the page opens on its questions, with no picture. <a href="home.html">See the front page</a></p>
+  </section>
+  <section class="wrap section two">
+    <div><h2 class="lesser">Never shown</h2><ul class="rules begin">
+      <li><b>Level names.</b> All 39 datasets at the “original” level are logs or records of collecting, not source documents</li>
+      <li><b>A guess.</b> If the publisher didn’t say, the page says that</li>
+      <li><b>“Active”.</b> Every public dataset says it, so it tells nobody anything. Any other status is shown</li>
+    </ul></div>
+    <div><h2 class="lesser">Not hidden either</h2><ul class="rules begin">
+      <li><b>Data that feeds other data.</b> 48 datasets are only listed as inputs. Many are what people came for, such as a list of polling places, so they stay in the main results</li>
+      <li><b>A record someone asked for by name.</b> It stays on top when its title has every word they typed</li>
+      <li><b>A search where records are all there is.</b> Then they are the results</li>
+    </ul></div>
+  </section>
+  <section class="wrap section last" id="record">
+    <div class="head"><h2>What DDK itself would change</h2><p class="quiet">For people who run a catalog</p></div>
+    <table class="say"><thead><tr><th scope="col">Today</th><th scope="col">Proposed</th><th scope="col">So that</th></tr></thead><tbody>
+      {record.map(([now, next, why]) => <tr><td>{code(now).map((item) => item.code ? <code>{item.part}</code> : item.part)}</td><td data-l="Proposed">{code(next).map((item) => item.code ? <code>{item.part}</code> : item.part)}</td><td data-l="So that">{why}</td></tr>)}
+    </tbody></table>
+    <p class="read" style="margin-top:20px">Two things need the publishers. No public catalog holds a build record, so every list of sources stays a group list until one does. And a page can only say that a model was used, because DDK keeps the model’s name and method out of public catalogs.</p>
+  </section>
+</Page>

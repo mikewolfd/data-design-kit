@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join as path } from 'node:path';
+import { liveDatasets, liveFiles, liveJoins } from './live';
 import type { CatalogFile, Column, Dataset, Join } from './types';
 import { columnWords, firstSentence, looksLikeName, splitTitle } from './words';
 
@@ -34,6 +35,8 @@ function load({ name, prefix, publisher, keep = () => true, publisherOf = () => 
         id: id(item.alias),
         publisher: publisherOf(item.alias),
         ...titleOf(item, raw.products),
+        ...(item.origin ? { origin: item.origin } : {}),
+        ...(item.role ? { role: item.role } : {}),
         ...(item.rowMeaning ? { row: item.rowMeaning } : {}),
         ...(definition.description ? { about: definition.description } : {}),
         ...(firstSentence(definition.description ?? '') ? { intro: firstSentence(definition.description) } : {}),
@@ -54,13 +57,13 @@ function load({ name, prefix, publisher, keep = () => true, publisherOf = () => 
       toColumns: dotted(item.target.paths),
     }))
     .filter((item: Join) => known.has(item.from) && known.has(item.to) && item.from !== item.to);
-  /** Which original sources each dataset was built from, as stated by the product that holds it. */
-  const builtFrom = new Map<string, string[]>();
+  /** What the group each dataset belongs to lists as its inputs. That doesn't say which of them this dataset used. */
+  const groupInputs = new Map<string, string[]>();
   for (const product of raw.products) {
     const inputs = product.ports.filter((port: any) => port.direction === 'input').map((port: any) => id(port.dataset));
-    if (inputs.length) for (const port of product.ports) if (port.direction === 'output') builtFrom.set(id(port.dataset), inputs);
+    if (inputs.length) for (const port of product.ports) if (port.direction === 'output') groupInputs.set(id(port.dataset), inputs);
   }
-  return { raw, prefix, publisher, datasets, joins, builtFrom };
+  return { raw, prefix, publisher, datasets, joins, groupInputs };
 }
 
 export const spicy = load({ name: 'spicy-regs', prefix: 'spicy-regs', publisher: 'Spicy Regs', keep: (alias) => alias.startsWith('current-') });
@@ -71,7 +74,7 @@ export const hard = load({
   publisherOf: (alias) => alias.startsWith('ncei-') ? 'NOAA NCEI' : alias === 'covid19' ? 'TensorFlow Datasets' : /^(core|out|source)-/.test(alias) ? 'PUDL' : 'Vega Datasets',
 });
 export const catalogs = [spicy, congress, hard];
-export const builtFrom = new Map(catalogs.flatMap((catalog) => [...catalog.builtFrom]));
+export const groupInputs = new Map(catalogs.flatMap((catalog) => [...catalog.groupInputs]));
 
 /** The columns a dataset had in the layout its publisher kept from before. */
 export function columnsBefore(alias: string): Column[] {
@@ -87,13 +90,17 @@ const across: Join[] = [
 
 export const datasets = catalogs.flatMap((catalog) => catalog.datasets);
 export const joins = [...catalogs.flatMap((catalog) => catalog.joins), ...across];
+/** The stated links around one dataset, from whichever set of catalogs holds it. */
+export const joinsOf = (id: string) => (liveDatasets.some((item) => item.id === id) ? liveJoins : joins);
 export const find = (id: string) => {
-  const found = datasets.find((item) => item.id === id);
+  const found = datasets.find((item) => item.id === id) ?? liveDatasets.find((item) => item.id === id);
   if (!found) throw new Error(`No dataset ${id}`);
   return found;
 };
 
 export function catalogFile(slug: string): CatalogFile {
+  const live = liveFiles.find((item) => item.slug === slug);
+  if (live) return live.file;
   const catalog = catalogs.find((item) => item.prefix === slug);
   if (!catalog) throw new Error(`No catalog ${slug}`);
   return {
