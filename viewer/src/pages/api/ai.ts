@@ -28,6 +28,8 @@ const rowsOnPage = 20;
 
 /** Assistants give up on a page that takes too long and learn nothing, so the rows get this long and no longer. */
 const patienceMs = 15_000;
+const tookTooLong =
+  'reading took too long and was stopped before everything was checked. This does not mean there are none.';
 /** The reader ran out of time or of what it may read. */
 const ranOut = (error: unknown) =>
   !!error &&
@@ -90,7 +92,7 @@ async function rowsOf(
         problem: isRefused(error)
           ? 'the reader refused this request, so nothing was looked at.'
           : late.aborted || ranOut(error)
-            ? 'reading took too long and was stopped before everything was checked. This does not mean there are none.'
+            ? tookTooLong
             : 'they did not open. Try again shortly. This does not mean there are none.',
       },
     };
@@ -111,8 +113,9 @@ async function lookUp(
     label: columnWords(asked.column),
     type: '',
   };
-  const { rows, read } = await rowsOf(service, view, view.read, late, asked.column);
-  if (late.aborted) return read;
+  const { rows } = await rowsOf(service, view, view.read, late, asked.column);
+  /* These rows were not matched against the value, so they are never the answer. */
+  if (late.aborted) return { problem: tookTooLong };
   const kind = kindOf(label, rows);
   if (!kind)
     return { problem: 'this column holds lists, groups or bytes, which can’t be looked up.' };

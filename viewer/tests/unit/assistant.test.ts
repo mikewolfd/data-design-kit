@@ -1,6 +1,6 @@
 /** What an AI assistant is told: the copied prompt, the plain-text pages and the MCP handshake. */
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import type { APIRoute } from 'astro';
 import { datasetText, rowsText, sitePrompt, type RowsRead } from '../../src/lib/screens/assistant';
 import type { DatasetView } from '../../src/lib/screens/dataset-view';
@@ -61,7 +61,12 @@ test('a value is looked up in the whole dataset, and none is told apart from not
   }
 });
 
-test('a reader that never answers is given up on, and the page still says what is known', async (t) => {
+/** Puts another reader behind the pages, and a time limit that the test decides. */
+async function withReader(
+  t: TestContext,
+  late: AbortSignal,
+  read: (real: () => Promise<unknown>) => Promise<unknown>,
+) {
   const container = await resolveRequestContainer();
   const real = container.catalogService;
   t.after(() => setTestPlatformContainer(undefined));
@@ -69,16 +74,20 @@ test('a reader that never answers is given up on, and the page still says what i
     ...container,
     catalogService: new Proxy(real, {
       get: (service, name) => {
-        if (name === 'read') return () => new Promise(() => {});
+        if (name === 'read') return (body: unknown) => read(() => service.read(body));
         const found = Reflect.get(service, name) as unknown;
         return typeof found === 'function' ? found.bind(service) : found;
       },
     }),
   });
-  t.mock.method(AbortSignal, 'timeout', () => {
-    const stop = new AbortController();
-    setTimeout(() => stop.abort(new DOMException('late', 'TimeoutError')), 20);
-    return stop.signal;
+  t.mock.method(AbortSignal, 'timeout', () => late);
+}
+
+test('a reader that never answers is given up on, and the page still says what is known', async (t) => {
+  const stop = new AbortController();
+  await withReader(t, stop.signal, () => {
+    setTimeout(() => stop.abort(), 20);
+    return new Promise(() => {});
   });
   for (const more of ['', '&column=station_code&value=ALDER']) {
     const { status, text } = await open(`${observations}${more}`);
@@ -86,6 +95,19 @@ test('a reader that never answers is given up on, and the page still says what i
     assert.match(text, /took too long .* This does not mean there are none/);
     assert.match(text, /Nested readings are separate occurrences/);
   }
+});
+
+test('rows read before the time was up are not given as matches', async (t) => {
+  const stop = new AbortController();
+  /* The time runs out after the first rows arrive and before the value is looked for. */
+  await withReader(t, stop.signal, async (real) => {
+    const answer = await real();
+    queueMicrotask(() => queueMicrotask(() => stop.abort()));
+    return answer;
+  });
+  const { text } = await open(`${observations}&column=station_code&value=NOPE`);
+  assert.match(text, /exactly "NOPE": reading took too long/);
+  assert.doesNotMatch(text, /9007199254740993/);
 });
 
 test('a request it cannot answer is refused with a code', async () => {
