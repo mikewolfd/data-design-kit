@@ -28,6 +28,7 @@ import { codesOf } from './codes';
 import { fillsOf, gapsOf, gapWarning, type Fills, type Gap } from './gaps';
 import { screenHref, type Place } from './links';
 import { filesOf } from './open-files';
+import { factsOf, originalOf, versionDate, type FactLine, type TableFacts } from './facts';
 
 export type Asked = {
   catalog: string;
@@ -49,7 +50,7 @@ export type CheckLine = {
   /** The exact record, when this site can open it. */
   full?: CatalogCheck['record'];
 };
-export type SourceLine = { title: string; url?: string; says?: string };
+export type SourceLine = FactLine;
 export type Exact = { name: string; value: string };
 
 export type DatasetView = PlainTitle & {
@@ -59,8 +60,6 @@ export type DatasetView = PlainTitle & {
   example?: string;
   lead?: string;
   row?: string;
-  about?: string;
-  usage?: string;
   otherNames: string[];
   columns: Column[];
   /** The columns that name one row, when the publisher states them. */
@@ -84,23 +83,21 @@ export type DatasetView = PlainTitle & {
   follows: boolean;
   noRows: string;
   rows?: string;
-  covers: string[];
-  leavesOut: string[];
+  /** The facts every page and text about this dataset shows. */
+  facts: TableFacts;
   before: { says: string; more?: string; href?: string; go?: string }[];
   /** Who made the values and what the dataset is for, in the catalog's own words. */
   made: { origin?: string; role?: string };
   /** The catalog says there are no rows in it. */
   empty: boolean;
-  updated?: string;
   downloads: Download[];
   canQuery: boolean;
   canSearchText: boolean;
   /** An address that opens exactly this copy. */
   link: string;
   citation: string;
-  citationIsOurs: boolean;
-  /** No publisher is named, so our citation can credit only the catalog. */
-  citesCatalogOnly: boolean;
+  /** Whose words the citation is in, and what it leaves out. */
+  citationNote: string;
   original?: string;
 };
 
@@ -137,8 +134,8 @@ function chosenVersion(snapshot: CatalogSnapshot, dataset: CatalogDataset, asked
 
 /** Positions name a place in the publisher's list, never which copy is newer. */
 function versionLabel(version: CatalogVersion, at: number, total: number): string {
-  const made = version.dates?.publishedAt ?? version.dates?.sourceUpdatedAt;
-  return `${total > 1 ? `Version ${at + 1} of ${total}` : 'The only version'}${made ? `, ${dayWords(made)}` : ''}`;
+  const made = versionDate(version);
+  return `${total > 1 ? `Version ${at + 1} of ${total}` : 'The only version'}${made ? `. ${made}` : ''}`;
 }
 
 function rowTotal(
@@ -210,7 +207,6 @@ export function datasetView(
     [...(dataset.tags ?? []), ...(dataset.contract?.tags ?? [])].includes('coverage:empty');
   const access = recordAccess(snapshot, dataset, version);
 
-  const covers: string[] = [];
   const bound = (value: string | number | { $number: string }) =>
     String(typeof value === 'object' ? value.$number : value);
   const unticked = (line: string) => line.replaceAll('`', '');
@@ -218,40 +214,6 @@ export function datasetView(
     rows && `${rows} ${rows === '1' ? 'row' : 'rows'}`,
     columns.length > 0 && `${count(columns.length, 'column')}`,
   ].filter(Boolean);
-  if (size.length) covers.push(`${size.join(', ')}.`);
-  for (const { coverage, coverageStatement } of metadata.map((item) => ({
-    coverage: item.coverage,
-    coverageStatement: 'coverageStatement' in item ? item.coverageStatement : undefined,
-  }))) {
-    if (coverageStatement) covers.push(coverageStatement);
-    if (coverage?.period?.start || coverage?.period?.end)
-      covers.push(
-        coverage.period.start && coverage.period.end
-          ? `From ${dayWords(coverage.period.start)} to ${dayWords(coverage.period.end)}.`
-          : coverage.period.start
-            ? `From ${dayWords(coverage.period.start)}. No end date is stated.`
-            : `Up to ${dayWords(coverage.period.end!)}. No start date is stated.`,
-      );
-    for (const said of [coverage?.geography, coverage?.population, coverage?.inclusion])
-      if (said) covers.push(said);
-  }
-  /* Only a true range says what the data covers. A sample's ends, or a chosen period's, say less. */
-  for (const item of version?.coverage ?? [])
-    if (item.bounds && !['not_a_range', 'empty', 'window'].includes(item.kind ?? '')) {
-      const label = columnsOf([{ name: item.bounds.field }])[0]!.label;
-      covers.push(
-        `${item.kind === 'sampled' ? `In the sample, ${label.toLowerCase()}` : label} runs from ${bound(item.bounds.min)} to ${bound(item.bounds.max)}.`,
-      );
-    }
-  const leavesOut = [
-    ...metadata.flatMap((item) => (item.coverage?.exclusions ? [item.coverage.exclusions] : [])),
-    ...(intro.coverageNote ? [intro.coverageNote] : []),
-    ...metadata.flatMap((item) =>
-      (item.unknowns ?? []).map(({ fact, reason }) =>
-        reason ? `${fact}: ${reason}` : `${fact}: not stated`,
-      ),
-    ),
-  ];
   const context = dataset.context ?? dataset.contract?.context;
   const period = version?.coverage?.find((item) => item.kind === 'window')?.bounds;
   const status = dataset.status?.trim();
@@ -305,18 +267,6 @@ export function datasetView(
     ...(context?.constraints ?? []).map(({ constraint }) => ({ says: constraint })),
   ];
 
-  /* Three dates that mean different things, so the page names the one it shows. */
-  const dated = (
-    [
-      ['Source updated', version?.dates?.sourceUpdatedAt],
-      [
-        'Data updated',
-        metadata.flatMap((item) => item.dates ?? []).find((date) => date.kind === 'dataUpdated')
-          ?.value,
-      ],
-      ['Published', version?.dates?.publishedAt],
-    ] as const
-  ).find(([, on]) => on);
   const downloads = listed.flatMap((item): Download[] => {
     const url = item.location && safeLink(item.location);
     if (
@@ -344,9 +294,6 @@ export function datasetView(
     .map((item) => item.citation)
     .filter((item) => item !== undefined)
     .at(-1);
-  const makers = [
-    ...new Set(metadata.flatMap((item) => (item.publishers ?? []).map(({ name }) => name))),
-  ];
   const exactLink = new URL('/dataset', origin);
   for (const [key, value] of Object.entries({
     catalog: snapshot.id,
@@ -355,7 +302,18 @@ export function datasetView(
     snapshot: snapshot.identity.catalogSha256,
   }))
     if (value) exactLink.searchParams.set(key, value);
+  const original = originalOf(dataset);
   const missing = gapWarning(gapsOf(snapshot, dataset, version).own);
+  const facts = factsOf(snapshot, dataset, {
+    ...(version ? { version } : {}),
+    metadata,
+    ...(size.length ? { size: size.join(', ') } : {}),
+    live: resource?.sourceMode === 'live_external',
+    ...(intro.coverageNote ? { limits: intro.coverageNote } : {}),
+    note: [intro.purpose, intro.usage],
+    ...(missing ? { missing: [missing.says, missing.more].filter(Boolean).join(' ') } : {}),
+  });
+  const credited = facts.makers.map(({ title }) => title);
   const series = resolveCatalogSeries(snapshot).seriesFor(dataset);
 
   return {
@@ -370,8 +328,6 @@ export function datasetView(
         : {}),
     ...(lead ? { lead } : {}),
     ...(intro.rowMeaning ? { row: intro.rowMeaning } : {}),
-    ...(intro.purpose && intro.purpose !== lead ? { about: intro.purpose } : {}),
-    ...(intro.usage ? { usage: intro.usage } : {}),
     otherNames: metadata.flatMap((item) =>
       (item.alternateNames ?? []).map(({ name, kind }) =>
         kind === 'former' ? `Formerly “${name}”` : `Also called “${name}”`,
@@ -422,8 +378,7 @@ export function datasetView(
       ? 'This catalog does not list the version in your link.'
       : (unavailableRows[access.state === 'available' ? 'unknown' : access.state] ?? access.detail),
     ...(rows ? { rows } : {}),
-    covers: covers.map(unticked),
-    leavesOut: leavesOut.map(unticked),
+    facts,
     made: {
       ...(dataset.origin ? { origin: dataset.origin } : {}),
       ...(dataset.role ? { role: dataset.role } : {}),
@@ -445,7 +400,6 @@ export function datasetView(
         ...(item.more ? { more: unticked(item.more) } : {}),
       })),
     ],
-    ...(dated ? { updated: `${dated[0]} ${dayWords(dated[1]!)}` } : {}),
     downloads,
     canQuery: Boolean(
       canRead &&
@@ -457,19 +411,26 @@ export function datasetView(
     link: exactLink.href,
     citation: given
       ? given.text
-      : `${makers.length ? makers.join(', ') : snapshot.title}. ${names.title}.${version ? ` Version ${version.id}.` : ''}${makers.length ? ` From ${snapshot.title}.` : ''} ${exactLink.href}`,
-    citationIsOurs: !given,
-    citesCatalogOnly: !given && !makers.length,
-    ...(dataset.contract?.canonicalUrls?.map(safeLink).find(Boolean)
-      ? { original: dataset.contract.canonicalUrls.map(safeLink).find(Boolean)! }
-      : {}),
+      : [
+          `${credited.length ? credited.join(', ') : snapshot.title}.`,
+          `${names.title}.`,
+          ...(facts.updated.stated ? [`${facts.updated.short}.`] : []),
+          ...(version ? [`Version ${version.id}.`] : []),
+          ...(credited.length ? [`From ${snapshot.title}.`] : []),
+          exactLink.href,
+        ].join(' '),
+    citationNote: given
+      ? 'In the publisher’s own words.'
+      : credited.length
+        ? 'The publisher gave no citation, so this one uses the names the catalog lists.'
+        : 'The publisher gave no citation. This one names the catalog, so add the original source if you know it.',
+    ...(original ? { original } : {}),
   };
 }
 
 export type SourcesView = {
   sources: SourceLine[];
   publishers: SourceLine[];
-  terms: SourceLine[];
   help: SourceLine[];
   checks: CheckLine[];
   /** What the version's checks were run against, in the publisher's words. */
@@ -525,11 +486,6 @@ export function sourcesView(
         .sort((a, b) => b.observedAt.localeCompare(a.observedAt))[0]
     : undefined;
   const definition = dataset.definition;
-  const terms: Record<string, string> = {
-    data: 'For the data',
-    portalText: 'For the descriptions',
-    derivedView: 'For derived tables',
-  };
   const fills = fillsOf(snapshot, view.columns, version);
   const facts: [string, string | undefined][] = [
     ['Dataset name', dataset.id],
@@ -557,19 +513,11 @@ export function sourcesView(
         ),
       ),
     publishers: once([
-      ...metadata.flatMap((item) =>
-        (item.publishers ?? []).map(({ name, url }) => line(name, url)),
-      ),
-      ...(own?.declaredPublishers ?? []).map(({ name, url, note }) => line(name, url, note)),
+      ...view.facts.makers,
       ...(own?.intendedSourceFamilies ?? []).map((name) =>
         line(name, undefined, 'Intended source'),
       ),
     ]),
-    terms: once(
-      metadata.flatMap((item) =>
-        (item.terms ?? []).map(({ label, scope, url }) => line(label, url, terms[scope])),
-      ),
-    ),
     help: once(
       metadata.flatMap((item) =>
         (item.support ?? []).map(({ label, url }) =>

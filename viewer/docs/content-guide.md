@@ -200,9 +200,13 @@ Fix the wording where the publisher keeps it, then regenerate the catalog. Never
 | What a column holds | Column `businessName` and `description`, with units and codes |
 | What it covers and leaves out | `coverage` in the [publisher extension](publisher-extension.md) |
 | What could catch you out | `cautions` in the publisher extension |
+| Where it came from | `publishers` in the publisher extension, or the version's `sources`. Name the original source, not only yourself |
+| When it was updated | The version's `dates`, or `dates` and `updateFrequency` in the publisher extension |
 | Who to credit, and the terms | `publishers`, `citation` and `terms` in the publisher extension |
 | What you don't know | `unknowns` in the publisher extension |
 | A question people ask | Query `title` and `notes`, or a publisher guide |
+
+Five of these are the facts every table is judged by: where it came from, when it was updated, what it covers, what it leaves out and the terms of use. The site works them out once, in `src/lib/screens/facts.ts`. The dataset page, Sources, copied code and the text for AI assistants show that one answer, and the credit line uses its source and date. A blank one is shown as blank. The site never takes a fact out of a description, so a source named only in a sentence still counts as not named.
 
 - **Don't guess a fact to finish a sentence.** `amount_cents` doesn't tell you the currency, or whether tax is included. `current` in a name doesn't mean a dataset is the one to use. Ask the publisher.
 - **Don't count people when you have appearances.** Ten rows for witnesses may be one witness ten times.

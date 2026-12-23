@@ -6,6 +6,7 @@ import { columnsOf, firstSentence, plainTitle, thingOf } from './names';
 import { mayHoldAmountsOverTime, type Told } from './rows';
 import { madeBy, madeShort } from '../../../style-guide/src/data/made';
 import { questionsOf } from './ask';
+import { builtFromOf } from './built';
 import { guidesOf } from './guides';
 import { keyOf } from './links';
 
@@ -60,7 +61,7 @@ export type CompactCatalog = {
   entries: Entry[];
   joins: StatedJoin[];
   outside: OutsideJoin[];
-  /** What a build record says each dataset was made from. */
+  /** What a build record, or the publisher's own list of steps, says each dataset was made from. */
   builtFrom: [string, string[]][];
   /** What the groups a dataset belongs to list as inputs, for datasets that no build record names. */
   groupInputs: [string, string[]][];
@@ -158,9 +159,7 @@ export function compactCatalog(
     }
     if (list.size) lists.set(to, list);
   };
-  const builtFrom: Inputs = new Map();
-  for (const production of catalog.productions)
-    for (const output of production.outputs) add(builtFrom, output, production.inputs);
+  const builtFrom: Inputs = builtFromOf(snapshot, aliases);
   /* A product lists what goes in and what comes out, and never which input made which output. */
   const groupInputs: Inputs = new Map();
   for (const product of catalog.products) {

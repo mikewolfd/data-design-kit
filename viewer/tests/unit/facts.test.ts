@@ -1,0 +1,204 @@
+/** The facts every table is judged by read the same wherever they are shown, and a blank one says so. */
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import type { CatalogSnapshot } from '../../src/domain/types';
+import { datasetPrompt, datasetText } from '../../src/lib/screens/assistant';
+import { compactCatalog } from '../../src/lib/screens/compact';
+import { datasetView, type DatasetView } from '../../src/lib/screens/dataset-view';
+import { factsText, lineText, listOf } from '../../src/lib/screens/facts';
+import { waysToUse } from '../../src/lib/screens/use';
+
+const site = 'https://data.example';
+const raw = JSON.parse(
+  readFileSync(
+    new URL('../../fixtures/applications/commerce-native/catalog.ddk.json', import.meta.url),
+    'utf8',
+  ),
+);
+/** The example shop with one table changed, and nothing on record about how anything was built. */
+function shop(change: (catalog: CatalogSnapshot['catalog']) => void = () => {}) {
+  const catalog = structuredClone(raw) as CatalogSnapshot['catalog'];
+  catalog.productions = [];
+  catalog.sources = [];
+  for (const version of catalog.versions) version.sources = [];
+  change(catalog);
+  return {
+    id: 'shop',
+    title: 'Corner Shop',
+    mode: 'live',
+    audience: 'local',
+    catalog,
+    capabilities: { read: true },
+    identity: { catalogSha256: 'a'.repeat(64) },
+  } as unknown as CatalogSnapshot;
+}
+function open(snapshot: CatalogSnapshot, alias = 'daily-revenue'): DatasetView {
+  const dataset = snapshot.catalog.datasets.find((item) => item.alias === alias)!;
+  return datasetView(snapshot, dataset, { catalog: 'shop', dataset: alias }, site);
+}
+/** Adds one publisher record about daily-revenue, and one about its version. */
+function withRecords(own: object, versioned?: object) {
+  return shop((catalog) => {
+    const dataset = catalog.datasets.find((item) => item.alias === 'daily-revenue')!;
+    const version = catalog.versions.find(
+      (item) => item.dataset === dataset.alias || item.dataset === dataset.id,
+    )!;
+    const { contractId, version: definition, object, source } = dataset.definition;
+    const assembly = (catalog.extensions ??= {})['urn:ddk:catalog:assembly'] as Record<
+      string,
+      unknown
+    >;
+    assembly.projectExtensions = [
+      {
+        project: catalog.project,
+        namespace: '',
+        extensions: {
+          'urn:ddk:publisher:discovery': {
+            schemaVersion: 1,
+            records: [
+              {
+                target: {
+                  kind: 'dataset',
+                  datasetId: dataset.id,
+                  definition: {
+                    contractId,
+                    version: definition,
+                    object,
+                    sourceSha256: source.sha256,
+                  },
+                },
+                ...own,
+              },
+              ...(versioned
+                ? [
+                    {
+                      target: { kind: 'version', datasetId: dataset.id, versionId: version.id },
+                      ...versioned,
+                    },
+                  ]
+                : []),
+            ],
+          },
+        },
+      },
+    ];
+  });
+}
+
+test('every fact a publisher left blank says that it is blank', () => {
+  const { facts, citation, citationNote } = open(shop());
+  assert.deepEqual(
+    listOf(facts).map(({ name, stated }) => [name, stated]),
+    [
+      ['Where it came from', false],
+      ['Last updated', false],
+      ['What it covers', false],
+      ['What it leaves out', false],
+      ['Terms of use', false],
+    ],
+  );
+  const text = factsText(facts).join('\n');
+  assert.match(text, /Corner Shop doesn’t name the original source\./);
+  assert.match(text, /Corner Shop doesn’t say when this data was last updated\./);
+  assert.match(text, /Corner Shop doesn’t say which dates or places it covers\./);
+  assert.match(text, /Corner Shop doesn’t say\. Something may still be missing\./);
+  assert.match(text, /Corner Shop states none\. Check with it before you republish the data\./);
+  assert.match(citation, /^Corner Shop\. /);
+  assert.match(citationNote, /add the original source if you know it/);
+});
+
+const records = [
+  {
+    publishers: [{ name: 'Harbor Office', url: 'https://harbor.example/' }],
+    dates: [{ kind: 'dataUpdated', value: '2026-01-05' }],
+    updateFrequency: 'Weekly',
+    coverage: { geography: 'The north quay', exclusions: 'Boats under five meters.' },
+    terms: [{ label: 'Harbor open terms', scope: 'data', url: 'https://harbor.example/terms' }],
+  },
+  { dates: [{ kind: 'dataUpdated', value: '2026-03-09' }] },
+] as const;
+
+test('a stated fact reads the same in the prompt, the plain text, copied code and the citation', () => {
+  const view = open(withRecords(...records));
+  const file = { url: 'https://harbor.example/a.parquet', says: 'Parquet file' };
+  const shown = { ...view, downloads: [file] };
+  const python = waysToUse(shown, view.link)
+    .find((way) => way.name === 'Python')!
+    .text.replace(/\n# /g, ' ');
+  const texts = [
+    datasetPrompt(view, site).text,
+    datasetText(site, view, { own: { joins: [], entries: [] } }),
+    python,
+  ];
+  for (const said of [
+    'Harbor Office (named as a publisher). https://harbor.example/',
+    'Data updated March 9, 2026.',
+    'How often: Weekly.',
+    'The north quay.',
+    'Boats under five meters.',
+    'Harbor open terms (for the data). https://harbor.example/terms',
+  ])
+    for (const text of texts) assert.ok(text.includes(said), said);
+  assert.match(
+    view.citation,
+    /^Harbor Office\. .* Data updated March 9, 2026\. .*From Corner Shop\./,
+  );
+});
+
+test('a date about one version beats the date about the dataset', () => {
+  const { facts } = open(withRecords(...records));
+  assert.equal(facts.updated.short, 'Data updated March 9, 2026');
+  assert.doesNotMatch(lineText(facts.updated.lines[0]!), /January/);
+});
+
+test('the day a catalog listed a copy is never told as the day the data was updated', () => {
+  const snapshot = shop((catalog) => {
+    const version = catalog.versions.find((item) => /daily-revenue/.test(item.dataset))!;
+    catalog.releases = [{ id: 'urn:r', members: [version.id] }] as never;
+    catalog.selections = [{ release: 'urn:r', observedAt: '2026-12-21T18:04:31Z' }] as never;
+  });
+  const { updated } = open(snapshot).facts;
+  assert.equal(updated.stated, false);
+  assert.equal(updated.short, 'Last update not stated. The catalog listed it on December 21, 2026');
+  assert.doesNotMatch(open(snapshot).citation, /December 21/);
+});
+
+test('the steps a publisher writes down between its datasets are used on every page', () => {
+  const snapshot = shop((catalog) => {
+    const assembly = catalog.extensions!['urn:ddk:catalog:assembly'] as Record<string, unknown>;
+    assembly.projectExtensions = [
+      {
+        project: catalog.project,
+        namespace: '',
+        extensions: {
+          'urn:ddk:lineage:derivations': [
+            { upstream: 'orders', downstream: 'daily-revenue' },
+            { upstream: 'not-listed', downstream: 'daily-revenue' },
+            { upstream: 'daily-revenue', downstream: 'daily-revenue' },
+          ],
+        },
+      },
+    ];
+  });
+  assert.deepEqual(compactCatalog(snapshot).builtFrom, [['shop/daily-revenue', ['shop/orders']]]);
+  const { source } = open(snapshot).facts;
+  assert.equal(source.stated, true);
+  assert.match(source.short, /^Built from “/);
+  /* Knowing the step before is not knowing who first recorded it. */
+  assert.match(source.lines.map(lineText).join(' '), /doesn’t name the original source/);
+});
+
+test('the publisher’s note goes with the facts in full, to people and to assistants', () => {
+  const purpose = 'Sales by day. Starts on July 13, 2026. Earlier days aren’t included.';
+  const snapshot = shop((catalog) => {
+    const dataset = catalog.datasets.find((item) => item.alias === 'daily-revenue')!;
+    dataset.contract = { description: { purpose, usage: 'Add days, not rows.' } };
+  });
+  const view = open(snapshot);
+  assert.deepEqual(view.facts.note, [purpose, 'Add days, not rows.']);
+  const { text } = datasetPrompt(view, site);
+  assert.ok(text.includes(purpose) && text.includes('Add days, not rows.'));
+  /* Prose is shown, never read as a stated fact. */
+  assert.equal(view.facts.covers.stated, false);
+});
