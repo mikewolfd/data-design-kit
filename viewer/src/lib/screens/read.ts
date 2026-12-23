@@ -2,6 +2,7 @@
 import type { ReadRequest, ReadResult } from '../../domain/types';
 import { exactEqual } from '../../domain/exact';
 import { apart, columnWords } from './names';
+import type { Linked } from './named';
 import { few } from '../../../style-guide/src/data/opening';
 import {
   beginsNewest,
@@ -26,6 +27,8 @@ export type Table = {
   telling?: boolean;
   /** Set where the whole table is small enough to sort, so it can open with its newest rows. */
   sortable?: boolean;
+  /** The columns that lead to named things in other tables. */
+  linked?: Linked;
   /** Set where the page asked for only the columns it shows, so none is dropped. */
   every?: boolean;
 };
@@ -375,6 +378,7 @@ export async function readFront(ask: Ask, request: ReadRequest, table: Table): P
       result.total,
       table.every,
       newest,
+      table.linked,
     ),
     ...(!newest && !request.sort && result.rowOrder === 'source-row' ? { filed: true } : {}),
     ...(large.length ? { large: large.map((name) => labels.get(name) ?? name) } : {}),

@@ -8,6 +8,7 @@ import { columnWords, count, typeWords } from '../../lib/screens/names';
 import { plainQuestions, questionsOf } from '../../lib/screens/ask';
 import { waysToUse, wholeFile } from '../../lib/screens/use';
 import type { DatasetPage } from '../../server/page';
+import { linkedColumns } from '../../server/names';
 import { compactById, frontInTime } from '../../server/screens';
 import Caution from './Caution.astro';
 import { ColumnFinder } from './ColumnFinder';
@@ -24,7 +25,8 @@ const { page } = Astro.props;
 const { view, container, snapshot } = page;
 const { columns, place } = view;
 const known = columns.map(({ name, label, type }) => ({ name, label, type }));
-const front = view.read && (await frontInTime(container, view.read, { known, structured: view.structured, sortable: view.sortable }));
+const leadsOn = view.read && (await linkedColumns(container.catalogService, snapshot, page.dataset.id));
+const front = view.read && (await frontInTime(container, view.read, { known, structured: view.structured, sortable: view.sortable, ...(leadsOn ? { linked: leadsOn } : {}) }));
 const size = view.title.length > 160 ? 'long longest' : view.title.length > 48 ? 'long' : undefined;
 
 /* Without rows, this catalog's own links decide the picture. Links from other catalogs join the map later. */
@@ -63,7 +65,7 @@ const choices = view.versions.length > 1 || view.resources.length > 1;
   {view.example && <p class="wrap note" style="padding-top:20px"><b>{view.example}</b></p>}
   {picture === 'map' ? <Seat id={view.key} place={place} lead /> : (
     <section class="wrap picture" aria-label={picture === 'rows' ? 'The first rows' : undefined}>
-      {picture === 'rows' && <RowsFront client:load read={view.read!} known={known} structured={view.structured} sortable={view.sortable} {...(front ? { front } : {})} tableHref={table} file={wholeFile(view)} {...(view.rows ? { rows: view.rows } : {})} />}
+      {picture === 'rows' && <RowsFront client:load read={view.read!} known={known} structured={view.structured} sortable={view.sortable} linked={leadsOn!} {...(front ? { front } : {})} tableHref={table} file={wholeFile(view)} {...(view.rows ? { rows: view.rows } : {})} />}
       {picture === 'names' && <>
         <div class="picture-says"><h2 class="lead" style="font-family:var(--sans);letter-spacing:0;max-width:none">What the {columns.length} column names <b class="yes">begin with</b></h2></div>
         <ul class="names">{groups.map((group) => <li><b>{columnWords(group.word)}</b><i aria-hidden="true" style={`--w:${(group.count / most) * 100}%`}></i><span>{count(group.count, 'column')}</span></li>)}</ul>

@@ -17,6 +17,7 @@ import {
   timestampTick,
 } from '../../domain/temporal';
 import type { ExactObject } from '../../domain/types';
+import type { Linked } from './named';
 import { codeWord, few } from '../../../style-guide/src/data/opening';
 
 export type RowColumn = { name: string; label: string; type: string };
@@ -520,7 +521,12 @@ export function pictureWorth(picture: Picture): number {
 }
 
 /** The few columns a page's front shows: a name, a date, what came of it, a kind and an amount, then the ones the table opens with. */
-function frontColumns(rows: Row[], columns: RowColumn[], room = 6): string[] {
+function frontColumns(
+  rows: Row[],
+  columns: RowColumn[],
+  linked: string[] = [],
+  room = 6,
+): string[] {
   const opening = openingColumns(rows, columns, columns.length);
   const outcome = columns.find((column) => outcomeName.test(plainName(column.name)));
   const filled = columns.filter(
@@ -533,7 +539,8 @@ function frontColumns(rows: Row[], columns: RowColumn[], room = 6): string[] {
     kindColumn(rows, filled),
     amountColumn(rows, filled),
   ].flatMap((column) => (column ? [column.name] : []));
-  return [...new Set([...chosen, ...opening])].slice(0, room);
+  const leads = linked.filter((name) => filled.some((column) => column.name === name));
+  return [...new Set([...chosen.slice(0, 1), ...leads, ...chosen, ...opening])].slice(0, room);
 }
 
 /** A few columns worth showing first: a name, a date, an amount and a kind, then whatever comes next. */
@@ -619,6 +626,7 @@ export function frontOf(
   total?: number,
   every = false,
   newest?: RowColumn,
+  linked?: Linked,
 ): Front {
   /* The first rows of a file are in no order that means anything, so a picture of them would mislead. */
   const picture: Picture =
@@ -634,7 +642,7 @@ export function frontOf(
           : [];
   /* A yes and a no read as one fact, so they sit side by side. */
   const pair = 'against' in picture && picture.against ? picture : undefined;
-  const first = frontColumns(rows, columns).flatMap((item) =>
+  const first = frontColumns(rows, columns, linked?.show).flatMap((item) =>
     item === pair?.amount.name ? [item, pair.against!.name] : [item],
   );
   const wanted = [
@@ -652,7 +660,11 @@ export function frontOf(
     ...(total === undefined ? {} : { total }),
     columns: wanted.flatMap((item) => columns.find((column) => column.name === item) ?? []),
     rows: rows.map((row) =>
-      Object.fromEntries(wanted.map((item) => [item, clipped(cell(row, item))])),
+      Object.fromEntries(
+        [...wanted, ...(linked?.carry ?? [])]
+          .filter((item) => cell(row, item) !== undefined)
+          .map((item) => [item, clipped(cell(row, item))]),
+      ),
     ) as Row[],
   };
 }

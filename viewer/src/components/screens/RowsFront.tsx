@@ -1,14 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { ReadRequest, ReadResult } from '../../domain/types';
 import { request } from '../../lib/client';
 import { count } from '../../lib/screens/names';
 import { isTooLarge, largeWords, readFront, type Label } from '../../lib/screens/read';
 import { lower, type Front, type Told } from '../../lib/screens/rows';
+import type { Linked } from '../../lib/screens/named';
 import type { WholeFile } from '../../lib/screens/use';
 import { FullFile } from './FullFile';
 import { RowsChart, lookedAt } from './RowsChart';
 import { RowsTable } from './RowsTable';
+import { useNames } from './useNames';
 
 type Props = {
   read: ReadRequest;
@@ -17,6 +19,8 @@ type Props = {
   /** Small enough to open with its newest rows. */
   sortable?: boolean;
   front?: Front | undefined;
+  /** The columns that lead to named things in other tables. */
+  linked?: Linked;
   tableHref: string;
   rows?: string | undefined;
   /** Where all of the data can be had, for rows too large to open here. */
@@ -28,6 +32,7 @@ type Props = {
   tall?: string;
 };
 const room = 5;
+const noColumns: Front['columns'] = [];
 
 /** A dataset's first rows, drawn the best way they allow, with some of them written out underneath. */
 export function RowsFront({
@@ -36,6 +41,7 @@ export function RowsFront({
   structured,
   sortable = false,
   front: given,
+  linked,
   tableHref,
   rows,
   file,
@@ -54,6 +60,7 @@ export function RowsFront({
       known,
       structured,
       sortable,
+      ...(linked ? { linked } : {}),
       ...(from?.told ? { every: true } : {}),
     })
       .then((next) => {
@@ -79,6 +86,27 @@ export function RowsFront({
     else delete document.documentElement.dataset.rows;
     dispatchEvent(new Event('rows-known'));
   }, [none, from]);
+
+  const chart = front && 'marks' in front.picture ? front.picture : undefined;
+  const place = chart
+    ? Math.min(
+        at ?? Math.round((chart.marks.length - 1) * (from?.told || front?.newest ? 1 : 0.8)),
+        chart.marks.length - 1,
+      )
+    : 0;
+  /* Rows beside the chosen bar, in the chart's own order. */
+  const start = chart ? Math.max(0, Math.min(place - 2, chart.marks.length - room)) : 0;
+  const beside = useMemo(
+    () =>
+      !front
+        ? []
+        : chart
+          ? chart.marks.slice(start, start + room).map((mark) => mark.row)
+          : front.rows.slice(0, room).map((_, index) => index),
+    [front, chart, start],
+  );
+  const nearRows = useMemo(() => beside.map((index) => front!.rows[index]!), [front, beside]);
+  const { nameOf, note } = useNames(read, nearRows, front?.columns ?? noColumns, !from);
 
   /* The front page never opens on an error. It goes without a picture. */
   if (from && (failed || none)) return null;
@@ -118,19 +146,7 @@ export function RowsFront({
       </div>
     );
 
-  const chart = 'marks' in picture ? picture : undefined;
-  const place = chart
-    ? Math.min(
-        at ?? Math.round((chart.marks.length - 1) * (from?.told || front.newest ? 1 : 0.8)),
-        chart.marks.length - 1,
-      )
-    : 0;
   const current = chart?.marks[place]?.row;
-  /* Rows beside the chosen bar, in the chart's own order. */
-  const start = chart ? Math.max(0, Math.min(place - 2, chart.marks.length - room)) : 0;
-  const near = chart
-    ? chart.marks.slice(start, start + room).map((mark) => mark.row)
-    : front.rows.slice(0, room).map((_, index) => index);
   const narrow = [
     front.columns[0]?.name,
     ...(chart
@@ -142,7 +158,7 @@ export function RowsFront({
     if (chart) setAt(start + index);
     else {
       const order = front.newest ? `&newest=${encodeURIComponent(front.newest.name)}` : '';
-      location.assign(`${tableHref}&row=${near[index]}${order}`);
+      location.assign(`${tableHref}&row=${beside[index]}${order}`);
     }
   };
   return (
@@ -153,6 +169,10 @@ export function RowsFront({
           picture={chart}
           at={place}
           onPick={setAt}
+          called={(row, name) => {
+            const column = front.columns.find((item) => item.name === name);
+            return column && nameOf(row, column)?.text;
+          }}
           {...(tall ? { tall } : {})}
           {...(from?.told ? { told: from.told } : {})}
         />
@@ -196,9 +216,10 @@ export function RowsFront({
       {(!from || picture.kind === 'rows') && (
         <div style={{ marginTop: picture.kind === 'rows' ? 0 : 36 }}>
           <RowsTable
-            rows={near.map((index) => front.rows[index]!)}
+            rows={nearRows}
             columns={front.columns}
-            {...(chart ? { open: near.indexOf(current!) } : {})}
+            named={nameOf}
+            {...(chart ? { open: beside.indexOf(current!) } : {})}
             onOpen={open}
             narrow={narrow}
             caption={
@@ -209,6 +230,11 @@ export function RowsFront({
                   : 'The first rows'
             }
           />
+          {note && (
+            <p className="note" style={{ marginTop: 8 }}>
+              {note}
+            </p>
+          )}
           {front.large && (
             <p className="note" style={{ marginTop: 8 }}>
               {largeWords(front.large)}

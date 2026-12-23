@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import type { Named } from '../../lib/screens/named';
 import {
   blankWords,
   cell,
@@ -18,10 +19,44 @@ type Props = {
   narrow?: string[];
   wide?: boolean;
   head?: (column: RowColumn) => ReactNode;
+  /** What an ID stands for, and the page that opens it. */
+  named?: (row: Row, column: RowColumn) => Named | undefined;
 };
 
+/** The thing itself first, and its ID beneath for anyone who needs it. */
+function NamedCell({ named, id, onOpen }: { named: Named; id: ReactNode; onOpen?: () => void }) {
+  const link = (inside: ReactNode) => (
+    <a className="cut" href={named.href} title={`Opens its record in ${named.title}`}>
+      {inside}
+    </a>
+  );
+  if (!named.text) return link(id);
+  return (
+    <div className="named-cell">
+      {link(named.text)}
+      {onOpen ? (
+        <button type="button" className="link small" title="Open this row" onClick={onOpen}>
+          {id}
+        </button>
+      ) : (
+        <span className="quiet small">{id}</span>
+      )}
+    </div>
+  );
+}
+
 /** Rows of any shape. The first column opens a row. */
-export function RowsTable({ rows, columns, open, onOpen, caption, narrow, wide, head }: Props) {
+export function RowsTable({
+  rows,
+  columns,
+  open,
+  onOpen,
+  caption,
+  narrow,
+  wide,
+  head,
+  named,
+}: Props) {
   const numbers = new Set(
     columns.filter((column) => holdsNumbers(rows, column.name)).map((column) => column.name),
   );
@@ -57,6 +92,7 @@ export function RowsTable({ rows, columns, open, onOpen, caption, narrow, wide, 
           <tr key={at} aria-current={at === open ? 'true' : undefined}>
             {columns.map((column, index) => {
               const value = cell(row, column.name);
+              const thing = named?.(row, column);
               const text = (
                 <span className={blankWords(value) ? 'cut blank-cell' : 'cut'}>
                   {shownText(value)}
@@ -64,7 +100,13 @@ export function RowsTable({ rows, columns, open, onOpen, caption, narrow, wide, 
               );
               return (
                 <td key={column.name} className={kind(column)}>
-                  {index === 0 ? (
+                  {thing && (index > 0 || thing.text) ? (
+                    <NamedCell
+                      named={thing}
+                      id={shownText(value)}
+                      {...(index === 0 ? { onOpen: () => onOpen(at) } : {})}
+                    />
+                  ) : index === 0 ? (
                     <button type="button" className="open" onClick={() => onOpen(at)}>
                       {text}
                     </button>

@@ -61,7 +61,10 @@ export function* declarations(
   for (const r of owner.catalog.relationships) {
     if (
       (relationshipId && r.id !== relationshipId) ||
-      (r.target.catalog && owner.federation?.links.some((l) => l.id === r.id && l.source.pin.registration === owner.id)) ||
+      (r.target.catalog &&
+        owner.federation?.links.some(
+          (l) => l.id === r.id && l.source.pin.registration === owner.id,
+        )) ||
       r.match !== 'equal' ||
       !['match', 'reject', 'skip'].includes(r.nulls) ||
       r.target.external ||
@@ -173,21 +176,25 @@ export async function recordRoutes(
     direction !== 'forward' && (!relationshipId || (!local && !viewer) || direction === 'reverse');
   if ((!forward && !reverse) || targetCatalogId === current.id)
     return { routes, incomplete: false };
+  // Links that start here say which catalogs they lead to, so no other one is opened for them.
+  const leadsTo = new Set(
+    reverse
+      ? []
+      : [...declarations(current, relationshipId)].flatMap(({ source, pin }) =>
+          pin && here(source) ? [pin.id] : [],
+        ),
+  );
+  if (!reverse && !leadsTo.size) return { routes, incomplete: false };
 
   // Loading all registrations is only necessary for discovery and unqualified
   // reverse calls. A link chosen in the viewer already names its destination.
   const deadline = AbortSignal.timeout(LIMITS.deadlineMs);
   const bounded = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const listed = await store.list(bounded);
-  const forwardPin = viewer
-    ? viewer.target.pin
-    : local?.target.catalog
-      ? current.catalog.imports?.[local.target.catalog]
-      : undefined;
   const peers = listed.catalogs.filter(
     (entry) =>
       entry.id !== current.id &&
-      (reverse || !forwardPin || !entry.catalogId || entry.catalogId === forwardPin.id) &&
+      (reverse || !entry.catalogId || leadsTo.has(entry.catalogId)) &&
       (current.audience !== 'public' || entry.audience !== 'local') &&
       (targetCatalogId === undefined || entry.id === targetCatalogId),
   );
@@ -225,15 +232,12 @@ function disclosed(snapshot: CatalogSnapshot, endpoint: Endpoint, keys: string[]
   ).emptyRefusal;
 }
 
-export async function discoverRecordLinks(
-  store: Store,
+/** Each route whose two ends a reader may use, with the exact copy of the target it leads to. */
+export function* usableRoutes(
   snapshot: CatalogSnapshot,
-  datasetId: string,
+  routes: RecordRoute[],
   releaseId?: string,
-  signal?: AbortSignal,
 ) {
-  const { routes, incomplete } = await recordRoutes(store, snapshot, datasetId, {}, signal);
-  const links: RecordLink[] = [];
   for (const route of routes) {
     const { from, to, target } = route;
     const sourceFields = fields(from);
@@ -252,24 +256,40 @@ export async function discoverRecordLinks(
         releaseId: target === snapshot ? releaseId : undefined,
       });
       if (checkedReadBinding(target, binding).refusal) continue;
-      links.push({
-        relationshipId: route.relationshipId,
-        direction: route.direction,
-        origin: route.origin,
-        ...(route.concept ? { concept: route.concept } : {}),
-        targetCatalogId: target.id,
-        targetCatalogSha256: target.identity.catalogSha256,
-        catalogTitle: target.title,
-        datasetTitle: titleOf(destination),
-        binding,
-        sourceFields,
-        targetFields,
-        when: from.when,
-      });
+      yield { route, destination, binding, sourceFields, targetFields };
     } catch (error) {
       // An undisclosed field or an ambiguous version cannot be offered as a link.
       if (!isHttpErrorLike(error) || error.status >= 500) throw error;
     }
+  }
+}
+
+export async function discoverRecordLinks(
+  store: Store,
+  snapshot: CatalogSnapshot,
+  datasetId: string,
+  releaseId?: string,
+  signal?: AbortSignal,
+) {
+  const { routes, incomplete } = await recordRoutes(store, snapshot, datasetId, {}, signal);
+  const links: RecordLink[] = [];
+  for (const usable of usableRoutes(snapshot, routes, releaseId)) {
+    const { route, destination, binding, sourceFields, targetFields } = usable;
+    const { from, target } = route;
+    links.push({
+      relationshipId: route.relationshipId,
+      direction: route.direction,
+      origin: route.origin,
+      ...(route.concept ? { concept: route.concept } : {}),
+      targetCatalogId: target.id,
+      targetCatalogSha256: target.identity.catalogSha256,
+      catalogTitle: target.title,
+      datasetTitle: titleOf(destination),
+      binding,
+      sourceFields,
+      targetFields,
+      when: from.when,
+    });
   }
   // Put peer links first so a long list of local joins cannot bury the return path.
   links.sort(

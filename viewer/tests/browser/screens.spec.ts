@@ -1569,3 +1569,38 @@ test('nothing recorded as missing is not said to be complete', async ({ page }) 
   await page.goto(`/sources?${observations}`);
   await expect(page.getByText('That is not proof that nothing is missing.')).toBeVisible();
 });
+
+test('a dataset’s own page says what its IDs stand for, and the table keeps them as published', async ({
+  page,
+}) => {
+  await page.goto('/dataset?catalog=grants&dataset=awards');
+  const rows = page.locator('.picture table.rows');
+  const name = rows.getByRole('link', { name: 'Neighborhood support' });
+  await expect(name).toBeVisible();
+  await expect(rows.getByRole('button', { name: 'NEIGHBOR' })).toBeVisible();
+  await page.goto('/table?catalog=grants&dataset=awards');
+  await expect(page.getByText('NEIGHBOR').first()).toBeVisible();
+  await expect(page.getByText('Neighborhood support')).toHaveCount(0);
+  await page.goBack();
+  await name.click();
+  await expect(page).toHaveURL(/dataset=programs/);
+  await expect(page.getByText('Neighborhood support').first()).toBeVisible();
+});
+
+test('a dataset’s page keeps its IDs and says so when the names can’t be read', async ({
+  page,
+}) => {
+  await page.route('**/api/read', (route) =>
+    route.request().postData()?.includes(':programs')
+      ? route.fulfill({ status: 503, json: { error: { code: 'down', message: 'down' } } })
+      : route.continue(),
+  );
+  await page.goto('/dataset?catalog=grants&dataset=awards');
+  await expect(page.getByText('We couldn’t look up the names for')).toBeVisible();
+  await expect(page.locator('.picture table.rows')).toContainText('NEIGHBOR');
+});
+
+test('the row read out under a chart goes by its name too', async ({ page }) => {
+  await page.goto(`/dataset?${observations}`);
+  await expect(page.locator('.readout .what')).toHaveText('Alder Creek (current register)');
+});
