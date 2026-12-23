@@ -64,15 +64,29 @@ export const isRefused = (error: unknown): boolean =>
     codeOf(error),
   );
 
+/** The most one answer may hold, as the reader counts it, with room for what surrounds the rows. */
+const roomBytes = 480 * 1024;
+/** How many bytes a row takes in each column, where a reader that found the page too large says so. */
+const bytesOf = (error: unknown): Map<string, number> | undefined => {
+  const data = isPageTooLarge(error) && (error as { data?: { columnBytes?: unknown } }).data;
+  const sizes = data && data.columnBytes;
+  return sizes && typeof sizes === 'object'
+    ? new Map(Object.entries(sizes).filter(([, bytes]) => Number.isFinite(bytes)))
+    : undefined;
+};
+const total = (bytes: Iterable<number>) => [...bytes].reduce((sum, size) => sum + size, 0);
+
 /** A page of rows, and the page size that worked so the next page can ask for the same. */
 export async function readRows(
   ask: Ask,
   request: ReadRequest,
   start = sizes[0]!,
 ): Promise<{ result: ReadResult; limit: number }> {
+  let fits = Infinity;
   for (const limit of sizes.filter((size) => size <= start)) {
+    if (limit > fits) continue;
     try {
-      const result = await ask({ ...request, limit });
+      const result = await ask({ ...request, limit, refuseLarge: true });
       /* Several rows matched where one was expected, and none was sent. That is not the same as no match. */
       if (result.outcome === 'ambiguous')
         throw new RowsError(
@@ -88,6 +102,10 @@ export async function readRows(
       /* A search that read all it may would only read the same again for a smaller page. */
       const spent = codeOf(error) === 'remote_budget' && request.filters !== undefined;
       if (!isTooLarge(error) || spent || limit === least) throw error;
+      /* The reader said how large a row is, so pages that can't fit are not asked for. */
+      const row = total(bytesOf(error)?.values() ?? []);
+      if (row) fits = Math.min(fits, roomBytes / row);
+      if (fits < least) throw error;
     }
   }
   throw new RowsError('no_rows', 'The rows were not returned.');
@@ -116,6 +134,43 @@ async function tellingColumns(
     known.filter((column) => arrived.has(column.name)),
     few,
   );
+}
+
+/**
+ * Leaves out the largest columns until a few rows fit, going by the sizes the reader gave. Nothing comes back
+ * when it gave none, or when they turn out not to help.
+ */
+async function withoutLarge(
+  columns: string[],
+  error: unknown,
+  open: (left: string[], large: string[]) => Promise<Opened>,
+): Promise<Opened | undefined> {
+  let left = columns;
+  for (let tries = 0; tries < 3; tries++) {
+    const bytes = bytesOf(error);
+    if (!bytes) return undefined;
+    const size = (name: string) => bytes.get(name) ?? 0;
+    const largest = [...left].sort((a, b) => size(b) - size(a));
+    let row = total(left.map(size));
+    const dropped = new Set<string>();
+    for (const name of largest) {
+      if (row * least <= roomBytes) break;
+      dropped.add(name);
+      row -= size(name);
+    }
+    left = left.filter((name) => !dropped.has(name));
+    if (!dropped.size || !left.length) return undefined;
+    try {
+      return await open(
+        left,
+        columns.filter((name) => !left.includes(name)),
+      );
+    } catch (again) {
+      if (!isPageTooLarge(again)) throw again;
+      error = again;
+    }
+  }
+  return undefined;
 }
 
 /** Tries smaller and smaller groups of columns until the ones that are too large stand alone. */
@@ -203,6 +258,13 @@ export async function openRows(
     /* A cursor belongs to the exact columns it was made for, so these questions count from the first row. */
     const { cursor: _, ...rest } = request;
     const from = { ...rest, ...(onto ? { offset: onto.rows } : {}) };
+    const light = await withoutLarge(columns, error, (left, large) =>
+      opened({ ...from, columns: left }, large),
+    );
+    if (light) {
+      if (onto && light.result.rowOrder !== onto.order) throw error;
+      return light;
+    }
     const sorted = await sortBySize(ask, from, columns);
     for (let left = sorted.fits; left.length; left = left.slice(0, Math.floor(left.length / 2)))
       try {
@@ -222,13 +284,17 @@ export const newestFirst = (request: ReadRequest, column: string): ReadRequest =
   sort: [{ column, direction: 'desc' }],
 });
 
-/** How much longer than the plain rows a page waits for the newest ones, and how long when someone asked for them. */
-const grace = 700;
+/**
+ * How long a page waits for its newest rows, and how long when someone asked for them. Only tables that sort
+ * quickly get here, so this is for a reader in trouble. A shorter wait would show other rows from one visit to the next.
+ */
+const usual = 8000;
 const patience = 15_000;
 
 /**
  * A table's own first page: its newest rows where it has a date and is small enough to sort, and otherwise its
- * rows in the source's order. Both are asked for at once, so a sort that fails or is slow barely delays the rows.
+ * rows in the source's order. Its size decides which, so a link shows the same rows each time. Both are asked for at
+ * once, so a sort that fails costs no second wait.
  */
 export async function openNewest(
   ask: Ask,
@@ -282,11 +348,8 @@ export async function openNewest(
     },
     () => undefined,
   );
-  const wait = (ms: number) =>
-    new Promise<undefined>((done) => setTimeout(() => done(undefined), ms));
-  const slow = plain.then(
-    () => wait(wanted ? patience : grace),
-    () => wait(patience),
+  const slow = new Promise<undefined>((done) =>
+    setTimeout(() => done(undefined), wanted ? patience : usual),
   );
   return (await Promise.race([sorted, slow])) ?? later(await plain);
 }

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import type { ReadRequest, ReadResult } from '../../src/domain/types';
-import { openNewest, readFront } from '../../src/lib/screens/read';
+import { openNewest, openRows, readFront } from '../../src/lib/screens/read';
 import {
   beginsNewest,
   frontOf,
@@ -16,6 +16,7 @@ import {
   type Row,
 } from '../../src/lib/screens/rows';
 import { queryRemoteParquetShards } from '../../src/server/hyparquet-shards';
+import { rowsBudget } from '../../src/server/shared';
 
 const column = (name: string, type = '') => ({ name, label: name, type });
 const n = (value: number) => ({ $number: String(value) });
@@ -83,6 +84,22 @@ test('the few columns about a witness say whose they are, not where the file kee
   ).columns.map(({ name }) => name);
   assert.deepEqual(shown.slice(0, 4), ['name', 'position', 'organization', 'occasion']);
   assert.ok(!shown.includes('source_locator') && !shown.includes('display_order'));
+});
+
+test('the few columns of a table never include its place in a list while others say more', () => {
+  const rows = Array.from({ length: 30 }, (_, at) => ({
+    event_id: n(5000 + at),
+    name: `Witness Number ${at}`,
+    position: `Director of ${at}`,
+    organization: `Organization ${at}`,
+    display_order: n(at % 9),
+  })) as unknown as Row[];
+  const shown = frontOf(
+    rows,
+    Object.keys(rows[0]!).map((name) => column(name)),
+    'more',
+  ).columns.map(({ name }) => name);
+  assert.deepEqual(shown, ['name', 'position', 'organization', 'event_id']);
 });
 
 test('a table full of amounts still says where each row is before them', () => {
@@ -203,15 +220,20 @@ test('a table keeps its own order when it is large, when sorting fails, or when 
   }
 });
 
-test('a slow sort gives way to the plain rows, and can still be asked for', async () => {
-  const { ask, request, table } = reader('string', { slow: 1200 });
-  const began = Date.now();
+test('the newest rows open even when sorting takes longer, so a link always shows the same rows', async () => {
+  const { ask, request, table } = reader('string', { slow: 1500 });
   const opened = await openNewest(ask, request, table);
-  assert.ok(Date.now() - began < 1100);
+  assert.equal(opened.newest?.name, 'vote_day');
+});
+
+test('a sort that never ends gives way to the plain rows, and can still be asked for', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { ask, request, table } = reader('string', { slow: 60_000 });
+  const opening = openNewest(ask, request, table);
+  t.mock.timers.tick(8000);
+  const opened = await opening;
   assert.equal(opened.newest, undefined);
   assert.equal(opened.later?.name, 'vote_day');
-  const waited = await openNewest(ask, request, table, { wanted: opened.later! });
-  assert.equal(waited.newest?.name, 'vote_day');
 });
 
 test('a date only the rows reveal is offered, never waited for', async () => {
@@ -327,6 +349,76 @@ for file in range(2):
       few.telemetry.bytesFetched < whole / 3,
       `${few.telemetry.bytesFetched} of ${whole} bytes`,
     );
+  } finally {
+    server.closeAllConnections();
+    await new Promise((done) => server.close(done));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a table of long documents opens without them in two questions, and none of them is read', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ddk-documents-'));
+  const script = `
+import sys, pyarrow as pa, pyarrow.parquet as pq
+ids = list(range(300))
+pq.write_table(pa.table({
+    "id": [f"CHRG-{i}" for i in ids],
+    "title": [f"Hearing number {i}" for i in ids],
+    "body_text": [f"{i} " + "words " * 25000 for i in ids],
+    "body_note": [f"{i} " + "note " * 100 for i in ids],
+}), sys.argv[1], row_group_size=100, compression="NONE", use_dictionary=False)
+`;
+  const path = join(root, 'a.parquet');
+  execFileSync(python(), ['-c', script, path], { stdio: 'pipe' });
+  const bytes = await readFile(path);
+  let sent = 0;
+  const server = http.createServer((req, res) => {
+    if (req.method === 'HEAD') {
+      res.writeHead(200, { 'Content-Length': bytes.length, 'Accept-Ranges': 'bytes' }).end();
+      return;
+    }
+    const [, from, to] = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range!)!;
+    const part = bytes.subarray(Number(from), Number(to) + 1);
+    sent += part.length;
+    res
+      .writeHead(206, {
+        'Content-Range': `bytes ${from}-${Number(from) + part.length - 1}/${bytes.length}`,
+        'Content-Length': part.length,
+      })
+      .end(part);
+  });
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const { port } = server.address() as AddressInfo;
+  const asked: ReadRequest[] = [];
+  const ask = async (request: ReadRequest) => {
+    asked.push(request);
+    const out = await queryRemoteParquetShards({
+      shards: [{ url: `http://127.0.0.1:${port}/a.parquet`, byteSize: bytes.length }],
+      limit: request.limit!,
+      deadline: Date.now() + 20_000,
+      allowInsecureHttp: true,
+      ...(request.columns ? { columns: request.columns } : {}),
+      ...(request.refuseLarge ? { refuseLarge: true } : {}),
+    });
+    return rowsBudget({ ...out, status: 'ok' }) as unknown as ReadResult;
+  };
+  const known = ['id', 'title', 'body_text', 'body_note'].map((name) => column(name));
+  try {
+    const opened = await openRows(ask, {} as ReadRequest, { known, structured: true });
+    assert.deepEqual(opened.large, ['body_text']);
+    assert.deepEqual(opened.asked, ['id', 'title', 'body_note']);
+    assert.equal(opened.result.rows.length, 100);
+    assert.equal(asked.length, 2);
+    assert.ok(sent < 1_000_000, `${sent} of ${bytes.length} bytes`);
+    /* Someone who names the column and a few rows still gets it. */
+    const few = await ask({ limit: 2, columns: ['body_text'], refuseLarge: true } as ReadRequest);
+    assert.equal(few.rows.length, 2);
+    /* A page that is only somewhat too large is read, and then says what each column takes. */
+    await assert.rejects(ask({ limit: 5 } as ReadRequest), (error: any) => {
+      assert.equal(error.code, 'result_budget');
+      assert.ok(error.data.columnBytes.body_text > 150_000);
+      return true;
+    });
   } finally {
     server.closeAllConnections();
     await new Promise((done) => server.close(done));

@@ -30,7 +30,7 @@ import type { ExactObject, ExactValue } from '../domain/types';
 import type { CatalogReadOptions, ObjectByteStorePort } from './ports';
 import { ParquetWindowBudget, readParquetWindow, singlePageRange } from './parquet-window';
 import { columnUse, markExactScalar, type ColumnKind } from './read-disclosure';
-import { fail, sha256HexWeb, ViewerError } from './shared';
+import { fail, failWithSizes, LIMITS, sha256HexWeb, ViewerError } from './shared';
 
 const asciiDecoder = new TextDecoder('ascii');
 const utf8Encoder = new TextEncoder();
@@ -114,6 +114,8 @@ export interface RemoteReadOptions extends CatalogReadOptions {
    * found when time or budget runs out. Such a page has rows and an unfinished outcome.
    */
   findFirst?: boolean;
+  /** Stop before reading any values when the footer says the page would be far too large to send. */
+  refuseLarge?: boolean;
   deadline: number;
   maxRequests?: number;
   maxBytesFetched?: number;
@@ -1947,6 +1949,24 @@ export function shardColumns(
   return { colByName, partitionMap, projCols };
 }
 
+// The footer gives an average, and the rows of one page can be smaller. Only a page this many times over is refused unread.
+const FAR_TOO_LARGE = 8;
+
+function refuseLargePage({ row_groups, num_rows }: FileMetaData, columns: readonly string[], limit: number): void {
+  const total = Number(num_rows);
+  if (!total) return;
+  const bytes = new Map<string, number>(columns.map((name) => [name, 0]));
+  for (const { columns: chunks } of row_groups)
+    for (const { meta_data: meta } of chunks) {
+      const name = meta?.path_in_schema[0];
+      if (name !== undefined && bytes.has(name))
+        bytes.set(name, bytes.get(name)! + Number(meta!.total_uncompressed_size));
+    }
+  const page = ([...bytes.values()].reduce((sum, size) => sum + size, 0) / total) * Math.min(limit, total);
+  if (page > LIMITS.resultBytes * FAR_TOO_LARGE)
+    failWithSizes(Object.fromEntries([...bytes].map(([name, size]) => [name, Math.ceil(size / total)])));
+}
+
 // Shares of a find-first read's time once rows are in hand: when it must answer, and how long it looks through
 // the less likely files before it judges whether they fit.
 const FOUND_TIME = 4 / 5;
@@ -2097,6 +2117,8 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
       const { metadata, rawMetadata, rawSchemaTree } = cachedFooter;
       const { colByName, partitionMap, projCols } = shardColumns(cachedFooter, shard, options);
       if (!outputColumns) outputColumns = projCols;
+      if (options.refuseLarge && (unfilteredSliceMode || keysFirst))
+        refuseLargePage(metadata, projCols, options.limit);
 
       // Partition labels are usable only when the footer confirms there is no physical column.
       if (filters.some((filter) => !colByName.has(filter.column) &&

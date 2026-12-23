@@ -52,6 +52,7 @@ import {
   parsePointLookupInput,
   fittingRows,
   resultBudget,
+  rowsBudget,
   readBoundedBody,
   sha256HexWeb,
   TRANSPORT,
@@ -996,6 +997,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     const findFirst = !options?.link && !isPointLookup && reqFilters.length > 0 && !reqSort?.length;
     const out = await queryRemoteRows({
       findFirst,
+      refuseLarge: req.refuseLarge === true,
       keyIndexes: datasetKeyIndexes(snapshot.catalog, binding.datasetId),
       shards,
       objectStore: store,
@@ -1082,7 +1084,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     const nextCursor = canContinue
       ? this.encodeCursor(scopeDigest ?? await cursorScope(out.fileVersion), nextOffset)
       : undefined;
-    return resultBudget({
+    return rowsBudget({
       status: 'ok' as const,
       outcome: cut ? 'more' as const : unfinished ? 'incomplete' as const : out.outcome,
       ...(unfinished ? { reason: out.reason ?? 'The bounded read did not complete.' } : {}),

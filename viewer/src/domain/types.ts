@@ -514,6 +514,8 @@ export type ReadRequest = ExactBinding & {
   /** Where to start when there is no cursor for this exact request. */
   offset?: number;
   limit?: number;
+  /** Answer at once, with the size of each column, when the file says the page would be far too large to send. */
+  refuseLarge?: boolean;
   columns?: string[];
   filters?: { column: string; op: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte' | 'in'; value: unknown }[];
   sort?: { column: string; direction: 'asc' | 'desc' }[];
