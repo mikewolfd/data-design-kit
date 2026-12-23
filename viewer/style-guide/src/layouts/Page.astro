@@ -39,7 +39,7 @@ const { title, here, says } = Astro.props;
   <body>
     <a class="skip" href="#content">Skip to content</a>
     <header class="wrap top">
-      <div class="named"><a class="brand" href="home.html"><img src={logo.src} width="34" height="34" alt="" />{product.name}</a><p>{product.line}</p></div>
+      <div class="named"><a class="brand" href="home.html"><img src={logo.src} width="34" height="34" alt="" />{product.name}</a></div>
       <nav aria-label="Main">
         <a href="search.html" aria-current={here === 'find' ? 'page' : undefined}>Find data</a>
         <a href="connections.html" aria-current={here === 'connections' ? 'page' : undefined}>Connections</a>
@@ -47,7 +47,6 @@ const { title, here, says } = Astro.props;
     </header>
     <main id="content"><slot /></main>
     <footer class="wrap foot">
-      <span>Data stays with its publishers. This site shows it.</span>
       <MadeBy />
       <a href="add-data.html">Add your data</a>
       <a href="index.html">DDK style guide</a>

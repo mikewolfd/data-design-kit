@@ -7,16 +7,18 @@ import { count } from '../data/words';
 import { totals } from '../data/screens';
 import Things from '../components/Things.astro';
 import Invite from '../components/Invite.astro';
+import ExploreAi from '../components/ExploreAi.astro';
+import { aiNote, opening, product } from '../data/brand';
 import { votes } from '../data/votes';
 const publishers = [...Map.groupBy(datasets, (item) => item.publisher)].map(([name, items]) => [name, items.length] as const).sort((a, b) => b[1] - a[1]);
 ---
-<Page title="Explore public data with your own AI" says="Home page of a public data catalog. Search for a dataset, copy a prompt for an AI assistant, read the Senate’s newest votes from a chart, or start from a bill, a member of Congress or an agency and see which datasets mention it.">
+<Page title={opening.title} says="Home page of a public data catalog. Search for a dataset, copy a prompt for an AI assistant, open a table and see what it connects to, or start from a bill, a member of Congress or an agency and see which datasets mention it.">
   <div class="wrap front">
-    <h1>Explore public data in one place, with your own AI</h1>
+    <h1>{opening.headline}</h1>
     <div class="front-side">
-      <p class="lead">{totals.datasets} datasets from {totals.publishers} publishers. Their data stays where it is, and each dataset shows what it covers, what it leaves out and who to credit.</p>
+      <p class="lead">{opening.lead}</p>
       <SearchBox client:load label="Find data" example="Try “roll call votes”" />
-      <div class="front-ai"><button type="button" class="main second" data-explore-ai>Explore with AI</button><p class="quiet small">Copies a prompt to paste into the AI assistant you already use</p></div>
+      <div class="front-ai"><button type="button" class="main second" data-explore-ai>Explore with AI</button><p class="quiet small">{aiNote}</p></div>
     </div>
   </div>
   <section class="wrap picture" aria-label="The Senate’s newest votes"><VoteFront client:load votes={votes} tall="clamp(220px,23vw,330px)" /></section>
@@ -34,7 +36,7 @@ const publishers = [...Map.groupBy(datasets, (item) => item.publisher)].map(([na
     <p style="margin-top:12px"><a class="link strong" href="connections.html">See how it all connects</a></p>
   </section>
   <section class="wrap section last">
-    <div class="head"><h2>Who publishes here</h2></div>
+    <div class="head"><h2>Who publishes here</h2><p class="quiet">{count(totals.datasets, 'dataset')} from {count(totals.publishers, 'publisher')}</p></div>
     <ul class="rules begin">
       {publishers.map(([name, n]) => (
         <li style="display:flex;justify-content:space-between;gap:24px;align-items:baseline"><b style="font-size:var(--size-item)">{name}</b><span class="quiet num">{count(n, 'dataset')}</span></li>
@@ -42,4 +44,5 @@ const publishers = [...Map.groupBy(datasets, (item) => item.publisher)].map(([na
     </ul>
   </section>
   <Invite page="add-data.html" />
+  <ExploreAi connect="https://data.example/api/mcp" text={`Help me explore the public data in ${product.name}, at https://data.example.\n\nIf you can open web pages, open https://data.example/api/ai. If you can’t, tell me that first.\n\nMy question: `} />
 </Page>

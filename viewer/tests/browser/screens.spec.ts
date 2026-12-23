@@ -85,7 +85,7 @@ test('nothing found and not finished never look alike', async ({ page }) => {
 test('search starts from home, and Back returns to the last search', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('searchbox', { name: 'Find data' }).fill('watershed');
-  await page.getByRole('button', { name: 'Find data' }).click();
+  await page.getByRole('button', { name: 'Find a table' }).click();
   await expect(page).toHaveURL(/\/find\?q=watershed/);
   await expect(h1(page)).toContainText('for “watershed”');
   await page.getByRole('searchbox', { name: 'Find data' }).fill('grants');
@@ -494,9 +494,6 @@ test('every page names the product and who makes it', async ({ page }) => {
   await expect(
     page.getByRole('banner').getByRole('link', { name: 'DDK Data Warehouse' }),
   ).toBeVisible();
-  await expect(page.getByRole('banner')).toContainText(
-    'Explore data that stays with its publishers',
-  );
   await expect(page.getByRole('contentinfo')).toContainText('DDK Data Warehouse by');
   const maker = page.getByRole('contentinfo').getByRole('link', { name: 'TealWolf Consulting' });
   await expect(maker).toHaveAttribute('href', 'https://tealwolf.consulting');
@@ -839,15 +836,12 @@ test('Explore with AI copies a prompt about what is on screen', async ({ page, c
   await expect(box).toBeHidden();
 });
 
-test('a question on the front page is copied at the end of the prompt', async ({
-  page,
-  context,
-}) => {
+test('a question on a button is copied at the end of the prompt', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   const copied = () => page.evaluate(() => navigator.clipboard.readText());
   const box = page.getByRole('dialog', { name: 'Explore with AI' });
   await page.goto('/');
-  /* The offered questions need real catalogs, and this server has only examples. */
+  /* The offered tables need real catalogs, and this server has only examples. */
   await page.evaluate(() => {
     const button = document.createElement('button');
     button.dataset.exploreAi = '';

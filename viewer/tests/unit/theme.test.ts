@@ -14,6 +14,7 @@ test('a theme needs no catalog, and each part can be set by itself', () => {
     [custom.brand.tagline, custom.palette],
     [defaults.brand.tagline, defaults.palette],
   );
+  assert.equal(defaults.brand.tagline, '');
   assert.deepEqual([hasLogo(defaults), hasLogo(custom)], [true, false]);
   custom.brand.mark = 'changed';
   assert.equal(parseViewerTheme().brand.mark, 'ddk');

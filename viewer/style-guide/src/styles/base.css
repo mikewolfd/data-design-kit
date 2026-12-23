@@ -62,6 +62,7 @@ code{font:inherit;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .made-by a{display:inline-flex;align-items:center;min-height:var(--touch);vertical-align:middle;margin-left:4px}.made-by img{display:block}
 .top nav{display:flex;gap:var(--s2) var(--s5);align-items:center}
 .top nav a{min-height:var(--touch);line-height:var(--touch);font-weight:500;white-space:nowrap}
+.top nav .link{line-height:var(--touch);padding:0;display:inline-block;white-space:nowrap}
 .top nav a[aria-current]{text-decoration-thickness:3px;font-weight:600}
 .foot{border-top:var(--line-divide);padding-block:var(--s5);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--s2) var(--s5);color:var(--quiet);font-size:var(--size-small)}
 
@@ -354,7 +355,7 @@ mark{background:var(--picked);color:inherit;padding:0 .1em}
 textarea.code{resize:vertical;outline-offset:3px;border-bottom:2px solid var(--ink)}
 .code.prose{white-space:pre-wrap;font:400 1rem/1.5 var(--sans);max-height:420px}
 .asks li{display:grid;grid-template-columns:minmax(0,8fr) minmax(0,4fr);gap:4px 40px;align-items:baseline;padding:16px 0}
-.asks a,.asks button{font-family:var(--serif);font-weight:500;font-size:var(--size-record);line-height:1.2;letter-spacing:-.015em}
+.asks a{font-family:var(--serif);font-weight:500;font-size:var(--size-record);line-height:1.2;letter-spacing:-.015em}
 .use{display:grid;grid-template-columns:200px minmax(0,1fr);gap:24px 48px;border-top:var(--line-begin);padding-top:20px}
 .use-ways{display:flex;flex-direction:column}
 .use-ways button{background:none;border:0;border-left:3px solid var(--divide);text-align:left;min-height:48px;padding:0 16px}

@@ -39,7 +39,7 @@ const short = says.length > 200 ? `${says.slice(0, says.lastIndexOf(' ', 200))}â
   <body>
     <a class="skip" href="#content">Skip to content</a>
     <header class="wrap top">
-      <div class="named"><a class="brand" href="/">{hasLogo(theme) && <img src={logo.src} width="34" height="34" alt="" />}{theme.brand.name}</a><p>{theme.brand.tagline}</p></div>
+      <div class="named"><a class="brand" href="/">{hasLogo(theme) && <img src={logo.src} width="34" height="34" alt="" />}{theme.brand.name}</a>{theme.brand.tagline && <p>{theme.brand.tagline}</p>}</div>
       <nav aria-label="Main">
         <a href="/find" aria-current={here === 'find' ? 'page' : undefined}>Find data</a>
         <a href="/connections" aria-current={here === 'connections' ? 'page' : undefined}>Connections</a>
@@ -49,7 +49,6 @@ const short = says.length > 200 ? `${says.slice(0, says.lastIndexOf(' ', 200))}â
     <main id="content"><slot /></main>
     <ExploreAi {...prompt} origin={Astro.url.origin} connect={`${Astro.url.origin}/api/mcp`} />
     <footer class="wrap foot">
-      <span>Data stays with its publishers. This site shows it.</span>
       <MadeBy />
       <a href="/add-data">Add your data</a>
       <ModePick name="mode" />

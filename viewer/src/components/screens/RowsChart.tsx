@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { CSSProperties, ReactNode } from 'react';
+import type { CSSProperties } from 'react';
 import { count } from '../../lib/screens/names';
 import {
   cell,
@@ -24,7 +24,6 @@ type Props = {
   tall?: string;
   /** How to tell these rows, when they were asked for newest first. */
   told?: Told;
-  children?: ReactNode;
 };
 
 const wide = 0.84;
@@ -60,7 +59,7 @@ export const lookedAt = (front: Front) =>
       : `All ${count(front.rows.length, 'row')}`;
 
 /** Every row at once. One count rises from the line. A yes and a no share it, so the split never depends on color. */
-export function RowsChart({ front, picture, at, onPick, tall, told, children }: Props) {
+export function RowsChart({ front, picture, at, onPick, tall, told }: Props) {
   const [said, setSaid] = useState('');
   const { marks, amount, against } = picture;
   const last = marks.length - 1;
@@ -177,15 +176,7 @@ export function RowsChart({ front, picture, at, onPick, tall, told, children }: 
       <div className="readout">
         <div className="readout-text">
           <p className="what">{nameOf(mark)}</p>
-          <p className="small">
-            {small}
-            {children && (
-              <>
-                {small && '. '}
-                {children}
-              </>
-            )}
-          </p>
+          <p className="small">{small}</p>
         </div>
         <p className="tally">
           <b>{valueText(cell(row, amount.name))}</b> <span>{lower(amount.label)}</span>
