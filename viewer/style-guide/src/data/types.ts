@@ -14,6 +14,12 @@ export type Dataset = {
   /** The name in the publisher's files, when the title had to be made from it. */
   madeFrom?: string;
   columns: Column[];
+  /** Who made the values, in the catalog's own word. */
+  origin?: string;
+  /** What the publisher keeps the dataset for. */
+  role?: string;
+  /** The catalog says there are no rows in it. */
+  empty?: boolean;
 };
 
 /** The slim record each catalog file carries for search. */

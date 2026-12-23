@@ -5,7 +5,7 @@ const pages = [
   'index', 'home', 'search', 'search-none', 'search-unfinished', 'search-long', 'dataset', 'dataset-bills', 'dataset-plain', 'dataset-undescribed',
   'dataset-long-title', 'dataset-wide', 'dataset-generators', 'table', 'table-wide', 'table-amounts', 'connections', 'connections-source', 'sources', 'sources-checked',
   'whole', 'ask', 'ask-saved', 'follow', 'changes', 'dataset-matches', 'search-id', 'search-rows',
-  'ask-tables', 'ask-guide', 'sources-gaps', 'states', 'parts',
+  'ask-tables', 'ask-guide', 'sources-gaps', 'states', 'parts', 'made', 'dataset-model', 'connections-model', 'search-made', 'search-supporting', 'sources-inputs',
 ];
 /** Pages open light, so a test of dark first asks for the device's setting. */
 const followDevice = (context: BrowserContext) => context.addInitScript(() => localStorage.setItem('ddk-guide-mode', 'auto'));
@@ -383,4 +383,34 @@ test('a table wider than a phone says which columns are in view, and reaches the
   }
   await expect(side.getByRole('status')).toContainText(/8 of 8/);
   await expect(side.locator('.side-more')).toHaveCount(0);
+});
+
+test('a dataset that uses a model says so before anything else', async ({ page }) => {
+  await page.goto('/dataset-model.html');
+  await expect(page.locator('.front .caution')).toContainText('Some or all values come from a computer model, not the original source');
+  await page.goto('/search-made.html');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('3 datasets for “bill summaries”');
+  const answers = page.locator('.answer');
+  await expect(answers.filter({ hasText: 'CRS bill summaries (publisher)' })).toContainText('The original source’s own values');
+  await expect(answers.filter({ hasText: 'CRS bill summaries (publisher)' }).locator('.made-warn')).toHaveCount(0);
+  await expect(page.locator('.made-warn')).toHaveCount(2);
+  await page.goto('/dataset-bills.html');
+  await expect(page.locator('.front')).toContainText('The publisher hasn’t said who made these values');
+});
+
+test('records about other data wait below the results, and still count', async ({ page }) => {
+  await page.goto('/search-supporting.html');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('3 datasets for “witness matches”');
+  await expect(page.locator('.answer:visible')).toHaveCount(2);
+  await expect(page.locator('.answer', { hasText: 'Reviewed witness and lobbyist matches' })).toBeVisible();
+  await page.getByText('1 of the 3 shows how other data was collected or matched').click();
+  await expect(page.locator('.answer:visible')).toHaveCount(3);
+});
+
+test('a source is only said to build a dataset when a record names it', async ({ page }) => {
+  await page.goto('/connections-source.html');
+  await expect(page.getByText('it may not have been used for this one').first()).toBeVisible();
+  await expect(page.getByText(/built from it/)).toHaveCount(0);
+  await page.goto('/dataset-generators.html');
+  await expect(page.locator('.map path.loose').first()).toBeAttached();
 });

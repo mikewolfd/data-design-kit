@@ -42,6 +42,8 @@ Set `CHROMIUM_PATH` to test with a browser that is already installed.
 | Lists inside a row, and tables wider than a phone | `src/components/Nested.tsx`, `src/components/SideScroll.tsx` |
 | Comparing two layouts of a dataset | `src/data/changes.ts` |
 | Python, R, SQL, AI assistant and citation text | `src/data/use.ts` |
+| Who made the values (proposed) | `src/data/made.ts`, `src/components/Made.astro`, `src/pages/made.astro` |
+| Facts copied from the live catalogs | `src/data/live.json`, `src/data/live.ts` |
 | How the whole design fits together | `src/pages/whole.astro` |
 | Screens | `src/pages/` |
 
@@ -61,6 +63,12 @@ Set `CHROMIUM_PATH` to test with a browser that is already installed.
 12. Searching rows says which rows were not searched. It finds rows and never ranks or sums them up.
 13. Past 60 columns, a table opens with 40: what each row is called, then dates, amounts, other words, and codes last. Inside each group the publisher's order stays. When the amounts are years and don't all fit, the newest open. “Choose columns” sits above the table, beside the column count.
 
+Proposed on December 23, 2026. Not agreed yet, and not in the viewer. `made.html` shows them all:
+
+14. Say who made the values in one sentence near the title, and beside each search result. Only a computer model gets the caution mark. When the publisher hasn't said, the dataset page says so and search leaves it out. Never show level names, and never guess.
+15. In search, records of how other data was collected or matched wait below the results, under one line that counts them. They stay in the results when a title has every word typed, or when there is nothing else. Data that only feeds other data is never tucked away.
+16. “Used to build this dataset” needs a build record that names the dataset. A list of sources that belongs to a whole group says that, and its lines on the map are dotted.
+
 ## Data in the guide
 
 Pages are built from the catalog captures in `fixtures/applications`: `spicy-regs` (its 223 current definitions), `congress-authored` and `hard-cases`. A build note at the end of a title, such as “native output definition”, is dropped from display. A table name standing in for a title is shown in words, with the exact name beside the columns.
@@ -72,6 +80,8 @@ The row data is Senate votes, and on `table-amounts.html` all 237 federal receip
 `sources-gaps.html` shows what this sample lacks: positions for 128 of its 132 votes, the year's earlier Senate votes, and House votes. The publisher records no gaps. `ask-guide.html` uses the one guide in the repository, from the made-up `watershed` fixture, and `parts.html` labels its made-up examples. Its code lists for bill actions, dockets and the regulatory agenda are the ones Spicy Regs copied from each source.
 
 The two joins between Spicy Regs and Congressional Tech follow the `bill-id` and `bioguide-id` identifiers listed in `deploy/spicygov/federation.json`.
+
+`src/data/live.json` holds facts copied from the six public catalogs on December 23, 2026: 29 datasets, their stated links to Congressional bills, and each catalog's size. The older captures in `fixtures/` mostly don't say who made the values. These copies feed `dataset-model.html`, `connections-model.html`, `search-made.html` and `search-supporting.html`. Each search page holds every dataset that matches its one search, so typing anything else opens the main search page.
 
 ## Not proven yet
 
