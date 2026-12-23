@@ -2,6 +2,17 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 23, 2026 table comparison
+
+`ddk compare` finds what a new version of a table lost or changed. Python 3.13 on Linux.
+
+| Check | Result |
+| --- | --- |
+| `tests/test_table_compare.py`, with results worked out by hand | Passed |
+| 343 deliberate mistakes in copies of nine published election tables, grouped by state and year | 339 found. The other four raised small whole numbers by 30% and rounded down, which moved the average by 20% or less |
+| A similar set, 347 mistakes, against the tables' 654 contract rules | 59 found. No lost state and year was among them |
+| Each of the nine tables compared with itself | No findings, 7 seconds in all |
+
 ## December 23, 2026 review before publishing
 
 Publishing warns about catalog entries that would mislead a reader, and `ddk review` runs the same review on compiled catalogs. Python 3.13 on Linux.

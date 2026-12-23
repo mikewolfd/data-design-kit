@@ -61,6 +61,27 @@ ddk mcp out/catalog --audience public
 ddk publish-external descriptor.json --output out/catalog --destination destination.json --dry-run
 ```
 
+### Compare a table with the one readers have
+
+Contract rules test the rows that arrived, so they can't notice a state that is missing. Before you replace a published table, compare the two files:
+
+```sh
+ddk compare released/turnout.parquet built/turnout.parquet --group state --group year --accept expected.json
+```
+
+The command exits with 1 if a group of rows or a column is gone, a column went blank or turned to zeros, blanks were filled in, or an average moved by more than 20%. `--row-tolerance`, `--filled-tolerance` and `--value-tolerance` change the limits. Always pass `--group`: without it, a lost state is only a small change in a large table.
+
+When a difference is right, say so in the file passed to `--accept`. The report repeats the reason. `base` is the SHA-256 of the older file, so the list stops working once the new table is released:
+
+```json
+{
+  "base": "b5bb9d8014a0f9b1d61e21e796d78dccdf1352f23cd32812f4850b878ae4944c",
+  "accept": [
+    {"rule": "IMPACT-DATA-FILLED", "column": "mail_ballots", "group": {"state": "PA"}, "reason": "Pennsylvania's 2020 file is now included"}
+  ]
+}
+```
+
 ### Review what readers will see
 
 Publishing also reviews the catalog and warns about what could mislead a reader. The command puts the warnings in the `catalog.review` check of its report. Python callers find them in `review` on the publication plan and in the `ddk.review` log, which goes to standard error unless they set it up. They never change the decision, the exit code or the published files. `ddk review` runs the same review on compiled catalogs, except for the comparison with the data, and compares titles across the ones you name:
