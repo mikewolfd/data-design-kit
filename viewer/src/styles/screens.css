@@ -82,6 +82,15 @@ h1.name {
 .rows td.num {
   padding-right: 28px;
 }
+/* The buttons stay where they are while the words beside them change length. */
+.readout {
+  align-items: start;
+}
+@media (max-width: 820px) {
+  .readout-text {
+    order: 1;
+  }
+}
 .readout .what {
   overflow-wrap: anywhere;
   display: -webkit-box;

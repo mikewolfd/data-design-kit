@@ -84,10 +84,31 @@ export function federationForSnapshot(snapshot: CatalogSnapshot) {
 export const homeLeads: Lead[] = [
   {
     id: 'spicygov/roll-call-votes',
-    columns: ['question', 'vote_day', 'yea', 'nay', 'result'],
+    columns: ['question', 'vote_day', 'yea', 'nay', 'result', 'vote_desc', 'legis_num'],
     newest: 'vote_day',
     only: { column: 'chamber', value: 'house' },
-    rows: 'recorded votes in the U.S. House',
+    told: {
+      rows: 'recorded votes in the U.S. House',
+      title: ['vote_desc', 'question'],
+      also: [
+        { column: 'question' },
+        { column: 'legis_num', label: 'Measure', numbered: true },
+        { column: 'result', label: 'Result' },
+      ],
+      // The House file does not state the majority a vote needs. These two always need two thirds of those voting.
+      explain: [
+        {
+          column: 'question',
+          has: 'suspend the rules',
+          says: 'This kind of vote needs two thirds to pass',
+        },
+        {
+          column: 'question',
+          has: 'objections of the president',
+          says: 'Overriding a veto needs two thirds',
+        },
+      ],
+    },
     labels: { vote_day: 'Date' },
   },
   {
@@ -95,7 +116,11 @@ export const homeLeads: Lead[] = [
     columns: ['majority_party', 'effective_from', 'majority_seats', 'minority_seats', 'congress'],
     newest: 'effective_from',
     only: { column: 'chamber', value: 'house' },
-    rows: 'terms of the U.S. House',
+    told: {
+      rows: 'terms of the U.S. House',
+      title: ['majority_party'],
+      also: [{ column: 'congress', label: 'Congress' }],
+    },
     labels: { effective_from: 'Start date', majority_party: 'Party in control' },
   },
 ];

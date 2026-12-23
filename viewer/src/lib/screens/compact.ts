@@ -3,7 +3,7 @@ import type { CatalogSnapshot, FieldPath } from '../../domain/types';
 import { isWithheldDataset } from '../dataset-products';
 import { datasetIntroduction, datasetRecordAccess } from '../content';
 import { columnsOf, firstSentence, plainTitle, thingOf } from './names';
-import { mayHoldAmountsOverTime } from './rows';
+import { mayHoldAmountsOverTime, type Told } from './rows';
 import { madeBy, madeShort } from '../../../style-guide/src/data/made';
 import { questionsOf } from './ask';
 import { guidesOf } from './guides';
@@ -430,8 +430,7 @@ export type Lead = {
   /** The newest rows by this date. */
   newest: string;
   only?: { column: string; value: string };
-  /** What the rows are, to follow “The newest 100”. */
-  rows: string;
+  told: Told;
   /** Plainer names than the catalog has for some columns. */
   labels?: Record<string, string>;
 };
