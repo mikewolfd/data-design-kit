@@ -2,6 +2,7 @@
 
 ## Use DDK
 
+- [Quickstart](../examples/quickstart/README.md): describe a Parquet file you already host and ask for it to be included.
 - [Operator guide](operator-guide.md): install, commands, native runtime, viewer setup and releases.
 - [Catalog API](catalog-api.md): build, read and query a catalog from Python, and control public disclosure.
 - [Federation guide](federation.md): publish links between catalogs and follow records across them.

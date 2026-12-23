@@ -40,6 +40,7 @@ Set `CHROMIUM_PATH` to test with a browser that is already installed.
 | Comparing two layouts of a dataset | `src/data/changes.ts` |
 | Python, R, SQL, AI assistant and citation text | `src/data/use.ts` |
 | How the whole design fits together | `src/pages/whole.astro` |
+| The invitation to publishers and its steps | `src/data/join.ts`, `src/components/Invite.astro`, `src/components/AddData.astro` |
 | Screens | `src/pages/` |
 
 ## Rules that matter most

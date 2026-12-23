@@ -1,0 +1,33 @@
+{
+  "dataset": "city-permits",
+  "source_mode": "live_external",
+  "public_base_url": "https://data.example.org/ddk",
+  "owned_prefix": "s3://unused",
+  "tables": [
+    {
+      "table_name": "permits",
+      "url": "https://data.example.org/permits.parquet",
+      "remote_key": "permits.parquet",
+      "contract": {
+        "apiVersion": "v3.2.0",
+        "kind": "DataContract",
+        "id": "urn:example:city-permits",
+        "version": "1.0.0",
+        "status": "active",
+        "schema": [
+          {
+            "name": "permits",
+            "businessName": "Building permits",
+            "description": "Permits the city issued for building work since 2019. Applications that were turned down are not included.",
+            "dataGranularityDescription": "One building permit",
+            "properties": [
+              { "name": "permit_id", "logicalType": "string", "physicalType": "string", "description": "The city's own permit number" },
+              { "name": "issued", "logicalType": "date", "physicalType": "date32[day]", "description": "The day the permit was issued" },
+              { "name": "fee", "logicalType": "number", "physicalType": "double", "description": "The fee charged, in U.S. dollars. Blank when it was waived" }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

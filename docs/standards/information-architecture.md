@@ -62,6 +62,7 @@ Each thing has one parent and one home. Everything else links to that home.
 | `/follow` | What does this one row lead to? |
 | `/changes` | How does this differ from an earlier one? |
 | `/sources` | Where did it come from, was it checked, and what is known to be missing? |
+| `/add-data` | How do I get my own data in here? |
 
 ## Addresses
 
@@ -113,6 +114,6 @@ Before adding one, write down its parent, its one home, its address, which conne
 
 ## How this is checked
 
-Browser tests in `viewer/tests/browser/screens.spec.ts` cover accessibility, page width and the empty and unfinished states on the nine public pages. `viewer/tests/browser/information-architecture.spec.ts` covers rules I8 to I10, I12, I14, I17, I19, I23, I24, I26 and I29 on example data. `viewer/tests/browser/information-architecture-proposed.spec.ts` covers the proposed rule I21, and `viewer/tests/unit/pages.test.ts` fails when a page is added without being listed, for I13. `ddk check` and `ddk catalog` test declared relationships, as the [data standard](data.md#connections) lists. The rest needs a person to review it.
+Browser tests in `viewer/tests/browser/screens.spec.ts` cover accessibility, page width and the empty and unfinished states on the ten public pages. `viewer/tests/browser/information-architecture.spec.ts` covers rules I8 to I10, I12, I14, I17, I19, I23, I24, I26 and I29 on example data. `viewer/tests/browser/information-architecture-proposed.spec.ts` covers the proposed rule I21, and `viewer/tests/unit/pages.test.ts` fails when a page is added without being listed, for I13. `ddk check` and `ddk catalog` test declared relationships, as the [data standard](data.md#connections) lists. The rest needs a person to review it.
 
 Nobody has yet watched a newcomer use these pages. Treat the page order and names as a well-reasoned guess until that happens.

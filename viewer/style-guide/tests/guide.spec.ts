@@ -5,7 +5,7 @@ const pages = [
   'index', 'home', 'search', 'search-none', 'search-unfinished', 'search-long', 'dataset', 'dataset-bills', 'dataset-plain', 'dataset-undescribed',
   'dataset-long-title', 'dataset-wide', 'dataset-generators', 'table', 'table-wide', 'table-amounts', 'connections', 'connections-source', 'sources', 'sources-checked',
   'whole', 'ask', 'ask-saved', 'follow', 'changes', 'dataset-matches', 'search-id', 'search-rows',
-  'ask-tables', 'ask-guide', 'sources-gaps', 'states', 'parts',
+  'ask-tables', 'ask-guide', 'sources-gaps', 'states', 'parts', 'add-data',
 ];
 const rules = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 

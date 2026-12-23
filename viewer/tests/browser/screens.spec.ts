@@ -18,6 +18,7 @@ const pages = [
     'a followed row',
     `/follow?${observations}&row=${encodeURIComponent('{"station_code":"ALDER"}')}`,
   ],
+  ['add your data', '/add-data'],
   ['not here', '/dataset?catalog=watershed&dataset=nothing'],
 ] as const;
 const rules = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];

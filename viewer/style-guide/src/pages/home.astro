@@ -6,6 +6,7 @@ import { datasets } from '../data/catalogs';
 import { count } from '../data/words';
 import { totals } from '../data/screens';
 import Things from '../components/Things.astro';
+import Invite from '../components/Invite.astro';
 import { votes } from '../data/votes';
 const publishers = [...Map.groupBy(datasets, (item) => item.publisher)].map(([name, items]) => [name, items.length] as const).sort((a, b) => b[1] - a[1]);
 ---
@@ -39,4 +40,5 @@ const publishers = [...Map.groupBy(datasets, (item) => item.publisher)].map(([na
       ))}
     </ul>
   </section>
+  <Invite page="add-data.html" />
 </Page>
