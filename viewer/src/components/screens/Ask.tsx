@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Copy } from '../../../style-guide/src/components/Copy';
 import type { ExactValue } from '../../domain/types';
 import { readText } from '../../lib/client';
+import { sizeWords } from '../../lib/screens/names';
 import {
   countName,
   filledSql,
@@ -21,15 +22,17 @@ import { Answer } from './Answer';
 import { GuideNote } from './GuideNote';
 import { sourceOf } from './rowSources';
 import { SqlTables } from './SqlTables';
-import { useAnswer, type Asking } from './useAnswer';
+import { firstMost, lastMost, useAnswer, type Asking } from './useAnswer';
 
 type Props = {
   catalog: string;
   sha256: string;
   questions: Question[];
   plain?: Plain;
-  /** Whether SQL a reader has changed can run here. */
+  /** Whether this site's server can run SQL a reader has changed. */
   sql: boolean;
+  /** Whether the reader's own browser can, where the server can't. */
+  inBrowser: boolean;
   labels: Record<string, string>;
   /** What the publisher wrote about answering questions with this data. */
   guides: Guide[];
@@ -56,6 +59,8 @@ const plainIds = (plain: Plain | undefined): PlainId[] =>
 const listFor = (plain: Plain, id: PlainId) =>
   id === 'count' ? plain.counts : id === 'most' ? plain.amounts : plain.texts;
 const limit = 100;
+/** The engine and the part of it that reads these files. */
+const engineBytes = 13_000_000;
 
 function Pick({
   label,
@@ -89,7 +94,8 @@ export function Ask({
   sha256,
   questions,
   plain,
-  sql: canChange,
+  sql: onServer,
+  inBrowser,
   labels,
   guides,
   near,
@@ -97,6 +103,7 @@ export function Ask({
   all,
 }: Props) {
   const own = plainIds(plain);
+  const canChange = onServer || inBrowser;
   const known = (id: string | null) =>
     questions.some((item) => item.id === id) || own.some((item) => item === id);
   const opening = questions.find((item) => item.run)?.id ?? own[0] ?? questions[0]!.id;
@@ -119,6 +126,8 @@ export function Ask({
   const [here, setHere] = useState('');
   const [lost, setLost] = useState(false);
   const { answer, ask, stop } = useAnswer();
+  /** The reader has asked for an answer, so their browser may download what the next ones need. */
+  const started = useRef(false);
   const question = questions.find((item) => item.id === at);
   const plainId = own.find((item) => item === at);
   const defaults = (id: string): Choices => {
@@ -140,6 +149,18 @@ export function Ask({
     const base = { catalogId: catalog, catalogSha256: sha256, limit };
     if (found) {
       if (!found.run || wrong(found.blanks, choice).length) return undefined;
+      if (found.here)
+        return {
+          url: 'here',
+          body: { ...base, bindings: found.run.bindings },
+          sql: async () =>
+            filledSql(
+              await sqlOf(found.path, AbortSignal.timeout(15_000)),
+              found.blanks,
+              choice,
+              'null',
+            ),
+        };
       const parameters: Record<string, ExactValue> = {};
       for (const blank of found.blanks)
         if (choice[blank.name]) parameters[blank.name] = valueOf(blank, choice[blank.name]!)!;
@@ -150,18 +171,23 @@ export function Ask({
     }
     const mine = own.find((item) => item === id);
     if (!plain || !mine || (mine === 'mention' && !choice.text?.trim())) return undefined;
-    return {
-      url: '/api/sql',
-      body: {
-        ...base,
-        sql: plainSql(plain, mine, choice),
-        bindings: { [plain.table]: plain.binding },
-      },
-    };
+    const bindings = { [plain.table]: plain.binding };
+    const sql = plainSql(plain, mine, choice);
+    return plain.here
+      ? { url: 'here', body: { ...base, bindings }, sql: async () => sql }
+      : { url: '/api/sql', body: { ...base, sql, bindings } };
   };
-  const run = (id: string, choice: Choices) => {
+  const sqlOf = async (path: string, signal: AbortSignal) => {
+    const address = `/api/companion?${new URLSearchParams({ catalogId: catalog, catalogSha256: sha256, path })}`;
+    const response = await fetch(address, { signal });
+    if (!response.ok) throw new Error('The publisher’s SQL didn’t open.');
+    return (await readText(response, 1024 * 1024)).trim();
+  };
+  const run = (id: string, choice: Choices, most?: number) => {
     const wanted = asking(id, choice);
-    if (wanted) void ask(wanted);
+    if (wanted?.url === 'here' && started.current)
+      void ask({ ...wanted, ...(most ? { most } : {}) });
+    else if (wanted && wanted.url !== 'here') void ask(wanted);
     else stop();
   };
   /** The address holds the question, so a copied link opens the same one. */
@@ -274,18 +300,12 @@ export function Ask({
     if (!path) return;
     const abort = new AbortController();
     setText(undefined);
-    const address = `/api/companion?${new URLSearchParams({ catalogId: catalog, catalogSha256: sha256, path })}`;
-    fetch(address, { signal: abort.signal })
-      .then((response) =>
-        response.ok ? readText(response, 1024 * 1024) : Promise.reject(new Error('missing')),
-      )
-      .then(
-        (found) => setText(found.trim()),
-        () => {
-          if (!abort.signal.aborted) setText('');
-        },
-      );
+    sqlOf(path, abort.signal).then(setText, () => {
+      if (!abort.signal.aborted) setText('');
+    });
     return () => abort.abort();
+    // The SQL depends only on where it is.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [catalog, sha256, path]);
 
   const sql = question
@@ -293,6 +313,15 @@ export function Ask({
     : plain && plainId
       ? plainSql(plain, plainId, pick)
       : undefined;
+  /** This question is ready, and only waits for the reader to say its download is fine. */
+  const ready =
+    draft === undefined && answer.state === 'waiting' && asking(at, pick)?.url === 'here';
+  const inThisBrowser = question ? question.here : plain?.here;
+  const start = (most?: number) => {
+    started.current = true;
+    if (draft !== undefined) runDraft(most);
+    else run(at, pick, most);
+  };
   const base = question?.run?.bindings ?? (plain ? { [plain.table]: plain.binding } : {});
   const bindings = {
     ...base,
@@ -312,15 +341,18 @@ export function Ask({
   const misfits = missing.filter((blank) => typed[blank.name]);
   const misfitWords = ({ name, label, type }: Blank) =>
     `“${typed[name]}” doesn’t fit ${label}, which takes ${type === 'integer' ? 'a whole number' : type === 'number' ? 'a number' : type === 'boolean' ? 'yes or no' : 'text'}`;
-  const runDraft = () => {
+  const runDraft = (most?: number) => {
     if (!draft?.trim()) return;
+    started.current = true;
     setRan(true);
     setRanSql(draft);
     write(at, pick, draft, false);
-    void ask({
-      url: '/api/sql',
-      body: { catalogId: catalog, catalogSha256: sha256, sql: draft, bindings, limit },
-    });
+    const base = { catalogId: catalog, catalogSha256: sha256, bindings, limit };
+    void ask(
+      onServer
+        ? { url: '/api/sql', body: { ...base, sql: draft } }
+        : { url: 'here', body: base, sql: async () => draft, ...(most ? { most } : {}) },
+    );
     follow.current = true;
   };
   /* The answer opens above the SQL. Its height changes when it starts and again when it ends, so the page goes to it each time. */
@@ -378,6 +410,7 @@ export function Ask({
             className="blank-pick"
             onSubmit={(event) => {
               event.preventDefault();
+              started.current = true;
               set({ text: typed.text ?? '' });
             }}
           >
@@ -419,6 +452,7 @@ export function Ask({
               className="ask-blanks"
               onSubmit={(event) => {
                 event.preventDefault();
+                started.current = true;
                 go(at, typed);
               }}
             >
@@ -499,7 +533,27 @@ export function Ask({
               <b>You have changed the SQL since this answer.</b> Run it to see the new one.
             </p>
           )}
-          {answer.state === 'waiting' && (
+          {ready && (
+            <>
+              <p className="ask-says" role="status">
+                Your browser can work this out
+              </p>
+              <p>
+                It reads the publisher’s own files. The first answer downloads about{' '}
+                {sizeWords(engineBytes)}, then only the parts of the data it needs, so use Wi-Fi on
+                a phone.
+              </p>
+              {/* A question with something to type has this button beside it already. */}
+              {!(question && free) && (
+                <div className="actions" style={{ marginTop: 12 }}>
+                  <button type="button" className="main" onClick={() => start()}>
+                    Show the answer
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+          {answer.state === 'waiting' && !ready && (
             <p className="ask-says" role="status">
               {question && !question.run
                 ? question.why
@@ -514,8 +568,33 @@ export function Ask({
           )}
           {answer.state === 'looking' && (
             <p className="ask-says" role="status">
-              Working it out
+              {answer.read && answer.read > 5_000_000
+                ? `Working it out. ${sizeWords(answer.read)} read so far`
+                : 'Working it out'}
             </p>
+          )}
+          {answer.state === 'stopped' && (
+            <div role="alert">
+              <p className="ask-says">
+                {answer.why === 'time'
+                  ? 'This took more than a minute, so it was stopped'
+                  : answer.more
+                    ? `This needs more than ${sizeWords(firstMost)} of the publisher’s files`
+                    : `This needs more than ${sizeWords(lastMost)}, which is too much for a browser`}
+              </p>
+              <p>
+                {answer.more
+                  ? `Go on only if a large download is fine. It stops at ${sizeWords(lastMost)}.`
+                  : 'Choose a column with shorter values, or copy the SQL and run it on your own computer.'}
+              </p>
+              {answer.more && (
+                <div className="actions" style={{ marginTop: 12 }}>
+                  <button type="button" className="main" onClick={() => start(lastMost)}>
+                    Go on
+                  </button>
+                </div>
+              )}
+            </div>
           )}
           {answer.state === 'failed' && (
             <div role="alert">
@@ -653,6 +732,12 @@ export function Ask({
                 ))
               : plain?.title}
           </dd>
+          {inThisBrowser && (
+            <>
+              <dt>Worked out</dt>
+              <dd>In your browser, from the publisher’s files</dd>
+            </>
+          )}
           <dt>Asked by</dt>
           <dd>
             {question
@@ -718,7 +803,7 @@ export function Ask({
                   type="button"
                   className="main"
                   disabled={!draft.trim() || answer.state === 'looking' || adding !== undefined}
-                  onClick={runDraft}
+                  onClick={() => runDraft()}
                 >
                   Run it
                 </button>

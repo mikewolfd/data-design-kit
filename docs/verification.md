@@ -2,6 +2,20 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 23, 2026 answers worked out in the reader's browser
+
+Where the server refuses SQL, the question page can run it in the reader's browser with DuckDB, straight from the publisher's files. Node 22 and Chromium on Linux with the bundled catalogs, plus the live catalogs' files in a Mac browser.
+
+| Check | Result |
+| --- | --- |
+| `tests/unit/browser-engine.test.ts`: disclosed columns only, one statement, no other files | 9 passed |
+| `tests/browser/screens.spec.ts`, two new tests with a stand-in engine | 68 passed |
+| `astro check`, Node build and Cloudflare build | 0 errors, both built. The packed engine is 8.6 MB, under Cloudflare's 25 MiB limit |
+| An earlier build of the engine code on live files, outside the page | Ordinary questions, hidden columns, other addresses, a second statement, cancel and restart behaved as intended |
+| Tables of many files, live, with separate test code | One agency across 181 comment files: 16 seconds. Counting 37 campaign finance files: 22 seconds and 136 MB |
+| The finished page on live data, and on a real phone | `not_run`: this change is not deployed |
+| Whole viewer unit suite | 571 of 661 passed and 84 failed, before a fix to one expected list. Causes seen in the ones opened: no DocSpec program or Python environment on this computer |
+
 ## December 23, 2026 row search that doesn't wait for a slow catalog
 
 `GET /api/ai?q=` asks each catalog by itself and stops after 10 seconds. It gives the rows that arrived and names each catalog that was not fully searched. Before, one slow catalog emptied the whole answer after 20 seconds. Node 22 on Linux.
