@@ -530,13 +530,12 @@ test('a vote on the home page names its bill and the two thirds it needed', () =
   assert.equal(toldTitle(vote, told), 'Clean Lakes Act');
   assert.deepEqual(toldOf(vote, told), [
     'On Motion to Suspend the Rules and Pass',
-    'Measure: H R 5103',
+    'Measure: H\u00a0R\u00a05103',
     'Result: Failed',
     'This kind of vote needs two thirds to pass',
   ]);
-  /* With no name for the bill, its number leads. With neither, the question does, and nothing is said twice. */
-  assert.equal(toldTitle({ ...vote, vote_desc: '' }, told), 'H R 5103');
-  const plain = { ...vote, vote_desc: null, legis_num: null, question: 'On Passage' };
-  assert.equal(toldTitle(plain, told), 'On Passage');
+  /* With no name, the question leads and nothing is said twice. “ADJOURN” is no bill number. */
+  const plain = { ...vote, vote_desc: '', legis_num: 'ADJOURN', question: 'On Motion to Adjourn' };
+  assert.equal(toldTitle(plain, told), 'On Motion to Adjourn');
   assert.deepEqual(toldOf(plain, told), ['Result: Failed']);
 });

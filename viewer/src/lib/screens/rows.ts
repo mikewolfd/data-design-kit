@@ -474,7 +474,11 @@ export type Told = {
   /** What to call a row: the first of these columns that is filled. */
   title: string[];
   /** Said about each row where filled, unless it is the title already. A label goes before the ones that need it. */
-  also: { column: string; label?: string }[];
+  also: {
+    column: string;
+    label?: string;
+    /** Left out where it holds no number, such as “ADJOURN” in a list of bill numbers. */ numbered?: boolean;
+  }[];
   /** A fact a newcomer needs to read some rows right, such as a rule about which votes pass. */
   explain?: { column: string; has: string; says: string }[];
 };
@@ -488,8 +492,16 @@ export function toldOf(row: Row, told: Told): string[] {
   const title = told.title.find((name) => filled(row, name));
   return [
     ...told.also
-      .filter(({ column }) => column !== title && filled(row, column))
-      .map(({ column, label }) => `${label ? `${label}: ` : ''}${shownText(cell(row, column))}`),
+      .map((item) => ({ ...item, says: shownText(cell(row, item.column)) }))
+      .filter(
+        ({ column, numbered, says }) =>
+          column !== title && filled(row, column) && (!numbered || /\d/.test(says)),
+      )
+      /* A number such as H R 6504 stays on one line. */
+      .map(
+        ({ label, numbered, says }) =>
+          `${label ? `${label}: ` : ''}${numbered ? says.replaceAll(' ', '\u00a0') : says}`,
+      ),
     ...(told.explain ?? [])
       .filter(({ column, has }) => shownText(cell(row, column)).toLowerCase().includes(has))
       .map(({ says }) => says),

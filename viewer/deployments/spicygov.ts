@@ -89,10 +89,10 @@ export const homeLeads: Lead[] = [
     only: { column: 'chamber', value: 'house' },
     told: {
       rows: 'recorded votes in the U.S. House',
-      title: ['vote_desc', 'legis_num', 'question'],
+      title: ['vote_desc', 'question'],
       also: [
         { column: 'question' },
-        { column: 'legis_num', label: 'Measure' },
+        { column: 'legis_num', label: 'Measure', numbered: true },
         { column: 'result', label: 'Result' },
       ],
       // The House file does not state the majority a vote needs. These two always need two thirds of those voting.
