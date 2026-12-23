@@ -53,6 +53,21 @@ export function RowsFront({
     return () => abort.abort();
   }, [turn]);
 
+  /* The page's main button leads to the rows only while there may be some to see. */
+  const none = failed
+    ? 'failed'
+    : !front || front.rows.length
+      ? undefined
+      : front.end === 'whole'
+        ? 'empty'
+        : 'unknown';
+  useEffect(() => {
+    if (from) return;
+    if (none) document.documentElement.dataset.rows = none;
+    else delete document.documentElement.dataset.rows;
+    dispatchEvent(new Event('rows-known'));
+  }, [none, from]);
+
   if (!front)
     return (
       <div className="waiting">
@@ -86,7 +101,7 @@ export function RowsFront({
   );
   if (!front.rows.length)
     return (
-      <div className="blank">
+      <div className={front.end === 'whole' ? 'blank ended' : 'blank'}>
         <p>
           {front.end === 'whole'
             ? 'This table opened and has no rows in it'

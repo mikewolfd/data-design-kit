@@ -11,6 +11,7 @@ import {
   type Row,
   type RowColumn,
 } from '../../lib/screens/rows';
+import { SideScroll } from '../../../style-guide/src/components/SideScroll';
 import { Values } from './OpenRow';
 import { RowsTable } from './RowsTable';
 
@@ -115,7 +116,7 @@ export function Answer({
           </button>
         </section>
       )}
-      <div className="scroll" tabIndex={0} role="region" aria-label="Rows of the answer">
+      <SideScroll label="Rows of the answer">
         {bars && leading ? (
           <table className="table ask-table">
             <thead>
@@ -153,7 +154,7 @@ export function Answer({
             caption="Rows of the answer"
           />
         )}
-      </div>
+      </SideScroll>
       <div className="actions" style={{ marginTop: 16 }}>
         {rows.length > shown && (
           <button type="button" className="link strong" onClick={() => setShown(shown + page)}>

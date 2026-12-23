@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
+import { SideScroll } from '../../../style-guide/src/components/SideScroll';
 import type { ExactValue, ReadRequest, ReadResult } from '../../domain/types';
 import { downloadJson } from '../../lib/display';
 import {
@@ -43,6 +44,8 @@ type Props = {
   keys: string[];
   place: Place & { dataset: string };
   follows: boolean;
+  /** Set when the page has already said that these rows are made up. */
+  example?: boolean;
 };
 type Picks = ReadonlyMap<string, string>;
 const page = 20;
@@ -142,6 +145,7 @@ export function TableExplorer({
   keys,
   place,
   follows,
+  example,
 }: Props) {
   /** Without a reader that can look one row up again, an address for it would not open. */
   const onward = (row: Row) => {
@@ -261,7 +265,7 @@ export function TableExplorer({
   const opened = new Set(columns.map((column) => column.name));
   const large = new Set(loaded?.large);
   /* A table opened with only some of its columns still offers all of them. */
-  const all = loaded?.asked ? known.filter((column) => !large.has(column.name)) : columns;
+  const all = loaded && !loaded.asked ? columns : known.filter((column) => !large.has(column.name));
   const waiting = all.filter((column) => showing.includes(column.name) && !opened.has(column.name));
   useEffect(() => {
     if (busy || !loaded || !waiting.length) return;
@@ -285,9 +289,37 @@ export function TableExplorer({
     }
   };
 
-  if (!loaded)
-    return failed ? (
-      <div className="outcome" role="alert">
+  const samples = front.length ? front : rows;
+  const askable = structured ? typedColumns(all, samples) : [];
+  /* A key is what people most often have in hand, then the column that names a row. */
+  const usual =
+    [...keys, name?.name].find(
+      (item) =>
+        item && askable.some((column) => column.name === item) && sampleOf(item, samples) !== '',
+    ) ??
+    askable.find((column) => sampleOf(column.name, samples) !== '')?.name ??
+    askable[0]?.name;
+  const looking = look ?? (usual ? { column: usual, text: sampleOf(usual, samples) } : undefined);
+  /* Its key keeps it the same form while the rows come and go, so the keyboard keeps its place. */
+  const finder = looking && askable.length > 0 && (
+    <FindValue
+      key="find"
+      columns={askable}
+      rows={samples}
+      look={looking}
+      busy={busy}
+      onLook={setLook}
+      onFind={(wanted, value) => {
+        setLook(wanted);
+        write(wanted);
+        lookup(wanted, value);
+      }}
+    />
+  );
+
+  if (!loaded) {
+    const outcome = failed ? (
+      <div className={failed === 'other' ? 'outcome outcome-stop' : 'outcome'} role="alert">
         <h2>
           {whole
             ? failed === 'refused'
@@ -321,12 +353,20 @@ export function TableExplorer({
       </div>
     ) : (
       <div className="waiting">
-        <p role="status">Opening the rows</p>
+        <p role="status">{whole ? 'Looking through the table' : 'Opening the rows'}</p>
       </div>
     );
+    /* The value stays where it was typed, so a question that was turned down can be changed. */
+    return (
+      <>
+        {whole && finder}
+        {outcome}
+      </>
+    );
+  }
   if (!rows.length && !whole)
     return (
-      <div className="blank">
+      <div className={loaded.end === 'whole' ? 'blank ended' : 'blank'}>
         <p>
           {loaded.end === 'whole'
             ? 'This table opened and has no rows in it'
@@ -392,18 +432,6 @@ export function TableExplorer({
     setOpen(undefined);
     void load(next);
   };
-  const samples = front.length ? front : rows;
-  const askable = structured ? typedColumns(all, samples) : [];
-  /* A key is what people most often have in hand, then the column that names a row. */
-  const usual =
-    [...keys, name?.name].find(
-      (item) =>
-        item && askable.some((column) => column.name === item) && sampleOf(item, samples) !== '',
-    ) ??
-    askable.find((column) => sampleOf(column.name, samples) !== '')?.name ??
-    askable[0]?.name;
-  const looking = look ?? (usual ? { column: usual, text: sampleOf(usual, samples) } : undefined);
-
   const toggle = (column: string) => {
     setProblem('');
     setChosen(
@@ -467,6 +495,13 @@ export function TableExplorer({
 
   return (
     <>
+      {!example && rows.length > 0 && (
+        <p className="quiet" style={{ marginBottom: 20 }}>
+          {filters.length > 0
+            ? 'Choose a bar to narrow the rows, or a row to read all of it.'
+            : 'Choose a row to read all of it.'}
+        </p>
+      )}
       {filters.length > 0 && (
         <>
           <div className={more ? 'filters' : 'filters fewer'}>
@@ -502,20 +537,7 @@ export function TableExplorer({
           <b>The value in your link was not looked up, so these are the first rows.</b> {misfit}
         </p>
       )}
-      {looking && askable.length > 0 && (whole || misfit || rows.length > page) && (
-        <FindValue
-          columns={askable}
-          rows={samples}
-          look={looking}
-          busy={busy}
-          onLook={setLook}
-          onFind={(wanted, value) => {
-            setLook(wanted);
-            write(wanted);
-            lookup(wanted, value);
-          }}
-        />
-      )}
+      {(whole || misfit || rows.length > page) && finder}
       {!structured && !ended && (
         <p className="quiet">
           This catalog can’t look up one value across the whole table. The charts filter only the
@@ -601,7 +623,7 @@ export function TableExplorer({
       )}
       {found.length > 0 ? (
         shownColumns.length ? (
-          <div className="scroll" tabIndex={0} role="region" aria-label="Rows, scrolls sideways">
+          <SideScroll label="Rows, scrolls sideways">
             <RowsTable
               wide
               rows={found.slice(0, shown)}
@@ -610,12 +632,12 @@ export function TableExplorer({
               onOpen={(index) => show(found[index]!)}
               caption="Rows that match the filters above"
             />
-          </div>
+          </SideScroll>
         ) : (
           <p>{waiting.length ? 'Opening the columns' : 'No columns chosen. Add one below.'}</p>
         )
       ) : (
-        <div className="outcome">
+        <div className={whole && !ended ? 'outcome outcome-stop' : 'outcome'}>
           <h2>
             {whole
               ? ended
@@ -652,8 +674,9 @@ export function TableExplorer({
           <button
             type="button"
             className="link strong"
-            disabled={busy}
+            aria-disabled={busy}
             onClick={() => {
+              if (busy) return;
               setShown(shown + page);
               void load(whole?.read ?? read, loaded);
             }}

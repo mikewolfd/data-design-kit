@@ -398,7 +398,7 @@ test('a column called constructor hides no rows, and one long list is folded', a
   const row = page.getByRole('region', { name: 'Record 0 about something' });
   await expect(row.getByText('2024-10-04')).toBeVisible();
   await expect(row.getByText('part 379')).toHaveCount(0);
-  await row.getByRole('button', { name: 'Show all 380 items' }).click();
+  await row.getByRole('button', { name: 'Show all 380' }).click();
   await expect(row.getByText('part 379')).toBeVisible();
 });
 
@@ -598,6 +598,45 @@ test('no match, not finished and not possible are three different answers', asyn
     await expect(page.getByText('This catalog can’t look that up')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
     await expect(none).toHaveCount(0);
+    /* What was typed stays, so it can be changed and asked again. */
+    const form = page.getByRole('form', { name: 'Look up one value' });
+    await expect(form.getByRole('textbox')).toHaveValue('Nowhere');
+  }
+});
+
+test('the keyboard keeps its place while a value is looked up', async ({ page }) => {
+  let reply: Record<string, unknown> = {};
+  let answer = () => {};
+  let held = Promise.resolve();
+  await answers(page, (body) =>
+    body.filters ? reply : { continuation: 'more', hasMore: true, nextCursor: 'next' },
+  );
+  /* The route added last is asked first, so this one can hold the answer back. */
+  await page.route('**/api/read', async (route) => {
+    if (route.request().postDataJSON().filters) await held;
+    await route.fallback();
+  });
+  for (const [next, says] of [
+    [{ continuation: 'complete' }, 'Where State is exactly'],
+    [
+      { status: 'refused', reason: 'No.', rows: [], returned: 0 },
+      'This catalog can’t look that up',
+    ],
+    [{ rows: [], returned: 0, continuation: 'unknown' }, 'We couldn’t finish looking'],
+  ] as const) {
+    reply = next;
+    held = new Promise<void>((done) => (answer = done));
+    await page.goto(`/table?${observations}`);
+    const find = page.getByRole('form', { name: 'Look up one value' });
+    await find.getByRole('combobox', { name: 'Find rows where' }).selectOption({ label: 'State' });
+    const button = find.getByRole('button', { name: 'Find these rows' });
+    await button.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByText('Looking through the table')).toBeVisible();
+    await expect(button).toBeFocused();
+    answer();
+    await expect(page.getByText(says).first()).toBeVisible();
+    await expect(button).toBeFocused();
   }
 });
 
@@ -722,6 +761,7 @@ test('a reader’s SQL can use another table, and an old answer says it is old',
   await expect(answer).toContainText('You have changed the SQL since this answer');
   await page.getByRole('button', { name: 'Run it' }).click();
   await expect(answer).toContainText('Alder Creek');
+  await expect(page.getByText('Alder Creek')).toBeInViewport();
   await expect(answer).not.toContainText('You have changed the SQL');
   expect(Object.keys(asked[0]!.bindings)).toEqual(['records', 'stations']);
   await expect(page).toHaveURL(/table=stations/);
@@ -729,6 +769,108 @@ test('a reader’s SQL can use another table, and an old answer says it is old',
   await expect(answer).toContainText('This link came with its own SQL');
   await expect(page.getByRole('button', { name: /^Take out/ })).toBeVisible();
   expect(asked).toHaveLength(1);
+});
+
+test('a value in a link that can’t fit is named, not called missing', async ({ page }) => {
+  await page.goto(`/ask?${observations}&with.minimum_concentration=abc`);
+  const answer = page.getByRole('region', { name: 'Answer', exact: true });
+  await expect(answer).toContainText(/“abc” doesn’t fit .*, which takes a number/);
+  await expect(answer).not.toContainText('Fill in what is missing');
+});
+
+test('one dataset’s connections open on things it carries itself', async ({ page }) => {
+  await page.goto(`/connections?${observations}`);
+  await expect(page.getByRole('heading', { name: 'What ties the data together' })).toHaveCount(0);
+  const both = page.locator('#both');
+  await expect(both.getByRole('checkbox', { checked: true })).not.toHaveCount(0);
+  await expect(both.getByRole('list')).toContainText(/observations/i);
+});
+
+test('a table wider than a phone says so, and its arrows bring each column in', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/table?${observations}`);
+  await expect(page.getByText('Column 1, and column 2 of 4')).toBeVisible();
+  const later = page.getByRole('button', { name: 'Later columns' });
+  await later.click();
+  await later.click();
+  await expect(page.getByText('Column 1, and column 4 of 4')).toBeVisible();
+  await expect(later).toBeDisabled();
+  await expect(page.getByRole('columnheader', { name: 'Station code' })).toBeInViewport();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(later).toHaveCount(0);
+});
+
+test('an opened row reads as words, and keeps the exact value', async ({ page }) => {
+  await answers(page, () => ({
+    columns: ['title', 'day', 'people', 'deep', 'raw'],
+    rows: Array.from({ length: 30 }, (_, at) => ({
+      title: `Record ${at}`,
+      day: { type: 'date', days: { $number: String(20000 + at) } },
+      people: [{ name: 'Ada', votes: { $number: '9007199254740993' } }, { name: 'Ben' }],
+      deep: { one: { two: { three: { four: 'bottom' } } } },
+      raw: { type: 'binary', encoding: 'base64', value: 'AAEC' },
+    })),
+    returned: 30,
+    total: 30,
+  }));
+  await page.goto(`/table?${observations}`);
+  await page.getByRole('button', { name: 'Record 0' }).click();
+  const row = page.getByRole('region', { name: 'Record 0' });
+  await expect(row.getByText('Oct 4, 2024')).toBeVisible();
+  await expect(row.getByText('2024-10-04')).toBeVisible();
+  await expect(row.getByRole('cell', { name: '9007199254740993' })).toBeVisible();
+  await expect(row.getByRole('cell', { name: 'Not in this one' })).toBeVisible();
+  await expect(row.getByText('bottom')).toHaveCount(0);
+  await row.getByRole('button', { name: 'Open the next level' }).click();
+  await expect(row.getByText('bottom')).toBeVisible();
+  await row.getByRole('button', { name: 'Show as JSON' }).first().click();
+  await expect(row.getByText('"votes": 9007199254740993')).toBeVisible();
+  await expect(row.getByText('3 bytes, not text')).toBeVisible();
+  const saved = page.waitForEvent('download');
+  await row.getByRole('button', { name: 'Download them' }).click();
+  expect((await saved).suggestedFilename()).toBe('raw.bin');
+});
+
+test('without rows, nothing on the page asks for a bar or leads to the rows first', async ({
+  page,
+}) => {
+  const actions = page.locator('.front-side .actions');
+  await page.route('**/api/read', (route) =>
+    route.fulfill({ status: 502, json: { error: { code: 'x', message: 'x' } } }),
+  );
+  await page.goto(`/table?${observations}`);
+  await expect(page.getByRole('heading', { name: 'The rows didn’t open' })).toBeVisible();
+  await expect(page.getByText('Choose a bar')).toHaveCount(0);
+  /* The server's own first rows are taken out, so the page asks for them itself. */
+  await page.route('**/dataset?**', async (route) => {
+    const response = await route.fetch();
+    const body = (await response.text()).replace(/&quot;front&quot;:\[0,/, '&quot;gone&quot;:[0,');
+    await route.fulfill({ response, body });
+  });
+  await page.goto(`/dataset?${observations}`);
+  await expect(actions.getByRole('link', { name: 'Try the rows' })).toBeVisible();
+  await expect(actions.getByRole('link', { name: /^See all \d+ columns$/ })).toBeVisible();
+  await expect(actions.getByRole('link', { name: 'Browse the rows' })).toHaveCount(0);
+});
+
+test('a read that stopped early without rows still offers to try them', async ({ page }) => {
+  let continuation = 'unknown';
+  await answers(page, () => ({ rows: [], returned: 0, continuation }));
+  await page.route('**/dataset?**', async (route) => {
+    const response = await route.fetch();
+    const body = (await response.text()).replace(/&quot;front&quot;:\[0,/, '&quot;gone&quot;:[0,');
+    await route.fulfill({ response, body });
+  });
+  const again = page.locator('.front-side .actions').getByRole('link', { name: 'Try the rows' });
+  await page.goto(`/dataset?${observations}`);
+  await expect(page.getByText('the source did not say whether there are any')).toBeVisible();
+  await expect(again).toBeVisible();
+  continuation = 'complete';
+  await page.goto(`/dataset?${observations}`);
+  await expect(page.getByText('This table opened and has no rows in it')).toBeVisible();
+  await expect(again).toHaveCount(0);
 });
 
 test('what the publisher wrote sits below the answer, with its author and date', async ({

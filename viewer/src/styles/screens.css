@@ -293,6 +293,55 @@ form.blank-pick {
 .guide-note .lesser {
   margin: 0;
 }
+h4.lesser {
+  font-size: var(--size-item);
+  font-weight: 600;
+  line-height: 1.3;
+}
+.ask-body.alone {
+  grid-template-columns: minmax(0, 1fr);
+}
+/* The page follows a new answer itself, so the browser must not hold on to what is below it. */
+.ask-body > section {
+  overflow-anchor: none;
+}
+.blank p {
+  text-wrap: balance;
+}
+/* Dots mean something is missing. A table that opened and is empty has an ordinary line. */
+.blank.ended {
+  border-block: var(--line-begin);
+}
+/* The first column stays while the others pass, on a phone as well. */
+.side-box .chosen th:first-child,
+.side-box .chosen td:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  max-width: min(45vw, 340px);
+  background: var(--ground);
+  border-right: var(--line-divide);
+}
+.side-box .chosen th:nth-child(2),
+.side-box .chosen td:nth-child(2) {
+  padding-left: 16px;
+}
+.side-box .chosen .num,
+.side-box .chosen .digits:first-child {
+  max-width: none;
+  white-space: nowrap;
+}
+@media (max-width: 600px) {
+  .side-box .chosen th {
+    min-width: 96px;
+  }
+}
+.nested-group dt {
+  color: var(--quiet);
+}
+.values .nested-list {
+  padding: 0;
+}
 .names.fills li {
   padding: 10px 0;
 }
@@ -335,27 +384,13 @@ form.blank-pick {
 .sql-add .field input {
   font-size: var(--size-lead);
 }
-.codes {
-  display: grid;
-  gap: 6px;
-  margin: 8px 0 12px;
-}
+/* A long code gives way to its meaning before the page has to scroll. */
 .codes > div {
-  display: grid;
   grid-template-columns: fit-content(40%) minmax(0, 1fr);
-  gap: 2px 16px;
 }
 .codes dt {
-  min-width: 3rem;
-  overflow-wrap: anywhere;
+  min-width: 5.5rem;
 }
 .codes dt:only-child {
   grid-column: 1 / -1;
-}
-.codes dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-.codes.told > div {
-  grid-template-columns: minmax(0, 1fr);
 }

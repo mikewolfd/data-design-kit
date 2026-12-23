@@ -62,7 +62,9 @@ export function codesOf(
       extra: (item.observedOffList ?? []).map(({ value, reason }) => ({ value, means: reason })),
       unseen: item.unobserved ?? [],
       ...(url ? { from: { url, where: item.locator } } : {}),
-      ...(item.checked && item.observedAt ? { compared: dayWords(item.observedAt) } : {}),
+      ...(item.checked
+        ? { compared: item.observedAt ? dayWords(item.observedAt) : 'a day it does not name' }
+        : {}),
     });
   }
   return new Map([...lists].filter(([, found]) => found.length));

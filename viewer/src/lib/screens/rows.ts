@@ -84,7 +84,7 @@ function ownText(value: unknown): string | undefined {
 }
 
 /** Whether a value holds others inside it. */
-export const isGroup = (value: unknown): boolean =>
+export const isGroup = (value: unknown): value is ExactObject | unknown[] =>
   value !== null &&
   typeof value === 'object' &&
   !isExactNumber(value) &&
@@ -448,16 +448,18 @@ function amountBins(rows: Row[], column: RowColumn): Filter | undefined {
   if (!wide) return undefined;
   const at = (number: number) => Math.min(9, Math.floor((number / scale - low / scale) / wide));
   const edge = (index: number) => (low / scale + wide * index) * scale;
+  /* Next to the rest of the range, an end such as 2.1e-17 is zero with a rounding error. */
+  const says = (value: number) => short(Math.abs(value / scale) < wide / 1e6 ? 0 : value);
   const bins = Array.from({ length: 10 }, (_, index): Bin => ({
     key: String(index),
-    label: `${short(edge(index))} to ${short(index === 9 ? high : edge(index + 1))}`,
+    label: `${says(edge(index))} to ${says(index === 9 ? high : edge(index + 1))}`,
     count: numbers.filter((number) => at(number) === index).length,
     test: (value) => {
       const number = drawnNumber(value);
       return number !== undefined && at(number) === index;
     },
   }));
-  return { column, shape: 'bars', bins, low: short(low), high: short(high) };
+  return { column, shape: 'bars', bins, low: says(low), high: says(high) };
 }
 
 const year = (time: number) => new Date(time).getUTCFullYear();

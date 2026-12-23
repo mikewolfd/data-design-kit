@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useEarly } from '../../../style-guide/src/components/useEarly';
-import { ColumnCodes } from './ColumnCodes';
+import { ColumnCodes } from '../../../style-guide/src/components/ColumnCodes';
 import { count, typeWords, type Column } from '../../lib/screens/names';
 
 const first = 8;
@@ -27,7 +27,9 @@ function groupsOf(columns: Column[]) {
 
 const codesIn = (column: Column) =>
   (column.codes ?? [])
-    .flatMap((list) => list.codes.map(({ value, means }) => `${value} ${means ?? ''}`))
+    .flatMap((list) =>
+      [...list.codes, ...list.extra].map(({ value, means }) => `${value} ${means ?? ''}`),
+    )
     .join(' ');
 
 /** Finds one column among hundreds. Search first, then groups; never five hundred rows at once. */
@@ -46,6 +48,11 @@ export function ColumnFinder({ columns, partial }: { columns: Column[]; partial:
       (!inGroup || inGroup.names.has(column.name)) && wanted.every((word) => hay.includes(word))
     );
   });
+  /* A word in the column's own name says nothing about its codes, so it does not open them. */
+  const unmatched = (column: Column) => {
+    const own = `${column.name} ${column.label}`.toLowerCase();
+    return wanted.filter((word) => !own.includes(word));
+  };
   const described = columns.some((column) => column.says);
   const top = Math.max(...groups.map((item) => item.names.size), 1);
   const within = (column: Column) =>
@@ -151,7 +158,7 @@ export function ColumnFinder({ columns, partial }: { columns: Column[]; partial:
                   </p>
                 )}
                 {column.codes?.map((list, at) => (
-                  <ColumnCodes key={at} list={list} wanted={wanted} />
+                  <ColumnCodes key={at} list={list} wanted={unmatched(column)} />
                 ))}
                 <p className="small quiet">
                   <code>{column.name}</code>

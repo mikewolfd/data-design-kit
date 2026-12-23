@@ -27,9 +27,12 @@ const from = here ? id : best[0] ?? '';
 const far = [...reach(atlas.joins, from)].filter(([, steps]) => steps <= 3).sort((a, b) => b[1] - a[1] || (atlas.entries.get(b[0])?.joins ?? 0) - (atlas.entries.get(a[0])?.joins ?? 0))[0]?.[0] ?? best.find((other) => other !== from) ?? '';
 const silent = atlas.silent.map(({ title }) => title);
 const total = atlas.entries.size;
-/* The checklist opens on the two most shared things that some dataset carries together. */
-const things = sharedThings(atlas).filter((thing) => thing.datasets.length > 1).slice(0, 14);
-const start = things.flatMap((one, at) => things.slice(at + 1).map((other) => ({ one, other, n: one.datasets.filter((item) => other.datasets.includes(item)).length }))).filter(({ n }) => n > 0).slice(0, 1).flatMap(({ one, other }) => [one.name, other.name]);
+/* The checklist opens on two things that some dataset carries together. On a dataset's own page they are things it carries, and one of them where no other dataset carries both. */
+const shared = sharedThings(atlas).filter((thing) => thing.datasets.length > 1);
+const own = here ? shared.filter((thing) => thing.datasets.includes(id)) : shared;
+const things = [...own, ...shared.filter((thing) => !own.includes(thing))].slice(0, 14);
+const pair = own.slice(0, 14).flatMap((one, at) => own.slice(at + 1, 14).map((other) => ({ one, other, n: one.datasets.filter((item) => other.datasets.includes(item)).length }))).filter(({ n }) => n > (here ? 1 : 0)).slice(0, 1).flatMap(({ one, other }) => [one.name, other.name]);
+const start = pair.length ? pair : own.slice(0, 1).map(({ name }) => name);
 const links = Object.fromEntries(names.map((item) => [item.id, datasetHref(item.id)]));
 const title = here ? `How ${page!.view.title} connects` : 'How the data connects';
 const joins = atlas.joins.map(({ from, to, fromColumns, toColumns, thing }) => ({ from, to, fromColumns, toColumns, thing }));
@@ -52,12 +55,11 @@ const joins = atlas.joins.map(({ from, to, fromColumns, toColumns, thing }) => (
       <TrailFinder client:visible names={names} joins={joins} from={from} to={far} silent={silent} />
     </section>
   )}
-  {things.length > 1 && <section class="wrap section" id="both">
+  {things.length > 1 && own.length > 0 && <section class="wrap section" id="both">
     <div class="head"><h2>Find data that has both</h2><p class="quiet">The numbers show how many datasets would be left</p></div>
     <Both client:visible things={things} names={names} joins={joins} links={links} start={start} />
   </section>}
   <section class="wrap section last">
-    {here && atlas.joins.length > 0 && <><div class="head"><h2>What ties the data together</h2><p class="quiet">Datasets that carry each one</p></div><Things atlas={atlas} show={12} /></>}
     {tied.size > 0 && total > tied.size && <p class="read" style="margin-top:16px">{total - tied.size} of the {total} datasets have no stated links. That means nobody has written one down, not that none exists.</p>}
   </section>
 </Screen>

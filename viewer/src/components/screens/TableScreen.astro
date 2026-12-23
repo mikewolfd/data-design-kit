@@ -18,9 +18,9 @@ const start = known.slice(0, 5).map((column) => column.name);
   <Notices view={view} screen="table" />
   <div class="wrap last" style="padding-top:clamp(20px,3vw,44px)">
     <h1 class="long" style="margin:4px 0">{view.read ? 'Browse the rows' : known.length ? `Choose from ${known.length} columns` : 'No rows to browse'}</h1>
-    {view.read && <p class="quiet" style="margin-bottom:20px">{view.example ?? 'Choose a bar to narrow the rows, or a row to read all of it.'}</p>}
+    {view.read && view.example && <p class="quiet" style="margin-bottom:20px">{view.example}</p>}
     {view.read
-      ? <TableExplorer client:load read={view.read} known={known} title={view.title} catalogTitle={snapshot.title} {...(view.rows ? { total: view.rows } : {})} structured={view.structured} follows={view.follows} keys={view.keys} place={{ ...view.place, dataset: view.place.dataset! }} />
+      ? <TableExplorer client:load read={view.read} known={known} title={view.title} catalogTitle={snapshot.title} {...(view.rows ? { total: view.rows } : {})} structured={view.structured} follows={view.follows} example={Boolean(view.example)} keys={view.keys} place={{ ...view.place, dataset: view.place.dataset! }} />
       : known.length
         ? <div style="margin-top:28px"><EmptyTable client:load columns={known} start={start} why={view.noRows} /></div>
         : <><p class="lead" style="margin:16px 0 24px">{view.noRows} It does not list the columns either.</p><p><a class="main" href={back}>See what is known about it</a></p></>}
