@@ -23,7 +23,8 @@ export function FindValue({
 }) {
   const [wrong, setWrong] = useState('');
   const column = columns.find((item) => item.name === look.column) ?? columns[0]!;
-  const kind = kindOf(column, rows) ?? 'string';
+  const known = look.column === column.name ? look.kind : undefined;
+  const kind = kindOf(column, rows, known) ?? 'string';
   const change = (next: Look) => {
     setWrong('');
     onLook(next);
@@ -36,7 +37,7 @@ export function FindValue({
         event.preventDefault();
         const typed = typedValue(kind, look.text);
         if ('wrong' in typed) setWrong(typed.wrong);
-        else onFind(look, typed.value);
+        else onFind({ ...look, kind }, typed.value);
       }}
     >
       <label>

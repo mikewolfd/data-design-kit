@@ -587,15 +587,58 @@ test('no match, not finished and not possible are three different answers', asyn
   await look({ rows: [], returned: 0, continuation: 'unknown' });
   await expect(page.getByText('We couldn’t finish looking through the table')).toBeVisible();
   await expect(none).toHaveCount(0);
-  await look({ status: 'refused', reason: 'No filters here.', rows: [], returned: 0 });
-  await expect(page.getByText('This catalog can’t look that up')).toBeVisible();
-  await expect(none).toHaveCount(0);
+  for (const refusal of [
+    { reason: 'No filters here.' },
+    { error: { code: 'native_scope_refused', message: 'Source-order paging only.' } },
+  ]) {
+    await look({ status: 'refused', ...refusal, rows: [], returned: 0 });
+    await expect(page.getByText('This catalog can’t look that up')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
+    await expect(none).toHaveCount(0);
+  }
 });
 
-test('a reader’s SQL can use another table, and an old answer says it is old', async ({ page }) => {
+test('a copied lookup link asks exactly what the form asked', async ({ page }) => {
   const asked: Record<string, any>[] = [];
-  /* The example catalog takes no SQL, so the page is told that it does and the answer is stood in for. */
-  await page.route('**/ask?**', async (route) => {
+  /* The catalog calls the state text, but these rows hold yes and no. */
+  await answers(page, (body) => {
+    asked.push(body);
+    return {
+      rows: Array.from({ length: 100 }, (_, at) => ({
+        title: `Record ${at}`,
+        state: body.filters ? false : at % 2 === 0,
+      })),
+      returned: 100,
+      continuation: body.filters ? 'complete' : 'more',
+      ...(body.filters ? {} : { hasMore: true, nextCursor: 'next' }),
+    };
+  });
+  await page.goto(`/table?${observations}`);
+  const find = page.getByRole('form', { name: 'Look up one value' });
+  await find.getByRole('combobox', { name: 'Find rows where' }).selectOption({ label: 'State' });
+  await find.getByRole('combobox', { name: 'is exactly' }).selectOption('No');
+  await find.getByRole('button', { name: 'Find these rows' }).click();
+  await expect(page.getByText('Where State is exactly No')).toBeVisible();
+  const typed = asked.at(-1)!.filters;
+  expect(typed).toEqual([{ column: 'state', op: 'eq', value: false }]);
+  await page.goto(page.url());
+  await expect(page.getByText('Where State is exactly No')).toBeVisible();
+  expect(asked.at(-1)!.filters).toEqual(typed);
+});
+
+test('a link whose value can’t fit its column says so', async ({ page }) => {
+  await answers(page, () => ({ continuation: 'more', hasMore: true, nextCursor: 'next' }));
+  await page.goto(`/table?${observations}&find=state&is=abc&as=number`);
+  /* The rows hold text, so the value fits after all. */
+  await expect(page.getByText('Where State is exactly “abc”')).toBeVisible();
+  await page.goto(`/table?${observations}&find=concentration&is=abc`);
+  await expect(page.getByText('The value in your link was not looked up')).toBeVisible();
+  await expect(page.getByText('Showing the first 100 rows')).toBeVisible();
+});
+
+/** The example catalog takes no SQL, so the page is told that it does. */
+const allowSql = (page: Page) =>
+  page.route('**/ask?**', async (route) => {
     const response = await route.fetch();
     const body = (await response.text()).replace(
       '&quot;sql&quot;:[0,false]',
@@ -603,6 +646,46 @@ test('a reader’s SQL can use another table, and an old answer says it is old',
     );
     await route.fulfill({ response, body });
   });
+
+test('a table taken out stays out, and one from another release says so', async ({ page }) => {
+  await allowSql(page);
+  let open = () => {};
+  const held = new Promise<void>((resolve) => (open = resolve));
+  /* The example catalog has only two tables, so a third is made from the second. */
+  await page.route('**/api/catalogs/watershed/entries', async (route) => {
+    const response = await route.fetch();
+    const found = await response.json();
+    const stations = found.entries.find((entry: { id: string }) => /stations$/.test(entry.id));
+    found.entries.push({ ...stations, id: 'watershed/gauges', title: 'River gauges' });
+    await route.fulfill({ json: found });
+  });
+  await page.route('**/api/catalogs/watershed/table?dataset=gauges', async (route) => {
+    await held;
+    const response = await route.fetch({
+      url: route.request().url().replace('gauges', 'stations'),
+    });
+    const source = await response.json();
+    source.title = 'River gauges';
+    source.read.releaseId = 'urn:ddk-viewer:fixture:watershed:release:1';
+    await route.fulfill({ json: source });
+  });
+  await page.goto(`/ask?${observations}&with.minimum_concentration=0.5`);
+  await page.getByRole('button', { name: 'Change the SQL' }).click();
+  await page.getByRole('button', { name: 'Add a table' }).click();
+  await page.getByRole('button', { name: /^Add .*station/i }).click();
+  await page.getByRole('button', { name: 'Add a table' }).click();
+  await page.getByRole('button', { name: 'Add River gauges' }).click();
+  await page.getByRole('button', { name: /^Take out .*station/i }).click();
+  await expect(page.getByText('under the same release')).toHaveCount(0);
+  open();
+  await expect(page.getByRole('button', { name: 'Take out River gauges' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Take out/ })).toHaveCount(1);
+  await expect(page.getByText('under the same release')).toBeVisible();
+});
+
+test('a reader’s SQL can use another table, and an old answer says it is old', async ({ page }) => {
+  const asked: Record<string, any>[] = [];
+  await allowSql(page);
   await page.route('**/api/sql', async (route) => {
     asked.push(route.request().postDataJSON());
     await route.fulfill({
@@ -630,6 +713,7 @@ test('a reader’s SQL can use another table, and an old answer says it is old',
   await expect(page.getByRole('searchbox', { name: 'Find a table in this catalog' })).toHaveCount(
     0,
   );
+  await expect(page.getByText('under the same release')).toHaveCount(0);
   await expect(answer).not.toContainText('You have changed the SQL');
   await page.getByRole('textbox', { name: 'Your SQL' }).fill('SELECT name FROM stations');
   await expect(answer).toContainText('You have changed the SQL since this answer');

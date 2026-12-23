@@ -38,7 +38,7 @@ export const isTooLarge = (error: unknown): boolean =>
   pageTooLarge.test(codeOf(error)) || codeOf(error) === 'file_budget';
 /** The reader turned the question down, so it looked at nothing and asking again will not help. */
 export const isRefused = (error: unknown): boolean =>
-  /^(refused|disclosure_refused|disclosure_withheld|invalid_filter|invalid_parameters|unknown_column)$/.test(
+  /^(refused|native_scope_refused|disclosure_refused|disclosure_withheld|invalid_filter|invalid_parameters|unknown_column)$/.test(
     codeOf(error),
   );
 

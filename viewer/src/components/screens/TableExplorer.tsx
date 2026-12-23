@@ -2,7 +2,14 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { ExactValue, ReadRequest, ReadResult } from '../../domain/types';
 import { downloadJson } from '../../lib/display';
-import { sampleOf, typedColumns, typedValue, kindOf, type Look } from '../../lib/screens/find';
+import {
+  sampleOf,
+  typedColumns,
+  typedValue,
+  kindNamed,
+  kindOf,
+  type Look,
+} from '../../lib/screens/find';
 import { trailHref, whereOf } from '../../lib/screens/follow';
 import type { Place } from '../../lib/screens/links';
 import { columnWords, count } from '../../lib/screens/names';
@@ -148,6 +155,10 @@ export function TableExplorer({
   const [whole, setWhole] = useState<{ read: ReadRequest; says: string; typed?: boolean }>();
   /** The value in the look-up line, once the reader has touched it or a link has filled it in. */
   const [look, setLook] = useState<Look>();
+  /** Why the value in a link could not be looked up. */
+  const [misfit, setMisfit] = useState('');
+  /** A link's value that the catalog says can't fit its column, until the rows have had their say. */
+  const doubted = useRef<Look | undefined>(undefined);
   /** The first rows of the table, kept so the look-up line still has real values to offer after a search. */
   const [front, setFront] = useState<Row[]>([]);
   const [chosen, setChosen] = useState<string[]>();
@@ -193,6 +204,7 @@ export function TableExplorer({
       filters: [{ column: wanted.column, op: 'eq' as const, value }],
     };
     const { label } = labelOf(wanted.column);
+    setMisfit('');
     const said = typeof value === 'boolean' ? (value ? 'Yes' : 'No') : `“${wanted.text}”`;
     setWhole({ read: next, says: `${label} is exactly ${said}`, typed: true });
     setPicks(new Map());
@@ -203,26 +215,47 @@ export function TableExplorer({
   /** The address holds what was looked up, so a copied link opens the same rows. */
   const write = (wanted?: Look) => {
     const address = new URL(location.href);
-    for (const key of ['find', 'is', 'row']) address.searchParams.delete(key);
+    for (const key of ['find', 'is', 'as', 'row']) address.searchParams.delete(key);
     if (wanted) {
       address.searchParams.set('find', wanted.column);
       address.searchParams.set('is', wanted.text);
+      /* A link opens before any rows arrive, so it carries what they said where the catalog says otherwise. */
+      if (wanted.kind && wanted.kind !== kindOf(labelOf(wanted.column), []))
+        address.searchParams.set('as', wanted.kind);
     }
     history.replaceState(null, '', address);
   };
   useEffect(() => {
     const asked = new URLSearchParams(location.search);
     const [column, text] = [asked.get('find'), asked.get('is')];
-    if (!structured || !column || text === null) return;
+    if (!column || text === null) return;
+    if (!structured) {
+      setMisfit('This catalog can’t look up one value across a whole table.');
+      return;
+    }
     /* A catalog may list no columns at all, so a name it doesn't know is still asked for. */
     const label = labelOf(column);
     /* No rows have arrived yet, so only the catalog can say what kind of value this is. */
-    const typed = typedValue(kindOf(label, []) ?? 'string', text);
-    setLook({ column: label.name, text });
-    if ('value' in typed) lookup({ column: label.name, text }, typed.value);
+    const kind = kindNamed(asked.get('as')) ?? kindOf(label, []) ?? 'string';
+    const typed = typedValue(kind, text);
+    const wanted = { column: label.name, text, kind };
+    setLook(wanted);
+    if ('value' in typed) lookup(wanted, typed.value);
+    else doubted.current = wanted;
     // Only the address the page was opened with asks for this.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    const wanted = doubted.current;
+    if (!loaded || !wanted) return;
+    doubted.current = undefined;
+    const label = labelOf(wanted.column);
+    const kind = kindOf(label, loaded.rows) ?? 'string';
+    const typed = typedValue(kind, wanted.text);
+    if ('value' in typed) lookup({ ...wanted, kind }, typed.value);
+    else setMisfit(`“${wanted.text}” can’t be a value of ${label.label}. ${typed.wrong}`);
+  }, [loaded]);
 
   const showing = chosen ?? start;
   const opened = new Set(columns.map((column) => column.name));
@@ -274,7 +307,7 @@ export function TableExplorer({
               : 'The data may still be fine. This site could not read it just now.'}
         </p>
         <div className="actions">
-          {(whole ? failed !== 'refused' : failed !== 'large') && (
+          {failed !== 'refused' && (whole || failed !== 'large') && (
             <button type="button" className="main" onClick={() => void load(whole?.read ?? read)}>
               Try again
             </button>
@@ -464,7 +497,12 @@ export function TableExplorer({
           )}
         </>
       )}
-      {looking && askable.length > 0 && (whole || rows.length > page) && (
+      {misfit && (
+        <p className="note" role="status">
+          <b>The value in your link was not looked up, so these are the first rows.</b> {misfit}
+        </p>
+      )}
+      {looking && askable.length > 0 && (whole || misfit || rows.length > page) && (
         <FindValue
           columns={askable}
           rows={samples}

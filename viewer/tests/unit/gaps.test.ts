@@ -158,6 +158,9 @@ test('a typed value is asked for as the kind of value the column holds', () => {
   assert.equal(kindOf(label('code', 'integer'), rows), 'string');
   assert.equal(kindOf(label('ok', ''), rows), 'boolean');
   assert.equal(kindOf(label('day', 'date'), rows), 'date');
+  /* With no rows to ask, what they said before counts for more than the catalog. */
+  assert.equal(kindOf(label('ok', 'string'), [], 'boolean'), 'boolean');
+  assert.equal(kindOf(label('ok', 'string'), rows, 'number'), 'boolean');
   assert.equal(sampleOf('n', rows), '1.50');
   assert.equal(sampleOf('day', rows), '2024-10-04');
   assert.deepEqual(typedValue('number', ' 9007199254740993.10 '), {

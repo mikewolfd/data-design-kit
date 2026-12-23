@@ -9,7 +9,7 @@ import type {
 import { exactEqual } from '../../domain/exact';
 import { publisherMetadata } from '../../features/publisher-metadata';
 import { isRecordResource } from '../content';
-import { jsonInput, objectOf, selectedVersion, versionsOf } from '../display';
+import { jsonInput, objectOf, releaseFor, selectedVersion, versionsOf } from '../display';
 import { findDataset, type DatasetView } from './dataset-view';
 import { keyOf } from './links';
 import { columnWords, count, firstSentence, plainTitle, type Column } from './names';
@@ -26,7 +26,13 @@ export type Blank = {
   options?: string[];
   required: boolean;
 };
-export type Input = { name: string; key: string; title: string; version?: string };
+export type Input = {
+  name: string;
+  key: string;
+  title: string;
+  version?: string;
+  release?: string;
+};
 export type Question = {
   id: string;
   title: string;
@@ -180,7 +186,10 @@ export function questionsOf(snapshot: CatalogSnapshot, alias?: string): Question
         blanks: blanks ?? [],
         inputs: inputs.map((input) => {
           const version = run?.bindings[input.name]?.versionId;
-          return version ? { ...input, version } : input;
+          const release =
+            (run && 'releaseId' in run ? run.releaseId : undefined) ??
+            releaseFor(snapshot, version)?.id;
+          return version ? { ...input, version, ...(release ? { release } : {}) } : input;
         }),
         path: recipe.sql,
         ...(run

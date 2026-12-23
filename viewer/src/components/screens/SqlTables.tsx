@@ -15,6 +15,7 @@ export function SqlTables({
   catalog,
   base,
   main,
+  releases,
   added,
   near,
   sql,
@@ -27,6 +28,8 @@ export function SqlTables({
   base: { name: string; key: string; title: string }[];
   /** The name in the SQL of the table this page is about, which stated links start from. */
   main?: string | undefined;
+  /** The release of each table the question came with, where one is stated. */
+  releases: (string | undefined)[];
   added: SqlTable[];
   near: Near[];
   sql: string;
@@ -92,7 +95,8 @@ export function SqlTables({
       return wanted.every((word) => hay.includes(word));
     })
     .sort((a, b) => Number(links.has(b.id)) - Number(links.has(a.id)));
-  const releases = new Set(added.map((table) => table.binding.releaseId).filter(Boolean));
+  /* The page may show an older version, while an added table is always the current one. */
+  const all = new Set([...releases, ...added.map((table) => table.binding.releaseId)]);
 
   return (
     <div className="sql-tables">
@@ -143,9 +147,10 @@ export function SqlTables({
           );
         })}
       </ul>
-      {releases.size > 1 && (
+      {added.length > 0 && all.size > 1 && (
         <p className="read">
-          The added tables come from different releases, so their rows may not line up.
+          The catalog doesn’t list these tables under the same release, so their rows may not line
+          up.
         </p>
       )}
       {!open ? (

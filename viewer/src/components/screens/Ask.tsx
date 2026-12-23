@@ -197,7 +197,7 @@ export function Ask({
   };
 
   /** Brings in tables by their short names, in order, so each keeps the name the SQL uses for it. */
-  const bring = async (aliases: string[], id: string, onto: SqlTable[] = []) => {
+  const bring = async (aliases: string[], id: string) => {
     const wanted = aliases.slice(0, mostTables - 1);
     if (!wanted.length) return;
     const turn = tablesFor.current;
@@ -209,23 +209,25 @@ export function Ask({
     if (turn !== tablesFor.current) return;
     const own = questions.find((item) => item.id === id);
     const base = own ? Object.keys(own.run?.bindings ?? {}) : plain ? [plain.table] : [];
-    const tables = [...onto];
-    const missing: string[] = [];
-    for (const [index, alias] of wanted.entries()) {
-      const source = opened[index];
-      if (!source?.read) {
-        missing.push(source?.title ?? alias);
-        continue;
+    const missing = wanted.flatMap((alias, index) =>
+      opened[index]?.read ? [] : [opened[index]?.title ?? alias],
+    );
+    /* Added to the tables there now, because one may have been taken out while this one was opening. */
+    setAdded((now) => {
+      const tables = [...now];
+      for (const [index, alias] of wanted.entries()) {
+        const source = opened[index];
+        if (!source?.read) continue;
+        const { datasetId, versionId, representationId, releaseId } = source.read;
+        tables.push({
+          name: tableName(alias, [...base, ...tables.map((table) => table.name)]),
+          alias,
+          title: source.title,
+          binding: { datasetId, versionId, representationId, ...(releaseId ? { releaseId } : {}) },
+        });
       }
-      const { datasetId, versionId, representationId, releaseId } = source.read;
-      tables.push({
-        name: tableName(alias, [...base, ...tables.map((table) => table.name)]),
-        alias,
-        title: source.title,
-        binding: { datasetId, versionId, representationId, ...(releaseId ? { releaseId } : {}) },
-      });
-    }
-    setAdded(tables);
+      return tables;
+    });
     setAdding(undefined);
     if (missing.length)
       setTrouble(
@@ -653,12 +655,17 @@ export function Ask({
               catalog={catalog}
               base={baseTables}
               main={baseTables.find((table) => table.key === about)?.name}
+              releases={
+                question
+                  ? question.inputs.map((input) => input.release)
+                  : [plain?.binding.releaseId]
+              }
               added={added}
               near={near}
               sql={draft}
               busy={adding}
-              onAdd={(alias) => void bring([alias], at, added)}
-              onDrop={(name) => setAdded(added.filter((table) => table.name !== name))}
+              onAdd={(alias) => void bring([alias], at)}
+              onDrop={(name) => setAdded((now) => now.filter((table) => table.name !== name))}
             />
             <p role="alert">{trouble}</p>
           </>

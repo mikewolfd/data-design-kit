@@ -7,7 +7,8 @@ import type { Label } from './read';
 import { blankWords, bytesIn, cell, isGroup, valueText, type Row } from './rows';
 
 export type Kind = 'string' | 'integer' | 'number' | 'boolean' | 'date' | 'timestamp';
-export type Look = { column: string; text: string };
+/** `kind` is what the rows said the column holds, for when there are no rows to ask. */
+export type Look = { column: string; text: string; kind?: Kind };
 /** What was typed, as a value to ask for, or why it can't be one. */
 export type Typed = { value: ExactValue } | { wrong: string };
 
@@ -25,9 +26,9 @@ const firstOf = (rows: Row[], column: string) =>
   rows.map((row) => cell(row, column)).find((value) => filled(value));
 
 /** The kind of value a column takes. What its rows hold says more than what the catalog calls it. */
-export function kindOf(column: Label, rows: Row[]): Kind | undefined {
+export function kindOf(column: Label, rows: Row[], known?: Kind): Kind | undefined {
   const value = firstOf(rows, column.name);
-  const said = kinds[column.type];
+  const said = value === undefined && known ? known : kinds[column.type];
   if (bytesIn(value) !== undefined) return undefined;
   if (typeof value === 'string') return 'string';
   if (typeof value === 'boolean') return 'boolean';
@@ -35,6 +36,10 @@ export function kindOf(column: Label, rows: Row[]): Kind | undefined {
     return said === 'integer' ? 'integer' : 'number';
   return said;
 }
+
+/** The kind a link names, if it is one. */
+export const kindNamed = (text: string | null): Kind | undefined =>
+  Object.values(kinds).find((kind) => kind === text);
 
 /** Columns whose values can be typed. Lists, groups and bytes can't be. */
 export const typedColumns = (columns: Label[], rows: Row[]): Label[] =>
