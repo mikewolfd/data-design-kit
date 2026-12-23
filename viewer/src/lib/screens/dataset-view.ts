@@ -6,6 +6,7 @@ import type {
   CatalogRepresentation,
   CatalogSnapshot,
   CatalogVersion,
+  FieldPath,
   ReadRequest,
 } from '../../domain/types';
 import { contextScopes } from '../../features/dataset-context/scope';
@@ -15,6 +16,7 @@ import { resolveCatalogSeries } from '../dataset-series';
 import { objectOf, releaseFor, safeLink, selectedVersion, versionsOf } from '../display';
 import {
   columnsOf,
+  columnWords,
   count,
   dayWords,
   firstSentence,
@@ -23,10 +25,11 @@ import {
   type Column,
   type PlainTitle,
 } from './names';
+import { isLinking } from '../linking';
 import { isWithheldDataset } from '../dataset-products';
 import { codesOf } from './codes';
 import { fillsOf, gapsOf, gapWarning, type Fills, type Gap } from './gaps';
-import { screenHref, type Place } from './links';
+import { keyOf, screenHref, type Place } from './links';
 import { filesOf } from './open-files';
 import { factsOf, originalOf, versionDate, type FactLine, type TableFacts } from './facts';
 
@@ -81,6 +84,8 @@ export type DatasetView = PlainTitle & {
   structured: boolean;
   /** Small enough to be sorted while someone waits. */
   sortable: boolean;
+  /** What a table marked as a linking table joins, one line for each column that leads somewhere. */
+  joins?: JoinEnd[];
   /** Links from one row to matching rows elsewhere can be followed. */
   follows: boolean;
   noRows: string;
@@ -104,6 +109,43 @@ export type DatasetView = PlainTitle & {
   citationNote: string;
   original?: string;
 };
+
+export type JoinEnd = { columns: string[]; title: string; key?: string };
+
+/** The tables a linking table's stated links lead to. One in another catalog goes by its stored name here. */
+function joinEnds(snapshot: CatalogSnapshot, dataset: CatalogDataset): JoinEnd[] {
+  const { catalog } = snapshot;
+  const starts = (name: string) => name === dataset.alias || name === dataset.id;
+  const columnsIn = (paths: FieldPath[]) =>
+    paths.map((path) => path.flatMap((step) => ('field' in step ? [step.field] : [])).join('.'));
+  const ends = catalog.relationships.flatMap(({ source, target }): JoinEnd[] => {
+    if (!starts(source.dataset) || !target.dataset) return [];
+    const columns = columnsIn(source.paths);
+    if (target.catalog) return [{ columns, title: columnWords(target.dataset) }];
+    const other = findDataset(snapshot, target.dataset);
+    return other
+      ? [
+          {
+            columns,
+            title: plainTitle(snapshot, other).title,
+            key: keyOf(snapshot.id, other.alias),
+          },
+        ]
+      : [];
+  });
+  const outside = (snapshot.federation?.links ?? [])
+    .filter(({ source }) => starts(source.dataset))
+    .map(({ source, target }) => ({
+      columns: columnsIn(source.paths),
+      title: columnWords(target.dataset),
+      key: keyOf(target.pin.registration, target.dataset),
+    }));
+  const seen = new Set<string>();
+  /* This catalog's own table says best what a column leads to. */
+  return [...ends.filter(({ key }) => key), ...outside, ...ends.filter(({ key }) => !key)].filter(
+    ({ columns }) => !seen.has(columns.join()) && Boolean(seen.add(columns.join())),
+  );
+}
 
 export function findDataset(snapshot: CatalogSnapshot, name: string): CatalogDataset | undefined {
   return snapshot.catalog.datasets.find(
@@ -385,6 +427,7 @@ export function datasetView(
       rows !== undefined &&
       Number(rows.replaceAll(',', '')) <= mostSorted.rows &&
       (resource?.members?.length ?? 1) <= mostSorted.files,
+    ...(isLinking(dataset) ? { joins: joinEnds(snapshot, dataset) } : {}),
     follows: snapshot.capabilities.rowAction ?? snapshot.capabilities.read === true,
     noRows: lost
       ? 'This catalog does not list the version in your link.'

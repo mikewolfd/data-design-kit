@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Looked, type Look } from '../../../style-guide/src/components/Looked';
+import { foldLinking } from '../../lib/linking';
 import { marked, named, search, words, type Match } from '../../../style-guide/src/data/search';
 import { madeBy } from '../../../style-guide/src/data/made';
 import { linkCounts, type Entry, type LinkEnds } from '../../lib/screens/compact';
@@ -117,6 +118,14 @@ function List({ matches, query }: { matches: Match[]; query: string }) {
   );
 }
 
+/** Tables that only join others wait below the rest and are counted apart. */
+const folded = (list: Match[], query: string) =>
+  foldLinking(
+    list,
+    ({ entry }) => entry as Entry,
+    ({ entry }) => Boolean(query) && named(entry, query),
+  );
+
 /** Finished with nothing, and not finished, are two different answers. They never share a heading, a line or a button. */
 export function SearchScreen({ shelves, start, only: startOnly }: Props) {
   const [query, setQuery] = useState(start);
@@ -209,7 +218,8 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
           Number(b.rows) - Number(a.rows) || b.joins - a.joins || a.title.localeCompare(b.title),
       )
       .map((entry) => ({ entry, score: 0 }));
-  const matches = query ? search(entries, query) : inOrder(entries);
+  const everything = query ? search(entries, query) : inOrder(entries);
+  const { main: matches, linking } = folded(everything, query);
   const offered = matches.filter((match) => !(match.entry as Entry).kept);
   /* Records of how other data was collected or matched wait below the rest, unless one was asked for by name. */
   const records = offered.filter(
@@ -225,7 +235,9 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
         Object.entries(found).flatMap(([id, answer]) => {
           if (answer === 'failed') return [];
           const here = answer.entries.filter((entry) => !rowsOnly || entry.rows);
-          return [[id, query ? search(here, query).length : here.length] as const];
+          return [
+            [id, folded(query ? search(here, query) : inOrder(here), query).main.length] as const,
+          ];
         }),
       ),
     [found, query, rowsOnly],
@@ -403,6 +415,18 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
             other data was collected or matched
           </summary>
           <List key={`behind|${query}|${only}|${rowsOnly}`} matches={behind} query={query} />
+        </details>
+      )}
+      {linking.length > 0 && (
+        <details className="more behind">
+          <summary>
+            {linking.length === 1 ? '1 linking table' : `${linking.length} linking tables`}
+          </summary>
+          <p className="quiet read">
+            Each row only says that one thing goes with another. The Connections page of a dataset
+            shows what they link.
+          </p>
+          <List key={`linking|${query}|${only}|${rowsOnly}`} matches={linking} query={query} />
         </details>
       )}
       {older.length > 0 &&

@@ -1,8 +1,9 @@
 /** Which of a table's columns lead to a named thing in another table, and how to read its name. */
+import { isLinking } from '../lib/linking';
 import { titleOf } from '../lib/display';
 import { whenClauses } from '../domain/row-actions';
 import { nameFields, type Linked, type NameLink } from '../lib/screens/named';
-import type { CatalogDataset, CatalogSnapshot, ExactBinding } from '../domain/types';
+import type { CatalogDataset, CatalogSnapshot, ExactBinding, FieldPath } from '../domain/types';
 import type { CatalogServicePort } from './ports';
 import { datasetKeyIndexes } from './key-index';
 import { representationFiles } from './read-binding';
@@ -110,8 +111,11 @@ export async function namedColumns(
   return { links: links.map(({ rows: _, ...link }) => link), incomplete };
 }
 
-/** Room on a page of few columns for the things its rows are about. */
-const mostShown = 2;
+const topField = (path: FieldPath): string | undefined =>
+  path.length === 1 && 'field' in path[0]! ? path[0].field : undefined;
+
+/** Room on a page of few columns for the things its rows are about, and for all that a linking table joins. */
+const mostShown = { usual: 2, linking: 4 };
 
 export async function linkedColumns(
   store: Pick<CatalogServicePort, 'list' | 'snapshot'>,
@@ -121,17 +125,24 @@ export async function linkedColumns(
   const { links } = await namedColumns(store, snapshot, datasetId, undefined, undefined, true);
   const named = links.filter(({ names, way }) => names.length > 0 && way !== 'large');
   const start = snapshot.catalog.datasets.find(({ id }) => id === datasetId);
+  const joins = start !== undefined && isLinking(start);
   /* Links to other catalogs need their columns too, though only the page's reader can open those. */
   const ends = [
     ...snapshot.catalog.relationships.map(({ source }) => source),
     ...(snapshot.federation?.links ?? []).map(({ source }) => source),
   ].filter(({ dataset }) => dataset === start?.id || dataset === start?.alias);
   const carry = ends.flatMap(({ paths, when }) => [
-    ...paths.flatMap((path) => (path.length === 1 && 'field' in path[0]! ? [path[0].field] : [])),
+    ...paths.map(topField).filter((name) => name !== undefined),
     ...whenClauses(when).map(({ field }) => field),
   ]);
+  /* What a linking table joins is all it holds, so an end that can't be named still shows. */
+  const show = [
+    ...named.map(({ column }) => column),
+    ...(joins ? ends.flatMap(({ paths }) => paths.map(topField)) : []),
+  ].filter((name) => name !== undefined);
   return {
-    show: [...new Set(named.map(({ column }) => column))].slice(0, mostShown),
+    ...(joins ? { joins } : {}),
+    show: [...new Set(show)].slice(0, joins ? mostShown.linking : mostShown.usual),
     carry: [...new Set(carry)],
   };
 }

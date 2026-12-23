@@ -61,6 +61,13 @@ h1.name {
   padding-inline: 0;
   overflow-wrap: anywhere;
 }
+.linked-through + .linked-through,
+.linked-through + .more {
+  margin-top: 40px;
+}
+.linked-through > p {
+  margin: 6px 0 16px;
+}
 .rows .blank-cell {
   color: var(--quiet);
 }

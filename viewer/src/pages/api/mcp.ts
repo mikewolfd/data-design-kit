@@ -1,3 +1,4 @@
+import { isLinking, linkingUse } from '../../lib/linking';
 import { federationForList, federationForSnapshot } from '../../../deployments/spicygov';
 import { discoverRecordLinks } from '../../server/record-links';
 import { catalogRouteMetadata, withSearchReadFallback } from '../../server/catalog-routes';
@@ -1044,6 +1045,13 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               role: d.role || 'not stated',
               origin: d.origin || 'not stated',
               whoMadeTheValues: made.also ? `${made.says}. ${made.also}` : made.says,
+              ...(isLinking(d)
+                ? {
+                    linkingTable: singleDataset
+                      ? { use: linkingUse, joins: datasetView(snapshot, d, { catalog: snapshot.id, dataset: d.alias }, 'https://ddk.invalid').joins }
+                      : true,
+                  }
+                : {}),
               ...(products.length > 0 ? { products } : {}),
               ...(series ? { series } : {}),
               ...(description ? { description } : {}),

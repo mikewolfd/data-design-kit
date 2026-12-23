@@ -10,7 +10,7 @@ import HomeFront from './HomeFront.astro';
 import Things from './Things.astro';
 import Invite from '../../../style-guide/src/components/Invite.astro';
 const atlas = await loadAtlas(Astro.locals);
-const publishers = atlas.catalogs.map((catalog) => ({ id: catalog.id, title: catalog.title, example: catalog.example, n: catalog.entries.filter((entry) => !entry.kept).length })).sort((a, b) => Number(a.example) - Number(b.example) || b.n - a.n);
+const publishers = atlas.catalogs.map((catalog) => ({ id: catalog.id, title: catalog.title, example: catalog.example, n: catalog.entries.filter((entry) => !entry.kept && !entry.linking).length })).sort((a, b) => Number(a.example) - Number(b.example) || b.n - a.n);
 /* One question from each publisher before a second from any of them, and real data before made-up data. */
 const asking = atlas.catalogs.filter((catalog) => catalog.asks.length).sort((a, b) => Number(a.example) - Number(b.example));
 const asks = [0, 1, 2].flatMap((turn) => asking.flatMap((catalog) => catalog.asks[turn] ?? [])).slice(0, 2);
@@ -20,7 +20,7 @@ const pair = plainPair(shared);
 /* Offered only where they are here with rows to open. Other sites show their publishers' questions. */
 const tables = homeTables.flatMap(({ id, holds }) => {
   const entry = atlas.entries.get(id);
-  return entry?.rows && !entry.kept ? [{ ...entry, holds, question: `Start with the table “${entry.title}”, at ${textHref(Astro.url.origin, placeOf(id))}. What is in it, which tables does it connect to, and what could I use it for?` }] : [];
+  return entry?.rows && !entry.kept && !entry.linking ? [{ ...entry, holds, question: `Start with the table “${entry.title}”, at ${textHref(Astro.url.origin, placeOf(id))}. What is in it, which tables does it connect to, and what could I use it for?` }] : [];
 });
 const total = publishers.reduce((sum, { n }) => sum + n, 0);
 const a = (name: string) => `${/^[aeiou]/.test(name) ? 'an' : 'a'} ${name}`;

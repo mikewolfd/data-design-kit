@@ -1,4 +1,5 @@
 /** Words for someone's own AI assistant: the prompt a reader copies, and the plain text it can open. */
+import { linkingUse } from '../linking';
 import { factsText } from './facts';
 import { rowHref, whereOf } from './follow';
 import { keyOf, placeOf, screenHref, type Place } from './links';
@@ -74,6 +75,11 @@ function described(view: DatasetView): string[] {
   return [
     ...(view.example ? [view.example] : []),
     rowMeaning(view),
+    ...(view.joins
+      ? [
+          `${linkingUse}${view.joins.length ? `\n${list(view.joins.map(({ columns, title }) => `${columns.join(' + ')} leads to ${title}`))}` : ' The publisher has not stated what it joins.'}`,
+        ]
+      : []),
     `Who made the values: ${made.says}.${made.also ? ` ${made.also}.` : ''}`,
     ...(before.length ? [`Before you count:\n${list(before)}`] : []),
     ...factsText(view.facts),
@@ -111,7 +117,7 @@ const handOver =
   'If you can only open addresses you have been given, write the full address out and ask the person to send it back to you.';
 
 const oneLine = (entry: Entry, origin: string) =>
-  `- ${entry.title}${entry.row ? `: ${entry.row.replace(/\s+/g, ' ').slice(0, 200)}` : ''} (${entry.publisher}; ${entry.rows ? 'rows open here' : 'description only'}${madeShort(entry) ? `; ${madeShort(entry)}` : ''}${entry.kept ? '; not part of a published product, so it may be an earlier copy' : ''})\n  ${textHref(origin, placeOf(entry.id))}`;
+  `- ${entry.title}${entry.row ? `: ${entry.row.replace(/\s+/g, ' ').slice(0, 200)}` : ''} (${entry.publisher}; ${entry.rows ? 'rows open here' : 'description only'}${madeShort(entry) ? `; ${madeShort(entry)}` : ''}${entry.linking ? '; a linking table, for joining others' : ''}${entry.kept ? '; not part of a published product, so it may be an earlier copy' : ''})\n  ${textHref(origin, placeOf(entry.id))}`;
 
 const missing = (silent: { title: string }[]) =>
   silent.length
