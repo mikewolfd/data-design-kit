@@ -499,11 +499,13 @@ export function TableExplorer({
   const some = all.length > columns.length;
   const bars = filters.filter((filter) => filter.shape === 'bars');
   const lists = filters.filter((filter) => filter.shape === 'list');
-  const loadedWords = !ended
-    ? `first ${count(rows.length, whole ? 'match' : 'row', whole ? 'matches' : 'rows')}`
-    : whole
-      ? count(rows.length, 'match', 'matches')
-      : `${count(rows.length, 'row')}, which is the whole table`;
+  const loadedWords = loaded.stopped
+    ? `${count(rows.length, 'match', 'matches')} found so far`
+    : !ended
+      ? `first ${count(rows.length, whole ? 'match' : 'row', whole ? 'matches' : 'rows')}`
+      : whole
+        ? count(rows.length, 'match', 'matches')
+        : `${count(rows.length, 'row')}, which is the whole table`;
   const download = () => {
     try {
       downloadJson(`${read.datasetId.replace(/[^\w.-]+/g, '-').slice(-60)}-rows.json`, {
@@ -604,13 +606,15 @@ export function TableExplorer({
           </p>
           {!ended && (
             <p className="quiet small" style={{ fontSize: 'var(--size-small)' }}>
-              {loaded.end === 'unknown'
-                ? `The source did not say whether there are more ${whole ? 'matches' : 'rows'}.${total && !whole ? ` The publisher says the whole table has ${total}.` : ''}`
-                : whole
-                  ? `The whole table was asked. More matches have not been opened yet${filters.length ? ', and the charts count only the ones that have' : ''}.`
-                  : total
-                    ? `The whole table has ${total} ${total === '1' ? 'row' : 'rows'}. The rest are not counted here.`
-                    : 'The table has more rows, not counted here.'}
+              {loaded.stopped
+                ? 'We couldn’t look through the whole table in time, so there may be more matches.'
+                : loaded.end === 'unknown'
+                  ? `The source did not say whether there are more ${whole ? 'matches' : 'rows'}.${total && !whole ? ` The publisher says the whole table has ${total}.` : ''}`
+                  : whole
+                    ? `The whole table was asked. More matches have not been opened yet${filters.length ? ', and the charts count only the ones that have' : ''}.`
+                    : total
+                      ? `The whole table has ${total} ${total === '1' ? 'row' : 'rows'}. The rest are not counted here.`
+                      : 'The table has more rows, not counted here.'}
             </p>
           )}
         </div>

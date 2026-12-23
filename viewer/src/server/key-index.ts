@@ -279,6 +279,8 @@ export async function queryRemoteRows(options: RemoteRowsOptions): Promise<Remot
     return out;
   };
   const choice = chooseIndex(options.keyIndexes, options);
+  // An index answers in file order, and so must a scan that takes over between its pages.
+  if (choice) options = { ...options, findFirst: false };
   if (!choice) return scan();
 
   const canceled = () => options.signal?.aborted;

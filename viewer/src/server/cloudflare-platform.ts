@@ -987,7 +987,10 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       );
     }
 
+    // A followed link has to tell one match from several, so it needs every file.
+    const findFirst = !options?.link && !isPointLookup && reqFilters.length > 0 && !reqSort?.length;
     const out = await queryRemoteRows({
+      findFirst,
       keyIndexes: datasetKeyIndexes(snapshot.catalog, binding.datasetId),
       shards,
       objectStore: store,
@@ -1006,7 +1009,8 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       allowInsecureHttp: reg.allowInsecureRemoteHttp === true,
     });
 
-    if (out.outcome === 'incomplete' || out.outcome === 'interrupted') {
+    const unfinished = out.outcome === 'incomplete' || out.outcome === 'interrupted';
+    if (unfinished && !out.rows.length) {
       const errorCode = out.errorCode ?? (out.outcome === 'interrupted' ? 'read_interrupted' : 'remote_budget');
       const reason = out.reason ?? 'The bounded read did not complete.';
       const suggestion =
@@ -1063,23 +1067,30 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       });
     }
 
+    const rowOrder = reqSort?.length || out.reordered
+      ? ('query-result' as const)
+      : ('source-row' as const);
     const nextOffset = offset + finalRows.length;
     const canContinue = hasMore && (!reqSort?.length || nextOffset + limit <= LIMITS.rows);
-    const continuation = hasMore ? 'more' as const : 'complete' as const;
+    // Rows were found, but not every file was read. Never state a total or an end.
+    const continuation = unfinished ? 'unknown' as const : hasMore ? 'more' as const : 'complete' as const;
     const nextCursor = canContinue
       ? this.encodeCursor(scopeDigest ?? await cursorScope(out.fileVersion), nextOffset)
       : undefined;
     return resultBudget({
       status: 'ok' as const,
-      outcome: cut ? 'more' as const : out.outcome,
+      outcome: cut ? 'more' as const : unfinished ? 'incomplete' as const : out.outcome,
+      ...(unfinished ? { reason: out.reason ?? 'The bounded read did not complete.' } : {}),
       binding,
       rows: finalRows,
       rowPositions: finalRows.map((_, idx) => offset + idx),
-      rowOrder: reqSort?.length ? ('query-result' as const) : ('source-row' as const),
+      rowOrder,
       columns: finalColumns,
       returned: finalRows.length,
-      ...(!out.hasMore || out.totalMatched > offset + finalRows.length ? { total: out.totalMatched } : {}),
-      hasMore,
+      ...(!unfinished && (!out.hasMore || out.totalMatched > offset + finalRows.length)
+        ? { total: out.totalMatched }
+        : {}),
+      ...(unfinished ? {} : { hasMore }),
       ...(out.fileVersion ? { fileVersion: out.fileVersion } : {}),
       ...(nextCursor ? { nextCursor } : {}),
       continuation,

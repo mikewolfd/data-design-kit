@@ -28,7 +28,13 @@ type Links = {
   /** Links left out because the values they match on could not be read. */
   unread?: string[];
 };
-type Opened = { source: RowSource; row?: Row; columns: RowColumn[]; many: boolean };
+type Opened = {
+  source: RowSource;
+  row?: Row;
+  columns: RowColumn[];
+  many: boolean;
+  stopped?: boolean;
+};
 type Search =
   | { state: 'waiting' | 'looking' | 'none' | 'failed' }
   | { state: 'found'; page: RecordPage; source: RowSource };
@@ -60,6 +66,7 @@ async function openStop(stop: Stop, seen: Row | undefined, signal: AbortSignal):
     ...(row ? { row } : {}),
     columns: columnsIn(result, source.known),
     many: result.rows.length > 1,
+    ...(result.outcome === 'incomplete' ? { stopped: true } : {}),
   };
 }
 
@@ -440,6 +447,11 @@ function Pane({
           <p className="pane-says">
             More than one row fits this link, because the publisher states no key for them. This is
             the first.
+          </p>
+        )}
+        {ready?.stopped && !ready.many && (
+          <p className="pane-says">
+            We couldn’t look through the whole table in time, so more rows may fit this link.
           </p>
         )}
         {row && ready && (

@@ -151,6 +151,15 @@ prefetch has no final duration. `truncated` counts omitted requests.
 Concurrent ranges can overlap. Measure connection setup and end-to-end time
 at the client.
 
+A filtered read of a table in many Parquet files opens the files that probably
+match first: those whose partition label fits the filter, or appears in the
+identifier being looked up. Labels set only the order, because a file can hold
+other values than its label says. If time runs out with rows in hand, the read
+returns them with outcome `incomplete` and continuation `unknown`, and states no
+total. With no rows it is an unfinished read, never an empty one. Looking up an
+identifier that is not in the table still needs every file, or a published key
+index.
+
 For pinned HTTP key indexes, each Worker can reuse up to 32 ranges of at most
 64 KiB each. Reuse requires a successful range response in the current read
 with the same strong ETag, URL, file size and index file digest. Source rows still

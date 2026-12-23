@@ -24,6 +24,8 @@ export type Loaded = {
   /** Where the next page starts. A cursor stops working once more columns are added, so a count takes over. */
   next?: { cursor: string } | { offset: number };
   end: End;
+  /** The reader found these rows, then ran out of time before it had read every file. */
+  stopped?: boolean;
   limit: number;
   /** The order the reader says these rows are in. */
   order?: ReadResult['rowOrder'];
@@ -86,6 +88,7 @@ export function useRows(read: ReadRequest, table: Table) {
             limit,
             ...(result.rowOrder ? { order: result.rowOrder } : {}),
             end: endOf(result, onto?.rows.length),
+            ...(result.outcome === 'incomplete' ? { stopped: true } : {}),
             ...(result.nextCursor ? { next: { cursor: result.nextCursor } } : {}),
             ...(total === undefined ? {} : { total }),
           },
