@@ -1,0 +1,9 @@
+---
+import ConnectionsScreen from '../components/screens/ConnectionsScreen.astro';
+import Trouble from '../components/screens/Trouble.astro';
+import { datasetPage } from '../server/page';
+/* With no dataset named, the page shows what ties everything together. */
+const page = Astro.url.searchParams.get('dataset') ? await datasetPage(Astro.locals, Astro.url) : undefined;
+if (page && 'status' in page) Astro.response.status = page.status;
+---
+{page && 'status' in page ? <Trouble title={page.title} says={page.says} again={page.again} /> : <ConnectionsScreen {...(page ? { page } : {})} />}

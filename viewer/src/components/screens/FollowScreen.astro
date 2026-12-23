@@ -1,0 +1,21 @@
+---
+import Screen from '../../layouts/Screen.astro';
+import { datasetPrompt } from '../../lib/screens/assistant';
+import { screenHref } from '../../lib/screens/links';
+import type { DatasetPage } from '../../server/page';
+import { Follow } from './Follow';
+interface Props { page?: DatasetPage; row: boolean }
+const { page, row } = Astro.props;
+const view = page?.view;
+---
+<Screen {...(view ? { prompt: datasetPrompt(view, Astro.url.origin) } : {})} title={view ? `Follow a row of ${view.title}` : 'Follow a row'} says="Start from one row, choose a row it leads to in another dataset, and keep going. Each list opens beside the last.">
+  <div class="wrap last" style="padding-top:clamp(20px,3vw,44px)">
+    {view && row
+      ? <><Follow client:load /><noscript><p>Following a row needs JavaScript. You can still <a href={screenHref('dataset', view.place)}>read about this data</a>.</p></noscript></>
+      : <>
+        <h1 class="long">{view && !view.read ? 'There are no rows to follow here' : 'Choose a row to follow'}</h1>
+        <p class="lead" style="margin:16px 0 24px;max-width:54ch">{view && !view.read ? `${view.noRows} You can still see which datasets it connects to.` : 'Open a table and choose a row. You will see the rows in other datasets that mention the same thing.'}</p>
+        <p><a class="main" href={view ? screenHref(view.read ? 'table' : 'connections', view.place) : '/find'}>{view ? (view.read ? 'Browse the rows' : 'See its connections') : 'Find data'}</a></p>
+      </>}
+  </div>
+</Screen>

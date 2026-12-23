@@ -1,0 +1,16 @@
+{
+  "apiVersion": "v3.2.0",
+  "kind": "DataContract",
+  "id": "urn:example:hard-cases:contract:earthquakes",
+  "version": "3.3.1",
+  "name": "USGS seismic events from January–February 2018",
+  "status": "active",
+  "schema": [
+    {
+      "name": "earthquakes",
+      "logicalType": "object",
+      "businessName": "USGS seismic events from January–February 2018",
+      "description": "Represents approximately one week of continuous monitoring from USGS's \"all earthquakes\" \nreal-time feed, which includes 1,703 seismic events of all magnitudes recorded by the \nUSGS Earthquake Hazards Program from January 31 to February 7, 2018 (UTC). "
+    }
+  ]
+}

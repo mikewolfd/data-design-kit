@@ -16,9 +16,9 @@ User outcome: Users obtain fresh, useful Congress answers through a small applic
 
 Create the fresh implementation from source selections, definitions, domain SQL, source-specific checks and product configuration. Reconcile required congressional model/export/reader behaviors and source checks; earlier G01-G10 and the old table inventory supply evidence, not a mandatory old layout. Work alongside shared capability owners; never wait for a complete generic platform before beginning. Reuse qualified components and exact source evidence without resuming the stopped replacement architecture. This epic stays ready while linked implementation work proceeds.
 
-Sources: [Greenfield requirements](/Users/mikewolfd/Work/artifacts/ddk-lessons-review-2026-11-13/REVIEW.md), [independent examples](../docs/replacement-runtime-plan.md#independent-acceptance-examples).
+Sources: [Greenfield requirements](/Users/anonymous/Work/artifacts/ddk-lessons-review-2026-11-13/REVIEW.md), [independent examples](../docs/archive/replacement-runtime-plan.md#independent-acceptance-examples).
 
-Greenfield scope, priorities and evidence: [work backlog](/Users/mikewolfd/Work/data-design-kit/docs/work-backlog.md#greenfield-delivery).
+Greenfield scope, priorities and evidence: [work backlog](/Users/anonymous/Work/data-design-kit/docs/work-backlog.md#greenfield-delivery).
 
 ## Acceptance Criteria
 
@@ -34,7 +34,7 @@ Greenfield scope, priorities and evidence: [work backlog](/Users/mikewolfd/Work/
 - Explain an acquisition gap, retained-but-unpublished content, an unusable date/field and an unknown denominator. Show release-wide availability by Congress/session and selected field from bounded precomputed results, without scanning the corpus on page open.
 - Follow a current row through a configured recipe action to related records and an original locator, retaining complete keys/release context and ambiguous/unresolved outcomes. Where record-content search is selected in ddk-arnm, prove relevant exact-version hits through its maintained owner.
 
-Integrated [user-value review](/Users/mikewolfd/Work/artifacts/ddk-user-value-review-2026-11-13/REPORT.md) on November 13, 2026. These are planned acceptance requirements; the static review supplies no runtime or performance qualification.
+Integrated [user-value review](/Users/anonymous/Work/artifacts/ddk-user-value-review-2026-11-13/REPORT.md) on November 13, 2026. These are planned acceptance requirements; the static review supplies no runtime or performance qualification.
 
 ## Closure Reconciliation
 

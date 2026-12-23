@@ -5,6 +5,7 @@ import {
   encodeBase64Bytes,
   exactToIntegralBigInt,
   isExactNumber,
+  nonFinite,
   validNumber,
 } from '../domain/exact';
 import { dateText, exactDateDays, parseIsoDateDays, timestampTick } from '../domain/temporal';
@@ -108,6 +109,11 @@ export interface RemoteReadOptions extends CatalogReadOptions {
   limit: number;
   offset?: number;
   pointLookup?: boolean;
+  /**
+   * For a filtered, unsorted page: read the files that most likely match first, and return the rows
+   * found when time or budget runs out. Such a page has rows and an unfinished outcome.
+   */
+  findFirst?: boolean;
   deadline: number;
   maxRequests?: number;
   maxBytesFetched?: number;
@@ -121,6 +127,8 @@ export interface RemoteReadOutput {
   columns: string[];
   totalMatched: number;
   hasMore: boolean;
+  /** The likely files were read ahead of others, so the rows are not in file order. */
+  reordered?: boolean;
   nextOffset?: number;
   telemetry: RemoteReadTelemetry;
   reason?: string;
@@ -270,6 +278,14 @@ export function decimalScaleOf(el: SchemaElement | undefined): number {
   return el.scale ?? 0;
 }
 
+function isUnsigned(el: SchemaElement | undefined, bits: 32 | 64): boolean {
+  const logical = el?.logical_type;
+  return (
+    el?.converted_type === `UINT_${bits}` ||
+    (logical?.type === 'INTEGER' && !logical.isSigned && logical.bitWidth === bits)
+  );
+}
+
 function isListTree(node: SchemaTree | undefined): boolean {
   if (!node) return false;
   const { element } = node;
@@ -394,13 +410,16 @@ export function toExactAndComparable(
   }
   if (typeof raw === 'boolean') return { exact: raw, comp: raw };
   if (typeof raw === 'string') return { exact: raw, comp: raw };
-  if (typeof raw === 'bigint') return { exact: { $number: raw.toString() }, comp: raw };
+  if (typeof raw === 'bigint') {
+    // The Parquet library leaves unsigned values signed in some pages and in statistics.
+    const whole = raw < 0n && isUnsigned(el, 64) ? BigInt.asUintN(64, raw) : raw;
+    return { exact: { $number: whole.toString() }, comp: whole };
+  }
   if (typeof raw === 'number') {
-    if (!Number.isFinite(raw)) {
-      fail('owner_unsupported_type', 'Remote Parquet contains non-finite float values.', 422);
-    }
-    const lexeme = Object.is(raw, -0) ? '-0' : String(raw);
-    return { exact: { $number: lexeme }, comp: raw };
+    if (!Number.isFinite(raw)) return { exact: markExactScalar(nonFinite(raw)), comp: raw };
+    const whole = raw < 0 && isUnsigned(el, 32) ? raw + 2 ** 32 : raw;
+    const lexeme = Object.is(whole, -0) ? '-0' : String(whole);
+    return { exact: { $number: lexeme }, comp: whole };
   }
   if (raw instanceof Uint8Array) {
     const view = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
@@ -435,6 +454,13 @@ function filterText(value: unknown): string {
   const text = dateText(value);
   if (text !== null && typeof text === 'object') fail('invalid_parameters', 'A text column needs a text filter value.', 400);
   return String(text);
+}
+
+/** True or false, also when it was typed. Any other value is refused, because text such as "false" would count as true. */
+function filterBoolean(el: SchemaElement, value: unknown): boolean {
+  if (typeof value === 'boolean') return value;
+  if (value === 'true' || value === 'false') return value === 'true';
+  fail('invalid_parameters', `Invalid true or false filter value for ${el.name}.`, 400);
 }
 
 /** The unit of a timestamp column. */
@@ -514,17 +540,21 @@ export function parseFilterComparable(node: SchemaTree | undefined, rawVal: unkn
     if (tsUnit === 'us') return ms * 1000n;
     return ms * 1_000_000n;
   }
-  if (el.type === 'BOOLEAN') return Boolean(val);
+  if (el.type === 'BOOLEAN') return filterBoolean(el, val);
   if (el.type === 'INT32') {
     const integral = exactToIntegralBigInt(val);
-    if (integral === undefined || integral < -2147483648n || integral > 2147483647n) {
+    const [low, high] = isUnsigned(el, 32) ? [0n, 4294967295n] : [-2147483648n, 2147483647n];
+    if (integral === undefined || integral < low || integral > high) {
       fail('invalid_parameters', `Invalid integer filter value for ${el.name}.`, 400);
     }
     return Number(integral);
   }
   if (el.type === 'INT64') {
     const integral = exactToIntegralBigInt(val);
-    if (integral === undefined || integral < -9223372036854775808n || integral > 9223372036854775807n) {
+    const [low, high] = isUnsigned(el, 64)
+      ? [0n, 18446744073709551615n]
+      : [-9223372036854775808n, 9223372036854775807n];
+    if (integral === undefined || integral < low || integral > high) {
       fail('invalid_parameters', `Invalid integer filter value for ${el.name}.`, 400);
     }
     return integral;
@@ -564,7 +594,11 @@ function compareValues(
   if (b instanceof BetweenTicks) return a instanceof BetweenTicks ? 0 : (a as bigint) <= b.after ? -1 : 1;
   if (a instanceof BetweenTicks) return -compareValues(b, a);
   if (typeof a === 'bigint' && typeof b === 'bigint') return a < b ? -1 : a > b ? 1 : 0;
-  if (typeof a === 'number' && typeof b === 'number') return a < b ? -1 : a > b ? 1 : 0;
+  if (typeof a === 'number' && typeof b === 'number') {
+    // NaN sorts after every number, so an order never depends on where it was found.
+    if (Number.isNaN(a) || Number.isNaN(b)) return Number(Number.isNaN(a)) - Number(Number.isNaN(b));
+    return a < b ? -1 : a > b ? 1 : 0;
+  }
   if (typeof a === 'bigint' && typeof b === 'number') {
     const nb = BigInt(Math.trunc(b));
     if (a !== nb) return a < nb ? -1 : 1;
@@ -598,6 +632,8 @@ export function scalarMatchesFilter(
     return false;
   }
   if (target === null) return filter.op === 'ne';
+  // NaN is no amount: it is different from every number and neither above nor below one.
+  if (typeof comp === 'number' && Number.isNaN(comp)) return filter.op === 'ne';
   const cmp = compareValues(comp, target);
   if (filter.op === 'eq') return cmp === 0;
   if (filter.op === 'ne') return cmp !== 0;
@@ -618,6 +654,8 @@ function toHyparquetPushdownValue(
   const el = node.element;
   if (
     isDecimalElement(el) ||
+    isUnsigned(el, 32) ||
+    isUnsigned(el, 64) ||
     el.converted_type === 'DATE' ||
     el.logical_type?.type === 'DATE' ||
     el.converted_type === 'TIMESTAMP_MILLIS' ||
@@ -630,7 +668,7 @@ function toHyparquetPushdownValue(
   if (typeof val === 'object' && val !== null && '$number' in val) {
     val = (val as { $number: string }).$number;
   }
-  if (el.type === 'BOOLEAN') return Boolean(val);
+  if (el.type === 'BOOLEAN') return filterBoolean(el, val);
   if (el.type === 'INT64') {
     return exactToIntegralBigInt(val);
   }
@@ -787,7 +825,7 @@ export function rowGroupMatchesStats(
   return true;
 }
 
-function buildHyparquetFilter(
+export function buildHyparquetFilter(
   filters: readonly RemoteFilterSpec[],
   colByName: ReadonlyMap<string, SchemaTree>,
 ): ParquetQueryFilter | undefined {
@@ -802,6 +840,8 @@ function buildHyparquetFilter(
       clauses.push({ [f.column]: { $in: converted } });
       continue;
     }
+    // Statistics leave NaN out, so a group whose bounds are both 5 can still hold a row that is not 5.
+    if (f.op === 'ne' && /^(FLOAT|DOUBLE)$/.test(node.element.type ?? '')) continue;
     const target = toHyparquetPushdownValue(node, f.value);
     if (target === undefined) continue;
     const opKey: '$eq' | '$ne' | '$lt' | '$lte' | '$gt' | '$gte' =
@@ -871,10 +911,10 @@ export class SharedReadBudget {
 
   tryAcquire(nextBytes: number, fileLabel: string): void {
     if (this.rangeRequests >= this.maxRequests) {
-      throw new ViewerError('remote_budget', `${fileLabel} Range request limit reached.`, 409);
+      fail('remote_budget', `${fileLabel} Range request limit reached.`, 409);
     }
     if (this.bytesFetched + this.pendingBytes + nextBytes > this.maxBytesFetched) {
-      throw new ViewerError('remote_budget', `${fileLabel} byte fetch limit reached.`, 413);
+      fail('remote_budget', `${fileLabel} byte fetch limit reached.`, 413);
     }
     this.rangeRequests++;
     this.pendingBytes += nextBytes;
@@ -952,17 +992,17 @@ abstract class RangeSession implements RangeReaderSession {
   private checkLimits(nextBytes: number) {
     const file = this.kind === 'Remote' ? 'Remote Parquet' : this.kind;
     if (this.signal?.aborted) {
-      throw new ViewerError('read_interrupted', `${this.kind} read aborted by caller.`, 408);
+      fail('read_interrupted', `${this.kind} read aborted by caller.`, 408);
     }
     if (Date.now() >= this.deadline) {
-      throw new ViewerError('read_interrupted', `${this.kind} read exceeded deadline.`, 408);
+      fail('read_interrupted', `${this.kind} read exceeded deadline.`, 408);
     }
     if (this.budget) return;
     if (this.rangeRequests >= this.maxRequests) {
-      throw new ViewerError('remote_budget', `${file} Range request limit reached.`, 409);
+      fail('remote_budget', `${file} Range request limit reached.`, 409);
     }
     if (this.bytesFetched + this.pendingBytes + nextBytes > this.maxBytesFetched) {
-      throw new ViewerError('remote_budget', `${file} byte fetch limit reached.`, 413);
+      fail('remote_budget', `${file} byte fetch limit reached.`, 413);
     }
   }
 
@@ -1111,7 +1151,7 @@ class HttpRangeSession extends RangeSession {
       this.ifMatchHeader = etagHdr;
     }
     if (resp.status === 412) {
-      throw new ViewerError(
+      fail(
         'upstream_mutated',
         'Remote Parquet shard mutated upstream (HTTP 412 Precondition Failed).',
         412,
@@ -1120,14 +1160,14 @@ class HttpRangeSession extends RangeSession {
     if (etagHdr) {
       const observed = normalizeEtag(etagHdr);
       if (this.pinnedEtagNorm && observed !== this.pinnedEtagNorm) {
-        throw new ViewerError(
+        fail(
           'upstream_mutated',
           'Remote Parquet ETag disagrees with pinned precondition.',
           412,
         );
       }
       if (this.etag && observed !== this.etag) {
-        throw new ViewerError(
+        fail(
           'upstream_mutated',
           'Remote Parquet ETag mutated across range requests.',
           412,
@@ -1196,11 +1236,11 @@ class HttpRangeSession extends RangeSession {
       });
     } catch (err: any) {
       if (err instanceof ViewerError) throw err;
-      throw new ViewerError('read_interrupted', `Remote Range request failed: ${err?.message ?? err}`, 502);
+      fail('read_interrupted', `Remote Range request failed: ${err?.message ?? err}`, 502);
     }
 
     if (resp.status >= 300 && resp.status < 400) {
-      throw new ViewerError('remote_url', 'Remote Parquet redirects are refused.', 403);
+      fail('remote_url', 'Remote Parquet redirects are refused.', 403);
     }
     this.verifyResponseEtag(resp);
 
@@ -1208,7 +1248,7 @@ class HttpRangeSession extends RangeSession {
     try {
       arrBuf = await resp.arrayBuffer();
     } catch (err: any) {
-      throw new ViewerError('read_interrupted', `Remote Range body interrupted: ${err?.message ?? err}`, 502);
+      fail('read_interrupted', `Remote Range body interrupted: ${err?.message ?? err}`, 502);
     }
     let body = new Uint8Array(arrBuf);
     let totalSize: number;
@@ -1216,25 +1256,25 @@ class HttpRangeSession extends RangeSession {
       const cr = resp.headers.get('content-range') ?? '';
       const m = /^bytes\s+(\d+)-(\d+)\/(\d+)$/.exec(cr.trim());
       if (m && this.expectedByteSize !== undefined && Number(m[3]) !== this.expectedByteSize) {
-        throw new ViewerError('integrity_mismatch', 'Remote Parquet byte size disagrees with catalog pin.', 409);
+        fail('integrity_mismatch', 'Remote Parquet byte size disagrees with catalog pin.', 409);
       }
       if (!m || Number(m[1]) !== start || Number(m[2]) !== start + body.length - 1 || body.length !== endIncl - start + 1) {
-        throw new ViewerError('remote_incomplete', 'Remote server returned an invalid or truncated byte range.', 409);
+        fail('remote_incomplete', 'Remote server returned an invalid or truncated byte range.', 409);
       }
       totalSize = Number(m[3]);
     } else if (resp.status === 200 && start === 0) {
       totalSize = body.length;
       if (body.length > this.maxBytesFetched) {
-        throw new ViewerError('remote_budget', 'Remote full payload exceeds byte budget.', 413);
+        fail('remote_budget', 'Remote full payload exceeds byte budget.', 413);
       }
       body = body.subarray(0, Math.min(body.length, endIncl + 1));
     } else {
-      throw new ViewerError('remote_incomplete', `Remote Parquet server returned HTTP ${resp.status}.`, 409);
+      fail('remote_incomplete', `Remote Parquet server returned HTTP ${resp.status}.`, 409);
     }
 
     if (this.strongEtag && totalSize !== this.fileSize) fileVersionMismatch();
     if (this.expectedByteSize !== undefined && totalSize !== this.expectedByteSize) {
-      throw new ViewerError('integrity_mismatch', 'Remote Parquet byte size disagrees with catalog pin.', 409);
+      fail('integrity_mismatch', 'Remote Parquet byte size disagrees with catalog pin.', 409);
     }
     return body;
   }
@@ -1255,18 +1295,18 @@ class HttpRangeSession extends RangeSession {
           signal,
         }).catch((err: any) => {
           if (err instanceof ViewerError) throw err;
-          throw new ViewerError('read_interrupted', `Remote HEAD interrupted: ${err?.message ?? err}`, 502);
+          fail('read_interrupted', `Remote HEAD interrupted: ${err?.message ?? err}`, 502);
         }));
         if (resp.status >= 300 && resp.status < 400) {
-          throw new ViewerError('remote_incomplete', 'Remote Parquet redirects are refused.', 409);
+          fail('remote_incomplete', 'Remote Parquet redirects are refused.', 409);
         }
         this.verifyResponseEtag(resp);
         if (!resp.ok) {
-          throw new ViewerError('remote_incomplete', `Remote HEAD failed with HTTP ${resp.status}.`, 409);
+          fail('remote_incomplete', `Remote HEAD failed with HTTP ${resp.status}.`, 409);
         }
         const cl = resp.headers.get('content-length');
         if (!cl || !/^\d+$/.test(cl) || Number(cl) < 12) {
-          throw new ViewerError('remote_incomplete', 'Remote Parquet lacks a valid Content-Length.', 409);
+          fail('remote_incomplete', 'Remote Parquet lacks a valid Content-Length.', 409);
         }
         return Number(cl);
       });
@@ -1281,7 +1321,7 @@ class HttpRangeSession extends RangeSession {
       }
     }
     if (total < 12) {
-      throw new ViewerError('remote_incomplete', 'Remote Parquet is too small.', 409);
+      fail('remote_incomplete', 'Remote Parquet is too small.', 409);
     }
     return total;
   }
@@ -1325,7 +1365,7 @@ class ObjectStoreRangeSession extends RangeSession {
       if (meta.etag) {
         const observed = normalizeEtag(meta.etag);
         if (this.etag && observed !== this.etag) {
-          throw new ViewerError('upstream_mutated', `R2 object ${this.key} ETag changed since pin.`, 412);
+          fail('upstream_mutated', `R2 object ${this.key} ETag changed since pin.`, 412);
         }
         this.etag = observed;
         this.ifMatchRaw = meta.etag;
@@ -1334,11 +1374,11 @@ class ObjectStoreRangeSession extends RangeSession {
       if (total === undefined) {
         total = meta.size ?? 0;
       } else if (meta.size !== undefined && meta.size !== total) {
-        throw new ViewerError('integrity_mismatch', 'Object-store Parquet byte size disagrees with catalog pin.', 409);
+        fail('integrity_mismatch', 'Object-store Parquet byte size disagrees with catalog pin.', 409);
       }
     }
     if (total < 12) {
-      throw new ViewerError('remote_incomplete', `Object-store Parquet ${this.key} is smaller than 12 bytes.`, 409);
+      fail('remote_incomplete', `Object-store Parquet ${this.key} is smaller than 12 bytes.`, 409);
     }
     return total;
   }
@@ -1448,7 +1488,7 @@ function verifyFooterPin(
   footerTrailerSha: string,
 ): void {
   if (!footerPinMatches(expectedFooterSha256, footerOnlySha, footerTrailerSha)) {
-    throw new ViewerError(
+    fail(
       'integrity_mismatch',
       'Remote Parquet footerSha256 disagrees with catalog pin.',
       409,
@@ -1810,12 +1850,12 @@ export async function openShard(
     }
   }
   if (asciiDecoder.decode(tailBuf.subarray(tailBuf.length - 4)) !== 'PAR1') {
-    throw new ViewerError('remote_incomplete', 'Remote file is missing Parquet PAR1 trailer.', 409);
+    fail('remote_incomplete', 'Remote file is missing Parquet PAR1 trailer.', 409);
   }
   const footerLen = readUint32LE(tailBuf, tailBuf.length - 8);
   const footerStart = session.fileSize - 8 - footerLen;
   if (footerLen <= 0 || footerStart < 4) {
-    throw new ViewerError('remote_incomplete', 'Remote Parquet footer length is invalid.', 409);
+    fail('remote_incomplete', 'Remote Parquet footer length is invalid.', 409);
   }
   const footerBytes = footerLen + 8;
   let footerAndTrailer = tailBuf.subarray(Math.max(0, tailBuf.length - footerBytes));
@@ -1903,6 +1943,32 @@ export function shardColumns(
   return { colByName, partitionMap, projCols };
 }
 
+// Shares of a find-first read's time once rows are in hand: when it must answer, and how long it looks through
+// the less likely files before it judges whether they fit.
+const FOUND_TIME = 4 / 5;
+const LOOK_ON_TIME = 1 / 3;
+
+/**
+ * Whether a file's partition labels suggest that it holds matches. This only decides which file is
+ * read first. A label can disagree with the column inside the file, so it never rules a file out.
+ */
+function likelyFile({ partitionValues }: RemoteParquetShardInput, filters: readonly RemoteFilterSpec[]): boolean {
+  const labels = Object.entries(partitionValues ?? {}).filter(([, label]) => typeof label === 'string' && label);
+  const labelled = new Map(labels);
+  const onLabels = filters.filter(({ column }) => labelled.has(column));
+  if (onLabels.length) {
+    try {
+      return onLabels.every((filter) => scalarMatchesFilter(undefined, labelled.get(filter.column)!, filter));
+    } catch {
+      return false;
+    }
+  }
+  // An identifier often carries its partition, as in ACF-2007-0125-0012.
+  const parts = new Set(filters.flatMap(({ op, value }) =>
+    op === 'eq' && typeof value === 'string' ? value.split(/[^\p{L}\p{N}]+/u) : []));
+  return labels.some(([, label]) => parts.has(label));
+}
+
 export async function queryRemoteParquetShards(options: RemoteReadOptions): Promise<RemoteReadOutput> {
   if (options.liveFile &&
       (options.shards.length !== 1 || !options.shards[0]?.liveExternal || options.shards[0].objectKey))
@@ -1914,6 +1980,21 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
   const offset = options.offset ?? 0;
 
   checkRequestedColumns(options);
+
+  const findFirst = Boolean(options.findFirst && filters.length && !sort.length && !options.pointLookup);
+  let likelyFiles = 0;
+  let reordered = false;
+  let lookUntil = Infinity;
+  let lookingOnSince = Infinity;
+  const lookTime = options.deadline - Date.now();
+  if (findFirst) {
+    const likely = options.shards.map((shard) => likelyFile(shard, filters));
+    const shards = [true, false].flatMap((first) => options.shards.filter((_, i) => likely[i] === first));
+    options = { ...options, shards };
+    likelyFiles = likely.filter(Boolean).length;
+    reordered = likely.lastIndexOf(true) >= likelyFiles;
+    lookUntil = Date.now() + lookTime * FOUND_TIME;
+  }
 
   const matched: MatchedShardRow[] = [];
   let outputColumns: string[] | undefined;
@@ -1939,6 +2020,16 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
 
   try {
     for (let shardIdx = 0; shardIdx < options.shards.length; shardIdx++) {
+      if (findFirst && shardIdx === likelyFiles) lookingOnSince = Date.now();
+      if (findFirst && matched.length) {
+        const now = Date.now();
+        const lookedOn = now - lookingOnSince;
+        // At the pace so far, the files left would not be done in time.
+        const tooMany = lookedOn >= lookTime * LOOK_ON_TIME &&
+          now + (lookedOn / (shardIdx - likelyFiles)) * (options.shards.length - shardIdx) > lookUntil;
+        if (now >= lookUntil || tooMany)
+          fail('read_interrupted', `Looked in ${shardIdx} of ${options.shards.length} files.`, 408);
+      }
       const shard = options.shards[shardIdx]!;
       const [requestsLeft, bytesLeft] = [maxReq - telemetry.rangeRequests, maxBytes - telemetry.bytesFetched];
       const preopened = shardIdx === 0 ? options.preopened : undefined;
@@ -2370,14 +2461,21 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
       if (stopAfterPage) break;
     }
     if (options.signal?.aborted)
-      throw new ViewerError('read_interrupted', 'Remote read aborted by caller.', 408);
+      fail('read_interrupted', 'Remote read aborted by caller.', 408);
   } catch (err: any) {
     if (activeSession) {
       telemetry.rangeRequests += activeSession.rangeRequests;
       telemetry.bytesFetched += activeSession.bytesFetched;
       activeSession = undefined;
     }
-    return unfinishedRead(err, outputColumns ?? [...(options.columns ?? [])], telemetry);
+    const unfinished = unfinishedRead(err, outputColumns ?? [...(options.columns ?? [])], telemetry);
+    if (!findFirst || !matched.length) return unfinished;
+    return {
+      ...unfinished,
+      rows: matched.slice(0, options.limit).map((item) => item.projected),
+      totalMatched: totalMatchedSoFar,
+      ...(reordered ? { reordered } : {}),
+    };
   } finally {
     ahead.stop(telemetry);
   }
@@ -2406,6 +2504,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
     columns: outputColumns ?? [],
     totalMatched: totalMatchedSoFar,
     hasMore,
+    ...(reordered ? { reordered } : {}),
     ...(hasMore ? { nextOffset: offset + rows.length } : {}),
     telemetry,
   };

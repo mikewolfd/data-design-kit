@@ -469,7 +469,7 @@ def test_greenfield_conformance_surface_reduction_and_zero_unexercised(capsys):
 
     active_cases = read_json(REPOSITORY / "conformance/cases.json").value["cases"]
     archived_cases = read_json(REPOSITORY / "conformance/archive/cases.json").value["cases"]
-    assert len(active_cases) == 317 and len(archived_cases) == 27
+    assert len(active_cases) == 323 and len(archived_cases) == 27
     merged = _catalog(None)
     for case in active_cases:
         assert case["profile"] in (PROFILES | {"integration", "product-release"})

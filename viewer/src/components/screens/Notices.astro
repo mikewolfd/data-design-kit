@@ -1,0 +1,11 @@
+---
+/* Said only when it could change what a reader does next. */
+import type { DatasetView } from '../../lib/screens/dataset-view';
+import { screenHref } from '../../lib/screens/links';
+import Caution from './Caution.astro';
+interface Props { view: DatasetView; screen: 'dataset' | 'table' | 'ask' | 'connections' | 'changes' | 'sources' }
+const { view, screen } = Astro.props;
+const here = screenHref(screen, { catalog: view.place.catalog, dataset: view.place.dataset! });
+---
+{view.lostVersion && <div class="wrap notice"><Caution><p><b>The version in your link is not listed here.</b> It may have been withdrawn. <a href={here}>See the version this catalog offers</a></p></Caution></div>}
+{view.otherCopy && !view.lostVersion && <div class="wrap notice"><Caution><p><b>The catalog has changed since this link was made.</b> You are seeing the newest copy, so details may differ from what the sender saw.</p></Caution></div>}

@@ -1,18 +1,25 @@
 """Exact input locks and atomic writes."""
 
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
 from hashlib import sha256
 from importlib.metadata import version
 import os
 from pathlib import Path
+from typing import Any, TYPE_CHECKING
 import re
 import stat
 import sys
 import tempfile
 
-from .documents import DocumentError, ResourceLimit, json_dumps, parse_json, read_json, resolve_path, schema_registry, validate_document
+from .documents import CodedError, DocumentError, ResourceLimit, json_dumps, parse_json, read_json, resolve_path, schema_registry, validate_document
 from .distribution import distribution_identity
 from .interfaces import json_equal
 from .results import VERSION, ReportBuilder, diagnostic
+
+if TYPE_CHECKING:
+    from .inventory import ProjectInventory
 
 STANDARDS = {
     "ddk": "0.1",
@@ -25,7 +32,7 @@ STANDARDS = {
 }
 
 
-def tool_identities():
+def tool_identities() -> dict[str, Any]:
     resolver = Path(__file__).with_name("definitions.py")
     tools = {
         "ddk": distribution_identity(),
@@ -49,7 +56,8 @@ def _selected_tools(supplied):
     for name, identity in (supplied or {}).items():
         if name == "ddk":
             if not isinstance(identity, dict) or any(observed[name].get(key) != value for key, value in identity.items()):
-                raise ValueError("Supplied DDK identity conflicts with the loaded installation's local records.")
+                raise CodedError("LOCK-TOOL-IDENTITY-CONFLICT",
+                                 "Supplied DDK identity conflicts with the loaded installation's local records.")
         else:
             observed[name] = identity
     return observed
@@ -61,10 +69,18 @@ def _missing_development_identity(identity):
     return []
 
 
-def build_lock(inventory, *, tools=None, native_inputs=(), reuse_records=(), extra_files=(), catalog_options=None):
+def build_lock(
+    inventory: ProjectInventory,
+    *,
+    tools: dict[str, Any] | None = None,
+    native_inputs: Iterable[dict[str, Any]] = (),
+    reuse_records: Iterable[dict[str, Any]] = (),
+    extra_files: Iterable[dict[str, Any]] = (),
+    catalog_options: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Build a lock from admitted bytes and caller-supplied native records."""
     if inventory.root is None:
-        raise ValueError("A lock requires a valid root project.")
+        raise CodedError("LOCK-PROJECT-INVALID", "A lock requires a valid root project.")
     identity = inventory.root.value["id"]
     files = [entry.record() for entry in inventory.files]
     files.extend({"path": f"@ddk/{path}", "role": "schema", "sha256": digest}
@@ -74,7 +90,7 @@ def build_lock(inventory, *, tools=None, native_inputs=(), reuse_records=(), ext
     for entry in files:
         existing = keyed.setdefault(_key(entry), entry)
         if existing != entry:
-            raise ValueError(f"Conflicting digests for lock input {entry['path']!r}.")
+            raise CodedError("LOCK-DIGEST-CONFLICT", f"Conflicting digests for lock input {entry['path']!r}.")
     lock = {
         "specVersion": "0.1", "kind": "lock",
         "id": f"urn:ddk:lock:{identity.encode().hex()}",
@@ -91,12 +107,21 @@ def build_lock(inventory, *, tools=None, native_inputs=(), reuse_records=(), ext
     if catalog_options is not None:
         lock["catalogOptions"] = catalog_options
     if issues := validate_document(lock, "lock"):
-        raise ValueError(f"Invalid lock at {issues[0].pointer or '/'}: {issues[0].message}")
+        raise CodedError("LOCK-INVALID", f"Invalid lock at {issues[0].pointer or '/'}: {issues[0].message}")
     return lock
 
 
-def verify_lock(inventory, lock, *, locked=True, tools=None, native_inputs=(), reuse_records=(),
-                extra_files=(), catalog_options=None):
+def verify_lock(
+    inventory: ProjectInventory,
+    lock: Path | dict[str, Any] | str | None,
+    *,
+    locked: bool = True,
+    tools: dict[str, Any] | None = None,
+    native_inputs: Iterable[dict[str, Any]] = (),
+    reuse_records: Iterable[dict[str, Any]] = (),
+    extra_files: Iterable[dict[str, Any]] = (),
+    catalog_options: dict[str, Any] | None = None,
+) -> bool:
     report = inventory.report
     if lock is None and not locked:
         return False
@@ -163,7 +188,7 @@ def verify_lock(inventory, lock, *, locked=True, tools=None, native_inputs=(), r
     return not details
 
 
-def evidence_sha256(path, *, max_bytes=1 << 30):
+def evidence_sha256(path: Path | str, *, max_bytes: int = 1 << 30) -> str:
     """Hash a retained local artifact without copying or opening a stream device."""
     digest = sha256()
     descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
@@ -182,8 +207,16 @@ def evidence_sha256(path, *, max_bytes=1 << 30):
     return digest.hexdigest()
 
 
-def verify_execution_inputs(receipt_path, *, current_inputs=None, expected_tool=None, permitted_roots=(),
-                            current_native_reads=None, expected_semantics=None, max_file_bytes=1 << 30):
+def verify_execution_inputs(
+    receipt_path: Path | str,
+    *,
+    current_inputs: list[dict[str, Any]] | None = None,
+    expected_tool: dict[str, Any] | None = None,
+    permitted_roots: Iterable[Path | str] = (),
+    current_native_reads: Any = None,
+    expected_semantics: Any = None,
+    max_file_bytes: int = 1 << 30,
+) -> dict[str, Any]:
     """Revalidate captured local input bytes before a caller reuses executed evidence."""
     group = "runtime.inputs"
     report = ReportBuilder("urn:ddk:execution-inputs", (group,))
@@ -259,13 +292,15 @@ def verify_execution_inputs(receipt_path, *, current_inputs=None, expected_tool=
     return report.build()
 
 
-def write_json_atomic(path, value):
+def write_json_atomic(path: Path | str, value: Any, *, for_editing: bool = False) -> None:
+    """Replace a file in one step. ``for_editing`` keeps the given order and puts each part on its own line."""
     path = Path(path)
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as stream:
             temporary = Path(stream.name)
-            stream.write((json_dumps(value) + "\n").encode("utf-8"))
+            text = json_dumps(value, sort_keys=False, indent=2) if for_editing else json_dumps(value)
+            stream.write((text + "\n").encode("utf-8"))
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
@@ -274,7 +309,15 @@ def write_json_atomic(path, value):
             temporary.unlink(missing_ok=True)
 
 
-def lock_project(path, output=None, *, permitted_roots=(), limits=None, required_groups=(), adapter_manifests=()):
+def lock_project(
+    path: Path | str,
+    output: Path | str | None = None,
+    *,
+    permitted_roots: Iterable[Path | str] = (),
+    limits: Mapping[str, int] | None = None,
+    required_groups: Iterable[str] = (),
+    adapter_manifests: Iterable[Path | str] = (),
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Check before producing a lock and preserve existing output on failure."""
     from .core import check_inventory, load_project
 
@@ -293,7 +336,7 @@ def lock_project(path, output=None, *, permitted_roots=(), limits=None, required
         if output is not None:
             destination = Path(output).resolve()
             if destination in inventory.documents:
-                raise ValueError("Lock output would replace an admitted input.")
+                raise CodedError("LOCK-OUTPUT-CONFLICT", "Lock output would replace an admitted input.")
             write_json_atomic(output, lock)
     except (OSError, ValueError, ResourceLimit) as exc:
         inventory.report.error(diagnostic("LOCK-WRITE-FAILED", f"Could not produce the lock: {exc}", path=output or path))
@@ -301,41 +344,50 @@ def lock_project(path, output=None, *, permitted_roots=(), limits=None, required
     return result, lock
 
 
-def verify_remote_release_lock_pin(lock_bytes, release_manifest, *, expected_lock_sha256=None):
+def verify_remote_release_lock_pin(
+    lock_bytes: bytes,
+    release_manifest: dict[str, Any],
+    *,
+    expected_lock_sha256: str | None = None,
+) -> dict[str, Any]:
     """Verify downloaded catalog.lock.json bytes against schema, manifest, and companion pins."""
     try:
         from blake3 import blake3
     except ImportError as exc:
-        raise ValueError("Remote release lock verification requires the native-metadata extra (blake3)") from exc
+        raise CodedError("EXEC-NATIVE-UNAVAILABLE",
+                         "Remote release lock verification requires the native-metadata extra (blake3)") from exc
     if not isinstance(lock_bytes, (bytes, bytearray, memoryview)):
-        raise ValueError("Remote catalog lock must be supplied as raw bytes")
+        raise CodedError("LOCK-REMOTE-MISMATCH", "Remote catalog lock must be supplied as raw bytes")
     raw = bytes(lock_bytes)
     lock_sha = sha256(raw).hexdigest()
     lock_b3 = blake3(raw).hexdigest()
     if expected_lock_sha256 is not None and lock_sha != expected_lock_sha256:
-        raise ValueError("Downloaded catalog.lock.json differs from expected SHA-256")
+        raise CodedError("LOCK-REMOTE-MISMATCH", "Downloaded catalog.lock.json differs from expected SHA-256")
     doc = parse_json(raw)
     if validate_document(doc, "lock"):
-        raise ValueError("Downloaded catalog.lock.json failed DDK lock schema validation")
+        raise CodedError("LOCK-REMOTE-MISMATCH", "Downloaded catalog.lock.json failed DDK lock schema validation")
     if not isinstance(release_manifest, dict):
-        raise ValueError("Remote release manifest must be a JSON object")
+        raise CodedError("LOCK-REMOTE-MISMATCH", "Remote release manifest must be a JSON object")
     artifacts = release_manifest.get("catalog_artifacts")
     if not isinstance(artifacts, list):
-        raise ValueError("Remote release manifest missing catalog_artifacts list")
+        raise CodedError("LOCK-REMOTE-MISMATCH", "Remote release manifest missing catalog_artifacts list")
     by_name = {}
     for item in artifacts:
         if not isinstance(item, dict) or not isinstance(item.get("name"), str):
-            raise ValueError("Remote release manifest contains invalid catalog artifact entry")
+            raise CodedError("LOCK-REMOTE-MISMATCH",
+                             "Remote release manifest contains invalid catalog artifact entry")
         if item["name"] in by_name:
-            raise ValueError("Remote release manifest contains duplicate catalog artifact name")
+            raise CodedError("LOCK-REMOTE-MISMATCH",
+                             "Remote release manifest contains duplicate catalog artifact name")
         by_name[item["name"]] = item
     for required in ("catalog.ddk.json", "catalog.lock.json", "catalog.report.json"):
         if required not in by_name:
-            raise ValueError(f"Remote release manifest missing required artifact {required}")
+            raise CodedError("LOCK-REMOTE-MISMATCH", f"Remote release manifest missing required artifact {required}")
     lock_pin = by_name["catalog.lock.json"]
     if (lock_pin.get("sha256") != lock_sha or lock_pin.get("blake3") != lock_b3
             or lock_pin.get("size") != len(raw)):
-        raise ValueError("Downloaded catalog.lock.json disagrees with release manifest digest pin")
+        raise CodedError("LOCK-REMOTE-MISMATCH",
+                         "Downloaded catalog.lock.json disagrees with release manifest digest pin")
     output_set = doc.get("extensions", {}).get("urn:ddk:catalog:output-set")
     if isinstance(output_set, list):
         pinned_set = {row["path"]: row["sha256"] for row in output_set
@@ -343,12 +395,14 @@ def verify_remote_release_lock_pin(lock_bytes, release_manifest, *, expected_loc
                       and isinstance(row.get("sha256"), str)}
         for name, expected_sha in pinned_set.items():
             if name not in by_name or by_name[name].get("sha256") != expected_sha:
-                raise ValueError(f"Remote release artifact {name} disagrees with catalog.lock.json pin")
+                raise CodedError("LOCK-REMOTE-MISMATCH",
+                                 f"Remote release artifact {name} disagrees with catalog.lock.json pin")
     lock_snapshots = doc.get("icebergSnapshots")
     if isinstance(lock_snapshots, list) and lock_snapshots:
         manifest_snaps = release_manifest.get("iceberg_snapshots")
         if not isinstance(manifest_snaps, list):
-            raise ValueError("Remote release manifest omits iceberg_snapshots pinned in catalog.lock.json")
+            raise CodedError("LOCK-REMOTE-MISMATCH",
+                             "Remote release manifest omits iceberg_snapshots pinned in catalog.lock.json")
         manifest_by_loc = {
             item.get("metadata_location"): item
             for item in manifest_snaps
@@ -358,14 +412,16 @@ def verify_remote_release_lock_pin(lock_bytes, release_manifest, *, expected_loc
             loc = pinned.get("metadataLocation")
             actual = manifest_by_loc.get(loc)
             if actual is None:
-                raise ValueError(f"Remote release manifest missing pinned Iceberg metadata {loc!r}")
+                raise CodedError("LOCK-REMOTE-MISMATCH",
+                                 f"Remote release manifest missing pinned Iceberg metadata {loc!r}")
             if (
                 actual.get("metadata_sha256") != pinned.get("metadataSha256")
                 or actual.get("snapshot_id") != pinned.get("snapshotId")
                 or actual.get("schema_id") != pinned.get("schemaId")
                 or actual.get("manifest_list") != pinned.get("manifestList")
             ):
-                raise ValueError(f"Remote release manifest Iceberg snapshot {loc!r} disagrees with catalog.lock.json")
+                raise CodedError("LOCK-REMOTE-MISMATCH",
+                                 f"Remote release manifest Iceberg snapshot {loc!r} disagrees with catalog.lock.json")
     return {
         "lock": doc,
         "lock_sha256": lock_sha,

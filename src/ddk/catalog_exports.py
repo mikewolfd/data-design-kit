@@ -1,7 +1,10 @@
 """DCAT 3 and pinned OpenLineage mappings for the assembled catalog."""
 
+from __future__ import annotations
+
 from collections import defaultdict
 from datetime import date, datetime
+from typing import Any, TYPE_CHECKING
 import re
 from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -9,6 +12,10 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from .catalog_access import CatalogError
 from .catalog_metadata import stable_id
 from .documents import json_dumps, schema_registry, validate_document
+
+if TYPE_CHECKING:
+    from rdflib import Graph
+    from .catalog_metadata import LocalMetadata
 
 ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 ISO_DATETIME = re.compile(r"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})$")
@@ -46,7 +53,10 @@ def _ref(identifier):
     return {"@id": identifier}
 
 
-def current_versions(catalog, version_datasets):
+def current_versions(
+    catalog: dict[str, Any],
+    version_datasets: dict[str, str],
+) -> dict[str, tuple[str, dict[str, Any]]]:
     """{dataset: (version, selection)} for the requested current selection; empty when none is requested."""
     selector = catalog.get("currentSelection")
     result = {}
@@ -77,7 +87,7 @@ def _require_rdflib(purpose: str):
     return rdflib
 
 
-def dcat_document(catalog):
+def dcat_document(catalog: dict[str, Any]) -> dict[str, Any]:
     """The DCAT 3 document, checked by an independent JSON-LD reader."""
     rdflib = _require_rdflib("DCAT validation (independent JSON-LD reader)")
     document = dcat_graph(catalog)
@@ -86,7 +96,7 @@ def dcat_document(catalog):
     return document
 
 
-def dcat_resolves(parsed, catalog):
+def dcat_resolves(parsed: Graph, catalog: dict[str, Any]) -> bool:
     """Whether a parsed graph holds the catalog and exactly its logical datasets."""
     rdflib = _require_rdflib("DCAT graph resolution")
     RDF, URIRef = rdflib.RDF, rdflib.URIRef
@@ -97,7 +107,7 @@ def dcat_resolves(parsed, catalog):
             == {URIRef(item["id"]) for item in catalog["datasets"]})
 
 
-def dcat_graph(catalog):
+def dcat_graph(catalog: dict[str, Any]) -> dict[str, Any]:
     """The DCAT 3 JSON-LD document before validation; the graph export extends it and validates the whole."""
     datasets = {item["alias"]: item for item in catalog["datasets"]}
     version_datasets = {item["id"]: datasets[item["dataset"]]["id"] for item in catalog["versions"]}
@@ -302,7 +312,10 @@ def _validate_event(event):
         raise CatalogError("CATALOG-LINEAGE-SCHEMA", issues[0].message, issues[0].pointer)
 
 
-def lineage_documents(catalog, metadata):
+def lineage_documents(
+    catalog: dict[str, Any],
+    metadata: LocalMetadata | None,
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], set[str]]:
     """Return mapped events, the reversible version mapping, and explicit mapping limits."""
     _, schemas, _ = schema_registry()
     event_schema = schemas["openlineage"]["$id"]

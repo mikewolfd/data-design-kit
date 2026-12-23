@@ -1,14 +1,20 @@
 """Map admitted owner records to exact catalog observations without opening data files."""
 
+from __future__ import annotations
+
 from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
+from typing import Any, TYPE_CHECKING
 import re
 
 from .catalog_access import CatalogError
 from .documents import FORMAT_CHECKER, json_dumps, resolve_path
 from .docspec_file_inputs import DIRECTORY_SCHEME, parquet_directory_members
 from .quality import dataset_rules
+
+if TYPE_CHECKING:
+    from .documents import Document
 
 SECTIONS = ("versions", "sources", "representations", "releases", "selections", "runs", "checks")
 AUXILIARY = ("productionObservations", "lineage", "qualification", "publications", "executions", "managedExecutions", "quality", "staging")
@@ -22,11 +28,11 @@ LOCAL_ADAPTER = {"id": "ddk.metadata.local", "version": "0.2.0"}
 EXAMPLE_ADAPTER = {"id": "ddk.metadata.example", "version": "0.1.0"}
 
 
-def stable_id(kind, *parts):
+def stable_id(kind: str, *parts: Any) -> str:
     return f"urn:ddk:{kind}:{sha256(json_dumps(parts).encode()).hexdigest()}"
 
 
-def check_report(check):
+def check_report(check: dict[str, Any]) -> dict[str, Any] | None:
     """The retained native report behind a passed or failed check, or None. Executed evidence needs one."""
     record = check.get("record", {})
     if check["status"] in {"passed", "failed"} and record.get("sha256"):
@@ -35,7 +41,7 @@ def check_report(check):
     return None
 
 
-def owner_record(document):
+def owner_record(document: Document) -> dict[str, Any]:
     return {"uri": document.path.as_uri(), "sha256": document.sha256}
 
 
@@ -139,7 +145,7 @@ class LocalMetadata:
         self.operational_errors = []
         self.illustrative = False
 
-    def read_owner(self, origin, path, expected=None):
+    def read_owner(self, origin: Document, path: str, expected: str | None = None) -> Document:
         if not isinstance(path, str):
             raise CatalogError("CATALOG-METADATA-SHAPE", "Expected a local owner-record path.")
         roots = (*self.inventory.permitted_roots, self.document.path.parent)
@@ -150,13 +156,13 @@ class LocalMetadata:
         self.records[target] = document
         return document
 
-    def read_pinned_owner(self, origin, reference, context):
+    def read_pinned_owner(self, origin: Document, reference: dict[str, Any], context: str) -> Document:
         reference = _need(reference, {"path", "sha256"}, context)
         if not _digest(reference["sha256"]):
             raise CatalogError("CATALOG-OWNER-DIGEST", f"The {context} needs an exact SHA-256 digest.")
         return self.read_owner(origin, reference["path"], reference["sha256"])
 
-    def read(self):
+    def read(self) -> LocalMetadata:
         raw = _need(self.document.value, set(), "local metadata")
         unexpected = raw.keys() - {*SECTIONS, *AUXILIARY, "illustrative"}
         if unexpected:
@@ -338,11 +344,16 @@ class LocalMetadata:
                 raise CatalogError("CATALOG-JOB-SPEC-MISMATCH",
                                    "Observed DocSpec job_spec_sha256 differs from the declared JobSpec SHA-256.",
                                    step="jobs")
-        allowed_keys = {"id", "scratch", "inputs", "steps", "outputs", "queries"}
+        allowed_keys = {"id", "scratch", "functions", "inputs", "steps", "outputs", "queries"}
         extra_keys = (set(request) | set(spec)) - allowed_keys
         if any(request.get(key) != spec.get(key) for key in extra_keys):
             raise CatalogError("CATALOG-NATIVE-RECEIPT",
                                "The pinned job request modifies non-binding JobSpec fields.", step="jobs")
+        # Function folders may move, like inputs; their pins may not change.
+        if [row.get("sha256") for row in request.get("functions", ())] != [
+                row.get("sha256") for row in spec.get("functions", ())]:
+            raise CatalogError("CATALOG-NATIVE-RECEIPT",
+                               "The pinned job request functions differ from the declared job production.", step="jobs")
         req_inputs = request.get("inputs", ())
         spec_inputs = spec.get("inputs", ())
         if (not isinstance(req_inputs, list) or len(req_inputs) != len(spec_inputs)
@@ -370,7 +381,8 @@ class LocalMetadata:
                                        "A Substrait job step requires a matching pinned entry in stepPlans.",
                                        step="jobs")
                 self._verify_substrait_step_plan(receipt_doc, result, req_row, spec_row, step_plans[req_row["name"]])
-            elif (req_row.get("sql") != spec_row["sql"] or req_row.get("parameters") != spec_row.get("parameters")
+            elif (req_row.get("sql") != spec_row.get("sql") or req_row.get("function") != spec_row.get("function")
+                  or req_row.get("parameters") != spec_row.get("parameters")
                   or bool(req_row.get("materialize", False)) != bool(spec_row.get("materialize", False))):
                 raise CatalogError("CATALOG-NATIVE-RECEIPT",
                                    "The pinned job request steps differ in order, SQL, parameters, or materialization from the job production.",
@@ -397,6 +409,29 @@ class LocalMetadata:
         if len(req_queries) != len(request.get("queries", ())) or req_queries != spec_queries:
             raise CatalogError("CATALOG-NATIVE-RECEIPT",
                                "The pinned job request queries differ from the declared job production.", step="jobs")
+
+    def _run_functions(self, spec, result):
+        """The catalog functions a run used, as DocSpec observed them, checked against the job's calls and pins."""
+        used = result.get("functions", [])
+        if not isinstance(used, list):
+            raise CatalogError("CATALOG-NATIVE-RECEIPT", "The native job functions must be a list.", step="jobs")
+        steps_of = {}
+        for row in used:
+            _need(row, {"name", "version", "kind", "sha256", "repeatable"}, "DocSpec function observation")
+            if row["name"] in steps_of:
+                raise CatalogError("CATALOG-NATIVE-RECEIPT", "The native job repeats a function identity.", step="jobs")
+            steps_of[row["name"]] = set(row.get("steps", ()))
+        completed = {row.get("name") for row in result.get("steps", ()) if isinstance(row, dict)}
+        for step in spec.get("steps", ()):
+            if "function" in step and step["name"] in completed and step["name"] not in steps_of.get(step["function"]["name"], ()):
+                raise CatalogError("CATALOG-NATIVE-RECEIPT",
+                                   f"The native job does not record which function version ran step {step['name']!r}.", step="jobs")
+        pins = [row.get("sha256") for row in spec.get("functions", ())]
+        if used and (not pins or (None not in pins and not {row["sha256"] for row in used} <= set(pins))):
+            raise CatalogError("CATALOG-NATIVE-RECEIPT",
+                               "The native job used function code that the job does not declare.", step="jobs")
+        keep = ("name", "version", "kind", "sha256", "repeatable", "steps", "outputs", "queries")
+        return {"functions": [{key: deepcopy(row[key]) for key in keep if key in row} for row in used]} if used else {}
 
     def _run_job_quality_queries(self, alias, native_queries, output_versions_by_alias, tool, record):
         from .odcs_sql_counters import evaluate_job_quality_queries
@@ -433,13 +468,15 @@ class LocalMetadata:
             raise CatalogError("CATALOG-JOB-SPEC-MISMATCH",
                                "Observed DocSpec job_spec_sha256 differs from the declared JobSpec SHA-256.",
                                step="jobs")
+        # A function step has no SQL of its own; the run's functions record what it ran.
+        function_steps = {row["name"] for row in spec.get("steps", ()) if "function" in row}
         obs_steps = [
             (row.get("name"), row.get("sql_sha256"), bool(row.get("materialize", False)))
-            for row in raw.get("steps", ()) if isinstance(row, dict)
+            for row in raw.get("steps", ()) if isinstance(row, dict) and row.get("name") not in function_steps
         ]
         exp_steps = [
             (row["name"], sha256(row["sql"].encode("utf-8")).hexdigest(), bool(row.get("materialize", False)))
-            for row in spec.get("steps", ())
+            for row in spec.get("steps", ()) if row["name"] not in function_steps
         ]
         if obs_steps != exp_steps:
             raise CatalogError("CATALOG-JOB-SPEC-MISMATCH",
@@ -521,13 +558,14 @@ class LocalMetadata:
             "inputs": sorted(set(observed_inputs)),
             "outputs": sorted(set(outputs)),
             "inputCoverage": {"status": coverage_status, "scope": "Consumption within the native bounded job."},
+            **self._run_functions(spec, raw),
         }
         self.observations["runs"].append(run)
         self.bound_inputs[run["id"]] = bound_inputs
         self.limits.add("The local DocSpec receipt supplies a terminal observation without a native START event.")
         self._run_job_quality_queries(alias, raw.get("queries", ()), output_versions_by_alias, tool, record)
 
-    def execution(self, entry):
+    def execution(self, entry: dict[str, Any]) -> None:
         _need(entry, {"path", "production"}, "execution mapping")
         alias = entry["production"]
         if not isinstance(alias, str):
@@ -663,6 +701,8 @@ class LocalMetadata:
                "reference": reference, "outcome": outcome, "observedAt": observed_at, "record": record,
                "inputs": sorted(set(observed_run_inputs)), "outputs": sorted(set(outputs)),
                "inputCoverage": {"status": input_coverage_status, "scope": "Consumption within the native bounded job."}}
+        if alias in self.job_specs and isinstance(receipt["result"], dict):
+            run.update(self._run_functions(request, receipt["result"]))
         if outcome in {"succeeded", "failed"}:
             run["endedAt"] = observed_at
         self.observations["runs"].append(run)
@@ -680,7 +720,7 @@ class LocalMetadata:
             previous.append(tool)
         return tool
 
-    def staging(self, entry):
+    def staging(self, entry: dict[str, Any]) -> None:
         _need(entry, {"path", "dataset"}, "dlt staging mapping")
         document = self.read_owner(self.document, entry["path"], entry.get("sha256"))
         receipt = _need(document.value, {"sourceFiles", "files", "loadIds", "request", "tool", "nativeReport"},
@@ -794,7 +834,7 @@ class LocalMetadata:
         if declared != expected:
             raise CatalogError("CATALOG-STAGING-LOAD", "Staged paths, load IDs, or sizes disagree with native dlt job metrics.")
 
-    def quality(self, entry):
+    def quality(self, entry: dict[str, Any]) -> None:
         _need(entry, {"path", "dataset", "scope"}, "quality mapping")
         document = self.read_owner(self.document, entry["path"], entry.get("sha256"))
         receipt = _need(document.value, {"evaluator", "target", "request", "rules", "requiredCheckIds", "checks", "nativeReport", "status"},
@@ -947,7 +987,7 @@ class LocalMetadata:
                                status="unknown")
         return versions[0]["id"]
 
-    def publication(self, entry):
+    def publication(self, entry: dict[str, Any]) -> None:
         _need(entry, {"id", "authority", "purpose", "observedAt", "members"}, "publisher selection")
         record = owner_record(self.document)
         members = _need(entry["members"], set(), "release membership")

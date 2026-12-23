@@ -1,13 +1,19 @@
 """Deterministic ODCS 3.x -> DocSpec SQL zero-counter and join-metrics compiler (Decision 3A / S3a)."""
 
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Mapping
 from decimal import Decimal
 from hashlib import sha256
 import math
 import re
-from typing import Any, Literal
+from typing import Any, Literal, TYPE_CHECKING
 
 from .catalog_access import CatalogError
 from .documents import json_dumps
+
+if TYPE_CHECKING:
+    from .inventory import Artifact, ProjectInventory
 
 _SUPPORTED_SQL_DIALECTS = frozenset({"datafusion", "duckdb"})
 _TS_OFFSET_RE = re.compile(
@@ -24,7 +30,7 @@ def _validate_dialect(dialect: Any) -> Literal["datafusion", "duckdb"]:
     return dialect  # type: ignore[return-value]
 
 
-def quote_sql_ident(name):
+def quote_sql_ident(name: str) -> str:
     """Quote a SQL identifier using standard double-quote escaping."""
     return '"' + str(name).replace('"', '""') + '"'
 
@@ -41,7 +47,12 @@ def _format_decimal_literal(value: Decimal) -> str:
     return str(norm)
 
 
-def format_sql_literal(value, logical_type=None, *, dialect: Literal["datafusion", "duckdb"] = "datafusion"):
+def format_sql_literal(
+    value: Any,
+    logical_type: str | None = None,
+    *,
+    dialect: Literal["datafusion", "duckdb"] = "datafusion",
+) -> str:
     """Format a scalar Python value as a deterministic SQL literal."""
     dialect = _validate_dialect(dialect)
     if isinstance(value, bool):
@@ -116,13 +127,13 @@ def _is_number(value):
 
 
 def compile_odcs_quality_counters(
-    schema_obj,
-    table_name,
+    schema_obj: dict[str, Any],
+    table_name: str,
     *,
-    query_name=None,
-    table_schema="outputs",
+    query_name: str | None = None,
+    table_schema: str = "outputs",
     dialect: Literal["datafusion", "duckdb"] = "datafusion",
-):
+) -> dict[str, Any]:
     """Lower standard ODCS 3.x quality rules on an object/properties into SQL zero-counters.
 
     Every uniqueness check lowers to a spill-capable ``GROUP BY ... HAVING COUNT(*) > 1`` subquery
@@ -604,12 +615,12 @@ def compile_odcs_quality_counters(
 
 
 def compile_relationship_join_metrics_queries(
-    catalog,
+    catalog: dict[str, Any],
     *,
-    table_schema="outputs",
-    dataset_tables=None,
+    table_schema: str = "outputs",
+    dataset_tables: Mapping[str, str] | None = None,
     dialect: Literal["datafusion", "duckdb"] = "datafusion",
-):
+) -> dict[str, Any]:
     """Compile SQL join-metrics queries for declared dataset-to-dataset relationships.
 
     In ``"datafusion"`` dialect (default), places deduplicated target keys on the LEFT side of a
@@ -816,16 +827,16 @@ def _expected_query_sql(selected_rules, table_name, *, table_schema="outputs"):
 
 def evaluate_job_quality_queries(
     *,
-    job_artifact,
-    job_spec,
-    native_queries,
-    output_versions_by_alias,
-    datasets,
-    inventory,
-    evaluator,
-    record,
-    stable_id_fn,
-):
+    job_artifact: Artifact,
+    job_spec: dict[str, Any],
+    native_queries: Iterable[dict[str, Any]],
+    output_versions_by_alias: dict[str, Any],
+    datasets: dict[str, Any],
+    inventory: ProjectInventory,
+    evaluator: dict[str, Any],
+    record: dict[str, Any],
+    stable_id_fn: Callable[..., str],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Bind DocSpec JobResult ``queries`` to ODCS S3a zero-counter checks and qualification obligations."""
     declared_bindings = job_artifact.value.get("qualityQueries") or {}
     if not declared_bindings:

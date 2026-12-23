@@ -5,14 +5,18 @@ records. DocSpec remains the authority for execution, protection and acceptance.
 An unkeyed digest establishes record identity, not an independent attestation.
 """
 
+from __future__ import annotations
+
 import base64
 import binascii
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
+from typing import Any
 import re
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -49,11 +53,11 @@ ACCEPTANCE_FIELDS = ("profile", "dataset", "operation", "request_digest", "candi
                      "policy_sha256", "expected_epoch", "expected_selection", "evaluator", "semantics", "reports")
 _HEX = re.compile(r"[0-9a-f]{64}")
 _ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
-_ACTIVE_WITNESS_READER = ContextVar("_ACTIVE_WITNESS_READER", default=None)
+_ACTIVE_WITNESS_READER: ContextVar[Callable[..., Any] | None] = ContextVar("_ACTIVE_WITNESS_READER", default=None)
 
 
 @contextmanager
-def active_witness_reader(reader):
+def active_witness_reader(reader: Callable[..., Any] | None) -> Iterator[None]:
     """Bind a native witness reader callback for externalized witness resolution."""
     token = _ACTIVE_WITNESS_READER.set(reader)
     try:
@@ -165,7 +169,7 @@ def _artifact(envelope, context, *, reference=None, witness_reader=None):
     return _json(raw, context), raw, actual_reference
 
 
-def verify_object_reference(value):
+def verify_object_reference(value: Any) -> dict[str, Any]:
     """Validate a native ObjectRef without opening its path."""
     _object(value, ("owner", "path", "digest", "bytes"), "native object reference")
     _require(set(value) == {"owner", "path", "digest", "bytes"}
@@ -175,7 +179,7 @@ def verify_object_reference(value):
     return deepcopy(value)
 
 
-def verify_job_candidate(value):
+def verify_job_candidate(value: Any) -> dict[str, Any]:
     """Validate the distinct whole-job candidate, never a source VersionRef."""
     _object(value, ("scheme", "scheme_version", "dataset", "operation", "manifest"), "whole-job candidate")
     _require(set(value) == {"scheme", "scheme_version", "dataset", "operation", "manifest"}
@@ -224,7 +228,7 @@ def _outputs(rows):
                  and all(_integer(row[key]) for key in ("size", "rows", "footer_bytes")), "Invalid completed output identity.")
 
 
-def verify_completed_outputs(rows):
+def verify_completed_outputs(rows: list[Any]) -> list[Any]:
     """Validate known sealed output descriptors, without asserting job completion."""
     _outputs(rows)
     return freeze_json(deepcopy(rows))
@@ -253,11 +257,11 @@ class VerifiedJobEvidence:
     accepted: dict | None
 
     @property
-    def view_names(self):
+    def view_names(self) -> dict[str, tuple[str, ...]]:
         return {section: tuple(row["name"] for row in self.manifest[section]) for section in VIEW_SECTIONS}
 
 
-def producer_model_bindings(proof, *, prerequisite_inputs):
+def producer_model_bindings(proof: VerifiedJobEvidence, *, prerequisite_inputs: Sequence[str]) -> dict[str, Any]:
     """Compose model inputs from an already verified, accepted producer proof.
 
     Return independent ``inputs``, ``schemas`` and native ``request`` values.
@@ -296,7 +300,12 @@ def producer_model_bindings(proof, *, prerequisite_inputs):
     })
 
 
-def verify_completed_job(result, *, require_accepted=False, witness_reader=None):
+def verify_completed_job(
+    result: dict[str, Any],
+    *,
+    require_accepted: bool = False,
+    witness_reader: Callable[..., Any] | None = None,
+) -> VerifiedJobEvidence:
     """Check retained exact completion bytes and any attached native acceptance.
 
     The caller supplies an explicitly pinned native receipt. No caller JobSpec,
@@ -378,7 +387,11 @@ def verify_completed_job(result, *, require_accepted=False, witness_reader=None)
                                freeze_json(deepcopy(accepted)))
 
 
-def verify_admitted_request(result, *, witness_reader=None):
+def verify_admitted_request(
+    result: dict[str, Any],
+    *,
+    witness_reader: Callable[..., Any] | None = None,
+) -> dict[str, Any]:
     """Verify and decode original prepare metadata without reopening artifacts."""
     _object(result, ("dataset", "operation", "admitted_request"), "native original request observation")
     request, _raw, reference = _artifact(result["admitted_request"], "original admitted prepare request",
@@ -843,7 +856,12 @@ def _verify_counter_row(accepted, native, schema_bytes):
                  "Native acceptance lacks an exact passed zero-integer outcome.")
 
 
-def interpret_output_schema(schema_bytes, declaration, *, profile=None):
+def interpret_output_schema(
+    schema_bytes: bytes,
+    declaration: dict[str, Any],
+    *,
+    profile: str | None = None,
+) -> SchemaInterpretation:
     """Compare retained Arrow metadata to resolved ODCS; never inspect rows.
 
     This version closes field sets recursively, supports explicit primitive
@@ -926,6 +944,8 @@ def interpret_output_schema(schema_bytes, declaration, *, profile=None):
         elif match := re.fullmatch(r"timestamp<(second|millisecond|microsecond|nanosecond),([^<>]+)>", spelling):
             units = {"second": "s", "millisecond": "ms", "microsecond": "us", "nanosecond": "ns"}
             matches = pa.types.is_timestamp(actual) and actual.unit == units[match[1]] and actual.tz == match[2]
+        elif match := re.fullmatch(r"decimal\((\d+),(\d+)\)", text):
+            matches = pa.types.is_decimal(actual) and (actual.precision, actual.scale) == (int(match[1]), int(match[2]))
         elif text == "timestamp":
             note("unknown", "Timestamp interpretation requires explicit native unit and timezone semantics.")
             return
@@ -994,7 +1014,14 @@ def interpret_output_schema(schema_bytes, declaration, *, profile=None):
     return SchemaInterpretation(status, tuple(dict.fromkeys(reason for _status, reason in findings)), tuple(mappings), tuple(obligations))
 
 
-def native_export_uniqueness(evidence, original_job, output, paths, interpretation, tool):
+def native_export_uniqueness(
+    evidence: VerifiedJobEvidence,
+    original_job: dict[str, Any] | None,
+    output: str,
+    paths: list[list[Any]],
+    interpretation: SchemaInterpretation,
+    tool: dict[str, Any],
+) -> dict[str, Any] | None:
     """Interpret profile-1 export's complete visible sort tuple, never a subset."""
     runtime = evidence.manifest["runtime"]
     if (original_job is None or interpretation.status != "passed" or evidence.manifest["profile"] != COMPLETION_PROFILE

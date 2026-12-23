@@ -160,7 +160,7 @@
 
 **Reason.** SpicyRegs can consolidate repeated schema and relationship declarations. Congressional-tech already generates metadata from a maintained release registry. Both need exact identities, scoped keys, and separately observable access and confidence. A shared checker and generated catalog allow each project to preserve these semantics and replace duplicate authoring.
 
-**Consequence.** Build the independent local reference workflow through the catalog, standards exporters, and exact-output reader. Prove a separately managed candidate through DocSpec's native quality gate. Keep pilot replacement and maintenance-removal demonstrations in [deferred adoption notes](pilot-adoption-notes.md). The first product release includes the required standards and tested execution profiles in [DDK-VERSION-003](specification.md#DDK-VERSION-003).
+**Consequence.** Build the independent local reference workflow through the catalog, standards exporters, and exact-output reader. Prove a separately managed candidate through DocSpec's native quality gate. Keep pilot replacement and maintenance-removal demonstrations in [deferred adoption notes](archive/early-build-plans.md#deferred-pilot-adoption-notes). The first product release includes the required standards and tested execution profiles in [DDK-VERSION-003](specification.md#DDK-VERSION-003).
 
 ## ADR-015 — Keep DDK to the evidence-bound catalog
 
@@ -220,7 +220,7 @@
 
 **Decided November 14, 2026: Phase 2 greenfield release-surface cutover (`ddk-aw0v`).**
 - **Specification & profile cutover:** [DDK-VERSION-003](specification.md#DDK-VERSION-003) and [DDK-CONF-005](specification.md#DDK-CONF-005) are reconciled on the ratified 10-profile first-release set (`core`, `impact`, `catalog`, `catalog.dcat`, `catalog.graph`, `catalog.rml`, `lineage.openlineage`, `odcs-cli`, `plan.docspec-sql`, `execute.docspec-job`; 15 active profiles total). Saved Substrait compilation/execution and runtime guards qualify directly through `plan.docspec-sql` and `execute.docspec-job` with pinned `stepPlans` binding (`CATALOG-NATIVE-RECEIPT`).
-- **Command, schema, and conformance archival:** Dropped CLI subcommands (`build`, `test`, `lock`, `files`, `stage`, `quality`) return invalid usage (exit `64`, `CLI-USAGE`), leaving `check`, `impact`, `catalog`, and `managed`. Five retired schemas (`component`, `design`, `bundle`, `bindings`, `fixture`), superseded examples, 22 retired requirements, 27 retired conformance cases (including all 4 previously unexercised cases), and `urn:ddk:adapter:local-intake` are archived under `conformance/archive/` without rewriting historical release artifacts (`implementation/work-packages.json` qualification records, `docs/local-release*.md`, `docs/verification.md`). Active conformance runs with zero skips (`0` unexercised active rows).
+- **Command, schema, and conformance archival:** Dropped CLI subcommands (`build`, `test`, `lock`, `files`, `stage`, `quality`) return invalid usage (exit `64`, `CLI-USAGE`), leaving `check`, `impact`, `catalog`, and `managed`. Five retired schemas (`component`, `design`, `bundle`, `bindings`, `fixture`), superseded examples, 22 retired requirements, 27 retired conformance cases (including all 4 previously unexercised cases), and `urn:ddk:adapter:local-intake` are archived under `conformance/archive/` without rewriting historical release artifacts (`implementation/work-packages.json` qualification records, `docs/archive/local-releases.md`, `docs/verification.md`). Active conformance runs with zero skips (`0` unexercised active rows).
 
 **Requirement links:** [DDK-CONF-005](specification.md#DDK-CONF-005), [DDK-CATALOG-005](specification.md#DDK-CATALOG-005), [DDK-CATALOG-007](specification.md#DDK-CATALOG-007), [DDK-CATALOG-011](specification.md#DDK-CATALOG-011), [DDK-CATALOG-012](specification.md#DDK-CATALOG-012), [DDK-LOCK-001](specification.md#DDK-LOCK-001), [DDK-VERSION-003](specification.md#DDK-VERSION-003).
 
@@ -230,9 +230,9 @@
 
 **Problem.** External data lakes (such as SpicyRegs with hundreds of thousands of public docket/comment records in remote HTTP/S3 stores) need to be cataloged, observed, and queried alongside active local data without downloading whole remote datasets, without duplicating storage, and without compromising the cryptographic evidence-bound catalog guarantees of ADR-015.
 
-**Decision.** Amend ADR-015 to support `role: "external-observed"` registration and the `ddk managed observe` command:
+**Decision.** Amend ADR-015 to support registration of observed external tables and the `ddk managed observe` command:
 1. **Managed Observe Workflow (`ddk managed observe`):** A thin CLI command delegating physical inspection to DocSpec's native inspection engine (`docspec inspect-external`). It inspects remote Parquet footers and schemas using HTTP Range requests without downloading row groups, capturing schema, `footerSha256`, `statSig`/`ETag`, partition bounds, and column contracts.
-2. **External-Observed Bridge Role:** Register datasets under `role: "external-observed"` verified by `(statSig / ETag, footerSha256)` via DocSpec's ObjectStore. External observed datasets bypass the 256 MiB full-file SHA-256 requirement (`DEFAULT_VERIFY_DIGEST_MAX_BYTES`) and local file sandbox checks, while remaining strictly read-only.
+2. **Observed external tables:** Register them with an ordinary dataset `role`, which says what the data is for, and record how rows are read as source mode `live_external`. The observation report still labels its own descriptor `external-observed`. That label is not a dataset role, and the project schema refuses it (amended December 23, 2026). The tables are verified by `(statSig / ETag, footerSha256)` via DocSpec's ObjectStore. External observed datasets bypass the 256 MiB full-file SHA-256 requirement (`DEFAULT_VERIFY_DIGEST_MAX_BYTES`) and local file sandbox checks, while remaining strictly read-only.
 3. **Upstream Mutation Guarding:** Remote reads enforce HTTP `If-Match: <etag>`. An upstream modification returns HTTP 412, which maps to a typed bridge refusal `upstream_mutated` to prevent torn reads and stale observations.
 4. **Dynamic Shard-Scoped Disjoint Union:** Overlay execution against external-observed tables partitions shards into `local_active`, `remote_disjoint`, and `remote_overlap` (`local_active ∪ remote_disjoint ∪ (remote_overlap \ local_keys)`). Remote disjoint shards execute with zero remote key-column reads, column aliasing bridges local/remote schema drift, and local tombstones deterministically filter deleted records.
 5. **SereneDB Tiered Indexing Contract:** Contract declarations emit native Parquet `PageIndex` metadata as the default Stage 1 fast path and valid SereneDB indexing declarations (`USING inverted (...) INCLUDE (...)`) matching `spicyengine` conventions without importing Tantivy or external routing sidecars.
@@ -242,3 +242,24 @@
 **Consequence.** External lakes can be registered into DDK catalogs with zero raw data copy and zero full-table transfer. Stale catalog entries fail safely on `upstream_mutated` (HTTP 412). ADR-015 remains fully intact; DDK generates catalog definitions and metadata while DocSpec handles query execution and physical inspection.
 
 **Requirement links:** [DDK-CATALOG-005](specification.md#DDK-CATALOG-005), [DDK-CATALOG-012](specification.md#DDK-CATALOG-012), [DDK-ADAPTER-011](specification.md#DDK-ADAPTER-011), [DDK-SAFE-003](specification.md#DDK-SAFE-003).
+
+## ADR-017 — Record catalog functions; let DocSpec run them
+
+**Status:** accepted December 23, 2026; amends ADR-015.
+
+**Problem.** Some transformations do not fit in SQL: code that already exists in Python, a Rust program, a source that must be fetched. Others are SQL, but the same expression repeats across steps and jobs. ADR-015 allows only SQL files as job steps, so this work runs outside the job and DDK cannot say which code made a table.
+
+**Decision.** DocSpec has a catalog of functions, and DDK records which ones a run used.
+
+1. **One entry format.** A function is a folder with a `function.json`: name, version, typed columns, tests, and either a program (any language) or SQL. Each one can be written and tested alone with `docspec test-functions`.
+2. **Two uses.** A table function is a job step. A scalar function is called inside SQL. SQL functions become part of the calling query.
+3. **DocSpec owns execution.** It copies the listed files, fingerprints the copy, runs that copy, and checks the returned columns.
+4. **DDK owns the record.** A job production shows its function steps. A run shows each function's name, version and fingerprint ([DDK-CATALOG-012](specification.md#DDK-CATALOG-012)). DDK never runs a function, so `catalog.jobs` plans jobs that declare functions instead of running them.
+
+**Alternatives:** keep SQL only; add pandas or another DataFrame library to DocSpec; let DDK run Python itself.
+
+**Reason.** A program boundary that passes Parquet and Arrow accepts pandas, Polars, Rust or a scraper without tying DocSpec to one of them. Keeping execution in DocSpec leaves ADR-015's ownership line where it was.
+
+**Consequence.** Function programs run with the permissions of the person who runs the job. They are not sandboxed, and `repeatable` is the author's statement. Retained managed jobs refuse functions until their inputs can be sealed with the job.
+
+**Requirement links:** [DDK-CATALOG-012](specification.md#DDK-CATALOG-012), [DDK-CONF-005](specification.md#DDK-CONF-005).

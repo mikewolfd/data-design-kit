@@ -6,18 +6,19 @@ and executor directly, with a narrow version pin; it does not implement rules.
 """
 
 from collections import defaultdict
+from collections.abc import Mapping
 from contextlib import nullcontext
 from copy import deepcopy
 from hashlib import sha256
 from importlib import metadata
-import json
 import math
 from pathlib import Path
+from typing import Any
 import re
 import stat
 import tempfile
 
-from ddk.documents import REPOSITORY, ODCS_SCHEMA, json_dumps
+from ddk.documents import CodedError, ODCS_SCHEMA, REPOSITORY, ResourceLimit, json_dumps, parse_json
 from ddk.quality import QualityOperationalError, QualityResources
 from .native import file_sha256, write_json
 from .docspec_stream import ExactVersionStream, NativeStreamError, StreamLimits
@@ -57,8 +58,8 @@ def _distribution_metadata(name: str) -> dict:
         raw_direct = None
     if raw_direct:
         try:
-            direct = json.loads(raw_direct)
-        except ValueError:
+            direct = parse_json(raw_direct.encode("utf-8"))
+        except (ValueError, ResourceLimit):
             direct = None
         if isinstance(direct, dict):
             url = direct.get("url")
@@ -105,7 +106,7 @@ def _rules(request, folder, maximum=None):
 
     document = deepcopy(request["document"])
     if len(document.get("schema", [])) != 1:
-        raise ValueError("Select exactly one effective ODCS dataset per quality request")
+        raise CodedError("QUALITY-REQUEST-INVALID", "Select exactly one effective ODCS dataset per quality request")
     document["servers"] = [{"server": "ddk-exact-view", "type": "duckdb", "database": ":memory:"}]
     # ODCS primary-key declarations delegate the flat DDK identity constraint to
     # the maintained engine. The original definition remains in sourceDefinitions.
@@ -117,18 +118,19 @@ def _rules(request, folder, maximum=None):
                 for index, name in enumerate(identity):
                     matches = [p for p in dataset["properties"] if p["name"] == name]
                     if len(matches) != 1:
-                        raise ValueError("Identity field is missing or ambiguous")
+                        raise CodedError("QUALITY-REQUEST-INVALID", "Identity field is missing or ambiguous")
                     matches[0]["primaryKey"] = True
                     matches[0]["primaryKeyPosition"] = index + 1
     model = OpenDataContractStandard.model_validate(document)
     server = model.servers[0]
     parameters = request.get("parameters", {})
     if not isinstance(parameters, dict) or any(not isinstance(v, str) for v in parameters.values()):
-        raise ValueError("Quality parameters must be an explicit map of string values; environment fallback is disabled")
+        raise CodedError("QUALITY-REQUEST-INVALID",
+                         "Quality parameters must be an explicit map of string values; environment fallback is disabled")
     specs = create_checks(model, server, variables=parameters)
     native_ids = [spec.key for spec in specs]
     if len(native_ids) != len(set(native_ids)):
-        raise ValueError("Duplicate native check IDs in the resolved rule set")
+        raise CodedError("QUALITY-REQUEST-INVALID", "Duplicate native check IDs in the resolved rule set")
     properties = document["schema"][0].get("properties", [])
     required = [*native_ids, "ddk:exact-field-names", "ddk:quality-execution-complete"]
     mapping = []
@@ -191,7 +193,7 @@ def _lint_status(result):
     return {"warning": "unknown", "skipped": "not_run"}.get(result, result)
 
 
-def lint(request, folder):
+def lint(request: Mapping[str, Any], folder: Path) -> dict[str, Any]:
     from datacontract.data_contract import DataContract
     schema_path = REPOSITORY / ODCS_SCHEMA
     schema = {"path": str(schema_path), "sha256": file_sha256(schema_path)}
@@ -199,7 +201,7 @@ def lint(request, folder):
     if "documents" in request:
         documents = request["documents"]
         if not isinstance(documents, list):
-            raise ValueError("Batched odcs-lint requires a list of dataset documents")
+            raise CodedError("QUALITY-REQUEST-INVALID", "Batched odcs-lint requires a list of dataset documents")
         keyed = bool(documents) and all(
             isinstance(item, dict) and "alias" in item and "document" in item for item in documents
         )
@@ -209,12 +211,13 @@ def lint(request, folder):
             if keyed:
                 alias = item["alias"]
                 if not isinstance(alias, str) or not alias or alias in seen:
-                    raise ValueError("Batched odcs-lint requires distinct non-empty dataset aliases")
+                    raise CodedError("QUALITY-REQUEST-INVALID",
+                                     "Batched odcs-lint requires distinct non-empty dataset aliases")
                 seen.add(alias)
                 doc = item["document"]
             else:
                 if not isinstance(item, dict):
-                    raise ValueError("Batched odcs-lint requires ODCS document objects")
+                    raise CodedError("QUALITY-REQUEST-INVALID", "Batched odcs-lint requires ODCS document objects")
                 doc = item
             run = DataContract(data_contract_str=json_dumps(doc),
                                schema_location=str(schema_path), inline_references=False).lint()
@@ -243,11 +246,11 @@ def lint(request, folder):
             "schema": schema, "evaluator": evaluator, "native": native}
 
 
-def versions(request, folder):
+def versions(request: Mapping[str, Any], folder: Path) -> dict[str, Any]:
     from datacontract.data_contract import DataContract
     perspective = request["perspective"]
     if perspective not in ("consumer", "producer"):
-        raise ValueError("Version comparison requires a producer or consumer perspective")
+        raise CodedError("QUALITY-REQUEST-INVALID", "Version comparison requires a producer or consumer perspective")
     kwargs = {"schema_location": str(REPOSITORY / ODCS_SCHEMA), "inline_references": False}
     before = DataContract(data_contract_str=json_dumps(request["base"]), **kwargs)
     after = DataContract(data_contract_str=json_dumps(request["candidate"]), **kwargs)
@@ -412,7 +415,7 @@ def _bind(connection, target, name, folder, resources):
     if target["kind"] == "files":
         members = target["files"]
         if not members or len({str(Path(item["path"]).resolve()) for item in members}) != len(members):
-            raise ValueError("Bind a nonempty, distinct exact Parquet file list")
+            raise CodedError("QUALITY-REQUEST-INVALID", "Bind a nonempty, distinct exact Parquet file list")
         total = 0
         for item in members:
             path = Path(item["path"]).resolve(strict=True)
@@ -420,20 +423,20 @@ def _bind(connection, target, name, folder, resources):
             if resources.maxInputBytes is not None and total > resources.maxInputBytes:
                 raise QualityOperationalError("QUALITY-INPUT-LIMIT", "Quality input exceeds its separate input-byte allocation")
             if file_sha256(path) != item["sha256"]:
-                raise ValueError("Quality target digest mismatch")
+                raise CodedError("QUALITY-INPUT-CHANGED", "Quality target digest mismatch")
         # Parameter binding retains literal paths and performs no declaration casts.
         connection.from_parquet([str(Path(item["path"]).resolve()) for item in members],
                                 union_by_name=False).create_view(name)
         return None
     if target["kind"] != "native":
-        raise ValueError("Unknown quality target kind")
+        raise CodedError("QUALITY-REQUEST-INVALID", "Unknown quality target kind")
     import pyarrow as pa
     from .docspec import DocSpecAdapter, native_version
     selected = target["read"]
     adapter = DocSpecAdapter(selected["executable"], selected["limits"], timeout=selected.get("timeout", 60),
                             evidence_dir=folder / "docspec-read")
     if adapter.tool["distributionSha256"] != selected["executableSha256"]:
-        raise ValueError("Selected DocSpec executable differs from its admitted digest")
+        raise CodedError("QUALITY-REQUEST-INVALID", "Selected DocSpec executable differs from its admitted digest")
     limits = StreamLimits(max_read_bytes=resources.maxEncodedReadBytes, max_message_bytes=resources.maxEncodedMessageBytes,
                           max_metadata_bytes=resources.maxMetadataBytes, max_batch_bytes=resources.maxDecodedBatchBytes,
                           max_stderr_bytes=resources.maxStderrBytes, max_input_bytes=resources.maxInputBytes,
@@ -456,7 +459,7 @@ def _bind(connection, target, name, folder, resources):
         with pa.RecordBatchReader.from_batches(stream.schema, batches()) as reader:
             ingress = "__ddk_quality_ingress"
             if name == ingress:
-                raise ValueError("Quality model uses the reserved ingress name")
+                raise CodedError("QUALITY-REQUEST-INVALID", "Quality model uses the reserved ingress name")
             connection.register(ingress, reader)
             failure = None
             try:
@@ -494,7 +497,7 @@ def _fixture_readback(connection, name, request, target, folder, resources):
     from datetime import date, datetime
     maximum = request.get("maxRows", 10_000)
     if type(maximum) is not int or not 0 < maximum <= 10_000:
-        raise ValueError("Fixture readback limit must be between 1 and 10000 rows")
+        raise CodedError("QUALITY-REQUEST-INVALID", "Fixture readback limit must be between 1 and 10000 rows")
     actual, decoded = [], 0
     relation = connection.sql(f"SELECT * FROM {_quoted(name)} LIMIT {maximum + 1}")
     with relation.to_arrow_reader(batch_size=1) as reader:
@@ -519,7 +522,13 @@ def _fixture_readback(connection, name, request, target, folder, resources):
     return result
 
 
-def evaluate(request, folder, *, plan_only=False, scratch=None):
+def evaluate(
+    request: Mapping[str, Any],
+    folder: Path,
+    *,
+    plan_only: bool = False,
+    scratch: Path | str | None = None,
+) -> dict[str, Any]:
     import duckdb
     import ibis
     from datacontract.data_contract import DataContract

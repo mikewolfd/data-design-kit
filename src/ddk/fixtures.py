@@ -1,8 +1,12 @@
 """Independent expected-row comparison; it never computes business expectations."""
 
 from collections import Counter
+from collections.abc import Sequence
 from decimal import Decimal
 from math import isfinite
+from typing import Any
+
+from .documents import CodedError
 
 
 def _number(value):
@@ -17,7 +21,7 @@ def _key(value):
     if _number(value):
         number = Decimal(str(value))
         if not number.is_finite():
-            raise ValueError("Fixture numbers must be finite")
+            raise CodedError("DATA-FIXTURE-INVALID", "Fixture numbers must be finite")
         return ("number", number)
     return (type(value).__name__, value)
 
@@ -35,14 +39,20 @@ def _close(expected, actual, absolute, relative):
     return type(expected) is type(actual) and expected == actual
 
 
-def compare_rows(expected, actual, comparison=None, *, max_rows=10_000):
+def compare_rows(
+    expected: Sequence[dict[str, Any]],
+    actual: Sequence[dict[str, Any]],
+    comparison: dict[str, Any] | None = None,
+    *,
+    max_rows: int = 10_000,
+) -> dict[str, Any]:
     settings = {"rows": "unordered-multiset", "absoluteTolerance": 0,
                 "relativeTolerance": 0, **(comparison or {})}
     absolute, relative = (Decimal(str(settings[key])) for key in ("absoluteTolerance", "relativeTolerance"))
     if not absolute.is_finite() or not relative.is_finite() or min(absolute, relative) < 0:
-        raise ValueError("Fixture tolerances must be finite and nonnegative")
+        raise CodedError("DATA-FIXTURE-INVALID", "Fixture tolerances must be finite and nonnegative")
     if settings["rows"] not in ("unordered-multiset", "ordered"):
-        raise ValueError("Unknown fixture comparison")
+        raise CodedError("DATA-FIXTURE-INVALID", "Unknown fixture comparison")
     if max(len(expected), len(actual)) > max_rows:
         return {"status": "unknown", "reason": "Fixture row budget exceeded"}
     if len(expected) != len(actual):

@@ -1,0 +1,8 @@
+---
+import Page from '../layouts/Page.astro';
+import { SearchScreen } from '../components/SearchScreen';
+import { links, places, rowSearch } from '../data/screens';
+---
+<Page title="Find data" here="find" says="Search page of a public data catalog. Type a subject and read which datasets match, what one row of each holds, and which publishers were searched.">
+  <div class="wrap last searching" style="padding-top:24px"><SearchScreen client:load places={places()} start="roll call votes" links={links} rows={rowSearch} /></div>
+</Page>

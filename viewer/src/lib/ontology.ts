@@ -3,7 +3,7 @@ import { whenClauses } from '../domain/row-actions';
 import { matchesCatalogPin } from './catalog-pin';
 import type { CatalogImport, CatalogSnapshot, FieldPath, FieldStep } from '../domain/types';
 import { pathLabel, titleOf } from './display';
-import { datasetLayer, normalizeDatasetRef, type LayerId } from './dataset-layer';
+import { datasetLayer, type LayerId } from './dataset-layer';
 
 export type CrossStackConceptOccurrence = {
   catalogId: string;
@@ -85,7 +85,7 @@ export type CrossStackOntology = {
   sliced?: boolean;
 };
 
-type OntologyDataset = { id: string; alias: string; title: string; layer: LayerId };
+type OntologyDataset = { id: string; alias: string; title: string; layer?: LayerId };
 
 export type OntologySnapshotInput = Pick<CatalogSnapshot, 'id' | 'catalogId' | 'title' | 'audience' | 'identity' | 'federation'> & {
   catalog: Pick<CatalogSnapshot['catalog'], 'id' | 'audience' | 'concepts' | 'imports'> & {
@@ -93,36 +93,6 @@ export type OntologySnapshotInput = Pick<CatalogSnapshot, 'id' | 'catalogId' | '
   };
   disclosedPaths?: Record<string, unknown>;
 };
-
-function downstreamDatasets(snap: CatalogSnapshot, charge: (value: unknown) => void, check: () => void) {
-  const aliases = new Map(snap.catalog.datasets.map((dataset) => [dataset.alias, dataset]));
-  const ids = new Map(snap.catalog.datasets.map((dataset) => [dataset.id, dataset]));
-  const downstream = new Set<string>();
-  for (const recipe of snap.catalog.recipes ?? []) {
-    charge(recipe);
-    for (const input of Object.values(recipe.inputs)) {
-      check();
-      if (typeof input !== 'string' || !recipe.resultDataset) continue;
-      for (const dataset of [aliases.get(normalizeDatasetRef(input)), ids.get(input)]) {
-        if (dataset && recipe.resultDataset !== dataset.alias && recipe.resultDataset !== dataset.id) {
-          downstream.add(dataset.id);
-        }
-      }
-    }
-  }
-  for (const production of snap.catalog.productions ?? []) {
-    charge(production);
-    const outputs = new Set(production.outputs);
-    for (const input of production.inputs) {
-      check();
-      const dataset = aliases.get(input);
-      if (dataset && outputs.size > Number(outputs.has(dataset.alias)) + Number(outputs.has(dataset.id))) {
-        downstream.add(dataset.id);
-      }
-    }
-  }
-  return downstream;
-}
 
 export function projectSnapshotForOntology(
   snap: CatalogSnapshot, charge: (value: unknown) => void = () => {}, check: () => void = () => {},
@@ -141,7 +111,6 @@ export function projectSnapshotForOntology(
     if (Array.isArray(pathsForDataset)) for (const path of pathsForDataset) charge(path);
   }
   for (const dataset of snap.catalog.datasets) charge(dataset);
-  const downstream = downstreamDatasets(snap, charge, check);
   return {
     id: snap.id,
     catalogId: snap.catalogId,
@@ -160,7 +129,7 @@ export function projectSnapshotForOntology(
         id: dataset.id,
         alias: dataset.alias,
         title: titleOf(dataset),
-        layer: datasetLayer(snap, dataset, downstream.has(dataset.id), check),
+        layer: datasetLayer(dataset),
         };
       }),
     },
@@ -357,7 +326,7 @@ export function buildCrossStackOntology(
             ...(resolvedDs ? { datasetTitle: resolvedDs.title } : {}),
             fieldPath,
             path: structuredPath,
-            ...(resolvedDs ? { layer: resolvedDs.layer } : {}),
+            ...(resolvedDs?.layer ? { layer: resolvedDs.layer } : {}),
             resolved: occResolved,
             ...(lockSha ? { lockSha256: lockSha } : {}),
             ...(catSha ? { catalogSha256: catSha } : {}),
@@ -595,25 +564,3 @@ export function filterCrossStackOntology(
   };
 }
 
-export function otherStackOccurrencesForConcept(
-  ontology: CrossStackOntology,
-  conceptUri: string,
-  currentCatalogId: string,
-): CrossStackConceptOccurrence[] {
-  const canonicalId = ontology.catalogs.find((entry) => entry.id === currentCatalogId)?.catalogId ?? currentCatalogId;
-  const matched = ontology.concepts.filter(
-    (c) => c.concept === conceptUri || c.exactMatch.includes(conceptUri),
-  );
-  const out: CrossStackConceptOccurrence[] = [];
-  const seen = new Set<string>();
-  for (const concept of matched) {
-    for (const occ of concept.occurrences) {
-      if (occ.canonicalCatalogId === canonicalId) continue;
-      const key = occurrenceKey(occ);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push(occ);
-    }
-  }
-  return out;
-}

@@ -1886,6 +1886,15 @@ def test_url_override_collisions_triple_slash_and_key_prefix_validation(tmp_path
     assert http_calls == []
 
 
+def test_preflight_refuses_a_duplicate_key(tmp_path: Path) -> None:
+    fx = _build_minimal_catalog(tmp_path)
+    project = fx["odcs_dir"] / "project.ddk.json"
+    project.write_text(project.read_text(encoding="utf-8").replace("{", '{"id": "first", "id": "second", ', 1), encoding="utf-8")
+    with pytest.raises(CatalogError, match="Duplicate JSON object member") as refused:
+        preflight_local_catalog(fx["data_dir"], fx["odcs_dir"])
+    assert refused.value.code == "CATALOG-PREFLIGHT"
+
+
 def test_preflight_symlink_escape_corrupt_parquet_and_bad_odps_products(tmp_path: Path) -> None:
     # 1. Symlink escape out of data_dir rejected pre-HTTP.
     fx1 = _build_minimal_catalog(tmp_path / "sym")

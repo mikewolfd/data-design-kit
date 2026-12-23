@@ -1,17 +1,19 @@
 """Build a public, static federation from independently locked DDK catalogs."""
 
+from collections.abc import Iterable, Mapping
 from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
+from typing import Any
 from urllib.parse import unquote, urljoin, urlsplit
 
 from .catalog_access import CatalogError
 from .catalog_delivery import load_catalog_artifacts
 from .catalog_graph import child_iri
 from .catalog_query import defined_column_kind, disclosed_dataset_columns
-from .documents import json_dumps
+from .documents import CodedError, json_dumps
 from .federation_derive import derive_cross_catalog_joins
 from .federation_ontology import build_ontology_slices
 from .publication import _validate_external_http_url
@@ -19,7 +21,7 @@ from .publication import _validate_external_http_url
 
 def _require(condition, message):
     if not condition:
-        raise ValueError(message)
+        raise CodedError("CATALOG-FEDERATION", message)
 
 
 def _https(url):
@@ -334,7 +336,7 @@ def _query(graph, steps, seed, label, *, tables=None, bind_key=False, non_blank_
                        *joins, "WHERE " + " AND ".join(where), "GROUP BY ALL ORDER BY ALL LIMIT 25;"])
 
 
-def traversal_sql(graph, path, *, start, end):
+def traversal_sql(graph: dict[str, Any], path: Iterable[Mapping[str, Any]], *, start: str, end: str) -> str:
     """Render two DuckDB queries from a verified graph and ordered {id, direction} hops."""
     lookup = {e["id"]: e for e in graph["edges"]}
     steps = []
@@ -516,7 +518,13 @@ def _canonical_profile(base, profile, specs):
     return canonical
 
 
-def build_federation(profile, peers, *, derivation_candidate_sha256=None, extra_exclude_derived=None):
+def build_federation(
+    profile: dict[str, Any],
+    peers: dict[str, Any],
+    *,
+    derivation_candidate_sha256: str | None = None,
+    extra_exclude_derived: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Return the exact relative keys and bytes to stage. No data reads or network access."""
     try:
         return _build(
@@ -526,7 +534,7 @@ def build_federation(profile, peers, *, derivation_candidate_sha256=None, extra_
             extra_exclude_derived=extra_exclude_derived,
         )
     except (KeyError, TypeError, AttributeError) as exc:
-        raise ValueError(f"Invalid federation profile or catalog: {exc}") from exc
+        raise CodedError("CATALOG-FEDERATION", f"Invalid federation profile or catalog: {exc}") from exc
 
 
 def _catalog_index(specs, peers):
@@ -627,7 +635,7 @@ def _build(profile, peers, *, derivation_candidate_sha256=None, extra_exclude_de
     return files
 
 
-def write_federation(files, output):
+def write_federation(files: dict[str, Any], output: Path | str) -> None:
     root = Path(output)
     _require(not root.exists(), "Choose a new federation output directory")
     root.parent.mkdir(parents=True, exist_ok=True)

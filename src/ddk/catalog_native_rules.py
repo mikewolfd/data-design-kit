@@ -4,19 +4,26 @@ Profiles are supplied by composition, never discovered from metadata. Their
 source pins identify code; independent qualification remains a release duty.
 """
 
+from __future__ import annotations
+
 import base64
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol, TYPE_CHECKING
 
 from .catalog_access import CatalogError
 from .catalog_semantics import admit_profile
 from .docspec_job_evidence import JobEvidenceError, _decode, _digest, _json, _named, _object
 from .documents import DEFAULT_LIMITS, freeze_json, json_dumps, read_json
+
+if TYPE_CHECKING:
+    from .catalog import CatalogResult
+    from .documents import Document
+    from .inventory import ProjectInventory
 
 
 @dataclass(frozen=True)
@@ -53,12 +60,12 @@ class SelectedNativeRuleProfile:
     source: object
     callback: object
 
-    def record(self):
+    def record(self) -> dict[str, Any]:
         from .catalog_metadata import owner_record
 
         return {"identity": deepcopy(self.identity), **({"source": owner_record(self.source)} if self.source else {})}
 
-    def bindings(self, context, job):
+    def bindings(self, context: NativeRuleContext, job: dict[str, Any]) -> list[dict[str, Any]]:
         try:
             result = self.callback(context, freeze_json(deepcopy(job)))
         except Exception as exc:
@@ -76,7 +83,10 @@ class SelectedNativeRuleProfile:
         return records
 
 
-def select_native_rule_profile(profile, inventory=None):
+def select_native_rule_profile(
+    profile: NativeRuleProfile | SelectedNativeRuleProfile | None,
+    inventory: ProjectInventory | None = None,
+) -> SelectedNativeRuleProfile | None:
     """Apply the existing explicit-profile provenance admission, without imports."""
     if profile is None or isinstance(profile, SelectedNativeRuleProfile):
         return profile
@@ -96,7 +106,13 @@ def select_native_rule_profile(profile, inventory=None):
     return SelectedNativeRuleProfile(selected.identity, selected.source, selected.callback)
 
 
-def rule_context(production, datasets, identities, entry, schema_profiles=None):
+def rule_context(
+    production: dict[str, Any],
+    datasets: dict[str, Any],
+    identities: Iterable[dict[str, Any]],
+    entry: dict[str, Any],
+    schema_profiles: dict[str, Any] | None = None,
+) -> NativeRuleContext:
     return NativeRuleContext(freeze_json(deepcopy(production)), freeze_json(deepcopy(datasets)),
                              tuple(freeze_json(deepcopy(row)) for row in identities),
                              freeze_json(deepcopy(entry["inputs"])), freeze_json(deepcopy(entry["outputs"])),
@@ -176,8 +192,16 @@ def _original_job(witness, *, expected_sha256=None, expected_size=None):
         raise CatalogError(exc.code, str(exc), status=exc.status) from exc
 
 
-def native_rule_artifact(catalog_result, original_job_bytes, *, native_rule_profile,
-                         production, inputs, outputs, out_of_catalog):
+def native_rule_artifact(
+    catalog_result: CatalogResult,
+    original_job_bytes: bytes,
+    *,
+    native_rule_profile: NativeRuleProfile,
+    production: str,
+    inputs: dict[str, Any],
+    outputs: dict[str, Any],
+    out_of_catalog: dict[str, Any],
+) -> dict[str, Any]:
     """Generate metadata bindings with the explicit deterministic application owner."""
     from .catalog_managed_jobs import managed_job_definition
 
@@ -200,7 +224,15 @@ def native_rule_artifact(catalog_result, original_job_bytes, *, native_rule_prof
     return {"profile": selected.record(), "definition": definition, "job": job, "bindings": bindings}
 
 
-def verify_native_rule_artifact(value, *, definition, context, profile, expected_sha256=None, expected_size=None):
+def verify_native_rule_artifact(
+    value: dict[str, Any],
+    *,
+    definition: str,
+    context: NativeRuleContext,
+    profile: SelectedNativeRuleProfile | None,
+    expected_sha256: str | None = None,
+    expected_size: int | None = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Reproduce saved bindings from exact definitions and original SQL metadata."""
     if profile is None:
         raise CatalogError("CATALOG-NATIVE-RULE-PROFILE", "Native facet bindings require an explicitly selected generator.", status="unknown")
@@ -215,7 +247,7 @@ def verify_native_rule_artifact(value, *, definition, context, profile, expected
     return job, records
 
 
-def read_native_rule_pin(reference):
+def read_native_rule_pin(reference: dict[str, Any]) -> Document:
     if not isinstance(reference, dict) or set(reference) != {"path", "sha256"} or not _digest(reference["sha256"]):
         raise CatalogError("CATALOG-NATIVE-RULE-SCOPE", "Native rules need a pinned metadata artifact.")
     document = read_json(reference["path"])

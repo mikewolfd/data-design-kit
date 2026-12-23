@@ -68,6 +68,7 @@
         "cardinality": "one_to_many",
         "scope": "version_pair",
         "resolution": "unresolved_allowed",
+        "unresolvedReason": "design_optional",
         "nulls": "skip",
         "meaning": "Readings reported under a resolved station code."
       }

@@ -1,0 +1,15 @@
+---
+import Page from '../layouts/Page.astro';
+import { ColumnChooser } from '../components/ColumnChooser';
+import { openWith } from '../data/opening';
+import { find } from '../data/catalogs';
+const data = find('hard-cases/covid19');
+const columns = data.columns.map(({ name, type }) => ({ name, type }));
+---
+<Page title="A table with 700 columns" says="Table page of a public data catalog for a dataset with 700 columns. Start with a few, find more by name and add or remove them.">
+  <div class="wrap last" style="padding-top:clamp(16px,2vw,32px)">
+    <p><a href="dataset-wide.html">{data.title}</a></p>
+    <h1 class="long" style="margin:8px 0 32px">Choose from {columns.length} columns</h1>
+    <ColumnChooser client:load columns={columns} start={openWith(columns, [], 12)} />
+  </div>
+</Page>

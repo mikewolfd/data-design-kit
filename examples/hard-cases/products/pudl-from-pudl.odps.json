@@ -1,0 +1,31 @@
+{
+  "apiVersion": "v1.1.0",
+  "kind": "DataProduct",
+  "id": "urn:example:hard-cases:product:pudl-from-pudl",
+  "version": "2025.12.1",
+  "name": "PUDL tables from The Public Utility Data Liberation (PUDL) Project",
+  "status": "active",
+  "domain": "U.S. energy",
+  "description": {
+    "purpose": "Tables for which PUDL lists exactly these sources."
+  },
+  "inputPorts": [
+    {
+      "name": "source-pudl",
+      "contractId": "urn:example:hard-cases:contract:source-pudl",
+      "version": "2025.12.1"
+    }
+  ],
+  "outputPorts": [
+    {
+      "name": "core-pudl-entity-plants-pudl",
+      "contractId": "urn:example:hard-cases:contract:core-pudl-entity-plants-pudl",
+      "version": "2025.12.1"
+    },
+    {
+      "name": "core-pudl-entity-utilities-pudl",
+      "contractId": "urn:example:hard-cases:contract:core-pudl-entity-utilities-pudl",
+      "version": "2025.12.1"
+    }
+  ]
+}

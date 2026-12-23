@@ -5,16 +5,8 @@ import type {
   FieldPath,
   ExactValue,
 } from '../domain/types';
-import { formatExactValue } from '../domain/exact';
 import { getSnapshotIndex } from './snapshot-index';
 
-export const textValue = (value: unknown): string => {
-  if (value === undefined) return 'Not recorded';
-  if (value === null) return 'null';
-  if (typeof value === 'object') return formatExactValue(value);
-  return String(value);
-};
-export const shortId = (id: string = '') => id.split(/[:/#]/).filter(Boolean).slice(-1)[0] || id;
 export const words = (s: string = '') => s.replaceAll('_', ' ').replaceAll('-', ' ');
 export const pathLabel = (path: FieldPath) =>
   path.map((p) => ('field' in p ? `[${JSON.stringify(p.field)}]` : '[each]')).join('');

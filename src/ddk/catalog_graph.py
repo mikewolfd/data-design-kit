@@ -5,10 +5,15 @@ unchanged DCAT 3 document. The YARRRML mappings let an RML engine such as Morph-
 version's rows into RDF; DDK writes the mappings and never runs them.
 """
 
+from __future__ import annotations
+
 import json
 import re
 from collections import defaultdict, namedtuple
+from collections.abc import Iterable, Iterator, Mapping
 from hashlib import sha256
+from pathlib import Path
+from typing import Any, TYPE_CHECKING
 from urllib.parse import quote, unquote, urlsplit
 
 from .catalog_access import CatalogError
@@ -18,6 +23,10 @@ from .catalog_metadata import check_report, stable_id
 from .definitions import STATUS_DEFINITIONS
 from .documents import json_dumps
 from .policies import ddk_annotations
+
+if TYPE_CHECKING:
+    from rdflib import Graph
+    from .adapters.docspec import DocSpecAdapter
 
 DETAILS = "urn:ddk:catalog:assembly"
 VOCAB = "urn:ddk:vocab:"
@@ -55,13 +64,13 @@ GLOB_CHARS = frozenset("*?[")
 SAFE_YAML_KEY = re.compile(r"^[A-Za-z0-9_./#%+-]+(?::[A-Za-z0-9_./#%+-]+)*$")
 
 
-def child_iri(base, *parts):
+def child_iri(base: str, *parts: Any) -> str:
     """An IRI under a catalog identifier: URNs extend with ':' and other IRIs with '/'."""
     separator = ":" if base.startswith("urn:") else "/"
     return separator.join([base.rstrip(":/"), *(quote(str(part), safe="") for part in parts)])
 
 
-def field_predicate(dataset_id, path):
+def field_predicate(dataset_id: str, path: Iterable[str]) -> str:
     """The predicate for a field: scoped to its dataset, so two fields never share one by accident."""
     return child_iri(dataset_id, "field", *path)
 
@@ -182,7 +191,7 @@ def _target_id(relationship, aliases, peer_catalogs=None, imports=None):
     return aliases[target["dataset"]] if "dataset" in target else target["external"]
 
 
-def graph_document(catalog):
+def graph_document(catalog: dict[str, Any]) -> tuple[dict[str, Any], Graph]:
     """DCAT 3 plus PROV-O, DQV, VoID and SKOS for the catalog's facts, read back by an independent reader.
 
     Returns the JSON-LD document and the graph the reader parsed from it, so Turtle reuses that parse. The one
@@ -214,9 +223,10 @@ def graph_document(catalog):
 
     for dataset in catalog["datasets"]:
         item = nodes.node(dataset["id"], "prov:Entity")
-        layer = dataset["alias"].strip("/").rpartition("/")[0]
+        layer = dataset.get("layer") or dataset["alias"].strip("/").rpartition("/")[0]
         nodes.add(root, "dcat:themeTaxonomy", _ref("ddkv:DatasetRole"))
-        nodes.add(item, "dcat:theme", _concept("role", dataset["role"]),
+        nodes.add(item, "dcat:theme",
+                  _concept("role", dataset["role"]) if dataset.get("role") else open_concept("role", "not stated"),
                   open_concept("status", dataset["status"]) if dataset.get("status") else None,
                   open_concept("layer", layer) if layer else None)
         if isinstance(dataset.get("description"), str):
@@ -373,7 +383,7 @@ def graph_document(catalog):
     return document, parsed
 
 
-def graph_counts(catalog):
+def graph_counts(catalog: dict[str, Any]) -> dict[str, Any]:
     """What the graph must hold, counted from the catalog itself."""
     return {"datasets": len({item["id"] for item in catalog["datasets"]}), "versions": len(catalog["versions"]),
             "relationships": len(catalog["relationships"]),
@@ -406,7 +416,7 @@ def _attribution(nodes, item, dataset, *, audience="local", unknown_origins=()):
     nodes.add(attribution, "rdfs:comment", gap[1] if gap else None)
 
 
-def candidate_links(catalog):
+def candidate_links(catalog: dict[str, Any]) -> list[tuple[str, str, str]]:
     """(carrier, keyed dataset, concept) where a dataset carries a concept that another keys its rows by.
 
     Only concepts some declared relationship already joins on count. That keeps out value types nothing joins on,
@@ -434,7 +444,7 @@ def candidate_links(catalog):
     return sorted(found)
 
 
-def cross_catalog_candidate_links(catalog):
+def cross_catalog_candidate_links(catalog: dict[str, Any]) -> list[tuple[str, str, str]]:
     """(subject_dataset_id, object_dataset_id, concept) across local and imported peer catalogs."""
     aliases = {item["alias"]: item["id"] for item in catalog.get("datasets", ())}
     peer_catalogs = _peer_catalogs(catalog)
@@ -477,7 +487,7 @@ def cross_catalog_candidate_links(catalog):
     return sorted(found)
 
 
-def graph_edges(catalog):
+def graph_edges(catalog: dict[str, Any]) -> Iterator[tuple[str, str, str]]:
     """The evidence-carrying edges the graph must contain, read straight from the catalog records."""
     aliases = {item["alias"]: item["id"] for item in catalog["datasets"]}
     peer_catalogs = _peer_catalogs(catalog)
@@ -517,7 +527,7 @@ def graph_edges(catalog):
                 yield (member_id, "dcat:previousVersion", prev_id)
 
 
-def turtle_bytes(graph):
+def turtle_bytes(graph: Graph) -> bytes:
     for prefix, namespace in GRAPH_CONTEXT.items():
         graph.bind(prefix, namespace, override=True)
     return graph.serialize(format="turtle").encode("utf-8")
@@ -824,7 +834,7 @@ def _rml_plan(catalog):
     return documents, bound, withheld_limits
 
 
-def rml_mappings(catalog):
+def rml_mappings(catalog: dict[str, Any]) -> dict[str, tuple[dict[str, Any], list[str]]]:
     """One YARRRML document per mappable dataset: {alias: (document, notes)}. Notes name what it leaves out and why.
 
     A dataset bound to an exact version maps into that version's named graph. Any other is a template: it reads
@@ -1223,7 +1233,7 @@ def _yaml(value, depth=0):
     return "\n".join(lines)
 
 
-def rml_documents(catalog):
+def rml_documents(catalog: dict[str, Any]) -> tuple[dict[str, bytes], set[str]]:
     """YAML files named rml/<alias>.yarrrml.yml, each headed by what it reads and what it leaves out, and the
     export's mapping limits."""
     datasets = {item["alias"]: item for item in catalog["datasets"]}
@@ -1421,14 +1431,14 @@ def _catalog_parquet_digests(catalog):
 
 
 def compile_graph_quads_job(
-    catalog,
+    catalog: dict[str, Any],
     *,
-    scratch_dir,
-    output_parquet_path,
-    datasets=None,
-    file_overrides=None,
-    job_id=None,
-):
+    scratch_dir: Path | str,
+    output_parquet_path: Path | str,
+    datasets: Iterable[str] | None = None,
+    file_overrides: Mapping[str, Any] | None = None,
+    job_id: str | None = None,
+) -> dict[str, Any]:
     """Compile an admitted catalog's row-level RDF graph into a pure DataFusion DocSpec JobSpec.
 
     Every referenced Parquet dataset becomes a ``JobInput``; multi-consumer intermediate tables (keyless row
@@ -2132,17 +2142,17 @@ def compile_graph_quads_job(
 
 
 def materialize_graph_quads(
-    catalog,
-    adapter,
+    catalog: dict[str, Any],
+    adapter: DocSpecAdapter,
     *,
-    work_dir,
-    output_parquet_path,
-    output_nquads_path=None,
-    datasets=None,
-    file_overrides=None,
-    input_digests=None,
-    job_id=None,
-):
+    work_dir: Path | str,
+    output_parquet_path: Path | str,
+    output_nquads_path: Path | str | None = None,
+    datasets: Iterable[str] | None = None,
+    file_overrides: Mapping[str, Any] | None = None,
+    input_digests: Mapping[str, str] | None = None,
+    job_id: str | None = None,
+) -> dict[str, Any]:
     """Materialize row-level RDF quads in DataFusion (`quads.parquet`) and optionally stream `.nq` in Rust."""
     from hashlib import file_digest
     from pathlib import Path

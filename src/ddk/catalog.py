@@ -1,16 +1,19 @@
 """Assemble a local product catalog from loaded definitions and admitted metadata."""
 
+from __future__ import annotations
+
 import importlib.util
 import json
 import os
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field as dataclass_field
 from hashlib import sha256
 from pathlib import Path
 import re
 from types import MappingProxyType
+from typing import Any, TYPE_CHECKING
 from urllib.parse import unquote, urlsplit
 
 from .catalog_access import (
@@ -30,10 +33,14 @@ from .core import check_inventory, load_project
 from .policies import ddk_annotations
 from .ports import product_ports
 from .documents import (
-    OPENLINEAGE_SCHEMA, OPENLINEAGE_VERSION_FACET, ODCS_SCHEMA, ODPS_SCHEMA, REPOSITORY,
-    DocumentError, ResourceLimit, json_dumps, resolve_path, schema_registry, validate_document,
+    CodedError, OPENLINEAGE_SCHEMA, OPENLINEAGE_VERSION_FACET, ODCS_SCHEMA, ODPS_SCHEMA, REPOSITORY,
+    DocumentError, ResourceLimit, json_dumps, parse_json, resolve_path, schema_registry, validate_document,
 )
 from .results import VERSION, diagnostic, location
+
+if TYPE_CHECKING:
+    from .adapters.docspec import DocSpecAdapter
+    from .inventory import Artifact
 
 EXPORTS = {
     "dcat": "catalog.dcat", "catalog.dcat": "catalog.dcat",
@@ -139,7 +146,7 @@ def _check_public_no_local_leak(catalog, files, policy):
         scan(data.decode("utf-8", errors="replace"), f"companion {path}")
 
 
-def edition_sort_key(edition):
+def edition_sort_key(edition: str | int | float) -> tuple[Any, ...]:
     """Deterministic, unambiguous sort key for declared dataset editions.
 
     Category 0: Numeric integers/floats (or integer strings like "2020", "2022")
@@ -155,14 +162,14 @@ def edition_sort_key(edition):
     if isinstance(edition, str):
         val = edition.strip()
         if not val:
-            raise ValueError("Empty edition string")
+            raise CodedError("CATALOG-EDITION-INVALID", "Empty edition string")
         if re.fullmatch(r"-?\d+", val):
             return (0, float(val), 0)
         m = re.fullmatch(r"(\d{4})[-/](\d{4})", val)
         if m:
             start, end = int(m.group(1)), int(m.group(2))
             if start > end:
-                raise ValueError(f"Inverted interval in edition: {val}")
+                raise CodedError("CATALOG-EDITION-INVALID", f"Inverted interval in edition: {val}")
             return (1, start, end)
         if re.fullmatch(r"\d{4}-\d{2}-\d{2}", val):
             return (2, val, 0)
@@ -252,7 +259,7 @@ class Assembly:
         self.series = {}
         self.declared_series_members = []
 
-    def bind_imports(self, peer_catalogs):
+    def bind_imports(self, peer_catalogs: Mapping[str, CatalogArtifacts | Path | str] | None) -> None:
         for _namespace, document in sorted(self.inventory.projects.items()):
             for alias, decl in sorted(document.value.get("catalog", {}).get("imports", {}).items()):
                 if alias in self.imports and self.imports[alias] != decl:
@@ -375,7 +382,7 @@ class Assembly:
             self.peers[alias] = captured
             self.check("federation", f"import/{alias}", None, path=self.import_paths[alias], required=True)
 
-    def select_relationship_profile(self, profile):
+    def select_relationship_profile(self, profile: Any | None) -> None:
         if profile is None:
             return
         self.relationship_profile = admit_profile(profile, self.inventory)
@@ -391,8 +398,19 @@ class Assembly:
             "and data qualification require separate evidence. Supplied implementation provenance does not establish its dependency closure."
         )
 
-    def check(self, step, subject, error=None, *, path=None, required=None, evidence="inferred",
-              related=(), evidence_records=(), severity=None):
+    def check(
+        self,
+        step: str,
+        subject: str,
+        error: CatalogError | None = None,
+        *,
+        path: Path | str | None = None,
+        required: bool | None = None,
+        evidence: str = "inferred",
+        related: Iterable[dict[str, Any]] = (),
+        evidence_records: Iterable[dict[str, Any]] = (),
+        severity: str | None = None,
+    ) -> None:
         definitions_requested = bool(set(self.report.required_groups) & DEFINITIONS_PROFILES)
         definitions_group = next((g for g in self.report.required_groups if g in DEFINITIONS_PROFILES), DEFINITIONS_PROFILE)
         group = {"federation": "catalog.imports", "relationships": "catalog.relationships",
@@ -419,7 +437,7 @@ class Assembly:
                                        severity=severity or ("error" if status == "failed" else "warning"))
                         ] if error is not None else [])
 
-    def project_records(self):
+    def project_records(self) -> None:
         projects = set(doc.path for doc in self.inventory.projects.values())
         implementations = set()
         for artifact in self.inventory.artifacts.values():
@@ -433,10 +451,10 @@ class Assembly:
                 role = "project" if path in projects else ("implementation" if path in implementations else "definition")
                 self.remember(owner_record(document), role)
 
-    def remember(self, record, role):
+    def remember(self, record: dict[str, Any], role: str) -> None:
         self.records[(record["uri"], role)] = {**record, "role": role}
 
-    def definitions(self):
+    def definitions(self) -> list[dict[str, Any]]:
         products = []
         for artifact, ports in product_ports(self.inventory):
             for *_, dataset in ports:
@@ -455,7 +473,7 @@ class Assembly:
         self.resolve_series()
         return products
 
-    def dataset(self, artifact):
+    def dataset(self, artifact: Artifact) -> None:
         if artifact.alias in self.datasets:
             return
         catalog_id = artifact.registration.get("catalogId")
@@ -469,7 +487,8 @@ class Assembly:
             "contractId": artifact.identity, "version": artifact.version,
             "object": artifact.selection, "source": owner_record(artifact.document),
         }}
-        for output, source, key in (("role", artifact.registration, "role"), ("origin", artifact.registration, "origin"),
+        for output, source, key in (("role", artifact.registration, "role"), ("layer", artifact.registration, "layer"),
+                                    ("origin", artifact.registration, "origin"),
                                     ("model", artifact.registration, "model"),
                                     ("title", selected, "businessName"), ("rowMeaning", selected, "dataGranularityDescription")):
             if source.get(key):
@@ -485,7 +504,7 @@ class Assembly:
         self.method_column(artifact, selected, result)
         self.admit_series(artifact, selected, result)
 
-    def admit_series(self, artifact, selected, result):
+    def admit_series(self, artifact: Artifact, selected: dict[str, Any], result: dict[str, Any]) -> None:
         """Admit declared series membership and edition metadata from maintained definition sources."""
         reg_series = artifact.registration.get("series")
         odcs_series_list = ddk_annotations(selected, "series")
@@ -538,7 +557,7 @@ class Assembly:
             "title": title,
         })
 
-    def resolve_series(self):
+    def resolve_series(self) -> None:
         """Validate, sort and index declared dataset series strictly from declared edition metadata."""
         root_catalog = self.inventory.root.value.get("catalog", {})
         if isinstance(root_catalog, dict) and "series" in root_catalog:
@@ -624,14 +643,14 @@ class Assembly:
                 series_entry["title"] = series_title
             self.series[series_id] = series_entry
 
-    def origin_evidence(self, artifact, result):
+    def origin_evidence(self, artifact: Artifact, result: dict[str, Any]) -> None:
         """DDK-CATALOG-003: `derived` lacks the rule-or-person detail, and a model needs its method record."""
         if result.get("origin") in {"derived", "model"}:
             gap = origin_gap(result)
             self.check("datasets", f"{artifact.alias}/origin", gap and CatalogError(*gap, status="unknown"),
                        path=artifact.path, required=False, evidence="declared")
 
-    def method_column(self, artifact, selected, result):
+    def method_column(self, artifact: Artifact, selected: dict[str, Any], result: dict[str, Any]) -> None:
         """A declared method column must be a top-level field whose declared values are origins or map to one."""
         names = ddk_annotations(selected, "methodColumn")
         if not names:
@@ -646,11 +665,11 @@ class Assembly:
             result["methodColumn"] = column
         self.check("datasets", f"{artifact.alias}/method-column", error, path=artifact.path, evidence="declared")
 
-    def catalog_id(self):
+    def catalog_id(self) -> str:
         root = self.inventory.root.value
         return root.get("catalog", {}).get("id", stable_id("catalog", root["id"]))
 
-    def field_definitions(self, alias):
+    def field_definitions(self, alias: str) -> dict[str, Any]:
         """Fields of one dataset that reference a registered shared definition: {path as JSON: definition alias}."""
         if alias not in self.concept_fields:
             if self.registered_definitions is None:
@@ -682,16 +701,16 @@ class Assembly:
             self.concept_fields[alias] = found
         return self.concept_fields[alias]
 
-    def concept_iri(self, definition):
+    def concept_iri(self, definition: str) -> str:
         value = self.inventory.artifacts[definition].value
         return (ddk_annotations(value, "concept") or [child_iri(self.catalog_id(), "concept", definition)])[0]
 
-    def concepts(self):
+    def concepts(self) -> list[dict[str, Any]]:
         """DDK-CATALOG-004 discovery by concept: each shared definition with the dataset fields that inherit it."""
         uses = defaultdict(list)
         for alias in sorted(self.datasets):
             for path, definition in sorted(self.field_definitions(alias).items()):
-                uses[definition].append({"dataset": alias, "path": json.loads(path)})
+                uses[definition].append({"dataset": alias, "path": parse_json(path.encode("utf-8"))})
         seen_concepts = {}
         resolved_kinds = {}
         valid_templates = {}
@@ -831,7 +850,7 @@ class Assembly:
             rows.append(row)
         return rows
 
-    def concept_policy(self, namespace):
+    def concept_policy(self, namespace: str) -> tuple[str, set[frozenset[str]]]:
         """Severity and compatible definition pairs from one project's `concept-joins` rules; warning by default.
 
         A project's rules govern the relationships it declares, so one layer's policy never tightens another's.
@@ -856,7 +875,7 @@ class Assembly:
             self.concept_rules[namespace] = (severity, compatible)
         return self.concept_rules[namespace]
 
-    def concept_join(self, row, namespace, path):
+    def concept_join(self, row: dict[str, Any], namespace: str, path: Path | str) -> None:
         """Both endpoints of an equal-value join that inherit shared definitions must inherit the same one."""
         if "dataset" not in row["target"] or row["match"] != "equal":
             return
@@ -923,12 +942,12 @@ class Assembly:
         self.check("relationships", f"{row['id']}/concepts", error, path=path, required=severity == "error",
                    evidence="declared", severity=severity)
 
-    def alias(self, reference, namespace):
+    def alias(self, reference: str, namespace: str) -> str:
         artifact = self.inventory.resolve(reference, namespace, "dataset")
         self.dataset(artifact)
         return artifact.alias
 
-    def declarations(self):
+    def declarations(self) -> None:
         for namespace, document in self.inventory.projects.items():
             configuration = document.value.get("catalog", {})
             for declaration in configuration.get("identities", ()):
@@ -970,7 +989,7 @@ class Assembly:
                     raise CatalogError("CATALOG-RECIPE-RELATIONSHIP", "The recipe does not bind both relationship endpoints.")
         self.production_definitions()
 
-    def derive_identity(self, alias, schema):
+    def derive_identity(self, alias: str, schema: dict[str, Any]) -> None:
         row_identity_paths(schema)
         has_declared_key = any(identity["kind"] == "key" for identity in self.identities[alias])
         try:
@@ -1063,7 +1082,7 @@ class Assembly:
                     f"has logicalType {actual_type!r}, expected {wanted_type!r}.",
                 )
 
-    def relationship(self, declaration, namespace, path):
+    def relationship(self, declaration: dict[str, Any], namespace: str, path: Path | str) -> None:
         row = deepcopy(declaration)
         identifier = row["id"]
         if identifier in self.relationships:
@@ -1249,7 +1268,7 @@ class Assembly:
         self.relationships[identifier] = row
         self.concept_join(row, namespace, path)
 
-    def recipe(self, declaration, namespace, path):
+    def recipe(self, declaration: dict[str, Any], namespace: str, path: Path) -> None:
         row = deepcopy(declaration)
         if row["id"] in self.queries:
             raise CatalogError("CATALOG-AUTHORITY-CONFLICT", "A recipe ID is declared more than once.")
@@ -1289,7 +1308,7 @@ class Assembly:
         row["sql"] = "queries/" + sha256(row["id"].encode()).hexdigest() + ".sql"
         self.queries[row["id"]] = (row, data)
 
-    def bind_recipes(self, docspec_adapter):
+    def bind_recipes(self, docspec_adapter: DocSpecAdapter | None) -> None:
         """Bind each recipe's SQL to its declared inputs and result through the DocSpec SQL gate."""
         if docspec_adapter is None:
             if not self.queries:
@@ -1330,6 +1349,10 @@ class Assembly:
                 "CATALOG-JOB-SPEC-MISMATCH",
                 f"DocSpec JobSpec id {spec['id']!r} differs from job artifact id {artifact.identity!r}.",
             )
+        functions = spec.get("functions", [])
+        if not isinstance(functions, list) or any(
+                not isinstance(row, dict) or not isinstance(row.get("path"), str) for row in functions):
+            raise CatalogError("CATALOG-JOB-SPEC-MISMATCH", "DocSpec JobSpec 'functions' must be a list of objects with a path.")
         for section in ("inputs", "steps", "outputs", "queries"):
             items = spec.get(section, [])
             if not isinstance(items, list) or any(not isinstance(row, dict) or not isinstance(row.get("name"), str) for row in items):
@@ -1338,8 +1361,11 @@ class Assembly:
             if len(names) != len(set(names)):
                 raise CatalogError("CATALOG-JOB-SPEC-MISMATCH", f"DocSpec JobSpec {section!r} repeats an entry name.")
         for step in spec.get("steps", ()):
-            if not isinstance(step.get("sql"), str):
-                raise CatalogError("CATALOG-JOB-SPEC-MISMATCH", f"DocSpec JobSpec step {step['name']!r} lacks a SQL string.")
+            call = step.get("function")
+            named = isinstance(call, dict) and isinstance(call.get("name"), str) and call["name"]
+            if named and "sql" in step or not named and ("function" in step or not isinstance(step.get("sql"), str)):
+                raise CatalogError("CATALOG-JOB-SPEC-MISMATCH",
+                                   f"DocSpec JobSpec step {step['name']!r} needs either a SQL string or a named function.")
         spec_inputs = {item["name"] for item in spec.get("inputs", ())}
         out_of_cat_in = set(artifact.value.get("outOfCatalogInputs", ()))
         if set(in_map) & out_of_cat_in or set(in_map) | out_of_cat_in != spec_inputs:
@@ -1360,9 +1386,13 @@ class Assembly:
                 raise CatalogError("CATALOG-JOB-STEP-MISMATCH", f"Job {artifact.alias!r} step {step_name!r} is absent from JobSpec.")
             if recipe_id not in self.queries:
                 raise CatalogError("CATALOG-JOB-STEP-MISMATCH", f"Job {artifact.alias!r} step {step_name!r} names undeclared recipe {recipe_id!r}.")
+            if "function" in spec_steps_by_name[step_name]:
+                raise CatalogError("CATALOG-JOB-STEP-MISMATCH", f"Job {artifact.alias!r} step {step_name!r} runs a function, not recipe SQL.")
             if spec_steps_by_name[step_name]["sql"].encode("utf-8") != self.queries[recipe_id][1]:
                 raise CatalogError("CATALOG-JOB-STEP-MISMATCH", f"Job {artifact.alias!r} step {step_name!r} SQL bytes differ from recipe {recipe_id!r}.")
         steps_list = [
+            {"id": step["name"], "kind": "function", "function": step["function"]["name"]}
+            if "function" in step else
             {
                 "id": step["name"],
                 "kind": "sql" if step.get("materialize") else "view",
@@ -1383,7 +1413,7 @@ class Assembly:
         self.check("jobs", artifact.alias, None, path=artifact.path,
                    required=JOB_GROUP in self.report.required_groups, evidence="declared")
 
-    def check_jobs(self, docspec_adapter):
+    def check_jobs(self, docspec_adapter: DocSpecAdapter | None) -> None:
         """Run the whole-job DocSpec schema + 0-row SQL gate for declared job productions."""
         had_jobs = any(artifact.kind == "job" for artifact in self.inventory.artifacts.values())
         if not had_jobs:
@@ -1431,7 +1461,7 @@ class Assembly:
                         path=spec_doc.path, required=True, evidence="declared",
                     )
 
-    def production_definitions(self):
+    def production_definitions(self) -> None:
         for artifact in self.inventory.artifacts.values():
             if artifact.kind == "job":
                 try:
@@ -1439,7 +1469,7 @@ class Assembly:
                 except CatalogError as err:
                     self.check("jobs", artifact.alias, err, path=artifact.path, required=True, evidence="declared")
 
-    def create(self, products):
+    def create(self, products: list[dict[str, Any]]) -> None:
         project = self.inventory.root
         details = {
             "datasetDefinitions": {alias: self.dataset_schemas[alias] for alias in sorted(self.datasets)},
@@ -1495,11 +1525,11 @@ class Assembly:
             self.catalog[section].sort(key=json_dumps)
         self.refresh_inventory()
 
-    def refresh_inventory(self):
+    def refresh_inventory(self) -> None:
         self.catalog["sourceInventory"] = [self.records[key] for key in sorted(self.records)]
         self.catalog["adapters"] = list(self.adapters())
 
-    def adapters(self):
+    def adapters(self) -> Iterator[dict[str, Any]]:
         yield {"id": "ddk.catalog", "version": VERSION}
         if self.relationship_profile is not None:
             yield deepcopy(self.relationship_profile.identity)
@@ -1519,7 +1549,7 @@ class Assembly:
         if "lineage.openlineage" in self.exports:
             yield LINEAGE_ADAPTER
 
-    def verify(self):
+    def verify(self) -> None:
         _schema(self.catalog, "catalog")
         global_ids = dict.fromkeys((self.catalog["id"], self.catalog["project"]["id"]))
 
@@ -1615,7 +1645,7 @@ class Assembly:
             if row["subject"] not in versions:
                 raise CatalogError("CATALOG-REFERENCE-UNRESOLVED", "A check has an unresolved target version.")
 
-    def qualify(self):
+    def qualify(self) -> None:
         if self.metadata is None:
             obligations = []
         else:
@@ -1664,12 +1694,12 @@ class Assembly:
                 self.check("qualification", identifier, error, required=True,
                            evidence="executed" if evidence else "declared", evidence_records=evidence)
 
-    def add_file(self, path, role, data):
+    def add_file(self, path: str, role: str, data: bytes) -> None:
         if path in self.files:
             raise CatalogError("CATALOG-OUTPUT-CONFLICT", "A generated companion path is duplicated.")
         self.files[path] = (role, data)
 
-    def output_documents(self):
+    def output_documents(self) -> None:
         for recipe in self.catalog["recipes"]:
             self.add_file(recipe["sql"], "recipe", self.queries[recipe["id"]][1])
         if "catalog.dcat" in self.exports:
@@ -1736,12 +1766,30 @@ class Assembly:
                 self.check("catalog.serenedb", "export", error)
 
 
-def assemble_catalog(project_path, *, metadata=None, metadata_adapter=None, exports=(), output=None,
-                     current_selection=None, disclosure_policy=None, audience=None, required_groups=(),
-                     permitted_roots=(), limits=None, relationship_profile=None, native_rule_profile=None,
-                     include_private_artifacts=False, managed_schema_profiles=None, docspec=None,
-                     docspec_limits=None, docspec_evidence_dir=None, timeout=120, recipe_tools=None,
-                     peer_catalogs=None):
+def assemble_catalog(
+    project_path: Path | str,
+    *,
+    metadata: Path | str | None = None,
+    metadata_adapter: str | None = None,
+    exports: Iterable[str] | str = (),
+    output: Path | str | None = None,
+    current_selection: tuple[str, str] | None = None,
+    disclosure_policy: Path | str | None = None,
+    audience: str | None = None,
+    required_groups: Iterable[str] = (),
+    permitted_roots: Iterable[Path | str] = (),
+    limits: Mapping[str, int] | None = None,
+    relationship_profile: Any | None = None,
+    native_rule_profile: Any | None = None,
+    include_private_artifacts: bool = False,
+    managed_schema_profiles: dict[str, Any] | None = None,
+    docspec: DocSpecAdapter | Path | str | None = None,
+    docspec_limits: Mapping[str, Any] | None = None,
+    docspec_evidence_dir: Path | str | None = None,
+    timeout: float = 120,
+    recipe_tools: Any | None = None,
+    peer_catalogs: Mapping[str, CatalogArtifacts | Path | str] | None = None,
+) -> CatalogResult:
     """Load once and return admitted metadata with its report and companions.
 
     ``docspec`` selects the native DocSpec executable for zero-row SQL recipe
@@ -2151,7 +2199,6 @@ def assemble_catalog(project_path, *, metadata=None, metadata_adapter=None, expo
                     private_catalog, private_files, result, profiles,
                     assembly.metadata.adapter if assembly.metadata else None, inventory,
                 )
-                from .documents import parse_json
 
                 private_lock = parse_json(private_prepared["catalog.lock.json"][1])
                 private_lock["extensions"][PAIRED_VIEW] = paired_view_record(
@@ -2183,11 +2230,27 @@ def assemble_catalog(project_path, *, metadata=None, metadata_adapter=None, expo
     return _result(report.build(), admitted, companions, public=public, local_catalog=local_admitted)
 
 
-def build_catalog(project_path, *, metadata=None, metadata_adapter=None, exports=(), output=None,
-                  current_selection=None, disclosure_policy=None, audience=None, required_groups=(),
-                  permitted_roots=(), limits=None, relationship_profile=None, docspec=None,
-                  docspec_limits=None, docspec_evidence_dir=None, timeout=120, recipe_tools=None,
-                  peer_catalogs=None):
+def build_catalog(
+    project_path: Path | str,
+    *,
+    metadata: Path | str | None = None,
+    metadata_adapter: str | None = None,
+    exports: Iterable[str] | str = (),
+    output: Path | str | None = None,
+    current_selection: tuple[str, str] | None = None,
+    disclosure_policy: Path | str | None = None,
+    audience: str | None = None,
+    required_groups: Iterable[str] = (),
+    permitted_roots: Iterable[Path | str] = (),
+    limits: Mapping[str, int] | None = None,
+    relationship_profile: Any | None = None,
+    docspec: DocSpecAdapter | Path | str | None = None,
+    docspec_limits: Mapping[str, Any] | None = None,
+    docspec_evidence_dir: Path | str | None = None,
+    timeout: float = 120,
+    recipe_tools: Any | None = None,
+    peer_catalogs: Mapping[str, CatalogArtifacts | Path | str] | None = None,
+) -> dict[str, Any]:
     """Build and optionally publish a catalog; return its checking report."""
     return assemble_catalog(
         project_path, metadata=metadata, metadata_adapter=metadata_adapter, exports=exports, output=output,

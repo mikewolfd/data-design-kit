@@ -4,7 +4,6 @@ from collections.abc import Mapping
 from copy import deepcopy
 from datetime import datetime, timezone
 from hashlib import sha256
-import json
 import math
 import os
 import re
@@ -12,8 +11,10 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import threading
 from uuid import uuid4
 from time import monotonic
+from typing import Any
 
 from ddk.adapters.native import SecretRedaction, file_sha256, request_transport, run_bounded, write_json
 from ddk.adapters.docspec_schema import (
@@ -21,7 +22,7 @@ from ddk.adapters.docspec_schema import (
 )
 from ddk.docspec_file_inputs import parquet_directory_identity, parquet_directory_members
 from ddk.docspec_job_evidence import JobEvidenceError, active_witness_reader
-from ddk.documents import ResourceLimit, parse_json
+from ddk.documents import CodedError, ResourceLimit, json_dumps, parse_json
 
 
 RUNTIME = "docspec"
@@ -83,7 +84,7 @@ class DocSpecAdapter:
             else Path(tempfile.mkdtemp(prefix="ddk-docspec-")).resolve()
         )
         self.evidence_dir.mkdir(parents=True, exist_ok=True)
-        self.limits = dict(limits) if isinstance(limits, Mapping) else json.loads(
+        self.limits = dict(limits) if isinstance(limits, Mapping) else parse_json(
             Path(limits).read_bytes()
         )
         self.tool = {"id": RUNTIME, "version": "0.1.0",
@@ -92,11 +93,17 @@ class DocSpecAdapter:
             self.tool["commit"] = source_commit
         self._executable_stat = _binary_identity(self.executable)
 
-    def prepare(self, request):
+    def prepare(self, request: Mapping[str, Any]) -> dict[str, Any]:
         """Infer a schema and optionally produce Substrait bytes without input rows."""
         return self._invoke("job-plan", request)
 
-    def inspect_version(self, workspace, version, *, cancel_event=None):
+    def inspect_version(
+        self,
+        workspace: Path | str,
+        version: dict[str, Any],
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
         """Admit one exact protected source schema without a calculation or export.
 
         The maintained native job input path checks the unchanged VersionRef,
@@ -113,7 +120,7 @@ class DocSpecAdapter:
             "steps": [], "outputs": [], "queries": [],
         }, cancel_event=cancel_event)
 
-    def prepare_job(self, request):
+    def prepare_job(self, request: Mapping[str, Any]) -> dict[str, Any]:
         """Prepare an exact complete JobSpec through the native schema-only profile.
 
         The native result retains inferred schemas and explicit not-run input
@@ -121,7 +128,15 @@ class DocSpecAdapter:
         """
         return self._invoke("prepare-job", request)
 
-    def execute(self, request, *, input_digests=None, semantic_profile=None, cancel_event=None, spec_path=None):
+    def execute(
+        self,
+        request: Mapping[str, Any],
+        *,
+        input_digests: Mapping[str, str] | None = None,
+        semantic_profile: str | None = None,
+        cancel_event: threading.Event | None = None,
+        spec_path: Path | str | None = None,
+    ) -> dict[str, Any]:
         """Run a bounded job and preserve exact source and partial output identities.
 
         Flat Parquet directories require a named job. Pin their native inventory
@@ -131,7 +146,15 @@ class DocSpecAdapter:
         return self._invoke("job", request, input_digests=input_digests, semantic_profile=semantic_profile,
                             cancel_event=cancel_event, spec_path=spec_path)
 
-    def managed(self, workspace, request, *, prior=None, backend="local-iceberg", cancel_event=None):
+    def managed(
+        self,
+        workspace: Path | str,
+        request: Mapping[str, Any],
+        *,
+        prior: dict[str, Any] | None = None,
+        backend: str = "local-iceberg",
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
         """Submit or reconcile the original local managed Build or Update."""
         if self.redaction:
             raise ValueError("Managed reconciliation requires its original native request")
@@ -148,8 +171,16 @@ class DocSpecAdapter:
             operation_context=operation_context, prior=previous_operation, refusal=refusal, cancel_event=cancel_event,
         )
 
-    def managed_job(self, workspace, request, *, prior=None, backend="local", snapshot_source=None,
-                    cancel_event=None):
+    def managed_job(
+        self,
+        workspace: Path | str,
+        request: Mapping[str, Any],
+        *,
+        prior: dict[str, Any] | None = None,
+        backend: str = "local",
+        snapshot_source: Path | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
         """Call the explicit retained whole-job protocol with its original identity.
 
         Native phases, prerequisite admission, evidence acceptance and selection
@@ -180,7 +211,15 @@ class DocSpecAdapter:
             refusal=refusal, cancel_event=cancel_event,
         )
 
-    def publication_intent(self, workspace, request, *, prior=None, backend="local", cancel_event=None):
+    def publication_intent(
+        self,
+        workspace: Path | str,
+        request: Mapping[str, Any],
+        *,
+        prior: dict[str, Any] | None = None,
+        backend: str = "local",
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
         """Freeze or inspect native publication metadata without external effects.
 
         Keep the private request and evidence directory for cold reconciliation.
@@ -206,8 +245,15 @@ class DocSpecAdapter:
             original_request=original, refusal=refusal, cancel_event=cancel_event,
         )
 
-    def read_job_witness(self, workspace, witness, *, verify_only=False, max_witness_bytes=None,
-                         new_process_group=None):
+    def read_job_witness(
+        self,
+        workspace: Path | str,
+        witness: Mapping[str, Any],
+        *,
+        verify_only: bool = False,
+        max_witness_bytes: int | None = None,
+        new_process_group: bool | None = None,
+    ) -> bytes | dict[str, Any]:
         """Stream or verify a native externalized JobArtifactWitness via docspec read-job-witness."""
         workspace = Path(workspace).resolve(strict=True)
         cap = max(self.metadata_bytes, 64 << 20) if max_witness_bytes is None else max_witness_bytes
@@ -216,7 +262,8 @@ class DocSpecAdapter:
         if not isinstance(witness, Mapping) or "reference" not in witness or "sha256" not in witness:
             raise JobEvidenceError("DOCSPEC-JOB-EVIDENCE", "Invalid JobArtifactWitness payload.")
         if _binary_identity(self.executable) != self._executable_stat:
-            raise ValueError("Selected DocSpec executable changed after adapter initialization")
+            raise CodedError("DOCSPEC-BINDING",
+                             "Selected DocSpec executable changed after adapter initialization")
         folder = Path(tempfile.mkdtemp(prefix="read-job-witness-", dir=self.evidence_dir))
         spec_path = folder / "witness.json"
         limits_path = folder / "limits.json"
@@ -264,7 +311,14 @@ class DocSpecAdapter:
         finally:
             shutil.rmtree(folder, ignore_errors=True)
 
-    def remote_publication(self, workspace, request, *, secret_env=None, cancel_event=None):
+    def remote_publication(
+        self,
+        workspace: Path | str,
+        request: Mapping[str, Any],
+        *,
+        secret_env: Mapping[str, str] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
         """Execute shared remote publication, CAS pointer swap, reconciliation, restore, or readback."""
         workspace = Path(workspace).resolve(strict=True)
         payload = deepcopy(request)
@@ -274,8 +328,14 @@ class DocSpecAdapter:
             env_overrides=env_overrides, cancel_event=cancel_event,
         )
 
-    def read_version(self, workspace, version, *, max_ipc_bytes=DEFAULT_CAPTURE_BYTES,
-                     new_process_group=None):
+    def read_version(
+        self,
+        workspace: Path | str,
+        version: dict[str, Any],
+        *,
+        max_ipc_bytes: int = DEFAULT_CAPTURE_BYTES,
+        new_process_group: bool | None = None,
+    ) -> dict[str, Any]:
         """Read protected IPC, inheriting process placement unless overridden."""
         if not isinstance(max_ipc_bytes, int) or max_ipc_bytes <= 0:
             raise ValueError("Native Arrow IPC limit must be a positive byte count")
@@ -288,7 +348,8 @@ class DocSpecAdapter:
         write_json(request_path, {"version": reference, "receipt_path": str(receipt_path)})
         write_json(limits_path, self.limits)
         if _binary_identity(self.executable) != self._executable_stat:
-            raise ValueError("Selected DocSpec executable changed after adapter initialization")
+            raise CodedError("DOCSPEC-BINDING",
+                             "Selected DocSpec executable changed after adapter initialization")
         transport = run_bounded(
             [str(self.executable), "--limits", str(limits_path), "--workspace", str(workspace),
              "read-version", "--spec", str(request_path)],
@@ -306,7 +367,7 @@ class DocSpecAdapter:
                 "DOCSPEC-NATIVE-UNAVAILABLE", "Native runtime refused or could not finish the exact read",
             ), "diagnostics": str(folder / "stderr.log")}
         data = receipt_path.read_bytes()
-        receipt = json.loads(data)
+        receipt = parse_json(data)
         if receipt["version"] != reference or receipt["ipc_sha256"] != sha256(ipc).hexdigest():
             return {"status": "unknown", "error": _error(
                 "DOCSPEC-NATIVE-READ-IDENTITY", "The read receipt does not match the requested version and observed stream",
@@ -326,7 +387,14 @@ class DocSpecAdapter:
             }
         return {"status": "succeeded", "ipc": ipc, **observed_result}
 
-    def export_nquads(self, input_path, output_path, *, column="nquad", new_process_group=None):
+    def export_nquads(
+        self,
+        input_path: Path | str,
+        output_path: Path | str,
+        *,
+        column: str = "nquad",
+        new_process_group: bool | None = None,
+    ) -> dict[str, Any]:
         """Stream a Parquet string column to an atomic N-Quads (.nq) file in native Rust."""
         input_resolved = Path(input_path).resolve(strict=True)
         output_resolved = Path(output_path).resolve()
@@ -336,7 +404,8 @@ class DocSpecAdapter:
         limits_path = folder / "limits.json"
         write_json(limits_path, self.limits)
         if _binary_identity(self.executable) != self._executable_stat:
-            raise ValueError("Selected DocSpec executable changed after adapter initialization")
+            raise CodedError("DOCSPEC-BINDING",
+                             "Selected DocSpec executable changed after adapter initialization")
         started_at = _now()
         started = monotonic()
         transport = run_bounded(
@@ -367,8 +436,8 @@ class DocSpecAdapter:
             error = _error("DOCSPEC-TIMEOUT", "Native N-Quads export exceeded time or receipt limit")
         else:
             try:
-                parsed = json.loads(stdout)
-            except (ValueError, UnicodeError):
+                parsed = parse_json(stdout)
+            except (ValueError, ResourceLimit):
                 parsed = None
             if transport["exitCode"] == 0 and isinstance(parsed, dict):
                 status = "succeeded"
@@ -410,10 +479,17 @@ class DocSpecAdapter:
             response["error"] = error
         return response
 
-    def inspect_dataset(self, workspace, dataset, *, work_dir=None):
+    def inspect_dataset(
+        self,
+        workspace: Path | str,
+        dataset: str,
+        *,
+        work_dir: Path | str | None = None,
+    ) -> dict[str, Any] | None:
         """Inspect retained native authority metadata for one dataset via ``docspec inspect``."""
         if _binary_identity(self.executable) != self._executable_stat:
-            raise ValueError("Selected DocSpec executable changed after adapter initialization")
+            raise CodedError("DOCSPEC-BINDING",
+                             "Selected DocSpec executable changed after adapter initialization")
         safe_ds = re.sub(r"[^A-Za-z0-9_-]+", "_", str(dataset)) or "dataset"
         if work_dir is not None:
             folder = Path(work_dir).resolve()
@@ -422,7 +498,7 @@ class DocSpecAdapter:
         else:
             folder = Path(tempfile.mkdtemp(prefix=f"inspect-{safe_ds}-", dir=self.evidence_dir))
             limits_path = folder / "limits.json"
-        limits_path.write_text(json.dumps(self.limits, sort_keys=True) + "\n", encoding="utf-8")
+        limits_path.write_text(json_dumps(self.limits) + "\n", encoding="utf-8")
         transport = run_bounded(
             [
                 str(self.executable),
@@ -485,7 +561,8 @@ class DocSpecAdapter:
             if cancel_event is not None and cancel_event.is_set():
                 raise BindingRefusal("DOCSPEC-CANCELLED", "Caller cancelled before native submission")
             if _binary_identity(self.executable) != self._executable_stat:
-                raise ValueError("Selected DocSpec executable changed after adapter initialization")
+                raise CodedError("DOCSPEC-BINDING",
+                                 "Selected DocSpec executable changed after adapter initialization")
             known_inputs = (
                 _file_inputs(request, input_digests, metadata_bytes=self.metadata_bytes)
                 if bounded or command == "job-plan" else []
@@ -495,7 +572,7 @@ class DocSpecAdapter:
                 calculation.get("format") == "substrait" or calculation.get("save_substrait")
                 or any("substrait" in step for step in request.get("steps", ()))
             ):
-                raise ValueError("Designated secret parameters require the bounded SQL profile")
+                raise CodedError("DOCSPEC-BINDING", "Designated secret parameters require the bounded SQL profile")
             compiled = request
             transport_path = request_path
             if bounded:
@@ -584,21 +661,22 @@ class DocSpecAdapter:
                 observed_names = set()
                 observations = result.get("native_versions", [])
                 if not isinstance(observations, list):
-                    raise ValueError("Native version observations must be an array")
+                    raise CodedError("DOCSPEC-BINDING", "Native version observations must be an array")
                 for observation in observations:
                     name = observation["name"]
                     if name in observed_names:
-                        raise ValueError("Native job returned duplicate version observations")
+                        raise CodedError("DOCSPEC-BINDING", "Native job returned duplicate version observations")
                     observed_names.add(name)
                     version = native_versions.get(name)
                     if version is None or observation["version"] != version["reference"]:
-                        raise ValueError("Native job observation disagrees with the admitted binding")
+                        raise CodedError("DOCSPEC-BINDING",
+                                         "Native job observation disagrees with the admitted binding")
                     _version_reference(Path(version["namespace"]), {**version, "reference": observation["version"]})
                     if "physical_snapshot" in observation:
                         validate_physical_snapshot(observation["physical_snapshot"])
                     native_reads.append(_native_read(version, observation, self.native_mapping_profile))
                 if status == "succeeded" and len(native_reads) != len(native_versions):
-                    raise ValueError("Native job returned incomplete version observations")
+                    raise CodedError("DOCSPEC-BINDING", "Native job returned incomplete version observations")
             except (ValueError, KeyError, TypeError):
                 unverified_result, result, native_reads = result, {}, []
                 raise
@@ -608,7 +686,7 @@ class DocSpecAdapter:
                     if command == "job-publication-intent":
                         unverified_result = result
                     result = {}
-                    raise ValueError("Native response refers to a different managed operation")
+                    raise CodedError("DOCSPEC-BINDING", "Native response refers to a different managed operation")
                 if command == "managed-job":
                     from .docspec_jobs import validate_managed_job_response
 
@@ -788,7 +866,8 @@ def _file_inputs(request, input_digests, *, metadata_bytes=DEFAULT_CAPTURE_BYTES
             for member in binding["files"]:
                 paths[member["path"]] = (binding["name"], "json_lines")
         elif kind in {"native_table", "iceberg", "version"}:
-            raise ValueError("DDK exact native access requires a protected DocSpec version reference")
+            raise CodedError("DOCSPEC-BINDING",
+                             "DDK exact native access requires a protected DocSpec version reference")
     for step in request.get("steps", []):
         if plan := step.get("substrait"):
             paths[plan["path"]] = (step["name"], "substrait")
@@ -801,7 +880,7 @@ def _file_inputs(request, input_digests, *, metadata_bytes=DEFAULT_CAPTURE_BYTES
         *([calculation] if calculation.get("format") == "substrait" else []),
     ]:
         if plan["path"] in expected and expected[plan["path"]] != plan["sha256"]:
-            raise ValueError("Conflicting saved plan digests")
+            raise CodedError("DOCSPEC-BINDING", "Conflicting saved plan digests")
         expected[plan["path"]] = plan["sha256"]
     inventory = []
     admitted_paths = set(paths)
@@ -809,35 +888,37 @@ def _file_inputs(request, input_digests, *, metadata_bytes=DEFAULT_CAPTURE_BYTES
         file = Path(path)
         if kind == "parquet" and file.is_absolute() and file.is_dir():
             if not isinstance(request.get("id"), str) or not request["id"]:
-                raise ValueError("A Parquet directory requires an explicit job id for native member digests")
+                raise CodedError("DOCSPEC-BINDING",
+                                 "A Parquet directory requires an explicit job id for native member digests")
             supplied_members = {key for key in expected if Path(key).is_relative_to(file) and key != path}
             observed = _directory_input(name, file, metadata_bytes=metadata_bytes,
                                         expected_members=supplied_members or None)
             members = {item["path"]: item["sha256"] for item in observed["files"]}
             if supplied_members and supplied_members != set(members):
-                raise ValueError(f"Expected Parquet directory members differ from the complete inventory for {name}")
+                raise CodedError("DOCSPEC-BINDING",
+                                 f"Expected Parquet directory members differ from the complete inventory for {name}")
             admitted_paths.update(members)
             if path in expected and expected[path] != observed["sha256"]:
-                raise ValueError(f"SHA-256 mismatch for {name}")
+                raise CodedError("DOCSPEC-BINDING", f"SHA-256 mismatch for {name}")
             if any(expected[member] != members[member] for member in supplied_members):
-                raise ValueError(f"SHA-256 mismatch for a Parquet directory member of {name}")
+                raise CodedError("DOCSPEC-BINDING", f"SHA-256 mismatch for a Parquet directory member of {name}")
             inventory.append(observed)
             continue
         if not file.is_absolute() or not file.is_file():
-            raise ValueError(f"DocSpec {kind} binding requires one explicit absolute file path")
+            raise CodedError("DOCSPEC-BINDING", f"DocSpec {kind} binding requires one explicit absolute file path")
         digest = file_sha256(file)
         if path in expected and expected[path] != digest:
-            raise ValueError(f"SHA-256 mismatch for {name}")
+            raise CodedError("DOCSPEC-BINDING", f"SHA-256 mismatch for {name}")
         inventory.append({"name": name, "format": kind, "path": path, "sha256": digest})
     if set(expected) - admitted_paths:
-        raise ValueError("Expected input digest supplied for an unbound path")
+        raise CodedError("DOCSPEC-BINDING", "Expected input digest supplied for an unbound path")
     return inventory
 
 
 def _directory_input(name, root, *, metadata_bytes, expected_members=None):
     """Capture bounded local custody using the native directory hash algorithm."""
     if root.is_symlink() or root.resolve() != root:
-        raise ValueError("A Parquet directory must use its absolute physical path without links")
+        raise CodedError("DOCSPEC-BINDING", "A Parquet directory must use its absolute physical path without links")
     files, candidates = [], []
     observed_bytes = 0
 
@@ -845,7 +926,7 @@ def _directory_input(name, root, *, metadata_bytes, expected_members=None):
         for entry in entries:
             path = Path(entry.path)
             if entry.is_symlink():
-                raise ValueError("Parquet directory members must not be links")
+                raise CodedError("DOCSPEC-BINDING", "Parquet directory members must not be links")
             if entry.is_dir(follow_symlinks=False):
                 # The retained native build inventories nested members but does
                 # not scan them. Refuse that scope before it can claim success.
@@ -853,23 +934,25 @@ def _directory_input(name, root, *, metadata_bytes, expected_members=None):
                                      "Only flat Parquet directories are supported; nested directories are not admitted")
             if path.suffix.lower() == ".parquet":
                 if path.suffix != ".parquet" or not entry.is_file(follow_symlinks=False):
-                    raise ValueError("Parquet directory members require regular .parquet files")
+                    raise CodedError("DOCSPEC-BINDING", "Parquet directory members require regular .parquet files")
                 before = _binary_identity(path)
                 if before[2] <= 0:
-                    raise ValueError("A Parquet directory member must contain a nonempty file")
+                    raise CodedError("DOCSPEC-BINDING", "A Parquet directory member must contain a nonempty file")
                 # Admit the whole member set before reading payload bytes. An
                 # unexpected large file must not consume the pinned allocation.
                 if expected_members is not None and str(path) not in expected_members:
-                    raise ValueError(f"Unexpected Parquet directory member for {name}")
+                    raise CodedError("DOCSPEC-BINDING", f"Unexpected Parquet directory member for {name}")
                 item = {"path": str(path), "sha256": "0" * 64, "bytes": before[2]}
-                observed_bytes += len(json.dumps(item, ensure_ascii=False).encode())
+                observed_bytes += len(json_dumps(item).encode())
                 if observed_bytes > metadata_bytes:
-                    raise ValueError("Parquet directory inventory exceeds the adapter metadata byte limit")
+                    raise CodedError("DOCSPEC-BINDING",
+                                     "Parquet directory inventory exceeds the adapter metadata byte limit")
                 candidates.append((path, before, item))
     if expected_members is not None and {str(path) for path, _, _ in candidates} != expected_members:
-        raise ValueError(f"Expected Parquet directory members differ from the complete inventory for {name}")
+        raise CodedError("DOCSPEC-BINDING",
+                         f"Expected Parquet directory members differ from the complete inventory for {name}")
     if not candidates:
-        raise ValueError("A Parquet directory requires at least one retained Parquet member")
+        raise CodedError("DOCSPEC-BINDING", "A Parquet directory requires at least one retained Parquet member")
     for path, before, item in candidates:
         if _binary_identity(path) != before:
             raise BindingRefusal("DOCSPEC-INPUT-CHANGED", "Parquet member changed before admission")
@@ -897,17 +980,19 @@ def _verify_directory_inputs(inventory, result, status, *, metadata_bytes):
             raise BindingRefusal("DOCSPEC-INPUT-CHANGED", "Parquet directory changed during the invocation")
         inputs = result.get("inputs", [])
         if not isinstance(inputs, list):
-            raise ValueError("Native input observations must be an array")
+            raise CodedError("DOCSPEC-BINDING", "Native input observations must be an array")
         matches = [item for item in inputs if isinstance(item, dict) and item.get("name") == expected["name"]]
         if not matches and status != "succeeded":
             continue  # A known failure may precede this input's native admission.
         if len(matches) != 1 or matches[0].get("kind") != "parquet":
-            raise ValueError("Native job returned incomplete or duplicate Parquet directory observations")
+            raise CodedError("DOCSPEC-BINDING",
+                             "Native job returned incomplete or duplicate Parquet directory observations")
         observed = matches[0]
         if observed.get("path") != expected["path"]:
-            raise ValueError("Native Parquet directory path disagrees with the admitted binding")
+            raise CodedError("DOCSPEC-BINDING", "Native Parquet directory path disagrees with the admitted binding")
         if parquet_directory_members(observed) != parquet_directory_members(expected):
-            raise ValueError("Native Parquet directory members disagree with the admitted inventory")
+            raise CodedError("DOCSPEC-BINDING",
+                             "Native Parquet directory members disagree with the admitted inventory")
 
 
 def _observed_outputs(request, result):
@@ -926,7 +1011,7 @@ def _observed_outputs(request, result):
 
 def _job_request(request):
     if request.get("catalog_root") is not None or request.get("table_operations"):
-        raise ValueError("The DDK bounded calculation profile does not admit catalog operations")
+        raise CodedError("DOCSPEC-BINDING", "The DDK bounded calculation profile does not admit catalog operations")
     native_versions = {}
     inputs = []
     for binding in request.get("inputs", []):
@@ -934,19 +1019,20 @@ def _job_request(request):
             inputs.append(binding)
             continue
         if set(binding) != {"kind", "name", "workspace", "nativeVersion"}:
-            raise ValueError("Native input requires only name, workspace, and exact nativeVersion")
+            raise CodedError("DOCSPEC-BINDING",
+                             "Native input requires only name, workspace, and exact nativeVersion")
         workspace = Path(binding["workspace"]).resolve(strict=True)
         version = binding["nativeVersion"]
         reference = _version_reference(workspace, version)
         name = binding["name"]
         if name in native_versions:
-            raise ValueError("Duplicate native input name")
+            raise CodedError("DOCSPEC-BINDING", "Duplicate native input name")
         native_versions[name] = version
         inputs.append({"kind": "version", "name": name, "workspace": str(workspace), "version": reference})
     return {**request, "inputs": inputs}, native_versions
 
 
-def native_version(workspace, reference):
+def native_version(workspace: Path | str, reference: dict[str, Any]) -> dict[str, Any]:
     """Wrap the runtime's unchanged VersionRef using the local profile."""
     return {
         "runtime": RUNTIME, "scheme": VERSION_SCHEME, "schemeVersion": "1",
@@ -982,7 +1068,7 @@ _LOGICAL_TYPES = {
 }
 
 
-def arrow_type_to_odcs(dtype):
+def arrow_type_to_odcs(dtype: Any) -> dict[str, Any] | None:
     """Recursively map a DocSpec JSON Arrow data_type to an ODCS logical shape."""
     if isinstance(dtype, str):
         if dtype in _LOGICAL_TYPES:
@@ -1026,13 +1112,13 @@ def _native_read(version, receipt, profile=PRIMITIVE_PROFILE):
     if profile == RECURSIVE_PROFILE:
         return source_native_read(version, receipt)
     if profile != PRIMITIVE_PROFILE:
-        raise ValueError("Unsupported native mapping profile")
+        raise CodedError("DOCSPEC-BINDING", "Unsupported native mapping profile")
     fields = []
     for position, field in enumerate(receipt["schema"]["fields"]):
         physical = field["data_type"]
         native_id = field["metadata"].get("PARQUET:field_id")
         if not isinstance(physical, str) or physical not in _LOGICAL_TYPES or native_id is None:
-            raise ValueError(f"Exact mapping unavailable for native field {field['name']!r}")
+            raise CodedError("DOCSPEC-BINDING", f"Exact mapping unavailable for native field {field['name']!r}")
         fields.append({
             "logicalName": field["name"], "engineName": field["name"], "position": position,
             "logicalType": _LOGICAL_TYPES[physical], "physicalType": physical,
@@ -1058,11 +1144,11 @@ def _managed_context(workspace, request):
     elif action in {"inspect", "accept", "requalify", "select"}:
         operation = request
     else:
-        raise ValueError("Unsupported local managed action")
+        raise CodedError("DOCSPEC-BINDING", "Unsupported local managed action")
     dataset, operation_id = operation.get("dataset"), operation.get("operation")
     if not all(isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value)
                for value in (dataset, operation_id)):
-        raise ValueError("Managed operation requires exact dataset and operation identifiers")
+        raise CodedError("DOCSPEC-BINDING", "Managed operation requires exact dataset and operation identifiers")
     return {"runtime": RUNTIME, "workspace": str(workspace), "dataset": dataset, "operationId": operation_id}
 
 
@@ -1079,11 +1165,12 @@ def _managed_prior(context, prior):
             "dataset": candidate.get("reference", {}).get("dataset"), "operationId": prior.get("operationId"),
         }
     else:
-        raise ValueError("Previous managed receipt must retain its workspace and dataset")
+        raise CodedError("DOCSPEC-BINDING", "Previous managed receipt must retain its workspace and dataset")
     if (prior_context != context or operation.get("runtime") != RUNTIME
             or operation.get("mode") != "managed_operation"
             or operation.get("operationId") != context["operationId"]):
-        raise ValueError("Previous managed receipt refers to another workspace, dataset or operation")
+        raise CodedError("DOCSPEC-BINDING",
+                         "Previous managed receipt refers to another workspace, dataset or operation")
     return operation
 
 

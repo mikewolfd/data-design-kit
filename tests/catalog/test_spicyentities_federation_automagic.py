@@ -482,7 +482,7 @@ def test_cross_catalog_follow_relationship_and_parameterized_query(tmp_path: Pat
     scratch.mkdir()
     adapter = DocSpecAdapter(
         executable=Path(binary),
-        limits={"memory_bytes": 512 << 20, "scratch_bytes": 512 << 20, "threads": 2, "batch_rows": 8192},
+        limits={"memory_bytes": 512 << 20, "scratch_bytes": 512 << 20, "compute_threads": 2, "batch_rows": 8192},
         evidence_dir=scratch / "ev",
     )
     queried = serve_catalog_query(

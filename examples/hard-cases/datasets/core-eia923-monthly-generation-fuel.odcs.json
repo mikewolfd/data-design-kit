@@ -1,0 +1,132 @@
+{
+  "apiVersion": "v3.2.0",
+  "kind": "DataContract",
+  "id": "urn:example:hard-cases:contract:core-eia923-monthly-generation-fuel",
+  "version": "2025.12.1",
+  "name": "core_eia923__monthly_generation_fuel",
+  "status": "active",
+  "schema": [
+    {
+      "name": "core_eia923__monthly_generation_fuel",
+      "logicalType": "object",
+      "physicalType": "table",
+      "description": "Monthly time series of generation and fuel consumption by fuel and prime mover.\n\nProcessing:\n  Data has been cleaned and organized into well-modeled tables that serve as building blocks for downstream wide tables and analyses.\n\nSource:\n  EIA Form 923 -- Power Plant Operations Report (Schedule 3)\n\nPrimary key:\n  plant_id_eia, report_date, prime_mover_code, energy_source_code\n\n\nUsage Warnings\n^^^^^^^^^^^^^^\n\n\n* Date column arbitrarily uses the first of the month.\n\n* A small number of respondents only report annual fuel consumption, and all of it is reported in December.\n\n\n\n\n\nAdditional Details\n^^^^^^^^^^^^^^^^^^\n\nThis data can't be easily linked to individual boilers, generators, and\ngeneration units, but it is provides the most complete coverage\nof fuel consumption and electricity generation for the entire generation fleet. We use\nthe primary fuels and prime movers reported for each generator along with their\ncapacities to attribute fuel consumption and generation when it isn't directly reported\nin the ``core_eia923__monthly_generation`` and ``core_eia923__monthly_boiler_fuel`` tables in order to calculate\ncapacity factors, heat rates, and the marginal cost of electricity.\n\nThe table makes a distinction between all fuel consumed and fuel consumed for\nelectricity generation because some units are also combined heat and power (CHP) units,\nand also provide high temperature process heat at the expense of net electricity\ngeneration.",
+      "properties": [
+        {
+          "name": "report_date",
+          "logicalType": "date",
+          "physicalType": "date",
+          "description": "Date reported.",
+          "required": true,
+          "primaryKey": true,
+          "primaryKeyPosition": 2
+        },
+        {
+          "name": "plant_id_eia",
+          "logicalType": "integer",
+          "physicalType": "integer",
+          "description": "The unique six-digit facility identification number, also called an ORISPL, assigned by the Energy Information Administration.",
+          "required": true,
+          "primaryKey": true,
+          "primaryKeyPosition": 1
+        },
+        {
+          "name": "energy_source_code",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "A 2-3 letter code indicating the energy source (e.g. fuel type) associated with the record.",
+          "required": true,
+          "primaryKey": true,
+          "primaryKeyPosition": 4
+        },
+        {
+          "name": "fuel_type_code_pudl",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Simplified fuel type code used in PUDL"
+        },
+        {
+          "name": "fuel_type_code_agg",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "A partial aggregation of the reported fuel type codes into larger categories used by EIA in, for example, the Annual Energy Review (AER) or Monthly Energy Review (MER). Two or three letter alphanumeric."
+        },
+        {
+          "name": "prime_mover_code",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Code for the type of prime mover (e.g. CT, CG)",
+          "required": true,
+          "primaryKey": true,
+          "primaryKeyPosition": 3
+        },
+        {
+          "name": "fuel_consumed_units",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Consumption of the fuel type in physical unit. Note: this is the total quantity consumed for both electricity and, in the case of combined heat and power plants, process steam production."
+        },
+        {
+          "name": "fuel_consumed_for_electricity_units",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Consumption for electric generation of the fuel type in physical unit."
+        },
+        {
+          "name": "fuel_mmbtu_per_unit",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Heat content of the fuel in millions of Btus per physical unit.",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "MMBtu_per_unit"
+            }
+          ]
+        },
+        {
+          "name": "fuel_consumed_mmbtu",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Total consumption of fuel in physical unit, year to date. Note: this is the total quantity consumed for both electricity and, in the case of combined heat and power plants, process steam production.",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "MMBtu"
+            }
+          ]
+        },
+        {
+          "name": "fuel_consumed_for_electricity_mmbtu",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Total consumption of fuel to produce electricity, in physical unit, year to date.",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "MMBtu"
+            }
+          ]
+        },
+        {
+          "name": "net_generation_mwh",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Net electricity generation for the specified period in megawatt-hours (MWh).",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "MWh"
+            }
+          ]
+        },
+        {
+          "name": "data_maturity",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Maturity of the source data published by EIA that is reflected in this record. EIA releases data incrementally over time, including monthly updates, annual year-to-date updates, provisional early releases of annual data, and final annual release data that is not expected to change further. Records sourced from multiple upstream EIA datasets may have no well defined data maturity. Records whose values have been inferred within PUDL will also have no data maturity."
+        }
+      ]
+    }
+  ]
+}

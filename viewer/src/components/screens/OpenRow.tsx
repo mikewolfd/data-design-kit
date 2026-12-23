@@ -1,0 +1,248 @@
+import { useEffect, useState, type ReactNode, type Ref } from 'react';
+import {
+  blankWords,
+  bytesIn,
+  cell,
+  groupLines,
+  isGroup,
+  shownText,
+  valueText,
+  type Row,
+  type RowColumn,
+} from '../../lib/screens/rows';
+import { decodeExactBinary } from '../../domain/exact';
+import { count } from '../../lib/screens/names';
+import { Nested } from './Nested';
+import { Arrow } from '../../../style-guide/src/components/Marks';
+
+/** How much of one value, and how many values, are shown before someone asks for the rest. */
+const lines = 20;
+const letters = 2000;
+const values = 60;
+
+/** Bytes are not text, so they are counted here and kept whole in a file. */
+function Bytes({ value, size, name }: { value: unknown; size: number; name: string }) {
+  const save = () => {
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(
+      new Blob([decodeExactBinary(value)!.slice()], { type: 'application/octet-stream' }),
+    );
+    link.download = `${name.replace(/[^\w.-]+/g, '-').slice(0, 60)}.bin`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  };
+  return (
+    <>
+      <span className="quiet">{count(size, 'byte')}, not text</span>
+      {size > 0 && (
+        <button type="button" className="link small" style={{ display: 'block' }} onClick={save}>
+          Download {size === 1 ? 'it' : 'them'}
+        </button>
+      )}
+    </>
+  );
+}
+
+/** Text in full, with a very long one folded so the values after it can still be reached. */
+function Long({ parts, code }: { parts: string[]; code?: boolean }) {
+  const [all, setAll] = useState(false);
+  const text = parts.join('\n');
+  const fold = parts.length > lines + 5 ? 'lines' : text.length > letters * 1.5 ? 'letters' : '';
+  const shown =
+    all || !fold
+      ? text
+      : fold === 'lines'
+        ? parts.slice(0, lines).join('\n').slice(0, letters)
+        : `${text.slice(0, letters)}…`;
+  return (
+    <>
+      {code ? <pre>{shown}</pre> : shown}
+      {fold && (
+        <button
+          type="button"
+          className="link small"
+          style={{ display: 'block' }}
+          aria-expanded={all}
+          onClick={() => setAll(!all)}
+        >
+          {all
+            ? 'Show less'
+            : fold === 'letters'
+              ? `Show all ${text.length.toLocaleString('en-US')} characters`
+              : `Show all ${parts.length.toLocaleString('en-US')} lines`}
+        </button>
+      )}
+    </>
+  );
+}
+
+/** One value in full: lists and groups as words and small tables, with the exact JSON one press away. */
+function Value({ value, name }: { value: unknown; name: string }) {
+  const [json, setJson] = useState(false);
+  if (typeof value === 'string' && value.length <= letters && /^https?:\/\/\S+$/.test(value))
+    return (
+      <a href={value} rel="noreferrer">
+        {value}
+      </a>
+    );
+  const bytes = bytesIn(value);
+  if (bytes !== undefined) return <Bytes value={value} size={bytes} name={name} />;
+  if (isGroup(value) && !blankWords(value))
+    return (
+      <>
+        {json ? <Long code parts={groupLines(value)} /> : <Nested value={value} />}
+        <button
+          type="button"
+          className="link small"
+          style={{ display: 'block' }}
+          onClick={() => setJson(!json)}
+        >
+          {json ? 'Show as words' : 'Show as JSON'}
+        </button>
+      </>
+    );
+  const exact = valueText(value);
+  /* A date reads the way the table writes it, with the publisher's own text beneath. */
+  const said = exact.length < 40 ? shownText(value) : exact;
+  if (said !== exact)
+    return (
+      <>
+        {said}
+        <br />
+        <span className="quiet small">{exact}</span>
+      </>
+    );
+  return <Long parts={exact.split('\n')} />;
+}
+
+export function Values({ row, columns }: { row: Row; columns: RowColumn[] }) {
+  const [all, setAll] = useState(false);
+  const shown = all || columns.length <= values + 10 ? columns : columns.slice(0, values);
+  return (
+    <>
+      <dl className="values">
+        {shown.map((column) => {
+          const value = cell(row, column.name);
+          return (
+            <div key={column.name}>
+              <dt className="note">{column.label}</dt>
+              <dd className={blankWords(value) ? 'blank-cell' : undefined}>
+                <Value value={value} name={column.name} />
+              </dd>
+            </div>
+          );
+        })}
+      </dl>
+      {shown.length < columns.length && (
+        <p>
+          <button type="button" className="link strong" onClick={() => setAll(true)}>
+            Show all {columns.length} values
+          </button>
+        </p>
+      )}
+    </>
+  );
+}
+
+type Props = {
+  row: Row;
+  /** Every column the row should have. */
+  columns: RowColumn[];
+  /** The columns not opened with the table, and how to get the whole row. */
+  missing: string[];
+  fill: (row: Row, missing: string[], signal: AbortSignal) => Promise<Row>;
+  /** What to say about columns that cannot be shown. */
+  note?: string | undefined;
+  title: string;
+  at: number;
+  of: number;
+  onMove: (by: number) => void;
+  onClose: () => void;
+  box: Ref<HTMLElement>;
+  children?: (row: Row) => ReactNode;
+};
+
+/** One row, every value exactly as the publisher wrote it. */
+export function OpenRow({
+  row,
+  columns,
+  missing,
+  fill,
+  note,
+  title,
+  at,
+  of,
+  onMove,
+  onClose,
+  box,
+  children,
+}: Props) {
+  const [filled, setFilled] = useState<{ row: Row; whole?: Row }>();
+  const [turn, setTurn] = useState(0);
+  useEffect(() => {
+    if (!missing.length) return;
+    const abort = new AbortController();
+    setFilled(undefined);
+    fill(row, missing, abort.signal).then(
+      (whole) => {
+        if (!abort.signal.aborted) setFilled({ row, whole });
+      },
+      () => {
+        if (!abort.signal.aborted) setFilled({ row });
+      },
+    );
+    return () => abort.abort();
+    // The missing columns change only together with the row.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [row, turn]);
+  const answer = filled?.row === row ? filled : undefined;
+  const whole = missing.length ? answer?.whole : row;
+  const absent = new Set(missing);
+  return (
+    <section ref={box} tabIndex={-1} className="opened-row" aria-labelledby="open-row">
+      <div className="head" style={{ marginBottom: 0, flexWrap: 'nowrap', alignItems: 'start' }}>
+        <h2 id="open-row">{title.length > 160 ? `${title.slice(0, 160)}…` : title}</h2>
+        <div style={{ display: 'flex', gap: 8, flex: 'none' }}>
+          <button
+            type="button"
+            className="step"
+            onClick={() => onMove(-1)}
+            disabled={at === 0}
+            aria-label="Previous row"
+          >
+            <Arrow to="left" />
+          </button>
+          <button
+            type="button"
+            className="step"
+            onClick={() => onMove(1)}
+            disabled={at === of - 1}
+            aria-label="Next row"
+          >
+            <Arrow to="right" />
+          </button>
+        </div>
+      </div>
+      <Values
+        row={whole ?? row}
+        columns={whole ? columns : columns.filter((column) => !absent.has(column.name))}
+      />
+      {!whole &&
+        (answer ? (
+          <p role="alert">
+            {count(missing.length, 'more value')} didn’t open.{' '}
+            <button type="button" className="link strong" onClick={() => setTurn(turn + 1)}>
+              Try again
+            </button>
+          </p>
+        ) : (
+          <p role="status">Opening {count(missing.length, 'more value')}</p>
+        ))}
+      {note && <p className="quiet">{note}</p>}
+      {(whole || answer) && children?.(whole ?? row)}
+      <button type="button" className="link strong" onClick={onClose}>
+        Close this row
+      </button>
+    </section>
+  );
+}

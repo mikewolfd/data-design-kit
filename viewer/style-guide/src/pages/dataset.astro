@@ -1,0 +1,49 @@
+---
+import Page from '../layouts/Page.astro';
+import Made from '../components/Made.astro';
+import Map from '../components/Map.astro';
+import Columns from '../components/Columns.astro';
+import { ColumnFinder } from '../components/ColumnFinder';
+import VotesNav from '../components/VotesNav.astro';
+import { UseIt } from '../components/UseIt';
+import { VoteDataset } from '../components/VoteDataset';
+import { find } from '../data/catalogs';
+import { waysToUse } from '../data/use';
+import { firstSentence } from '../data/words';
+import { votes } from '../data/votes';
+const data = find('spicy-regs/current-roll-call-votes');
+/* The capture in fixtures/ is silent about this. The live catalog, read December 23, 2026, says `publisher`. */
+const origin = 'publisher';
+---
+<Page title={data.title} says="Dataset page of a public data catalog. Opens on a chart of the newest Senate votes, says what the data covers and what it cannot tell you, and maps the datasets it connects to.">
+  <VotesNav here="About" />
+  <div class="wrap front">
+    <h1>House and Senate <span style="white-space:nowrap">roll-call</span> votes</h1>
+    <div class="front-side">
+      <p class="lead">{firstSentence(data.row ?? '')}</p>
+      <Made data={{ origin }} />
+      <div class="actions"><a class="main" href="#use">Use this data</a><a class="link" href="ask.html">Ask it a question</a></div>
+    </div>
+  </div>
+  <VoteDataset client:load votes={votes} start={23} rows="30,738">
+    <section class="wrap section three" aria-label="Is it right for your work?">
+      <div><h2>What it covers</h2><p>30,738 votes up to 2026. House votes start in 1990. The Senate’s start date isn’t stated here. Each has {data.columns.length} columns, including the count, the result and the bill.</p></div>
+      <div><h2>What it leaves out</h2><p>How each member voted is in another dataset. <a href="follow.html?vote=317">Follow a vote to its senators</a>. The Senate’s files do not state totals by party.</p></div>
+      <div><h2>Before you count</h2><p>Elections for Speaker have no yes or no count. Leave them out, or use the column that holds each candidate’s total.</p></div>
+    </section>
+    <section class="wrap section">
+      <div class="head"><h2>What it connects to</h2><a class="link" href="connections.html">See every connection</a></div>
+      <Map id={data.id} name="Roll-call votes" from={['Clerk of the House', 'U.S. Senate', 'Congress.gov']} />
+    </section>
+  </VoteDataset>
+  <section class="wrap section">
+    <div class="head"><h2>What each column holds</h2><p class="quiet">Charts show the newest {votes.length} Senate votes</p></div>
+    <Columns />
+    <details class="more" style="margin-top:12px"><summary>Show all {data.columns.length} columns</summary><div style="padding-top:16px"><ColumnFinder client:visible columns={data.columns} /></div></details>
+  </section>
+  <section class="wrap section last" id="use">
+    <div class="head"><h2>Use this data</h2><p class="quiet">Parquet file, 1.9 MB</p></div>
+    <UseIt client:visible ways={waysToUse(data)} />
+    <p class="quiet small" style="margin-top:20px">The download itself is not connected in this guide. The code and text are real and expect the file beside them.</p>
+  </section>
+</Page>

@@ -6,7 +6,7 @@ import type {
   CatalogSnapshot,
   ExactBinding,
 } from '../domain/types';
-import { ViewerError } from './shared';
+import { fail } from './shared';
 
 export function activeCatalogReleaseId(snapshot: CatalogSnapshot): string | undefined {
   const { releases = [], selections = [], currentSelection } = snapshot.catalog;
@@ -48,7 +48,7 @@ function activeReleaseForDataset(
   if (explicitReleaseId) {
     const rel = catalog.releases.find((r) => r.id === explicitReleaseId);
     if (!rel) {
-      throw new ViewerError('release_mismatch', `Unknown releaseId: ${explicitReleaseId}`, 409);
+      fail('release_mismatch', `Unknown releaseId: ${explicitReleaseId}`, 409);
     }
     return { releaseId: rel.id, memberSet: new Set(rel.members) };
   }
@@ -141,7 +141,7 @@ export function resolveCatalogDatasetBinding(
         ...(input.releaseId ? { releaseId: input.releaseId } : {}),
       };
     }
-    throw new ViewerError(
+    fail(
       'binding_mismatch',
       `Dataset '${input.datasetRef}' is absent from catalog '${snapshot.id}'.`,
       404,
@@ -187,7 +187,7 @@ export function resolveCatalogDatasetBinding(
             ? withAvailableAny
             : presentDisclosed;
       if (pool.length > 1) {
-        throw new ViewerError(
+        fail(
           'ambiguous_version',
           `Dataset '${ds.alias}' has multiple candidate versions; specify versionId or releaseId.`,
           409,
@@ -197,7 +197,7 @@ export function resolveCatalogDatasetBinding(
     } else if (candidates.length === 1) {
       versionId = candidates[0]!.id;
     } else {
-      throw new ViewerError(
+      fail(
         'binding_mismatch',
         `No available version could be resolved for dataset '${ds.alias}'.`,
         409,
@@ -216,7 +216,7 @@ export function resolveCatalogDatasetBinding(
     const availableAny = reps.filter((r) => r.availability === 'available');
     const chosen = availableParquet[0] ?? availableAny[0] ?? reps[0];
     if (!chosen) {
-      throw new ViewerError(
+      fail(
         'binding_mismatch',
         `No representation found for dataset '${ds.alias}' version '${versionId}'.`,
         409,
@@ -233,3 +233,36 @@ export function resolveCatalogDatasetBinding(
   };
 }
 
+/** The datasets of one catalog that SQL names after FROM or JOIN, each at the version it is read at. */
+export function inferSqlDatasetBindings(
+  snapshot: CatalogSnapshot,
+  sql: string,
+  defaultReleaseId?: string,
+): Record<string, ExactBinding> {
+  const stripped = sql
+    .replace(/'(?:''|[^'])*'/g, "''")
+    .replace(/--[^\n]*/g, ' ')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ');
+  const cteNames = new Set<string>();
+  const cteRegex = /\b(?:WITH(?:\s+RECURSIVE)?|,)\s*(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*))\s+AS\s*\(/gi;
+  let match: RegExpExecArray | null;
+  while ((match = cteRegex.exec(stripped)) !== null) {
+    cteNames.add((match[1] ?? match[2]!).toLowerCase());
+  }
+  const out: Record<string, ExactBinding> = {};
+  const tableRegex = /\b(?:FROM|JOIN)\s+(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_/-]*))/gi;
+  while ((match = tableRegex.exec(stripped)) !== null) {
+    const rawIdent = (match[1] ?? match[2]!).trim();
+    if (!rawIdent || cteNames.has(rawIdent.toLowerCase())) continue;
+    const ds = findDatasetByAliasOrId(snapshot, rawIdent);
+    if (!ds) continue;
+    const key = /^[A-Za-z_][A-Za-z0-9_-]*$/.test(rawIdent) ? rawIdent : ds.alias;
+    if (!out[key]) {
+      out[key] = resolveCatalogDatasetBinding(snapshot, {
+        datasetRef: ds.id,
+        releaseId: defaultReleaseId,
+      });
+    }
+  }
+  return out;
+}

@@ -1050,14 +1050,10 @@ def test_e2e_generation_family_layout_cas_guardrails_and_viewer(tmp_path: Path) 
         assert pub2["status"] == "committed"
         assert json.loads(srv.objects["catalog/current.json"][0].decode("utf-8"))["release_id"] == bundle2.release_id
 
-        # If viewer/node_modules + tsx exist in main checkout or worktree, verify DDK Viewer CloudflareEdgeCatalogService mounts the bundle directly!
+        # If viewer/node_modules + tsx exist, verify DDK Viewer CloudflareEdgeCatalogService mounts the bundle directly!
         repo_root = Path(__file__).resolve().parents[1]
         viewer_dir = repo_root / "viewer"
         node_modules = viewer_dir / "node_modules"
-        if not node_modules.exists():
-            alt_nm = Path("/Users/mikewolfd/Work/data-design-kit/viewer/node_modules")
-            if alt_nm.exists():
-                node_modules = alt_nm
         tsx_bin = node_modules / ".bin" / "tsx"
         if tsx_bin.exists():
             import shutil
@@ -4423,7 +4419,7 @@ def test_python_serve_catalog_read_hive_partition_pruning_and_synthesis(tmp_path
 
 
 def test_external_table_spec_role_origin_layer_and_validation(tmp_path: Path) -> None:
-    """ExternalTableSpec propagates role, origin, and isolated layer:<id> tags cleanly."""
+    """ExternalTableSpec propagates role, origin and layer, and the layer field replaces any older layer:<id> tag."""
     pq_a = _parquet_bytes_and_stats(pa.table({"id": pa.array(["1"], type=pa.string())}))
     pq_b = _parquet_bytes_and_stats(pa.table({"id": pa.array(["2"], type=pa.string())}))
     shared_contract = {
@@ -4557,10 +4553,12 @@ def test_external_table_spec_role_origin_layer_and_validation(tmp_path: Path) ->
     by_alias = {ds["alias"]: ds for ds in catalog_doc["datasets"]}
     assert by_alias["file-outcomes"]["role"] == "evidence"
     assert by_alias["file-outcomes"]["origin"] == "rule"
-    assert by_alias["file-outcomes"]["tags"] == ["subject:congress", "layer:original"]
+    assert by_alias["file-outcomes"]["layer"] == "original"
+    assert by_alias["file-outcomes"]["tags"] == ["subject:congress"]
     assert by_alias["section-classifications"]["role"] == "derived"
     assert by_alias["section-classifications"]["origin"] == "model"
-    assert by_alias["section-classifications"]["tags"] == ["subject:congress", "layer:extracted"]
+    assert by_alias["section-classifications"]["layer"] == "extracted"
+    assert by_alias["section-classifications"]["tags"] == ["subject:congress"]
 
     # Default ExternalTableSpec leaves role='source_record', origin='publisher', no layer tag added
     default_tbl = ExternalTableSpec(table_name="file_outcomes", contract=shared_contract, members=(m_a,))

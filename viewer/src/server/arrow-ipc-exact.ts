@@ -6,7 +6,7 @@ import {
   type Data,
   type Vector,
 } from 'apache-arrow';
-import { exactObjectEntries, isObject, validNumber } from '../domain/exact';
+import { exactObjectEntries, isObject, nonFinite, validNumber } from '../domain/exact';
 import type {
   ExactBinding,
   ExactObject,
@@ -33,12 +33,13 @@ export function encodeExactOwnerValue(
     if (++nodes > 300_000 || depth > 48)
       fail('adapter_budget', 'The owner page exceeds the structure limit.', 413);
     if (item === null || typeof item === 'boolean' || typeof item === 'string') return item;
+    if (typeof item === 'number' && !Number.isFinite(item)) return markExactScalar(nonFinite(item));
     if (typeof item === 'bigint' || typeof item === 'number') {
       const lexeme = typeof item === 'number' && Object.is(item, -0) ? '-0' : String(item);
       if (!validNumber(lexeme)) {
         fail(
           'owner_unsupported_type',
-          'The owner page contains a non-finite or unsupported number.',
+          'The owner page contains an unsupported number.',
           422,
         );
       }
@@ -180,9 +181,7 @@ function decodeArrowVectorAt(vec: Vector, rowIdx: number, dtype: any, depth = 0)
   }
   if (DataType.isFloat(dtype)) {
     const num = Number(val);
-    if (!Number.isFinite(num)) {
-      fail('owner_unsupported_type', 'Arrow IPC contains a non-finite float value.', 422);
-    }
+    if (!Number.isFinite(num)) return markExactScalar(nonFinite(num));
     return { $number: Object.is(num, -0) ? '-0' : String(num) };
   }
   if (DataType.isDecimal(dtype)) {

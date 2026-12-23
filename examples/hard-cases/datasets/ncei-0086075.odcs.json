@@ -1,0 +1,21 @@
+{
+  "apiVersion": "v3.2.0",
+  "kind": "DataContract",
+  "id": "urn:example:hard-cases:contract:ncei-0086075",
+  "version": "1.0.0",
+  "name": "Oceanographic temperature profiles from XBTs from the KOELN EXPRESS and WALTHER HERWIG III in the North Atlantic and Coastal N Atlantic for the SHIP-OF-OPPORTUNITY PROGRAMME (SOT SOOP)Q from 1995-4-1 to 1995-10-23 (NCEI Accession 0086075)",
+  "status": "active",
+  "authoritativeDefinitions": [
+    {
+      "type": "canonicalUrl",
+      "url": "https://www.ncei.noaa.gov/archive/accession/0086075"
+    }
+  ],
+  "schema": [
+    {
+      "name": "0086075",
+      "logicalType": "object",
+      "businessName": "Oceanographic temperature profiles from XBTs from the KOELN EXPRESS and WALTHER HERWIG III in the North Atlantic and Coastal N Atlantic for the SHIP-OF-OPPORTUNITY PROGRAMME (SOT SOOP)Q from 1995-4-1 to 1995-10-23 (NCEI Accession 0086075)"
+    }
+  ]
+}

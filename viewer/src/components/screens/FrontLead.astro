@@ -1,0 +1,30 @@
+---
+/* Says whose tables are here. Each name opens the search on that publisher alone, with any words already typed. */
+import { opening } from '../../../style-guide/src/data/brand';
+import { resolveRequestContainer } from '../../server/container';
+import { listing, type Listed } from '../../server/screens';
+/* The search box comes after this, so a slow list is left out and the page goes on. */
+const late = new Promise<Listed[]>((resolve) => setTimeout(() => resolve([]), 1000));
+const listed = resolveRequestContainer(Astro.locals).then(listing).then(({ catalogs }) => catalogs).catch((error): Listed[] => {
+  console.error('front page: catalogs could not be listed', error);
+  return [];
+});
+const publishers = await Promise.race([listed, late]);
+const named = publishers.length > 1;
+---
+<p class="lead">{named ? opening.leadNamed : opening.lead}</p>
+{named && (
+  <ul class="tags" aria-label="See one publisher’s tables">
+    {publishers.map(({ id, title }) => <li><a class="tag" href={`/find?${new URLSearchParams({ catalog: id })}`}>{title}</a></li>)}
+  </ul>
+)}
+<script>
+  for (const tag of document.querySelectorAll<HTMLAnchorElement>('.front a.tag'))
+    tag.addEventListener('click', () => {
+      const typed = document.querySelector<HTMLInputElement>('#find')?.value.trim();
+      const to = new URL(tag.href);
+      if (typed) to.searchParams.set('q', typed);
+      else to.searchParams.delete('q');
+      tag.href = to.href;
+    });
+</script>

@@ -1,0 +1,105 @@
+{
+  "apiVersion": "v3.2.0",
+  "kind": "DataContract",
+  "id": "urn:example:hard-cases:contract:core-eia923-monthly-boiler-fuel",
+  "version": "2025.12.1",
+  "name": "core_eia923__monthly_boiler_fuel",
+  "status": "active",
+  "schema": [
+    {
+      "name": "core_eia923__monthly_boiler_fuel",
+      "logicalType": "object",
+      "physicalType": "table",
+      "description": "Monthly time series of boiler fuel consumption and emissions.\n\nProcessing:\n  Data has been cleaned and organized into well-modeled tables that serve as building blocks for downstream wide tables and analyses.\n\nSource:\n  EIA Form 923 -- Power Plant Operations Report (Schedule 3)\n\nPrimary key:\n  plant_id_eia, boiler_id, energy_source_code, prime_mover_code, report_date\n\n\nUsage Warnings\n^^^^^^^^^^^^^^\n\n\n* Date column arbitrarily uses the first of the month.\n\n* A small number of respondents only report annual fuel consumption, and all of it is reported in December.\n\n\n\n\n\nAdditional Details\n^^^^^^^^^^^^^^^^^^\n\nReports the quantity of each type of fuel consumed by each boiler on a monthly basis, as\nwell as the sulfur and ash content of those fuels. Fuel quantity is reported in standard\nEIA fuel units (tons, barrels, Mcf). Heat content per unit of fuel is also reported,\nmaking this table useful for calculating the thermal efficiency (heat rate) of various\ngeneration units.\n\nThis table provides better coverage of the entire fleet of generators than the\n``core_eia923__monthly_generation_fuel`` table, but the fuel consumption reported here is not directly\nassociated with a generator. This complicates the heat rate calculation, since the\nassociations between individual boilers and generators are incomplete and can be\ncomplex.",
+      "properties": [
+        {
+          "name": "plant_id_eia",
+          "logicalType": "integer",
+          "physicalType": "integer",
+          "description": "The unique six-digit facility identification number, also called an ORISPL, assigned by the Energy Information Administration.",
+          "required": true,
+          "primaryKey": true,
+          "primaryKeyPosition": 1
+        },
+        {
+          "name": "boiler_id",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Alphanumeric boiler ID.",
+          "required": true,
+          "primaryKey": true,
+          "primaryKeyPosition": 2
+        },
+        {
+          "name": "energy_source_code",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "A 2-3 letter code indicating the energy source (e.g. fuel type) associated with the record.",
+          "required": true,
+          "primaryKey": true,
+          "primaryKeyPosition": 3
+        },
+        {
+          "name": "prime_mover_code",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Code for the type of prime mover (e.g. CT, CG)",
+          "required": true,
+          "primaryKey": true,
+          "primaryKeyPosition": 4
+        },
+        {
+          "name": "fuel_type_code_pudl",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Simplified fuel type code used in PUDL"
+        },
+        {
+          "name": "report_date",
+          "logicalType": "date",
+          "physicalType": "date",
+          "description": "Date reported.",
+          "required": true,
+          "primaryKey": true,
+          "primaryKeyPosition": 5
+        },
+        {
+          "name": "fuel_consumed_units",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Consumption of the fuel type in physical unit. Note: this is the total quantity consumed for both electricity and, in the case of combined heat and power plants, process steam production."
+        },
+        {
+          "name": "fuel_mmbtu_per_unit",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Heat content of the fuel in millions of Btus per physical unit.",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "MMBtu_per_unit"
+            }
+          ]
+        },
+        {
+          "name": "sulfur_content_pct",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Sulfur content percentage by weight to the nearest 0.01 percent."
+        },
+        {
+          "name": "ash_content_pct",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Ash content percentage by weight to the nearest 0.1 percent."
+        },
+        {
+          "name": "data_maturity",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Maturity of the source data published by EIA that is reflected in this record. EIA releases data incrementally over time, including monthly updates, annual year-to-date updates, provisional early releases of annual data, and final annual release data that is not expected to change further. Records sourced from multiple upstream EIA datasets may have no well defined data maturity. Records whose values have been inferred within PUDL will also have no data maturity."
+        }
+      ]
+    }
+  ]
+}

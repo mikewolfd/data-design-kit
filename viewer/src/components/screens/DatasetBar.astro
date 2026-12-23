@@ -1,0 +1,10 @@
+---
+/* The same few places on every page of a dataset. One with nothing to show is left out. */
+import DatasetNav from '../../../style-guide/src/components/DatasetNav.astro';
+import { screenHref } from '../../lib/screens/links';
+import { placesOf, type DatasetPage } from '../../server/page';
+interface Props { page: DatasetPage; here: string }
+const { page, here } = Astro.props;
+const places = await placesOf(page);
+---
+<DatasetNav name={page.view.title} home={screenHref('dataset', page.view.place)} here={here} places={places} />

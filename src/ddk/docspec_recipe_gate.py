@@ -1,17 +1,25 @@
 """Single-engine DocSpec SQL gate for catalog recipes (DDK-CATALOG-011) and jobs (DDK-CATALOG-012)."""
 
+from __future__ import annotations
+
 import base64
+from collections.abc import Iterable, Mapping, Sequence
 from copy import deepcopy
 from hashlib import sha256
-import json
 from pathlib import Path
+from types import ModuleType
+from typing import Any, TYPE_CHECKING
 import re
 import tempfile
 
-from .adapters.docspec import DocSpecAdapter, arrow_type_to_odcs
 from .catalog_access import CatalogError
 from .documents import json_dumps
 from .results import diagnostic
+
+if TYPE_CHECKING:
+    from .adapters.docspec import DocSpecAdapter
+    from .catalog import Assembly
+    from .documents import Document
 
 DEFAULT_DOCSPEC_GATE_LIMITS = {
     "compute_threads": 2,
@@ -30,17 +38,25 @@ class UnmappedSchemaError(ValueError):
     """Raised when an ODCS schema property cannot be represented as an Arrow type."""
 
 
-def make_docspec_gate_adapter(docspec, docspec_limits=None, *, evidence_dir=None, timeout=120):
+def make_docspec_gate_adapter(
+    docspec: DocSpecAdapter | Path | str | None,
+    docspec_limits: Mapping[str, Any] | None = None,
+    *,
+    evidence_dir: Path | str | None = None,
+    timeout: float = 120,
+) -> DocSpecAdapter | None:
     """Instantiate or reuse a DocSpecAdapter for zero-row catalog SQL gating."""
     if docspec is None:
         return None
+    from .adapters.docspec import DocSpecAdapter
+
     if isinstance(docspec, DocSpecAdapter):
         return docspec
     limits = DEFAULT_DOCSPEC_GATE_LIMITS if docspec_limits is None else docspec_limits
     return DocSpecAdapter(docspec, limits, timeout=timeout, evidence_dir=evidence_dir)
 
 
-def odcs_property_to_pyarrow(prop, pa):
+def odcs_property_to_pyarrow(prop: dict[str, Any], pa: ModuleType) -> Any:
     """Recursively convert an ODCS 3.x property dictionary into a PyArrow DataType."""
     name = prop.get("name", "<item>")
     logical = prop.get("logicalType")
@@ -139,7 +155,7 @@ def odcs_property_to_pyarrow(prop, pa):
     raise UnmappedSchemaError(f"Field {name!r} uses unsupported logicalType {logical!r}.")
 
 
-def odcs_field_to_pyarrow(prop, pa):
+def odcs_field_to_pyarrow(prop: dict[str, Any], pa: ModuleType) -> Any:
     """Convert an ODCS property dict into a named PyArrow Field."""
     if not isinstance(prop, dict) or not isinstance(prop.get("name"), str) or not prop["name"]:
         raise UnmappedSchemaError("Every ODCS property requires a non-empty string name.")
@@ -147,7 +163,7 @@ def odcs_field_to_pyarrow(prop, pa):
     return pa.field(prop["name"], dtype, nullable=not bool(prop.get("required", False)))
 
 
-def odcs_schema_to_pyarrow(schema_obj, pa):
+def odcs_schema_to_pyarrow(schema_obj: dict[str, Any], pa: ModuleType) -> Any:
     """Convert an ODCS dataset object dictionary into a PyArrow Schema."""
     props = schema_obj.get("properties") if isinstance(schema_obj, dict) else None
     if not isinstance(props, list) or not props:
@@ -155,7 +171,7 @@ def odcs_schema_to_pyarrow(schema_obj, pa):
     return pa.schema([odcs_field_to_pyarrow(prop, pa) for prop in props])
 
 
-def pyarrow_type_to_odcs(dtype, pa):
+def pyarrow_type_to_odcs(dtype: Any, pa: ModuleType) -> dict[str, Any] | None:
     """Recursively convert a PyArrow DataType into an ODCS logical shape."""
     if pa.types.is_boolean(dtype):
         return {"logicalType": "boolean"}
@@ -192,7 +208,7 @@ def pyarrow_type_to_odcs(dtype, pa):
     return None
 
 
-def pyarrow_schema_to_odcs(schema, pa):
+def pyarrow_schema_to_odcs(schema: Any, pa: ModuleType) -> list[dict[str, Any]]:
     """Convert a PyArrow Schema into a list of ODCS output column descriptors."""
     columns = []
     for field in schema:
@@ -203,8 +219,10 @@ def pyarrow_schema_to_odcs(schema, pa):
     return columns
 
 
-def docspec_fields_to_odcs(fields):
+def docspec_fields_to_odcs(fields: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     """Convert DocSpec JSON Arrow schema fields into ODCS output column descriptors."""
+    from .adapters.docspec import arrow_type_to_odcs
+
     columns = []
     for field in fields:
         mapped = arrow_type_to_odcs(field["data_type"])
@@ -214,7 +232,7 @@ def docspec_fields_to_odcs(fields):
     return columns
 
 
-def write_empty_parquet(path, pa_schema):
+def write_empty_parquet(path: Path | str, pa_schema: Any) -> None:
     """Write a 0-row typed Parquet file for schema-faithful DataFusion planning and 0-row execution."""
     import pyarrow as pa
     import pyarrow.parquet as pq
@@ -223,12 +241,12 @@ def write_empty_parquet(path, pa_schema):
     pq.write_table(table, path)
 
 
-def encode_ipc_schema_base64(pa_schema):
+def encode_ipc_schema_base64(pa_schema: Any) -> str:
     """Serialize a PyArrow Schema to base64 IPC bytes for DocSpec prepare-job."""
     return base64.b64encode(pa_schema.serialize().to_pybytes()).decode("ascii")
 
 
-def decode_ipc_schema_base64(encoded):
+def decode_ipc_schema_base64(encoded: str) -> Any:
     """Deserialize base64 Arrow IPC schema bytes from DocSpec prepare-job."""
     import pyarrow as pa
 
@@ -260,7 +278,7 @@ def _compatible_odcs_shape(actual, expected):
     return True
 
 
-def compare_output_to_odcs(actual_columns, result_schema):
+def compare_output_to_odcs(actual_columns: list[dict[str, Any]], result_schema: dict[str, Any]) -> list[dict[str, Any]]:
     """Compare inferred output columns against a declared resultDataset ODCS schema."""
     diagnostics = []
     expected_props = result_schema.get("properties", [])
@@ -293,7 +311,7 @@ def compare_output_to_odcs(actual_columns, result_schema):
     return diagnostics
 
 
-def sample_parameter_value(prop_schema):
+def sample_parameter_value(prop_schema: Any) -> Any:
     """Synthesize a deterministic typed value matching a parameter's JSON Schema."""
     if not isinstance(prop_schema, dict):
         return "sample"
@@ -341,7 +359,11 @@ def sample_parameter_value(prop_schema):
     return "sample"
 
 
-def analyze_and_prepare_sql(sql, parameters_schema=None, parameter_order=None):
+def analyze_and_prepare_sql(
+    sql: str,
+    parameters_schema: dict[str, Any] | None = None,
+    parameter_order: Sequence[str] | None = None,
+) -> tuple[str | None, dict[str, Any] | None, tuple[str, str, str] | None]:
     """Scan SQL for statement boundaries, operators, and parameters; return (rewritten_sql, bound_params, issue)."""
     props = (parameters_schema or {}).get("properties", {}) if isinstance(parameters_schema, dict) else {}
     order = list(parameter_order) if isinstance(parameter_order, (list, tuple)) else None
@@ -494,7 +516,7 @@ def analyze_and_prepare_sql(sql, parameters_schema=None, parameter_order=None):
     return "".join(out).strip(), bound, None
 
 
-def classify_docspec_sql_error(error):
+def classify_docspec_sql_error(error: dict[str, Any] | None) -> tuple[str, str, str]:
     """Map a DocSpec prepare-job or 0-row job error dict to (status, code, message)."""
     code = (error or {}).get("code") or ""
     message = (error or {}).get("message") or "DocSpec rejected the SQL query."
@@ -552,7 +574,7 @@ def classify_docspec_sql_error(error):
     return "failed", "CATALOG-RECIPE-TYPE", message
 
 
-def evaluate_recipe_specs(recipes, adapter):
+def evaluate_recipe_specs(recipes: list[dict[str, Any]], adapter: DocSpecAdapter) -> dict[str, Any]:
     """Validate a list of recipe specs via DocSpec prepare-job + 0-row job execution.
 
     Each entry in ``recipes`` has:
@@ -657,7 +679,7 @@ def evaluate_recipe_specs(recipes, adapter):
             "queries": [{"name": "recipe_probe", "sql": 'SELECT * FROM "recipe_output"'}],
         }
         spec_path = recipe_dir / "job.json"
-        spec_bytes = (json.dumps(job_spec, sort_keys=True) + "\n").encode("utf-8")
+        spec_bytes = (json_dumps(job_spec, sort_keys=True) + "\n").encode("utf-8")
         spec_path.write_bytes(spec_bytes)
 
         prep_resp = adapter.prepare_job({
@@ -731,9 +753,20 @@ def evaluate_recipe_specs(recipes, adapter):
     }
 
 
-def evaluate_job_spec(job_id, job_spec_doc, input_schemas, output_schemas, adapter, *,
-                      out_of_catalog_inputs=(), out_of_catalog_outputs=()):
-    """Verify a whole DocSpec JobSpec via prepare-job + 0-row job execution against ODCS schemas."""
+def evaluate_job_spec(
+    job_id: str,
+    job_spec_doc: Document,
+    input_schemas: dict[str, Any],
+    output_schemas: dict[str, Any],
+    adapter: DocSpecAdapter,
+    *,
+    out_of_catalog_inputs: Iterable[str] = (),
+    out_of_catalog_outputs: Iterable[str] = (),
+) -> dict[str, Any]:
+    """Verify a whole DocSpec JobSpec via prepare-job + 0-row job execution against ODCS schemas.
+
+    A job that declares catalog functions is planned only: a check never runs project programs.
+    """
     try:
         import pyarrow as pa
     except ImportError as exc:
@@ -793,8 +826,13 @@ def evaluate_job_spec(job_id, job_spec_doc, input_schemas, output_schemas, adapt
         "inputs": job_inputs,
         "outputs": rewritten_outputs,
     }
+    if raw_job.get("functions"):
+        # DocSpec resolves function folders from its working directory; the JobSpec's own folder is stable.
+        gate_job["functions"] = [
+            {**row, "path": str(job_spec_doc.path.parent / row["path"])} for row in raw_job["functions"]
+        ]
     spec_path = gate_dir / "gate-job.json"
-    spec_bytes = (json.dumps(gate_job, sort_keys=True) + "\n").encode("utf-8")
+    spec_bytes = (json_dumps(gate_job, sort_keys=True) + "\n").encode("utf-8")
     spec_path.write_bytes(spec_bytes)
 
     evidence = []
@@ -839,6 +877,9 @@ def evaluate_job_spec(job_id, job_spec_doc, input_schemas, output_schemas, adapt
             }
         diags.extend(compare_output_to_odcs(out_cols, output_schemas[name]))
 
+    if raw_job.get("functions"):
+        return {"status": "failed" if diags else "passed", "diagnostics": diags, "evidence": tuple(evidence)}
+
     exec_resp = adapter.execute(gate_job, spec_path=spec_path)
     if exec_resp.get("evidence"):
         ev = exec_resp["evidence"]
@@ -859,7 +900,7 @@ def evaluate_job_spec(job_id, job_spec_doc, input_schemas, output_schemas, adapt
     }
 
 
-def bind_recipes_with_docspec(assembly, adapter):
+def bind_recipes_with_docspec(assembly: Assembly, adapter: DocSpecAdapter) -> None:
     """Run the single-engine DocSpec recipe SQL gate for an Assembly."""
     from .catalog import CHECK_IDS, DETAILS, RECIPE_GROUP
 

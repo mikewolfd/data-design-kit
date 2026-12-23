@@ -1,0 +1,62 @@
+/** A row search that only partly answered must never read as a whole one. */
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { RowHits, type Inside } from '../../src/components/screens/RowHits';
+
+const shelf = { id: 'a', title: 'Alpha' };
+const said = (found: Inside[string]) =>
+  renderToStaticMarkup(
+    createElement(RowHits, {
+      shelves: [shelf] as never,
+      inside: { a: found },
+      query: 'court opinions',
+      titles: new Map([['a/cases', 'Cases']]),
+      unread: [],
+      onLook: () => {},
+    }),
+  );
+const hit = { title: 'One', locator: { catalogId: 'a', dataset: 'cases' } };
+const late = [{ reason: 'branch_timeout' }];
+
+test('a search with a part that did not answer says so, with rows and without', () => {
+  const some = said({ results: [hit], hasMore: false, skippedCatalogs: late });
+  assert.match(some, /At least 1 row/);
+  assert.match(some, /Only some of the rows of Alpha were searched/);
+  const none = said({ results: [], skippedCatalogs: late });
+  assert.match(none, /Only some of the rows of Alpha were searched/);
+  assert.doesNotMatch(none, /none matches/);
+});
+
+test('a whole search is not called partial', () => {
+  const none = said({ results: [] });
+  assert.match(none, /The rows of Alpha were searched too, and none matches/);
+  assert.doesNotMatch(none, /Only some|can’t be searched|Try again/);
+});
+
+for (const reason of [
+  'search_not_indexed',
+  'missing_search_collection',
+  'no_searchable_text',
+  'members:no_searchable_text',
+  'members:search_not_indexed',
+  'collection_limit_reached',
+])
+  test(`rows skipped for ${reason} are never said to have not answered`, () => {
+    for (const results of [[hit], []]) {
+      const page = said({ results, skippedCatalogs: [{ reason }] });
+      assert.match(page, /Some rows of Alpha can’t be searched here/);
+      assert.doesNotMatch(page, /did not answer|Try again|were searched too/);
+      if (!results.length) assert.match(page, /None of the rows that can be searched in Alpha/);
+    }
+  });
+
+test('a part that did not answer still offers another try beside one that never can', () => {
+  const page = said({
+    results: [],
+    skippedCatalogs: [{ reason: 'members:no_searchable_text' }, { reason: 'votes:branch_timeout' }],
+  });
+  assert.match(page, /did not answer/);
+  assert.match(page, /Try again/);
+});

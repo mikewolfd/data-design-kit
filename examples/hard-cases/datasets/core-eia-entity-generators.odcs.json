@@ -1,0 +1,144 @@
+{
+  "apiVersion": "v3.2.0",
+  "kind": "DataContract",
+  "id": "urn:example:hard-cases:contract:core-eia-entity-generators",
+  "version": "2025.12.1",
+  "name": "core_eia__entity_generators",
+  "status": "active",
+  "schema": [
+    {
+      "name": "core_eia__entity_generators",
+      "logicalType": "object",
+      "physicalType": "table",
+      "description": "Entity table containing static information about generators compiled from across the EIA-860 and EIA-923.\n\nProcessing:\n  Data has been cleaned and organized into well-modeled tables that serve as building blocks for downstream wide tables and analyses.\n\nSource:\n  EIA -- Mix of multiple EIA Forms\n\nPrimary key:\n  plant_id_eia, generator_id\n\n\nUsage Warnings\n^^^^^^^^^^^^^^\n\n\n* Contains information from multiple raw inputs.",
+      "properties": [
+        {
+          "name": "plant_id_eia",
+          "logicalType": "integer",
+          "physicalType": "integer",
+          "description": "The unique six-digit facility identification number, also called an ORISPL, assigned by the Energy Information Administration.",
+          "required": true,
+          "primaryKey": true,
+          "primaryKeyPosition": 1
+        },
+        {
+          "name": "generator_id",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Generator ID is usually numeric, but sometimes includes letters. Make sure you treat it as a string!",
+          "required": true,
+          "primaryKey": true,
+          "primaryKeyPosition": 2
+        },
+        {
+          "name": "duct_burners",
+          "logicalType": "boolean",
+          "physicalType": "boolean",
+          "description": "Indicates whether the unit has duct-burners for supplementary firing of the turbine exhaust gas"
+        },
+        {
+          "name": "generator_operating_date",
+          "logicalType": "date",
+          "physicalType": "date",
+          "description": "Date the generator began commercial operation. If harvested values are inconsistent, we default to using the most recently reported date."
+        },
+        {
+          "name": "topping_bottoming_code",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "If the generator is associated with a combined heat and power system, indicates whether the generator is part of a topping cycle or a bottoming cycle"
+        },
+        {
+          "name": "solid_fuel_gasification",
+          "logicalType": "boolean",
+          "physicalType": "boolean",
+          "description": "Indicates whether the generator is part of a solid fuel gasification system"
+        },
+        {
+          "name": "pulverized_coal_tech",
+          "logicalType": "boolean",
+          "physicalType": "boolean",
+          "description": "Indicates whether the generator uses pulverized coal technology"
+        },
+        {
+          "name": "fluidized_bed_tech",
+          "logicalType": "boolean",
+          "physicalType": "boolean",
+          "description": "Indicates whether the generator uses fluidized bed technology"
+        },
+        {
+          "name": "subcritical_tech",
+          "logicalType": "boolean",
+          "physicalType": "boolean",
+          "description": "Indicates whether the generator uses subcritical technology"
+        },
+        {
+          "name": "supercritical_tech",
+          "logicalType": "boolean",
+          "physicalType": "boolean",
+          "description": "Indicates whether the generator uses supercritical technology"
+        },
+        {
+          "name": "ultrasupercritical_tech",
+          "logicalType": "boolean",
+          "physicalType": "boolean",
+          "description": "Indicates whether the generator uses ultra-supercritical technology"
+        },
+        {
+          "name": "stoker_tech",
+          "logicalType": "boolean",
+          "physicalType": "boolean",
+          "description": "Indicates whether the generator uses stoker technology"
+        },
+        {
+          "name": "other_combustion_tech",
+          "logicalType": "boolean",
+          "physicalType": "boolean",
+          "description": "Indicates whether the generator uses other combustion technologies"
+        },
+        {
+          "name": "bypass_heat_recovery",
+          "logicalType": "boolean",
+          "physicalType": "boolean",
+          "description": "Can this generator operate while bypassing the heat recovery steam generator?"
+        },
+        {
+          "name": "rto_iso_lmp_node_id",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "The designation used to identify the price node in RTO/ISO Locational Marginal Price reports"
+        },
+        {
+          "name": "rto_iso_location_wholesale_reporting_id",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "The designation used to report the specific location of the wholesale sales transactions to FERC for the Electric Quarterly Report"
+        },
+        {
+          "name": "associated_combined_heat_power",
+          "logicalType": "boolean",
+          "physicalType": "boolean",
+          "description": "Indicates whether the generator is associated with a combined heat and power system"
+        },
+        {
+          "name": "original_planned_generator_operating_date",
+          "logicalType": "date",
+          "physicalType": "date",
+          "description": "The date the generator was originally scheduled to be operational"
+        },
+        {
+          "name": "can_switch_when_operating",
+          "logicalType": "boolean",
+          "physicalType": "boolean",
+          "description": "Indicates whether a fuel switching generator can switch fuels while operating."
+        },
+        {
+          "name": "previously_canceled",
+          "logicalType": "boolean",
+          "physicalType": "boolean",
+          "description": "Indicates whether the generator was previously reported as indefinitely postponed or canceled"
+        }
+      ]
+    }
+  ]
+}

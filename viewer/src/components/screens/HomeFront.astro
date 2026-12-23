@@ -1,0 +1,80 @@
+---
+/* One table, opened: what it connects to, then its real rows. When none is, the page opens on its questions, with no picture. */
+import { homeLeads } from '../../../deployments/spicygov';
+import type { ReadRequest } from '../../domain/types';
+import { leadsHere, openers, type Atlas } from '../../lib/screens/compact';
+import { datasetHref, placeOf, screenHref } from '../../lib/screens/links';
+import { datasetView, findDataset, type DatasetView } from '../../lib/screens/dataset-view';
+import type { Label } from '../../lib/screens/read';
+import { pictureWorth, type Front, type Told } from '../../lib/screens/rows';
+import { frontInTime, openCatalog } from '../../server/screens';
+import { count } from '../../lib/screens/names';
+import { RowsFront } from './RowsFront';
+import Map from './Map.astro';
+interface Props { atlas: Atlas }
+const { atlas } = Astro.props;
+const example = new Set(atlas.catalogs.filter((catalog) => catalog.example).map((catalog) => catalog.id));
+const isReal = (id: string) => !example.has(placeOf(id).catalog);
+/* Made-up rows are only worth this space on a site with no real data. */
+const real = [...atlas.entries.keys()].some(isReal);
+const viewOf = async (id: string) => {
+  const place = placeOf(id);
+  const opened = await openCatalog(Astro.locals, place.catalog);
+  if ('status' in opened) return undefined;
+  const dataset = findDataset(opened.snapshot, place.dataset);
+  const view = dataset && datasetView(opened.snapshot, dataset, place, Astro.url.origin);
+  return view?.read && !view.empty ? { view, read: view.read, container: opened.container } : undefined;
+};
+const labelsOf = (view: DatasetView) => view.columns.map(({ name, label, type }) => ({ name, label, type }));
+let shown: { view: DatasetView; read: ReadRequest; known: Label[]; front?: Front | undefined; id: string; told?: Told } | undefined;
+/* A picture chosen for this site stays the same on every visit. Only a table that answered with no rows gives way to the next one. When rows are slow, the browser waits for them instead of the page showing another. */
+for (const lead of leadsHere(atlas, homeLeads)) {
+  const led = await viewOf(lead.id);
+  if (!led) continue;
+  const columns = labelsOf(led.view);
+  const known = lead.columns.flatMap((name) => {
+    const column = columns.find((item) => item.name === name);
+    return column ? [{ ...column, label: lead.labels?.[name] ?? column.label }] : [];
+  });
+  const read: ReadRequest = {
+    ...led.read,
+    columns: lead.columns,
+    sort: [{ column: lead.newest, direction: 'desc' }],
+    ...(lead.only ? { filters: [{ column: lead.only.column, op: 'eq', value: lead.only.value }] } : {}),
+  };
+  const front = await frontInTime(led.container, read, { known, structured: led.view.structured, every: true }, 1500);
+  if (front && pictureWorth(front.picture) < 2) continue;
+  shown = { view: led.view, read, known, front, id: lead.id, told: lead.told };
+  break;
+}
+/* With no chosen picture here, such as on someone's own site, the best-connected dataset with an amount leads. The few that are tried share one time limit. */
+if (!shown) {
+  const fit = openers(atlas).filter((entry) => entry.leads && !entry.kept && (!real || isReal(entry.id)));
+  const ends = Date.now() + 2400;
+  for (const entry of fit.slice(0, 4)) {
+    const left = ends - Date.now();
+    if (left <= 0) break;
+    const found = await viewOf(entry.id);
+    if (!found) continue;
+    const known = labelsOf(found.view);
+    const front = await frontInTime(found.container, found.read, { known, structured: found.view.structured }, Math.min(1200, left));
+    /* The rows have the last word on whether there is an amount to draw. */
+    if (!front?.rows.length || pictureWorth(front.picture) < 2) continue;
+    shown = { view: found.view, read: found.read, known, front, id: entry.id };
+    break;
+  }
+}
+const table = shown && screenHref('table', shown.view.place);
+const connects = shown && atlas.joins.some(({ from, to }) => from === shown.id || to === shown.id);
+---
+{shown && (
+  <section class="wrap section">
+    <div class="head"><h2><a href={datasetHref(shown.id)}>{shown.view.title}</a></h2><p class="quiet">One table from {shown.view.publisher}{shown.view.rows && `, ${count(Number(shown.view.rows.replaceAll(',', '')), 'row')}`}</p></div>
+    {connects && <Map atlas={atlas} id={shown.id} />}
+    <div class="picture home-picture">
+      <RowsFront client:load read={shown.read} known={shown.known} structured={shown.view.structured} front={shown.front} tableHref={table!} from={shown.told ? { told: shown.told } : {}} tall="clamp(220px,23vw,330px)" />
+      {shown.view.example && <p class="note" style="margin-top:8px">{shown.view.example}</p>}
+    </div>
+    <p style="margin-top:12px"><a class="link strong" href={table!}>Browse the rows</a>{connects && <a class="link strong" style="margin-left:24px" href={screenHref('connections', placeOf(shown.id))}>See every connection</a>}</p>
+  </section>
+)}

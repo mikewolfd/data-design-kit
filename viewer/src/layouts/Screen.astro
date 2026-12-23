@@ -1,0 +1,68 @@
+---
+/* Every public screen. The style guide in viewer/style-guide owns its type, spacing and colors. */
+import '../../style-guide/src/styles/tokens.css';
+import '../../style-guide/src/styles/base.css';
+import '../../style-guide/src/styles/additions.css';
+import '../styles/screens.css';
+import ExploreAi from '../../style-guide/src/components/ExploreAi.astro';
+import logo from '../../style-guide/src/assets/octopus.svg';
+import MadeBy from '../../style-guide/src/components/MadeBy.astro';
+import ModePick from '../../style-guide/src/components/ModePick.astro';
+import { paletteCss } from '../../style-guide/src/data/palettes';
+import { sitePrompt, type Prompt } from '../lib/screens/assistant';
+import { hasLogo, paletteOf } from '../lib/theme';
+import { configuredViewerTheme } from '../server/theme';
+interface Props { title: string; says: string; /** What this page tells an AI assistant. Without it, the button is about the whole site. */ prompt?: Prompt; here?: 'find' | 'connections'; /** Search engines should skip pages that only report trouble. */ hidden?: boolean }
+const { title, says, here, hidden } = Astro.props;
+const theme = await configuredViewerTheme(Astro.locals);
+const prompt = Astro.props.prompt ?? sitePrompt(Astro.url.origin, theme.brand.name);
+const palette = paletteOf(theme);
+const short = says.length > 200 ? `${says.slice(0, says.lastIndexOf(' ', 200))}…` : says;
+---
+<!doctype html>
+<html lang="en" data-palette={palette.id}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title === theme.brand.name ? title : `${title} · ${theme.brand.name}`}</title>
+    <meta name="description" content={short} />
+    {hidden && <meta name="robots" content="noindex" />}
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="preload" href="/fonts/newsreader-display-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/libre-franklin-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <style is:inline set:html={paletteCss([palette])}></style>
+    <script is:inline>
+      /* Runs before the first paint, so a chosen appearance never flashes. Without a choice, pages are light. */
+      try { const mode = localStorage.getItem('ddk-mode'); if (mode === 'light' || mode === 'dark' || mode === 'auto') document.documentElement.dataset.mode = mode; } catch { /* Storage can be blocked. Pages are then light. */ }
+    </script>
+  </head>
+  <body>
+    <a class="skip" href="#content">Skip to content</a>
+    <header class="wrap top">
+      <div class="named"><a class="brand" href="/">{hasLogo(theme) && <img src={logo.src} width="34" height="34" alt="" />}{theme.brand.name}</a>{theme.brand.tagline && <p>{theme.brand.tagline}</p>}</div>
+      <nav aria-label="Main">
+        <a href="/find" aria-current={here === 'find' ? 'page' : undefined}>Find data</a>
+        <a href="/connections" aria-current={here === 'connections' ? 'page' : undefined}>Connections</a>
+        <button type="button" class="link" data-explore-ai>Explore with AI</button>
+      </nav>
+    </header>
+    <main id="content"><slot /></main>
+    <ExploreAi {...prompt} origin={Astro.url.origin} connect={`${Astro.url.origin}/api/mcp`} />
+    <footer class="wrap foot">
+      <MadeBy />
+      <a href="/add-data">Add your data</a>
+      <ModePick name="mode" />
+    </footer>
+    <script>
+      const modes = [...document.querySelectorAll<HTMLInputElement>('input[data-mode]')];
+      const show = (id: string) => modes.forEach((mode) => { mode.checked = mode.dataset.mode === id; });
+      show(document.documentElement.dataset.mode ?? 'light');
+      modes.forEach((mode) => mode.addEventListener('change', () => {
+        const id = mode.dataset.mode ?? 'light';
+        document.documentElement.dataset.mode = id;
+        try { localStorage.setItem('ddk-mode', id); } catch { /* The choice then lasts for this page. */ }
+        show(id);
+      }));
+    </script>
+  </body>
+</html>

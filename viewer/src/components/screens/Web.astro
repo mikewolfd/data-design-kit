@@ -1,0 +1,56 @@
+---
+/* Everything one dataset shares, and with whom. */
+import { branches } from '../../../style-guide/src/data/graph';
+import { besideName, type Atlas, type Entry } from '../../lib/screens/compact';
+import { datasetHref } from '../../lib/screens/links';
+import { columnWords, count, thingOf } from '../../lib/screens/names';
+interface Props { atlas: Atlas; id: string }
+const { atlas, id } = Astro.props;
+const find = (key: string) => atlas.entries.get(key)!;
+const here = find(id);
+const list = branches(atlas.joins, id);
+const first = 8;
+/* A list that a whole group shares doesn't say which of its sources this dataset used. */
+const loose = !atlas.builtFrom.has(id);
+const lists = loose ? atlas.groupInputs : atlas.builtFrom;
+const sources = (lists.get(id) ?? []).filter((source) => atlas.entries.has(source)).map((source) => ({ source: find(source), others: [...lists].filter(([other, from]) => other !== id && from.includes(source)).length }));
+const byTitle = (keys: string[]) => keys.map(find).sort((a, b) => a.title.localeCompare(b.title));
+const from = (other: Entry) => { const says = besideName(here, other); return says && `, ${says}`; };
+/* A shared match rate is only shown when every link in the group was measured the same way. */
+const measured = (hub: string, columns: string[]) => [...new Set(atlas.joins.filter((join) => join.to === hub && join.toColumns.join() === columns.join() && (join.from === id || hub === id)).map((join) => join.measured))];
+---
+<div class="web">
+  <div class="web-here plane">
+    <p class="quiet small">Start here</p>
+    <h2><a href={datasetHref(id)}>{here.title}</a></h2>
+    {here.row && <p>{here.row}</p>}
+    <p class="quiet small" style="margin-top:12px">From {here.publisher}</p>
+  </div>
+  <ul class="web-lines">
+    {list.map((branch) => {
+      const hub = find(branch.hub);
+      const mine = branch.hub === id;
+      const join = atlas.joins.find((item) => item.to === branch.hub && item.toColumns.join() === branch.hubColumns.join());
+      const thing = join?.thing ?? thingOf(branch.hubColumns, branch.hubColumns, hub.title);
+      const others = byTitle(branch.others);
+      const rates = measured(branch.hub, branch.hubColumns);
+      return (
+        <li>
+          <h3>Same {thing}</h3>
+          <p class="web-hub">
+            {mine
+              ? <>This dataset is the main list. {count(others.length, 'other dataset')} {others.length === 1 ? 'points' : 'point'} to it.</>
+              : <><a href={datasetHref(hub.id)}><b>{hub.title}</b></a> is the main list{from(hub)}.{others.length > 0 && ` ${count(others.length, 'more dataset')} ${others.length === 1 ? 'uses' : 'use'} it.`}</>}
+          </p>
+          {others.length > 0 && <ul class="web-list">{others.slice(0, first).map((other) => <li><a href={datasetHref(other.id)}>{other.title}</a><span class="quiet small">{from(other)}</span></li>)}</ul>}
+          {others.length > first && <details class="more"><summary>Show {others.length - first} more</summary><ul class="web-list">{others.slice(first).map((other) => <li><a href={datasetHref(other.id)}>{other.title}</a><span class="quiet small">{from(other)}</span></li>)}</ul></details>}
+          <details class="more"><summary>Columns to match</summary><p>{branch.ways.length > 1 && `Any of ${branch.ways.length}: `}{branch.ways.map((way) => way.map(columnWords).join(' and ')).join('; ')} <span class="quiet">({branch.ways.map((way) => way.join(' + ')).join(', ')})</span>. The publisher states this link. {rates.length === 1 && rates[0] ? `${rates[0]}.` : rates.some(Boolean) ? 'How many rows match has been measured for some of these links.' : 'How many rows match has not been measured.'}</p></details>
+        </li>
+      );
+    })}
+    {sources.map(({ source, others }) => (
+      loose ? <li class="loose"><h3>Same listed source</h3><p class="web-hub"><a href={datasetHref(source.id)}><b>{source.title}</b></a>{from(source)}. Listed as an input to the group this dataset belongs to, so it may not have been used for this one. {others > 0 ? `The same is true of ${count(others, 'more dataset')}.` : 'No other dataset here is in that group.'}</p></li>
+      : <li><h3>Same source</h3><p class="web-hub"><a href={datasetHref(source.id)}><b>{source.title}</b></a>{from(source)}. {others > 0 ? `${count(others, 'more dataset')} ${others === 1 ? 'was' : 'were'} built from it.` : 'Nothing else here was built from it.'}</p></li>
+    ))}
+  </ul>
+</div>

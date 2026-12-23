@@ -1,0 +1,108 @@
+---
+import Page from '../layouts/Page.astro';
+import { Strand } from '../components/Strand';
+const starts = [
+  ['A topic', 'Datasets about it', 'Search', 'search.html'],
+  ['The number of a bill or docket', 'Every row that names it', 'Search, then Follow', 'search-id.html'],
+  ['A dataset', 'Whether it fits', 'About', 'dataset.html'],
+  ['A question', 'An answer you can check', 'Ask', 'ask.html'],
+  ['One row', 'What it leads to', 'Follow', 'follow.html'],
+  ['Two things that must match', 'Data that has both', 'Connections', 'connections.html#both'],
+  ['Code that used to work', 'What broke it', 'Changes', 'changes.html'],
+  ['A doubt', 'Who counted, and who checked', 'Sources', 'sources.html'],
+  ['Data of your own', 'Other people to find it', 'Add your data', 'add-data.html'],
+];
+const moved = [
+  ['SQL editor and ready-made queries', 'Ask', 'ask-tables.html', 'Starts as a sentence with blanks. The answer comes first, the SQL sits under it, and you change that instead of facing an empty box. You can add any other table in the catalog to it'],
+  ['Guides', 'Home and Ask', 'ask-guide.html', 'A guide was an article about a question. Now it is the question, and it opens with its answer. What the publisher wrote about it sits below, as short steps that lead to the data'],
+  ['Looking up a value', 'Rows', 'table.html', 'Choose a column and type a value. It asks the whole table, while the charts count only the rows that are open'],
+  ['Known gaps', 'Sources', 'sources-gaps.html', 'What someone wrote down as missing, apart from how often each column is filled in. A gap that could change your mind is also on the front page'],
+  ['Search inside records, docket lookup', 'Search', 'search-id.html', 'One box for everything. It knows a bill number when it sees one, and keeps rows apart from datasets'],
+  ['Related records, paths across records, FCC filings', 'Follow', 'follow.html', 'Choose a row and the next list opens beside it. You never pick a route before you can see where it goes'],
+  ['Big data map, shared-concepts explorer', 'Connections', 'connections.html#both', 'Both answered “what goes together?”. Now you tick what you need and the datasets that have it all remain'],
+  ['Version comparison, what a change affects', 'Changes', 'changes.html', 'Paste your code and read which lines will stop working'],
+  ['Past runs, full check records', 'Sources', 'sources-checked.html', 'One line says when it was last built and what was tested. The full record opens under each check'],
+  ['Use in AI', 'Explore with AI, on every page', 'parts.html#explore-ai', 'One press copies a prompt for any assistant. It says how to open the data, what one row is, every column and the warnings. The same text sits beside Python, R and SQL on the dataset page'],
+];
+const dropped = [
+  ['A tools menu', 'People don’t come for a tool. Each one now sits where its question comes up'],
+  ['The circular map of everything', 'It showed that things connect, not which or how. The checklist on Connections answers that'],
+  ['Search scores', 'A relevance number helps nobody choose. The matching words are marked instead'],
+  ['Choosing versions before asking', 'Ask reads the current version. Asking an older one is not designed yet'],
+];
+const needs = [
+  ['Ask', 'Rows this site can query', 'The publisher’s questions, to copy and run elsewhere', 'ask-saved.html'],
+  ['Search inside rows', 'A row search set up by the publisher', 'A line saying which rows were not searched', 'search-rows.html'],
+  ['Ask, across tables', 'Rows in both, and a stated link', 'Both tables, and a join people write themselves', 'ask-tables.html'],
+  ['Looking up a value', 'A source that answers for the whole table', 'The charts, which filter only the rows that are open', 'table.html'],
+  ['Known gaps', 'Gaps the publisher wrote down', 'A line saying none is recorded, and that this proves nothing', 'sources-gaps.html'],
+  ['Follow', 'Rows, and a stated link', 'The datasets that might hold more, named and not counted', 'follow.html'],
+  ['Changes', 'Two recorded versions', 'No Changes page. Sources says none is listed', 'sources.html'],
+  ['Use this data', 'Column names', 'A link to the original', 'dataset-undescribed.html'],
+];
+---
+<Page title="One design for all of DDK" says="How every screen of a public data catalog fits together: what people arrive with, where each screen takes them, and where the old viewer’s tools now live.">
+  <div class="wrap front">
+    <h1>One design for all of DDK</h1>
+    <div class="front-side"><p class="lead">Nine screens for reading data, and one for adding your own. Each starts from something you already have, and none of them is called a tool.</p></div>
+  </div>
+
+  <section class="wrap picture">
+    <table class="say starts"><thead><tr><th scope="col">You have</th><th scope="col">You want</th><th scope="col">You go to</th></tr></thead><tbody>
+      {starts.map(([have, want, name, href]) => <tr><td>{have}</td><td data-l="You want">{want}</td><td data-l="Go to"><a class="link strong" href={href}>{name}</a></td></tr>)}
+    </tbody></table>
+  </section>
+
+  <section class="wrap section">
+    <div class="head"><h2>How the screens join up</h2><p class="quiet">The menu stays at two items</p></div>
+    <Strand label="How the screens join up" nodes={[
+      { kind: 'Arrive', title: 'Home', href: 'home.html', says: 'One picture, one search box, three questions to open' },
+      { tie: 'type a word or a number', kind: 'Look', title: 'Search', href: 'search.html', says: 'Datasets first, then rows that mention it' },
+      { tie: 'choose one', here: true, kind: 'Stay', title: 'A dataset', says: 'About, Rows, Ask, Connections, Changes, Sources. The same bar on every page, and only the places this data has' },
+      { tie: 'choose a row', kind: 'Go on', title: 'Follow', href: 'follow.html', says: 'From row to row, across datasets and publishers' },
+    ]} />
+  </section>
+
+  <section class="wrap section">
+    <div class="head"><h2>Where the old viewer’s tools went</h2></div>
+    <table class="say"><thead><tr><th scope="col">Before</th><th scope="col">Now</th><th scope="col">What changes for people</th></tr></thead><tbody>
+      {moved.map(([was, now, href, why]) => <tr><td>{was}</td><td data-l="Now"><a class="link strong" href={href}>{now}</a></td><td data-l="Change">{why}</td></tr>)}
+    </tbody></table>
+  </section>
+
+  <section class="wrap section two">
+    <div><h2 class="lesser">Left out on purpose</h2><ul class="rules begin">{dropped.map(([what, why]) => <li><b>{what}.</b> {why}</li>)}</ul></div>
+    <div><h2 class="lesser">What keeps it one thing</h2><ul class="rules begin">
+      <li><b>Answer first, method under it.</b> Every answer says what was read and how far it reaches</li>
+      <li><b>Never an empty box.</b> A screen opens on a worked example you can change</li>
+      <li><b>The address holds the question.</b> A copied link opens the same thing</li>
+      <li><b>“Not looked” is never “no”.</b> The dotted line means the same on every screen</li>
+      <li><b>One main button.</b> Everything else is a link</li>
+    </ul></div>
+  </section>
+
+  <section class="wrap section">
+    <div class="head"><h2>When a catalog can’t do something</h2><a class="link" href="states.html">See every state</a></div>
+    <table class="say"><thead><tr><th scope="col">Screen</th><th scope="col">Needs</th><th scope="col">Without it, people see</th></tr></thead><tbody>
+      {needs.map(([screen, need, without, href]) => <tr><td>{screen}</td><td data-l="Needs">{need}</td><td data-l="Without it"><a href={href}>{without}</a></td></tr>)}
+    </tbody></table>
+  </section>
+
+  <section class="wrap section">
+    <div class="head"><h2>Where DDK stops</h2></div>
+    <p class="read">DDK finds the rows and shows how they join. What a bill does, who a senator is and how things trend belong to spicydashboard. Searching rows here answers “which data has this?”, so it never ranks or sums up what it finds. A trail can end with a link there once the operator sets an address.</p>
+  </section>
+
+  <section class="wrap section last">
+    <div class="head"><h2>What is real here, and what is not yet</h2></div>
+    <ul class="rules begin read">
+      <li><b>Real rows.</b> 132 Senate votes, and how each senator voted in four of them, read from senate.gov</li>
+      <li><b>Real answers.</b> Every answer on Ask was checked by running its SQL on those rows</li>
+      <li><b>Real change.</b> The Changes page compares two layouts the publisher keeps in its catalog</li>
+      <li><b>Bills only.</b> The guide holds no docket or FCC rows, so typing a docket number or following a filing is designed but not shown</li>
+      <li><b>Not in the address yet.</b> Table filters, and the route between two datasets on Connections</li>
+      <li><b>Not connected.</b> Changed SQL doesn’t run in this guide, and the download is not connected</li>
+      <li><b>Not tested on people.</b> No newcomer has used any of these screens yet</li>
+    </ul>
+  </section>
+</Page>

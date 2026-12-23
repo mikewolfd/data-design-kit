@@ -18,7 +18,7 @@ Extend the shared HTTP/MCP/viewer path over maintained DocSpec readers. The loca
 
 Delivery order: work alongside cold-read fixes and the first real application journey, before optional metadata extensions. Use exact retained/published inputs while acquisition and shared publication develop. Final acceptance requires real remote selected data and complete membership.
 
-Sources: [User-value recommendations](/Users/mikewolfd/Work/artifacts/ddk-user-value-review-2026-11-13/REPORT.md#1-make-public-data-usable-before-adding-more-metadata), [viewer binding](../viewer/src/server/docspec-owner.ts), [native binding](/Users/mikewolfd/Work/spicy-stack/docspec-rs/src/owner_worker.rs), [disclosure boundary](../docs/catalog-api.md).
+Sources: [User-value recommendations](/Users/anonymous/Work/artifacts/ddk-user-value-review-2026-11-13/REPORT.md#1-make-public-data-usable-before-adding-more-metadata), [viewer binding](../viewer/src/server/docspec-owner.ts), [native binding](/Users/anonymous/Work/spicy-stack/docspec-rs/src/owner_worker.rs), [disclosure boundary](../docs/catalog-api.md).
 
 ## Acceptance Criteria
 
@@ -35,13 +35,13 @@ Priority and greenfield scope: [work backlog](../docs/work-backlog.md#greenfield
 
 ## November 13 bounded vertical progress
 
-Implemented the bounded local flat-file/directory path in `ddk.catalog_query.execute_catalog_sql` and exercised it through a real local SpicyGov browser. Exact member binding, joins, filtering/order/paging, valid-empty and changed-member refusals are covered. Nested directories now refuse explicitly after an independent case showed the retained native reader omitting nested rows. Complete nested/native/remote/public HTTP/MCP/viewer behavior and the performance criteria remain open. [Scope and evidence](../docs/local-spicygov-slice.md).
+Implemented the bounded local flat-file/directory path in `ddk.catalog_query.execute_catalog_sql` and exercised it through a real local SpicyGov browser. Exact member binding, joins, filtering/order/paging, valid-empty and changed-member refusals are covered. Nested directories now refuse explicitly after an independent case showed the retained native reader omitting nested rows. Complete nested/native/remote/public HTTP/MCP/viewer behavior and the performance criteria remain open. [Scope and evidence](../docs/archive/local-spicygov-slice.md).
 
 ## Generic viewer handoff
 
 The generic DDK viewer now serves the local cohort through explicit operator configuration: complete flat-directory paging, recipes with declared text parameters, authored SQL and exact original inspection. Publisher workflows expose a root lookup and a route from catalog-search misses. Returned pages, drafts, selected inputs, page search and records survive tab/dataset round trips within six recent task views; catalog entry separately retains six recent lookups. Catalog identity changes invalidate them. SQL insertion preserves authored clauses, replacement offers undo, and completion appears below the editor with a bounded table picker. [Workflow profile](../viewer/docs/publisher-extension.md#record-lookups-and-follow-up-actions).
 
-Operator receipt retention preserves bytes in a fresh directory per owner instance and makes returned receipts available through the current owner's evidence allowlist. Restart does not overwrite the older bytes or automatically readmit them; no durable execution or managed-recovery claim follows. The [workflow acceptance record](/Users/mikewolfd/Work/artifacts/spicygov-workflow-fixes-20261113/ACCEPTANCE.md) owns exact repair evidence and final test results.
+Operator receipt retention preserves bytes in a fresh directory per owner instance and makes returned receipts available through the current owner's evidence allowlist. Restart does not overwrite the older bytes or automatically readmit them; no durable execution or managed-recovery claim follows. The [workflow acceptance record](/Users/anonymous/Work/artifacts/spicygov-workflow-fixes-20261113/ACCEPTANCE.md) owns exact repair evidence and final test results.
 
 Query order and large integers are preserved. Native output-type preparation refuses decimals, floats, temporal, binary and nested SQL outputs before execution because the retained native JSON serializer can round decimals and turn non-finite floats into null. Follow up in the native owner for complete exact typed SQL; do not remove this refusal until independently proven. Remote/public HTTP, MCP, native versions, nested directories and the numerical performance criteria remain open. The application horizontal pause remains in effect.
 

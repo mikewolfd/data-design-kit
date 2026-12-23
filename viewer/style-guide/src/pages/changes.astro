@@ -1,0 +1,41 @@
+---
+import Page from '../layouts/Page.astro';
+import DatasetNav from '../components/DatasetNav.astro';
+import { BreakCheck } from '../components/BreakCheck';
+import { columnsBefore, find, joins } from '../data/catalogs';
+import { compare } from '../data/changes';
+import { columnWords, count, firstSentence, typeWords } from '../data/words';
+const data = find('spicy-regs/current-org-committee-links');
+const changes = compare(columnsBefore('org-committee-links'), data.columns);
+const { gone, arrived, retyped, same } = changes;
+const words = ['No', 'One', 'Two', 'Three', 'Four', 'Five'];
+const number = (n: number) => words[n] ?? String(n);
+const linked = joins.filter((join) => join.from === data.id || join.to === data.id).map((join) => (join.from === data.id ? { id: join.to, uses: join.fromColumns } : { id: join.from, uses: join.toColumns }));
+const example = `SELECT organization_norm, committee_name, comment_count
+FROM org_committee_links
+WHERE last_comment_date > '2025'`;
+---
+<Page title={`What changed in ${data.title.toLowerCase()}`} says="Changes page of a public data catalog. Shows which columns were removed, added or changed type between two versions of a dataset, and checks pasted code against them.">
+  <DatasetNav name="Organizations and committees" home="dataset-matches.html" here="Changes" places={[['About', 'dataset-matches.html'], ['Changes', 'changes.html']]} />
+  <section class="wrap" style="padding-top:clamp(20px,3vw,44px)">
+    <h1 style="max-width:16ch">{number(gone.length)} columns removed, {number(arrived.length).toLowerCase()} added</h1>
+    <p class="lead" style="margin-top:16px;max-width:54ch">{count(retyped.length, 'column')} changed from text to dates, and {same.length} stayed the same. This compares the publisher’s previous version with the current one.</p>
+  </section>
+  <section class="wrap picture" aria-label="Every change">
+    <div class="shift">
+      <p class="shift-head">Before</p><p class="shift-head">Now</p>
+      {gone.map((column) => <><div class="was"><b>{columnWords(column.name)}</b><p>{firstSentence(column.says ?? '')}</p></div><div class="shift-stop"><span>Gone</span></div></>)}
+      {retyped.map((column) => <><div class="was"><b>{columnWords(column.name)}</b><p>{typeWords(column.was)}</p></div><div class="shift-on"><b>{columnWords(column.name)}</b><p>{typeWords(column.now)}</p></div></>)}
+      {arrived.map((column) => <><div class="shift-stop"><span>Was not there</span></div><div class="new"><b>{columnWords(column.name)}</b><p>{firstSentence(column.says ?? '')}</p></div></>)}
+    </div>
+    <details class="more" style="margin-top:12px"><summary>The {same.length} that stayed the same</summary><p class="read">{same.map((column) => columnWords(column.name)).join(', ')}.</p></details>
+  </section>
+  <section class="wrap section">
+    <div class="head"><h2>Will your work still run?</h2></div>
+    <BreakCheck client:load changes={changes} example={example} />
+  </section>
+  <section class="wrap section last two">
+    <div><h2 class="lesser">What else uses it</h2><ul class="rules begin">{linked.map((item) => { const kept = item.uses.every((name) => same.some((column) => column.name === name)); return <li><b>{find(item.id).title}</b><br />{kept ? `Its link still works. ${item.uses.map(columnWords).join(' and ')} did not change.` : 'Its link uses a column that changed.'}</li>; })}</ul></div>
+    <div><h2 class="lesser">What we don’t know</h2><ul class="rules begin"><li>Which rows changed. This page doesn’t compare the rows themselves</li><li>When the columns changed. The publisher gave no date</li><li>Who else uses this data outside this catalog</li></ul></div>
+  </section>
+</Page>

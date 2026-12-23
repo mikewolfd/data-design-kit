@@ -110,6 +110,16 @@
         "derived"
       ]
     },
+    "datasetLayer": {
+      "description": "How finished a dataset is, from a retained original to an answer. Omit it when nobody has stated it; no reader infers it.",
+      "enum": [
+        "original",
+        "source",
+        "extracted",
+        "linked",
+        "answers"
+      ]
+    },
     "modelMethod": {
       "description": "How a model produced a dataset's values: the model, its version, a digest of the prompt or configuration, and the human review it has had.",
       "type": "object",

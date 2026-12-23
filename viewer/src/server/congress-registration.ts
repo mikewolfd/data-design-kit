@@ -3,7 +3,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { exactObjectField, isObject, parseMetadata } from '../domain/exact';
 import type { CatalogSnapshot, ExactBinding, ExactValue, RecordRef } from '../domain/types';
-import { fail, sha256, type CatalogRegistration } from './catalog-store';
+import { fail, LIMITS, sha256, type CatalogRegistration } from './catalog-store';
 import {
   createDocSpecCatalogOwner,
   encodeExactOwnerValue,
@@ -11,9 +11,9 @@ import {
 } from './docspec-owner';
 
 const DIRECTORY = resolve(process.cwd(), 'fixtures/applications/congress-authored');
-const CATALOG_SHA = '0f10666910a4ed1d498c997b1dbd20ba26daf2333c9081220c59dac5a14652c4';
-const HANDOFF_SHA = '57855d7f4974d3d021f5aab5593e7991bfdba3b97cd70829ed263cc4a9a6fce1';
-const CAPTURE_SHA = 'a0345879ff1a6f54d8fa734d0e1798b73449476cc6a3483f81754aaca9c162aa';
+const CATALOG_SHA = '642cb7cf3ff099580c47ac90262251611474182a5281cf2434bcf44c797481f0';
+const HANDOFF_SHA = '9c76a7940e39f8fe0b0477a3758e7e5e941b4bb2b3f1768bb942231e33c9c419';
+const CAPTURE_SHA = 'faaa26e443d69c0acc39a44df0e3234f6ef06765738249e1f488114f8c582409';
 export const congressRegistration: CatalogRegistration = {
   id: 'congress-authored',
   mode: 'application',
@@ -22,7 +22,7 @@ export const congressRegistration: CatalogRegistration = {
   navigationDescription:
     'Explore saved records from a small authored Congress example. This is synthetic example data.',
   directory: DIRECTORY,
-  lockSha256: 'ee6267d73a5fe9ea949f508be36e801ad42dd29ea44dbaed1ab663e914686a0f',
+  lockSha256: '6a557c0e41b9aa889be5715f28f46243b2e9094e4682a82c17524131c0262723',
 };
 export type CongressDataInput = Readonly<{
   name: string;
@@ -70,7 +70,7 @@ export function congressSupportedDatasetIds(snapshot: CatalogSnapshot): readonly
   );
 }
 async function checkedJson(path: string, expectedSha: string, options: ReadOptions): Promise<any> {
-  const deadline = options.deadline ?? Date.now() + 5000;
+  const deadline = options.deadline ?? Date.now() + LIMITS.deadlineMs;
   if (options.signal?.aborted || Date.now() >= deadline)
     fail('deadline', 'The Congress metadata read was cancelled or timed out.', 408);
   const controller = new AbortController();
@@ -117,7 +117,7 @@ export async function loadCongressInputs(
 ): Promise<CongressInputs> {
   checkedSnapshot(snapshot);
   // One absolute deadline covers all metadata reads. No payload files are read or copied here.
-  options = { ...options, deadline: options.deadline ?? Date.now() + 5000 };
+  options = { ...options, deadline: options.deadline ?? Date.now() + LIMITS.deadlineMs };
   const capture = await checkedJson(resolve(DIRECTORY, 'capture.json'), CAPTURE_SHA, options);
   const handoff = await checkedJson(resolve(DIRECTORY, 'handoff.json'), HANDOFF_SHA, options);
   const dataInventory = await checkedJson(

@@ -1,0 +1,96 @@
+---
+import Screen from '../../layouts/Screen.astro';
+import { datasetPrompt } from '../../lib/screens/assistant';
+import { BreakCheck } from '../../../style-guide/src/components/BreakCheck';
+import type { Compared } from '../../server/changes';
+import type { DatasetPage } from '../../server/page';
+import { questionsOf } from '../../lib/screens/ask';
+import { datasetHref, screenHref } from '../../lib/screens/links';
+import { columnWords, count, firstSentence, typeWords } from '../../lib/screens/names';
+import { compactById } from '../../server/screens';
+import DatasetBar from './DatasetBar.astro';
+import Notices from './Notices.astro';
+interface Props { page: DatasetPage; compared: Compared }
+const { page, compared } = Astro.props;
+const { view, snapshot, container } = page;
+const { columns, facts, choices, chosen, before, now } = compared;
+const words = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'];
+const number = (n: number) => words[n] ?? n.toLocaleString('en-US');
+const lower = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
+const own = columns && await compactById(container, snapshot.id);
+const moved = columns ? columns.gone.length + columns.arrived.length + columns.retyped.length : 0;
+
+/* What changed, in the fewest words that are still exact. */
+const parts = columns ? [
+  columns.gone.length && `${lower(number(columns.gone.length))} ${columns.gone.length === 1 ? 'column' : 'columns'} removed`,
+  columns.arrived.length && `${lower(number(columns.arrived.length))} ${columns.gone.length ? '' : columns.arrived.length === 1 ? 'column ' : 'columns '}added`,
+  columns.retyped.length && `${lower(number(columns.retyped.length))} ${columns.gone.length || columns.arrived.length ? '' : columns.retyped.length === 1 ? 'column ' : 'columns '}changed type`,
+].filter((part): part is string => Boolean(part)) : [];
+const said = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0];
+const differ = facts?.filter((fact) => fact.before !== fact.now).length ?? 0;
+const heading = columns ? (said ? said.charAt(0).toUpperCase() + said.slice(1).replace(/ +/g, ' ') : 'The columns are the same, but rows may differ') : facts?.length ? (differ ? 'What the publisher recorded about each version' : 'Nothing recorded differs between these versions') : 'The two can’t be compared here';
+
+/* Rows on each side, kept short enough to read. The rest open on request. */
+const room = 24;
+const keep = columns ? { gone: columns.gone.slice(0, room), retyped: columns.retyped.slice(0, room), arrived: columns.arrived.slice(0, room) } : undefined;
+const left = columns && keep ? [...columns.gone.slice(room).map(({ name }) => `${columnWords(name)} is gone`), ...columns.retyped.slice(room).map(({ name, was, now }) => `${columnWords(name)} went from ${lower(typeWords(was))} to ${lower(typeWords(now))}`), ...columns.arrived.slice(room).map(({ name }) => `${columnWords(name)} is new`)] : [];
+const label = (name: string) => view.columns.find((column) => column.name === name)?.label ?? columnWords(name);
+const sql = columns ? [...columns.gone.slice(0, 1), ...columns.retyped.slice(0, 1), ...columns.same.slice(0, 2)].map(({ name }) => name) : [];
+const simple = (name: string) => (/^[A-Za-z_]\w*$/.test(name) ? name : `"${name.replaceAll('"', '""')}"`);
+const example = `SELECT ${sql.map(simple).join(', ')}\nFROM ${simple(view.place.dataset!)}`;
+
+/* A link still works when every column it uses is one that stayed the same. */
+const same = new Set(columns?.same.map(({ name }) => name));
+const uses = (own?.joins ?? []).flatMap((join) => join.from === view.key ? [{ id: join.to, by: join.fromColumns }] : join.to === view.key ? [{ id: join.from, by: join.toColumns }] : []);
+const titles = new Map(own?.entries.map((entry) => [entry.id, entry.title]));
+const once = [...Map.groupBy(uses, ({ id }) => id)].map(([id, links]) => ({ id, title: titles.get(id) ?? id, by: [...new Set(links.flatMap((link) => link.by))] }))
+  .map((item) => ({ ...item, broken: item.by.filter((name) => !same.has(name.split('.')[0]!)) }))
+  .sort((a, b) => b.broken.length - a.broken.length || a.title.localeCompare(b.title));
+const asks = columns ? questionsOf(snapshot, view.place.dataset).length : 0;
+const unknown = ['Which rows changed. This page doesn’t compare the rows themselves', ...(chosen === 'report' ? ['When the columns changed. The report gives no date'] : []), ...(!columns ? ['Whether the columns changed. The catalog keeps one list of columns for every version'] : []), 'Who else uses this data outside this catalog'];
+---
+<Screen prompt={datasetPrompt(view, Astro.url.origin)} title={`What changed in ${view.title}`} says={`What the publisher recorded as different in ${view.title}, and whether work written for the earlier one still runs.`}>
+  <DatasetBar page={page} here="Changes" />
+  <Notices view={view} screen="changes" />
+  <section class="wrap" style="padding-top:clamp(20px,3vw,44px)">
+    <h1 class={columns ? undefined : 'long'} style="max-width:20ch">{heading}</h1>
+    <p class="lead" style="margin-top:16px;max-width:54ch">{columns
+      ? <>{moved > 0 && `${number(columns.same.length)} stayed the same. `}This compares the columns of two versions: {lower(before)} and {lower(now)}.</>
+      : facts?.length ? <>The catalog lists the same columns for every version, so this compares only what it says about each one.</> : <>At least one of them lists no columns.</>}</p>
+    {view.example && <p class="note" style="margin-top:12px"><b>{view.example}</b></p>}
+    {choices.length > 1 && <form action="/changes" class="versions" style="margin-top:24px">
+      {Object.entries(view.place).map(([key, value]) => <input type="hidden" name={key} value={value} />)}
+      <label>Compare it with<select class="pick" name="against">{choices.map((choice) => <option value={choice.id} selected={choice.id === chosen}>{choice.label}</option>)}</select></label>
+      <button class="link strong" type="submit">Compare</button>
+    </form>}
+  </section>
+  {keep && moved > 0 && <section class="wrap picture" aria-label="Every change">
+    <div class="shift">
+      <p class="shift-head">Before</p><p class="shift-head">Now</p>
+      {keep.gone.map((column) => <><div class="was"><b>{label(column.name)}</b><p>{firstSentence(column.says ?? '')}</p></div><div class="shift-stop"><span>Gone</span></div></>)}
+      {keep.retyped.map((column) => <><div class="was"><b>{label(column.name)}</b><p>{typeWords(column.was)}</p></div><div class="shift-on"><b>{label(column.name)}</b><p>{typeWords(column.now)}</p></div></>)}
+      {keep.arrived.map((column) => <><div class="shift-stop"><span>Was not there</span></div><div class="new"><b>{label(column.name)}</b><p>{firstSentence(column.says ?? '')}</p></div></>)}
+    </div>
+    {left.length > 0 && <details class="more" style="margin-top:12px"><summary>{count(left.length, 'more change')}</summary><ul>{left.map((line) => <li>{line}</li>)}</ul></details>}
+    {columns!.same.length > 0 && <details class="more" style="margin-top:12px"><summary>{columns!.same.length === 1 ? 'The one that stayed the same' : `The ${columns!.same.length} that stayed the same`}</summary><p class="read">{columns!.same.map(({ name }) => label(name)).join(', ')}.</p></details>}
+  </section>}
+  {facts && facts.length > 0 && <section class="wrap picture" aria-label="What was recorded about each">
+    <div class="scroll" tabindex="0" role="region" aria-label="The two versions side by side"><table class="table">
+      <thead><tr><th scope="col">Recorded</th><th scope="col">{before}</th><th scope="col">{now}</th></tr></thead>
+      <tbody>{facts.map((fact) => <tr><td><b>{fact.name}</b></td><td>{fact.before || <span class="quiet">Not stated</span>}</td><td>{fact.now || <span class="quiet">Not stated</span>}</td></tr>)}</tbody>
+    </table></div>
+  </section>}
+  {columns && <section class="wrap section">
+    <div class="head"><h2>Will your work still run?</h2></div>
+    <BreakCheck client:visible changes={columns} example={example} />
+  </section>}
+  <section class={columns ? 'wrap section last two' : 'wrap section last'}>
+    {columns && <div><h2 class="lesser">What else uses it</h2>
+      {once.length ? <><ul class="rules begin">{once.slice(0, 8).map((item) => <li><b><a href={datasetHref(item.id)}>{item.title}</a></b><br />{item.broken.length ? `It connects by ${item.broken.map(columnWords).join(' and ')}, which changed. Matching rows may no longer be found.` : `Its link still works. ${item.by.map(columnWords).join(' and ')} did not change.`}</li>)}</ul>
+        {once.length > 8 && <p class="quiet" style="margin-top:12px"><a href={screenHref('connections', view.place)}>See all {once.length}</a></p>}</>
+      : <p class="read">No other dataset in this catalog has a stated link to it.</p>}
+      {asks > 0 && <p class="quiet" style="margin-top:12px"><a href={screenHref('ask', view.place)}>{count(asks, 'question')}</a> written by the publisher {asks === 1 ? 'reads' : 'read'} it.</p>}
+    </div>}
+    <div><h2 class="lesser">What we don’t know</h2><ul class="rules begin">{unknown.map((line) => <li>{line}</li>)}</ul></div>
+  </section>
+</Screen>

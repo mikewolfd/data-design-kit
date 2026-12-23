@@ -1,0 +1,8 @@
+---
+import Page from '../layouts/Page.astro';
+import { SearchScreen } from '../components/SearchScreen';
+import { links, places, rowSearch } from '../data/screens';
+---
+<Page title="Search inside the rows" here="find" says="Search page of a public data catalog when no dataset is about the words typed but rows mention them.">
+  <div class="wrap last searching" style="padding-top:24px"><SearchScreen client:load places={places()} start="defense authorization" links={links} rows={rowSearch} /></div>
+</Page>

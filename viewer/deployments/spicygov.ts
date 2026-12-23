@@ -5,6 +5,7 @@ import type {
   CatalogSnapshot,
   CatalogSummary,
 } from '../src/domain/types';
+import type { Lead } from '../src/lib/screens/compact';
 import { matchesCatalogPin } from '../src/lib/catalog-pin';
 
 const pins = new Map<string, Pin>(
@@ -77,3 +78,77 @@ export function federationForSnapshot(snapshot: CatalogSnapshot) {
   const pin = snapshot.federation?.pin ?? pins.get(snapshot.id);
   return pin && matchesCatalogPin(pin, snapshot) ? federation : undefined;
 }
+
+// The home page opens on the first of these that the live catalogs still offer. Each was opened on live data
+// and read as a true run of dates. Rows as their files store them are often in no useful order.
+export const homeLeads: Lead[] = [
+  {
+    id: 'spicygov/roll-call-votes',
+    columns: ['question', 'vote_day', 'yea', 'nay', 'result', 'vote_desc', 'legis_num'],
+    newest: 'vote_day',
+    only: { column: 'chamber', value: 'house' },
+    told: {
+      rows: 'recorded votes in the U.S. House',
+      title: ['vote_desc', 'question'],
+      also: [
+        { column: 'question' },
+        { column: 'legis_num', label: 'Measure', numbered: true },
+        { column: 'result', label: 'Result' },
+      ],
+      // The House file does not state the majority a vote needs. These two always need two thirds of those voting.
+      explain: [
+        {
+          column: 'question',
+          has: 'suspend the rules',
+          says: 'This kind of vote needs two thirds to pass',
+        },
+        {
+          column: 'question',
+          has: 'objections of the president',
+          says: 'Overriding a veto needs two thirds',
+        },
+      ],
+    },
+    labels: { vote_day: 'Date' },
+  },
+  {
+    id: 'spicygov/congress-party-control',
+    columns: ['majority_party', 'effective_from', 'majority_seats', 'minority_seats', 'congress'],
+    newest: 'effective_from',
+    only: { column: 'chamber', value: 'house' },
+    told: {
+      rows: 'terms of the U.S. House',
+      title: ['majority_party'],
+      also: [{ column: 'congress', label: 'Congress' }],
+    },
+    labels: { effective_from: 'Start date', majority_party: 'Party in control' },
+  },
+];
+
+/** Tables the front page offers to open, one from each publisher. The rows of each opened on the live site on December 23, 2026. */
+export const homeTables: { id: string; holds: string }[] = [
+  {
+    id: 'spicygov/cms-part-d-drug-spending',
+    holds: 'What Medicare’s drug plans spent, by drug, maker and year',
+  },
+  {
+    id: 'spicyregs/rulemaking-lifecycles',
+    holds: 'The days between a proposed rule and the final one',
+  },
+  {
+    id: 'eavs-clc/verified-voting-2024',
+    holds: 'The voting equipment each place used in 2024',
+  },
+  {
+    id: 'congressional-tech/witnesses',
+    holds: 'Hearing witnesses, with their job and organization',
+  },
+  {
+    id: 'spicyentities/organization-crosswalk',
+    holds: 'One organization’s ID in SAM.gov, the SEC, the IRS and other lists',
+  },
+  {
+    id: 'refspec/usc-popular-names',
+    holds: 'Where the U.S. Code keeps a law known by a popular name',
+  },
+];

@@ -1,0 +1,9 @@
+---
+/* Light, dark, or whatever the device is set to. Pages are light until someone chooses. */
+interface Props { name: string }
+const modes = [['light', 'Light'], ['dark', 'Dark'], ['auto', 'Match my device']];
+---
+<fieldset class="theme-pick">
+  <legend>Appearance</legend>
+  {modes.map(([id, says]) => <label><input type="radio" name={Astro.props.name} data-mode={id} checked={id === 'light'} />{says}</label>)}
+</fieldset>

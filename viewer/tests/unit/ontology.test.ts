@@ -9,7 +9,6 @@ import {
   buildCrossStackOntology,
   projectSnapshotForOntology,
   filterCrossStackOntology,
-  otherStackOccurrencesForConcept,
 } from '../../src/lib/ontology';
 import { handleMcpRequest } from '../../src/pages/api/mcp';
 import { LIMITS, loadCrossStackOntologyData } from '../../src/server/shared';
@@ -178,14 +177,6 @@ test('buildCrossStackOntology merges shared concepts, imports, and filters acros
     disclosedOnt.concepts.map((c) => c.concept),
     ['urn:ddk:concept:bioguide-id'],
   );
-
-  const peerOnly = otherStackOccurrencesForConcept(
-    ont,
-    'urn:ddk:concept:bioguide-id',
-    'spicygov',
-  );
-  assert.equal(peerOnly.length, 1);
-  assert.equal(peerOnly[0].catalogId, 'congressional-tech');
 
   const filteredShared = filterCrossStackOntology(ont, { sharedOnly: true });
   assert.equal(filteredShared.concepts.length, 1);

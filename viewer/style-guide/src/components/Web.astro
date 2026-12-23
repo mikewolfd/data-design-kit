@@ -1,0 +1,51 @@
+---
+import { branches } from '../data/graph';
+import { find, groupInputs, joinsOf } from '../data/catalogs';
+import { madeShort } from '../data/made';
+import { links } from '../data/screens';
+import { columnWords, count, sharedThing } from '../data/words';
+interface Props { id: string; /** Starts with every list open. */ open?: boolean }
+const here = find(Astro.props.id);
+const list = branches(joinsOf(here.id), here.id);
+const first = 8;
+const note = (other: ReturnType<typeof find>) => [other.publisher !== here.publisher && `from ${other.publisher}`, madeShort(other)].filter(Boolean).map((part) => `, ${part}`).join('');
+const sources = (groupInputs.get(here.id) ?? []).map((id) => ({ source: find(id), others: [...groupInputs].filter(([other, from]) => other !== here.id && from.includes(id)).length }));
+---
+<div class="web">
+  <div class="web-here plane">
+    <p class="quiet small">Start here</p>
+    <h2>{here.title}</h2>
+    {here.row && <p>{here.row}</p>}
+    <p class="quiet small" style="margin-top:12px">From {here.publisher}</p>
+  </div>
+  <ul class="web-lines">
+    {list.map((branch) => {
+      const hub = find(branch.hub);
+      const mine = branch.hub === here.id;
+      const thing = sharedThing(branch.hubColumns, hub.title);
+      const others = branch.others.map(find).sort((a, b) => a.title.localeCompare(b.title));
+      return (
+        <li>
+          <h3>Same {thing}</h3>
+          <p class="web-hub">
+            {mine
+              ? <>This dataset is the main list. {count(others.length, 'other dataset')} {others.length === 1 ? 'points' : 'point'} to it.</>
+              : <>{links[hub.id] ? <a href={links[hub.id]}><b>{hub.title}</b></a> : <b>{hub.title}</b>} is the main list{hub.publisher !== here.publisher && `, from ${hub.publisher}`}.{others.length > 0 && ` ${count(others.length, 'more dataset')} ${others.length === 1 ? 'uses' : 'use'} it.`}</>}
+          </p>
+          {others.length > 0 && (
+            <ul class="web-list">
+              {others.slice(0, first).map((other) => <li>{links[other.id] ? <a href={links[other.id]}>{other.title}</a> : other.title}<span class="quiet small">{note(other)}</span></li>)}
+            </ul>
+          )}
+          {others.length > first && (
+            <details class="more" open={Astro.props.open}><summary>Show {others.length - first} more</summary><ul class="web-list">{others.slice(first).map((other) => <li>{links[other.id] ? <a href={links[other.id]}>{other.title}</a> : other.title}<span class="quiet small">{note(other)}</span></li>)}</ul></details>
+          )}
+          <details class="more"><summary>Columns to match</summary><p>{branch.ways.length > 1 && `Any of ${branch.ways.length}: `}{branch.ways.map((way) => way.map(columnWords).join(' and ')).join('; ')} <span class="quiet">({branch.ways.map((way) => way.join(' + ')).join(', ')})</span>. The publisher states this link. How many rows match has not been measured.</p></details>
+        </li>
+      );
+    })}
+    {sources.map(({ source, others }) => (
+      <li class="loose"><h3>Same listed source</h3><p class="web-hub"><b>{source.title}</b>, from {source.publisher}. Listed as an input to the group this dataset belongs to, so it may not have been used for this one. {others > 0 ? `The same is true of ${count(others, 'more dataset')}.` : 'No other dataset here is in that group.'}</p></li>
+    ))}
+  </ul>
+</div>

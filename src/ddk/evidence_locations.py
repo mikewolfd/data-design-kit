@@ -1,7 +1,11 @@
 """Explicitly locate a copied evidence tree without changing captured records."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 from pathlib import Path
+
+from .documents import CodedError
 
 
 @dataclass(frozen=True)
@@ -20,11 +24,11 @@ class EvidenceDirectory:
             object.__setattr__(self, "captured_root", captured)
 
 
-def evidence_directory(root):
+def evidence_directory(root: EvidenceDirectory | Path) -> Path:
     return root.root if isinstance(root, EvidenceDirectory) else Path(root).resolve()
 
 
-def evidence_path(root, value):
+def evidence_path(root: EvidenceDirectory | Path, value: Path | str) -> Path:
     """Admit relative or exactly remapped captured paths under one directory."""
     directory = evidence_directory(root)
     path = Path(value)
@@ -32,8 +36,8 @@ def evidence_path(root, value):
         if path.is_relative_to(root.captured_root):
             path = directory / path.relative_to(root.captured_root)
         elif not path.is_relative_to(directory):
-            raise ValueError("An absolute evidence reference is outside the captured root.")
+            raise CodedError("REF-PATH-OUTSIDE-ROOT", "An absolute evidence reference is outside the captured root.")
     path = (directory / path).resolve()
     if not path.is_relative_to(directory):
-        raise ValueError("An evidence reference escapes the admitted directory.")
+        raise CodedError("REF-PATH-OUTSIDE-ROOT", "An evidence reference escapes the admitted directory.")
     return path

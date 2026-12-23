@@ -1,4 +1,4 @@
-import type { Catalog, CatalogDataset, CatalogSnapshot } from '../domain/types';
+import type { Catalog, CatalogDataset } from '../domain/types';
 import { normalizeDatasetRef } from './dataset-layer';
 
 export type CatalogProduct = Catalog['products'][number];
@@ -192,6 +192,3 @@ export function buildCatalogProductIndex(
   };
 }
 
-export function resolveCatalogProducts(snapshot: CatalogSnapshot): CatalogProductIndex {
-  return buildCatalogProductIndex(snapshot.catalog);
-}

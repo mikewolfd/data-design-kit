@@ -1,0 +1,159 @@
+---
+import ExploreAi from '../components/ExploreAi.astro';
+import Page from '../layouts/Page.astro';
+import { ColumnCodes } from '../components/ColumnCodes';
+import { ColumnFinder } from '../components/ColumnFinder';
+import { Copy } from '../components/Copy';
+import { FindLine } from '../components/FindLine';
+import { LongValue } from '../components/LongValue';
+import { Nested } from '../components/Nested';
+import { SideScroll } from '../components/SideScroll';
+import { find } from '../data/catalogs';
+import { codesOf } from '../data/codes';
+import { parties, positionIn, senators, voteOf, voteId } from '../data/senate';
+import { votes } from '../data/votes';
+const vote = voteOf(317)!;
+const about = find('spicy-regs/current-roll-call-votes').about ?? '';
+const row: [string, string | undefined][] = [['What was voted on', vote.what], ['Bill', vote.bill], ['Yes votes', String(vote.yes)], ['No votes', String(vote.no)], ['Result', vote.result], ['Date', vote.long], ['Vote key', voteId(vote.n)], ['Tie-breaker', undefined]];
+const ranked = [...votes].sort((a, b) => a.yes - b.yes);
+const kinds = [...Map.groupBy(votes, (item) => item.kind)].map(([name, items]) => ({ name, n: items.length })).sort((a, b) => b.n - a.n);
+const most = kinds[0]!.n;
+const totals = Object.keys(parties).map((party) => { const own = senators.filter((senator) => senator.party === party).map((senator) => positionIn(senator, vote.n)); return { party: parties[party], yes: own.filter((item) => item === 'yes').length, no: own.filter((item) => item === 'no').length, absent: own.filter((item) => item === 'absent').length }; });
+const deep = { station: 'ALDER', place: { basin: 'North', reach: { name: 'Upper', gauge: { kind: 'Float', serial: { maker: 'Not known', number: 12 } } } } };
+const wide = votes.slice(0, 5);
+const coded = find('spicy-regs/current-bill-actions').columns.map((column) => (['action_code', 'action_type'].includes(column.name) ? { ...column, codes: [codesOf('current-bill-actions', column.name)] } : column));
+const toc = [['row', 'One row'], ['codes', 'Values that need explaining'], ['inside', 'Lists inside a row'], ['wide', 'Wide tables on a phone'], ['titles', 'Very long titles'], ['pictures', 'Rows without dates'], ['choosing', 'Versions and files'], ['checks', 'Check results'], ['versions', 'Comparing versions'], ['filings', 'Lists from elsewhere'], ['controls', 'Controls']];
+---
+<Page title="The smaller parts" says="Reference page of a style guide. Shows one row opened in full, pictures for rows without dates, version and file choices, check results, lists from other sites and every state of a button and a field.">
+  <div class="wrap front">
+    <h1>The smaller parts</h1>
+    <div class="front-side"><p class="lead">What sits inside the nine screens, so nothing has to be made up while building.</p></div>
+  </div>
+  <nav class="wrap" aria-label="On this page" style="padding-top:24px"><ul class="toc">{toc.map(([id, name]) => <li><a class="link" href={`#${id}`}>{name}</a></li>)}</ul></nav>
+
+  <section class="wrap section" id="row">
+    <div class="head"><h2>One row, opened</h2><p class="quiet">Every column, in the publisher’s order</p></div>
+    <div class="whole-row">
+      <h3 class="serif" style="font-size:var(--size-record);font-weight:500">{vote.what}</h3>
+      <dl>
+        {row.map(([name, value]) => <div><dt>{name}</dt><dd class={value ? undefined : 'quiet'}>{value ?? 'Blank'}</dd></div>)}
+        <div><dt>A long value</dt><dd><LongValue client:visible text={about} /></dd></div>
+        <div><dt>A value too large to open</dt><dd class="quiet">Too large to show here. The downloaded file has it</dd></div>
+      </dl>
+    </div>
+    <ul class="rules read" style="margin-top:20px"><li>A blank cell says “Blank”. Text that is empty says “Empty text”, because the two are different facts</li><li>Numbers keep every digit the publisher wrote</li><li>If some values are still on the way, the row opens with the ones it has</li><li>Past 60 columns, show 60 and a link for the rest</li></ul>
+  </section>
+
+  <section class="wrap section" id="codes">
+    <div class="head"><h2>Values that need explaining</h2><p class="quiet">The columns of Bill actions, with the lists its publisher copied</p></div>
+    <p class="read" style="margin-bottom:24px">Each list sits under its column and stays closed. A search looks inside too: type “veto” and the list that has it opens, with the match on top.</p>
+    <ColumnFinder client:visible columns={coded} grouped={false} />
+    <h3 class="begin" style="margin-top:48px">Other kinds of list</h3>
+    <div class="three-codes">
+      <div><p class="quiet">Values inside a part of the column, with some the list lacks</p><ColumnCodes client:visible open list={codesOf('current-unified-agenda', 'related_rins.rin_relation')} /></div>
+      <div><p class="quiet">Nothing to explain, so it only names them</p><ColumnCodes client:visible open list={codesOf('current-dockets', 'docket_type')} /></div>
+      <div><p class="quiet">Only these are allowed (made up)</p><ColumnCodes client:visible open list={{ only: true, codes: [{ value: '1', means: 'Small' }, { value: '2', means: 'Large' }, { value: '', means: 'Size not recorded' }], extra: [], unseen: [] }} /></div>
+    </div>
+    <ul class="rules read" style="margin-top:24px"><li>Show 12, then offer the rest</li><li>A value outside the list gets dots down its side and the publisher’s reason</li><li>Say when the list was compared with the data. If nothing says so, say that</li><li>A publisher’s warning comes before the values</li><li>With no list, show nothing. Never guess what a code means</li></ul>
+  </section>
+
+  <section class="wrap section" id="inside">
+    <div class="head"><h2>Lists and groups inside a row</h2><p class="quiet">Words and small tables, never code</p></div>
+    <div class="whole-row"><dl>
+      <div><dt>Party totals, a list of like groups</dt><dd><Nested value={totals} /></dd></div>
+      <div><dt>Senators who voted no, a plain list</dt><dd><Nested client:visible value={senators.filter((senator) => positionIn(senator, vote.n) === 'no').map((senator) => `${senator.name}, ${senator.state}`)} /></dd></div>
+      <div><dt>Groups inside groups (made up)</dt><dd><Nested value={deep} /></dd></div>
+      <div><dt>Bytes (made up)</dt><dd><Nested value={new Uint8Array(2400)} /></dd></div>
+    </dl></div>
+    <ul class="rules read" style="margin-top:20px"><li>Groups that hold the same things become a small table</li><li>Show five of a list, then offer the rest</li><li>Three levels open. Deeper ones open on request</li><li>In a table cell, say how many: “3 items”. The row holds them</li></ul>
+  </section>
+
+  <section class="wrap section" id="wide">
+    <div class="head"><h2>A table wider than the page</h2><p class="quiet">Drawn at phone width</p></div>
+    <div class="two">
+      <div class="phone-wide"><SideScroll client:visible label="Five votes, scrolls sideways"><table class="table side-table"><thead><tr>{['Vote', 'Date', 'Yes', 'No', 'Result', 'Kind of vote', 'Vote key', 'A long number'].map((name) => <th scope="col">{name}</th>)}</tr></thead><tbody>{wide.map((item) => <tr><th scope="row">{item.n}</th><td>{item.date}</td><td>{item.yes}</td><td>{item.no}</td><td>{item.result}</td><td>{item.kind}</td><td>{voteId(item.n)}</td><td>{(item.yes / (item.yes + item.no)).toFixed(15)}</td></tr>)}</tbody></table></SideScroll></div>
+      <ul class="rules begin"><li>Say which columns are in view, and how many there are</li><li>Dots down the edge mean the table goes on. The arrows bring the next column in whole</li><li>Never cut a number. A long one makes its column wider, and that column can be reached</li><li>The first column stays, up to 45% of the page</li></ul>
+    </div>
+  </section>
+
+  <section class="wrap section" id="titles">
+    <div class="head"><h2>Very long titles</h2></div>
+    <p class="read">The heading shows all of a title once, smaller. Everywhere else it takes one line and ends in “…”: the dataset bar, a trail, a table of datasets. On a phone the bar leaves it out, because the heading sits right below. <a href="dataset-long-title.html">See 431 characters</a></p>
+  </section>
+
+  <section class="wrap section" id="pictures">
+    <div class="head"><h2>A picture for rows without dates</h2><p class="quiet">The same {votes.length} votes, as if they had none</p></div>
+    <div class="two">
+      <div><h3 class="begin">A count, but no date</h3><p style="margin:12px 0 16px">In order, from fewest yes votes to most.</p>
+        <svg class="ranked" viewBox={`0 0 ${ranked.length} 200`} preserveAspectRatio="none" role="img" aria-label={`Yes votes run from ${ranked[0]!.yes} to ${ranked.at(-1)!.yes}`}><path class="up" d={ranked.map((item, x) => `M${x} 100h.84v-${item.yes}h-.84z`).join('')}></path><path class="down" d={ranked.map((item, x) => `M${x} 100h.84v${item.no}h-.84z`).join('')}></path></svg>
+        <p class="range"><span>{ranked[0]!.yes} yes</span><span>{ranked.at(-1)!.yes} yes</span></p>
+        <p class="quiet" style="margin-top:12px">Say what the order is. Without a date, left to right is not time.</p></div>
+      <div><h3 class="begin">Neither, but few kinds</h3><p style="margin:12px 0 16px">How many rows are of each kind.</p>
+        <ul class="kinds">{kinds.slice(0, 6).map((item) => <li><b>{item.name}</b><i aria-hidden="true" style={`--w:${(item.n / most) * 100}%`}></i><span>{item.n}</span></li>)}</ul>
+        <p class="quiet" style="margin-top:12px">{kinds.length - 6} more kinds. When every row is its own kind, use the map or the column names instead.</p></div>
+    </div>
+  </section>
+
+  <section class="wrap section" id="choosing">
+    <div class="head"><h2>Choosing a version or a file</h2><p class="quiet">Made-up choices</p></div>
+    <form class="version-line" action="parts.html#choosing">
+      <p>You are looking at <span class="keep"><span class="blank-pick"><select name="version" aria-label="Version"><option>June 2026</option><option>December 2026, the newest</option><option>December 2025, no longer opens</option></select></span>,</span> and the file <span class="blank-pick"><select name="file" aria-label="File"><option>Votes</option><option>Column guide</option></select></span></p>
+      <p class="actions"><button type="submit" class="link strong">Show this version and file</button></p>
+    </form>
+    <div class="version-old"><p><b>A newer version came out in December 2026.</b> This page, its rows and its links all stay on June 2026 until you change it.</p><p class="actions"><a class="link strong" href="#choosing">See the newest</a><a class="link" href="changes.html">What changed since</a></p></div>
+    <div class="two" style="margin-top:32px">
+      <ul class="rules begin"><li>It sits under the title, as a sentence. Leave out any choice with one answer</li><li>An older version says so on every page of the dataset, once, under the bar</li><li>Name a version by its date. Put its exact name under “Exact names”</li><li>A version that won’t open stays in the list and says so</li></ul>
+      <div><h3 class="begin">When a download comes in parts</h3><ul class="rules"><li><a class="link strong" href="#choosing">Votes, 1989 to 2007</a> <span class="quiet">Part 1 of 2, 4.1 MB</span></li><li><a class="link strong" href="#choosing">Votes, 2008 to 2026</a> <span class="quiet">Part 2 of 2, 5.6 MB</span></li></ul><p class="quiet small">Example sizes. If the size is not stated, leave it out.</p></div>
+    </div>
+  </section>
+
+  <section class="wrap section" id="checks">
+    <div class="head"><h2>Check results</h2><p class="quiet">Made-up checks</p></div>
+    <ul class="verdicts" style="border-top:var(--line-begin)">
+      <li><svg class="verdict-bad" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 3 2.5 20.5h19zM12 9.5v5M12 17v1.6"></path></svg><div><b class="lost">Failed.</b> Counts the publisher promised match the file<p class="quiet">Expected 120 rows, found 118</p></div></li>
+      <li><div class="end-line end-part" aria-hidden="true"></div><div><b>Result not known.</b> The file matches the one the publisher approved<p class="quiet">No record of an approved file exists</p></div></li>
+      <li><div class="end-line end-cant" aria-hidden="true"></div><div><b>Not run.</b> Every link leads to a real record<p class="quiet">No outside service was contacted</p></div></li>
+      <li><div class="end-line end-found" aria-hidden="true"></div><div><b>Passed.</b> No two rows are complete copies of each other</div></li>
+    </ul>
+    <p class="read" style="margin-top:16px">The lines mean what they mean everywhere else. A failure did finish, so it gets the caution mark, not dots. Failures first, passes last. The heading counts them: “1 of 4 checks failed”. A check that was not run never counts as passed. Failed checks are said again on the dataset page.</p>
+  </section>
+
+  <section class="wrap section" id="versions">
+    <div class="head"><h2>Comparing versions when only facts were kept</h2><p class="quiet">Made-up versions</p></div>
+    <div class="scroll" tabindex="0" role="region" aria-label="Two versions side by side"><table class="table"><thead><tr><th scope="col">Recorded</th><th scope="col">Batch 1</th><th scope="col">Batch 2</th></tr></thead><tbody>
+      <tr aria-current="true"><td><b>Rows</b></td><td>3</td><td><b>14</b></td></tr><tr><td><b>Still kept</b></td><td>Yes</td><td>Yes</td></tr><tr><td><b>Made on</b></td><td class="quiet">Not stated</td><td class="quiet">Not stated</td></tr>
+    </tbody></table></div>
+    <p class="read" style="margin-top:16px">Mark the lines that differ and put them first. Past 24 changes, show 24 and open the rest on request.</p>
+  </section>
+
+  <section class="wrap section" id="filings">
+    <div class="head"><h2>Lists that come from another site</h2><p class="quiet">Made-up filings</p></div>
+    <div class="two">
+      <div><h3 class="begin">14 filings at the FCC</h3><ul class="rules"><li><b>Comment, March 3, 2026</b><br /><span class="quiet">Example Broadband Association</span></li><li><b>Reply, March 18, 2026</b><br /><span class="quiet">Name not stated</span></li></ul><p class="quiet">Showing 2 of 14</p></div>
+      <ul class="rules begin"><li>Name the site in the heading, because a link leaves DDK</li><li>Ask for it only once someone opens the row it belongs to</li><li>If that site is slow or silent, the rest of the row stays readable</li></ul>
+    </div>
+  </section>
+
+  <section class="wrap section" id="explore-ai">
+    <div class="head"><h2>Explore with AI</h2><p class="quiet">The address is made up</p></div>
+    <div class="two">
+      <div><button type="button" class="link strong" data-explore-ai>Explore with AI</button></div>
+      <ul class="rules begin"><li>It sits in the menu on every page. On a dataset’s pages it is about that dataset, elsewhere about the whole site</li><li>One press copies the prompt, then shows what was copied. If the browser refuses, the text is selected to copy by hand</li><li>Name no assistant. The prompt says what to do with a connection, with web pages only, and with neither</li><li>The prompt includes the publisher’s warnings and asks the assistant to say what it could not open</li></ul>
+    </div>
+    <ExploreAi about="Watershed observations" connect="https://data.example/api/mcp" text={`Help me explore one public dataset: Watershed observations.\n\nIf you can open web pages, open https://data.example/api/ai?catalog=watershed&dataset=observations. If you can’t, tell me that first.\n\nMy question: `} />
+  </section>
+
+  <section class="wrap section last" id="controls">
+    <div class="head"><h2>Controls</h2></div>
+    <table class="say controls"><thead><tr><th scope="col">State</th><th scope="col">Looks like</th><th scope="col">Rule</th></tr></thead><tbody>
+      <tr><td>Main button</td><td data-l="Looks like"><button type="button" class="main">Find data</button></td><td data-l="Rule">One per screen</td></tr>
+      <tr><td>Link button</td><td data-l="Looks like"><button type="button" class="link strong">Clear filters</button></td><td data-l="Rule">Everything else that acts</td></tr>
+      <tr><td>Busy</td><td data-l="Looks like"><button type="button" class="link strong" disabled>Opening the record</button></td><td data-l="Rule">The label says what is happening. Its place doesn’t move</td></tr>
+      <tr><td>Off</td><td data-l="Looks like"><button type="button" class="step" disabled aria-label="Older vote, at the end">‹</button></td><td data-l="Rule">Only at the end of a list. Otherwise leave the control out</td></tr>
+      <tr><td>Done</td><td data-l="Looks like"><Copy client:visible text="https://www.senate.gov/legislative/votes_new.htm" label="Copy the address" /></td><td data-l="Rule">Say “Copied” beside it for four seconds. If the browser refuses, say how to copy by hand</td></tr>
+    </tbody></table>
+    <h3 style="margin-top:36px">A value that can’t be right</h3>
+    <FindLine fields={[{ key: 'yes', label: 'Yes votes' }]} field="yes" text="many" wrong="Yes votes holds whole numbers. Type one, such as 56." onChange={() => {}} onFind={() => {}} />
+    <p class="quiet read" style="margin-top:8px">The line under the field turns to dots. The message says what to type, and what was typed stays.</p>
+  </section>
+</Page>

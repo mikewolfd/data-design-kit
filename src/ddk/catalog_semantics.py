@@ -1,18 +1,23 @@
 """Explicit, data-free relationship reasoning supplied by an application owner."""
 
-from collections.abc import Callable, Mapping
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from hashlib import sha256
 from inspect import iscoroutinefunction
 import os
 from pathlib import Path
 import stat
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol, TYPE_CHECKING
 
 from .catalog_access import CatalogError
 from .documents import (
     Document, FORMAT_CHECKER, ResourceLimit, freeze_json, resolve_path, schema_registry, schema_validator,
 )
+
+if TYPE_CHECKING:
+    from .inventory import ProjectInventory
 
 
 @dataclass(frozen=True)
@@ -69,7 +74,7 @@ class SelectedProfile:
     source: Document | None
     callback: Callable
 
-    def assess(self, relationship):
+    def assess(self, relationship: ResolvedRelationship) -> RelationshipAssessment:
         try:
             result = self.callback(relationship)
         except Exception as exc:
@@ -83,7 +88,7 @@ class SelectedProfile:
         return result
 
 
-def admit_profile(profile, inventory):
+def admit_profile(profile: RelationshipProfile, inventory: ProjectInventory | None) -> SelectedProfile:
     """Capture explicit profile provenance without discovering or importing code."""
     try:
         identity = dict(profile.identity)
@@ -117,7 +122,11 @@ def admit_profile(profile, inventory):
     return SelectedProfile(freeze_json(identity), document, callback)
 
 
-def resolved_key(path, definition, virtual_scope=None):
+def resolved_key(
+    path: Iterable[Mapping[str, Any]],
+    definition: dict[str, Any],
+    virtual_scope: str | None = None,
+) -> ResolvedKey:
     """Copy JSON recursively so even mutation bypasses cannot alter admission."""
     from .catalog_access import field_type
 
@@ -125,6 +134,6 @@ def resolved_key(path, definition, virtual_scope=None):
                        field_type(definition), virtual_scope)
 
 
-def resolved_relationship(declaration, keys):
+def resolved_relationship(declaration: dict[str, Any], keys: dict[str, Any]) -> ResolvedRelationship:
     return ResolvedRelationship(freeze_json(declaration), tuple(keys["source"]),
                                 tuple(keys["target"]) if "target" in keys else None)

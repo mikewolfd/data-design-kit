@@ -73,6 +73,7 @@ import {
   DocSpecNativeWorker,
   DocSpecNativeWorkerPool,
   MAX_WORKER_STDOUT_LINE,
+  WORKER_START_MS,
 } from './docspec-worker-pool';
 
 export {
@@ -112,6 +113,34 @@ async function checkLocalWholeColumns(
     }
   }
   return first;
+}
+
+/** A reader takes this many rows of one group in one piece, so they cannot change places. */
+const ONE_PIECE = 1024;
+
+/** One small group of rows in one file arrives in the publisher's own order, which is kept. */
+async function arrivesInOrder(shards: readonly PinnedParquetShard[]): Promise<boolean> {
+  if (shards.length !== 1) return false;
+  const { bytes } = await readLocalParquetFooter(shards[0]!.path, shards[0]!.byteSize);
+  const { row_groups: groups, num_rows: rows } = parquetMetadata(bytes);
+  return groups.length <= 1 && Number(rows) <= ONE_PIECE;
+}
+
+/** Every disclosed scalar column that all files hold, for a fixed order when a table states no key. */
+async function localScalarColumns(
+  shards: readonly PinnedParquetShard[],
+  paths: FieldPath[] | undefined,
+): Promise<string[]> {
+  let names: string[] | undefined;
+  for (const shard of shards) {
+    const scalar = (await localParquetSchema(shard)).children.flatMap((node) => {
+      const kind = parquetColumnKind(node);
+      const name = node.element.name;
+      return kind === 'scalar' && (!paths || columnUse(paths, name, kind) === 'whole') ? [name] : [];
+    });
+    names = names ? names.filter((name) => scalar.includes(name)) : scalar;
+  }
+  return names ?? [];
 }
 
 // Keep native scalar markers and omit opaque documents the worker emits as strings or bytes.
@@ -170,6 +199,8 @@ function resolveDefaultDocspecBinary(): string {
 export const DEFAULT_DOCSPEC_BINARY = resolveDefaultDocspecBinary();
 
 export const MAX_LOCAL_SQL_INPUT_BYTES = 4 * 1024 * 1024 * 1024; // 4 GiB
+/** Time allowed to read a catalog's own ID and audience at startup. */
+const CATALOG_IDENTITY_MS = 3000;
 const DEFAULT_VERIFY_DIGEST_MAX_BYTES = MAX_LOCAL_SQL_INPUT_BYTES;
 const FORBIDDEN_EVIDENCE_EXTENSIONS = new Set([
   '.parquet',
@@ -280,6 +311,8 @@ export interface OperatorCatalogOwnerEntry {
   description?: string;
   enableEvidence?: boolean;
   enablePublicOwner?: boolean;
+  /** Accept custom SQL in public mode. Recipes and record reads do not need it; local mode ignores it. */
+  enablePublicSql?: boolean;
   allowInsecureRemoteHttp?: boolean;
   maxConcurrent?: number;
   localSql?: LocalSqlConfig;
@@ -307,6 +340,14 @@ function toSqlLiteral(value: unknown): string {
   const bytes = decodeExactBinary(value);
   if (bytes) return `X'${Buffer.from(bytes).toString('hex')}'`;
   fail('invalid_filter', 'Unsupported SQL literal filter value.', 400);
+}
+
+/** Typed text becomes the kind of value its column holds. The engine would compare 1200.5 with '1200.50' as text. */
+function settledLiteral(value: unknown, node: SchemaTree | undefined): string {
+  const type = node?.element.type;
+  if (type === 'BOOLEAN' || (typeof value === 'string' && /^(INT32|INT64|FLOAT|DOUBLE)$/.test(type ?? '')))
+    return String(parseFilterComparable(node, value)).toUpperCase();
+  return toSqlLiteral(value);
 }
 
 const SQL_OPS = { eq: '=', ne: '<>', lt: '<', lte: '<=', gt: '>', gte: '>=' };
@@ -395,6 +436,8 @@ function buildLocalStructuredReadSql(options: {
   filters?: readonly StructuredFilterSpec[];
   sort?: readonly StructuredSortSpec[];
   tieBreakerColumns?: readonly string[];
+  /** The order of an unsorted read. The engine promises none for a large table, so pages could repeat or miss a row. */
+  fixedOrder?: readonly string[];
   limit: number;
   offset: number;
   pointLookup?: boolean;
@@ -410,7 +453,8 @@ function buildLocalStructuredReadSql(options: {
       whereClauses.push(flt.op === 'eq' ? `${col} IS NULL` : flt.op === 'ne' ? `${col} IS NOT NULL` : '1 = 0');
       continue;
     }
-    const typed = typedSql(col, flt, options.schema?.children.find(({ element }) => element.name === flt.column));
+    const node = options.schema?.children.find(({ element }) => element.name === flt.column);
+    const typed = typedSql(col, flt, node);
     if (typed) {
       whereClauses.push(typed);
       continue;
@@ -418,11 +462,12 @@ function buildLocalStructuredReadSql(options: {
     if (flt.op === 'in') {
       const vals = Array.isArray(flt.value) ? flt.value : [];
       const hasNull = vals.some((v) => v === null);
-      const nonNull = vals.filter((v) => v !== null).map(toSqlLiteral);
+      const nonNull = vals.filter((v) => v !== null).map((v) => settledLiteral(v, node));
       whereClauses.push(sqlInClause(col, hasNull, nonNull));
       continue;
     }
-    whereClauses.push(flt.op === 'ne' ? sqlNeClause(col, toSqlLiteral(flt.value)) : `${col} ${SQL_OPS[flt.op]} ${toSqlLiteral(flt.value)}`);
+    const literal = settledLiteral(flt.value, node);
+    whereClauses.push(flt.op === 'ne' ? sqlNeClause(col, literal) : `${col} ${SQL_OPS[flt.op]} ${literal}`);
   }
   const whereSql = whereClauses.length > 0 ? ` WHERE ${whereClauses.join(' AND ')}` : '';
   const orderParts = (options.sort ?? []).map((key) =>
@@ -435,6 +480,8 @@ function buildLocalStructuredReadSql(options: {
       if (!sortCols.has(col)) orderParts.push(`${quoteSqlIdent(col)} ASC`);
     }
     if (!options.tieBreakerColumns?.length) orderParts.push('ROW_NUMBER() OVER ()');
+  } else if (!options.pointLookup) {
+    orderParts.push(...(options.fixedOrder ?? []).map((col) => `${quoteSqlIdent(col)} ASC`));
   }
   const orderSql = orderParts.length > 0 ? ` ORDER BY ${orderParts.join(', ')}` : '';
   const fetchLimit = options.pointLookup ? 2 : options.limit;
@@ -574,7 +621,7 @@ export async function createDocSpecCatalogOwner(
   const catalogPath = resolve(catalogDirectory, 'catalog.ddk.json');
   const reportPath = resolve(catalogDirectory, 'catalog.report.json');
   const lockPath = resolve(catalogDirectory, 'catalog.lock.json');
-  const lockBytes = await readBoundedBytes(lockPath, Date.now() + 5000, undefined, LIMITS.lockBytes);
+  const lockBytes = await readBoundedBytes(lockPath, Date.now() + LIMITS.deadlineMs, undefined, LIMITS.lockBytes);
   if (sha256(lockBytes) !== config.lockSha256)
     fail('integrity_mismatch', 'The catalog.lock.json digest differs from lockSha256.', 409);
 
@@ -582,7 +629,7 @@ export async function createDocSpecCatalogOwner(
   const lockMetadata = parseMetadata(lockBytes.toString('utf8'));
   const outputPins = lockMetadata.extensions?.['urn:ddk:catalog:output-set'] ?? [];
   for (const metaPath of [catalogPath, reportPath]) {
-    const metaBytes = await readBoundedBytes(metaPath, Date.now() + 5000, undefined, LIMITS.fileBytes).catch(
+    const metaBytes = await readBoundedBytes(metaPath, Date.now() + LIMITS.deadlineMs, undefined, LIMITS.fileBytes).catch(
       () => null,
     );
     if (metaBytes) {
@@ -630,7 +677,7 @@ export async function createDocSpecCatalogOwner(
   );
 
   // Startup-once verification of catalog lock + DocSpec native Rust binary SHA-256
-  const initInfo = await workerPool.init(Date.now() + 30_000);
+  const initInfo = await workerPool.init(Date.now() + WORKER_START_MS);
   const startup: DocSpecStartupReceipt = Object.freeze({
     verifiedAt: new Date().toISOString(),
     catalogDirectory,
@@ -911,7 +958,7 @@ export async function createDocSpecCatalogOwner(
               const schema = predicateColumns.length
                 ? await checkLocalWholeColumns(resolved.shards, paths, predicateColumns, true) : undefined;
               let tieBreakerColumns: string[] = [];
-              if (sort && sort.length > 0 && ds) {
+              if (ds && !pointLookup) {
                 const candidateKeys = (snapshot.catalog.identities ?? [])
                   .filter((id) => id.dataset === ds.id && id.kind === 'key')
                   .map((id) =>
@@ -928,7 +975,7 @@ export async function createDocSpecCatalogOwner(
                     tieBreakerColumns = [];
                   }
                 }
-                if (resolved.shards.length > 1 && tieBreakerColumns.length === 0) {
+                if (sort?.length && resolved.shards.length > 1 && tieBreakerColumns.length === 0) {
                   fail(
                     'invalid_request',
                     'Multi-shard sorted reads require a disclosed scalar key tie-breaker for stable paging.',
@@ -936,6 +983,9 @@ export async function createDocSpecCatalogOwner(
                   );
                 }
               }
+              /* Rows alike in every scalar column can still change places, and those look the same. */
+              const fixedOrder = sort?.length || pointLookup || (await arrivesInOrder(resolved.shards)) ? []
+                : tieBreakerColumns.length ? tieBreakerColumns : await localScalarColumns(resolved.shards, paths);
               const { sql, fetchLimit } = buildLocalStructuredReadSql({
                 tableAlias,
                 schema,
@@ -943,6 +993,7 @@ export async function createDocSpecCatalogOwner(
                 filters,
                 sort,
                 tieBreakerColumns,
+                fixedOrder,
                 limit,
                 offset,
                 pointLookup,
@@ -988,7 +1039,7 @@ export async function createDocSpecCatalogOwner(
               return {
                 rows: decodedRows,
                 rowPositions: decodedRows.map((_, idx) => offset + idx),
-                rowOrder: sort?.length ? ('query-result' as const) : ('source-row' as const),
+                rowOrder: 'query-result' as const,
                 hasMore,
                 ...(!hasMore ? { total: offset + decodedRows.length } : {}),
                 outcome,
@@ -1514,6 +1565,8 @@ export async function loadOperatorOwnerConfig(
     if (entry.retainReceiptsDir !== undefined &&
       (typeof entry.retainReceiptsDir !== 'string' || !isAbsolute(entry.retainReceiptsDir)))
       fail('invalid_registration', 'retainReceiptsDir must be an absolute directory path.');
+    if (entry.enablePublicSql !== undefined && typeof entry.enablePublicSql !== 'boolean')
+      fail('invalid_registration', 'enablePublicSql must be true or false.');
     if (seenIds.has(entry.id))
       fail('invalid_registration', `Duplicate catalog id in owner config: ${entry.id}`);
     seenIds.add(entry.id);
@@ -1571,7 +1624,7 @@ export async function loadOperatorOwnerConfig(
     if (!selectedCatalogId) {
       const catBytes = await readBoundedBytes(
         resolve(selectedDir, 'catalog.ddk.json'),
-        Date.now() + 3000,
+        Date.now() + CATALOG_IDENTITY_MS,
         undefined,
         LIMITS.fileBytes,
       ).catch(() => null);
@@ -1612,7 +1665,7 @@ export async function loadOperatorOwnerConfig(
         try {
           const catBytes = await readBoundedBytes(
             resolve(selectedDir, 'catalog.ddk.json'),
-            Date.now() + 3000,
+            Date.now() + CATALOG_IDENTITY_MS,
             undefined,
             LIMITS.fileBytes,
           );
@@ -1673,6 +1726,7 @@ export async function loadOperatorOwnerConfig(
           ...(entry.supportedRecipeIds ? { supportedRecipeIds: entry.supportedRecipeIds } : {}),
           ...(entry.description ? { description: entry.description } : {}),
           enableEvidence: entry.enableEvidence ?? true,
+          ...(audience === 'public' ? { enableSql: entry.enablePublicSql === true } : {}),
           ...(entry.retainReceiptsDir ? { retainReceiptsDir: entry.retainReceiptsDir } : {}),
         });
         owners.set(entry.id, owner);

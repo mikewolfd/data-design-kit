@@ -1,0 +1,90 @@
+{
+  "apiVersion": "v3.2.0",
+  "kind": "DataContract",
+  "id": "urn:example:hard-cases:contract:core-eia860-assn-boiler-generator",
+  "version": "2025.12.1",
+  "name": "core_eia860__assn_boiler_generator",
+  "status": "active",
+  "schema": [
+    {
+      "name": "core_eia860__assn_boiler_generator",
+      "logicalType": "object",
+      "physicalType": "table",
+      "description": "Association table providing connections between boilers and generators.\n\nProcessing:\n  Data has been cleaned and organized into well-modeled tables that serve as building blocks for downstream wide tables and analyses.\n\nSource:\n  EIA Form 860 -- Annual Electric Generator Report (Schedule 6, Part A)\n\nPrimary key:\n  plant_id_eia, report_date, generator_id, boiler_id\n\n\nUsage Warnings\n^^^^^^^^^^^^^^\n\n\n* Contains information from multiple raw inputs.\n\n\n\n\n\nAdditional Details\n^^^^^^^^^^^^^^^^^^\n\nAugmented with various heuristics within PUDL.",
+      "properties": [
+        {
+          "name": "plant_id_eia",
+          "logicalType": "integer",
+          "physicalType": "integer",
+          "description": "The unique six-digit facility identification number, also called an ORISPL, assigned by the Energy Information Administration.",
+          "required": true,
+          "primaryKey": true,
+          "primaryKeyPosition": 1
+        },
+        {
+          "name": "report_date",
+          "logicalType": "date",
+          "physicalType": "date",
+          "description": "Date reported.",
+          "required": true,
+          "primaryKey": true,
+          "primaryKeyPosition": 2
+        },
+        {
+          "name": "generator_id",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Generator ID is usually numeric, but sometimes includes letters. Make sure you treat it as a string!",
+          "required": true,
+          "primaryKey": true,
+          "primaryKeyPosition": 3
+        },
+        {
+          "name": "boiler_id",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Alphanumeric boiler ID.",
+          "required": true,
+          "primaryKey": true,
+          "primaryKeyPosition": 4
+        },
+        {
+          "name": "unit_id_eia",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "EIA-assigned unit identification code."
+        },
+        {
+          "name": "unit_id_pudl",
+          "logicalType": "integer",
+          "physicalType": "integer",
+          "description": "Dynamically assigned PUDL unit id. WARNING: This ID is not guaranteed to be static long term as the input data and algorithm may evolve over time."
+        },
+        {
+          "name": "boiler_generator_assn_type_code",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Indicates whether boiler associations with generator during the year were actual or theoretical. Only available before 2013."
+        },
+        {
+          "name": "steam_plant_type_code",
+          "logicalType": "integer",
+          "physicalType": "integer",
+          "description": "Code that describes types of steam plants from EIA 860. See steam_plant_types_eia table for more details."
+        },
+        {
+          "name": "bga_source",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "The source from where the unit_id_pudl is compiled. The unit_id_pudl comes directly from EIA 860, or string association (which looks at all the boilers and generators that are not associated with a unit and tries to find a matching string in the respective collection of boilers or generator), or from a unit connection (where the unit_id_eia is employed to find additional boiler generator connections)."
+        },
+        {
+          "name": "data_maturity",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Maturity of the source data published by EIA that is reflected in this record. EIA releases data incrementally over time, including monthly updates, annual year-to-date updates, provisional early releases of annual data, and final annual release data that is not expected to change further. Records sourced from multiple upstream EIA datasets may have no well defined data maturity. Records whose values have been inferred within PUDL will also have no data maturity."
+        }
+      ]
+    }
+  ]
+}

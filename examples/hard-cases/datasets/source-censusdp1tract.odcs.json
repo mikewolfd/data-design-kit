@@ -1,0 +1,35 @@
+{
+  "apiVersion": "v3.2.0",
+  "kind": "DataContract",
+  "id": "urn:example:hard-cases:contract:source-censusdp1tract",
+  "version": "2025.12.1",
+  "name": "Census DP1 -- Profile of General Demographic Characteristics",
+  "status": "active",
+  "tags": [
+    "age",
+    "census",
+    "censusdp1tract",
+    "demographics",
+    "gender",
+    "geospatial",
+    "gis",
+    "household",
+    "population",
+    "race",
+    "spatial"
+  ],
+  "authoritativeDefinitions": [
+    {
+      "type": "canonicalUrl",
+      "url": "https://www.census.gov/geographies/mapping-files/2010/geo/tiger-data.html"
+    }
+  ],
+  "schema": [
+    {
+      "name": "censusdp1tract",
+      "logicalType": "object",
+      "businessName": "Census DP1 -- Profile of General Demographic Characteristics",
+      "description": "US Census Demographic Profile 1 (DP1) County and Tract GeoDatabase."
+    }
+  ]
+}

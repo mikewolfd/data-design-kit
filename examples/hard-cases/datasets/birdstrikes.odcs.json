@@ -1,0 +1,88 @@
+{
+  "apiVersion": "v3.2.0",
+  "kind": "DataContract",
+  "id": "urn:example:hard-cases:contract:birdstrikes",
+  "version": "3.3.1",
+  "name": "FAA aircraft wildlife strike reports",
+  "status": "active",
+  "schema": [
+    {
+      "name": "birdstrikes",
+      "logicalType": "object",
+      "businessName": "FAA aircraft wildlife strike reports",
+      "description": "Records of reported wildlife strikes received by the U.S. FAA",
+      "properties": [
+        {
+          "name": "Airport Name",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "Aircraft Make Model",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "Effect Amount of damage",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "Flight Date",
+          "logicalType": "date",
+          "physicalType": "date"
+        },
+        {
+          "name": "Aircraft Airline Operator",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "Origin State",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "Phase of flight",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "Wildlife Size",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "Wildlife Species",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "Time of day",
+          "logicalType": "string",
+          "physicalType": "string"
+        },
+        {
+          "name": "Cost Other",
+          "logicalType": "integer",
+          "physicalType": "integer"
+        },
+        {
+          "name": "Cost Repair",
+          "logicalType": "integer",
+          "physicalType": "integer"
+        },
+        {
+          "name": "Cost Total $",
+          "logicalType": "integer",
+          "physicalType": "integer"
+        },
+        {
+          "name": "Speed IAS in knots",
+          "logicalType": "integer",
+          "physicalType": "integer"
+        }
+      ]
+    }
+  ]
+}

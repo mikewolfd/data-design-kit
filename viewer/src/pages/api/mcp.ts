@@ -1,12 +1,15 @@
 import { federationForList, federationForSnapshot } from '../../../deployments/spicygov';
 import { discoverRecordLinks } from '../../server/record-links';
 import { catalogRouteMetadata, withSearchReadFallback } from '../../server/catalog-routes';
-import { findDatasetByAliasOrId, resolveCatalogDatasetBinding } from '../../server/read-binding';
+import { findDatasetByAliasOrId, inferSqlDatasetBindings, resolveCatalogDatasetBinding } from '../../server/read-binding';
 import { isBinaryField } from '../../domain/exact';
 import { SUPPORTED_PARAMETER_TYPES } from '../../domain/row-actions';
 import { datasetBriefSummary, excerptText, extractLookupKeys, extractReadPresets } from '../../domain/read-presets';
 import { publisherMetadata } from '../../features/publisher-metadata';
 import { datasetLayer } from '../../lib/dataset-layer';
+import { madeBy } from '../../../style-guide/src/data/made';
+import { search } from '../../../style-guide/src/data/search';
+import { plainTitle } from '../../lib/screens/names';
 import { buildCatalogProductIndex, isWithheldDataset } from '../../lib/dataset-products';
 import { buildCatalogSeriesIndex } from '../../lib/dataset-series';
 import { createNoEvalJsonSchemaValidator } from '../../lib/json-schema';
@@ -29,7 +32,7 @@ import { body, json, withApi } from '../../server/http';
 import type { CatalogServicePort, SearchEnginePort, SereneDbSearchRequestInput } from '../../server/ports';
 import { MAX_FEDERATED_COLLECTIONS } from '../../server/serenedb-policy';
 import {
-  ViewerError,
+  fail,
   isHttpErrorLike,
   loadCrossStackOntologyData,
   LIMITS,
@@ -68,7 +71,7 @@ export const MCP_TOOLS = [
   {
     name: 'catalog_read',
     description:
-      'Read or compound-key point-lookup rows from a disclosed dataset (by dataset alias or datasetId; auto-resolves active version & Parquet representation when omitted) with column projection, typed filters, deterministic sort, and bound continuation cursor.',
+      'Read or compound-key point-lookup rows from a disclosed dataset (by dataset alias or datasetId; auto-resolves active version & Parquet representation when omitted) with column projection, typed filters, deterministic sort, and bound continuation cursor. Outcome "incomplete" with rows means the read stopped before every file was checked: more rows may match.',
     inputSchema: {
       type: 'object' as const,
       required: ['catalogId'],
@@ -222,7 +225,7 @@ async function resolveCatalogSnapshot(
   try {
     const snap = await deps.store.snapshot(rawCatalogId, deps.signal);
     if (snap?.catalog && snap.id !== rawCatalogId && snap.catalog.id !== rawCatalogId)
-      throw new ViewerError('unknown_catalog', `Unknown catalog ${rawCatalogId}`, 404);
+      fail('unknown_catalog', `Unknown catalog ${rawCatalogId}`, 404);
     return {
       catalogId: snap?.id ?? rawCatalogId,
       snapshot: snap?.catalog ? snap : undefined,
@@ -276,13 +279,13 @@ async function resolveCatalogSnapshot(
           }
         }
         if (prioritizedUnhinted.length > cold.length)
-          throw new ViewerError('catalog_lookup_incomplete', 'Canonical catalog lookup exceeded its probe budget.', 503);
+          fail('catalog_lookup_incomplete', 'Canonical catalog lookup exceeded its probe budget.', 503);
         if (failedProbe)
-          throw new ViewerError('catalog_lookup_incomplete', 'A catalog snapshot could not be checked during canonical lookup.', 503);
+          fail('catalog_lookup_incomplete', 'A catalog snapshot could not be checked during canonical lookup.', 503);
       } catch (error) {
         deps.signal?.throwIfAborted();
         if (!timeout.aborted) throw error;
-        throw new ViewerError('catalog_lookup_incomplete', 'Canonical catalog lookup exceeded its time budget.', 503);
+        fail('catalog_lookup_incomplete', 'Canonical catalog lookup exceeded its time budget.', 503);
       }
     }
     throw err;
@@ -295,7 +298,7 @@ async function resolveReadArguments(
 ): Promise<Parameters<CatalogAccess['read']>[0]> {
   const rawCatalogId = typeof args.catalogId === 'string' ? args.catalogId : '';
   if (!rawCatalogId) {
-    throw new ViewerError('invalid_request', 'catalog_read requires catalogId.', 400);
+    fail('invalid_request', 'catalog_read requires catalogId.', 400);
   }
   const datasetRef =
     typeof args.dataset === 'string' && args.dataset.trim()
@@ -304,7 +307,7 @@ async function resolveReadArguments(
         ? args.datasetId.trim()
         : '';
   if (!datasetRef) {
-    throw new ViewerError(
+    fail(
       'invalid_request',
       'catalog_read requires dataset (alias) or datasetId.',
       400,
@@ -396,39 +399,6 @@ function resolveBindingEntry(
   });
 }
 
-function inferSqlDatasetBindings(
-  snapshot: CatalogSnapshot,
-  sql: string,
-  defaultReleaseId?: string,
-): Record<string, ExactBinding> {
-  const stripped = sql
-    .replace(/'(?:''|[^'])*'/g, "''")
-    .replace(/--[^\n]*/g, ' ')
-    .replace(/\/\*[\s\S]*?\*\//g, ' ');
-  const cteNames = new Set<string>();
-  const cteRegex = /\b(?:WITH(?:\s+RECURSIVE)?|,)\s*(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*))\s+AS\s*\(/gi;
-  let match: RegExpExecArray | null;
-  while ((match = cteRegex.exec(stripped)) !== null) {
-    cteNames.add((match[1] ?? match[2]!).toLowerCase());
-  }
-  const out: Record<string, ExactBinding> = {};
-  const tableRegex = /\b(?:FROM|JOIN)\s+(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_/-]*))/gi;
-  while ((match = tableRegex.exec(stripped)) !== null) {
-    const rawIdent = (match[1] ?? match[2]!).trim();
-    if (!rawIdent || cteNames.has(rawIdent.toLowerCase())) continue;
-    const ds = findDatasetByAliasOrId(snapshot, rawIdent);
-    if (!ds) continue;
-    const key = /^[A-Za-z_][A-Za-z0-9_-]*$/.test(rawIdent) ? rawIdent : ds.alias;
-    if (!out[key]) {
-      out[key] = resolveCatalogDatasetBinding(snapshot, {
-        datasetRef: ds.id,
-        releaseId: defaultReleaseId,
-      });
-    }
-  }
-  return out;
-}
-
 async function resolveQueryArguments(
   args: Record<string, unknown>,
   deps: McpDeps,
@@ -438,7 +408,7 @@ async function resolveQueryArguments(
 > {
   const rawCatalogId = typeof args.catalogId === 'string' ? args.catalogId : '';
   if (!rawCatalogId) {
-    throw new ViewerError('invalid_request', 'catalog_query requires catalogId.', 400);
+    fail('invalid_request', 'catalog_query requires catalogId.', 400);
   }
   const rawSql = typeof args.sql === 'string' ? args.sql : undefined;
   const rawRecipeRef =
@@ -449,7 +419,7 @@ async function resolveQueryArguments(
         : undefined;
 
   if (rawSql === undefined && rawRecipeRef === undefined) {
-    throw new ViewerError(
+    fail(
       'invalid_request',
       'catalog_query requires either sql or recipeId.',
       400,
@@ -919,13 +889,32 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           if (datasetFilter) {
             const matched = findDatasetByAliasOrId(snapshot, datasetFilter);
             if (!matched || isWithheldDataset(matched)) {
-              throw new ViewerError('not_found', `Dataset '${datasetFilter}' was not found in catalog '${snapshot.id}'.`, 404);
+              fail('not_found', `Dataset '${datasetFilter}' was not found in catalog '${snapshot.id}'.`, 404);
             }
             selectedDatasets = [matched];
           } else if (queryFilter) {
+            /* Matched and ordered the way the Find page does it, with anything that holds the text as typed after that. */
+            const found = search(
+              visibleDatasets.map((d) => {
+                const intro = datasetBriefSummary(snapshot, d);
+                return {
+                  id: `${snapshot.id}/${d.alias}`,
+                  publisher: '',
+                  ...plainTitle(snapshot, d),
+                  ...(intro.rowMeaning ? { row: intro.rowMeaning } : {}),
+                  ...(intro.purpose ? { about: intro.purpose } : {}),
+                  columns: [...(disclosedDatasetColumns(snapshot, d.id) ?? [])],
+                  joins: 0,
+                };
+              }),
+              queryFilter,
+            );
+            const rank = new Map(found.map(({ entry }, at) => [entry.id, at]));
+            const rankOf = (d: (typeof visibleDatasets)[number]) => rank.get(`${snapshot.id}/${d.alias}`) ?? found.length;
             selectedDatasets = visibleDatasets.filter((d) => {
+              if (rankOf(d) < found.length) return true;
               const intro = datasetBriefSummary(snapshot, d);
-              const dsLayer = datasetLayer(snapshot, d);
+              const dsLayer = datasetLayer(d);
               const dsProducts = productIndex.productBadgesForDataset(d.id);
               const dsSeries = seriesIndex.seriesRefFor(d);
               const haystack = [
@@ -946,7 +935,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
                 .join(' ')
                 .toLowerCase();
               return haystack.includes(queryFilter);
-            });
+            }).sort((a, b) => rankOf(a) - rankOf(b));
           }
           const singleDataset = Boolean(datasetFilter) && selectedDatasets.length === 1;
           const selectedAliases = new Set(selectedDatasets.map((d) => d.alias));
@@ -989,15 +978,17 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
                 }))
               : undefined;
             const citation = singleDataset ? pubMeta?.citation : undefined;
-            const layer = datasetLayer(snapshot, d);
+            const made = madeBy(d);
             const products = productIndex.productBadgesForDataset(d.id);
             const series = seriesIndex.seriesRefFor(d);
             return {
               id: d.id,
               alias: d.alias,
               ...(d.title && d.title !== d.alias ? { title: d.title } : {}),
-              layer,
-              ...(d.role ? { role: d.role } : {}),
+              layer: datasetLayer(d) ?? 'not stated',
+              role: d.role || 'not stated',
+              origin: d.origin || 'not stated',
+              whoMadeTheValues: made.also ? `${made.says}. ${made.also}` : made.says,
               ...(products.length > 0 ? { products } : {}),
               ...(series ? { series } : {}),
               ...(description ? { description } : {}),
@@ -1093,7 +1084,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         }
       } else if (toolName === 'catalog_row_action') {
         if (!deps.access.rowAction) {
-          throw new ViewerError(
+          fail(
             'action_unavailable',
             'This server does not have rowAction support configured.',
             501,
@@ -1103,14 +1094,14 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         toolOutput = await deps.access.rowAction(actionReq);
       } else if (toolName === 'catalog_ontology') {
         if (args.concept !== undefined && (typeof args.concept !== 'string' || args.concept.length > 2048)) {
-          throw new ViewerError(
+          fail(
             'invalid_request',
             "catalog_ontology 'concept' must be a string of at most 2048 characters.",
             400,
           );
         }
         if (args.catalogId !== undefined && (typeof args.catalogId !== 'string' || args.catalogId.length > 2048)) {
-          throw new ViewerError(
+          fail(
             'invalid_request',
             "catalog_ontology 'catalogId' must be a string of at most 2048 characters.",
             400,
@@ -1121,21 +1112,21 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           args.kind !== 'identifier' &&
           args.kind !== 'attribute'
         ) {
-          throw new ViewerError(
+          fail(
             'invalid_request',
             "catalog_ontology 'kind' must be 'identifier' or 'attribute'.",
             400,
           );
         }
         if (args.sharedOnly !== undefined && typeof args.sharedOnly !== 'boolean') {
-          throw new ViewerError(
+          fail(
             'invalid_request',
             "catalog_ontology 'sharedOnly' must be a boolean.",
             400,
           );
         }
         if (args.view !== undefined && args.view !== 'index') {
-          throw new ViewerError(
+          fail(
             'invalid_request',
             "catalog_ontology 'view' must be 'index'.",
             400,
@@ -1151,7 +1142,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               (u) => typeof u === 'string' && u.trim().length > 0 && u.trim().length <= 2048,
             )
           ) {
-            throw new ViewerError(
+            fail(
               'invalid_request',
               "catalog_ontology 'concepts' must be an array of 1 to 64 non-empty concept URIs (<= 2048 chars each).",
               400,
@@ -1196,7 +1187,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         const link = deps.requestUrl ? new URL(path, deps.requestUrl).href : path;
         response.content[0]!.text = `Full ontology in structuredContent. Text clients can use:\n${link}`;
         if (utf8ByteLength(JSON.stringify(response)) > LIMITS.resultBytes) {
-          throw new ViewerError(
+          fail(
             'result_budget',
             'The ontology response exceeds the MCP result byte budget. Pass view: "index" or narrow with concepts: [...], catalogId, or concept.',
             413,
@@ -1205,7 +1196,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         return resultBudget(response);
       } else if (toolName === 'catalog_search') {
         if (!deps.searchEngine?.isConfigured()) {
-          throw new ViewerError(
+          fail(
             'search_unavailable',
             'SereneDB search is not configured on this instance.',
             503,
@@ -1214,14 +1205,14 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         const hasCatalogId = args.catalogId !== undefined;
         const hasCatalogIds = args.catalogIds !== undefined;
         if (hasCatalogId && hasCatalogIds) {
-          throw new ViewerError(
+          fail(
             'invalid_search_request',
             'Specify either catalogId or catalogIds, not both.',
             400,
           );
         }
         if (!hasCatalogId && !hasCatalogIds) {
-          throw new ViewerError(
+          fail(
             'invalid_search_request',
             'catalog_search requires either catalogId or catalogIds.',
             400,
@@ -1229,7 +1220,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         }
         if (hasCatalogIds) {
           if (!deps.searchEngine.searchAll) {
-            throw new ViewerError('search_error', 'Cross-catalog search is unavailable on this engine.', 501);
+            fail('search_error', 'Cross-catalog search is unavailable on this engine.', 501);
           }
           const rawIds = args.catalogIds;
           const snapshots: CatalogSnapshot[] = [];
@@ -1265,7 +1256,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               }
             }
             if (snapshots.length === 0) {
-              throw new ViewerError(
+              fail(
                 entries.length > 0 ? 'catalog_unavailable' : 'search_not_indexed',
                 entries.length > 0
                   ? 'No registered catalogs could be loaded for cross-catalog search.'
@@ -1278,7 +1269,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
             const seen = new Set<string>();
             for (const item of rawIds) {
               if (typeof item !== 'string' || !item.trim()) {
-                throw new ViewerError(
+                fail(
                   'invalid_search_request',
                   'Each entry in catalogIds must be a non-empty string.',
                   400,
@@ -1286,7 +1277,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               }
               const trimmed = item.trim();
               if (seen.has(trimmed)) {
-                throw new ViewerError(
+                fail(
                   'invalid_search_request',
                   `Duplicate catalogId '${trimmed}' in catalogIds.`,
                   400,
@@ -1298,7 +1289,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               snapshots.push(snap);
             }
           } else {
-            throw new ViewerError(
+            fail(
               'invalid_search_request',
               `catalogIds must be "all" or an array of 1 to ${MAX_FEDERATED_COLLECTIONS} catalog IDs.`,
               400,
@@ -1322,7 +1313,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         } else {
           const rawCatalogId = typeof args.catalogId === 'string' ? args.catalogId.trim() : '';
           if (!rawCatalogId) {
-            throw new ViewerError(
+            fail(
               'invalid_search_request',
               'catalogId is required for catalog_search.',
               400,
@@ -1338,7 +1329,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         }
       } else if (toolName === 'catalog_facets') {
         if (!deps.searchEngine?.isConfigured()) {
-          throw new ViewerError(
+          fail(
             'search_unavailable',
             'SereneDB search is not configured on this instance.',
             503,
@@ -1346,7 +1337,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         }
         const rawCatalogId = typeof args.catalogId === 'string' ? args.catalogId.trim() : '';
         if (!rawCatalogId) {
-          throw new ViewerError(
+          fail(
             'invalid_search_request',
             'catalogId is required for catalog_facets.',
             400,
@@ -1472,8 +1463,11 @@ export async function handleMcpRequest(
   }
 }
 
-export const GET: APIRoute = ({ locals }) =>
+export const GET: APIRoute = ({ request, locals }) =>
   withApi(async () => {
+    /* A client that asks to listen for events is told there are none, as the MCP transport requires. */
+    if (request?.headers.get('accept')?.includes('text/event-stream'))
+      return new Response(null, { status: 405, headers: { allow: 'POST' } });
     const searchConfigured = await resolveSearchConfigured(locals);
     const activeTools = searchConfigured ? [...MCP_TOOLS, ...MCP_SEARCH_TOOLS] : MCP_TOOLS;
     return json({
@@ -1490,13 +1484,15 @@ export const GET: APIRoute = ({ locals }) =>
 export const POST: APIRoute = ({ request, locals }) =>
   withApi(async () => {
     const container = await resolveRequestContainer(locals);
-    return json(
-      await handleMcpRequest(await body(request), {
-        access: container.catalogService as unknown as McpDeps['access'],
-        store: container.catalogService,
-        searchEngine: container.searchEngine,
-        signal: request.signal,
-        requestUrl: request.url,
-      }),
-    );
+    const message: unknown = await body(request);
+    const reply = await handleMcpRequest(message, {
+      access: container.catalogService as unknown as McpDeps['access'],
+      store: container.catalogService,
+      searchEngine: container.searchEngine,
+      signal: request.signal,
+      requestUrl: request.url,
+    });
+    /* A notification has no id and gets no answer, only word that it arrived. */
+    const heard = !reply.error && message !== null && typeof message === 'object' && !Object.hasOwn(message, 'id');
+    return heard ? new Response(null, { status: 202 }) : json(reply);
   });

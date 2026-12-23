@@ -72,7 +72,6 @@ export type CatalogDatasetOrigin =
   | 'rule'
   | 'human'
   | 'derived'
-  | 'aggregation'
   | 'model';
 export type DatasetSeriesEdition = string | number;
 export type CatalogDatasetSeriesRef = {
@@ -95,6 +94,7 @@ export type CatalogDataset = {
   title?: string;
   rowMeaning?: string;
   role?: string;
+  layer?: string;
   origin?: CatalogDatasetOrigin;
   model?: {
     id: string;
@@ -257,8 +257,9 @@ export type CatalogRecipe = {
 };
 export type CatalogProductionStep = {
   id: string;
-  kind: 'sql' | 'view' | 'export' | 'report';
+  kind: 'sql' | 'view' | 'function' | 'export' | 'report';
   sqlSha256?: string;
+  function?: string;
 };
 export type CatalogProduction = {
   alias: string;
@@ -345,6 +346,16 @@ export type Catalog = {
     observedAt: string;
     record: RecordRef;
     inputCoverage: { status: string; scope: string };
+    functions?: {
+      name: string;
+      version: string;
+      kind: 'table' | 'scalar';
+      sha256: string;
+      repeatable: boolean;
+      steps?: string[];
+      outputs?: string[];
+      queries?: string[];
+    }[];
     [key: string]: unknown;
   }[];
   checks: CatalogCheck[];
@@ -471,6 +482,10 @@ export type CatalogSnapshot = CatalogSummary & {
     structuredRead?: boolean;
     query: boolean;
     sql?: boolean;
+    /** The reader's browser may work answers out from the publisher's files, where this server can't. */
+    inBrowser?: boolean;
+    /** A small query server answers assistants. Pages for people use the reader's browser instead. */
+    assistantSql?: boolean;
     evidence?: boolean;
     search?: boolean;
     rowAction?: boolean;
@@ -496,6 +511,8 @@ export type ReadRequest = ExactBinding & {
   catalogId: string;
   catalogSha256: string;
   cursor?: string;
+  /** Where to start when there is no cursor for this exact request. */
+  offset?: number;
   limit?: number;
   columns?: string[];
   filters?: { column: string; op: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte' | 'in'; value: unknown }[];

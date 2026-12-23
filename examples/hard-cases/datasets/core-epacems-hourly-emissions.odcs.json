@@ -1,0 +1,166 @@
+{
+  "apiVersion": "v3.2.0",
+  "kind": "DataContract",
+  "id": "urn:example:hard-cases:contract:core-epacems-hourly-emissions",
+  "version": "2025.12.1",
+  "name": "core_epacems__hourly_emissions",
+  "status": "active",
+  "schema": [
+    {
+      "name": "core_epacems__hourly_emissions",
+      "logicalType": "object",
+      "physicalType": "table",
+      "description": "Hourly time series of emissions and plant operational data as required by 40 CFR Part 75.\n\nProcessing:\n  Data has been cleaned and organized into well-modeled tables that serve as building blocks for downstream wide tables and analyses.\n\nSource:\n  EPA Hourly Continuous Emission Monitoring System (CEMS)\n\nPrimary key:\n  plant_id_epa, emissions_unit_id_epa, operating_datetime_utc\n\n\nUsage Warnings\n^^^^^^^^^^^^^^\n\n\n* Contains information from multiple raw inputs.",
+      "properties": [
+        {
+          "name": "plant_id_eia",
+          "logicalType": "integer",
+          "physicalType": "integer",
+          "description": "The unique six-digit facility identification number, also called an ORISPL, assigned by the Energy Information Administration."
+        },
+        {
+          "name": "plant_id_epa",
+          "logicalType": "integer",
+          "physicalType": "integer",
+          "description": "The ORISPL ID used by EPA to refer to the plant. Usually but not always the same as plant_id_eia.",
+          "required": true,
+          "primaryKey": true,
+          "primaryKeyPosition": 1
+        },
+        {
+          "name": "emissions_unit_id_epa",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Emissions (smokestack) unit monitored by EPA CEMS.",
+          "required": true,
+          "primaryKey": true,
+          "primaryKeyPosition": 2
+        },
+        {
+          "name": "operating_datetime_utc",
+          "logicalType": "timestamp",
+          "physicalType": "datetime",
+          "description": "Date and time measurement began (UTC).",
+          "required": true,
+          "primaryKey": true,
+          "primaryKeyPosition": 3
+        },
+        {
+          "name": "year",
+          "logicalType": "integer",
+          "physicalType": "integer",
+          "description": "Year the data was reported in, used for partitioning EPA CEMS.",
+          "required": true
+        },
+        {
+          "name": "state",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Two letter US state abbreviation."
+        },
+        {
+          "name": "operating_time_hours",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Length of time interval measured.",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "hr"
+            }
+          ]
+        },
+        {
+          "name": "gross_load_mw",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Average power in megawatts delivered during time interval measured.",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "MW"
+            }
+          ]
+        },
+        {
+          "name": "heat_content_mmbtu",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "The energy contained in fuel burned, measured in million BTU.",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "MMBtu"
+            }
+          ]
+        },
+        {
+          "name": "steam_load_1000_lbs",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Total steam pressure produced by a unit during the reported hour.",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "lb"
+            }
+          ]
+        },
+        {
+          "name": "so2_mass_lbs",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Sulfur dioxide emissions in pounds.",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "lb"
+            }
+          ]
+        },
+        {
+          "name": "so2_mass_measurement_code",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Identifies whether the reported value of emissions was measured, calculated, or measured and substitute."
+        },
+        {
+          "name": "nox_mass_lbs",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "NOx emissions in pounds.",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "lb"
+            }
+          ]
+        },
+        {
+          "name": "nox_mass_measurement_code",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Identifies whether the reported value of emissions was measured, calculated, or measured and substitute."
+        },
+        {
+          "name": "co2_mass_tons",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Carbon dioxide emissions in short tons.",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "short_ton"
+            }
+          ]
+        },
+        {
+          "name": "co2_mass_measurement_code",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Identifies whether the reported value of emissions was measured, calculated, or measured and substitute."
+        }
+      ]
+    }
+  ]
+}

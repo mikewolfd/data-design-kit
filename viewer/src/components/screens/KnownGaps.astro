@@ -1,0 +1,34 @@
+---
+/* What is known to be missing, and how complete each column is. They stay apart, because a blank cell is often correct. */
+import type { SourcesView } from '../../lib/screens/dataset-view';
+import { count } from '../../lib/screens/names';
+interface Props { gaps: SourcesView['gaps']; fills: SourcesView['fills']; /** Where the dataset's own coverage note is, when it has one. */ covers?: string }
+const { gaps, fills, covers } = Astro.props;
+const missing = gaps.own.filter((gap) => gap.matters).length;
+const first = 8;
+const short = 12;
+---
+<section class="wrap section" id="missing">
+  <div class="head"><h2>What is known to be missing</h2></div>
+  {gaps.own.length ? <>
+    <p class="read"><b>{missing ? `${count(missing, 'known gap')} in what this data was made from.` : 'Nothing that should be here is recorded as missing.'}</b> These are the gaps someone wrote down. There may be others.</p>
+    {[gaps.own.slice(0, first), gaps.own.slice(first)].filter((part) => part.length).map((part, at) => {
+      const items = <Fragment>{part.map((gap) => <li><b>{gap.title}{gap.period && `, ${gap.period}`}</b><br />{gap.amount && <>{gap.amount} </>}{gap.says}{gap.checked && <><br /><span class="quiet">Checked {gap.checked}</span></>}{gap.facts.length > 0 && <details class="more"><summary>How this is known</summary><dl class="facts">{gap.facts.map((fact) => <><dt>{fact.name}</dt><dd>{fact.value}</dd></>)}</dl></details>}</li>)}</Fragment>;
+      return at ? <details class="more"><summary>{count(part.length, 'more')}</summary><ul class="rules begin">{items}</ul></details> : <ul class="rules begin" style="margin-top:16px">{items}</ul>;
+    })}
+  </> : <p class="read">{gaps.others.length ? 'The catalog records gaps, but none is for the sources of this data.' : 'The catalog lists no specific gaps.'} That is not proof that nothing is missing.{!fills && ' The catalog doesn’t say how often its columns are filled in.'}{covers && <> <a href={covers}>Read what this data covers</a>, because it may still be a sample.</>}</p>}
+  {gaps.others.length > 0 && <details class="more" style="margin-top:12px"><summary>{count(gaps.others.length, 'gap')} recorded for other data in this catalog</summary><ul class="rules begin">{gaps.others.slice(0, 200).map((gap) => <li><b>{gap.title}{gap.period && `, ${gap.period}`}</b><br /><span class="quiet">{gap.amount && `${gap.amount} `}{gap.says}</span></li>)}</ul>{gaps.others.length > 200 && <p class="quiet">Showing the first 200.</p>}</details>}
+</section>
+
+{fills && <section class="wrap section" id="filled">
+  <div class="head"><h2>How often each column is filled in</h2>{fills.measured && <p class="quiet">Measured {fills.measured}</p>}</div>
+  <p class="read">{fills.full > 0 && <b>{fills.some.length ? `${count(fills.full, 'column')} ${fills.full === 1 ? 'has' : 'have'} a value on every row.` : fills.full === 1 ? 'The one measured column has a value on every row.' : `All ${fills.full} measured columns have a value on every row.`} </b>}{fills.some.length > 0 && 'A blank is not always a mistake. An open case has no closing date, for example.'}</p>
+    {[fills.some.slice(0, short), fills.some.slice(short)].filter((part) => part.length).map((part, at) => {
+      const items = <Fragment>{part.map((fill) => <li><b>{fill.label}</b><i aria-hidden="true" style={`--w:${fill.share}%${fill.share ? '' : ';min-width:0'}`}></i><span>{fill.words}</span><small class="quiet">{fill.filled} of {fill.total} rows have a value{fill.why.length > 0 && `. ${fill.why.join(', ')}`}</small></li>)}</Fragment>;
+      return at ? <details class="more"><summary>{count(part.length, 'more column')}</summary><ul class="names fills">{items}</ul></details> : <ul class="names fills" style="margin-top:16px">{items}</ul>;
+    })}
+    {fills.unmeasured.length > 0 && <details class="more" style="margin-top:12px"><summary>{count(fills.unmeasured.length, 'column')} not measured</summary><p class="read">{fills.unmeasured.join(', ')}</p></details>}
+    {fills.spreads.map((spread) => <details class="more"><summary>Rows for each {spread.by} of {spread.label}</summary>{spread.overlap && <p class="read">One row can be in several of these, so they don’t add up to the total.</p>}<dl class="facts">{spread.buckets.map(([name, rows]) => <><dt>{name}</dt><dd class="num">{rows}</dd></>)}</dl></details>)}
+    {fills.samples.length > 0 && <details class="more"><summary>Examples of rows with something missing</summary><ul class="read">{fills.samples.map((key) => <li><code>{key}</code></li>)}</ul></details>}
+    {fills.notes.map((note) => <p class="quiet read">{note}</p>)}
+</section>}

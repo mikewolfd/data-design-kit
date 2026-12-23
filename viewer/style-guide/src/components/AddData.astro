@@ -1,0 +1,37 @@
+---
+/* How a publisher joins. The steps are run by `tests/test_quickstart.py`, so a change that breaks one fails there. */
+import { join, joinFacts, joinSteps } from '../data/join';
+import { Copy } from './Copy';
+---
+<div class="wrap front">
+  <h1>Got data? <br />Leave it where it is</h1>
+  <div class="front-side">
+    <p class="lead">Keep your files on your own site. Describe them once, and people can find them here, read the rows and follow links to other publishers’ data.</p>
+    <p class="actions"><a class="main" href={join.request}>Request an integration</a><a class="link strong" href="#quickstart">Follow the quickstart</a></p>
+    <p class="quiet small">The request opens a public form on GitHub. You need a free account there. You can send it before you do any of the steps below.</p>
+  </div>
+</div>
+<section class="wrap section" id="quickstart">
+  <div class="head"><h2>Quickstart</h2><p class="quiet">For a Parquet file at a public https address. You need Python 3.12 or later</p></div>
+  <ol class="join-steps">
+    {joinSteps.map((step, at) => (
+      <li>
+        <div><h3>{at + 1}. {step.title}</h3><p>{step.says}</p></div>
+        <div>
+          {step.code && <><pre class="code" tabindex="0" role="region" aria-label={step.code.label}><code>{step.code.text}</code></pre><p class="join-copy"><Copy client:visible text={step.code.text} label={step.code.copy} /></p></>}
+          {step.change && <dl class="facts">{step.change.map(([name, says]) => <><dt>{name}</dt><dd>{says}</dd></>)}</dl>}
+          {step.after && <p class="read">{step.after}</p>}
+        </div>
+      </li>
+    ))}
+    <li>
+      <div><h3>{joinSteps.length + 1}. Ask to be included</h3><p>Send the address of your current.json, or paste your description.</p></div>
+      <div><a class="link strong" href={join.request}>Request an integration</a></div>
+    </li>
+  </ol>
+  <p class="read quiet">Is your data in another format, or behind an API? Send a request and say what you have. The <a href={join.guide}>full quickstart</a> covers updates and common errors.</p>
+</section>
+<section class="wrap section last">
+  <div class="head"><h2>What to expect</h2></div>
+  <ul class="rules begin read">{joinFacts.map(([title, says]) => <li><b>{title}.</b> {says}</li>)}</ul>
+</section>

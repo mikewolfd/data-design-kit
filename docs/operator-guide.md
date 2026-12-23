@@ -1,0 +1,109 @@
+# Operator guide
+
+How to install DDK, run its commands, connect a native runtime and serve the viewer. Written for version 0.3.4.
+
+## Install
+
+Use Python 3.12 or later. No public package release is recorded, so install from a checkout:
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+pip install ".[all]"
+ddk check examples/commerce/project.ddk.json
+```
+
+The base install covers checks, catalog assembly and Parquet helpers. The [README](../README.md#install) lists the extras. For development, `uv sync --frozen --extra dev --extra conformance` installs what CI uses.
+
+## Run commands
+
+`check`, `impact`, `catalog`, `managed`, `describe` and `federation` print a readable summary; add `--format json` for one machine-readable report. `publish-external` defaults to JSON.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Passed |
+| 1 | Failed |
+| 2 | Incomplete: a required check is missing evidence |
+| 3 | Operational error |
+| 64 | Invalid usage |
+
+Common options for `check`, `impact`, `catalog` and `managed`:
+
+- `--require GROUP` makes a check group mandatory. A required group without enough evidence prevents a pass.
+- `--permit-root DIR` allows reads outside the project folder.
+- `--output PATH` saves the result. `ddk catalog` requires it.
+
+### Build a catalog
+
+```sh
+ddk catalog project.ddk.json \
+  --metadata metadata.json --metadata-adapter local \
+  --current-selection https://data.example.org/authority public \
+  --export dcat --export graph \
+  --output out/catalog
+```
+
+The DCAT and graph exports need the `rdf` extra. `--current-selection` applies only to the DCAT, graph and RML exports.
+
+The output directory holds `catalog.ddk.json`, `catalog.report.json`, `catalog.lock.json` and any exports. If a required check fails, the previous output stays in place. To make a public view, pass `--disclosure-policy`; the [catalog API](catalog-api.md#public-views) explains the grants.
+
+To serve the result to an MCP client:
+
+```sh
+ddk mcp out/catalog --audience public
+```
+
+### Publish over existing Parquet files
+
+`ddk publish-external` builds a catalog from a descriptor of files that are already published. `ddk describe URL... --output descriptor.json` drafts that descriptor from the files' own columns and marks the texts a person must write. Publishing refuses a descriptor that still has a mark. The [quickstart](../examples/quickstart/README.md) shows both. `--dry-run` compares against storage without uploading. `--publish` uploads the metadata, reads it back and then advances the live pointer.
+
+```sh
+ddk publish-external descriptor.json --output out/catalog --destination destination.json --dry-run
+```
+
+Give `--expected-prior-release-id` when publishing, so a concurrent release is refused instead of overwritten. The [federation guide](federation.md) covers `ddk federation` and `ddk indexed-read`.
+
+## Connect DocSpec
+
+Recipe checks, job checks, catalog queries and managed operations need the `docspec` executable. Offline checks do not. DDK does not install it; build it from [docspec-rs](https://github.com/Formspec-Labs/docspec-rs) at the revision pinned as `DOCSPEC_RS_REV` in [ci.yml](../.github/workflows/ci.yml):
+
+```sh
+cargo build --locked --release --features remote,substrait --bin docspec
+```
+
+| Where | How the executable is chosen |
+| --- | --- |
+| `ddk managed`, `ddk mcp` | `--docspec PATH`, which also requires `--limits FILE` |
+| `ddk catalog` | `--docspec PATH`, with limits from `--docspec-limits` or `--limits` |
+| `ddk managed observe` | `--docspec PATH`, or `docspec` on `PATH` |
+| Viewer | `docspecBinary` in the owner file, then `DDK_VIEWER_DOCSPEC_BINARY`, `DDK_DOCSPEC_BIN`, `DDK_DOCSPEC_BINARY`, the local `.cache/docspec-runtime/`, then `PATH` |
+
+Without the executable, a requested native check is `not_run` and the command exits with 2. `ddk managed observe` exits with 3.
+
+To inspect one external Parquet file without ingesting it:
+
+```sh
+ddk managed observe data/orders.parquet --docspec /path/to/docspec --format json
+```
+
+After a timeout, keep the evidence directory and reconcile the original operation with `--prior`. A timeout does not prove that nothing ran, so do not start a replacement under a new ID.
+
+## Serve the viewer
+
+The [viewer guide](../viewer/README.md#run-locally) covers local setup and configuration. Two settings matter most for operators:
+
+- `DDK_VIEWER_AUDIENCE` is `public` unless set to `local`. Use `local` only on a private machine, because it permits internal catalogs.
+- `DDK_VIEWER_OWNER_CONFIG` points at a JSON file that pins each catalog directory, lock digest and executable. Browser requests cannot change those paths. In public mode, visitors cannot send custom SQL unless an entry sets `enablePublicSql`; see [local SQL](../viewer/docs/adapters.md#local-sql-and-originals).
+
+The hosted viewer is the Cloudflare Worker `ddk-viewer`. Its [domain cutover runbook](shadow-cutover-runbook.md) needs owner approval before any route change.
+
+## Prepare a release
+
+No release after `0.1.0.dev7` has been fully qualified or staged. The [dev7 publishing runbook](archive/local-releases.md#010dev7-publishing-runbook) records the channel layout, checksums and upload steps used then; its version numbers and digests apply only to dev7. For a new release:
+
+1. Run the full qualification on the exact package you will ship, with zero skips, and record it in [verification](verification.md).
+2. Build the package, dependency locks, software bills of materials and checksums outside this repository.
+3. Install from that channel in a clean environment and check its version and commit.
+4. Publish only with the owner's explicit approval.
+
+Publishing DDK does not upgrade SpicyGov or Congress. Each application pins and accepts its own DDK version.

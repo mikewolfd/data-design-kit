@@ -1,0 +1,44 @@
+---
+import Page from '../layouts/Page.astro';
+import VotesNav from '../components/VotesNav.astro';
+import { JoinUp } from '../components/JoinUp';
+import { datasets, find, joins } from '../data/catalogs';
+import { nameOf } from '../data/screens';
+import { heard, parties, voteOf } from '../data/senate';
+import { partyQuestion, partyRows, partySql, type SqlTable } from '../data/tables';
+const lead = 'spicy-regs/current-member-votes';
+const second = 'spicy-regs/current-roll-call-votes';
+const short = (id: string) => id.split('/current-')[1]!.replaceAll('-', '_');
+const pages: Record<string, string> = { [second]: 'dataset.html', 'spicy-regs/current-congress-bills': 'dataset-bills.html' };
+/* A table is tied to the first table here that a publisher says it joins. */
+const tie = (id: string, to: string[]) => {
+  for (const other of to) for (const join of joins) {
+    if (join.fromColumns.length > 1) continue;
+    if (join.from === id && join.to === other) return { here: join.fromColumns[0]!, with: short(other), there: join.toColumns[0]! };
+    if (join.to === id && join.from === other) return { here: join.toColumns[0]!, with: short(other), there: join.fromColumns[0]! };
+  }
+  return undefined;
+};
+const table = (id: string, to: string[] = []): SqlTable => {
+  const by = tie(id, to);
+  return { name: short(id), title: nameOf(id).title, href: pages[id] ?? 'connections.html', columns: find(id).columns.map(({ name }) => name), ...(by ? { by } : {}) };
+};
+const start = [table(lead), table(second, [lead])];
+const others = datasets.filter(({ id }) => id.startsWith('spicy-regs/current-') && id !== lead && id !== second).map(({ id }) => table(id, [lead, second]));
+---
+<Page title="Join tables in SQL" says="Question page of a public data catalog where a person joins tables. Shows each table's columns side by side, the column they share, the SQL that joins them and its answer.">
+  <VotesNav here="Ask" />
+  <div class="wrap last" style="padding-top:clamp(20px,3vw,44px)">
+    <h1 class="long">{partyQuestion}</h1>
+    <p class="lead" style="margin:12px 0 28px;max-width:56ch">One table knows who voted. The other knows what became of the vote. Choose a column to put it in the SQL.</p>
+    <JoinUp client:load start={start} others={others} sql={partySql} refuse="This guide can’t run changed SQL, because it holds rows for only these two tables. On a connected site the new answer replaces this one.">
+      <h2 class="lesser">Independents split once, on December 20</h2>
+      <div class="scroll" tabindex="0" role="region" aria-label="Rows of the answer">
+        <table class="table party-table"><thead><tr><th scope="col">Vote</th><th scope="col">Party</th><th scope="col" class="num">Yes</th><th scope="col" class="num">No</th></tr></thead>
+          {heard.map((n) => { const rows = partyRows.filter((row) => row.n === n); return <tbody>{rows.map((row, at) => <tr>{at === 0 && <th scope="rowgroup" rowspan={rows.length}><b>{voteOf(n)?.date}</b><br />{row.result}</th>}<td>{parties[row.party]}</td><td class="num">{row.yes}</td><td class="num">{row.no}</td></tr>)}</tbody>; })}
+        </table>
+      </div>
+      <p class="quiet small" style="margin-top:12px">Covers four Senate votes, the only ones here that say who voted how.</p>
+    </JoinUp>
+  </div>
+</Page>

@@ -1,0 +1,23 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "ddk-query-server",
+  "main": "worker.ts",
+  "compatibility_date": "2026-03-01",
+  // No public address. Only a Worker bound to this one can call it.
+  "workers_dev": false,
+  "preview_urls": false,
+  "containers": [
+    {
+      "class_name": "QueryServer",
+      "image": "./Dockerfile",
+      "image_build_context": "..",
+      // One machine is the cap on cost: about $59 a month if it never slept, at the prices read on December 23, 2026.
+      "instance_type": "standard-1",
+      "max_instances": 1
+    }
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "QUERY_SERVER", "class_name": "QueryServer" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["QueryServer"] }]
+}

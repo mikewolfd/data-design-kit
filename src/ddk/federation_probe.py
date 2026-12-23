@@ -12,11 +12,13 @@ import re
 import shutil
 from tempfile import TemporaryDirectory
 from threading import Lock
+from typing import Any
 import time
 from urllib.parse import unquote, urlsplit
 
 from .catalog_access import TransientReadError, _strong_etags_match
 from .catalog_query import compute_parquet_footer_sha256
+from .documents import CodedError
 from .federation import _bytes, _clauses, _https, _name, _parquet, _query, _require, _value
 from .publication import _safe_rel_path
 
@@ -524,15 +526,15 @@ def _reuse_link(iri, edge, fp, prior_state):
 
 
 def probe_records(
-    graph,
-    profile,
-    files,
+    graph: dict[str, Any],
+    profile: dict[str, Any],
+    files: Any,
     *,
-    prior_checks=None,
-    old_graph=None,
-    prior_release_id=None,
-    federation_id=None,
-):
+    prior_checks: dict[str, Any] | None = None,
+    old_graph: dict[str, Any] | None = None,
+    prior_release_id: str | None = None,
+    federation_id: str | None = None,
+) -> dict[str, Any]:
     """Check federation and cross-catalog edges, plus both independently seeded example directions."""
     nodes = graph["nodes"]
     edges = {e["id"]: e for e in graph["edges"]}
@@ -620,7 +622,7 @@ def probe_records(
         import duckdb as duckdb_mod
     except ImportError as exc:
         if probe_sides or not (prior_state and isinstance(prior_state["records"].get("duckdb"), str)):
-            raise ValueError("Install DuckDB to check federation records") from exc
+            raise CodedError("EXEC-NATIVE-UNAVAILABLE", "Install DuckDB to check federation records") from exc
 
     duckdb_version = (
         duckdb_mod.__version__
@@ -692,7 +694,7 @@ def probe_records(
                             sql = _query(graph, path, example[seed], seed, tables=tables)
                             _require(db.execute(sql).fetchone(), f"No example records from {seed}")
             except duckdb_mod.Error as exc:
-                raise ValueError(f"DuckDB record check failed: {exc}") from exc
+                raise CodedError("EXEC-NATIVE-UNAVAILABLE", f"DuckDB record check failed: {exc}") from exc
     else:
         evidence = {
             "integrity": INTEGRITY,

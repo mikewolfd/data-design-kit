@@ -6,15 +6,17 @@ open output objects, decide retention, or contact a publisher.
 """
 
 import base64
+from collections.abc import Mapping
 from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
+from typing import Any
 import re
 from urllib.parse import urlsplit
 from uuid import UUID
 
 from ddk.docspec_job_evidence import verify_job_candidate, verify_object_reference
-from ddk.documents import json_dumps, read_json
+from ddk.documents import CodedError, json_dumps, read_json
 
 
 INTENT_SCHEME = "urn:ddk:docspec-publication-intent"
@@ -25,7 +27,7 @@ _HEX = re.compile(r"[0-9a-f]{64}")
 
 def _need(condition, message):
     if not condition:
-        raise ValueError(message)
+        raise CodedError("DOCSPEC-BINDING", message)
 
 
 def _object(value, fields, label):
@@ -46,7 +48,7 @@ def _equal(left, right):
     return json_dumps(left) == json_dumps(right)
 
 
-def publication_context(workspace, request):
+def publication_context(workspace: Path | str, request: Mapping[str, Any]) -> dict[str, Any]:
     _need(isinstance(request, dict) and request.get("action") in {"freeze", "inspect"},
           "Unsupported publication-intent action")
     _need(all(isinstance(request.get(key), str) and _ID.fullmatch(request[key])
@@ -71,7 +73,7 @@ def _record(value, key, *, table=None):
     return value
 
 
-def native_intent(workspace, reference):
+def native_intent(workspace: Path | str, reference: dict[str, Any]) -> dict[str, Any]:
     _object(reference, ("dataset", "operation", "intent_digest", "native_record"), "intent reference")
     _need(all(isinstance(reference[key], str) and _ID.fullmatch(reference[key])
               for key in ("dataset", "operation")) and _digest(reference["intent_digest"]),
@@ -93,7 +95,7 @@ def _bytes(value, pin):
     try:
         raw = base64.b64decode(value, validate=True)
     except ValueError as exc:
-        raise ValueError("Invalid publication inline base64") from exc
+        raise CodedError("DOCSPEC-BINDING", "Invalid publication inline base64") from exc
     _need(base64.b64encode(raw).decode() == value and len(raw) == pin["size"]
           and sha256(raw).hexdigest() == pin["sha256"], "Publication inline bytes differ from their pin")
 
@@ -209,7 +211,14 @@ def _freeze_matches(request, audit, payload):
         _need(_equal(request.get("outputs"), payload["outputs"]), "Original publication output inventory changed")
 
 
-def validate_publication_response(context, request, result, *, original_request=None, prior_result=None):
+def validate_publication_response(
+    context: dict[str, Any],
+    request: Mapping[str, Any],
+    result: dict[str, Any],
+    *,
+    original_request: dict[str, Any] | None = None,
+    prior_result: dict[str, Any] | None = None,
+) -> None:
     _object(result, ("dataset", "operation", "status", "intent", "payload", "external_authorization", "dispatch"), "receipt")
     _need(result["dataset"] == context["dataset"] and result["operation"] == context["operationId"],
           "Native receipt identifies another publication operation")
@@ -246,7 +255,14 @@ def _pinned(reference, max_bytes):
     return document.value
 
 
-def publication_prior(context, request, prior, *, max_metadata_bytes, max_native_bytes):
+def publication_prior(
+    context: dict[str, Any],
+    request: Mapping[str, Any],
+    prior: dict[str, Any] | None,
+    *,
+    max_metadata_bytes: int,
+    max_native_bytes: int,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, dict[str, Any] | None]:
     if prior is None:
         return None, None, None
     _need(isinstance(prior, dict) and prior.get("operationContext") == context,
@@ -275,11 +291,21 @@ def publication_prior(context, request, prior, *, max_metadata_bytes, max_native
         confirmed = {"reference": deepcopy(publication["evidence"]),
                      "value": {"intent": observed["intent"], "status": observed["status"]}}
     elif original is not None and request["action"] == "inspect":
-        raise ValueError("Replay the exact original freeze request before reconciling its unconfirmed saved identity")
+        raise CodedError("DOCSPEC-BINDING",
+                         "Replay the exact original freeze request before reconciling its unconfirmed saved identity")
     return deepcopy(operation), confirmed, original
 
 
-def publication_operation(context, action, request_sha256, result, status, error, prior, native_evidence):
+def publication_operation(
+    context: dict[str, Any],
+    action: str,
+    request_sha256: str,
+    result: dict[str, Any],
+    status: str,
+    error: dict[str, Any] | None,
+    prior: dict[str, Any] | None,
+    native_evidence: dict[str, Any] | None,
+) -> dict[str, Any]:
     publication = {"action": action, "outcome": "unknown"}
     if status == "succeeded" and result:
         publication["outcome"] = "not_found" if result["status"] == "not_found" else "succeeded"
@@ -341,7 +367,8 @@ def _validate_owned_prefix(owned_prefix):
     try:
         parsed = urlsplit(owned_prefix)
     except ValueError as exc:
-        raise ValueError(f"Invalid remote destination owned_prefix: {owned_prefix!r}") from exc
+        raise CodedError("CATALOG-PUBLICATION",
+                         f"Invalid remote destination owned_prefix: {owned_prefix!r}") from exc
     _need(
         parsed.scheme == "s3"
         and bool(parsed.netloc)
@@ -364,10 +391,10 @@ def _validate_owned_prefix(owned_prefix):
     _validate_safe_rel_path(trimmed, "owned_prefix")
 
 
-def validate_remote_destination_config(destination):
+def validate_remote_destination_config(destination: Any) -> dict[str, Any]:
     """Ensure remote destination metadata carries env-var pointers rather than inline credentials."""
     if not isinstance(destination, dict):
-        raise ValueError("Remote publication destination must be a JSON object")
+        raise CodedError("CATALOG-PUBLICATION", "Remote publication destination must be a JSON object")
     _validate_owned_prefix(destination.get("owned_prefix"))
     _validate_safe_rel_path(destination.get("release_prefix"), "release_prefix")
     _validate_safe_rel_path(destination.get("pointer_key"), "pointer_key")
@@ -383,10 +410,10 @@ def validate_remote_destination_config(destination):
     return deepcopy(destination)
 
 
-def validate_remote_publication_receipt(action, response):
+def validate_remote_publication_receipt(action: str, response: Any) -> dict[str, Any]:
     """Validate an adapter-returned receipt from `docspec remote-publication`."""
     if not isinstance(response, dict):
-        raise ValueError("Remote publication response must be a JSON object")
+        raise CodedError("DOCSPEC-INVALID-RECEIPT", "Remote publication response must be a JSON object")
     status = response.get("status")
     result = response.get("result")
     if status == "succeeded":
@@ -413,5 +440,5 @@ def validate_remote_publication_receipt(action, response):
     elif status in {"failed", "unknown", "not_submitted", "error"}:
         _need(isinstance(response.get("error"), dict), "Failed remote publication response requires error object")
     else:
-        raise ValueError(f"Unsupported adapter remote publication status: {status!r}")
+        raise CodedError("DOCSPEC-INVALID-RECEIPT", f"Unsupported adapter remote publication status: {status!r}")
     return response

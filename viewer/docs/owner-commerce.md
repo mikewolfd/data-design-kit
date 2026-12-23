@@ -5,7 +5,7 @@ The optional `commerce-native` catalog proves a bounded consumer journey through
 ## Use the flow
 
 ```sh
-npm run build
+npm run build:node
 DDK_VIEWER_AUDIENCE=local DDK_VIEWER_APPLICATIONS=spicy-regs,congress,commerce-native npm run preview
 ```
 
@@ -17,7 +17,7 @@ This is a local catalog with local file paths. Public mode refuses it. The other
 
 ## Preserved original evidence
 
-The current metadata uses version `urn:ddk:file-version:667e1cdb71e36ebef8639a894100bcc50d3ab83bc4c02f18ab2e3f9a6f71eb24` and release `urn:example:commerce:release:copy-refresh-20261106`. Its catalog SHA-256 is `932e5d622d142f36d25d00f3b2ed8597fc10056a7818d8ab5e6c56c7283d0cfe`; its lock SHA-256 is `efd61cc7f5de0fec81fec7f4750805030e21dbfa6d6ffeb7393dc56bc4504f82`. This refreshed metadata was assembled with DDK catalog dev5 and local metadata adapter 0.1.1. It does not change the reader's qualified dev4/dev2 execution tuple.
+The current metadata uses version `urn:ddk:file-version:667e1cdb71e36ebef8639a894100bcc50d3ab83bc4c02f18ab2e3f9a6f71eb24` and release `urn:example:commerce:release:copy-refresh-20261106`. Its catalog SHA-256 is `86c94a1776a0558286d37c85da5ce637e9d068cdcd65611142844c47a2aed6ed`; its lock SHA-256 is `75a23f8eca17ae78e092a83ac247f26d824918a65fe44600a12754ae9126ee16`. This refreshed metadata was assembled with DDK catalog dev5 and local metadata adapter 0.1.1. It does not change the reader's qualified dev4/dev2 execution tuple.
 
 The original integration used the catalog, report and lock from the qualified dev4 connected-workflow case. Those controls remain archived. The current integration retains its SQL and `run/substrait-result.parquet`: 877 bytes and three rows, with SHA-256 `ff0efd8f35eb3b64e23a2f195cbfd2c9989173020b4681ae783bc0f2301ba4c6`.
 

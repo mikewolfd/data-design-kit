@@ -796,6 +796,8 @@ async function mountPartitionedParquetCatalog(opts: {
   }>;
   withheldColumns?: string[];
   disclosedColumns?: string[];
+  /** How long each data file request takes. */
+  slow?: { ms: number };
 }) {
   const wsDir = resolve(VIEWER_ROOT, 'fixtures/watershed');
   const catalogDoc = JSON.parse(readFileSync(resolve(wsDir, 'catalog.ddk.json'), 'utf8'));
@@ -888,6 +890,7 @@ async function mountPartitionedParquetCatalog(opts: {
       httpLog.push({ method, key, range: rangeHeader });
       const bytes = files.get(key);
       if (!bytes) return new Response('missing', { status: 404 });
+      if (opts.slow?.ms && key.endsWith('.parquet')) await new Promise((done) => setTimeout(done, opts.slow!.ms));
       const etag = `"sha-${bytes.byteLength}-${key.length}"`;
       const ifMatch = headers.get('if-match');
       if (ifMatch && ifMatch !== etag) {
@@ -1099,6 +1102,83 @@ test('CloudflareEdgeCatalogService checks Hive partition footers before pruning 
       { comment_id: 'epa-1', title: 'Clean Water Comment' },
       { comment_id: 'epa-2', title: 'Clean Air Rule' },
     ]);
+  }
+});
+
+test('a lookup across many files reads the likely file first and never calls an unfinished look complete', async () => {
+  const wanted = 'ACF-2007-0125-0012';
+  const members = Array.from({ length: 40 }, (_, at) => {
+    const agency = at === 33 ? 'ACF' : `AG${at}`;
+    return {
+      path: `comments/agency_code=${agency}/part-0.parquet`,
+      bytes: buildParquetFromColumns({
+        comment_id: at === 33 ? ['ACF-2007-0125-0011', wanted] : [`${agency}-2007-0001-0001`],
+        title: at === 33 ? ['First', 'Second'] : ['Other'],
+        // One file holds an ACF row although its label says otherwise.
+        ...(at === 5 ? { agency_code: ['ACF'] } : {}),
+      }),
+      partitionValues: { agency_code: agency },
+    };
+  });
+  const slow = { ms: 0 };
+  const { container, binding } = await mountPartitionedParquetCatalog({ catalogId: 'hive-find', members, slow });
+  const read = (body: object, options?: object) => {
+    clearParquetFooterCache();
+    return container.catalogService.read({ ...binding, limit: 10, ...body }, options) as Promise<any>;
+  };
+  const byId = (value: string) => ({ filters: [{ column: 'comment_id', op: 'eq', value }] });
+  const byAgency = { filters: [{ column: 'agency_code', op: 'eq', value: 'ACF' }] };
+  const found = { comment_id: wanted, title: 'Second', agency_code: 'ACF' };
+
+  // With time enough every file is checked, so the answer has an end and a total.
+  const whole = await read(byId(wanted));
+  assert.deepEqual([whole.outcome, whole.total, whole.continuation], ['complete', 1, 'complete']);
+  assert.deepEqual(whole.rows, [found]);
+  assert.equal(whole.readEvidence.details.shardsRead, members.length);
+  // The column inside a file wins over its label, and pages neither repeat nor skip a row.
+  const agency = await read(byAgency);
+  assert.deepEqual(agency.rows.map((row: any) => row.comment_id), ['ACF-2007-0125-0011', wanted, 'AG5-2007-0001-0001']);
+  assert.deepEqual([agency.total, agency.rowOrder], [3, 'query-result']);
+  const paged = [];
+  for (let cursor: string | undefined, page = 0; page === 0 || cursor; page++) {
+    const next = await read({ ...byAgency, limit: 1, ...(cursor ? { cursor } : {}) });
+    paged.push(...next.rows);
+    cursor = next.nextCursor;
+  }
+  assert.deepEqual(paged, agency.rows);
+  // Without a hint the files keep their order.
+  assert.equal((await read(byId('nothing'))).rowOrder, 'source-row');
+
+  const limit = process.env.DDK_EDGE_READ_DEADLINE_MS;
+  process.env.DDK_EDGE_READ_DEADLINE_MS = '1500';
+  slow.ms = 150;
+  try {
+    for (const body of [byId(wanted), byAgency]) {
+      const started = Date.now();
+      const some = await read(body);
+      assert.ok(Date.now() - started < 1400, 'the rows arrive before the time limit');
+      assert.deepEqual([some.status, some.outcome, some.continuation], ['ok', 'incomplete', 'unknown']);
+      assert.ok(some.rows.some((row: any) => row.comment_id === wanted));
+      for (const claim of ['total', 'hasMore', 'nextCursor']) assert.ok(!(claim in some), claim);
+      assert.ok(some.readEvidence.details.shardsRead < members.length);
+    }
+    // When the files left fit in the time, all of them are read.
+    process.env.DDK_EDGE_READ_DEADLINE_MS = '6000';
+    slow.ms = 180;
+    const started = Date.now();
+    const all = await read(byAgency);
+    assert.ok(Date.now() - started > 2000, 'the look goes on past a third of the time');
+    assert.deepEqual([all.outcome, all.total, all.rows.length], ['complete', 3, 3]);
+    process.env.DDK_EDGE_READ_DEADLINE_MS = '1500';
+    slow.ms = 150;
+    // Nothing found in an unfinished look is not "no match", and a followed link needs every file.
+    for (const [body, options] of [[byId('ACF-2007-0125-9999')], [byId(wanted), { link: ['any'] }]] as const) {
+      const none = await read(body, options);
+      assert.deepEqual([none.status, none.outcome, none.rows], ['unknown', 'interrupted', []]);
+    }
+  } finally {
+    if (limit === undefined) delete process.env.DDK_EDGE_READ_DEADLINE_MS;
+    else process.env.DDK_EDGE_READ_DEADLINE_MS = limit;
   }
 });
 
@@ -1771,7 +1851,7 @@ test('workerd Snappy shim and throwing Astro v7 locals.runtime.env getter work s
     assert.deepEqual(catalogs, { catalogs: [], unavailable: [] });
 
     const theme = await configuredViewerTheme(throwingLocals);
-    assert.equal(theme.brand.name, 'Data catalog');
+    assert.equal(theme.brand.name, 'DDK Data Warehouse');
   } finally {
     if (prevPlatform === undefined) delete process.env.DDK_PLATFORM;
     else process.env.DDK_PLATFORM = prevPlatform;

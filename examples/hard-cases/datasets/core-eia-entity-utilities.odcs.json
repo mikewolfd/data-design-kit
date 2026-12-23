@@ -1,0 +1,33 @@
+{
+  "apiVersion": "v3.2.0",
+  "kind": "DataContract",
+  "id": "urn:example:hard-cases:contract:core-eia-entity-utilities",
+  "version": "2025.12.1",
+  "name": "core_eia__entity_utilities",
+  "status": "active",
+  "schema": [
+    {
+      "name": "core_eia__entity_utilities",
+      "logicalType": "object",
+      "physicalType": "table",
+      "description": "Entity table containing static information about utilities, compiled from all EIA data.\n\nProcessing:\n  Data has been cleaned and organized into well-modeled tables that serve as building blocks for downstream wide tables and analyses.\n\nSource:\n  EIA -- Mix of multiple EIA Forms\n\nPrimary key:\n  utility_id_eia\n\n\nUsage Warnings\n^^^^^^^^^^^^^^\n\n\n* Contains information from multiple raw inputs.",
+      "properties": [
+        {
+          "name": "utility_id_eia",
+          "logicalType": "integer",
+          "physicalType": "integer",
+          "description": "The EIA Utility Identification number.",
+          "required": true,
+          "primaryKey": true,
+          "primaryKeyPosition": 1
+        },
+        {
+          "name": "utility_name_eia",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "The name of the utility."
+        }
+      ]
+    }
+  ]
+}

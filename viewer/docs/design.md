@@ -2,22 +2,59 @@
 
 The viewer helps a reader decide whether an exact dataset is useful for a task, inspect its records when a supported reader exists, and carry its identity and limitations into the next step. These are task hypotheses, not findings from user research. Acceptance uses independent fixtures and task-based browser checks; research with actual users remains future work.
 
-The visual direction is a calm, paper-colored workspace with a quiet green accent, readable tables, and a persistent dataset navigator. Content starts with catalog choice and search, then the selected dataset, version, and task. There is no marketing surface. Motion is limited to short focus/hover feedback and progress indication; reduced-motion preferences remove it.
+The viewer has nine pages for reading data (front page, search, dataset, table, ask, follow, connections, changes, sources) and one for people who have data to add (`/add-data`). They follow the [style guide](style-guide.md): one focus and one main action each, plain words first, and exact names one step deeper. Together they cover the tasks below. Motion is limited to short focus/hover feedback and progress indication; reduced-motion preferences remove it.
 
 | Reader task | Working surface | Evidence retained |
 | --- | --- | --- |
-| Find data for a purpose | Catalog choice, search, dataset list, purpose and product ports | Admitted catalog identity, definition revision, disclosed scope |
-| Understand meaning and coverage | Overview and nested field definitions | Original paths, native types, root descriptions, identities, source scope |
-| Inspect exact records | Version and representation choice, bounded pages, row details | Exact reference, source occurrence, filter, page cursor, typed values |
-| Follow a connection | Relationship detail and destination dataset; explicit recipe form | Ordered keys, list traversal, null policy, release scope, actual versus contextual inputs |
-| Assess suitability | Checks & sources | Required check outcomes, evidence level, version/rule/evaluator, unknown and not_run |
-| Understand a change | Side-by-side version facts and available owner impact evidence | Exact base/candidate, metadata, requalification and computation distinguished |
-| Inspect work and selection | History, source records, production definitions, release membership | Owner operation references, input coverage, observed outcome and publisher selections |
-| Share or export | Exact-reference download, bounded page download, verified companions | Catalog digest, version/representation, query/filter context, explicit sample scope |
+| Find data for a purpose | The front page and `/find` | Admitted catalog identity, definition revision, disclosed scope |
+| Understand meaning and coverage | `/dataset`, with its columns | Original paths, native types, root descriptions, identities, source scope |
+| Inspect exact records | `/table`, with one row opened beside the others | Exact reference, source occurrence, filter, page cursor, typed values |
+| Follow a connection | `/connections` between datasets, `/follow` between rows | Ordered keys, list traversal, null policy, release scope, actual versus contextual inputs |
+| Assess suitability | `/sources`, and cautions on `/dataset` | Required check outcomes, evidence level, version/rule/evaluator, unknown and not_run |
+| Understand a change | `/changes` | Exact base/candidate, metadata, requalification and computation distinguished |
+| Inspect work and selection | `/sources` | Owner operation references, input coverage, observed outcome and publisher selections |
+| Add my own data | `/add-data`, from the foot of the front page | Nothing is collected here. The request is a public GitHub issue |
+| Share or export | The address of any page, and downloads on `/table`, `/ask` and `/dataset` | Catalog digest, version/representation, query/filter context, explicit sample scope |
+
+## What the pages promise
+
+- **The picture follows the data.** Readable rows are drawn by date, by size or by kind, or simply listed. Without rows, the page draws the dataset's links, then its column names, then says plainly that nothing is known. Example rows are labelled and never stand in for real ones.
+- **The page opens before the slow parts.** The front page, dataset and connections pages send their heading first. The server waits up to 1.2 seconds for rows; after that the browser asks for them.
+- **"No match" means every catalog answered.** If one did not, the page says it could not finish, names the catalog and offers another try. The front page, map and connections say the same when a catalog is missing.
+- **An opened row reads as words.** Lists of like groups become small tables and dates read as they do in the table, with the publisher's exact text beneath. "Show as JSON" gives the exact nested value, and bytes are counted and can be downloaded.
+- **A table wider than its page says so.** It names the columns in view, keeps the first one in place, and never breaks a number across lines to make it fit.
+- **A wide table opens on what matters.** Up to 40 columns show: the row's name, then dates, amounts, other words and codes. When the amounts are years and don't all fit, the newest do. For a table of more than 60 columns the page first reads 25 rows to choose, and opens with the first columns in the file if that fails. "Choose columns" sits above the table, beside the number of columns showing.
+- **The main button leads somewhere useful.** When the rows are empty or did not open, the dataset page leads to the columns instead.
+- **Counts say what was counted.** Filters count only the rows already opened. Where the reader supports it, one button asks the whole table.
+- **A question opens on an answer.** `/ask` lists the questions a publisher wrote. Where the catalog takes SQL, it adds three plain ones that work for any table. The SQL shown is the SQL that ran. Where the server can't run it, the reader's browser does, once they ask for the answer, because that takes a large download. SQL that arrives in a link waits until the reader runs it. A reader can add other tables from the same catalog to their SQL, and the ones the publisher says join come first. An answer from before a change says so. What a publisher wrote about a question sits below the answer.
+- **Looking up a value asks the whole table.** `/table` says when nothing matches, when the look did not finish and when the catalog can't look values up. Those three are never merged.
+- **Known gaps and blank cells stay apart.** `/sources` lists what the catalog records as missing, then how often each measured column is filled in. A column nobody measured says so. Only a gap that could change a decision also appears on `/dataset`.
+- **Codes come with their meanings.** Where the publisher lists what the values of a column stand for, `/dataset` shows the list with the column, and finding a column searches the meanings too. It says where the list comes from, whether it was compared with the data, and which values turned up without being in it.
+- **Any AI assistant can be brought along.** "Explore with AI" is in the menu of every page. One press copies a prompt about the dataset on screen, or about the whole site elsewhere, and shows what was copied. It names no assistant. One with an MCP connection uses `/api/mcp`; one that can only open links reads `/api/ai`, the same facts as plain text with links to follow, and a search that looks inside the rows of every catalog, as `/find` does for people; one that can do neither is told to say so and use the description in the prompt. The site sends nothing to an assistant itself.
+- **Values that tie have no winner,** and a count that stopped early says so.
+- **A trail of rows is the address.** `/follow` keeps each row by its stated key, or by up to four short values when no key is stated, and says when those match more than one row. It follows only connections that a catalog states.
+- **A comparison says what it did not compare.** `/changes` compares columns where both sides list them, and otherwise only what the publisher recorded. It never compares rows.
+- **Row search stays apart from dataset search.** A search service that fails, or a catalog without one, is named; its rows are never counted as empty.
+- **A link to another copy of the catalog** shows the current copy with a warning. A version that is no longer listed is named as missing, never swapped silently.
+
+`src/lib/screens/` turns catalog facts into plain values, `src/server/screens.ts` opens catalogs within a time limit, and `src/components/screens/` draws the pages.
+
+## What the old viewer did that these pages do not
+
+An older viewer lived at `/workbench`, `/datamap` and `/ontology` until December 2026. Its addresses lead to the pages above. A few of its smaller tools have no place here:
+
+- Record search has no choice of order, no switch between all words and any word, and no docket or bill filter.
+- `/follow` takes one step at a time. It no longer suggests routes of several steps, and `GET /api/record-graph`, which only that tool used, is gone.
+- Publisher row actions, plain-text reading fields and prepared value counts are still checked when a catalog loads, but no page draws them. MCP clients can follow links with `catalog_row_action`.
+- Nobody can open a captured source file from a page. `POST /api/evidence` still returns it.
+- The list of a publisher's datasets and tools that need updating after a change is not drawn. `GET /api/impact` still returns it.
+- The descriptions Congress gives of seven upstream tables, with their limits, are still read but not drawn. Those tables are not in the catalog.
+- Some recorded facts are not drawn: whether a column can be blank, its limits, its example values and its storage type; the model or method column of a derived dataset; the date a version was retrieved; service levels; and, on a link, how blank keys are treated, why a key may stay unmatched and what an outside target leaves out. `GET /api/catalogs/:id` returns them all.
+- The recorded processing checks and the exact comparison of an answer with its request had panels of their own. Neither is drawn now.
 
 ## System boundary
 
-Standard DDK catalog, report, lock, and companion inventories go into a server-side allowlisted source adapter. It checks the pinned control bytes, preserves the admitted facts, and returns them to a reusable React workspace. Reader and query adapters are injected at the application composition root. A demonstration adapter performs only supported operations over small independently authored fixtures. Real application catalogs have discovery only until their owner supplies a qualified reader.
+Standard DDK catalog, report, lock, and companion inventories go into a server-side allowlisted source adapter. It checks the pinned control bytes, preserves the admitted facts, and returns them to the pages. Reader and query adapters are injected at the application composition root. A demonstration adapter performs only supported operations over small independently authored fixtures. Real application catalogs have discovery only until their owner supplies a qualified reader.
 
 The viewer does not resolve authority by filename, timestamp, record count, or a digest alone. Publisher selection comes from explicit selection records. An explicit historical version may be inspected without asserting it is selected. Same-release recipes require complete exact membership. Contextual relationships never become query inputs.
 
@@ -25,9 +62,9 @@ The standard source remains the fact owner. There is no app metadata registry, n
 
 ## State and accessibility
 
-Catalog, dataset, tab, and explicit version live in the URL. Bound data requests carry the catalog digest and exact representation. Switching context aborts pending work; late responses cannot replace a newer selection. Errors preserve the chosen task and parameters, with explicit retry. No row prefetch, browser persistence, full-dataset export, or automatic external fetching occurs.
+Catalog, dataset, page and explicit version live in the address. Bound data requests carry the catalog digest and exact representation. Switching context aborts pending work; late responses cannot replace a newer selection. Errors preserve the chosen task and parameters, with explicit retry. The front page, dataset page and table page each read one page of at most 100 rows when opened. The browser keeps only the light or dark choice. No full-dataset export or automatic external fetching occurs.
 
-Semantic headings, landmarks, tables, labels, native buttons/selects, a skip link, visible focus, keyboard-operable tabs, polite status announcements, a wrapping mobile layout, and reduced motion support form the baseline. Large/nested values expand on request. Null, missing, empty text, and empty lists have separate labels. Unknown types are displayed faithfully rather than coerced.
+Semantic headings, landmarks, tables, labels, native buttons/selects, a skip link, visible focus, polite status announcements, a wrapping mobile layout, and reduced motion support form the baseline. Large/nested values expand on request. Null, missing, empty text, and empty lists have separate labels. Unknown types are displayed faithfully rather than coerced.
 
 ## Source-grounded decisions
 

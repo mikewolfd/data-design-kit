@@ -16,7 +16,6 @@ import {
 } from '../../src/domain/row-actions';
 import type { Catalog, CatalogRelationship } from '../../src/domain/types';
 import { publisherMetadata, PUBLISHER_DISCOVERY } from '../../src/features/publisher-metadata';
-import { resolveRowAction } from '../../src/features/publisher-metadata/row-actions';
 import { handleMcpRequest } from '../../src/pages/api/mcp';
 import { CatalogAccess, type OwnerSql } from '../../src/server/access';
 import { CatalogStore, sha256, ViewerError } from '../../src/server/catalog-store';
@@ -909,7 +908,7 @@ test('when discriminators work across relationship types, RowActionDefinition, a
     (err: unknown) => err instanceof RowActionError && err.code === 'ACTION-WHEN-MISMATCH',
   );
 
-  // Publisher metadata schema & resolveRowAction validation with `when`
+  // Publisher metadata schema validation with `when`
   const pin = fixturePins.find((p) => p.id === 'grants')!;
   const store = new CatalogStore([{ ...pin, directory: resolve(VIEWER_ROOT, 'fixtures/grants'), mode: 'fixture' }]);
   const snap = await store.snapshot('grants');
@@ -982,13 +981,6 @@ test('when discriminators work across relationship types, RowActionDefinition, a
   assert.equal(verMeta?.rowActions?.length, 1);
   assert.deepEqual(verMeta?.rowActions?.[0]?.when, { field: 'analyte', equals: 'nitrate' });
 
-  const actionDef = verMeta!.rowActions![0]!;
-  const skipped = resolveRowAction(enrichedSnap, { analyte: 'phosphate', concentration: '2.5' }, actionDef);
-  assert.equal(skipped.kind, 'unavailable');
-  assert.match(skipped.reason, /analyte = "nitrate"/);
-
-  const matched = resolveRowAction(enrichedSnap, { analyte: 'nitrate', concentration: '2.5' }, actionDef);
-  assert.equal(matched.kind, 'recipe');
 });
 
 test('/api/mcp (@modelcontextprotocol/sdk) resolves dataset aliases and recipe IDs automatically while preserving backwards compatibility', async () => {

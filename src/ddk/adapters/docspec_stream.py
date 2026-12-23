@@ -22,9 +22,10 @@ import subprocess
 import tempfile
 import threading
 from time import monotonic
+from typing import Any
 from uuid import UUID
 
-from ddk.documents import ResourceLimit, parse_json
+from ddk.documents import CodedError, ResourceLimit, parse_json
 from .docspec import RUNTIME, _binary_identity, _native_read, _version_reference
 from .docspec_schema import RECURSIVE_PROFILE, observed_source_schema, source_arrow_schema
 from .native import write_json
@@ -146,7 +147,8 @@ class ExactVersionStream:
         if self.adapter.redaction:
             raise ValueError("Exact native streaming does not support redacted native evidence")
         if _binary_identity(self.adapter.executable) != self.adapter._executable_stat:
-            raise ValueError("Selected DocSpec executable changed after adapter initialization")
+            raise CodedError("DOCSPEC-BINDING",
+                             "Selected DocSpec executable changed after adapter initialization")
         import pyarrow as pa
         self._pa = pa
         self.folder = Path(tempfile.mkdtemp(prefix="stream-version-", dir=self.adapter.evidence_dir))
@@ -376,7 +378,7 @@ class ExactVersionStream:
             self._fail("DOCSPEC-STREAM-IDENTITY", "Native field IDs must be positive and distinct")
         return mapping
 
-    def finish(self):
+    def finish(self) -> dict[str, Any]:
         if self.result is not None:
             return self.result
         if self.process is None or self._closed or not self._eos:
@@ -423,7 +425,7 @@ class ExactVersionStream:
         self.result = result
         return result
 
-    def close(self):
+    def close(self) -> None:
         if self._closed:
             return
         self._closed = True

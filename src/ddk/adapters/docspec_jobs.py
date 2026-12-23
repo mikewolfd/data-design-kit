@@ -1,13 +1,15 @@
 """Translate the concrete retained-job wire without owning native lifecycle state."""
 
+from collections.abc import Mapping
 from copy import deepcopy
 from pathlib import Path
+from typing import Any
 import re
 
 from ddk.docspec_job_evidence import (
     CANDIDATE_SCHEME, verify_admitted_request, verify_completed_job, verify_job_candidate,
 )
-from ddk.documents import read_json
+from ddk.documents import CodedError, read_json
 
 
 REQUEST_SCHEME = "urn:docspec:managed-job-request:blake3"
@@ -25,7 +27,7 @@ def _digest(value):
 
 def _need(condition, message):
     if not condition:
-        raise ValueError(message)
+        raise CodedError("DOCSPEC-BINDING", message)
 
 
 def _same_json(left, right):
@@ -39,18 +41,18 @@ def _same_json(left, right):
     return left == right
 
 
-def verify_prepare_intent(expected, actual):
+def verify_prepare_intent(expected: Mapping[str, Any], actual: Mapping[str, Any]) -> None:
     _need(_same_json(expected, actual), "Native admission differs from the complete original prepare request")
 
 
-def verify_native_identity(expected, actual):
+def verify_native_identity(expected: dict[str, Any], actual: dict[str, Any]) -> None:
     """An intended candidate constrains recovery without claiming observation."""
     _need(expected.get("request_digest") == actual.get("request_digest")
           and expected.get("candidate") == actual.get("candidate"),
           "Native receipt differs from the original requested native identity")
 
 
-def native_job_candidate(workspace, reference):
+def native_job_candidate(workspace: Path | str, reference: dict[str, Any]) -> dict[str, Any]:
     """Preserve the native candidate as a distinct DDK reference scheme."""
     return {
         "runtime": "docspec", "scheme": CANDIDATE_SCHEME, "schemeVersion": "1",
@@ -59,7 +61,7 @@ def native_job_candidate(workspace, reference):
     }
 
 
-def managed_job_context(workspace, request):
+def managed_job_context(workspace: Path | str, request: Mapping[str, Any]) -> dict[str, Any]:
     _need(isinstance(request, dict) and request.get("action") in _ACTIONS,
           "Unsupported retained-job action")
     _need(all(isinstance(request.get(key), str) and _ID.fullmatch(request[key])
@@ -80,7 +82,12 @@ def _pinned_receipt(reference, max_bytes):
     return document.value
 
 
-def managed_job_prior(context, prior, *, max_bytes):
+def managed_job_prior(
+    context: dict[str, Any],
+    prior: dict[str, Any] | None,
+    *,
+    max_bytes: int,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, dict[str, Any] | None, dict[str, Any] | None]:
     if prior is None:
         return None, None, None, None
     _need(isinstance(prior, dict) and prior.get("operationContext") == context,
@@ -169,7 +176,15 @@ def _outputs(result):
     return outputs
 
 
-def validate_managed_job_response(context, request, result, prior, *, original_request=None, identity_constraint=None):
+def validate_managed_job_response(
+    context: dict[str, Any],
+    request: Mapping[str, Any],
+    result: dict[str, Any],
+    prior: dict[str, Any] | None,
+    *,
+    original_request: dict[str, Any] | None = None,
+    identity_constraint: dict[str, Any] | None = None,
+) -> None:
     """Validate observed metadata; never reopen a caller input or select a result."""
     _need(isinstance(result, dict) and result.get("dataset") == context["dataset"]
           and result.get("operation") == context["operationId"],
@@ -212,7 +227,15 @@ def validate_managed_job_response(context, request, result, prior, *, original_r
               and result["selection"] != "selected", "Incomplete native execution cannot supply a qualified candidate")
 
 
-def managed_job_operation(context, action, request_sha256, result, status, error, prior):
+def managed_job_operation(
+    context: dict[str, Any],
+    action: str,
+    request_sha256: str,
+    result: dict[str, Any],
+    status: str,
+    error: dict[str, Any] | None,
+    prior: dict[str, Any] | None,
+) -> dict[str, Any]:
     """Keep command outcome, completed computation and selection independent."""
     native_request = result.get("request_digest")
     previous_candidate = prior.get("candidate") if prior else None

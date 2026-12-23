@@ -1,0 +1,431 @@
+/* What the live screens need beyond the style guide's own sheet. */
+.find-form {
+  display: flex;
+  gap: 16px;
+  align-items: stretch;
+  flex-wrap: wrap;
+}
+.find-form .field {
+  flex: 1 1 16rem;
+}
+.find-form input {
+  font-size: var(--size-lead);
+}
+.top .brand {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+h1.name {
+  max-width: 20ch;
+}
+.note {
+  font-size: var(--size-small);
+  color: var(--quiet);
+  line-height: 1.4;
+}
+.notice {
+  padding-top: var(--s5);
+}
+
+/* A page of rows of any shape */
+.rows {
+  table-layout: auto;
+}
+.rows td {
+  padding-block: 10px;
+  line-height: 1.35;
+  vertical-align: middle;
+}
+.rows .cut,
+.choices button span:first-child {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.rows th {
+  line-height: 1.3;
+}
+.rows .num .cut {
+  display: block;
+}
+.rows .blank-cell {
+  color: var(--quiet);
+}
+.chosen.rows th,
+.chosen.rows td {
+  max-width: 340px;
+}
+/* While columns are being chosen, each heading has its own way out below its name. */
+.chosen.rows thead th .link {
+  display: block;
+}
+.chosen.rows thead th.num .link {
+  margin-left: auto;
+}
+.chosen.rows th.num,
+.chosen.rows td.num {
+  min-width: 110px;
+}
+.readout .tally .word {
+  font-size: var(--size-item);
+  font-weight: 600;
+  white-space: normal;
+}
+.readout .tally {
+  max-width: 26rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.rows th.num,
+.rows td.num {
+  padding-right: 28px;
+}
+/* The buttons stay where they are while the words beside them change length. */
+.readout {
+  align-items: start;
+}
+@media (max-width: 820px) {
+  .readout-text {
+    order: 1;
+  }
+}
+.readout .what {
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+.plot.low svg {
+  border-bottom: var(--line-begin);
+}
+/* The rows did not open, so the page goes on without a gap. */
+.home-picture:not(:has(.waiting, .picture-says)) {
+  display: none;
+}
+.waiting {
+  display: grid;
+  align-content: center;
+  min-height: clamp(270px, 29vw, 410px);
+  border-block: var(--line-stop);
+}
+.waiting p {
+  font-size: var(--size-lead);
+}
+
+/* One row, every value */
+.opened-row {
+  border-top: var(--line-connect);
+  background: var(--picked);
+  padding: 20px clamp(18px, 2vw, 28px) 28px;
+  margin-bottom: var(--s5);
+}
+.opened-row h2 {
+  font-size: var(--size-record);
+  overflow-wrap: anywhere;
+}
+.values {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0 48px;
+  margin-top: 16px;
+}
+.values > div {
+  border-top: 1px solid var(--edge);
+  padding: 10px 0;
+}
+.values dd {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.values pre {
+  margin: 0;
+  font: inherit;
+  font-size: var(--size-note);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.values .blank-cell {
+  color: var(--quiet);
+}
+
+.use-list > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 32px;
+  align-items: center;
+}
+.use-list .citation,
+.use-list .cite {
+  grid-column: 1/-1;
+}
+.cite {
+  border-left: var(--line-connect);
+  padding: 4px 0 4px 16px;
+  overflow-wrap: anywhere;
+  max-width: var(--read);
+}
+.versions {
+  display: grid;
+  grid-template-columns: minmax(0, 28rem) auto;
+  gap: 12px 16px;
+  align-items: end;
+}
+.versions label {
+  display: grid;
+  gap: 6px;
+  font-weight: 600;
+}
+.versions select {
+  font-weight: 400;
+}
+.publishers li {
+  display: flex;
+  justify-content: space-between;
+  gap: 24px;
+  align-items: baseline;
+}
+.publishers a {
+  font-size: var(--size-item);
+  font-weight: 600;
+}
+.publishers .num {
+  flex: none;
+}
+.state {
+  font-weight: 600;
+}
+.follow {
+  padding-top: var(--s4);
+}
+@media (max-width: 820px) {
+  .values {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .use-list > li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .versions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .waiting {
+    min-height: 270px;
+  }
+}
+.pane-says {
+  padding: 10px 20px;
+}
+.pane-by {
+  padding: 0 20px 8px;
+  color: var(--quiet);
+  font-size: var(--size-note);
+  border-bottom: var(--line-divide);
+}
+.pane-row {
+  padding: 8px 20px 12px;
+}
+.pane-row .values {
+  grid-template-columns: minmax(0, 1fr);
+}
+.ask-blanks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px 24px;
+  align-items: end;
+  margin-top: 20px;
+}
+.ask-blanks label {
+  display: grid;
+  gap: 6px;
+  font-weight: 600;
+  max-width: 32ch;
+}
+.ask-blanks label :is(input, select, small, .quiet) {
+  font-weight: 400;
+}
+.blank-pick input {
+  width: min(9ch, 100%);
+  padding: 0 0.15em;
+  border: 0;
+  border-bottom: 3px solid currentColor;
+  border-radius: 0;
+  background: none;
+  color: var(--mark);
+  font: inherit;
+  letter-spacing: inherit;
+}
+.blank-pick input::placeholder {
+  color: var(--quiet);
+  opacity: 1;
+}
+form.blank-pick {
+  display: inline-block;
+}
+.ask-line input:focus-visible {
+  outline-offset: 0;
+}
+/* A shade at the foot of the list while more of it is out of sight. It scrolls away at the end. */
+@media (min-width: 821px) {
+  .pane-list {
+    background:
+      linear-gradient(var(--ground), var(--ground)) bottom / 100% 28px no-repeat local,
+      linear-gradient(transparent, color-mix(in srgb, var(--ink) 28%, transparent)) bottom / 100%
+        28px no-repeat scroll;
+  }
+}
+.pane-list :is(.pane-says, .pane-none) button {
+  display: inline;
+  width: auto;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+}
+.find-value {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px 16px;
+  margin: 24px 0 8px;
+}
+.find-value label {
+  display: grid;
+  gap: 6px;
+  max-width: 100%;
+  font-weight: 600;
+}
+.find-value .pick {
+  width: 24ch;
+  max-width: 100%;
+  font-weight: 400;
+}
+.find-value p {
+  flex-basis: 100%;
+}
+.find-value p:empty {
+  display: none;
+}
+@media (max-width: 480px) {
+  .find-value label,
+  .find-value .pick {
+    width: 100%;
+  }
+}
+.guide-note {
+  display: grid;
+  gap: 12px;
+}
+.guide-note + .guide-note {
+  margin-top: 40px;
+}
+.guide-note .lesser {
+  margin: 0;
+}
+h4.lesser {
+  font-size: var(--size-item);
+  font-weight: 600;
+  line-height: 1.3;
+}
+.ask-body.alone {
+  grid-template-columns: minmax(0, 1fr);
+}
+/* The page follows a new answer itself, so the browser must not hold on to what is below it. */
+.ask-body > section {
+  overflow-anchor: none;
+}
+.blank p {
+  text-wrap: balance;
+}
+/* Dots mean something is missing. A table that opened and is empty has an ordinary line. */
+.blank.ended {
+  border-block: var(--line-begin);
+}
+/* The first column stays while the others pass, on a phone as well. */
+.side-box .chosen th:first-child,
+.side-box .chosen td:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  max-width: min(45vw, 340px);
+  background: var(--ground);
+  border-right: var(--line-divide);
+}
+.side-box .chosen th:nth-child(2),
+.side-box .chosen td:nth-child(2) {
+  padding-left: 16px;
+}
+.side-box .chosen .num,
+.side-box .chosen .digits:first-child {
+  max-width: none;
+  white-space: nowrap;
+}
+@media (max-width: 600px) {
+  .side-box .chosen th {
+    min-width: 96px;
+  }
+}
+.nested-group dt {
+  color: var(--quiet);
+}
+.values .nested-list {
+  padding: 0;
+}
+.names.fills li {
+  padding: 10px 0;
+}
+.names.fills small {
+  grid-column: 1 / -1;
+}
+.sql-tables {
+  margin-bottom: 20px;
+}
+.sql-tables h3 {
+  margin-bottom: 8px;
+}
+.sql-table {
+  display: flex;
+  justify-content: space-between;
+  gap: 24px;
+  align-items: baseline;
+}
+.sql-table > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sql-table > button {
+  flex: none;
+}
+.sql-join {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  align-items: baseline;
+}
+.sql-join code {
+  overflow-wrap: anywhere;
+}
+.sql-add {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+}
+.sql-add .field input {
+  font-size: var(--size-lead);
+}
+/* A long code gives way to its meaning before the page has to scroll. */
+.codes > div {
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
+}
+.codes dt {
+  min-width: 5.5rem;
+}
+.codes dt:only-child {
+  grid-column: 1 / -1;
+}
+
+@media (min-width: 821px) {
+  .table.rows td.brief {
+    white-space: nowrap;
+  }
+}

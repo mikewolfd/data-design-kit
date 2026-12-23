@@ -1,0 +1,288 @@
+{
+  "apiVersion": "v3.2.0",
+  "kind": "DataContract",
+  "id": "urn:example:hard-cases:contract:core-eia860-scd-plants",
+  "version": "2025.12.1",
+  "name": "core_eia860__scd_plants",
+  "status": "active",
+  "schema": [
+    {
+      "name": "core_eia860__scd_plants",
+      "logicalType": "object",
+      "physicalType": "table",
+      "description": "Slowly changing dimension (SCD) table describing attributes of plants which may vary from year to year. Compiled from across all EIA-860 and EIA-923 data.\n\nProcessing:\n  Data has been cleaned and organized into well-modeled tables that serve as building blocks for downstream wide tables and analyses.\n\nSource:\n  EIA Form 860 -- Annual Electric Generator Report\n\nPrimary key:\n  plant_id_eia, report_date\n\n\nUsage Warnings\n^^^^^^^^^^^^^^\n\n\n* Contains information from multiple raw inputs.",
+      "properties": [
+        {
+          "name": "plant_id_eia",
+          "logicalType": "integer",
+          "physicalType": "integer",
+          "description": "The unique six-digit facility identification number, also called an ORISPL, assigned by the Energy Information Administration.",
+          "required": true,
+          "primaryKey": true,
+          "primaryKeyPosition": 1
+        },
+        {
+          "name": "report_date",
+          "logicalType": "date",
+          "physicalType": "date",
+          "description": "Date reported.",
+          "required": true,
+          "primaryKey": true,
+          "primaryKeyPosition": 2
+        },
+        {
+          "name": "ash_impoundment",
+          "logicalType": "boolean",
+          "physicalType": "boolean",
+          "description": "Is there an ash impoundment (e.g. pond, reservoir) at the plant?"
+        },
+        {
+          "name": "ash_impoundment_lined",
+          "logicalType": "boolean",
+          "physicalType": "boolean",
+          "description": "If there is an ash impoundment at the plant, is the impoundment lined?"
+        },
+        {
+          "name": "ash_impoundment_status",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "If there is an ash impoundment at the plant, the ash impoundment status as of December 31 of the reporting year."
+        },
+        {
+          "name": "balancing_authority_code_eia",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "EIA short code identifying a balancing authority. May include Canadian and Mexican BAs."
+        },
+        {
+          "name": "balancing_authority_name_eia",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Name of the balancing authority."
+        },
+        {
+          "name": "datum",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Geodetic coordinate system identifier (e.g. NAD27, NAD83, or WGS84)."
+        },
+        {
+          "name": "energy_storage",
+          "logicalType": "boolean",
+          "physicalType": "boolean",
+          "description": "Indicates if the facility has energy storage capabilities."
+        },
+        {
+          "name": "ferc_cogen_docket_no",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "The docket number relating to the FERC cogenerator status. See FERC Form 556."
+        },
+        {
+          "name": "ferc_cogen_status",
+          "logicalType": "boolean",
+          "physicalType": "boolean",
+          "description": "Indicates whether the plant has FERC qualifying facility cogenerator status. See FERC Form 556."
+        },
+        {
+          "name": "ferc_exempt_wholesale_generator_docket_no",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "The docket number relating to the FERC qualifying facility exempt wholesale generator status."
+        },
+        {
+          "name": "ferc_exempt_wholesale_generator",
+          "logicalType": "boolean",
+          "physicalType": "boolean",
+          "description": "Indicates whether the plant has FERC qualifying facility exempt wholesale generator status"
+        },
+        {
+          "name": "ferc_small_power_producer_docket_no",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "The docket number relating to the FERC qualifying facility small power producer status. See FERC Form 556."
+        },
+        {
+          "name": "ferc_small_power_producer",
+          "logicalType": "boolean",
+          "physicalType": "boolean",
+          "description": "Indicates whether the plant has FERC qualifying facility small power producer status. See FERC Form 556."
+        },
+        {
+          "name": "ferc_qualifying_facility_docket_no",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "The docket number relating to the FERC qualifying facility cogenerator status. See FERC Form 556."
+        },
+        {
+          "name": "grid_voltage_1_kv",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Plant's grid voltage at point of interconnection to transmission or distribution facilities",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "kV"
+            }
+          ]
+        },
+        {
+          "name": "grid_voltage_2_kv",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Plant's grid voltage at point of interconnection to transmission or distribution facilities",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "kV"
+            }
+          ]
+        },
+        {
+          "name": "grid_voltage_3_kv",
+          "logicalType": "number",
+          "physicalType": "number",
+          "description": "Plant's grid voltage at point of interconnection to transmission or distribution facilities",
+          "customProperties": [
+            {
+              "property": "unit",
+              "value": "kV"
+            }
+          ]
+        },
+        {
+          "name": "iso_rto_code",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "The code of the plant's ISO or RTO. NA if not reported in that year."
+        },
+        {
+          "name": "liquefied_natural_gas_storage",
+          "logicalType": "boolean",
+          "physicalType": "boolean",
+          "description": "Indicates if the facility have the capability to store the natural gas in the form of liquefied natural gas."
+        },
+        {
+          "name": "natural_gas_local_distribution_company",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Names of Local Distribution Company (LDC), connected to natural gas burning power plants."
+        },
+        {
+          "name": "natural_gas_storage",
+          "logicalType": "boolean",
+          "physicalType": "boolean",
+          "description": "Indicates if the facility have on-site storage of natural gas."
+        },
+        {
+          "name": "natural_gas_pipeline_name_1",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "The name of the owner or operator of natural gas pipeline that connects directly to this facility or that connects to a lateral pipeline owned by this facility."
+        },
+        {
+          "name": "natural_gas_pipeline_name_2",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "The name of the owner or operator of natural gas pipeline that connects directly to this facility or that connects to a lateral pipeline owned by this facility."
+        },
+        {
+          "name": "natural_gas_pipeline_name_3",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "The name of the owner or operator of natural gas pipeline that connects directly to this facility or that connects to a lateral pipeline owned by this facility."
+        },
+        {
+          "name": "nerc_region",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "NERC region in which the plant is located"
+        },
+        {
+          "name": "has_net_metering",
+          "logicalType": "boolean",
+          "physicalType": "boolean",
+          "description": "Whether the plant has a net metering agreement in effect during the reporting year.  (Only displayed for facilities that report the sun or wind as an energy source). This field was only reported up until 2015"
+        },
+        {
+          "name": "pipeline_notes",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Additional owner or operator of natural gas pipeline."
+        },
+        {
+          "name": "primary_purpose_id_naics",
+          "logicalType": "integer",
+          "physicalType": "integer",
+          "description": "North American Industry Classification System (NAICS) code that best describes the primary purpose of the reporting plant"
+        },
+        {
+          "name": "regulatory_status_code",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Indicates whether the plant is regulated or non-regulated."
+        },
+        {
+          "name": "reporting_frequency_code",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Code that specifies what time period data has to be reported (i.e. monthly data or annual totals) and how often the power plant reports this data to EIA. See reporting_frequencies_eia for more details."
+        },
+        {
+          "name": "sector_id_eia",
+          "logicalType": "integer",
+          "physicalType": "integer",
+          "description": "EIA assigned sector ID, corresponding to high level NAICS sector, designated by the primary purpose, regulatory status and plant-level combined heat and power status"
+        },
+        {
+          "name": "sector_name_eia",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "EIA assigned sector name, corresponding to high level NAICS sector, designated by the primary purpose, regulatory status and plant-level combined heat and power status"
+        },
+        {
+          "name": "service_area",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Service area in which plant is located; for unregulated companies, it's the electric utility with which plant is interconnected"
+        },
+        {
+          "name": "transmission_distribution_owner_id",
+          "logicalType": "integer",
+          "physicalType": "integer",
+          "description": "EIA-assigned code for owner of transmission/distribution system to which the plant is interconnected."
+        },
+        {
+          "name": "transmission_distribution_owner_name",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Name of the owner of the transmission or distribution system to which the plant is interconnected."
+        },
+        {
+          "name": "transmission_distribution_owner_state",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "State location for owner of transmission/distribution system to which the plant is interconnected."
+        },
+        {
+          "name": "utility_id_eia",
+          "logicalType": "integer",
+          "physicalType": "integer",
+          "description": "The EIA Utility Identification number."
+        },
+        {
+          "name": "water_source",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Name of water source associated with the plant."
+        },
+        {
+          "name": "data_maturity",
+          "logicalType": "string",
+          "physicalType": "string",
+          "description": "Maturity of the source data published by EIA that is reflected in this record. EIA releases data incrementally over time, including monthly updates, annual year-to-date updates, provisional early releases of annual data, and final annual release data that is not expected to change further. Records sourced from multiple upstream EIA datasets may have no well defined data maturity. Records whose values have been inferred within PUDL will also have no data maturity."
+        }
+      ]
+    }
+  ]
+}

@@ -246,6 +246,51 @@
       }
     },
     {
+      "id": "CASE-CATALOG-003-LAYER-CONFLICT",
+      "requirements": [
+        "DDK-CATALOG-003"
+      ],
+      "profile": "core",
+      "runtimeStatus": "planned",
+      "scenario": "A dataset states three layers: one in its field, one in its folder and one in its tag. ddk check fails and names all three. When they agree, it passes.",
+      "expected": {
+        "decision": "failed",
+        "checkStatus": "failed",
+        "exitCode": 1,
+        "diagnostic": "CATALOG-LAYER-CONFLICT"
+      }
+    },
+    {
+      "id": "CASE-CATALOG-003-ROLE-MISSING",
+      "requirements": [
+        "DDK-CATALOG-003"
+      ],
+      "profile": "catalog",
+      "runtimeStatus": "planned",
+      "scenario": "A dataset has no role. The check reports a non-required unknown, and the graph export carries on and says the role is not stated.",
+      "expected": {
+        "decision": "passed",
+        "checkStatus": "unknown",
+        "exitCode": 0,
+        "diagnostic": "CATALOG-ROLE-MISSING"
+      }
+    },
+    {
+      "id": "CASE-CATALOG-003-WHO-MADE",
+      "requirements": [
+        "DDK-CATALOG-003"
+      ],
+      "profile": "catalog",
+      "runtimeStatus": "planned",
+      "scenario": "The catalog tool for assistants returns role, layer and origin, says not stated for a missing one, and repeats the sentence people see about who made the values.",
+      "expected": {
+        "decision": "passed",
+        "checkStatus": "passed",
+        "exitCode": 0,
+        "diagnostic": null
+      }
+    },
+    {
       "id": "CASE-CATALOG-004-CONCEPTS",
       "requirements": [
         "DDK-CATALOG-004",
@@ -378,6 +423,51 @@
       "profile": "catalog.jobs",
       "runtimeStatus": "planned",
       "scenario": "A run names the job, but its pinned request reorders two steps. Only input bindings, output paths and scratch paths may differ, so the run stays unbound.",
+      "expected": {
+        "decision": "failed",
+        "checkStatus": "failed",
+        "exitCode": 1,
+        "diagnostic": "CATALOG-NATIVE-RECEIPT"
+      }
+    },
+    {
+      "id": "CASE-CATALOG-012-FUNCTION-PLAN",
+      "requirements": [
+        "DDK-CATALOG-012"
+      ],
+      "profile": "catalog.jobs",
+      "runtimeStatus": "planned",
+      "scenario": "A job runs a Python function as a step. The whole-job check compares its declared output schema and starts no program.",
+      "expected": {
+        "decision": "passed",
+        "checkStatus": "passed",
+        "exitCode": 0,
+        "diagnostic": null
+      }
+    },
+    {
+      "id": "CASE-CATALOG-012-FUNCTION-RUN",
+      "requirements": [
+        "DDK-CATALOG-012"
+      ],
+      "profile": "catalog.jobs",
+      "runtimeStatus": "planned",
+      "scenario": "A run used one Python function. The catalog names its version, code fingerprint and step.",
+      "expected": {
+        "decision": "passed",
+        "checkStatus": "passed",
+        "exitCode": 0,
+        "diagnostic": null
+      }
+    },
+    {
+      "id": "CASE-CATALOG-012-FUNCTION-DIFFERS",
+      "requirements": [
+        "DDK-CATALOG-012"
+      ],
+      "profile": "catalog.jobs",
+      "runtimeStatus": "planned",
+      "scenario": "A run does not say which function version ran a step, or used code that the job does not declare or pin.",
       "expected": {
         "decision": "failed",
         "checkStatus": "failed",

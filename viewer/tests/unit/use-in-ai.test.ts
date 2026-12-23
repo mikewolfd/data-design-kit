@@ -2,9 +2,6 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import test from 'node:test';
-import { createElement } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { UseInAI } from '../../src/components/Workspace';
 import { GET as catalogByIdGet } from '../../src/pages/api/catalogs/[id]';
 import { setTestPlatformContainer } from '../../src/server/container';
 
@@ -130,28 +127,4 @@ test('?mode=ai&include=... selectively restores omitted sections', async () => {
   assert.deepEqual(withAll.report.checks, snap.report.checks);
   assert.deepEqual(withAll.report.metadata, snap.report.metadata);
   assert.equal(withAll.omitted, undefined);
-});
-
-test('UseInAI renders accessible idle markup and workspace.css bounds mobile .ai-link-fallback', () => {
-  const prevWindow = (globalThis as any).window;
-  (globalThis as any).window = { location: { origin: 'https://viewer.example' } };
-  try {
-    const html = renderToStaticMarkup(createElement(UseInAI, { catalogId: 'spicygov' }));
-    assert.match(html, /class="catalog-ai"/);
-    assert.match(html, /aria-live="polite"/);
-    assert.match(html, /Use in AI/);
-  } finally {
-    if (prevWindow === undefined) delete (globalThis as any).window;
-    else (globalThis as any).window = prevWindow;
-  }
-
-  const workspaceSrc = readFileSync(resolve(VIEWER_ROOT, 'src/components/Workspace.tsx'), 'utf8');
-  assert.match(workspaceSrc, /\?mode=ai/);
-  assert.match(workspaceSrc, /className="ai-link-fallback"/);
-  assert.equal((workspaceSrc.match(/\{aiButton\}/g) ?? []).length, 2);
-
-  const css = readFileSync(resolve(VIEWER_ROOT, 'src/styles/workspace.css'), 'utf8');
-  const mobileBlock = css.slice(css.indexOf('@media (max-width: 760px)'));
-  assert.match(mobileBlock, /\.ai-link-fallback\s+input\s*\{[^}]*max-width:\s*100%/);
-  assert.match(mobileBlock, /\.ai-link-fallback\s+input\s*\{[^}]*box-sizing:\s*border-box/);
 });

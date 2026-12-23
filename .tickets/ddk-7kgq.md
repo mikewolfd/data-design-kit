@@ -23,7 +23,7 @@ Run read-only shadow checks against real bridge-published catalogs for both `spi
 
 ## Shadow Parity Execution & Cutover Readiness (2026-12-02)
 
-Status stays **`open`** pending upstream `spicy-regs` fix **`/Users/mikewolfd/Work/spicy-stack/.tickets/ss-ixig.md`** (`bill-family` embeds 21.9–73.2 MiB `source_columns.v2` checkpoints in public Parquet footers, blocking strict `mode=publish` freshness in `mikewolfd/spicy-regs` Run `46934322117`).
+Status stays **`open`** pending upstream `spicy-regs` fix **`/Users/anonymous/Work/spicy-stack/.tickets/ss-ixig.md`** (`bill-family` embeds 21.9–73.2 MiB `source_columns.v2` checkpoints in public Parquet footers, blocking strict `mode=publish` freshness in `mikewolfd/spicy-regs` Run `46934322117`).
 
 Verified read-only 3-layer shadow parity harness & hardened Viewer runtime (`viewer/src/server/cloudflare-platform.ts`, `hyparquet-shards.ts`, `serenedb-search.ts`):
 

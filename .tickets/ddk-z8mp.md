@@ -16,9 +16,9 @@ User outcome: Users obtain fresh, useful regulatory-data answers through SpicyGo
 
 Create the fresh implementation from source selections, definitions, domain SQL, source-specific checks and product configuration. Reconcile required regulatory/federal families and consumer questions from publisher and upstream evidence. Work alongside shared capability owners; never wait for a complete generic platform before beginning. Reuse qualified components and exact source evidence without resuming the stopped replacement architecture. This epic stays ready while linked implementation work proceeds.
 
-Sources: [Greenfield requirements](/Users/mikewolfd/Work/artifacts/ddk-lessons-review-2026-11-13/REVIEW.md), [independent examples](../docs/replacement-runtime-plan.md#independent-acceptance-examples).
+Sources: [Greenfield requirements](/Users/anonymous/Work/artifacts/ddk-lessons-review-2026-11-13/REVIEW.md), [independent examples](../docs/archive/replacement-runtime-plan.md#independent-acceptance-examples).
 
-Greenfield scope, priorities and evidence: [work backlog](/Users/mikewolfd/Work/data-design-kit/docs/work-backlog.md#greenfield-delivery).
+Greenfield scope, priorities and evidence: [work backlog](/Users/anonymous/Work/data-design-kit/docs/work-backlog.md#greenfield-delivery).
 
 ## Acceptance Criteria
 
@@ -34,17 +34,17 @@ Greenfield scope, priorities and evidence: [work backlog](/Users/mikewolfd/Work/
 - Explain an acquisition gap, retained-but-unpublished content, an unusable date/field and an unknown denominator. Show release-wide availability by period and selected field from bounded precomputed results, without scanning the corpus on page open.
 - Follow a current row through a configured recipe action to related records and an original locator, retaining complete keys/release context and ambiguous/unresolved outcomes. Where record-content search is selected in ddk-arnm, prove relevant exact-version hits through its maintained owner.
 
-Integrated [user-value review](/Users/mikewolfd/Work/artifacts/ddk-user-value-review-2026-11-13/REPORT.md) on November 13, 2026. These are planned acceptance requirements; the static review supplies no runtime or performance qualification.
+Integrated [user-value review](/Users/anonymous/Work/artifacts/ddk-user-value-review-2026-11-13/REPORT.md) on November 13, 2026. These are planned acceptance requirements; the static review supplies no runtime or performance qualification.
 
 ## November 13 vertical slice checkpoint
 
-The fresh application is `/Users/mikewolfd/Work/spicygov`. [Local vertical scope and evidence](../docs/local-spicygov-slice.md) cover one historical docket, one rule and two comments, exact multi-file query access, source links, quality checks and the local browser. The user requested a pause after vertical validation to review the site. Horizontal source implementation has not started. This epic remains open for its full selected scope and release acceptance.
+The fresh application is `/Users/anonymous/Work/spicygov`. [Local vertical scope and evidence](../docs/archive/local-spicygov-slice.md) cover one historical docket, one rule and two comments, exact multi-file query access, source links, quality checks and the local browser. The user requested a pause after vertical validation to review the site. Horizontal source implementation has not started. This epic remains open for its full selected scope and release acceptance.
 
 ## Generic viewer handoff
 
 The duplicate application server/web files were removed. SpicyGov now supplies source choices, definitions, SQL, operator configuration and a reusable theme to the generic DDK viewer. Maintained metadata supplies useful titles and field meanings, a cohort guide, a root docket lookup and version-scoped actions to the related rule and exact original. The shared UI preserves research state within bounded session views, keeps raw text beside a safe readable presentation, and separates SQL insertion from replacement with undo. The original catalog-wide capture observations still do not establish normalized-version lineage.
 
-The [workflow repair acceptance record](/Users/mikewolfd/Work/artifacts/spicygov-workflow-fixes-20261113/ACCEPTANCE.md) records the exact publisher/shared sources, final combined checks, native receipt access and actual browser journeys. Its local text-key lookup/action scope leaves broader typed keys, complete source families, updates, publication, recovery, remote consumers and performance acceptance open. Preserve earlier vertical evidence separately. The user-directed pause remains: show this repaired slice before any horizontal source implementation.
+The [workflow repair acceptance record](/Users/anonymous/Work/artifacts/spicygov-workflow-fixes-20261113/ACCEPTANCE.md) records the exact publisher/shared sources, final combined checks, native receipt access and actual browser journeys. Its local text-key lookup/action scope leaves broader typed keys, complete source families, updates, publication, recovery, remote consumers and performance acceptance open. Preserve earlier vertical evidence separately. The user-directed pause remains: show this repaired slice before any horizontal source implementation.
 
 ## Closure Reconciliation
 

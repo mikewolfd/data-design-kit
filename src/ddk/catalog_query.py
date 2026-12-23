@@ -5,15 +5,18 @@ verification, streaming digest/schema verification, disclosure column enforcemen
 and bounded execution via the native DocSpec worker runtime.
 """
 
+from __future__ import annotations
+
 import atexit
 import base64
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from hashlib import file_digest, sha256
-import json
 import os
 from pathlib import Path, PurePosixPath
+from types import ModuleType
+from typing import Any, TYPE_CHECKING
 import re
 import stat
 import subprocess
@@ -27,9 +30,16 @@ from .catalog_metadata import FILE_SCHEME
 from .docspec_file_inputs import DIRECTORY_SCHEME
 from .documents import ResourceLimit, json_dumps, parse_json
 
+if TYPE_CHECKING:
+    from .adapters.docspec import DocSpecAdapter
+    from .catalog_delivery import CatalogArtifacts
+
 
 _WORKER_POOL_LOCK = threading.Lock()
 _WORKER_POOL = {}
+# The worker enforces its own query limit. These stop one that no longer answers.
+_WORKER_GRACE_SECONDS = 5
+_WORKER_RESPONSE_CHARS = 64 << 20
 DEFAULT_MAX_INPUT_BYTES = 4 << 30
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -50,7 +60,7 @@ def _local_path(uri, permitted_roots):
     return resolved
 
 
-def disclosed_dataset_field_paths(catalog, dataset):
+def disclosed_dataset_field_paths(catalog: dict[str, Any], dataset: dict[str, Any]) -> list[list[Any]] | None:
     """Return public field grants, including nested paths with withheld columns removed."""
     if catalog.get("audience") != "public":
         return None
@@ -72,7 +82,7 @@ def disclosed_dataset_field_paths(catalog, dataset):
     ]
 
 
-def defined_column_kind(field):
+def defined_column_kind(field: Mapping[str, Any] | None) -> str:
     if not field:
         return "unknown"
     physical = (field.get("physicalType") or "").strip()
@@ -97,7 +107,7 @@ def defined_column_kind(field):
     return "unknown"
 
 
-def column_use(paths, column, kind="unknown"):
+def column_use(paths: list[list[Any]], column: str, kind: str = "unknown") -> str:
     grants = [path for path in paths if path[0]["field"] == column]
     if not grants:
         return "none"
@@ -110,7 +120,7 @@ def column_use(paths, column, kind="unknown"):
     return "whole" if parent and (scalar or scalar_list) else "partial"
 
 
-def arrow_column_kind(typ, pa):
+def arrow_column_kind(typ: Any, pa: ModuleType) -> str:
     if pa.types.is_dictionary(typ):
         return arrow_column_kind(typ.value_type, pa)
     if pa.types.is_list(typ) or pa.types.is_large_list(typ) or pa.types.is_fixed_size_list(typ):
@@ -118,7 +128,7 @@ def arrow_column_kind(typ, pa):
     return "composite" if pa.types.is_nested(typ) or isinstance(typ, pa.BaseExtensionType) else "scalar"
 
 
-def parquet_document_columns(parquet_schema):
+def parquet_document_columns(parquet_schema: Any) -> set[str]:
     """Top-level fields containing JSON or BSON leaves as recorded in the footer."""
     return {
         column.path.split(".", 1)[0]
@@ -127,7 +137,12 @@ def parquet_document_columns(parquet_schema):
     }
 
 
-def disclosed_dataset_columns(catalog, dataset, *, include_nested=False):
+def disclosed_dataset_columns(
+    catalog: dict[str, Any],
+    dataset: dict[str, Any],
+    *,
+    include_nested: bool = False,
+) -> list[str] | None:
     """Return disclosed top-level columns or raise before accessing a withheld dataset."""
     alias = dataset.get("alias")
     if dataset.get("disclosure") == "withheld":
@@ -152,7 +167,7 @@ def disclosed_dataset_columns(catalog, dataset, *, include_nested=False):
     return None
 
 
-def resolve_directory_members(root, members, *, max_members=128):
+def resolve_directory_members(root: Path, members: list[Any], *, max_members: int = 128) -> list[tuple[Any, ...]]:
     """Verify flat or nested partitioned Parquet directory membership without hashing payloads."""
     _require(root.is_dir() and bool(members), "Directory input needs complete member metadata")
     expected_members = {}
@@ -216,7 +231,7 @@ def resolve_directory_members(root, members, *, max_members=128):
     return resolved
 
 
-def compute_parquet_footer_sha256(stream_or_path, file_size=None):
+def compute_parquet_footer_sha256(stream_or_path: Any, file_size: int | None = None) -> str:
     """Read and SHA-256 hash only the Parquet FileMetaData footer bytes (matching docspec)."""
     if isinstance(stream_or_path, (str, Path)):
         p = Path(stream_or_path)
@@ -281,7 +296,7 @@ def _verify_and_read_schema(file_path, expected_size, expected_sha256, pq_module
         return parquet.schema_arrow
 
 
-def decode_exact_value(value):
+def decode_exact_value(value: Any) -> Any:
     """Decode one ``ddk-exact-json-v1`` value into an exact Python object."""
     if value is None or isinstance(value, (bool, str)):
         return value
@@ -323,7 +338,7 @@ def decode_exact_value(value):
     return value
 
 
-def decode_exact_row(row):
+def decode_exact_row(row: Any) -> dict[str, Any]:
     """Decode one ``ddk-exact-json-v1`` row object preserving column order."""
     decoded = decode_exact_value(row)
     if not isinstance(decoded, dict):
@@ -364,9 +379,31 @@ class _PersistentOwnerWorker:
         req_id = self.next_id
         self.next_id += 1
         line = json_dumps({"id": req_id, "method": method, "params": params}) + "\n"
-        self.proc.stdin.write(line)
-        self.proc.stdin.flush()
-        raw_line = self.proc.stdout.readline()
+        expired = threading.Event()
+
+        def stop():
+            expired.set()
+            self.proc.kill()
+
+        deadline = threading.Timer(self.timeout + _WORKER_GRACE_SECONDS, stop)
+        deadline.daemon = True
+        deadline.start()
+        try:
+            self.proc.stdin.write(line)
+            self.proc.stdin.flush()
+            raw_line = self.proc.stdout.readline(_WORKER_RESPONSE_CHARS)
+        except OSError:
+            if not expired.is_set():
+                raise
+            raw_line = ""
+        finally:
+            deadline.cancel()
+        if expired.is_set():
+            raise CatalogError("CATALOG-LOCAL-QUERY",
+                               f"Native owner worker did not answer within {self.timeout + _WORKER_GRACE_SECONDS} seconds")
+        if len(raw_line) >= _WORKER_RESPONSE_CHARS:
+            self.proc.kill()
+            raise CatalogError("CATALOG-LOCAL-QUERY", "Native owner worker answer exceeds the response limit")
         if not raw_line:
             stderr_tail = (self.proc.stderr.read() or "")[-2048:]
             raise CatalogError("CATALOG-LOCAL-QUERY",
@@ -414,7 +451,7 @@ def _get_owner_worker(executable, directory, expected_lock_sha256, limits, roots
         str(executable),
         str(Path(directory).resolve()),
         expected_lock_sha256,
-        json.dumps(dict(limits), sort_keys=True),
+        json_dumps(dict(limits)),
         tuple(str(r) for r in roots),
         str(receipts_dir) if receipts_dir else "",
     )
@@ -513,11 +550,26 @@ def _bind_sql_parameters(sql, parameters):
     return _SQL_TOKEN_RE.sub(_replace, sql)
 
 
-def execute_catalog_sql(directory, *, expected_lock_sha256, bindings, sql, adapter,
-                        scratch, permitted_roots, max_rows=100, max_input_bytes=DEFAULT_MAX_INPUT_BYTES,
-                        max_members=128, audience="local", columns_by_binding=None,
-                        admitted_version=False, explain=False, exact_json=None,
-                        parameters=None, peer_catalogs=None):
+def execute_catalog_sql(
+    directory: Path | str,
+    *,
+    expected_lock_sha256: str,
+    bindings: dict[str, Any],
+    sql: str,
+    adapter: DocSpecAdapter,
+    scratch: Path | str,
+    permitted_roots: Iterable[Path | str],
+    max_rows: int = 100,
+    max_input_bytes: int = DEFAULT_MAX_INPUT_BYTES,
+    max_members: int = 128,
+    audience: str | None = "local",
+    columns_by_binding: dict[str, Any] | None = None,
+    admitted_version: bool = False,
+    explain: bool = False,
+    exact_json: bool | None = None,
+    parameters: dict[str, Any] | None = None,
+    peer_catalogs: Mapping[str, CatalogArtifacts | Path | str] | None = None,
+) -> dict[str, Any]:
     """Return native evidence and at most max_rows, refusing truncated answers.
 
     bindings maps SQL table names to exact catalog version IDs (from the primary

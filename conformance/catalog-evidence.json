@@ -47,7 +47,7 @@
         "passedTests": 615,
         "skippedTests": 7,
         "scope": "Source core/catalog/type/adapter controls including seventeen release-disclosure cases; optional evaluator/native execution remains separate.",
-        "evidence": "/Users/mikewolfd/.codex/worktrees/a8e8/spicy-stack/docs/ddk-replacement/evidence/full-stack/release-disclosure/revision-01/invocation.json",
+        "evidence": "/Users/anonymous/.codex/worktrees/a8e8/spicy-stack/docs/ddk-replacement/evidence/full-stack/release-disclosure/revision-01/invocation.json",
         "evidenceSha256": "a0f3b43f59476443eedfeffb8d96b2a6b3b661051c2de66e752cc3b73f1e909c"
       },
       {
@@ -1523,6 +1523,39 @@
       "evidence": "Requires a non-empty enum on methodColumn, validates methodOrigins keys and targets, emits graph agents, and guards RML row attribution on valid method columns."
     },
     {
+      "id": "CASE-CATALOG-003-LAYER-CONFLICT",
+      "profile": "core",
+      "status": "verified",
+      "expectedDecision": "failed",
+      "expectedDiagnostic": "CATALOG-LAYER-CONFLICT",
+      "tests": [
+        "tests/catalog/test_role_and_layer.py::test_a_layer_is_stated_once_and_a_conflict_names_every_place"
+      ],
+      "evidence": "A dataset states three layers: one in its field, one in its folder and one in its tag. ddk check fails and names all three. When they agree, it passes."
+    },
+    {
+      "id": "CASE-CATALOG-003-ROLE-MISSING",
+      "profile": "catalog",
+      "status": "verified",
+      "expectedDecision": "passed",
+      "expectedDiagnostic": "CATALOG-ROLE-MISSING",
+      "tests": [
+        "tests/catalog/test_role_and_layer.py::test_a_missing_role_is_reported_and_the_graph_says_not_stated"
+      ],
+      "evidence": "A dataset has no role. The check reports a non-required unknown, and the graph export carries on and says the role is not stated."
+    },
+    {
+      "id": "CASE-CATALOG-003-WHO-MADE",
+      "profile": "catalog",
+      "status": "verified",
+      "expectedDecision": "passed",
+      "expectedDiagnostic": null,
+      "tests": [
+        "tests/catalog/test_role_and_layer.py::test_assistants_get_the_sentence_people_see_and_nothing_is_guessed"
+      ],
+      "evidence": "The catalog tool for assistants returns role, layer and origin, says not stated for a missing one, and repeats the sentence people see about who made the values."
+    },
+    {
       "id": "CASE-CATALOG-004-CONCEPTS",
       "profile": "catalog",
       "status": "verified",
@@ -2014,6 +2047,39 @@
         "tests/catalog/test_docspec_jobs.py::test_job_run_request_reordering_or_drift_fails"
       ],
       "evidence": "Refuses a DocSpec run receipt whose pinned request reorders steps or alters step/output SQL."
+    },
+    {
+      "id": "CASE-CATALOG-012-FUNCTION-PLAN",
+      "profile": "catalog.jobs",
+      "status": "verified",
+      "expectedDecision": "passed",
+      "expectedDiagnostic": null,
+      "tests": [
+        "tests/catalog/test_docspec_jobs.py::test_job_functions_are_planned_without_running_them"
+      ],
+      "evidence": "Passes from prepare-job alone; the function's program leaves no trace that it ran."
+    },
+    {
+      "id": "CASE-CATALOG-012-FUNCTION-RUN",
+      "profile": "catalog.jobs",
+      "status": "verified",
+      "expectedDecision": "passed",
+      "expectedDiagnostic": null,
+      "tests": [
+        "tests/catalog/test_docspec_jobs.py::test_job_run_records_the_function_version_that_made_an_output"
+      ],
+      "evidence": "The run's function fingerprint equals one computed independently from the function's files."
+    },
+    {
+      "id": "CASE-CATALOG-012-FUNCTION-DIFFERS",
+      "profile": "catalog.jobs",
+      "status": "verified",
+      "expectedDecision": "failed",
+      "expectedDiagnostic": "CATALOG-NATIVE-RECEIPT",
+      "tests": [
+        "tests/catalog/test_docspec_jobs.py::test_job_run_with_unproven_function_code_fails"
+      ],
+      "evidence": "Refuses unrecorded, undeclared and differently pinned function code."
     },
     {
       "id": "CASE-CATALOG-012-SPEC-DIGEST-DIFFERS",

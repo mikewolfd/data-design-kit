@@ -1,0 +1,13 @@
+---
+import ChangesScreen from '../components/screens/ChangesScreen.astro';
+import Trouble from '../components/screens/Trouble.astro';
+import { screenHref } from '../lib/screens/links';
+import { comparedWith } from '../server/changes';
+import { datasetPage } from '../server/page';
+const page = await datasetPage(Astro.locals, Astro.url);
+const compared = 'status' in page ? undefined : await comparedWith(page, Astro.url.searchParams.get('against'));
+/* A dataset with one recorded layout has no page here, so a link to it opens Sources, which says so. */
+if (!('status' in page) && !compared) return Astro.redirect(screenHref('sources', page.view.place), 302);
+if ('status' in page) Astro.response.status = page.status;
+---
+{'status' in page ? <Trouble title={page.title} says={page.says} again={page.again} /> : <ChangesScreen page={page} compared={compared!} />}

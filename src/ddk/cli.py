@@ -3,11 +3,12 @@
 import argparse
 import re
 from pathlib import Path
+from typing import NoReturn
 import sys
 import tempfile
 
 from .core import check_inventory, check_project, load_project
-from .documents import DocumentError, ResourceLimit, json_dumps, read_json
+from .documents import CodedError, DocumentError, ResourceLimit, json_dumps, read_json
 from .impact import impact_projects
 from .locks import write_json_atomic
 from .results import ReportBuilder, diagnostic, exit_code
@@ -18,7 +19,7 @@ class UsageError(ValueError):
 
 
 class Parser(argparse.ArgumentParser):
-    def error(self, message):
+    def error(self, message: str) -> NoReturn:
         raise UsageError(message)
 
 
@@ -85,6 +86,13 @@ def _parser():
     mcp_cmd.add_argument("--jsonl", action="store_true", help="Serve raw newline-delimited JSON-RPC 2.0 on stdin/stdout")
     mcp_cmd.add_argument("--format", choices=("json", "human"), default="json")
     mcp_cmd.add_argument("--severity", choices=("error", "warning", "info"), action="append")
+
+    describe = commands.add_parser("describe", help="Draft a publish-external descriptor from public Parquet files")
+    describe.add_argument("url", nargs="+", help="Public https address of a Parquet file")
+    describe.add_argument("-o", "--output", required=True, help="New JSON file for the draft")
+    describe.add_argument("--allow-insecure-http", action="store_true")
+    describe.add_argument("--format", choices=("json", "human"), default="human")
+    describe.set_defaults(severity=())
 
     ext_cmd = commands.add_parser(
         "publish-external",
@@ -375,8 +383,27 @@ def _execute(args):
     return report
 
 
+_BROWSER_ACCESS = {
+    "other-sites-refused": "other sites' pages can't read this file. "
+                           "Set your server to send Access-Control-Allow-Origin: * for GET and HEAD requests",
+    "parts-refused": "your server doesn't let browsers read part of this file. "
+                     "Set it to answer range requests with status 206, for both GET and HEAD",
+    "unknown": "couldn't tell whether other sites' pages can read this file. Try again later",
+}
+
+
 def _render_human(report, severities):
     print("DDK " + report["decision"])
+    if draft := report.get("metadata", {}).get("describe"):
+        for name, columns in draft["tables"].items():
+            print(f"  {name}: {columns} columns")
+        for name, access in draft["browserAccess"].items():
+            if access != "allowed":
+                print(f"  {name}: {_BROWSER_ACCESS[access]}. Until that works, people can open its rows, "
+                      "but can't run questions on it in their browser")
+        print(f"  Wrote {draft['output']}. Replace each text that starts with FILL IN:")
+        for item in draft["fillIn"]:
+            print(f"  {item['pointer'].rsplit('/', 1)[-1]}: {item['text']}")
     for item in report["checks"]:
         visible = [record for record in item["diagnostics"]
                    if not severities or record["severity"] in severities]
@@ -444,11 +471,39 @@ def _run_mcp_cli(args) -> int:
     return 0
 
 
+def _describe(args):
+    from .catalog_access import CatalogError
+    from .external_draft import browser_access, draft_descriptor, unfinished
+
+    output = Path(args.output)
+    if output.exists():
+        raise UsageError(f"{output} already exists and may hold your own words. Choose a new file name")
+    builder = ReportBuilder("urn:ddk:command:describe", required_groups=("catalog.publication",))
+    try:
+        draft = draft_descriptor(args.url, allow_insecure_http=args.allow_insecure_http)
+        browsers = {table["table_name"]: browser_access(table["url"], allow_insecure_http=args.allow_insecure_http)
+                    for table in draft["tables"]}
+    except CatalogError as exc:
+        builder.add("DDK-PUBLICATION-001", "catalog.publication", "describe", "failed",
+                    diagnostics=[diagnostic(exc.code, str(exc))])
+        return builder.build()
+    write_json_atomic(output, draft, for_editing=True)
+    builder.add("DDK-PUBLICATION-001", "catalog.publication", "describe", "passed")
+    builder.metadata["describe"] = {
+        "output": str(output),
+        "tables": {table["table_name"]: len(table["contract"]["schema"][0]["properties"]) for table in draft["tables"]},
+        "browserAccess": browsers,
+        "fillIn": [{"pointer": pointer, "text": text} for pointer, text in unfinished(draft)],
+    }
+    return builder.build()
+
+
 def _run_publish_external_cli(args):
     import os
     from urllib.parse import urlsplit
 
     from .catalog_access import CatalogError
+    from .external_draft import unfinished
     from .platform import CloudflareR2StorageAdapter, LocalFilesystemStorageAdapter
     from .publication import (
         RemoteDestination,
@@ -465,6 +520,9 @@ def _run_publish_external_cli(args):
         desc_doc = read_json(desc_path).value
         if not isinstance(desc_doc, dict):
             raise UsageError("External generation descriptor must be a JSON object")
+        if missing := list(unfinished(desc_doc)):
+            raise CatalogError("CATALOG-DESCRIPTOR-UNFINISHED", f"{desc_path.name} still needs your words: "
+                               + "; ".join(f"{pointer.rsplit('/', 1)[-1]}: {text}" for pointer, text in missing))
 
         dest_cfg = {}
         if args.destination:
@@ -667,7 +725,7 @@ def _indexed_read(args):
     return results if args.all else results[0]
 
 
-def _run_quality_counters_cli(args):
+def _run_quality_counters_cli(args: argparse.Namespace) -> int:
     from .odcs_sql_runner import (
         evaluate_catalog_quality,
         evaluate_parquet_quality,
@@ -736,7 +794,7 @@ def _run_quality_counters_cli(args):
     return 0 if report["decision"] == "passed" else 1
 
 
-def main(argv=None):
+def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     code = None
     severities = ()
@@ -853,6 +911,8 @@ def main(argv=None):
             builder.add("DDK-CATALOG-015", "catalog.federation", "federation", "passed")
             builder.metadata["federation"] = {"output": args.output, **metadata}
             report = builder.build()
+        elif args.command == "describe":
+            report = _describe(args)
         elif args.command == "publish-external":
             report = _run_publish_external_cli(args)
         else:
@@ -870,7 +930,8 @@ def main(argv=None):
             builder.add("DDK-SYNTAX-002", "core.documents", "command", "failed",
                         diagnostics=[diagnostic(exc.code, str(exc), pointer=exc.pointer)])
         else:
-            builder.error(diagnostic("CLI-USAGE" if isinstance(exc, UsageError) else "CLI-ERROR", str(exc)))
+            code_shown = exc.code if isinstance(exc, CodedError) else "CLI-ERROR"
+            builder.error(diagnostic("CLI-USAGE" if isinstance(exc, UsageError) else code_shown, str(exc)))
         report = builder.build()
         code = code if code is not None else exit_code(report)
     if json_output:

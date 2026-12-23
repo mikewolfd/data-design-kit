@@ -31,11 +31,13 @@ import type {
   SearchSourceMapTarget,
 } from '../domain/types';
 import type { RemoteParquetShardInput } from './hyparquet-shards';
+import { askRecipe, askSql } from './query-server';
 import { datasetKeyIndexes, queryRemoteRows } from './key-index';
 import type {
   CatalogReadOptions,
   CatalogServicePort,
   CloudflareR2BucketLike,
+  CloudflareServiceFetcherLike,
   CloudflareWorkerEnv,
   ObjectByteStorePort,
 } from './ports';
@@ -370,6 +372,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     private readonly fetchImpl?: typeof fetch,
     private readonly pointerTtlMs: number = 0,
     private readonly selection?: Selection,
+    private readonly queryServer?: CloudflareServiceFetcherLike,
   ) {
     if (registrations.length > LIMITS.files)
       throw new EdgeViewerError('invalid_config', 'Catalog registrations exceed the discovery budget.', 500);
@@ -393,7 +396,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       const selected = await selectFederation(store, last?.service.selection);
       const service = last?.service.selection === selected ? last.service :
         new CloudflareEdgeCatalogService(this.store, [...this.registrations.values()],
-          this.defaultAudience, this.searchConfigured, this.fetchImpl, this.pointerTtlMs, selected);
+          this.defaultAudience, this.searchConfigured, this.fetchImpl, this.pointerTtlMs, selected, this.queryServer);
       if (this.active === last) this.active = { service, checked: Date.now() };
       return service;
     } catch (error) {
@@ -732,6 +735,8 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         read: true,
         structuredRead: true,
         query: false,
+        inBrowser: true,
+        ...(this.queryServer ? { assistantSql: true } : {}),
         search: searchEnabled,
         rowAction: true,
         rowActionKinds: ['inspect_row', 'follow_relationship'],
@@ -987,7 +992,10 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       );
     }
 
+    // A followed link has to tell one match from several, so it needs every file.
+    const findFirst = !options?.link && !isPointLookup && reqFilters.length > 0 && !reqSort?.length;
     const out = await queryRemoteRows({
+      findFirst,
       keyIndexes: datasetKeyIndexes(snapshot.catalog, binding.datasetId),
       shards,
       objectStore: store,
@@ -1006,7 +1014,8 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       allowInsecureHttp: reg.allowInsecureRemoteHttp === true,
     });
 
-    if (out.outcome === 'incomplete' || out.outcome === 'interrupted') {
+    const unfinished = out.outcome === 'incomplete' || out.outcome === 'interrupted';
+    if (unfinished && !out.rows.length) {
       const errorCode = out.errorCode ?? (out.outcome === 'interrupted' ? 'read_interrupted' : 'remote_budget');
       const reason = out.reason ?? 'The bounded read did not complete.';
       const suggestion =
@@ -1063,23 +1072,30 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       });
     }
 
+    const rowOrder = reqSort?.length || out.reordered
+      ? ('query-result' as const)
+      : ('source-row' as const);
     const nextOffset = offset + finalRows.length;
     const canContinue = hasMore && (!reqSort?.length || nextOffset + limit <= LIMITS.rows);
-    const continuation = hasMore ? 'more' as const : 'complete' as const;
+    // Rows were found, but not every file was read. Never state a total or an end.
+    const continuation = unfinished ? 'unknown' as const : hasMore ? 'more' as const : 'complete' as const;
     const nextCursor = canContinue
       ? this.encodeCursor(scopeDigest ?? await cursorScope(out.fileVersion), nextOffset)
       : undefined;
     return resultBudget({
       status: 'ok' as const,
-      outcome: cut ? 'more' as const : out.outcome,
+      outcome: cut ? 'more' as const : unfinished ? 'incomplete' as const : out.outcome,
+      ...(unfinished ? { reason: out.reason ?? 'The bounded read did not complete.' } : {}),
       binding,
       rows: finalRows,
       rowPositions: finalRows.map((_, idx) => offset + idx),
-      rowOrder: reqSort?.length ? ('query-result' as const) : ('source-row' as const),
+      rowOrder,
       columns: finalColumns,
       returned: finalRows.length,
-      ...(!out.hasMore || out.totalMatched > offset + finalRows.length ? { total: out.totalMatched } : {}),
-      hasMore,
+      ...(!unfinished && (!out.hasMore || out.totalMatched > offset + finalRows.length)
+        ? { total: out.totalMatched }
+        : {}),
+      ...(unfinished ? {} : { hasMore }),
       ...(out.fileVersion ? { fileVersion: out.fileVersion } : {}),
       ...(nextCursor ? { nextCursor } : {}),
       continuation,
@@ -1124,16 +1140,20 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     });
   }
 
-  async query(_body: unknown): Promise<unknown> {
+  async query(body: unknown): Promise<unknown> {
+    return this.queryServer ? askRecipe(this, this.queryServer, body) : this.noQueries();
+  }
+
+  async sql(body: unknown): Promise<unknown> {
+    return this.queryServer ? askSql(this, this.queryServer, body) : this.noQueries();
+  }
+
+  private noQueries(): never {
     throw new EdgeViewerError(
       'query_requires_compute_worker',
       'Arbitrary SQL execution is disabled on the stateless Cloudflare Edge Worker; use /api/read (Hyparquet R2 range reads) or /api/search (SereneDB).',
       501,
     );
-  }
-
-  async sql(body: unknown): Promise<unknown> {
-    return this.query(body);
   }
 
   async evidence(_body: unknown): Promise<unknown> {

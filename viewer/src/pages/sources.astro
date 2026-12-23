@@ -1,0 +1,8 @@
+---
+import SourcesScreen from '../components/screens/SourcesScreen.astro';
+import Trouble from '../components/screens/Trouble.astro';
+import { datasetPage } from '../server/page';
+const page = await datasetPage(Astro.locals, Astro.url);
+if ('status' in page) Astro.response.status = page.status;
+---
+{'status' in page ? <Trouble title={page.title} says={page.says} again={page.again} /> : <SourcesScreen page={page} />}

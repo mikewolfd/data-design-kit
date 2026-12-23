@@ -1,12 +1,16 @@
 """Offline checking of project declarations."""
 
 from collections import defaultdict
+from collections.abc import Iterable, Mapping
+from pathlib import Path
+from typing import Any
 
 from .capabilities import discover_capabilities
+from .catalog_descriptions import stated_layers
 from .documents import DocumentError, RegistryError, ResourceLimit, json_pointer, resolve_path, schema_registry
 from .inventory import ProjectInventory
 from .policies import check_policy, record_definition_uses
-from .results import CORE_GROUPS, diagnostic
+from .results import CORE_GROUPS, diagnostic, location
 
 RETIRED_DESIGN_GROUPS = frozenset({"core.graph", "core.calls"})
 
@@ -103,7 +107,11 @@ def _resource_error(inventory, exc):
                          reason=str(exc), diagnostics=[record])
 
 
-def load_project(path, permitted_roots=(), limits=None):
+def load_project(
+    path: Path | str,
+    permitted_roots: Iterable[Path | str] = (),
+    limits: Mapping[str, int] | None = None,
+) -> ProjectInventory:
     inventory = ProjectInventory(path, permitted_roots, limits)
     try:
         schema_registry.cache_clear()
@@ -206,8 +214,38 @@ def _inventory_unavailable(inventory, handled_groups):
         )
 
 
-def check_inventory(inventory, required_groups=(), *, selection=None, handled_groups=(), lock=None, locked=False,
-                    adapter_manifests=(), verified_release=None):
+def _check_role_and_layer(inventory, alias, artifact):
+    """DDK-CATALOG-003: say when a role is missing, and refuse a layer that its field, folder and tags state differently."""
+    report = inventory.report
+    _, project, entry = inventory.registrations[alias]
+    path = inventory.display_path(project.path)
+    pointer = json_pointer(("artifacts", alias.rpartition("/")[2]))
+    if not entry.get("role"):
+        reason = f"Dataset {alias!r} doesn't state its `role`, so readers are told its purpose is not stated."
+        report.add("DDK-CATALOG-003", "core.datasets", f"{alias}/role", "unknown", required=False, reason=reason,
+                   diagnostics=[diagnostic("CATALOG-ROLE-MISSING", reason, path=path, pointer=pointer, severity="warning")])
+    tags = (artifact.effective or {}).get("tags", ())
+    contract = {"tags": (artifact.value or {}).get("tags", ())}
+    stated = stated_layers({"alias": alias, "layer": entry.get("layer"), "tags": tags, "contract": contract})
+    if len({layer for _, layer in stated}) > 1:
+        places = ", ".join(f"{place} says `{layer}`" for place, layer in dict.fromkeys(stated))
+        report.add("DDK-CATALOG-003", "core.datasets", f"{alias}/layer", "failed", diagnostics=[
+            diagnostic("CATALOG-LAYER-CONFLICT", f"Dataset {alias!r} has more than one layer: {places}. "
+                       "Keep the field and remove the others.", path=path, pointer=pointer,
+                       related=[location(inventory.display_path(artifact.path), artifact.pointer)])])
+
+
+def check_inventory(
+    inventory: ProjectInventory,
+    required_groups: Iterable[str] = (),
+    *,
+    selection: str | None = None,
+    handled_groups: Iterable[str] = (),
+    lock: Path | dict[str, Any] | str | None = None,
+    locked: bool = False,
+    adapter_manifests: Iterable[Path | str] = (),
+    verified_release: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Check one freshly loaded inventory. Adapters can fill explicitly handled groups."""
     report = inventory.report
     from .locks import tool_identities
@@ -235,6 +273,8 @@ def check_inventory(inventory, required_groups=(), *, selection=None, handled_gr
             artifact = inventory.artifacts.get(alias)
             if artifact and artifact.kind == "policy":
                 check_policy(inventory, artifact)
+            elif artifact and artifact.kind == "dataset":
+                _check_role_and_layer(inventory, alias, artifact)
         record_definition_uses(inventory, inventory.selected_aliases)
     except ResourceLimit as exc:
         _resource_error(inventory, exc)
@@ -248,8 +288,18 @@ def check_inventory(inventory, required_groups=(), *, selection=None, handled_gr
     return report.build()
 
 
-def check_project(path, required_groups=(), permitted_roots=(), lock=None, locked=False, selection=None, limits=None,
-                  *, adapter_manifests=(), verified_release=None):
+def check_project(
+    path: Path | str,
+    required_groups: Iterable[str] = (),
+    permitted_roots: Iterable[Path | str] = (),
+    lock: Path | dict[str, Any] | str | None = None,
+    locked: bool = False,
+    selection: str | None = None,
+    limits: Mapping[str, int] | None = None,
+    *,
+    adapter_manifests: Iterable[Path | str] = (),
+    verified_release: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     inventory = load_project(path, permitted_roots, limits)
     return check_inventory(inventory, required_groups, selection=selection, lock=lock, locked=locked,
                            adapter_manifests=adapter_manifests, verified_release=verified_release)

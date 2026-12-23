@@ -1,0 +1,333 @@
+/** Opens a page of rows, asking for fewer rows or columns when the page would be too large. */
+import type { ReadRequest, ReadResult } from '../../domain/types';
+import { exactEqual } from '../../domain/exact';
+import { apart, columnWords } from './names';
+import { few } from '../../../style-guide/src/data/opening';
+import {
+  cell,
+  frontOf,
+  openingColumns,
+  type End,
+  type Front,
+  type Row,
+  type RowColumn,
+} from './rows';
+
+export type Ask = (request: ReadRequest) => Promise<ReadResult>;
+export type Label = { name: string; label: string; type: string };
+/** What the catalog says about a table before it is opened. */
+export type Table = {
+  known: Label[];
+  /** Whether its reader can be asked for some columns and not others. */
+  structured: boolean;
+  /** Set where a wide table should open with its most telling columns, at the price of one more small question. */
+  telling?: boolean;
+  /** Set where the page asked for only the columns it shows, so none is dropped. */
+  every?: boolean;
+};
+
+class RowsError extends Error {
+  constructor(
+    public code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'RowsError';
+  }
+}
+
+const sizes = [100, 25, 5];
+const least = sizes.at(-1)!;
+/** Above this many columns, only the first few are opened and the rest wait until someone wants them. */
+const many = 60;
+/** The most columns one question may name. */
+const most = 256;
+const pageTooLarge = /^(result_budget|column_budget|browser_budget)$/;
+/** One answer was too large to send, so fewer rows or columns may fit. */
+export const isPageTooLarge = (error: unknown): boolean => pageTooLarge.test(codeOf(error));
+const codeOf = (error: unknown) =>
+  error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
+/** Asking again will not help, because it is the size of the values, or of the file, that stops them. */
+export const isTooLarge = (error: unknown): boolean =>
+  pageTooLarge.test(codeOf(error)) || /^(file_budget|remote_budget)$/.test(codeOf(error));
+/** The reader turned the question down, so it looked at nothing and asking again will not help. */
+export const isRefused = (error: unknown): boolean =>
+  /^(refused|native_scope_refused|disclosure_refused|disclosure_withheld|invalid_filter|invalid_parameters|unknown_column)$/.test(
+    codeOf(error),
+  );
+
+/** A page of rows, and the page size that worked so the next page can ask for the same. */
+export async function readRows(
+  ask: Ask,
+  request: ReadRequest,
+  start = sizes[0]!,
+): Promise<{ result: ReadResult; limit: number }> {
+  for (const limit of sizes.filter((size) => size <= start)) {
+    try {
+      const result = await ask({ ...request, limit });
+      /* Several rows matched where one was expected, and none was sent. That is not the same as no match. */
+      if (result.outcome === 'ambiguous')
+        throw new RowsError(
+          'ambiguous',
+          result.reason ?? 'More than one row came back where one was expected.',
+        );
+      if (result.status === 'ok' && Array.isArray(result.rows)) return { result, limit };
+      throw new RowsError(
+        result.error?.code ?? (result.status === 'refused' ? 'refused' : 'no_rows'),
+        result.error?.message ?? result.reason ?? 'The rows were not returned.',
+      );
+    } catch (error) {
+      /* A search that read all it may would only read the same again for a smaller page. */
+      const spent = codeOf(error) === 'remote_budget' && request.filters !== undefined;
+      if (!isTooLarge(error) || spent || limit === least) throw error;
+    }
+  }
+  throw new RowsError('no_rows', 'The rows were not returned.');
+}
+
+/** Puts a column beside the first one, where it is seen, unless it is already there. */
+export const beside = (names: string[], column: string) =>
+  names.includes(column) ? names : [...names.slice(0, 1), column, ...names.slice(1)];
+
+/**
+ * The columns to open a very wide table with. A few rows say which ones; without them, the first in the file.
+ * The rows come from the whole table, because the few that match a search can't show what tells rows apart.
+ */
+async function tellingColumns(
+  ask: Ask,
+  { filters: _, ...request }: ReadRequest,
+  known: Label[],
+): Promise<string[]> {
+  const names = known.map((column) => column.name);
+  const slow = new Promise<undefined>((done) => setTimeout(done, 4000));
+  const some = await Promise.race([readRows(ask, request, 25).catch(() => undefined), slow]);
+  if (!some?.result.rows.length) return names.slice(0, few);
+  const arrived = new Set(some.result.columns);
+  return openingColumns(
+    some.result.rows,
+    known.filter((column) => arrived.has(column.name)),
+    few,
+  );
+}
+
+/** Tries smaller and smaller groups of columns until the ones that are too large stand alone. */
+async function sortBySize(
+  ask: Ask,
+  request: ReadRequest,
+  columns: string[],
+): Promise<{ fits: string[]; large: string[] }> {
+  const halves = (names: string[]) => {
+    const middle = Math.ceil(names.length / 2);
+    return [names.slice(0, middle), names.slice(middle)].filter((half) => half.length);
+  };
+  const fits = new Set<string>();
+  const large: string[] = [];
+  const queue = halves(columns);
+  /* A table where nearly everything is too large is not worth a hundred questions. */
+  for (let asked = 0; queue.length && asked < 40; asked += 2) {
+    await Promise.all(
+      queue.splice(0, 2).map(async (names) => {
+        try {
+          await readRows(ask, { ...request, columns: names }, least);
+          for (const name of names) fits.add(name);
+        } catch (error) {
+          /* A read that ran out says nothing about the size of any one column. */
+          if (!isTooLarge(error) || codeOf(error) === 'remote_budget') throw error;
+          if (names.length === 1) large.push(names[0]!);
+          else queue.push(...halves(names));
+        }
+      }),
+    );
+  }
+  return { fits: columns.filter((name) => fits.has(name)), large };
+}
+
+export type Opened = {
+  result: ReadResult;
+  limit: number;
+  /** The columns that were asked for. Left out when the reader was asked for all of them. */
+  asked?: string[];
+  /** Columns left out because even a few of their values are too large. */
+  large: string[];
+};
+
+/**
+ * A page of rows from any table. `onto` says what the pages before it asked for. Without it, a very wide
+ * table opens with its first columns, and a column whose values are too large is left out and named.
+ */
+export async function openRows(
+  ask: Ask,
+  request: ReadRequest,
+  { known, structured, telling }: Table,
+  onto?: { asked?: string[]; limit: number; rows: number; order?: ReadResult['rowOrder'] },
+  /** What the page already knows: the columns it opened before, and one that must be among them. */
+  { before, also }: { before?: string[]; also?: string } = {},
+): Promise<Opened> {
+  const askable = structured
+    ? known.filter((column) => column.name && column.name.length <= 128)
+    : [];
+  const names = askable.map((column) => column.name);
+  const first = onto
+    ? onto.asked
+    : (before ??
+      (names.length <= many
+        ? undefined
+        : telling
+          ? await tellingColumns(ask, request, askable)
+          : names.slice(0, few)));
+  const asked = first && also && !onto ? beside(first, also).slice(0, most) : first;
+  const opened = async (wanted: ReadRequest, large: string[]): Promise<Opened> => ({
+    ...(await readRows(ask, wanted, onto?.limit)),
+    ...(wanted.columns ? { asked: wanted.columns } : {}),
+    large,
+  });
+  try {
+    return await opened(asked ? { ...request, columns: asked } : request, []);
+  } catch (error) {
+    /* The catalog listed a column that the file does not have. The file itself decides. */
+    if (asked && !onto && codeOf(error) === 'unknown_column') return opened(request, []);
+    const columns = asked ?? names.slice(0, many);
+    if (!pageTooLarge.test(codeOf(error)) || !columns.length) throw error;
+    /* A cursor belongs to the exact columns it was made for, so these questions count from the first row. */
+    const { cursor: _, ...rest } = request;
+    const from = { ...rest, ...(onto ? { offset: onto.rows } : {}) };
+    const sorted = await sortBySize(ask, from, columns);
+    for (let left = sorted.fits; left.length; left = left.slice(0, Math.floor(left.length / 2)))
+      try {
+        const fewer = await opened({ ...from, columns: left }, sorted.large);
+        /* Some readers keep one order for whole rows and another for chosen columns. Going on would repeat and miss rows. */
+        if (onto && fewer.result.rowOrder !== onto.order) throw error;
+        return fewer;
+      } catch (again) {
+        if (again === error || !isTooLarge(again)) throw again;
+      }
+    throw error;
+  }
+}
+
+/**
+ * The first `rows` rows again, with these columns. Every value of a row comes from one answer. Not every reader
+ * promises the same order twice, so columns from two answers are never put together by position.
+ */
+export async function reopenRows(
+  ask: Ask,
+  request: ReadRequest,
+  columns: string[],
+  rows: number,
+): Promise<{ rows: ReadResult['rows']; limit: number }> {
+  const found: ReadResult['rows'] = [];
+  let size = sizes[0]!;
+  while (found.length < rows) {
+    const { result, limit } = await readRows(
+      ask,
+      { ...request, columns, offset: found.length },
+      size,
+    );
+    if (!result.rows.length)
+      throw new RowsError('no_rows', 'The table ended before the rows already open.');
+    found.push(...result.rows);
+    size = limit;
+  }
+  return { rows: found.slice(0, rows), limit: size };
+}
+
+/**
+ * One open row with all its columns, and only if it is the row on screen. It comes from one answer, unless the
+ * reader keeps chosen columns in a stated order of their own and there are more than one question may name. Then
+ * each answer has to hold every value on screen.
+ */
+export async function readWhole(
+  ask: Ask,
+  request: ReadRequest,
+  row: Row,
+  {
+    offset,
+    seen,
+    missing,
+    all,
+    order,
+  }: {
+    offset: number;
+    seen: string[];
+    missing: string[];
+    all: boolean;
+    order?: ReadResult['rowOrder'];
+  },
+): Promise<Row> {
+  const one = async (columns?: string[]) => {
+    const result = await ask({ ...request, ...(columns ? { columns } : {}), offset, limit: 1 });
+    const whole = result.rows?.[0];
+    if (result.status !== 'ok' || !whole)
+      throw new RowsError('no_rows', result.error?.message ?? 'The row was not returned.');
+    return { result, whole };
+  };
+  const same = (whole: Row) => seen.every((name) => exactEqual(cell(whole, name), cell(row, name)));
+  if (all) {
+    const { result, whole } = await one();
+    if (same(whole)) return whole;
+    /* A reader that says it answered in another order is asked again the way the table was. */
+    if (!order || result.rowOrder === order)
+      throw new RowsError('row_moved', 'The source answered with a different row.');
+  }
+  const room = most - seen.length;
+  if (missing.length > room && (!all || room < 1))
+    throw new RowsError('column_budget', 'The row has more columns than one answer can hold.');
+  const found: Row = Object.create(null);
+  for (let at = 0; at === 0 || at < missing.length; at += room) {
+    const { whole } = await one([...seen, ...missing.slice(at, at + room)]);
+    if (!same(whole)) throw new RowsError('row_moved', 'The source answered with a different row.');
+    Object.assign(found, whole);
+  }
+  return found;
+}
+
+/** The columns a page of rows really has, with the catalog's names where it lists them. */
+export function columnsIn(result: ReadResult, known: Label[]): RowColumn[] {
+  const said = new Map(known.map((column) => [column.name, column]));
+  return apart(
+    result.columns.map((name) => {
+      const column = said.get(name);
+      return { name, label: column?.label ?? columnWords(name), type: column?.type ?? '' };
+    }),
+  );
+}
+
+/** Whether a page of rows is the last one. Only a reader that says so can make a table whole. */
+export function endOf(result: ReadResult, before = 0): End {
+  const seen = before + result.rows.length;
+  if (result.nextCursor || result.hasMore === true || result.continuation === 'more') return 'more';
+  if (result.total !== undefined && result.total > seen) return 'more';
+  if (result.continuation === 'unknown') return 'unknown';
+  return result.continuation === 'complete' ||
+    result.hasMore === false ||
+    result.total !== undefined
+    ? 'whole'
+    : 'unknown';
+}
+
+/** The words for columns that were left out, or nothing when none were. */
+export function largeWords(labels: string[]): string | undefined {
+  if (!labels.length) return undefined;
+  const named = labels.slice(0, 3).map((label) => `“${label}”`);
+  const rest = labels.length - named.length;
+  const all = rest ? [...named, `${rest} more`] : named;
+  const said = all.length > 1 ? `${all.slice(0, -1).join(', ')} and ${all.at(-1)}` : all[0];
+  return labels.length === 1
+    ? `${said} is left out because its values are too large to show here.`
+    : `${said} are left out because their values are too large to show here.`;
+}
+
+export async function readFront(ask: Ask, request: ReadRequest, table: Table): Promise<Front> {
+  const { result, large } = await openRows(ask, request, table);
+  const labels = new Map(table.known.map((column) => [column.name, column.label]));
+  return {
+    ...frontOf(
+      result.rows,
+      columnsIn(result, table.known),
+      endOf(result),
+      result.total,
+      table.every,
+    ),
+    ...(large.length ? { large: large.map((name) => labels.get(name) ?? name) } : {}),
+  };
+}

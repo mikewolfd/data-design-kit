@@ -1,0 +1,18 @@
+---
+/* Shared things, longest first. Each opens to the datasets that carry it. */
+import { find } from '../data/catalogs';
+import { links, sharedThings } from '../data/screens';
+import { count } from '../data/words';
+interface Props { show: number }
+const things = sharedThings().slice(0, Astro.props.show);
+const most = things[0]?.datasets.length ?? 1;
+const upper = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+---
+<ul class="things">
+  {things.map((thing) => (
+    <li><details>
+      <summary class="thing"><span class="thing-name"><b>{upper(thing.name)}</b>{thing.whose && <small>{thing.whose}</small>}</span><i aria-hidden="true" style={`--w:${(thing.datasets.length / most) * 100}%`}></i><span>{count(thing.datasets.length, 'dataset')}</span></summary>
+      <ul class="web-list">{thing.datasets.map(find).sort((a, b) => a.title.localeCompare(b.title)).map((item) => <li>{links[item.id] ? <a href={links[item.id]}>{item.title}</a> : item.title}<span class="quiet small">, from {item.publisher}</span></li>)}</ul>
+    </details></li>
+  ))}
+</ul>
