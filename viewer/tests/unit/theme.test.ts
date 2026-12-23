@@ -3,14 +3,15 @@ import { test } from 'node:test';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parseViewerTheme } from '../../src/lib/theme';
+import { hasLogo, parseViewerTheme } from '../../src/lib/theme';
 import { loadViewerTheme } from '../../src/server/theme';
 
 test('a theme needs no catalog, and each part can be set by itself', () => {
   const defaults = parseViewerTheme();
-  assert.deepEqual([defaults.brand.name, defaults.brand.mark], ['Data catalog', 'ddk']);
+  assert.deepEqual([defaults.brand.name, defaults.brand.mark], ['DDK Data Warehouse', 'ddk']);
   const custom = parseViewerTheme({ brand: { name: 'River records', mark: 'rr' } });
   assert.deepEqual([custom.brand.tagline, custom.palette], ['Data Design Kit', defaults.palette]);
+  assert.deepEqual([hasLogo(defaults), hasLogo(custom)], [true, false]);
   custom.brand.mark = 'changed';
   assert.equal(parseViewerTheme().brand.mark, 'ddk');
 });
@@ -45,7 +46,7 @@ test('operator theme reads only a bounded local JSON file and refuses malformed 
   const directory = await mkdtemp(join(tmpdir(), 'ddk-viewer-theme-'));
   const path = join(directory, 'theme.json');
   try {
-    assert.equal((await loadViewerTheme()).brand.name, 'Data catalog');
+    assert.equal((await loadViewerTheme()).brand.name, 'DDK Data Warehouse');
     await assert.rejects(loadViewerTheme('theme.json'), /absolute file path/);
     await writeFile(path, JSON.stringify({ brand: { name: 'Test catalog' } }));
     assert.equal((await loadViewerTheme(path)).brand.name, 'Test catalog');

@@ -21,6 +21,7 @@ import { datasetPage } from '../../server/page';
 import type { CatalogServicePort } from '../../server/ports';
 import { compactById, loadAtlas } from '../../server/screens';
 import { boundedText, fail } from '../../server/shared';
+import { configuredViewerTheme } from '../../server/theme';
 
 /** Few enough to read in a chat, whatever the table holds. */
 const rowsOnPage = 20;
@@ -154,7 +155,10 @@ export const GET: APIRoute = ({ url, locals }) =>
     const atlas = await loadAtlas(locals);
     if (atlas.unlisted)
       fail('catalog_unavailable', 'The list of catalogs did not open. Nothing was searched.', 503);
-    if (!query) return plain(startText(url.origin, atlas.catalogs, atlas.silent));
+    if (!query) {
+      const { brand } = await configuredViewerTheme(locals);
+      return plain(startText(url.origin, brand.name, atlas.catalogs, atlas.silent));
+    }
     boundedText(query, 'q');
     const entries = [...atlas.entries.values()].filter(
       (entry) => !catalog || entry.id.startsWith(`${catalog}/`),

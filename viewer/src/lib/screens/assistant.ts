@@ -33,10 +33,10 @@ const honest = [
 ];
 
 /** The prompt for the whole site. */
-export function sitePrompt(origin: string): Prompt {
+export function sitePrompt(origin: string, name: string): Prompt {
   return {
     text: [
-      `Help me explore the public data at ${origin}. It brings datasets from several publishers together in one place.`,
+      `Help me explore the public data in ${name}, at ${origin}. It brings datasets from several publishers together in one place.`,
       `Use the first of these that works for you:\n1. If you have tools from ${origin}/api/mcp, start with catalog_browse. Whole catalogs are long, so pass a catalogId and one word as the query.\n2. If you can open web pages, open ${textHref(origin)}. It is plain text, and its links lead to every dataset and its first rows.\n3. If you can do neither, tell me that first.`,
       `How to answer:\n${list(honest)}`,
       'If I have not asked anything below, tell me in plain words what data is here and suggest three questions it could answer.',
@@ -111,11 +111,12 @@ const missing = (silent: { title: string }[]) =>
 /** Where an assistant starts. */
 export function startText(
   origin: string,
+  name: string,
   catalogs: CompactCatalog[],
   silent: { title: string }[],
 ): string {
   return [
-    `Public data at ${origin}, as plain text`,
+    `${name}: the public data at ${origin}, as plain text`,
     'Each catalog below comes from one publisher. Open one to list its datasets, then open a dataset for its columns, warnings and first rows.',
     `Catalogs:\n${catalogs
       .map(

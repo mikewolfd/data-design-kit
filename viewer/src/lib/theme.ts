@@ -1,3 +1,4 @@
+import { product } from '../../style-guide/src/data/brand';
 import { palettes } from '../../style-guide/src/data/palettes';
 
 /** Presentation only. Catalog facts and adapter capabilities never come from a theme. */
@@ -8,7 +9,7 @@ export type ViewerTheme = {
 };
 
 const defaults: ViewerTheme = {
-  brand: { name: 'Data catalog', mark: 'ddk', tagline: 'Data Design Kit' },
+  brand: { name: product.name, mark: 'ddk', tagline: 'Data Design Kit' },
   palette: palettes[0].id,
 };
 
@@ -53,6 +54,9 @@ export function parseViewerTheme(input: unknown = {}): ViewerTheme {
   }
   return theme;
 }
+
+/** The octopus belongs to the product, so a site that uses its own name goes without it. */
+export const hasLogo = (theme: ViewerTheme) => theme.brand.name === product.name;
 
 export const paletteOf = (theme: ViewerTheme) =>
   palettes.find((item) => item.id === theme.palette) ?? palettes[0];

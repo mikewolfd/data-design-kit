@@ -770,13 +770,6 @@
   margin-block: 8px;
   overflow-wrap: anywhere;
 }
-@media (max-width: 480px) {
-  .top {
-    flex-wrap: wrap;
-    row-gap: 0;
-    padding-block: 8px;
-  }
-}
 @media (max-width: 360px) {
   .top nav button {
     font-size: 0.9375rem;

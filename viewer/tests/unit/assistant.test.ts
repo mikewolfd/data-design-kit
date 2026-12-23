@@ -28,7 +28,9 @@ const open = async (query: string) => {
 const observations = '?catalog=watershed&dataset=observations';
 
 test('an assistant can go from the first address to the rows by following links', async () => {
-  const start = /open (\S+)\. It is plain text/.exec(sitePrompt(site).text)?.[1];
+  const start = /open (\S+)\. It is plain text/.exec(
+    sitePrompt(site, 'Sample Warehouse').text,
+  )?.[1];
   assert.equal(start, `${site}/api/ai`);
   const first = await open('');
   assert.match(first.type ?? '', /^text\/plain/);

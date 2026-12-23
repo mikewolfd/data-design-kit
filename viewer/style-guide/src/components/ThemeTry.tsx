@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { Vote } from '../data/types';
+import { product } from '../data/brand';
 import { contrast, planeTheme, themeStyle } from '../data/theme';
 import { useEarly } from './useEarly';
 import { VoteChart } from './VoteChart';
@@ -31,9 +32,9 @@ export function ThemeTry({ votes }: { votes: Vote[] }) {
         <p role="status" className="read"><b>{answer.ok ? 'This color works.' : 'This color is refused.'}</b> {answer.ok ? `Text on it is ${contrast(answer.theme.plane, answer.theme.ink).toFixed(1)} to 1 in contrast, and quiet text ${contrast(answer.theme.plane, answer.theme.quiet).toFixed(1)} to 1.` : `${answer.reason} The last color that worked stays.`}</p>
       </div>
       <div style={{ ...(theme ? themeStyle(theme) : {}) } as CSSProperties}>
-        <p className="brand" style={{ overflow: 'hidden', textOverflow: 'ellipsis', display: 'block', color: 'var(--mark)' }}>{name || 'Data Design Kit'}</p>
+        <p className="brand" style={{ overflow: 'hidden', textOverflow: 'ellipsis', display: 'block', color: 'var(--mark)' }}>{name || product.name}</p>
         <VoteChart votes={votes} at={at} onPick={setAt} tall="200px">Shown in {theme?.plane}</VoteChart>
-        <p style={{ background: 'var(--plane)', color: 'var(--on-plane)', padding: 18, marginTop: 16 }}><b>Roll-call votes</b><span className="small" style={{ display: 'block', color: 'var(--on-plane-quiet)' }}>published by {name || 'Data Design Kit'}</span></p>
+        <p style={{ background: 'var(--plane)', color: 'var(--on-plane)', padding: 18, marginTop: 16 }}><b>Roll-call votes</b><span className="small" style={{ display: 'block', color: 'var(--on-plane-quiet)' }}>published by {name || product.name}</span></p>
       </div>
     </div>
   );
