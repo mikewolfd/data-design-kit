@@ -487,7 +487,8 @@ class Assembly:
             "contractId": artifact.identity, "version": artifact.version,
             "object": artifact.selection, "source": owner_record(artifact.document),
         }}
-        for output, source, key in (("role", artifact.registration, "role"), ("origin", artifact.registration, "origin"),
+        for output, source, key in (("role", artifact.registration, "role"), ("layer", artifact.registration, "layer"),
+                                    ("origin", artifact.registration, "origin"),
                                     ("model", artifact.registration, "model"),
                                     ("title", selected, "businessName"), ("rowMeaning", selected, "dataGranularityDescription")):
             if source.get(key):

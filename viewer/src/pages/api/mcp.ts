@@ -7,6 +7,7 @@ import { SUPPORTED_PARAMETER_TYPES } from '../../domain/row-actions';
 import { datasetBriefSummary, excerptText, extractLookupKeys, extractReadPresets } from '../../domain/read-presets';
 import { publisherMetadata } from '../../features/publisher-metadata';
 import { datasetLayer } from '../../lib/dataset-layer';
+import { madeBy } from '../../../style-guide/src/data/made';
 import { buildCatalogProductIndex, isWithheldDataset } from '../../lib/dataset-products';
 import { buildCatalogSeriesIndex } from '../../lib/dataset-series';
 import { createNoEvalJsonSchemaValidator } from '../../lib/json-schema';
@@ -925,7 +926,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           } else if (queryFilter) {
             selectedDatasets = visibleDatasets.filter((d) => {
               const intro = datasetBriefSummary(snapshot, d);
-              const dsLayer = datasetLayer(snapshot, d);
+              const dsLayer = datasetLayer(d);
               const dsProducts = productIndex.productBadgesForDataset(d.id);
               const dsSeries = seriesIndex.seriesRefFor(d);
               const haystack = [
@@ -989,15 +990,17 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
                 }))
               : undefined;
             const citation = singleDataset ? pubMeta?.citation : undefined;
-            const layer = datasetLayer(snapshot, d);
+            const made = madeBy(d);
             const products = productIndex.productBadgesForDataset(d.id);
             const series = seriesIndex.seriesRefFor(d);
             return {
               id: d.id,
               alias: d.alias,
               ...(d.title && d.title !== d.alias ? { title: d.title } : {}),
-              layer,
-              ...(d.role ? { role: d.role } : {}),
+              layer: datasetLayer(d) ?? 'not stated',
+              role: d.role || 'not stated',
+              origin: d.origin || 'not stated',
+              whoMadeTheValues: made.also ? `${made.says}. ${made.also}` : made.says,
               ...(products.length > 0 ? { products } : {}),
               ...(series ? { series } : {}),
               ...(description ? { description } : {}),

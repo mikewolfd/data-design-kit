@@ -184,7 +184,7 @@ def test_ontology_parity_disclosed_paths_layers_imports_and_viewer_links():
     assert by_cat["alpha"]["layer"] == "source"
     assert by_cat["alpha"]["datasetTitle"] == "Source docs"
     assert by_cat["alpha"]["resolved"] is True
-    assert by_cat["beta"]["layer"] == "answers"
+    assert "layer" not in by_cat["beta"]  # its role is `application`, but nobody stated a layer
     assert by_cat["urn:test:catalog:missing"]["resolved"] is False
     assert "datasetId" not in by_cat["urn:test:catalog:missing"]
 

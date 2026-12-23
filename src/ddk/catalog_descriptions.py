@@ -25,6 +25,48 @@ PUBLIC_CONTEXT_ITEM = {"question", "answer", "constraint", "tags"}
 # Who asserts a dataset's content (DDK-CATALOG-003). Older projects may still declare `derived`.
 ORIGINS = ("publisher", "third_party", "rule", "human", "model")
 MODEL_FIELDS = ("id", "version", "configurationSha256", "review")
+# How finished a dataset is (DDK-CATALOG-003), from a retained original to an answer.
+LAYERS = ("original", "source", "extracted", "linked", "answers")
+NOT_STATED = "not stated"
+# The sentences the viewer shows people, so an assistant repeats the same claim. The viewer owns the wording
+# (viewer/style-guide/src/data/made.ts); a test keeps the two equal.
+WHO_MADE = {
+    "publisher": "The original source’s own values",
+    "third_party": "Values from another organization, not the original source",
+    "rule": "Worked out from other data by fixed rules",
+    "human": "Written or reviewed by a person",
+    "model": "Some or all values come from a computer model, not the original source",
+    "derived": "Worked out from other data. How isn’t stated",
+}
+WHO_MADE_UNSTATED = "The publisher hasn’t said who made these values"
+EVIDENCE_PURPOSE = "This shows how other data was collected or matched"
+
+
+def stated_layers(dataset: dict[str, Any]) -> list[tuple[str, str]]:
+    """Every place that states a dataset's layer, as (place, layer): the field, then the folder, then `layer:` tags."""
+    found = [("field `layer`", dataset["layer"])] if dataset.get("layer") in LAYERS else []
+    folder, slash, _ = dataset["alias"].partition("/")
+    if slash and folder in LAYERS:
+        found.append((f"folder `{folder}/`", folder))
+    contract = dataset.get("contract")
+    for tag in (*(dataset.get("tags") or ()), *((contract.get("tags") or ()) if isinstance(contract, dict) else ())):
+        if isinstance(tag, str) and tag.startswith("layer:") and tag.removeprefix("layer:") in LAYERS:
+            found.append((f"tag `{tag}`", tag.removeprefix("layer:")))
+    return found
+
+
+def dataset_layer(dataset: dict[str, Any]) -> str | None:
+    """The stated layer, or None. A layer is never inferred from a role, a recipe or a word in a name."""
+    return next((layer for _, layer in stated_layers(dataset)), None)
+
+
+def who_made(dataset: dict[str, Any]) -> str:
+    """One sentence on who made the values, plus one more when the dataset is about other data."""
+    origin = dataset.get("origin")
+    says = WHO_MADE.get(origin) or (
+        f"The publisher describes who made these values with a word this site doesn’t know: “{origin}”"
+        if origin else WHO_MADE_UNSTATED)
+    return f"{says}. {EVIDENCE_PURPOSE}" if dataset.get("role") == "evidence" else says
 
 
 def origin_gap(
