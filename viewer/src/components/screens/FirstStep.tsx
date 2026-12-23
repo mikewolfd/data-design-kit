@@ -17,7 +17,7 @@ export function FirstStep({ rows, besides }: { rows: Step; besides: Step }) {
       <a className="main" href={main.href}>
         {main.says}
       </a>
-      {none === 'failed' && (
+      {(none === 'failed' || none === 'unknown') && (
         <a className="link" href={rows.href}>
           Try the rows
         </a>

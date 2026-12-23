@@ -54,7 +54,13 @@ export function RowsFront({
   }, [turn]);
 
   /* The page's main button leads to the rows only while there may be some to see. */
-  const none = failed ? 'failed' : front && !front.rows.length ? 'empty' : undefined;
+  const none = failed
+    ? 'failed'
+    : !front || front.rows.length
+      ? undefined
+      : front.end === 'whole'
+        ? 'empty'
+        : 'unknown';
   useEffect(() => {
     if (from) return;
     if (none) document.documentElement.dataset.rows = none;

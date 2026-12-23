@@ -604,6 +604,41 @@ test('no match, not finished and not possible are three different answers', asyn
   }
 });
 
+test('the keyboard keeps its place while a value is looked up', async ({ page }) => {
+  let reply: Record<string, unknown> = {};
+  let answer = () => {};
+  let held = Promise.resolve();
+  await page.route('**/api/read', async (route) => {
+    if (route.request().postDataJSON().filters) await held;
+    await route.fallback();
+  });
+  await answers(page, (body) =>
+    body.filters ? reply : { continuation: 'more', hasMore: true, nextCursor: 'next' },
+  );
+  for (const [next, says] of [
+    [{ continuation: 'complete' }, 'Where State is exactly'],
+    [
+      { status: 'refused', reason: 'No.', rows: [], returned: 0 },
+      'This catalog can’t look that up',
+    ],
+    [{ rows: [], returned: 0, continuation: 'unknown' }, 'We couldn’t finish looking'],
+  ] as const) {
+    reply = next;
+    held = new Promise<void>((done) => (answer = done));
+    await page.goto(`/table?${observations}`);
+    const find = page.getByRole('form', { name: 'Look up one value' });
+    await find.getByRole('combobox', { name: 'Find rows where' }).selectOption({ label: 'State' });
+    const button = find.getByRole('button', { name: 'Find these rows' });
+    await button.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByText('Looking through the table')).toBeVisible();
+    await expect(button).toBeFocused();
+    answer();
+    await expect(page.getByText(says).first()).toBeVisible();
+    await expect(button).toBeFocused();
+  }
+});
+
 test('a copied lookup link asks exactly what the form asked', async ({ page }) => {
   const asked: Record<string, any>[] = [];
   /* The catalog calls the state text, but these rows hold yes and no. */
@@ -817,6 +852,24 @@ test('without rows, nothing on the page asks for a bar or leads to the rows firs
   await expect(actions.getByRole('link', { name: 'Try the rows' })).toBeVisible();
   await expect(actions.getByRole('link', { name: /^See all \d+ columns$/ })).toBeVisible();
   await expect(actions.getByRole('link', { name: 'Browse the rows' })).toHaveCount(0);
+});
+
+test('a read that stopped early without rows still offers to try them', async ({ page }) => {
+  let continuation = 'unknown';
+  await answers(page, () => ({ rows: [], returned: 0, continuation }));
+  await page.route('**/dataset?**', async (route) => {
+    const response = await route.fetch();
+    const body = (await response.text()).replace(/&quot;front&quot;:\[0,/, '&quot;gone&quot;:[0,');
+    await route.fulfill({ response, body });
+  });
+  const again = page.locator('.front-side .actions').getByRole('link', { name: 'Try the rows' });
+  await page.goto(`/dataset?${observations}`);
+  await expect(page.getByText('the source did not say whether there are any')).toBeVisible();
+  await expect(again).toBeVisible();
+  continuation = 'complete';
+  await page.goto(`/dataset?${observations}`);
+  await expect(page.getByText('This table opened and has no rows in it')).toBeVisible();
+  await expect(again).toHaveCount(0);
 });
 
 test('what the publisher wrote sits below the answer, with its author and date', async ({

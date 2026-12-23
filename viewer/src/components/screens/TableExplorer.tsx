@@ -300,8 +300,10 @@ export function TableExplorer({
     askable.find((column) => sampleOf(column.name, samples) !== '')?.name ??
     askable[0]?.name;
   const looking = look ?? (usual ? { column: usual, text: sampleOf(usual, samples) } : undefined);
+  /* Its key keeps it the same form while the rows come and go, so the keyboard keeps its place. */
   const finder = looking && askable.length > 0 && (
     <FindValue
+      key="find"
       columns={askable}
       rows={samples}
       look={looking}
@@ -672,8 +674,9 @@ export function TableExplorer({
           <button
             type="button"
             className="link strong"
-            disabled={busy}
+            aria-disabled={busy}
             onClick={() => {
+              if (busy) return;
               setShown(shown + page);
               void load(whole?.read ?? read, loaded);
             }}

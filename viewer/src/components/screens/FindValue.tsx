@@ -35,6 +35,7 @@ export function FindValue({
       aria-label="Look up one value"
       onSubmit={(event) => {
         event.preventDefault();
+        if (busy) return;
         const typed = typedValue(kind, look.text);
         if ('wrong' in typed) setWrong(typed.wrong);
         else onFind({ ...look, kind }, typed.value);
@@ -82,7 +83,7 @@ export function FindValue({
           />
         )}
       </label>
-      <button type="submit" className="link strong" disabled={busy}>
+      <button type="submit" className="link strong" aria-disabled={busy}>
         Find these rows
       </button>
       <p id="find-value-wrong" role="alert">

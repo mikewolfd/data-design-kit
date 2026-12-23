@@ -37,7 +37,7 @@ const sources = screenHref('sources', place);
 const file = view.downloads.length === 1 ? view.downloads[0] : undefined;
 /* Where to go first when there are no rows to open. */
 const besides = columns.length ? { href: '#columns', says: `See ${columns.length === 1 ? 'the column' : `all ${columns.length} columns`}` } : view.original ? { href: view.original, says: 'Open it at the publisher' } : undefined;
-const none = front && !front.rows.length;
+const none = front?.end === 'whole' && !front.rows.length;
 const main = view.read && !none ? { href: table, says: 'Browse the rows' } : besides;
 const judged = [
   { title: 'What it covers', lines: view.covers },

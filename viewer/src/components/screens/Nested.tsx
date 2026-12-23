@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { exactObjectEntries, exactObjectField } from '../../domain/exact';
 import type { ExactObject } from '../../domain/types';
-import { columnWords } from '../../lib/screens/names';
+import { apart, columnWords } from '../../lib/screens/names';
 import { blankWords, bytesIn, cellText, isGroup, shownText } from '../../lib/screens/rows';
 
 /** Lists show a few before someone asks for the rest, then a page at a time so a huge one can't stall the browser. */
@@ -30,6 +30,15 @@ function Plain({ value }: { value: unknown }) {
   );
 }
 
+/** Names that read the same in words keep the form they are stored in, so each can be told from the others. */
+const labelled = (names: string[]) =>
+  new Map(
+    apart(names.map((name) => ({ name, label: columnWords(name) }))).map((part) => [
+      part.name,
+      part.label,
+    ]),
+  );
+
 /** The names a list of like groups shares, or none when a small table could not hold them. */
 function shared(list: unknown[]): string[] {
   if (!list.length || !list.every(isObject)) return [];
@@ -46,6 +55,7 @@ function List({ list, depth }: { list: unknown[]; depth: number }) {
   const [room, setRoom] = useState(few);
   const shown = list.slice(0, room);
   const names = shared(list);
+  const labels = labelled(names);
   const total = list.length.toLocaleString('en-US');
   return (
     <>
@@ -55,7 +65,7 @@ function List({ list, depth }: { list: unknown[]; depth: number }) {
             <tr>
               {names.map((name) => (
                 <th key={name} scope="col">
-                  {columnWords(name)}
+                  {labels.get(name)}
                 </th>
               ))}
             </tr>
@@ -101,13 +111,14 @@ function List({ list, depth }: { list: unknown[]; depth: number }) {
 
 function Group({ value, depth }: { value: ExactObject; depth: number }) {
   const parts = exactObjectEntries(value);
+  const labels = labelled(parts.map(([name]) => name));
   const [all, setAll] = useState(parts.length <= 30);
   return (
     <>
       <dl className="nested-group">
         {(all ? parts : parts.slice(0, 20)).map(([name, item]) => (
           <div key={name}>
-            <dt>{columnWords(name)}</dt>
+            <dt>{labels.get(name)}</dt>
             <dd>
               <Nested value={item} depth={depth + 1} />
             </dd>
