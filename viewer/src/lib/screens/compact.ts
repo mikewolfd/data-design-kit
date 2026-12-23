@@ -286,3 +286,33 @@ export function sharedThings(atlas: Atlas): Thing[] {
     }))
     .sort((a, b) => b.datasets.length - a.datasets.length || a.name.localeCompare(b.name));
 }
+
+/** Names that mean something only inside a catalog, such as “recipient state code” or “source identifier”. */
+const inside =
+  /\b(codes?|identifiers?|ids?|keys?|numbers?|names?|values?|uuid|sources?|records?)\b/i;
+
+/** Two everyday things that some dataset mentions together, for a question a newcomer can read. */
+export function plainPair(things: Thing[]): [Thing, Thing] | undefined {
+  const plain = things.filter(({ name }) => !inside.test(name));
+  for (const [at, one] of plain.entries())
+    for (const other of plain.slice(at + 1))
+      if (one.name !== other.name && one.datasets.some((id) => other.datasets.includes(id)))
+        return [one, other];
+  return undefined;
+}
+
+/** Datasets to open the site with, best first. One that points to other lists holds events or records. One that is only pointed at is often a list of codes. */
+export function openers(atlas: Atlas): Entry[] {
+  const uses = new Map<string, Set<string>>();
+  for (const { from, to } of atlas.joins) uses.set(from, (uses.get(from) ?? new Set()).add(to));
+  const pointsTo = ({ id }: Entry) => uses.get(id)?.size ?? 0;
+  return [...atlas.entries.values()]
+    .filter((entry) => entry.rows)
+    .sort(
+      (a, b) =>
+        Number(a.kept) - Number(b.kept) ||
+        pointsTo(b) - pointsTo(a) ||
+        b.joins - a.joins ||
+        a.title.localeCompare(b.title),
+    );
+}

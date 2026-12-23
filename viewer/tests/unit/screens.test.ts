@@ -5,6 +5,8 @@ import type { ReadResult } from '../../src/domain/types';
 import {
   atlasOf,
   fromElsewhere,
+  openers,
+  plainPair,
   sharedThings,
   type CompactCatalog,
   type Entry,
@@ -21,6 +23,7 @@ import {
   filtersOf,
   frontOf,
   pictureOf,
+  pictureWorth,
   valueText,
   type Row,
   type RowColumn,
@@ -361,4 +364,49 @@ test('the site serves the same fonts the style guide was drawn with', () => {
         readFileSync(new URL(`../../style-guide/public/fonts/${name}`, import.meta.url)),
       ),
     );
+});
+
+test('the home page opens on records with amounts, not on a list of codes', () => {
+  const link = (from: string, to: string) => ({
+    from: `one/${from}`,
+    to: `one/${to}`,
+    fromColumns: ['id'],
+    toColumns: ['id'],
+    thing: 'state',
+  });
+  const atlas = atlasOf([
+    catalog('one', ['states', 'grants', 'awards', 'agencies'], {
+      entries: ['states', 'grants', 'awards', 'agencies'].map((name) => ({
+        ...entry(`one/${name}`),
+        rows: true,
+      })),
+      joins: [link('grants', 'states'), link('awards', 'states'), link('awards', 'agencies')],
+    }),
+  ]);
+  assert.deepEqual(
+    openers(atlas)
+      .slice(0, 2)
+      .map(({ id }) => id),
+    ['one/awards', 'one/grants'],
+  );
+  const yesNo = pictureOf(
+    many((at) => ({ name: `State ${at}`, is_territory: at % 5 ? 'No' : 'Yes' })),
+    ['name', 'is_territory'].map(column),
+  );
+  const amounts = pictureOf(
+    many((at) => ({ name: `Lake ${at}`, area: number((at * 7) % 20) })),
+    ['name', 'area'].map(column),
+  );
+  assert.equal(pictureWorth(yesNo), 0);
+  assert.ok(pictureWorth(amounts) > pictureWorth(yesNo));
+});
+
+test('the question on the home page uses things a newcomer knows, or is left out', () => {
+  const thing = (name: string, ...datasets: string[]) => ({ name, whose: '', hub: name, datasets });
+  const inHouse = [thing('recipient state code', 'a', 'b'), thing('source identifier', 'a', 'b')];
+  assert.equal(plainPair(inHouse), undefined);
+  assert.deepEqual(
+    plainPair([...inHouse, thing('bill', 'a'), thing('committee', 'a')])?.map(({ name }) => name),
+    ['bill', 'committee'],
+  );
 });

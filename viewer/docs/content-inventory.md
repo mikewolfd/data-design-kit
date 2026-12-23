@@ -1215,6 +1215,32 @@ Used by: every page.
 | Recorded outcome: … | Keep |
 | Intended source | Keep |
 
+### `src/lib/screens/rows.ts`
+
+Used by: every page.
+
+| Text | Verdict |
+| --- | --- |
+| line break | Keep |
+| carriage return | Keep |
+| no-break space | Keep |
+| invisible character U+… | Keep |
+| Only … | Keep |
+| and more, … characters in all | Keep |
+| Not in this row | Keep |
+| No value | Keep |
+| Empty text | Keep |
+| Empty list | Keep |
+| … days from 1970 | Keep |
+| Not a number | Keep |
+| Infinity | Keep |
+| Yes | Keep |
+| No | Keep |
+| Group of values | Keep |
+|   title | Keep |
+| Before … | Keep |
+| After … | Keep |
+
 ### `src/components/screens/Map.astro`
 
 Used by: index, dataset.
@@ -1258,32 +1284,6 @@ Used by: every page.
 | Text | Verdict |
 | --- | --- |
 | … name | Keep |
-
-### `src/lib/screens/rows.ts`
-
-Used by: every page.
-
-| Text | Verdict |
-| --- | --- |
-| line break | Keep |
-| carriage return | Keep |
-| no-break space | Keep |
-| invisible character U+… | Keep |
-| Only … | Keep |
-| and more, … characters in all | Keep |
-| Not in this row | Keep |
-| No value | Keep |
-| Empty text | Keep |
-| Empty list | Keep |
-| … days from 1970 | Keep |
-| Not a number | Keep |
-| Infinity | Keep |
-| Yes | Keep |
-| No | Keep |
-| Group of values | Keep |
-|   title | Keep |
-| Before … | Keep |
-| After … | Keep |
 
 ### `src/lib/screens/codes.ts`
 

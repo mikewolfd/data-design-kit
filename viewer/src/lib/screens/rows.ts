@@ -400,6 +400,13 @@ export function pictureOf(rows: Row[], columns: RowColumn[]): Picture {
   return column ? { kind: 'kinds', column, tallies: tally(rows, column.name) } : { kind: 'rows' };
 }
 
+/** How well a picture opens the site. Amounts say most. A count of two kinds, such as yes and no, says next to nothing. */
+export function pictureWorth(picture: Picture): number {
+  if (picture.kind === 'time') return 3;
+  if (picture.kind === 'ranked') return 2;
+  return picture.kind === 'kinds' && picture.tallies.length > 2 ? 1 : 0;
+}
+
 /** A few columns worth showing first: a name, a date, an amount and a kind, then whatever comes next. */
 export function firstColumns(rows: Row[], columns: RowColumn[], room = 6): string[] {
   const filled = columns.filter(
