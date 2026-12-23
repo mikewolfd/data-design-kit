@@ -944,6 +944,8 @@ def interpret_output_schema(
         elif match := re.fullmatch(r"timestamp<(second|millisecond|microsecond|nanosecond),([^<>]+)>", spelling):
             units = {"second": "s", "millisecond": "ms", "microsecond": "us", "nanosecond": "ns"}
             matches = pa.types.is_timestamp(actual) and actual.unit == units[match[1]] and actual.tz == match[2]
+        elif match := re.fullmatch(r"decimal\((\d+),(\d+)\)", text):
+            matches = pa.types.is_decimal(actual) and (actual.precision, actual.scale) == (int(match[1]), int(match[2]))
         elif text == "timestamp":
             note("unknown", "Timestamp interpretation requires explicit native unit and timezone semantics.")
             return

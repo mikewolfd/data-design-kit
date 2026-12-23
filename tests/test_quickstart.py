@@ -8,6 +8,7 @@ import re
 import threading
 from datetime import date
 from pathlib import Path
+from urllib.parse import unquote
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -30,7 +31,7 @@ class _Site(http.server.BaseHTTPRequestHandler):
         pass
 
     def _answer(self, *, body):
-        path = self.folder / self.path.split("?")[0].lstrip("/")
+        path = self.folder / unquote(self.path).lstrip("/")
         if not path.is_file():
             self.send_error(404)
             return
@@ -116,12 +117,125 @@ def test_the_quickstart_checks_publishes_and_updates(run, site):
 
 @pytest.mark.parametrize(("change", "says"), [
     (("double", "int64"), "different explicit physical type"),
-    (("double", "decimal"), "outside the selected Arrow mapping profile"),
     (("org/permits.parquet", "org/moved.parquet"), "HTTP 404"),
 ])
 def test_the_quickstart_names_what_does_not_match(run, change, says):
     code, report = run(change=lambda text: text.replace(*change))
     assert code == 1 and says in _message(report)
+
+
+@pytest.fixture
+def describe(site, tmp_path, capsys, monkeypatch):
+    """Run the quickstart's describe command against the local site."""
+    _, address = site
+    monkeypatch.setenv("NO_PROXY", "*")
+
+    def command(*files, output=tmp_path / "drafted.json"):
+        code = main(["describe", *(f"{address}/{file}" for file in files), "--output", str(output),
+                     "--allow-insecure-http", "--format", "json"])
+        return code, json.loads(capsys.readouterr().out), output
+
+    return command
+
+
+def _publish(described, tmp_path, capsys):
+    code = main(["publish-external", str(described), "--output", str(tmp_path / "drafted-catalog"),
+                 "--allow-insecure-http", "--format", "json"])
+    return code, json.loads(capsys.readouterr().out)
+
+
+def _fill_in(described):
+    text = described.read_text(encoding="utf-8")
+    described.write_text(re.sub(r'"FILL IN: [^"]*"', '"Written by a person"', text), encoding="utf-8")
+
+
+def test_the_draft_has_the_columns_of_the_example(describe, site):
+    _, address = site
+    code, report, described = describe("permits.parquet")
+    assert (code, report["decision"]) == (0, "passed")
+    draft, example = json.loads(described.read_text()), json.loads(EXAMPLE.read_text())
+    table, wanted = draft["tables"][0], example["tables"][0]
+    assert (draft["public_base_url"], table["url"]) == (f"{address}/ddk", f"{address}/permits.parquet")
+    for name in ("table_name", "remote_key"):
+        assert table[name] == wanted[name]
+    columns = table["contract"]["schema"][0]["properties"]
+    assert columns == [{key: item[key] for key in ("name", "logicalType", "physicalType")}
+                       for item in wanted["contract"]["schema"][0]["properties"]]
+    assert len(described.read_text().splitlines()) > 20, "people edit this file by hand"
+
+
+def test_a_draft_is_published_only_after_a_person_writes_its_texts(describe, tmp_path, capsys):
+    _, report, described = describe("permits.parquet")
+    assert len(report["metadata"]["describe"]["fillIn"]) == 2
+    code, report = _publish(described, tmp_path, capsys)
+    assert (code, report["decision"]) == (1, "failed")
+    assert "CATALOG-DESCRIPTOR-UNFINISHED" in _message(report) and "what one row is" in _message(report)
+    assert not (tmp_path / "drafted-catalog").exists()
+
+    _fill_in(described)
+    code, report = _publish(described, tmp_path, capsys)
+    assert (code, report["decision"]) == (0, "passed")
+
+
+def test_the_messages_a_person_reads(site, tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "*")
+    described = tmp_path / "drafted.json"
+    assert main(["describe", f"{site[1]}/permits.parquet", "--output", str(described)]) == 0
+    said = capsys.readouterr().out
+    assert "permits: 3 columns" in said and "dataGranularityDescription: what one row is" in said
+    assert main(["publish-external", str(described), "--output", str(tmp_path / "out"), "--format", "human"]) == 1
+    said = capsys.readouterr().out
+    assert said.startswith("DDK failed") and "drafted.json still needs your words" in said
+
+
+def test_a_second_draft_never_replaces_the_first(describe):
+    _, _, described = describe("permits.parquet")
+    _fill_in(described)
+    before = described.read_bytes()
+    code, report, _ = describe("permits.parquet")
+    assert code == 64 and "already exists" in report["operationalErrors"][0]["message"]
+    assert described.read_bytes() == before
+
+
+def test_common_column_types_can_be_described_and_published(describe, site, tmp_path, capsys):
+    folder, _ = site
+    pq.write_table(pa.schema([
+        ("fee", pa.decimal128(12, 2)), ("count", pa.int32()), ("share", pa.float32()), ("open", pa.bool_()),
+        ("day", pa.date32()), ("local", pa.timestamp("ms")), ("updated", pa.timestamp("us", "UTC")),
+        ("kind", pa.dictionary(pa.int32(), pa.string())), ("note", pa.large_string()), ("photo", pa.binary()),
+        ("tags", pa.list_(pa.string())), ("place", pa.struct([("lat", pa.float64()), ("name", pa.string())])),
+    ]).empty_table(), folder / "City Data 2026.parquet")
+    code, report, described = describe("City%20Data%202026.parquet", "permits.parquet")
+    assert (code, report["metadata"]["describe"]["tables"]) == (0, {"city_data_2026": 12, "permits": 3})
+    schema = json.loads(described.read_text())["tables"][0]["contract"]["schema"][0]
+    assert schema["businessName"] == "City data 2026"
+    assert schema["properties"][0] == {"name": "fee", "logicalType": "number", "physicalType": "decimal(12,2)"}
+    _fill_in(described)
+    code, report = _publish(described, tmp_path, capsys)
+    assert (code, report["decision"]) == (0, "passed"), _message(report)
+
+
+def test_a_different_decimal_is_refused(describe, site, tmp_path, capsys):
+    folder, _ = site
+    pq.write_table(pa.table({"fee": pa.array([], pa.decimal128(12, 2))}), folder / "fees.parquet")
+    _, _, described = describe("fees.parquet")
+    _fill_in(described)
+    described.write_text(described.read_text().replace("decimal(12,2)", "decimal(12,3)"))
+    code, report = _publish(described, tmp_path, capsys)
+    assert (code, report["decision"]) == (1, "failed") and "different explicit physical type" in _message(report)
+
+
+def test_a_file_that_cannot_be_described_says_why(describe, site):
+    folder, _ = site
+    (folder / "permits.csv").write_text("permit_id,fee\nP-1,120.5\n")
+    pq.write_table(pa.table({"opens": pa.array([], pa.time64("us")), "empty": pa.nulls(0)}), folder / "hours.parquet")
+    for file, error, says in (("permits.csv", "CATALOG-DESCRIBE-FORMAT", "Save the data as Parquet"),
+                              ("hours.parquet", "CATALOG-DESCRIBE-COLUMNS", "opens (time64[us]), empty (null)"),
+                              ("moved.parquet", "CATALOG-REMOTE-INCOMPLETE", "HTTP 404")):
+        code, report, described = describe(file)
+        assert (code, report["decision"]) == (1, "failed")
+        assert error in _message(report) and says in _message(report)
+        assert not described.exists()
 
 
 def test_the_example_shows_what_one_row_is(run, tmp_path):
@@ -135,7 +249,7 @@ def test_the_page_and_the_guide_give_the_same_commands():
     page = (ROOT / "viewer/style-guide/src/data/join.ts").read_text(encoding="utf-8")
     for command in ("ddk publish-external permits.json --output catalog --format human",
                     "--storage-root /var/www/html/ddk --publish",
-                    "print(pq.read_schema('permits.parquet'))"):
+                    "ddk describe https://data.example.org/permits.parquet --output permits.json"):
         assert command in guide and command in page
     form = (ROOT / ".github/ISSUE_TEMPLATE/add-data.yml").name
     assert f"template={form}" in guide and f"template={form}" in page

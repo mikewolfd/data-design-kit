@@ -17,7 +17,7 @@ The base install covers checks, catalog assembly and Parquet helpers. The [READM
 
 ## Run commands
 
-`check`, `impact`, `catalog`, `managed` and `federation` print a readable summary; add `--format json` for one machine-readable report. `publish-external` defaults to JSON.
+`check`, `impact`, `catalog`, `managed`, `describe` and `federation` print a readable summary; add `--format json` for one machine-readable report. `publish-external` defaults to JSON.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -55,7 +55,7 @@ ddk mcp out/catalog --audience public
 
 ### Publish over existing Parquet files
 
-`ddk publish-external` builds a catalog from a descriptor of files that are already published. `--dry-run` compares against storage without uploading. `--publish` uploads the metadata, reads it back and then advances the live pointer.
+`ddk publish-external` builds a catalog from a descriptor of files that are already published. `ddk describe URL... --output descriptor.json` drafts that descriptor from the files' own columns and marks the texts a person must write. Publishing refuses a descriptor that still has a mark. The [quickstart](../examples/quickstart/README.md) shows both. `--dry-run` compares against storage without uploading. `--publish` uploads the metadata, reads it back and then advances the live pointer.
 
 ```sh
 ddk publish-external descriptor.json --output out/catalog --destination destination.json --dry-run
