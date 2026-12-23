@@ -19,6 +19,6 @@ Set `DDK_VIEWER_THEME_CONFIG` to an absolute path to a local JSON file before st
 
 Every section and field is optional. Omitted values use the defaults in `src/lib/theme.ts`.
 
-The brand name allows up to 64 characters, the mark up to eight, and the tagline up to 100. All are plain text. The file is limited to 16 KiB. A site with its own name does not show the octopus. A theme does not change the line at the foot of each page that says who makes the product, or the browser-tab icon. Unknown keys and malformed values are refused. Themes do not accept scripts, remote assets, dataset identifiers or behavior switches.
+The brand name allows up to 64 characters, the mark up to eight, and the tagline up to 100. All are plain text. The tagline shows under the name in the header; without one, the product's own line does. The file is limited to 16 KiB. A site with its own name does not show the octopus. A theme does not change the line at the foot of each page that says who makes the product, or the browser-tab icon. Unknown keys and malformed values are refused. Themes do not accept scripts, remote assets, dataset identifiers or behavior switches.
 
 `colors`, `fonts` and `layout` styled the old viewer only. A file that still has them keeps working, and they change nothing.

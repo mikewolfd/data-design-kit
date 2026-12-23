@@ -9,7 +9,7 @@ export type ViewerTheme = {
 };
 
 const defaults: ViewerTheme = {
-  brand: { name: product.name, mark: 'ddk', tagline: 'Data Design Kit' },
+  brand: { name: product.name, mark: 'ddk', tagline: product.line },
   palette: palettes[0].id,
 };
 
