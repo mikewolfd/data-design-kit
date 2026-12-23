@@ -6,6 +6,7 @@ export const links: Record<string, string> = {
   'spicy-regs/current-roll-call-votes': 'dataset.html',
   'spicy-regs/current-congress-bills': 'dataset-bills.html',
   'spicy-regs/current-org-committee-links': 'dataset-matches.html',
+  'spicygov/bill-summaries': 'dataset-model.html',
   'hard-cases/ncei-0086075': 'dataset-undescribed.html',
   'hard-cases/ncei-0315508': 'dataset-long-title.html',
   'hard-cases/covid19': 'dataset-wide.html',

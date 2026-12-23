@@ -1,0 +1,9 @@
+---
+import Page from '../layouts/Page.astro';
+import { SearchScreen } from '../components/SearchScreen';
+import { links } from '../data/screens';
+import { livePlaces } from '../data/live';
+---
+<Page title="Search with a model in the results" here="find" says="Search page of a public data catalog where one result holds the original source’s own summaries and another holds summaries from a computer model.">
+  <div class="wrap last searching" style="padding-top:24px"><SearchScreen client:load places={livePlaces} start="bill summaries" links={links} fixed sample /></div>
+</Page>

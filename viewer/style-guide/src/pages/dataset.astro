@@ -1,5 +1,6 @@
 ---
 import Page from '../layouts/Page.astro';
+import Made from '../components/Made.astro';
 import Map from '../components/Map.astro';
 import Columns from '../components/Columns.astro';
 import { ColumnFinder } from '../components/ColumnFinder';
@@ -11,6 +12,8 @@ import { waysToUse } from '../data/use';
 import { firstSentence } from '../data/words';
 import { votes } from '../data/votes';
 const data = find('spicy-regs/current-roll-call-votes');
+/* The capture in fixtures/ is silent about this. The live catalog, read December 23, 2026, says `publisher`. */
+const origin = 'publisher';
 ---
 <Page title={data.title} says="Dataset page of a public data catalog. Opens on a chart of the newest Senate votes, says what the data covers and what it cannot tell you, and maps the datasets it connects to.">
   <VotesNav here="About" />
@@ -18,6 +21,7 @@ const data = find('spicy-regs/current-roll-call-votes');
     <h1>House and Senate <span style="white-space:nowrap">roll-call</span> votes</h1>
     <div class="front-side">
       <p class="lead">{firstSentence(data.row ?? '')}</p>
+      <Made data={{ origin }} />
       <div class="actions"><a class="main" href="#use">Use this data</a><a class="link" href="ask.html">Ask it a question</a></div>
     </div>
   </div>
