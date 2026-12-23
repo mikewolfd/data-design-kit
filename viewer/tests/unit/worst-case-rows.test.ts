@@ -264,6 +264,27 @@ test('a very wide table is asked for a few rows first, and opens with what they 
     asked.map(({ limit }) => limit),
     [25, 100],
   );
+  /* A search asks once more at most, keeps the columns it is given and adds the one it searched. */
+  const filters = [{ column: 'part_60_code', op: 'eq' as const, value: 'x' }];
+  const search = { ...request, filters };
+  const table = { known, structured: true, telling: true };
+  asked.length = 0;
+  const again = await openRows(ask, search, table, undefined, {
+    before: columns!,
+    also: 'part_60_code',
+  });
+  assert.deepEqual(again.asked, ['title', 'part_60_code', ...columns!.slice(1)]);
+  assert.equal(asked.length, 1);
+  asked.length = 0;
+  const linked = await openRows(ask, search, table, undefined, { also: 'part_60_code' });
+  assert.deepEqual(linked.asked, again.asked);
+  assert.deepEqual(
+    asked.map((body) => [body.limit, Boolean(body.filters)]),
+    [
+      [25, false],
+      [100, true],
+    ],
+  );
   /* When the small question fails, the table still opens. */
   const poor = async (wanted: ReadRequest) => {
     if (!wanted.columns) throw Object.assign(new Error('slow'), { code: 'timeout' });

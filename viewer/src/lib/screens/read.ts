@@ -76,8 +76,19 @@ export async function readRows(
   throw new RowsError('no_rows', 'The rows were not returned.');
 }
 
-/** The columns to open a very wide table with. A few rows say which ones; without them, the first in the file. */
-async function tellingColumns(ask: Ask, request: ReadRequest, known: Label[]): Promise<string[]> {
+/** Puts a column beside the first one, where it is seen, unless it is already there. */
+export const beside = (names: string[], column: string) =>
+  names.includes(column) ? names : [...names.slice(0, 1), column, ...names.slice(1)];
+
+/**
+ * The columns to open a very wide table with. A few rows say which ones; without them, the first in the file.
+ * The rows come from the whole table, because the few that match a search can't show what tells rows apart.
+ */
+async function tellingColumns(
+  ask: Ask,
+  { filters: _, ...request }: ReadRequest,
+  known: Label[],
+): Promise<string[]> {
   const names = known.map((column) => column.name);
   const slow = new Promise<undefined>((done) => setTimeout(done, 4000));
   const some = await Promise.race([readRows(ask, request, 25).catch(() => undefined), slow]);
@@ -139,18 +150,22 @@ export async function openRows(
   request: ReadRequest,
   { known, structured, telling }: Table,
   onto?: { asked?: string[]; limit: number; rows: number; order?: ReadResult['rowOrder'] },
+  /** What the page already knows: the columns it opened before, and one that must be among them. */
+  { before, also }: { before?: string[]; also?: string } = {},
 ): Promise<Opened> {
   const askable = structured
     ? known.filter((column) => column.name && column.name.length <= 128)
     : [];
   const names = askable.map((column) => column.name);
-  const asked = onto
+  const first = onto
     ? onto.asked
-    : names.length <= many
-      ? undefined
-      : telling
-        ? await tellingColumns(ask, request, askable)
-        : names.slice(0, few);
+    : (before ??
+      (names.length <= many
+        ? undefined
+        : telling
+          ? await tellingColumns(ask, request, askable)
+          : names.slice(0, few)));
+  const asked = first && also && !onto ? beside(first, also).slice(0, most) : first;
   const opened = async (wanted: ReadRequest, large: string[]): Promise<Opened> => ({
     ...(await readRows(ask, wanted, onto?.limit)),
     ...(wanted.columns ? { asked: wanted.columns } : {}),

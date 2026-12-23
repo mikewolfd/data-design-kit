@@ -15,7 +15,7 @@ import { trailHref, whereOf } from '../../lib/screens/follow';
 import type { Place } from '../../lib/screens/links';
 import { columnWords, count } from '../../lib/screens/names';
 import { request } from '../../lib/client';
-import { largeWords, readWhole, type Label } from '../../lib/screens/read';
+import { beside, largeWords, readWhole, type Label } from '../../lib/screens/read';
 import {
   cell,
   filtersOf,
@@ -156,7 +156,13 @@ export function TableExplorer({
   const { loaded, busy, failed, load, add } = useRows(read, table);
   const [picks, setPicks] = useState<Picks>(new Map());
   /** Set once the whole table was asked for the chosen values, not just the rows on this page. */
-  const [whole, setWhole] = useState<{ read: ReadRequest; says: string; typed?: boolean }>();
+  const [whole, setWhole] = useState<{
+    read: ReadRequest;
+    says: string;
+    typed?: boolean;
+    /** The column a typed value was looked up in. */
+    column?: string;
+  }>();
   /** The value in the look-up line, once the reader has touched it or a link has filled it in. */
   const [look, setLook] = useState<Look>();
   /** Why the value in a link could not be looked up. */
@@ -178,8 +184,28 @@ export function TableExplorer({
   const rows = loaded?.rows ?? [];
   const columns = loaded?.columns ?? [];
   const filters = useMemo(() => filtersOf(rows, columns), [loaded?.rows]);
-  const start = useMemo(() => (loaded ? openingColumns(rows, columns) : []), [Boolean(loaded)]);
-  const name = useMemo(() => nameColumn(rows, columns), [loaded?.rows]);
+  /** The columns the table's own first rows opened with. The rows that match a search never change them. */
+  const first = useRef<string[] | undefined>(undefined);
+  const start = useMemo(() => {
+    if (first.current || !loaded) return first.current ?? [];
+    if (!whole) {
+      const names = openingColumns(rows, columns);
+      if (rows.length) first.current = names;
+      return names;
+    }
+    /* A link opened on a search, so only the columns of a wide table were chosen from the table's own rows. */
+    const had = new Set(columns.map((column) => column.name));
+    const names =
+      loaded.asked?.filter((column) => had.has(column)) ?? openingColumns(rows, columns);
+    return whole.column && had.has(whole.column) ? beside(names, whole.column) : names;
+  }, [Boolean(loaded)]);
+  const name = useMemo(
+    () =>
+      whole && !front.length && loaded?.asked
+        ? columns.find((column) => column.name === start[0])
+        : nameColumn(front.length ? front : rows, columns),
+    [loaded?.rows, front],
+  );
 
   useEffect(() => {
     if (open !== undefined) panel.current?.focus();
@@ -211,11 +237,21 @@ export function TableExplorer({
     const { label } = labelOf(wanted.column);
     setMisfit('');
     const said = typeof value === 'boolean' ? (value ? 'Yes' : 'No') : `“${wanted.text}”`;
-    setWhole({ read: next, says: `${label} is exactly ${said}`, typed: true });
+    setWhole({
+      read: next,
+      says: `${label} is exactly ${said}`,
+      typed: true,
+      column: wanted.column,
+    });
+    /* The column that was searched is always among the answers. */
+    setChosen((now) => {
+      const shown = now ?? first.current;
+      return shown ? beside(shown, wanted.column) : now;
+    });
     setPicks(new Map());
     setOpen(undefined);
     setShown(page);
-    void load(next);
+    void load(next, undefined, wanted.column);
   };
   /** The address holds what was looked up, so a copied link opens the same rows. */
   const write = (wanted?: Look) => {

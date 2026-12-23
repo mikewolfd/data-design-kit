@@ -1,14 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useEarly } from '../../../style-guide/src/components/useEarly';
-import type { Label } from '../../lib/screens/read';
+import { beside, type Label } from '../../lib/screens/read';
 
 const page = 12;
 
 /** A column that is added lands beside the row's name, where it can be seen to arrive. */
 export const toggled = (now: string[], name: string) =>
-  now.includes(name)
-    ? now.filter((item) => item !== name)
-    : [...now.slice(0, 1), name, ...now.slice(1)];
+  now.includes(name) ? now.filter((item) => item !== name) : beside(now, name);
 
 /** Removes a column from its own heading, while columns are being chosen. */
 export function Remove({ column, onRemove }: { column: Label; onRemove: (name: string) => void }) {
@@ -17,10 +15,10 @@ export function Remove({ column, onRemove }: { column: Label; onRemove: (name: s
       type="button"
       className="link"
       onClick={(event) => {
-        /* This button leaves with its column, so the keyboard moves to the next one. */
+        /* This button leaves with its column, so the keyboard moves to the next one, or to the search after the last. */
         const heading = event.currentTarget.closest('th');
         const next = heading?.nextElementSibling ?? heading?.previousElementSibling;
-        next?.querySelector('button')?.focus();
+        (next?.querySelector('button') ?? document.getElementById('choose-column'))?.focus();
         onRemove(column.name);
       }}
       aria-label={`Remove ${column.label}`}
