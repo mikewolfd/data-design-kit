@@ -20,10 +20,17 @@ export function SideScroll({ label, children }: { label: string; children: React
     const look = () => {
       const at = edges();
       if (!at) return;
-      const whole = at.rest.flatMap((head, index) => {
-        const { left, right } = head.getBoundingClientRect();
-        return left >= at.left - 2 && right <= at.right + 2 ? [index + 2] : [];
-      });
+      const places = at.rest.map((head) => head.getBoundingClientRect());
+      let whole = places.flatMap(({ left, right }, index) =>
+        left >= at.left - 2 && right <= at.right + 2 ? [index + 2] : [],
+      );
+      /* On a narrow page one column can be wider than the room, so the one that fills most of it counts. */
+      if (!whole.length && places.length) {
+        const parts = places.map(
+          ({ left, right }) => Math.min(right, at.right) - Math.max(left, at.left),
+        );
+        whole = [parts.indexOf(Math.max(...parts)) + 2];
+      }
       const of = at.rest.length + 1;
       setSeen({ from: whole[0] ?? 2, to: whole.at(-1) ?? 2, of });
     };
@@ -31,6 +38,8 @@ export function SideScroll({ label, children }: { label: string; children: React
     const node = box.current;
     const watch = new ResizeObserver(look);
     if (node) watch.observe(node);
+    /* Columns can come and go while the page is open, and that changes the table, not its box. */
+    if (node?.firstElementChild) watch.observe(node.firstElementChild);
     node?.addEventListener('scroll', look, { passive: true });
     return () => {
       watch.disconnect();
@@ -44,7 +53,9 @@ export function SideScroll({ label, children }: { label: string; children: React
     const head = at.rest[(by > 0 ? seen.to + 1 : seen.from - 1) - 2];
     if (!head) return;
     const { left, right } = head.getBoundingClientRect();
-    box.current?.scrollBy({ left: by > 0 ? right - at.right : left - at.left });
+    /* A column wider than the room opens at its beginning. */
+    const fits = right - left <= at.right - at.left;
+    box.current?.scrollBy({ left: by > 0 && fits ? right - at.right : left - at.left });
   };
   const wide = seen && (seen.from > 2 || seen.to < seen.of);
   return (

@@ -63,7 +63,9 @@ export function ColumnCodes({
       )}
       {list.extra.length > 0 && (
         <div className="code-extra">
-          <h4>In the data, but not in the list</h4>
+          <p>
+            <b>In the data, but not in the list</b>
+          </p>
           <Codes codes={list.extra} hit={hit} />
         </div>
       )}
@@ -82,7 +84,8 @@ export function ColumnCodes({
         {list.from && (
           <>
             {' '}
-            <a href={list.from.url}>See the original list at {new URL(list.from.url).host}</a>
+            <a href={list.from.url}>See the original list at {new URL(list.from.url).host}</a> (
+            {list.from.where})
           </>
         )}
       </p>

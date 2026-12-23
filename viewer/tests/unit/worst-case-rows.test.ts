@@ -174,6 +174,16 @@ test('codes and clock counts are not drawn as amounts', () => {
   assert.equal(drawn('response_time', [12, 40, 31]), true);
 });
 
+test('a rounding error next to a wide range is drawn as zero, and a small range keeps its own ends', () => {
+  const [wide] = filtersOf(rowsOf('size', ['2.1e-17', 1, 2, 3, 4]), [column('size')]);
+  assert.equal(wide!.low, '0');
+  assert.match(wide!.bins[0]!.label, /^0 to /);
+  const [tiny] = filtersOf(rowsOf('size', ['2.1e-17', '3e-17', '4e-17', '5e-17', '6e-17']), [
+    column('size'),
+  ]);
+  assert.equal(tiny!.low, '2.1e-17');
+});
+
 test('the largest numbers there are can still be sorted into bars with short names', () => {
   const [filter] = filtersOf(rowsOf('size', ['-1e308', '1e308', 0, 1, 2, 3]), [column('size')]);
   assert.deepEqual([filter?.low, filter?.high], ['-1e308', '1e308']);

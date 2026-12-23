@@ -8,6 +8,7 @@ import { compare, mentioned } from '../../style-guide/src/data/changes';
 import { branches, reach, trail } from '../../style-guide/src/data/graph';
 import { mapOf, nameGroups } from '../../style-guide/src/data/map';
 import { palettes } from '../../style-guide/src/data/palettes';
+import { search } from '../../style-guide/src/data/search';
 import { heard, senators, voteId } from '../../style-guide/src/data/senate';
 import { contrast, planeTheme } from '../../style-guide/src/data/theme';
 import { columnWords, firstSentence, sharedThing, splitTitle } from '../../style-guide/src/data/words';
@@ -158,6 +159,14 @@ test('two layouts are compared by name and type, and code is matched by whole wo
   assert.deepEqual([found.gone, found.arrived, found.same].map((list) => list.map((item) => item.name)), [['a'], ['d'], ['c']]);
   assert.deepEqual(found.retyped, [{ name: 'b', was: 'string', now: 'date' }]);
   assert.deepEqual(mentioned('SELECT name_source_2, org FROM t', ['name_source', 'org']), ['org']);
+});
+
+test('a title that names the thing asked for comes before titles that only mention it', () => {
+  const entry = (title: string, joins = 0) => ({ id: title, title, publisher: 'P', columns: [], joins });
+  const titles = ['Member vote positions', 'Bill vote references', 'House and Senate roll-call votes', 'Votes by member and by date of session'];
+  const found = search(titles.map((title, at) => entry(title, at ? 1 : 9)), 'votes').map(({ entry: { title } }) => title);
+  assert.deepEqual(new Set(found.slice(0, 2)), new Set(titles.slice(2)));
+  assert.equal(found.length, titles.length);
 });
 
 test('the two-table answer matches what its SQL returns', () => {

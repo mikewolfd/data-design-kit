@@ -32,10 +32,12 @@ export function RowsTable({ rows, columns, open, onOpen, caption, narrow, wide, 
   const numbers = new Set(
     columns.filter((column) => measured(rows, column.name)).map((column) => column.name),
   );
+  /* The first column never leaves the page, so a number too long for that may still wrap. */
+  const brief = rows.every((row) => shownText(cell(row, columns[0]?.name ?? '')).length <= 20);
   const kind = (column: RowColumn) =>
     /* The first column opens the row, so it lines up like a name even when it holds numbers. */
     [
-      column !== columns[0] && numbers.has(column.name) && 'num',
+      numbers.has(column.name) && (column === columns[0] ? brief && 'digits' : 'num'),
       narrow && !narrow.includes(column.name) && 'wide',
     ]
       .filter(Boolean)

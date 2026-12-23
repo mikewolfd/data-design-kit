@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { SideScroll } from '../../../style-guide/src/components/SideScroll';
 import { typeWords } from '../../lib/screens/names';
 import type { Label } from '../../lib/screens/read';
 import { ColumnPicker } from './ColumnPicker';
@@ -26,12 +27,7 @@ export function EmptyTable({
         </p>
       </div>
       {table.length > 0 ? (
-        <div
-          className="scroll"
-          tabIndex={0}
-          role="region"
-          aria-label="Your table, scrolls sideways"
-        >
+        <SideScroll label="Your table, scrolls sideways">
           <table className="table chosen">
             <thead>
               <tr>
@@ -63,7 +59,7 @@ export function EmptyTable({
               ))}
             </tbody>
           </table>
-        </div>
+        </SideScroll>
       ) : (
         <p>No columns chosen. Add one below.</p>
       )}

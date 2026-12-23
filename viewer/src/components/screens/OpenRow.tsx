@@ -5,11 +5,14 @@ import {
   cell,
   groupLines,
   isGroup,
+  shownText,
   valueText,
   type Row,
   type RowColumn,
 } from '../../lib/screens/rows';
+import { decodeExactBinary } from '../../domain/exact';
 import { count } from '../../lib/screens/names';
+import { Nested } from './Nested';
 import { Arrow } from '../../../style-guide/src/components/Marks';
 
 /** How much of one value, and how many values, are shown before someone asks for the rest. */
@@ -17,19 +20,33 @@ const lines = 20;
 const letters = 2000;
 const values = 60;
 
-/** One value in full, with a very long one folded so the values after it can still be reached. */
-function Value({ value }: { value: unknown }) {
-  const [all, setAll] = useState(false);
-  if (typeof value === 'string' && value.length <= letters && /^https?:\/\/\S+$/.test(value))
-    return (
-      <a href={value} rel="noreferrer">
-        {value}
-      </a>
+/** Bytes are not text, so they are counted here and kept whole in a file. */
+function Bytes({ value, size, name }: { value: unknown; size: number; name: string }) {
+  const save = () => {
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(
+      new Blob([decodeExactBinary(value)!.slice()], { type: 'application/octet-stream' }),
     );
-  const group = isGroup(value) && !blankWords(value);
-  const parts = group ? groupLines(value) : valueText(value).split('\n');
+    link.download = `${name.replace(/[^\w.-]+/g, '-').slice(0, 60)}.bin`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  };
+  return (
+    <>
+      <span className="quiet">{count(size, 'byte')}, not text</span>
+      {size > 0 && (
+        <button type="button" className="link small" style={{ display: 'block' }} onClick={save}>
+          Download {size === 1 ? 'it' : 'them'}
+        </button>
+      )}
+    </>
+  );
+}
+
+/** Text in full, with a very long one folded so the values after it can still be reached. */
+function Long({ parts, code }: { parts: string[]; code?: boolean }) {
+  const [all, setAll] = useState(false);
   const text = parts.join('\n');
-  const listed = Array.isArray(value) && parts.length === value.length;
   const fold = parts.length > lines + 5 ? 'lines' : text.length > letters * 1.5 ? 'letters' : '';
   const shown =
     all || !fold
@@ -37,11 +54,9 @@ function Value({ value }: { value: unknown }) {
       : fold === 'lines'
         ? parts.slice(0, lines).join('\n').slice(0, letters)
         : `${text.slice(0, letters)}…`;
-  const bytes = bytesIn(value);
   return (
     <>
-      {bytes !== undefined && <p className="quiet">{count(bytes, 'byte')}, written as base64</p>}
-      {group ? <pre>{shown}</pre> : shown}
+      {code ? <pre>{shown}</pre> : shown}
       {fold && (
         <button
           type="button"
@@ -54,11 +69,50 @@ function Value({ value }: { value: unknown }) {
             ? 'Show less'
             : fold === 'letters'
               ? `Show all ${text.length.toLocaleString('en-US')} characters`
-              : `Show all ${parts.length.toLocaleString('en-US')} ${listed ? 'items' : 'lines'}`}
+              : `Show all ${parts.length.toLocaleString('en-US')} lines`}
         </button>
       )}
     </>
   );
+}
+
+/** One value in full: lists and groups as words and small tables, with the exact JSON one press away. */
+function Value({ value, name }: { value: unknown; name: string }) {
+  const [json, setJson] = useState(false);
+  if (typeof value === 'string' && value.length <= letters && /^https?:\/\/\S+$/.test(value))
+    return (
+      <a href={value} rel="noreferrer">
+        {value}
+      </a>
+    );
+  const bytes = bytesIn(value);
+  if (bytes !== undefined) return <Bytes value={value} size={bytes} name={name} />;
+  if (isGroup(value) && !blankWords(value))
+    return (
+      <>
+        {json ? <Long code parts={groupLines(value)} /> : <Nested value={value} />}
+        <button
+          type="button"
+          className="link small"
+          style={{ display: 'block' }}
+          onClick={() => setJson(!json)}
+        >
+          {json ? 'Show as words' : 'Show as JSON'}
+        </button>
+      </>
+    );
+  const exact = valueText(value);
+  /* A date reads the way the table writes it, with the publisher's own text beneath. */
+  const said = exact.length < 40 ? shownText(value) : exact;
+  if (said !== exact)
+    return (
+      <>
+        {said}
+        <br />
+        <span className="quiet small">{exact}</span>
+      </>
+    );
+  return <Long parts={exact.split('\n')} />;
 }
 
 export function Values({ row, columns }: { row: Row; columns: RowColumn[] }) {
@@ -73,7 +127,7 @@ export function Values({ row, columns }: { row: Row; columns: RowColumn[] }) {
             <div key={column.name}>
               <dt className="note">{column.label}</dt>
               <dd className={blankWords(value) ? 'blank-cell' : undefined}>
-                <Value value={value} />
+                <Value value={value} name={column.name} />
               </dd>
             </div>
           );

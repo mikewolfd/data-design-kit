@@ -114,6 +114,8 @@ export function Ask({
   const [trouble, setTrouble] = useState('');
   const tablesFor = useRef(0);
   const answerBox = useRef<HTMLElement>(null);
+  /** Set while the reader waits for SQL they ran themselves. */
+  const follow = useRef(false);
   const [here, setHere] = useState('');
   const [lost, setLost] = useState(false);
   const { answer, ask, stop } = useAnswer();
@@ -307,6 +309,9 @@ export function Ask({
   const set = (change: Choices) => go(at, { ...pick, ...change });
   const free = question?.blanks.some((blank) => !blank.options && blank.type !== 'boolean');
   const missing = question ? wrong(question.blanks, typed) : [];
+  const misfits = missing.filter((blank) => typed[blank.name]);
+  const misfitWords = ({ name, label, type }: Blank) =>
+    `“${typed[name]}” doesn’t fit ${label}, which takes ${type === 'integer' ? 'a whole number' : type === 'number' ? 'a number' : type === 'boolean' ? 'yes or no' : 'text'}`;
   const runDraft = () => {
     if (!draft?.trim()) return;
     setRan(true);
@@ -316,10 +321,15 @@ export function Ask({
       url: '/api/sql',
       body: { catalogId: catalog, catalogSha256: sha256, sql: draft, bindings, limit },
     });
-    /* The answer opens above the SQL, so on a small screen it would arrive out of sight. */
+    follow.current = true;
+  };
+  /* The answer opens above the SQL. Its height changes when it starts and again when it ends, so the page goes to it each time. */
+  useEffect(() => {
+    if (!follow.current) return;
+    if (answer.state !== 'looking') follow.current = false;
     const box = answerBox.current?.getBoundingClientRect();
     if (box && (box.top < 0 || box.top > innerHeight - 160)) answerBox.current!.scrollIntoView();
-  };
+  }, [answer]);
   const back = () => {
     setDraft(undefined);
     noTables();
@@ -482,7 +492,7 @@ export function Ask({
           <div className="ask-line">{sentence}</div>
         </>
       )}
-      <div className="ask-body">
+      <div className={others.length ? 'ask-body' : 'ask-body alone'}>
         <section aria-label="Answer" ref={answerBox}>
           {behind && (
             <p className="note" role="status" style={{ marginBottom: 16 }}>
@@ -496,7 +506,9 @@ export function Ask({
                 : draft !== undefined
                   ? 'This link came with its own SQL. Read it below, then run it'
                   : question
-                    ? 'Fill in what is missing to see the answer'
+                    ? misfits.length
+                      ? misfits.map(misfitWords).join('. ')
+                      : 'Fill in what is missing to see the answer'
                     : 'Type a word to see the answer'}
             </p>
           )}
@@ -560,9 +572,14 @@ export function Ask({
           )}
           <div className="actions" style={{ marginTop: 16 }}>
             <Copy text={here} label="Copy a link to this question" />
+            {!others.length && all && (
+              <a className="link" href={all.href}>
+                {all.says}
+              </a>
+            )}
           </div>
         </section>
-        {(others.length > 0 || all) && (
+        {others.length > 0 && (
           <nav aria-label="Other questions">
             <h2 className="ask-more">Or ask</h2>
             <ul className="rules begin">
