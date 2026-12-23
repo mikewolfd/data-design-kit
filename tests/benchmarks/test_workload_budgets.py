@@ -90,7 +90,9 @@ def test_cold_vs_warm_compound_lookup_budgets(catalog_fixture, adapter):
     measurements = benchmark_serving_workloads(catalog_fixture, adapter, num_iterations=5)
     lookup_meas = next(m for m in measurements if m.workload_id == "WL-LOOKUP-COLD/WARM")
 
-    assert lookup_meas.status == "passed"
+    assert lookup_meas.status == "passed", (
+        f"cold p95 {lookup_meas.cold_p95_ms:.1f} ms, warm p95 {lookup_meas.warm_p95_ms:.1f} ms, "
+        f"warm median {lookup_meas.warm_p50_ms:.1f} ms: {lookup_meas.budget_compliance}")
     b_cold = BUDGETS["WL-LOOKUP-COLD"]
     b_warm = BUDGETS["WL-LOOKUP-WARM"]
 
