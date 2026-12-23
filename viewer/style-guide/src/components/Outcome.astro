@@ -1,0 +1,13 @@
+---
+/* One way a look can end: its line, its words and what to do next. */
+import type { State } from '../data/states';
+interface Props { state: State }
+const { where, ending, says, more, offers } = Astro.props.state;
+---
+<div class="end">
+  <p class="where">{where}</p>
+  <div class={`end-line end-${ending}`} aria-hidden="true"></div>
+  <h3>{says}</h3>
+  {more && <p>{more}</p>}
+  {offers && <p class="offers"><span class="quiet">Next:</span> <b>{offers}</b></p>}
+</div>

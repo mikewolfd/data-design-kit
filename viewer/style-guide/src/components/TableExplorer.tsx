@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { Vote } from '../data/types';
 import { count } from '../data/words';
+import { fields, lookUp, type Field, type Looked } from '../data/lookup';
+import { FindLine } from './FindLine';
 import { OpenVote } from './OpenVote';
 import { VoteTable } from './VoteTable';
 
@@ -61,8 +63,20 @@ export function TableExplorer({ votes, total }: { votes: Vote[]; total: number }
   const [more, setMore] = useState(false);
   const [open, setOpen] = useState<Vote | null>(null);
   const panel = useRef<HTMLDivElement>(null);
+  const [look, setLook] = useState<{ field: Field; text: string }>({ field: fields[0]!, text: votes.find((vote) => vote.bill)?.bill ?? '' });
+  const [asked, setAsked] = useState<{ field: Field; text: string; answer: Looked } | null>(null);
+  const find = (field: Field, text: string) => {
+    setLook({ field, text });
+    setOpen(null);
+    setShown(page);
+    setPicks({});
+    setAsked({ field, text: text.trim(), answer: lookUp(votes, field, text) });
+  };
+  /* A value of the wrong kind asks nothing, so the rows stay as they were. */
+  const answer = asked?.answer.state === 'wrong' ? undefined : asked?.answer;
   const pick = <K extends keyof Picks>(key: K, value: Picks[K]) => {
     setShown(page);
+    setAsked(null);
     setPicks((now) => {
       const next = { ...now };
       if (now[key] === value) delete next[key];
@@ -72,7 +86,7 @@ export function TableExplorer({ votes, total }: { votes: Vote[]; total: number }
   };
   useEffect(() => { if (open) panel.current?.focus(); }, [open]);
 
-  const found = votes.filter((vote) => passes(vote, picks));
+  const found = answer ? (answer.state === 'found' ? answer.votes : []) : votes.filter((vote) => passes(vote, picks));
   const tally = (key: 'month' | 'kind' | 'result') => {
     const totals = new Map<string, number>(votes.map((vote) => [vote[key], 0]));
     for (const vote of votes) if (passes(vote, picks, key)) totals.set(vote[key], (totals.get(vote[key]) ?? 0) + 1);
@@ -92,11 +106,24 @@ export function TableExplorer({ votes, total }: { votes: Vote[]; total: number }
         <ListFilter name="Result" values={byCount('result')} picked={picks.result} onPick={(key) => pick('result', key)} />
       </div>
       <button type="button" className="link strong phone" aria-expanded={more} onClick={() => setMore(!more)}>{more ? "Fewer filters" : "Filter by date, kind or result"}</button>
+      <FindLine
+        fields={fields}
+        field={look.field.key}
+        text={look.text}
+        wrong={asked?.answer.state === 'wrong' ? asked.answer.says : undefined}
+        onChange={(key, text) => {
+          const field = fields.find((item) => item.key === key) ?? look.field;
+          setLook({ field, text: field === look.field ? text : String(votes.find((vote) => vote[field.key] !== undefined)?.[field.key] ?? '') });
+          if (asked?.answer.state === 'wrong') setAsked(null);
+        }}
+        onFind={() => find(look.field, look.text)}
+      />
       <div className="status">
         <div role="status">
-          <p>{filtered ? <><b>{count(found.length, 'vote')}</b> in the newest {votes.length} from the Senate</> : <>Showing the <b>newest {votes.length}</b> Senate votes</>}</p>
-          <p className="quiet small" style={{ fontSize: 'var(--size-small)' }}>{(total - votes.length).toLocaleString('en-US')} other rows are not counted here.</p>
+          <p>{answer ? (found.length ? <><b>{count(found.length, 'vote')}</b> where {asked!.field.label.toLowerCase()} is exactly “{asked!.text}”</> : <>Not in the newest {votes.length}</>) : filtered ? <><b>{count(found.length, 'vote')}</b> in the newest {votes.length} from the Senate</> : <>Showing the <b>newest {votes.length}</b> Senate votes</>}</p>
+          <p className="quiet small" style={{ fontSize: 'var(--size-small)' }}>{(total - votes.length).toLocaleString('en-US')} other rows {answer ? 'were not looked at' : 'are not counted here'}.</p>
         </div>
+        {answer && <button type="button" className="link strong" onClick={() => setAsked(null)}>Show every row</button>}
         {filtered && <button type="button" className="link strong" onClick={() => setPicks({})}>Clear filters</button>}
       </div>
       {open && (
@@ -110,6 +137,18 @@ export function TableExplorer({ votes, total }: { votes: Vote[]; total: number }
           <VoteTable votes={found.slice(0, shown)} open={open?.n} onOpen={setOpen} caption="Votes that match the filters above" />
           {found.length > shown && <button type="button" className="link strong" style={{ marginTop: 12 }} onClick={() => setShown(shown + page)}>Show {Math.min(page, found.length - shown)} more</button>}
         </>
+      ) : answer?.state === 'none' ? (
+        <div className="outcome outcome-stop">
+          <h2>We only looked at the newest {votes.length}. “{asked!.text}” isn’t in them</h2>
+          {answer.near.length > 0 ? (
+            <>
+              <p>Close, but not exactly the same:</p>
+              <ul className="rules begin near">{answer.near.map((item) => <li key={item.value}><button type="button" className="link strong" onClick={() => find(asked!.field, item.value)}>{item.value}</button> <span className="quiet">on {count(item.n, 'row')}</span></li>)}</ul>
+            </>
+          ) : (
+            <p>The other {(total - votes.length).toLocaleString('en-US')} rows may hold it. A connected site asks the whole table.</p>
+          )}
+        </div>
       ) : (
         <div className="outcome">
           <h2>None of the newest {votes.length} Senate votes match</h2>

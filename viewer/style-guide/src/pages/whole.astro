@@ -12,10 +12,10 @@ const starts = [
   ['A doubt', 'Who counted, and who checked', 'Sources', 'sources.html'],
 ];
 const moved = [
-  ['SQL editor and ready-made queries', 'Ask', 'ask.html', 'Starts as a sentence with blanks. The answer comes first, the SQL sits under it, and you change that instead of facing an empty box. You can add any other table in the catalog to it'],
-  ['Guides', 'Home and Ask', 'home.html', 'A guide was an article about a question. Now it is the question, and it opens with its answer. What the publisher wrote about it sits below, as short steps that lead to the data'],
+  ['SQL editor and ready-made queries', 'Ask', 'ask-tables.html', 'Starts as a sentence with blanks. The answer comes first, the SQL sits under it, and you change that instead of facing an empty box. You can add any other table in the catalog to it'],
+  ['Guides', 'Home and Ask', 'ask-guide.html', 'A guide was an article about a question. Now it is the question, and it opens with its answer. What the publisher wrote about it sits below, as short steps that lead to the data'],
   ['Looking up a value', 'Rows', 'table.html', 'Choose a column and type a value. It asks the whole table, while the charts count only the rows that are open'],
-  ['Known gaps', 'Sources', 'sources.html', 'What someone wrote down as missing, apart from how often each column is filled in. A gap that could change your mind is also on the front page'],
+  ['Known gaps', 'Sources', 'sources-gaps.html', 'What someone wrote down as missing, apart from how often each column is filled in. A gap that could change your mind is also on the front page'],
   ['Search inside records, docket lookup', 'Search', 'search-id.html', 'One box for everything. It knows a bill number when it sees one, and keeps rows apart from datasets'],
   ['Related records, paths across records, FCC filings', 'Follow', 'follow.html', 'Choose a row and the next list opens beside it. You never pick a route before you can see where it goes'],
   ['Big data map, shared-concepts explorer', 'Connections', 'connections.html#both', 'Both answered “what goes together?”. Now you tick what you need and the datasets that have it all remain'],
@@ -32,6 +32,9 @@ const dropped = [
 const needs = [
   ['Ask', 'Rows this site can query', 'The publisher’s questions, to copy and run elsewhere', 'ask-saved.html'],
   ['Search inside rows', 'A row search set up by the publisher', 'A line saying which rows were not searched', 'search-rows.html'],
+  ['Ask, across tables', 'Rows in both, and a stated link', 'Both tables, and a join people write themselves', 'ask-tables.html'],
+  ['Looking up a value', 'A source that answers for the whole table', 'The charts, which filter only the rows that are open', 'table.html'],
+  ['Known gaps', 'Gaps the publisher wrote down', 'A line saying none is recorded, and that this proves nothing', 'sources-gaps.html'],
   ['Follow', 'Rows, and a stated link', 'The datasets that might hold more, named and not counted', 'follow.html'],
   ['Changes', 'Two recorded versions', 'No Changes page. Sources says none is listed', 'sources.html'],
   ['Use this data', 'Column names', 'A link to the original', 'dataset-undescribed.html'],
@@ -78,7 +81,7 @@ const needs = [
   </section>
 
   <section class="wrap section">
-    <div class="head"><h2>When a catalog can’t do something</h2><p class="quiet">Publishers differ in what they connect</p></div>
+    <div class="head"><h2>When a catalog can’t do something</h2><a class="link" href="states.html">See every state</a></div>
     <table class="say"><thead><tr><th scope="col">Screen</th><th scope="col">Needs</th><th scope="col">Without it, people see</th></tr></thead><tbody>
       {needs.map(([screen, need, without, href]) => <tr><td>{screen}</td><td data-l="Needs">{need}</td><td data-l="Without it"><a href={href}>{without}</a></td></tr>)}
     </tbody></table>

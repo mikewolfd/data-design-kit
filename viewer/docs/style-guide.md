@@ -1,6 +1,6 @@
 # DDK style guide
 
-The guide is a small Astro and React app in `style-guide/`. It holds the tokens, components, states, voice rules and publisher theming, and it proves them on nine working screens: home, search, dataset, table, ask, follow, connections, changes and sources. `whole.html` shows how they fit together and where each tool of the old viewer went. The guide does not change the running viewer. The nine-screen design was agreed on December 22, 2026, and the viewer now has all nine screens.
+The guide is a small Astro and React app in `style-guide/`. It holds the tokens, components, states, voice rules and publisher theming, and it proves them on nine working screens: home, search, dataset, table, ask, follow, connections, changes and sources. `whole.html` shows how they fit together and where each tool of the old viewer went. `states.html` lists the ways a page can end and the words for each one, and `parts.html` holds the smaller parts. The guide does not change the running viewer. The nine-screen design was agreed on December 22, 2026, and the viewer now has all nine screens.
 
 ```sh
 cd viewer
@@ -20,12 +20,19 @@ Set `CHROMIUM_PATH` to test with a browser that is already installed.
 | Themes: every color, in light and dark | `src/data/palettes.ts` |
 | Type, space, line and motion tokens | `src/styles/tokens.css` |
 | Layout and component styles | `src/styles/base.css` |
+| Styles for the parts added on December 23, 2026 | `src/styles/additions.css`, which the viewer does not import yet |
 | Components | `src/components/` |
 | Rules for turning metadata into words | `src/data/words.ts` |
 | Joins, trails and shared things | `src/data/graph.ts` |
 | Which picture a dataset leads with, and its map | `src/data/map.ts`, `src/components/DatasetPage.astro` |
 | Which publisher colors are accepted | `src/data/theme.ts` |
 | Questions, their answers and their SQL | `src/data/ask.ts` |
+| Joining tables in SQL | `src/data/tables.ts`, `src/components/JoinUp.tsx` |
+| Looking up one value | `src/data/lookup.ts`, `src/components/FindLine.tsx` |
+| What is missing, and how full each column is | `src/data/gaps.ts`, `src/components/Short.astro` |
+| A publisher's written guide | `src/data/guide.ts`, `src/components/HowTo.astro` |
+| Every state, by screen | `src/data/states.ts`, `src/components/Outcome.astro` |
+| Lists inside a row, and tables wider than a phone | `src/components/Nested.tsx`, `src/components/SideScroll.tsx` |
 | Comparing two layouts of a dataset | `src/data/changes.ts` |
 | Python, R, SQL, AI assistant and citation text | `src/data/use.ts` |
 | How the whole design fits together | `src/pages/whole.astro` |
@@ -33,7 +40,7 @@ Set `CHROMIUM_PATH` to test with a browser that is already installed.
 
 ## Rules that matter most
 
-1. Lead every dataset with one large picture. Use the first that the data allows: rows over time, its place on the map, how its column names begin, or what one row holds. With none of those, say what is missing. Never make up an example.
+1. Lead every dataset with one large picture. Use the first that the data allows: rows over time, rows in order of size, how many rows are of each kind, its place on the map, how its column names begin, or what one row holds. With none of those, say what is missing. Never make up an example.
 2. One color draws the data and the links. A second appears only against it, and position always says the same thing.
 3. Lines carry meaning. Thin divides, medium begins, thick connects, dotted stops.
 4. “No matches” appears only when every catalog answered. Otherwise the page says it could not finish, names who was silent and offers to ask again.
@@ -41,8 +48,10 @@ Set `CHROMIUM_PATH` to test with a browser that is already installed.
 6. Warn only when it could change someone's decision.
 7. There is no tools menu. Each tool sits where its question comes up, and a dataset's bar lists only the places that dataset has.
 8. Answer first, method under it. The SQL shown must be the SQL that gives the answer.
-9. Open on a worked example, never an empty box, and keep the question in the address.
-10. Searching rows says which rows were not searched. It finds rows and never ranks or sums them up.
+9. Edited SQL belongs to the person who edited it. Adding a table writes the join only while the SQL is untouched; otherwise the line is offered to copy.
+10. A state's line comes from what happened. “Try again” appears only when trying again could help.
+11. Open on a worked example, never an empty box, and keep the question in the address.
+12. Searching rows says which rows were not searched. It finds rows and never ranks or sums them up.
 
 ## Data in the guide
 
@@ -52,15 +61,16 @@ The row data is Senate votes and nothing else. `src/data/votes.json` holds 132 U
 
 `src/data/positions.json` holds how each senator voted in four of them (307, 315, 317 and 340), read from senate.gov's file for each roll call on the same day. A unit test loads both files into DuckDB and checks every answer on the Ask screen against its own SQL. `changes.html` compares two layouts that Spicy Regs keeps in its catalog, and `ask-saved.html` lists the queries that Congressional Tech publishes.
 
+`sources-gaps.html` shows what this sample lacks: positions for 128 of its 132 votes, the year's earlier Senate votes, and House votes. The publisher records no gaps. `ask-guide.html` uses the one guide in the repository, from the made-up `watershed` fixture, and `parts.html` labels its made-up examples.
+
 The two joins between Spicy Regs and Congressional Tech follow the `bill-id` and `bioguide-id` identifiers listed in `deploy/spicygov/federation.json`.
 
 ## Not proven yet
 
-- A picture for data that has rows but no dates is not designed.
 - No newcomer has been timed on the two-minute test.
 - No blind comparison with Hugging Face Datasets, Our World in Data or Kaggle has been run.
 - Accessibility was checked by axe and by browser tests. No screen reader was used.
-- Changed SQL does not run in the guide, and downloading a whole dataset is not connected. Copying code, the AI text and the citation works, and so does downloading an answer's rows.
+- Changed SQL, on one table or two, does not run in the guide, and downloading a whole dataset is not connected. Copying code, the AI text and the citation works, and so does downloading an answer's rows.
 - Table filters, and the route between two datasets on Connections, are not kept in the address.
 - Docket numbers, FCC filings and asking an older version have no working example. The guide holds no such rows.
 - The viewer's own theme file still takes ten colors. Moving it to one color is separate work.

@@ -1,0 +1,36 @@
+---
+import Page from '../layouts/Page.astro';
+import Outcome from '../components/Outcome.astro';
+import { endings, groups } from '../data/states';
+const total = groups.reduce((sum, group) => sum + group.states.length, 0);
+const at = (screen: string) => screen.toLowerCase().replace(/\W+/g, '-');
+---
+<Page title="Every way a page can end" says="Reference page of a style guide. Six ways a look can end, a line that says whether it finished, and the exact words for every waiting, empty, partial and failed state on every screen.">
+  <div class="wrap front">
+    <h1>Every way a page can end</h1>
+    <div class="front-side"><p class="lead">The line on top says whether the look finished. “There is none” and “we couldn’t find out” never share one.</p></div>
+  </div>
+  <section class="wrap picture">
+    <ul class="endings" style="border-top:var(--line-begin)">
+      {endings.map((item) => <li><div class={`end-line end-${item.ending}`} aria-hidden="true"></div><div><h2 class="lesser" style="margin:0 0 4px">{item.name}</h2><p>{item.means}</p></div><p class="quiet">{item.rule}</p></li>)}
+    </ul>
+  </section>
+  <nav class="wrap" aria-label="States by screen" style="padding-top:24px"><ul class="toc">{groups.map((group) => <li><a class="link" href={`#${at(group.screen)}`}>{group.screen}</a></li>)}</ul></nav>
+  {groups.map((group) => (
+    <section class="wrap section" id={at(group.screen)}>
+      <div class="head"><h2>{group.screen}</h2>{group.screen !== 'Any page' && <a class="link" href={group.href}>Open this screen</a>}</div>
+      <div class="ends">{group.states.map((state) => <Outcome state={state} />)}</div>
+    </section>
+  ))}
+  <section class="wrap section last">
+    <div class="head"><h2>Rules for all {total}</h2></div>
+    <ul class="rules begin read">
+      <li><b>The line comes from what happened, not from the words.</b> If the code can’t tell “none” from “not finished”, it draws dots</li>
+      <li><b>Waiting never moves the page.</b> The words sit where the answer will be. No spinners and no grey boxes</li>
+      <li><b>One step next, or none.</b> “Try again” appears only when trying again could help</li>
+      <li><b>Failures are read out at once.</b> Waiting and results are announced when the reader pauses</li>
+      <li><b>Keep what people typed.</b> No state clears a search, a filter or SQL</li>
+      <li><b>The solid button is for a page with nothing else on it.</b> Beside other content, the next step is a link</li>
+    </ul>
+  </section>
+</Page>

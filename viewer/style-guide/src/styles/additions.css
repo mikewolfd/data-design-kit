@@ -1,0 +1,637 @@
+/* Parts added after the first nine screens. Formatted, and kept apart so the viewer can take them when it is ready. */
+/* Joining tables: each one tied to the last by the column they share */
+.joinup {
+  display: flex;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  align-items: stretch;
+}
+.joinup-part {
+  display: flex;
+  flex: 1 0 auto;
+}
+.joinup-part:first-child {
+  flex-basis: 300px;
+}
+.joinup-part + .joinup-part {
+  flex-basis: 420px;
+}
+.joinup-tie {
+  flex: 0 0 130px;
+  border-top: var(--line-connect);
+  padding: 8px 10px 0;
+  text-align: center;
+  font-size: var(--size-note);
+  line-height: 1.3;
+  color: var(--quiet);
+}
+.joinup-tie b {
+  display: block;
+  color: var(--ink);
+}
+.joinup-tie.stop {
+  border-top: var(--line-stop);
+}
+.joinup-table {
+  flex: 1;
+  border-top: var(--line-connect);
+  padding: 14px 0 0;
+}
+.joinup-table h2 {
+  font-size: var(--size-record);
+  line-height: 1.15;
+}
+.joinup-table ul {
+  margin-top: 10px;
+  border-top: var(--line-divide);
+}
+.joinup-table li {
+  border-bottom: var(--line-divide);
+}
+.joinup-table li button {
+  display: block;
+  width: 100%;
+  min-height: var(--touch);
+  padding: 6px 10px;
+  border: 0;
+  border-left: 3px solid transparent;
+  background: none;
+  text-align: left;
+  font-size: var(--size-small);
+  overflow-wrap: anywhere;
+}
+.joinup-table li button.on {
+  border-left-color: var(--mark);
+  font-weight: 600;
+}
+.joinup-table li button:hover {
+  background: var(--soft);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.joinup-table li button:focus-visible {
+  outline-offset: -3px;
+}
+.joinup-add {
+  margin-top: 12px;
+  max-width: 720px;
+}
+.joinup-add .field {
+  margin-bottom: 8px;
+}
+.joinup-choice {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  align-items: center;
+}
+.joinup-work {
+  display: grid;
+  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  gap: 36px 64px;
+  margin-top: clamp(28px, 3vw, 44px);
+  align-items: start;
+}
+.joinup-line {
+  border-left: var(--line-connect);
+  padding: 2px 0 2px 16px;
+  margin-top: 16px;
+}
+.joinup-line > code {
+  display: block;
+  margin-top: 4px;
+  font:
+    400 0.9375rem/1.5 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Consolas,
+    monospace;
+}
+.joinup-stale {
+  border-top: var(--line-stop);
+  border-bottom: var(--line-stop);
+  padding: 12px 0;
+  margin-bottom: 20px;
+}
+.party-table td {
+  height: 44px;
+}
+.party-table th[scope='rowgroup'] {
+  padding: 10px 16px 10px 0;
+  vertical-align: top;
+  border-bottom: var(--line-divide);
+}
+.party-table th[scope='rowgroup'] b {
+  color: var(--ink);
+  font-size: var(--size-body);
+}
+.party-table tbody:last-child td,
+.party-table tbody:last-child th {
+  border-bottom: 0;
+}
+.party-table th:first-child {
+  padding-left: 0;
+}
+@media (max-width: 820px) {
+  .joinup {
+    display: block;
+    overflow: visible;
+  }
+  .joinup-part {
+    display: block;
+  }
+  .joinup-table {
+    border-top: 0;
+    border-left: var(--line-connect);
+    padding: 0 0 0 16px;
+  }
+  .joinup-tie {
+    border-top: 0;
+    border-left: var(--line-connect);
+    text-align: left;
+    padding: 14px 16px;
+  }
+  .joinup-tie b {
+    display: inline;
+  }
+  .joinup-tie.stop {
+    border-top: 0;
+    border-left: var(--line-stop);
+  }
+  .joinup-work {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.party-table td,
+.party-table td:first-child {
+  padding-left: 0;
+}
+@media (min-width: 1100px) {
+  .joinup-part:nth-child(-n + 2):nth-last-child(-n + 2) .joinup-table ul {
+    columns: 2;
+    column-gap: 32px;
+  }
+  .joinup-table li {
+    break-inside: avoid;
+  }
+}
+
+/* Looking up a value: one sentence, in the voice of Ask */
+.find-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 24px;
+  align-items: baseline;
+  border-top: var(--line-divide);
+  margin-top: var(--s5);
+  padding-top: var(--s4);
+}
+.find-line > p:first-child {
+  font-family: var(--serif);
+  font-weight: 500;
+  font-size: var(--size-record);
+  line-height: 1.7;
+  letter-spacing: -0.015em;
+}
+.find-line select,
+.find-line input {
+  font: inherit;
+  letter-spacing: inherit;
+  color: var(--mark);
+  background: none;
+  border: 0;
+  border-bottom: 3px solid var(--mark);
+  border-radius: 0;
+  padding: 0 0.1em;
+  max-width: 100%;
+  min-height: var(--touch);
+}
+.find-line select {
+  cursor: pointer;
+  field-sizing: content;
+}
+.find-line option {
+  font: 400 1rem var(--sans);
+  letter-spacing: 0;
+  color: var(--ink);
+  background: var(--ground);
+}
+.find-line input {
+  field-sizing: content;
+  min-width: 4em;
+}
+.find-line input[aria-invalid] {
+  border-bottom-style: dotted;
+}
+.find-wrong {
+  flex: 1 0 100%;
+  font-weight: 600;
+}
+.outcome-stop {
+  border-top: var(--line-stop);
+}
+.outcome-stop h2 {
+  text-wrap: pretty;
+}
+.near {
+  max-width: var(--read);
+  margin-top: 12px;
+}
+.near.rules > li {
+  padding: 4px 0;
+}
+
+/* What is missing: solid for what is here, dots for what is not */
+.short {
+  display: flex;
+  align-items: center;
+  height: 22px;
+  margin-bottom: 10px;
+  border-right: 3px solid var(--ink);
+}
+.short i {
+  flex: none;
+  width: var(--here);
+  height: 22px;
+  background: var(--mark);
+}
+.short s {
+  flex: 1;
+  border-top: var(--line-stop);
+  margin-left: 6px;
+}
+.short.endless {
+  border-right: 0;
+}
+.short.endless s {
+  margin-left: 0;
+}
+.gaps > li {
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 8fr);
+  gap: 8px 64px;
+  padding: 22px 0;
+  border-bottom: var(--line-divide);
+}
+.gaps > li:last-child {
+  border-bottom: 0;
+}
+.gaps h3 {
+  font-family: var(--serif);
+  font-weight: 500;
+  font-size: var(--size-record);
+  line-height: 1.15;
+  letter-spacing: -0.015em;
+  margin-bottom: 4px;
+}
+.gaps > li > div:last-child > p {
+  max-width: var(--read);
+  color: var(--quiet);
+}
+
+/* A publisher's own guide, when it sits under an answer */
+.howto {
+  border-left: var(--line-connect);
+  padding: 4px 0 4px 24px;
+  max-width: 760px;
+}
+.howto h3 {
+  font-family: var(--serif);
+  font-weight: 500;
+  font-size: var(--size-record);
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+  margin: 2px 0 8px;
+}
+.howto ol {
+  list-style: decimal;
+  padding-left: 1.3em;
+  margin: 14px 0;
+}
+.howto li {
+  padding: 5px 0;
+}
+
+/* How a look ends. The line on top says it before the words do. */
+.ends {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 40px 48px;
+}
+.end {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.end-line {
+  display: flex;
+  height: 3px;
+  margin-bottom: 6px;
+}
+.end-line::before,
+.end-line::after {
+  content: '';
+  flex: 1;
+}
+.end-found::before,
+.end-found::after,
+.end-none::before,
+.end-none::after {
+  border-top: var(--line-connect);
+}
+.end-busy::before {
+  flex: 0 0 22%;
+  border-top: var(--line-connect);
+}
+.end-busy::after {
+  border-top: var(--line-divide);
+  margin-top: 1px;
+}
+.end-part::before {
+  flex: 0 0 66%;
+  border-top: var(--line-connect);
+}
+.end-part::after {
+  border-top: var(--line-stop);
+  margin-left: 4px;
+}
+.end-stopped::before,
+.end-stopped::after {
+  border-top: var(--line-stop);
+}
+.end-cant::before,
+.end-cant::after {
+  border-top: var(--line-begin);
+}
+.end h3 {
+  font-family: var(--serif);
+  font-weight: 500;
+  font-size: var(--size-record);
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+  text-wrap: pretty;
+}
+.end .where {
+  color: var(--quiet);
+  font-size: var(--size-note);
+}
+.end .offers {
+  margin-top: auto;
+  padding-top: 4px;
+}
+.end .offers b {
+  font-weight: 600;
+}
+.endings {
+  display: grid;
+  gap: 0;
+}
+.endings li {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 4fr) minmax(0, 5fr);
+  gap: 4px 40px;
+  align-items: start;
+  padding: 18px 0;
+  border-bottom: var(--line-divide);
+}
+.endings .end-line {
+  margin: 12px 0 0;
+}
+
+/* Smaller parts */
+.whole-row {
+  border-top: var(--line-connect);
+  background: var(--picked);
+  padding: 20px clamp(18px, 2vw, 28px) 24px;
+}
+.whole-row dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 48px;
+  margin-top: 12px;
+}
+.whole-row dl > div {
+  border-top: 1px solid var(--edge);
+  padding: 10px 0;
+}
+.whole-row dt {
+  font-size: var(--size-note);
+  color: var(--quiet);
+}
+.whole-row dd {
+  overflow-wrap: anywhere;
+}
+.verdicts {
+  display: grid;
+  gap: 0;
+}
+.verdicts li {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  gap: 4px 28px;
+  padding: 16px 0;
+  border-bottom: var(--line-divide);
+  align-items: start;
+}
+.verdicts .end-line {
+  margin: 12px 0 0;
+}
+.ranked {
+  display: block;
+  width: 100%;
+  height: 200px;
+}
+.ranked .up {
+  fill: var(--mark);
+}
+.ranked .down {
+  fill: var(--against);
+}
+.kinds li {
+  display: grid;
+  grid-template-columns: minmax(0, 15rem) minmax(0, 1fr) 3rem;
+  gap: 4px 24px;
+  align-items: center;
+  min-height: 44px;
+}
+.kinds i {
+  display: block;
+  height: 16px;
+  width: var(--w);
+  min-width: 2px;
+  background: var(--mark);
+}
+.kinds span:last-child {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.controls {
+  width: 100%;
+}
+@media (max-width: 820px) {
+  .gaps > li,
+  .endings li,
+  .whole-row dl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ends {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 32px;
+  }
+  .kinds li {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .kinds i {
+    grid-column: 1/-1;
+    grid-row: 2;
+    height: 10px;
+  }
+  .verdicts li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .verdicts .end-line {
+    margin: 0 0 4px;
+    width: 96px;
+  }
+}
+
+.verdict-bad {
+  color: var(--caution);
+}
+.version-line {
+  border-top: var(--line-begin);
+  padding-top: 16px;
+}
+.version-line > p:first-child {
+  font-family: var(--serif);
+  font-weight: 500;
+  font-size: var(--size-section);
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+}
+.version-old {
+  border-block: var(--line-divide);
+  padding: 14px 0;
+  margin-top: 20px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px 32px;
+}
+.nested-table {
+  border-collapse: collapse;
+  margin-top: 6px;
+  text-align: left;
+}
+.nested-table th {
+  font-weight: 500;
+  font-size: var(--size-note);
+  color: var(--quiet);
+  padding: 0 24px 4px 0;
+  border-bottom: 1px solid var(--edge);
+}
+.nested-table td {
+  padding: 5px 24px 5px 0;
+  font-variant-numeric: tabular-nums;
+}
+.nested-list {
+  list-style: none;
+  margin-top: 4px;
+}
+.nested-list li {
+  padding: 3px 0;
+}
+.nested-group {
+  display: block;
+}
+.whole-row dl.nested-group {
+  display: block;
+  margin-top: 4px;
+}
+.whole-row .nested-group > div {
+  border-top: 0;
+  padding: 3px 0;
+}
+.nested-group .nested-group {
+  border-left: 1px solid var(--edge);
+  padding-left: 14px;
+}
+.nested-group dt {
+  display: inline;
+}
+.nested-group dt::after {
+  content: ': ';
+}
+.nested-group dd {
+  display: inline;
+}
+.phone-wide {
+  max-width: 390px;
+}
+.side-says {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 12px;
+}
+.side-says > span {
+  display: flex;
+  gap: 8px;
+}
+.side-more {
+  border-right: var(--line-stop);
+}
+.side-table {
+  width: max-content;
+  min-width: 100%;
+}
+.side-table td {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.side-table thead th {
+  white-space: nowrap;
+}
+.side-table th:first-child {
+  position: sticky;
+  left: 0;
+  background: var(--ground);
+  max-width: calc(45vw);
+  border-right: var(--line-divide);
+  padding-left: 0;
+  z-index: 1;
+}
+.side-table tbody th {
+  font-weight: 600;
+  color: var(--ink);
+  border-bottom: var(--line-divide);
+  font-size: var(--size-body);
+}
+/* A long title keeps the bar to one line. The heading below has all of it. */
+.places-name {
+  max-width: min(46ch, 40vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.side-table td:nth-child(2),
+.side-table thead th:nth-child(2) {
+  padding-left: 12px;
+}
+.side-table tbody th {
+  vertical-align: middle;
+}
+@media (max-width: 820px) {
+  .endings .end-line {
+    margin: 0 0 8px;
+  }
+}
+
+.side-table tbody th {
+  padding-block: 0;
+}

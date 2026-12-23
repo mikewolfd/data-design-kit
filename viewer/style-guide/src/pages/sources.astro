@@ -3,6 +3,8 @@ import Page from '../layouts/Page.astro';
 import VotesNav from '../components/VotesNav.astro';
 import Exact from '../components/Exact.astro';
 import { Strand } from '../components/Strand';
+import { heard } from '../data/senate';
+import { votes } from '../data/votes';
 import { find, spicy } from '../data/catalogs';
 const data = find('spicy-regs/current-roll-call-votes');
 const raw = spicy.raw.datasets.find((item: { alias: string }) => item.alias === 'current-roll-call-votes');
@@ -37,6 +39,11 @@ const parts = [
     <div class="head"><h2>Has anyone checked it?</h2></div>
     <p class="read">The publisher has not released any check reports for this data. That is not a sign of a problem. It has not listed an earlier version either, so there is no page here for changes. To confirm a vote, compare it with the chamber’s own page.</p>
     <p style="margin-top:12px"><a class="link" href="sources-checked.html">See a dataset that has check reports</a></p>
+  </section>
+  <section class="wrap section">
+    <div class="head"><h2>What is missing</h2></div>
+    <p class="read">This guide holds {votes.length} votes, and says who voted how for {heard.length} of them. Half the rows name no bill, often because there was none.</p>
+    <p style="margin-top:12px"><a class="link strong" href="sources-gaps.html">See what is missing</a></p>
   </section>
   <section class="wrap section last">
     <details class="more"><summary>Exact names and fingerprints</summary>

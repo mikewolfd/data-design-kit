@@ -1,0 +1,25 @@
+---
+import Page from '../layouts/Page.astro';
+import DatasetNav from '../components/DatasetNav.astro';
+import HowTo from '../components/HowTo.astro';
+import { guide } from '../data/guide';
+---
+<Page title="A publisher’s guide" says="Question page of a public data catalog when the publisher explained an answer in words. The question is the title, the steps are drawn as a line, and it says who wrote it and when.">
+  <DatasetNav name="Example measurements" home="ask-guide.html" here="Ask" places={[['Ask', 'ask-guide.html']]} />
+  <section class="wrap last" style="padding-top:clamp(20px,3vw,44px)">
+    <p class="note quiet">Made-up example data. No real catalog here has a guide yet</p>
+    <h1 class="long" style="margin:8px 0 16px;max-width:24ch">{guide.question}</h1>
+    <p class="lead" style="max-width:60ch;margin-bottom:clamp(28px,4vw,56px)">{guide.summary}</p>
+    <HowTo guide={guide} />
+  </section>
+  <section class="wrap section">
+    <div class="head"><h2>The same guide under an answer</h2><p class="quiet">For the person building this</p></div>
+    <p class="read" style="margin-bottom:24px">When a question can be answered here, the answer keeps the page and the guide shrinks to this. It appears only under the question it was written for. Each step links to its data once the catalog is connected.</p>
+    <HowTo guide={guide} small />
+  </section>
+  <section class="wrap section last">
+    <div class="head"><h2>In a list of questions</h2></div>
+    <p class="read" style="margin-bottom:16px">Questions that open an answer come first. One explained in words says so, and says how long it is.</p>
+    <ul class="rules begin asks"><li><a href="ask.html">Which senators broke with most of their party?</a><span class="quiet">Opens an answer</span></li><li><a href="ask-guide.html">{guide.question}</a><span class="quiet">Explained in {guide.steps.length} steps</span></li></ul>
+  </section>
+</Page>
