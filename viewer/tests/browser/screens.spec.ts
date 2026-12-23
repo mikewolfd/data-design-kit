@@ -608,13 +608,14 @@ test('the keyboard keeps its place while a value is looked up', async ({ page })
   let reply: Record<string, unknown> = {};
   let answer = () => {};
   let held = Promise.resolve();
+  await answers(page, (body) =>
+    body.filters ? reply : { continuation: 'more', hasMore: true, nextCursor: 'next' },
+  );
+  /* The route added last is asked first, so this one can hold the answer back. */
   await page.route('**/api/read', async (route) => {
     if (route.request().postDataJSON().filters) await held;
     await route.fallback();
   });
-  await answers(page, (body) =>
-    body.filters ? reply : { continuation: 'more', hasMore: true, nextCursor: 'next' },
-  );
   for (const [next, says] of [
     [{ continuation: 'complete' }, 'Where State is exactly'],
     [
