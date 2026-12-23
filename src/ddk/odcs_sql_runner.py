@@ -751,15 +751,26 @@ def _evaluate_compiled_dataset(
     threads: int = _DEFAULT_THREADS,
     docspec_bin: Path | str | None = None,
     docspec_limits: Mapping[str, Any] | None = None,
+    tables: Mapping[str, Sequence[Path]] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Execute one dataset's compiled counters and classify every rule fail-closed."""
+    """Execute one dataset's compiled counters and classify every rule fail-closed.
+
+    ``tables`` holds every table that a rule may read beside its own.
+    """
     unmapped = [
         {"id": str(item.get("id") or ""), "reason": str(item.get("reason") or "Unmapped rule.")}
         for item in (compiled.get("unmapped") or ())
     ]
-    queries = list(compiled.get("queries") or ())
+    known, read, blind = {**(tables or {}), table_name: paths}, {table_name}, set()
+    for rule in compiled.get("rules") or ():
+        needs = set(rule.get("from", ()))
+        read |= needs & set(known)
+        if missing := sorted(needs - set(known)):
+            blind.add(rule["query"])
+            unmapped.append({"id": str(rule["id"]), "reason": f"The rule reads tables that are not here: {missing}."})
+    queries = [query for query in compiled.get("queries") or () if query["name"] not in blind]
     query_rows = _execute_queries_on_views(
-        {table_name: paths},
+        {name: known[name] for name in sorted(read)},
         queries,
         engine_name=engine_name,
         duckdb_conn=duckdb_conn,
@@ -787,6 +798,8 @@ def _evaluate_compiled_dataset(
         )
 
     for rule in compiled.get("rules") or ():
+        if rule["query"] in blind:
+            continue
         rid = str(rule["id"])
         q_name = str(rule["query"])
         col_name = rule.get("column")
@@ -1533,6 +1546,7 @@ def evaluate_catalog_quality(
                 threads=checked_threads,
                 docspec_bin=docspec_bin,
                 docspec_limits=docspec_limits,
+                tables={str(other["table_name"]): list(other["abs_files"]) for other in dataset_specs},
             )
             dataset_reports.append(ds_report)
             violations.extend(ds_violations)

@@ -2037,6 +2037,18 @@
       "evidence": "Real DocSpec run after a passing one; the earlier catalog and tables are gone, and the message names the table and count."
     },
     {
+      "id": "CASE-CATALOG-016-ROWS",
+      "profile": "catalog.jobs",
+      "status": "verified",
+      "expectedDecision": "failed",
+      "expectedDiagnostic": "CATALOG-RUN-ROWS",
+      "tests": [
+        "tests/test_contract_run.py::test_a_rule_can_list_the_wrong_rows_until_each_has_an_answer",
+        "tests/test_odcs_sql_runner.py::test_a_rule_that_lists_rows_reads_the_other_tables_of_the_catalog"
+      ],
+      "evidence": "Real DocSpec runs before and after an answer is written, with the row spelled out by hand. DuckDB runs the same rule on a catalog."
+    },
+    {
       "id": "CASE-CATALOG-016-EMPTY",
       "profile": "catalog.jobs",
       "status": "verified",

@@ -626,6 +626,25 @@ def test_hive_partitioning_false_isolates_directory_segments(tmp_path: Path):
         assert rep["decision"] == "passed", (eng, rep)
 
 
+def test_a_rule_that_lists_rows_reads_the_other_tables_of_the_catalog(tmp_path: Path):
+    """CASE-CATALOG-016-ROWS: the counter runs beside the table it names, and is never passed without it."""
+    _require_duckdb_python()
+    pq.write_table(pa.table({"code": ["01", "02", "03"]}), tmp_path / "votes.parquet")
+    pq.write_table(pa.table({"code": ["01"]}), tmp_path / "answers.parquet")
+    code = [{"name": "code", "logicalType": "string"}]
+    votes = {"name": "votes", "logicalType": "object", "properties": code, "quality": [{
+        "id": "answered", "type": "custom", "engine": "ddk", "implementation": {
+            "from": ["answers"], "rows": "SELECT code FROM ${object} WHERE code NOT IN (SELECT code FROM answers)"}}]}
+    catalog = {"datasets": [
+        {**votes, "alias": "votes"}, {"name": "answers", "alias": "answers", "logicalType": "object", "properties": code}]}
+    report = evaluate_catalog_quality(catalog, parquet_map={name: tmp_path / f"{name}.parquet" for name in ("votes", "answers")})
+    assert [(item["rule_id"], item["observed"]) for item in report["violations"]] == [("answered", 2)]
+
+    alone = evaluate_parquet_quality(tmp_path / "votes.parquet", votes)
+    assert (alone["decision"], alone["rules_checked"], alone["unmapped_count"]) == ("failed", 0, 1)
+    assert "['answers']" in alone["violations"][0]["reason"]
+
+
 def test_assembled_catalog_and_partitioned_manifest_and_view_cleanup(tmp_path: Path):
     _require_duckdb_python()
 
