@@ -201,7 +201,7 @@ Fix the wording where the publisher keeps it, then regenerate the catalog. Never
 | What it covers and leaves out | `coverage` in the [publisher extension](publisher-extension.md) |
 | What could catch you out | `cautions` in the publisher extension |
 | Where it came from | `publishers` in the publisher extension, or the version's `sources`. Name the original source, not only yourself |
-| When it was updated | The version's `dates`, or `dates` and `updateFrequency` in the publisher extension |
+| When it was updated | `sourceUpdatedAt` in the version's `dates`, or `dates` in the publisher extension. `publishedAt` is shown as the day the files were published, never as an update |
 | Who to credit, and the terms | `publishers`, `citation` and `terms` in the publisher extension |
 | What you don't know | `unknowns` in the publisher extension |
 | A question people ask | Query `title` and `notes`, or a publisher guide |

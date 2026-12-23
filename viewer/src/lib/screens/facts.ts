@@ -86,7 +86,6 @@ function updatedOf(
     [
       ['Source updated', version?.dates?.sourceUpdatedAt],
       ['Data updated', given('dataUpdated')],
-      ['Published', version?.dates?.publishedAt],
       ['Published by the source', given('sourcePublished')],
       ['Taken from the source', version?.dates?.retrievedAt ?? given('retrieved')],
     ] as const
@@ -99,30 +98,38 @@ function updatedOf(
     .map(({ observedAt }) => observedAt)
     .sort()
     .at(-1);
-  const often = metadata.map((item) => item.updateFrequency).findLast(Boolean);
+  /* The day the files went out says nothing about how fresh the rows in them are. */
+  const published = version?.dates?.publishedAt;
   const next = given('nextExpectedUpdate');
   return {
     name: 'Last updated',
     stated: dated.length > 0,
     short:
       dated[0] ??
-      (listed
-        ? `Last update not stated. The catalog listed it on ${dayWords(listed)}`
-        : 'Last update not stated'),
+      (published
+        ? `Last update not stated. These files were published on ${dayWords(published)}`
+        : listed
+          ? `Last update not stated. The catalog listed it on ${dayWords(listed)}`
+          : 'Last update not stated'),
     lines: [
       ...(dated.length
         ? dated.map((says) => line(says))
         : [
             line(`${snapshot.title} doesn’t say when this data was last updated`),
-            ...(listed
+            ...(published
               ? [
                   line(
-                    `Its catalog listed ${live ? 'this address' : 'this copy'} on ${dayWords(listed)}. ${live ? 'The rows may have changed since' : 'The data in it may be older'}`,
+                    `These files were published on ${dayWords(published)}. The data in them may be older`,
                   ),
                 ]
-              : []),
+              : listed
+                ? [
+                    line(
+                      `Its catalog listed ${live ? 'this address' : 'this copy'} on ${dayWords(listed)}. ${live ? 'The rows may have changed since' : 'The data in it may be older'}`,
+                    ),
+                  ]
+                : []),
           ]),
-      ...(often ? [line(`How often: ${often}`)] : []),
       ...(next ? [line(`Next update expected ${dayWords(next)}`)] : []),
     ],
   };
