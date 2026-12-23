@@ -1,4 +1,5 @@
 import type { Way } from '../components/UseIt';
+import { product } from './brand';
 import type { Dataset } from './types';
 import { firstSentence, typeWords } from './words';
 
@@ -69,7 +70,7 @@ ${columns}`,
       name: 'Citation',
       prose: true,
       says: 'Names the publisher and the definition you read. Add the file’s fingerprint once you have downloaded it.',
-      text: `${data.publisher}. ${data.title}. Definition version 1.0.0. Shown by Data Design Kit. Read December 22, 2026.`,
+      text: `${data.publisher}. ${data.title}. Definition version 1.0.0. Shown by ${product.name}. Read December 22, 2026.`,
     },
   ];
 }

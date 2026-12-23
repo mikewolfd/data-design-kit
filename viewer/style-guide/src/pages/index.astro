@@ -8,6 +8,9 @@ import { VoteFront } from '../components/VoteChart';
 import { Strand } from '../components/Strand';
 import { ThemeTry } from '../components/ThemeTry';
 import { TrailFinder } from '../components/TrailFinder';
+import logo from '../assets/octopus.svg';
+import MadeBy from '../components/MadeBy.astro';
+import { product } from '../data/brand';
 import { palettes } from '../data/palettes';
 import { datasets, joins } from '../data/catalogs';
 import { links, nameOf } from '../data/screens';
@@ -16,7 +19,7 @@ import { votes } from '../data/votes';
 const names = datasets.map((item) => nameOf(item.id)).sort((a, b) => a.title.localeCompare(b.title));
 const slim = joins.map(({ from, to, fromColumns, toColumns }) => ({ from, to, fromColumns, toColumns }));
 const mini = votes.slice(0, 44).reverse();
-const toc = [['themes', 'Themes'], ['screens', 'Screens'], ['whole', 'How it fits together'], ['color', 'Color'], ['type', 'Type'], ['lines', 'Lines, space and motion'], ['picture', 'The lead picture'], ['charts', 'Tables and charts'], ['connections', 'Connections'], ['states', 'States'], ['voice', 'Voice'], ['theming', 'Publisher theming'], ['limits', 'What is not proven yet']];
+const toc = [['name', 'Name and logo'], ['themes', 'Themes'], ['screens', 'Screens'], ['whole', 'How it fits together'], ['color', 'Color'], ['type', 'Type'], ['lines', 'Lines, space and motion'], ['picture', 'The lead picture'], ['charts', 'Tables and charts'], ['connections', 'Connections'], ['states', 'States'], ['voice', 'Voice'], ['theming', 'Publisher theming'], ['limits', 'What is not proven yet']];
 const screens = [
   { name: 'Home', href: 'home.html', job: 'Search, or start from a bill, an agency or a plant', more: [] },
   { name: 'Search', href: 'search.html', job: 'Say what one row of each result holds', more: [['No matches', 'search-none.html'], ['Couldn’t finish', 'search-unfinished.html'], ['A bill number', 'search-id.html'], ['Rows only', 'search-rows.html'], ['Very long titles', 'search-long.html']] },
@@ -69,8 +72,15 @@ const voice = [
   <section class="wrap picture" aria-label="The Senate’s newest votes"><VoteFront client:load votes={votes} start={23} tall="clamp(220px,25vw,350px)" /></section>
   <nav class="wrap" aria-label="In this guide" style="padding-top:32px"><ul class="toc">{toc.map(([id, name]) => <li><a class="link" href={`#${id}`}>{name}</a></li>)}</ul></nav>
 
+  <section class="wrap section" id="name">
+    <div class="head"><h2>Name and logo</h2><p class="quiet">One head, with an arm in each source</p></div>
+    <p class="brand" style="font-size:var(--size-section);white-space:normal;line-height:1.2"><img src={logo.src} width="96" height="96" alt="" />{product.name}</p>
+    <p style="margin-top:12px"><MadeBy /></p>
+    <ul class="rules read" style="margin-top:20px"><li>Write “{product.name}” in full. The octopus stands beside the name and never replaces it, except in a browser tab</li><li>The octopus keeps its own colors in every theme, in light and dark. A site that uses its own name goes without it</li><li>The line at the foot of every page links to {product.maker.name}. It stays there when a site uses its own name at the top</li><li>Use the {product.maker.name} logo as it is. Don’t recolor it to match a theme</li></ul>
+  </section>
+
   <section class="wrap section" id="themes">
-    <div class="head"><h2>Four themes to start from</h2><p class="quiet">Each has a light and a dark version. Your choice follows you</p></div>
+    <div class="head"><h2>Four themes to start from</h2><p class="quiet">Each has a light and a dark version. Pages open light until you choose, and your choice follows you</p></div>
     <div style="margin-bottom:12px"><ModePick name="mode-top" /></div>
     <div class="themes">
       {palettes.map((item, at) => (
@@ -102,7 +112,7 @@ const voice = [
     <div class="wrap head"><h2>A calm page, deep ink and one strong color</h2><p class="quiet">One color draws the data and the links. A second appears only against it</p></div>
     {['', 'night'].map((mode) => (
       <div class={mode}><div class="wrap" style="padding-block:24px">
-        <h3 style="margin-bottom:12px">{mode ? 'Dark' : 'Light, or as your device is set'}</h3>
+        <h3 style="margin-bottom:12px">{mode ? 'Dark' : 'Light, as every page first opens'}</h3>
         <div class="swatches">
           <div class="swatch plane"><b>Plane</b><span>This dataset, on a map or trail</span><code>--plane</code></div>
           {colors.map((color) => <div class="swatch" style={`background:var(${color.token});color:var(${color.ink});outline:1px solid var(--divide);outline-offset:-1px`}><b>{color.name}</b><span>{color.use}</span><code>{color.token}</code></div>)}

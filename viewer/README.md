@@ -1,6 +1,6 @@
-# DDK viewer
+# DDK Data Warehouse
 
-A web catalog for finding datasets, understanding their fields and limits, and reading available records. It reads standard Data Design Kit catalogs and adds no metadata of its own. The hosted copy at [ddk.spicygov.ai](https://ddk.spicygov.ai) serves six catalogs.
+The DDK viewer, by TealWolf Consulting: a web catalog for finding datasets, understanding their fields and limits, and reading available records. It reads standard Data Design Kit catalogs and adds no metadata of its own. The hosted copy at [ddk.spicygov.ai](https://ddk.spicygov.ai) serves six catalogs.
 
 - [Run locally](#run-locally) and [connect your own catalog](#show-your-own-catalogs)
 - [What you can do](#what-you-can-do)

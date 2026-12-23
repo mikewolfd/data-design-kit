@@ -39,9 +39,9 @@ const names: Record<keyof (Shade & Plane), string> = {
 };
 const say = (colors: Partial<Shade & Plane>) => Object.entries(colors).map(([key, value]) => `${names[key as keyof typeof names]}:${value}`).join(';');
 
-/** The reader's own choice (data-mode) wins over a page that embeds this one (data-theme), which wins over the device. */
-const forced = [':root[data-mode=dark]', ':root[data-theme=dark]:not([data-mode])'];
-const device = ':root:not([data-theme=light]):not([data-mode])';
+/** Pages are light until the reader chooses (data-mode). Only “match my device” follows a page that embeds this one (data-theme), then the device. */
+const forced = [':root[data-mode=dark]', ':root[data-mode=auto][data-theme=dark]'];
+const device = ':root[data-mode=auto]:not([data-theme=light])';
 
 /** A site ships only the theme it uses. The guide ships all of them, so people can switch. The first is the default. */
 export function paletteCss(list: Palette[]): string {
