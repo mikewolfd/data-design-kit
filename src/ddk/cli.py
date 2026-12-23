@@ -120,6 +120,10 @@ def _parser():
     run.add_argument("--limits", required=True, help="DocSpec limits, as a JSON file")
     run.add_argument("--refresh", action="store_true", help="Tell the project's reader to download its files again")
     run.add_argument("--timeout", type=float, default=3600, help="Seconds allowed for the reader, and again for DocSpec")
+    run.add_argument("--previous", metavar="DIR",
+                     help="Folder with the TABLE.parquet files that readers have now. The run fails on what they lose")
+    run.add_argument("--accept", metavar="FILE", action="append", default=[],
+                     help="Expected differences from one previous table, as for ddk compare (repeatable)")
     run.add_argument("--export", action="append", default=[])
     run.add_argument("--permit-root", action="append", default=[])
     run.add_argument("--format", choices=("json", "human"), default="human")
@@ -299,7 +303,7 @@ def _peer_catalogs(args):
 
 def _compare(args: argparse.Namespace) -> dict[str, Any]:
     """Compare two versions of a table. A finding fails the check, so a release step can stop on the exit code."""
-    from .table_compare import Tolerance, compare_tables, comparison_diagnostics, comparison_record
+    from .table_compare import Tolerance, add_comparison, compare_tables, comparison_record
 
     found = compare_tables(
         args.base, args.candidate, groups=args.group,
@@ -307,12 +311,7 @@ def _compare(args: argparse.Namespace) -> dict[str, Any]:
         acceptances=read_json(args.accept).value if args.accept else None,
     )
     builder = ReportBuilder("urn:ddk:command:compare", required_groups=("impact.data",))
-    builder.add(
-        "DDK-IMPACT-005", "impact.data", Path(args.candidate).name, "failed" if found.findings else "passed",
-        evidence="executed", diagnostics=comparison_diagnostics(found, args.candidate),
-        evidence_records=[{"kind": "dataset-snapshot", "path": str(path), "sha256": digest} for path, digest in (
-            (args.base, found.base_sha256), (args.candidate, found.candidate_sha256))],
-    )
+    add_comparison(builder, Path(args.candidate).name, found, args.base, args.candidate)
     builder.metadata["comparison"] = comparison_record(found)
     return builder.build()
 
@@ -334,7 +333,8 @@ def _execute(args):
         from .contract_run import run_project
         return run_project(args.project, args.output, docspec=args.docspec, limits=read_json(args.limits).value,
                            tables=args.table, refresh=args.refresh, timeout=args.timeout, exports=args.export,
-                           permitted_roots=args.permit_root)
+                           permitted_roots=args.permit_root, previous=args.previous,
+                           acceptances=[read_json(path).value for path in args.accept])
     shared = {"required_groups": args.require, "permitted_roots": args.permit_root}
     if args.command == "impact":
         return impact_projects(args.base, args.candidate, non_weakening=args.non_weakening, selection=args.select,

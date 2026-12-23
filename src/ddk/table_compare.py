@@ -17,8 +17,9 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from .documents import CodedError, DocumentError, ResourceLimit
-from .results import diagnostic
+from .results import ReportBuilder, diagnostic
 
+REQUIREMENT, GROUP = "DDK-IMPACT-005", "impact.data"
 MAX_ROWS = 50_000_000
 MAX_GROUPS = 100_000
 MAX_FINDINGS = 1_000
@@ -85,7 +86,7 @@ class _Stats:
     size: float
 
 
-def _sha256(path: Path) -> str:
+def table_sha256(path: Path) -> str:
     with path.open("rb") as stream:
         return file_digest(stream, "sha256").hexdigest()
 
@@ -279,7 +280,7 @@ def compare_tables(
         if not 0 <= getattr(limits, name) < 1:
             raise CodedError("IMPACT-DATA-TOLERANCE", f"The {name} tolerance must be at least 0 and below 1.")
     base, candidate = Path(base), Path(candidate)
-    base_sha, candidate_sha = _sha256(base), _sha256(candidate)
+    base_sha, candidate_sha = table_sha256(base), table_sha256(candidate)
     expected_base, rules = read_acceptances(acceptances) if acceptances is not None else (base_sha, ())
     expired = expected_base != base_sha
     old, new = _Side(base, groups), _Side(candidate, groups)
@@ -328,6 +329,16 @@ def comparison_diagnostics(found: Comparison, path: Path | str) -> list[dict[str
             "IMPACT-DATA-ACCEPT-UNUSED", f"No difference matches this accepted one, so remove it: {item.reason}",
             path=path, severity="warning") for item in found.unused)
     return lines
+
+
+def add_comparison(builder: ReportBuilder, subject: str, found: Comparison, base: Path | str, candidate: Path | str) -> None:
+    """Record a comparison as a check that fails on any finding, with both files as its evidence."""
+    builder.add(
+        REQUIREMENT, GROUP, subject, "failed" if found.findings else "passed", required=True, evidence="executed",
+        diagnostics=comparison_diagnostics(found, candidate),
+        evidence_records=[{"kind": "dataset-snapshot", "path": str(path), "sha256": digest}
+                          for path, digest in ((base, found.base_sha256), (candidate, found.candidate_sha256))],
+    )
 
 
 def comparison_record(found: Comparison) -> dict[str, Any]:

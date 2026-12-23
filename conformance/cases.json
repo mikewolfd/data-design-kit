@@ -5201,6 +5201,21 @@
       }
     },
     {
+      "id": "CASE-CATALOG-016-PREVIOUS",
+      "requirements": [
+        "DDK-CATALOG-016"
+      ],
+      "profile": "catalog.jobs",
+      "runtimeStatus": "planned",
+      "scenario": "A changed source file breaks no contract rule, but moves a total far from the table that readers have now.",
+      "expected": {
+        "decision": "failed",
+        "checkStatus": "failed",
+        "exitCode": 1,
+        "diagnostic": "IMPACT-DATA-SHIFT"
+      }
+    },
+    {
       "id": "CASE-POLICY-009-PINNED",
       "requirements": [
         "DDK-POLICY-009"
