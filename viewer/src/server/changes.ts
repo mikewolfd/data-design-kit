@@ -2,6 +2,7 @@ import { compare, type Changes } from '../../style-guide/src/data/changes';
 import { isObject } from '../domain/exact';
 import type { Catalog, CatalogField, CatalogSnapshot } from '../domain/types';
 import type { DatasetView } from '../lib/screens/dataset-view';
+import { versionDateNames } from '../lib/screens/facts';
 import { objectOf } from '../lib/display';
 import { columnsOf, columnWords, type Column } from '../lib/screens/names';
 import type { ViewerPlatformContainer } from './ports';
@@ -133,7 +134,6 @@ export async function comparedWith(
   return { ...shared, facts, before: chosen.label, now: 'The version you are looking at' };
 }
 const dateNames: Record<string, string> = {
-  publishedAt: 'Published',
-  sourceUpdatedAt: 'Source updated',
+  ...versionDateNames,
   createdAt: 'Made',
 };

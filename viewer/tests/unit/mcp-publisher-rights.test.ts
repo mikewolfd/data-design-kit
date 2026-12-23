@@ -75,6 +75,7 @@ function buildFixtureSnapshot(): { snapshot: CatalogSnapshot; targetAlias: strin
     },
     catalog,
     definitions: assembly.datasetDefinitions,
+    capabilities: { read: false },
   } as unknown as CatalogSnapshot;
   return { snapshot, targetAlias: target.alias, plainAlias: plain.alias };
 }
@@ -121,6 +122,10 @@ test('catalog_browse exposes urn:ddk:publisher:discovery terms, cautions, publis
   // Single-dataset browse includes full details + citation
   const single = await callBrowse(deps, { catalogId: 'test-rights', dataset: targetAlias });
   const singleDs = (single.datasets as Array<Record<string, unknown>>)[0]!;
+  /* The facts read as they do on the pages, and a blank one says that it is blank. */
+  const facts = (singleDs.tableFacts as string[]).join('\n');
+  assert.match(facts, /Federal Election Commission \(named as a publisher\)/);
+  assert.match(facts, /doesn’t say when this data was last updated/);
   assert.deepEqual(singleDs.publishers, [
     { name: 'Federal Election Commission', url: 'https://www.fec.gov/' },
   ]);

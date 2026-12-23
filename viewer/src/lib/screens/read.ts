@@ -4,8 +4,10 @@ import { exactEqual } from '../../domain/exact';
 import { apart, columnWords } from './names';
 import { few } from '../../../style-guide/src/data/opening';
 import {
+  beginsNewest,
   cell,
   frontOf,
+  newestColumn,
   openingColumns,
   type End,
   type Front,
@@ -22,6 +24,8 @@ export type Table = {
   structured: boolean;
   /** Set where a wide table should open with its most telling columns, at the price of one more small question. */
   telling?: boolean;
+  /** Set where the whole table is small enough to sort, so it can open with its newest rows. */
+  sortable?: boolean;
   /** Set where the page asked for only the columns it shows, so none is dropped. */
   every?: boolean;
 };
@@ -149,6 +153,8 @@ export type Opened = {
   asked?: string[];
   /** Columns left out because even a few of their values are too large. */
   large: string[];
+  /** The date these rows are sorted by, newest first. */
+  newest?: RowColumn;
 };
 
 /**
@@ -203,6 +209,47 @@ export async function openRows(
       }
     throw error;
   }
+}
+
+export const newestFirst = (request: ReadRequest, column: string): ReadRequest => ({
+  ...request,
+  sort: [{ column, direction: 'desc' }],
+});
+
+/**
+ * A table's own first page: its newest rows where it has a date and is small enough to sort, and otherwise its
+ * rows in the source's order. A sort that fails or is slow never keeps the rows from opening.
+ */
+export async function openNewest(
+  ask: Ask,
+  request: ReadRequest,
+  table: Table,
+  before?: string[],
+): Promise<Opened> {
+  const kept = before ? { before } : {};
+  const plain = () => openRows(ask, request, table, undefined, kept);
+  if (!table.structured || !table.sortable || request.sort || request.filters) return plain();
+  const sorted = async (column: RowColumn, columns = before): Promise<Opened | undefined> => {
+    const slow = new Promise<undefined>((done) => setTimeout(done, 5000));
+    const opened = await Promise.race([
+      openRows(ask, newestFirst(request, column.name), table, undefined, {
+        ...(columns ? { before: columns } : {}),
+        also: column.name,
+      }).catch(() => undefined),
+      slow,
+    ]);
+    return opened && beginsNewest(opened.result.rows, column.name)
+      ? { ...opened, newest: column }
+      : undefined;
+  };
+  const said = newestColumn(table.known);
+  const first = said && (await sorted(said));
+  if (first) return first;
+  /* Many catalogs call a date text, so the rows are looked at before giving up. */
+  const opened = await plain();
+  const found = newestColumn(columnsIn(opened.result, table.known), opened.result.rows);
+  if (!found || found.name === said?.name) return opened;
+  return (await sorted(found, opened.asked)) ?? opened;
 }
 
 /**
@@ -318,7 +365,7 @@ export function largeWords(labels: string[]): string | undefined {
 }
 
 export async function readFront(ask: Ask, request: ReadRequest, table: Table): Promise<Front> {
-  const { result, large } = await openRows(ask, request, table);
+  const { result, large, newest } = await openNewest(ask, request, table);
   const labels = new Map(table.known.map((column) => [column.name, column.label]));
   return {
     ...frontOf(
@@ -327,7 +374,9 @@ export async function readFront(ask: Ask, request: ReadRequest, table: Table): P
       endOf(result),
       result.total,
       table.every,
+      newest,
     ),
+    ...(!newest && !request.sort && result.rowOrder === 'source-row' ? { filed: true } : {}),
     ...(large.length ? { large: large.map((name) => labels.get(name) ?? name) } : {}),
   };
 }

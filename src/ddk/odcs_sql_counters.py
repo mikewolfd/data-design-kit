@@ -10,7 +10,7 @@ import re
 from typing import Any, Literal, TYPE_CHECKING
 
 from .catalog_access import CatalogError
-from .documents import json_dumps
+from .documents import CodedError, json_dumps
 
 if TYPE_CHECKING:
     from .inventory import Artifact, ProjectInventory
@@ -24,7 +24,8 @@ _TS_OFFSET_RE = re.compile(
 def _validate_dialect(dialect: Any) -> Literal["datafusion", "duckdb"]:
     """Validate that *dialect* is an explicitly supported SQL compiler target."""
     if not isinstance(dialect, str) or dialect not in _SUPPORTED_SQL_DIALECTS:
-        raise ValueError(
+        raise CodedError(
+            "QUALITY-DIALECT-UNSUPPORTED",
             f"Unsupported SQL dialect {dialect!r} (expected 'datafusion' or 'duckdb')."
         )
     return dialect  # type: ignore[return-value]
@@ -37,7 +38,7 @@ def quote_sql_ident(name: str) -> str:
 
 def _format_decimal_literal(value: Decimal) -> str:
     if not value.is_finite():
-        raise ValueError(f"Non-finite numeric literal is not supported in SQL: {value!r}.")
+        raise CodedError("QUALITY-NUMBER-UNSUPPORTED", f"Non-finite numeric literal is not supported in SQL: {value!r}.")
     if value == 0:
         return "0"
     norm = value.normalize()
@@ -61,7 +62,7 @@ def format_sql_literal(
         return str(value)
     if isinstance(value, float):
         if not math.isfinite(value):
-            raise ValueError(f"Non-finite numeric literal is not supported in SQL: {value!r}.")
+            raise CodedError("QUALITY-NUMBER-UNSUPPORTED", f"Non-finite numeric literal is not supported in SQL: {value!r}.")
         return repr(value)
     if isinstance(value, Decimal):
         return _format_decimal_literal(value)

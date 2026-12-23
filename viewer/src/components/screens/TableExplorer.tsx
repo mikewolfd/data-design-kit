@@ -2,7 +2,14 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { SideScroll } from '../../../style-guide/src/components/SideScroll';
 import type { ExactValue, ReadRequest, ReadResult } from '../../domain/types';
-import { downloadJson } from '../../lib/display';
+import {
+  firstPart,
+  saveFile,
+  sheetFile,
+  sheetOf,
+  tableSource,
+  wholeWords,
+} from '../../lib/screens/sheet';
 import type { WholeFile } from '../../lib/screens/use';
 import { FullFile } from './FullFile';
 import {
@@ -13,7 +20,7 @@ import {
   kindOf,
   type Look,
 } from '../../lib/screens/find';
-import { trailHref, whereOf } from '../../lib/screens/follow';
+import { rowAsked, trailHref, whereOf } from '../../lib/screens/follow';
 import type { Place } from '../../lib/screens/links';
 import { columnWords, count } from '../../lib/screens/names';
 import { request } from '../../lib/client';
@@ -21,29 +28,37 @@ import { beside, largeWords, readWhole, type Label } from '../../lib/screens/rea
 import {
   cell,
   filtersOf,
+  lower,
   nameColumn,
+  newestColumn,
   openingColumns,
   shownText,
   type Filter,
   type Row,
 } from '../../lib/screens/rows';
+import { rowsTitle } from '../../lib/screens/titles';
 import { ColumnPicker, Remove, toggled } from './ColumnPicker';
 import { FindValue } from './FindValue';
 import { FollowRow } from './FollowRow';
 import { OpenRow } from './OpenRow';
 import { RowsTable } from './RowsTable';
+import { SheetDownload } from './SheetDownload';
 import { useRows } from './useRows';
+import { useTitle } from './useTitle';
 
 type Props = {
   read: ReadRequest;
   known: Label[];
   title: string;
-  catalogTitle: string;
   /** Where all of the data can be had, for rows too large to open here. */
   file?: WholeFile | undefined;
   /** Rows the publisher says the whole table has, when it says. */
   total?: string | undefined;
+  /** Whether this browser can open the files itself, so it can make a spreadsheet of every row. */
+  opens: boolean;
   structured: boolean;
+  /** Small enough to open with its newest rows. */
+  sortable: boolean;
   /** The columns that name one row, and the page they are part of. */
   keys: string[];
   place: Place & { dataset: string };
@@ -51,6 +66,16 @@ type Props = {
   /** Set when the page has already said that these rows are made up. */
   example?: boolean;
 };
+/**
+ * A link to a row by its place holds only while the rows are in the order it was made in. It names the date they
+ * were sorted by. With no order given, says whether a table may open newest first.
+ */
+function orderMatches(newest: string | undefined): boolean {
+  const asked = new URLSearchParams(location.search);
+  const made = asked.get('newest') ?? '';
+  if (newest !== undefined) return made === newest;
+  return !/^\d+$/.test(asked.get('row') ?? '') || made !== '';
+}
 type Picks = ReadonlyMap<string, string>;
 const page = 20;
 
@@ -143,10 +168,11 @@ export function TableExplorer({
   read,
   known,
   title,
-  catalogTitle,
   file,
   total,
+  opens,
   structured,
+  sortable,
   keys,
   place,
   follows,
@@ -157,17 +183,29 @@ export function TableExplorer({
     const where = structured ? whereOf(row, keys) : undefined;
     return where && trailHref([{ place, where }]);
   };
-  const table = useMemo(() => ({ known, structured, telling: true }), [known, structured]);
-  const { loaded, busy, failed, load, add } = useRows(read, table);
+  const table = useMemo(
+    () => ({ known, structured, sortable, telling: true }),
+    [known, structured, sortable],
+  );
+  /** Whether the reader wants the source's own order. Until they say so, only a link can. */
+  const filed = useRef<boolean | undefined>(undefined);
+  const inOrder = () => (filed.current ??= !orderMatches(undefined));
+  const { loaded, busy, failed, load, add } = useRows(read, table, inOrder);
+  const again = () => void load(read, undefined, undefined, inOrder());
   const [picks, setPicks] = useState<Picks>(new Map());
   /** Set once the whole table was asked for the chosen values, not just the rows on this page. */
   const [whole, setWhole] = useState<{
     read: ReadRequest;
     says: string;
+    /** The same, for the name of a download. */
+    words: string[];
     typed?: boolean;
     /** The column a typed value was looked up in. */
     column?: string;
+    /** A link named one row, so it opens when nothing else matches. */
+    one?: boolean;
   }>();
+  useTitle(rowsTitle(title, whole?.says));
   /** The value in the look-up line, once the reader has touched it or a link has filled it in. */
   const [look, setLook] = useState<Look>();
   /** Why the value in a link could not be looked up. */
@@ -220,8 +258,15 @@ export function TableExplorer({
   useEffect(() => {
     if (!loaded || !wanted.current) return;
     wanted.current = false;
+    if (whole?.one && loaded.rows.length === 1) return setOpen(0);
     const asked = new URLSearchParams(location.search).get('row');
-    if (asked && /^\d+$/.test(asked) && loaded.rows[Number(asked)]) setOpen(Number(asked));
+    if (
+      asked &&
+      /^\d+$/.test(asked) &&
+      loaded.rows[Number(asked)] &&
+      orderMatches(loaded.newest?.name ?? '')
+    )
+      setOpen(Number(asked));
   }, [loaded]);
 
   useEffect(() => {
@@ -245,6 +290,7 @@ export function TableExplorer({
     setWhole({
       read: next,
       says: `${label} is exactly ${said}`,
+      words: [`${label} is ${typeof value === 'boolean' ? said : wanted.text}`],
       typed: true,
       column: wanted.column,
     });
@@ -261,7 +307,7 @@ export function TableExplorer({
   /** The address holds what was looked up, so a copied link opens the same rows. */
   const write = (wanted?: Look) => {
     const address = new URL(location.href);
-    for (const key of ['find', 'is', 'as', 'row']) address.searchParams.delete(key);
+    for (const key of ['find', 'is', 'as', 'row', 'newest']) address.searchParams.delete(key);
     if (wanted) {
       address.searchParams.set('find', wanted.column);
       address.searchParams.set('is', wanted.text);
@@ -271,8 +317,39 @@ export function TableExplorer({
     }
     history.replaceState(null, '', address);
   };
+  /** Looks for the row a link names by its values, which can be a key of several columns. */
+  const lookupRow = (where: Row) => {
+    const names = Object.keys(where);
+    const next = {
+      ...read,
+      filters: names.map((column) => ({
+        column,
+        op: 'eq' as const,
+        value: cell(where, column) as ExactValue,
+      })),
+    };
+    const says = names.map((column) => {
+      const value = shownText(cell(where, column));
+      return `${labelOf(column).label} is ${value.length > 80 ? `${value.slice(0, 80)}…` : value}`;
+    });
+    setWhole({
+      read: next,
+      says: says.join(' and '),
+      words: says,
+      typed: true,
+      one: true,
+      column: names[0]!,
+    });
+    void load(next, undefined, names[0]);
+  };
   useEffect(() => {
     const asked = new URLSearchParams(location.search);
+    const named = rowAsked(asked.get('row'));
+    if (named) {
+      if (structured) lookupRow(named);
+      else setMisfit('This catalog can’t look up one row across a whole table.');
+      return;
+    }
     const [column, text] = [asked.get('find'), asked.get('is')];
     if (!column || text === null) return;
     if (!structured) {
@@ -312,7 +389,7 @@ export function TableExplorer({
   useEffect(() => {
     if (busy || !loaded || !waiting.length) return;
     const names = waiting.map((column) => column.name);
-    void add(whole?.read ?? read, loaded, names).then((arrived) => {
+    void add(loaded, names).then((arrived) => {
       if (arrived) return;
       setChosen((now) => (now ?? start).filter((name) => !names.includes(name)));
       setProblem(`${waiting.map((column) => column.label).join(', ')} didn’t open.`);
@@ -327,7 +404,7 @@ export function TableExplorer({
     if (whole) {
       if (whole.typed) write();
       setWhole(undefined);
-      void load(read);
+      again();
     }
   };
 
@@ -387,7 +464,11 @@ export function TableExplorer({
         )}
         <div className="actions">
           {failed === 'other' && (
-            <button type="button" className="main" onClick={() => void load(whole?.read ?? read)}>
+            <button
+              type="button"
+              className="main"
+              onClick={() => (whole ? void load(whole.read) : again())}
+            >
               Try again
             </button>
           )}
@@ -473,6 +554,7 @@ export function TableExplorer({
     setWhole({
       read: next,
       says: picked.map(({ filter, bin }) => `${filter.column.label} is ${bin.label}`).join(' and '),
+      words: picked.map(({ filter, bin }) => `${filter.column.label} is ${bin.label}`),
     });
     write();
     setPicks(new Map());
@@ -496,7 +578,7 @@ export function TableExplorer({
   };
   /** One row with the columns that were not opened with the table. */
   const fill = (row: Row, missing: string[], signal: AbortSignal) =>
-    readWhole((body) => request<ReadResult>('/api/read', signal, body), whole?.read ?? read, row, {
+    readWhole((body) => request<ReadResult>('/api/read', signal, body), loaded.request, row, {
       offset: rows.indexOf(row),
       seen: [...opened],
       missing,
@@ -512,33 +594,65 @@ export function TableExplorer({
   const loadedWords = loaded.stopped
     ? `${count(rows.length, 'match', 'matches')} found so far`
     : !ended
-      ? `first ${count(rows.length, whole ? 'match' : 'row', whole ? 'matches' : 'rows')}`
+      ? `${loaded.newest ? 'newest' : 'first'} ${count(rows.length, whole ? 'match' : 'row', whole ? 'matches' : 'rows')}`
       : whole
         ? count(rows.length, 'match', 'matches')
         : `${count(rows.length, 'row')}, which is the whole table`;
-  const download = () => {
-    try {
-      downloadJson(`${read.datasetId.replace(/[^\w.-]+/g, '-').slice(-60)}-rows.json`, {
-        note: 'Only the rows shown on this page, not the full dataset. Large or exact numbers are stored as text, labelled $number.',
-        ...(some || leftOut
-          ? { columns: `${columns.length} of the ${known.length} columns the catalog lists` }
-          : {}),
-        title,
-        catalog: { id: read.catalogId, sha256: read.catalogSha256, title: catalogTitle },
-        version: read.versionId,
-        ...(whole ? { filter: whole.says } : {}),
-        ...(filtered
-          ? { shownFilter: picked.map(({ filter, bin }) => `${filter.column.label}: ${bin.label}`) }
-          : {}),
-        rows: found,
-      });
-      setProblem('');
-    } catch {
-      setProblem(
-        'These rows are too large to download from the page. The full file, or a smaller filter, will work.',
-      );
-    }
+  /* Rows of a whole small table say all there is to say without an order. */
+  const dated = whole ? undefined : (loaded.newest ?? newestColumn(columns, rows));
+  /* Newest first is offered again only to someone who left it. Where it was tried and failed, it would fail again. */
+  const canReorder =
+    sortable && dated && !filtered && Boolean(loaded.newest || filed.current === true);
+  const reorder = (toFiled: boolean) => {
+    filed.current = toFiled;
+    write();
+    setPicks(new Map());
+    setOpen(undefined);
+    setShown(page);
+    again();
   };
+  /* A bar with a range counts only the rows opened here, so no whole table can be asked for it. */
+  const ranged = picked.some(({ bin }) => bin.exact === undefined);
+  const narrowed = [
+    ...(whole?.words ?? []),
+    ...picked.map(({ filter, bin }) => `${filter.column.label} is ${bin.label}`),
+  ];
+  const download = () =>
+    saveFile(
+      sheetFile(place.dataset, {
+        filter: narrowed,
+        ...(ended && !some && !leftOut
+          ? {}
+          : {
+              part: [
+                ...(ended ? [] : [`from the ${firstPart(rows.length, Boolean(loaded.newest))}`]),
+                ...(some || leftOut
+                  ? [`${columns.length} of ${Math.max(known.length, columns.length)} columns`]
+                  : []),
+              ].join(' '),
+            }),
+      }),
+      sheetOf(found, columns),
+    );
+  const { says: every, first: onlyFirst } = wholeWords(whole ? undefined : total);
+  const asks = [
+    ...(whole?.read.filters ?? []).map(({ column, value }) => ({
+      column,
+      value: value as ExactValue,
+    })),
+    ...picked.map(({ filter, bin }) => ({ column: filter.column.name, value: bin.exact! })),
+  ];
+  const sheet = opens && found.length > 0 && !(ended && !some && !leftOut) && !ranged && (
+    <SheetDownload
+      key={JSON.stringify(asks)}
+      source={tableSource(read, asks)}
+      says={asks.length ? 'every matching row in the table' : every}
+      name={place.dataset}
+      filter={narrowed}
+      {...(!asks.length && onlyFirst ? { first: true } : {})}
+      file={file}
+    />
+  );
 
   return (
     <>
@@ -614,6 +728,15 @@ export function TableExplorer({
               </>
             )}
           </p>
+          {dated && (loaded.newest || !ended) && (
+            <p className="quiet small" style={{ fontSize: 'var(--size-small)' }}>
+              {loaded.newest
+                ? `Newest first, by ${lower(dated.label)}.`
+                : loaded.order === 'source-row'
+                  ? 'In the order the publisher’s file keeps them, which may not be by date.'
+                  : 'Not sorted by date.'}
+            </p>
+          )}
           {!ended && (
             <p className="quiet small" style={{ fontSize: 'var(--size-small)' }}>
               {loaded.stopped
@@ -628,8 +751,18 @@ export function TableExplorer({
             </p>
           )}
         </div>
-        {(canAskWhole || filtered || whole) && (
+        {(canAskWhole || filtered || whole || canReorder) && (
           <div className="actions">
+            {canReorder && (
+              <button
+                type="button"
+                className="link strong"
+                aria-disabled={busy}
+                onClick={() => !busy && reorder(Boolean(loaded.newest))}
+              >
+                {loaded.newest ? 'Show the file’s own order' : 'Show the newest first'}
+              </button>
+            )}
             {canAskWhole && (
               <button type="button" className="link strong" onClick={askWhole}>
                 Look through the whole table
@@ -720,7 +853,11 @@ export function TableExplorer({
             </p>
           )}
           {whole?.typed && ended && !filtered && (
-            <p>Capital letters and spaces count, so “Smith” and “smith” are different values.</p>
+            <p>
+              {whole.one
+                ? 'The row may have changed or been removed since the link was made.'
+                : 'Capital letters and spaces count, so “Smith” and “smith” are different values.'}
+            </p>
           )}
           <div className="actions">
             <button type="button" className="main" onClick={clear}>
@@ -743,7 +880,7 @@ export function TableExplorer({
             onClick={() => {
               if (busy) return;
               setShown(shown + page);
-              void load(whole?.read ?? read, loaded);
+              void load(loaded.request, loaded);
             }}
           >
             {busy ? 'Opening more rows' : `Open ${loaded.limit} more rows`}
@@ -752,10 +889,17 @@ export function TableExplorer({
         {found.length > 0 && (
           <button type="button" className="link" onClick={download}>
             Download {found.length === 1 ? 'this row' : `these ${found.length} rows`}
-            {some && `, ${columns.length} of ${all.length} columns`}
+            {some && `, ${columns.length} of ${all.length} columns`} (CSV)
           </button>
         )}
       </div>
+      {sheet}
+      {opens && ranged && !ended && (
+        <p className="quiet">
+          This download has only rows opened here, because a bar with a range can’t be used on the
+          whole table. Clear the filters to download more.
+        </p>
+      )}
       {leftOut && <p className="quiet">{leftOut}</p>}
       <p role="status">
         {waiting.length > 0 && shownColumns.length > 0

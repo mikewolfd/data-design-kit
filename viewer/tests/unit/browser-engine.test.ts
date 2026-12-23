@@ -3,8 +3,19 @@ import { createRequire } from 'node:module';
 import test, { after, before } from 'node:test';
 import duck from '@duckdb/duckdb-wasm/blocking';
 import type { CatalogSnapshot } from '../../src/domain/types';
-import { answerSql, inner, lockSql, tableSql, valueFrom } from '../../src/lib/engine/sql';
+import {
+  answerSql,
+  inner,
+  lockSql,
+  rowsSql,
+  sheetName,
+  sheetSql,
+  sheetValue,
+  tableSql,
+  valueFrom,
+} from '../../src/lib/engine/sql';
 import { filledSql, type Blank } from '../../src/lib/screens/ask';
+import { csvLine } from '../../src/lib/screens/rows';
 import { filesOf } from '../../src/lib/screens/open-files';
 import { openTables } from '../../src/server/open-tables';
 
@@ -66,6 +77,61 @@ test('numbers keep every digit, and dates are written the standard way', () => {
     { a: 1, b: 'x' },
     "{'cost': 1.50}",
   ]);
+});
+
+/** The lines of a spreadsheet, made the way the page makes them. */
+async function sheet(sql: string, limit = 1000) {
+  const columns = conn
+    .query(`DESCRIBE SELECT * FROM ${inner(sql)}`)
+    .toArray()
+    .map((row) => ({ name: String(row.column_name), type: String(row.column_type) }));
+  const lines = [csvLine(columns.map(sheetName))];
+  for (const batch of await conn.send(sheetSql(sql, columns, limit), true))
+    for (let at = 0; at < batch.numRows; at += 1)
+      lines.push(
+        csvLine(columns.map(({ type }, to) => sheetValue(batch.getChildAt(to)?.get(at), type))),
+      );
+  return lines;
+}
+
+test('a spreadsheet has dates, times and numbers it can read, and every digit', async () => {
+  const [head, line] =
+    await sheet(`SELECT DATE '2010-07-02' AS day, TIMESTAMP '2025-01-02 03:04:05' AS at,
+    TIMESTAMPTZ '2025-01-02 03:04:05.5+00' AS moment, 9007199254740993::BIGINT AS big, 0.1::FLOAT AS small,
+    1.50::DECIMAL(9,2) AS cost, true AS yes, NULL AS none, 'a, "b"' AS said, [1, 2] AS list, {'a': 'x'} AS one`);
+  assert.equal(head, 'day,at,moment (UTC),big,small,cost,yes,none,said,list,one');
+  assert.equal(
+    line,
+    '2010-07-02,2025-01-02 03:04:05,2025-01-02 03:04:05.5,9007199254740993,0.1,1.50,true,,' +
+      '"a, ""b""","[1,2]","{""a"":""x""}"',
+  );
+});
+
+test('a spreadsheet has one line for each row, in order, and one more says there are others', async () => {
+  const lines = await sheet('SELECT i AS n FROM range(300000) t(i)', 1_000_000);
+  assert.equal(lines.length, 300_001);
+  assert.ok(lines.every((line, at) => at === 0 || line === String(at - 1)));
+  assert.equal((await sheet('SELECT i AS n FROM range(300000) t(i)', 5000)).length, 5002);
+});
+
+test('a spreadsheet that fails on the way fails, and is never a short one', async () => {
+  await assert.rejects(
+    sheet(
+      `SELECT CASE WHEN i = 250000 THEN error('lost') ELSE i END AS n FROM range(300000) t(i)`,
+      1_000_000,
+    ),
+    /lost/,
+  );
+});
+
+test('a filter on a whole table is asked for exactly, whatever it holds', () => {
+  const at = (column: string, value: Parameters<typeof rowsSql>[1][number]['value']) =>
+    rowsSql('rows', [{ column, value }]);
+  assert.equal(rowsSql('rows', []), 'SELECT * FROM "rows"');
+  assert.equal(at('who "x"', "O'Hare"), `SELECT * FROM "rows" WHERE "who ""x""" = 'O''Hare'`);
+  assert.throws(() => at('n', { $number: '1 OR true' }));
+  assert.throws(() => at('n', ['a']));
+  assert.equal(ask(at('n', { $number: '12' })).rows, 1);
 });
 
 test('two columns of one name are both kept', () => {

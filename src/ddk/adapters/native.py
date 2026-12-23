@@ -17,7 +17,7 @@ import subprocess
 import tempfile
 import threading
 from time import monotonic
-from typing import Any
+from typing import Any, IO
 
 from ddk.documents import CodedError, DocumentError, ResourceLimit, json_dumps, parse_json
 
@@ -125,12 +125,16 @@ def run_bounded(
     stop_on_stdout_limit: bool = False,
     new_process_group: bool = True,
     cancel_event: threading.Event | None = None,
+    stdin: IO[bytes] | None = None,
 ) -> dict[str, Any]:
-    """Bound process time and capture, with optional caller cancellation."""
+    """Bound process time and capture, with optional caller cancellation.
+
+    ``stdin`` is an open file that the process reads. Without it, the process shares the caller's.
+    """
     if not math.isfinite(timeout) or timeout <= 0 or type(limit) is not int or limit <= 0:
         raise ValueError("Native timeout and capture limit must be positive")
     captures, truncated = [bytearray(), bytearray()], [False, False]
-    proc = subprocess.Popen(arguments, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+    proc = subprocess.Popen(arguments, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
                             start_new_session=new_process_group)
     selector = None
     timed_out, drain_incomplete, stopped, cancelled = False, False, False, False

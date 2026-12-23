@@ -45,7 +45,7 @@ code{font:inherit;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .link.strong{font-weight:600}
 .actions{display:flex;flex-wrap:wrap;gap:var(--s3) var(--s5);align-items:center}
 .step{width:46px;height:46px;border:1px solid currentColor;background:none;border-radius:var(--pill);display:grid;place-items:center;transition:opacity var(--quick)}
-.step:disabled{opacity:.35}
+.step:disabled,.step[aria-disabled=true]{opacity:.35;cursor:default}
 .field{display:flex;align-items:center;gap:var(--s3);border-bottom:2px solid currentColor}
 .field input{flex:1;width:100%;border:0;background:none;min-height:48px;padding:0;border-radius:0}
 .field input:focus-visible{outline:0}.field:focus-within{outline:3px solid currentColor;outline-offset:3px}

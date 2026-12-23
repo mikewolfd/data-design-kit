@@ -51,6 +51,7 @@ The example metadata is illustrative and does not show that a real run happened.
 | `ddk mcp` | Serve a built catalog to an MCP client |
 | `ddk describe` | Draft a description of public Parquet files, ready for `ddk publish-external` |
 | `ddk publish-external` | Build and publish a catalog over existing Parquet files |
+| `ddk review` | List what could mislead a reader in compiled catalogs, as warnings |
 | `ddk federation` | Build or refresh the index that links several catalogs |
 | `ddk indexed-read` | Look up records by key in large public Parquet tables |
 | `ddk quality-counters` | Run the quality checks written in ODCS contracts over local Parquet files |

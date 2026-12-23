@@ -2,6 +2,18 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 23, 2026 review before publishing
+
+Publishing warns about catalog entries that would mislead a reader, and `ddk review` runs the same review on compiled catalogs. Python 3.13 on Linux.
+
+| Check | Result |
+| --- | --- |
+| `tests/test_catalog_review.py`, with one publication through `ddk publish-external` | 34 passed |
+| Review, federation, code and data standard, diagnostic and CLI tests, after the last change | 206 passed, 5 skipped. They include a refresh that finishes when its title check fails |
+| The current table definitions in the SpicyGov, Congressional Tech and SpicyEntities repositories: 408 tables, without their data | 59 tables list columns that SQL can't read. One count covers replaced rows: `organizations.appearance_count`. No conflicting notes, jargon titles or repeated titles inside a catalog. The 19 SpicyEntities definitions have no title in that file |
+| All Python tests, run once | 1,895 passed. Two failed because of this change, were fixed and passed when run again. The other 8 failures and 63 errors need the DocSpec binary, which this computer doesn't have; CI does |
+| Live catalogs, and notes compared with live data | `not_run`: this computer can't reach them |
+
 ## December 23, 2026 finding datasets by ordinary words
 
 Dataset search on the Find page, `GET /api/ai?q=` and `catalog_browse` now matches other forms of a word, and also reads a dataset's stored name and whole description. Node 22 and Chromium on Linux.

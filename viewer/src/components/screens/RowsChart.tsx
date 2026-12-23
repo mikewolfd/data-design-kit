@@ -3,6 +3,7 @@ import type { CSSProperties } from 'react';
 import { count } from '../../lib/screens/names';
 import {
   cell,
+  lower,
   shownText,
   toldOf,
   toldTitle,
@@ -49,11 +50,9 @@ function ticksOf(marks: Mark[]): { says: string; x: number }[] {
   return ticks;
 }
 
-const lower = (text: string) =>
-  /^[A-Z][a-z]/.test(text) ? text.charAt(0).toLowerCase() + text.slice(1) : text;
 export const lookedAt = (front: Front) =>
   front.end !== 'whole'
-    ? `The first ${count(front.rows.length, 'row')}`
+    ? `The ${front.newest ? 'newest' : 'first'} ${count(front.rows.length, 'row')}`
     : front.rows.length === 1
       ? 'The only row'
       : `All ${count(front.rows.length, 'row')}`;
@@ -92,6 +91,8 @@ export function RowsChart({ front, picture, at, onPick, tall, told }: Props) {
     return `${nameOf(item)}: ${amount.label} ${valueText(cell(own, amount.name))}${against ? `, ${against.label} ${valueText(cell(own, against.name))}` : ''}${picture.kind === 'time' ? `, ${shownText(cell(own, picture.date.name))}` : ''}`;
   };
   const step = (by: number) => {
+    /* The arrow at either end stays in place, so the keyboard does too. */
+    if (!marks[at + by]) return;
     onPick(at + by);
     setSaid(words(marks[at + by]!));
   };
@@ -192,7 +193,7 @@ export function RowsChart({ front, picture, at, onPick, tall, told }: Props) {
             type="button"
             className="step"
             onClick={() => step(-1)}
-            disabled={at === 0}
+            aria-disabled={at === 0}
             aria-label={picture.kind === 'time' ? 'Earlier row' : 'Smaller row'}
           >
             <Arrow to="left" />
@@ -201,7 +202,7 @@ export function RowsChart({ front, picture, at, onPick, tall, told }: Props) {
             type="button"
             className="step"
             onClick={() => step(1)}
-            disabled={at === last}
+            aria-disabled={at === last}
             aria-label={picture.kind === 'time' ? 'Later row' : 'Larger row'}
           >
             <Arrow to="right" />

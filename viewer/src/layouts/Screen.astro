@@ -10,6 +10,7 @@ import MadeBy from '../../style-guide/src/components/MadeBy.astro';
 import ModePick from '../../style-guide/src/components/ModePick.astro';
 import { paletteCss } from '../../style-guide/src/data/palettes';
 import { sitePrompt, type Prompt } from '../lib/screens/assistant';
+import { tabTitle } from '../lib/screens/titles';
 import { hasLogo, paletteOf } from '../lib/theme';
 import { configuredViewerTheme } from '../server/theme';
 interface Props { title: string; says: string; /** What this page tells an AI assistant. Without it, the button is about the whole site. */ prompt?: Prompt; here?: 'find' | 'connections'; /** Search engines should skip pages that only report trouble. */ hidden?: boolean }
@@ -24,7 +25,8 @@ const short = says.length > 200 ? `${says.slice(0, says.lastIndexOf(' ', 200))}â
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>{title === theme.brand.name ? title : `${title} Â· ${theme.brand.name}`}</title>
+    <title>{tabTitle(title, theme.brand.name)}</title>
+    <meta name="application-name" content={theme.brand.name} />
     <meta name="description" content={short} />
     {hidden && <meta name="robots" content="noindex" />}
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
@@ -54,6 +56,8 @@ const short = says.length > 200 ? `${says.slice(0, says.lastIndexOf(' ', 200))}â
       <ModePick name="mode" />
     </footer>
     <script>
+      import { keepPlace } from '../lib/screens/place';
+      keepPlace();
       const modes = [...document.querySelectorAll<HTMLInputElement>('input[data-mode]')];
       const show = (id: string) => modes.forEach((mode) => { mode.checked = mode.dataset.mode === id; });
       show(document.documentElement.dataset.mode ?? 'light');

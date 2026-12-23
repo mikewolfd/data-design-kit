@@ -1,5 +1,5 @@
 /** What the engine in the reader's browser is told to run, and how its answer is read. No browser needed. */
-import { canonicalNumber, nonFinite } from '../../domain/exact';
+import { canonicalNumber, isExactNumber, nonFinite } from '../../domain/exact';
 import type { ExactObject, ExactValue } from '../../domain/types';
 
 /** One table a question reads, and the files its rows are in. */
@@ -48,6 +48,41 @@ export function answerSql(sql: string, columns: Typed[], limit: number): string 
   );
   return `SELECT ${shown.join(', ')} FROM (SELECT * FROM ${inner(sql)} LIMIT ${limit + 1})`;
 }
+
+/** The SQL behind a whole table, or the part of it that matches what the reader chose. */
+export function rowsSql(table: string, filters: { column: string; value: ExactValue }[]): string {
+  const said = (value: ExactValue) => {
+    if (typeof value === 'boolean') return String(value);
+    if (isExactNumber(value)) return canonicalNumber(value.$number);
+    if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+    if (typeof value === 'string') return quoted(value);
+    throw new Error('This filter can’t be asked of a whole table.');
+  };
+  const where = filters.map(({ column, value }) => `${named(column)} = ${said(value)}`);
+  return `SELECT * FROM ${named(table)}${where.length ? ` WHERE ${where.join(' AND ')}` : ''}`;
+}
+
+const zoned = /^TIMESTAMP WITH TIME ZONE$/;
+/** A time with a zone arrives in UTC. Spreadsheets read no zone, so the column's name says it. */
+export const sheetName = ({ name, type }: Typed) => (zoned.test(type) ? `${name} (UTC)` : name);
+
+/** Every value as the text a spreadsheet reads. The engine writes it, so numbers keep every digit. */
+export function sheetSql(sql: string, columns: Typed[], limit: number): string {
+  const shown = columns.map(({ name, type }) =>
+    nested.test(type) && !lossyInside.test(type)
+      ? named(name)
+      : `CAST(${named(name)} AS VARCHAR) AS ${named(name)}`,
+  );
+  return `SELECT ${shown.join(', ')} FROM ${inner(sql)} LIMIT ${limit + 1}`;
+}
+
+/** One value for a spreadsheet, from what `sheetSql` gives. */
+export const sheetValue = (value: unknown, type: string): ExactValue =>
+  typeof value !== 'string'
+    ? insideValue(value)
+    : zoned.test(type)
+      ? value.replace(/\+00$/, '')
+      : value;
 
 const safe = (text: string): ExactValue => {
   const near = Number(text);

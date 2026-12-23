@@ -2,8 +2,8 @@
 /* What is known to be missing, and how complete each column is. They stay apart, because a blank cell is often correct. */
 import type { SourcesView } from '../../lib/screens/dataset-view';
 import { count } from '../../lib/screens/names';
-interface Props { gaps: SourcesView['gaps']; fills: SourcesView['fills']; /** Where the dataset's own coverage note is, when it has one. */ covers?: string }
-const { gaps, fills, covers } = Astro.props;
+interface Props { gaps: SourcesView['gaps']; fills: SourcesView['fills']; /** The publisher says in words what the data leaves out. */ says: boolean }
+const { gaps, fills, says } = Astro.props;
 const missing = gaps.own.filter((gap) => gap.matters).length;
 const first = 8;
 const short = 12;
@@ -16,7 +16,7 @@ const short = 12;
       const items = <Fragment>{part.map((gap) => <li><b>{gap.title}{gap.period && `, ${gap.period}`}</b><br />{gap.amount && <>{gap.amount} </>}{gap.says}{gap.checked && <><br /><span class="quiet">Checked {gap.checked}</span></>}{gap.facts.length > 0 && <details class="more"><summary>How this is known</summary><dl class="facts">{gap.facts.map((fact) => <><dt>{fact.name}</dt><dd>{fact.value}</dd></>)}</dl></details>}</li>)}</Fragment>;
       return at ? <details class="more"><summary>{count(part.length, 'more')}</summary><ul class="rules begin">{items}</ul></details> : <ul class="rules begin" style="margin-top:16px">{items}</ul>;
     })}
-  </> : <p class="read">{gaps.others.length ? 'The catalog records gaps, but none is for the sources of this data.' : 'The catalog lists no specific gaps.'} That is not proof that nothing is missing.{!fills && ' The catalog doesn’t say how often its columns are filled in.'}{covers && <> <a href={covers}>Read what this data covers</a>, because it may still be a sample.</>}</p>}
+  </> : <p class="read">{says && <>The publisher says in words <a href="#facts">what this data leaves out</a>. </>}{gaps.others.length ? 'The catalog records gaps, but none is for the sources of this data.' : 'The catalog keeps no list of gaps.'} That is not proof that nothing is missing.{!says && <> <a href="#facts">Read what the publisher says about it</a>.</>}{!fills && ' The catalog doesn’t say how often its columns are filled in.'}</p>}
   {gaps.others.length > 0 && <details class="more" style="margin-top:12px"><summary>{count(gaps.others.length, 'gap')} recorded for other data in this catalog</summary><ul class="rules begin">{gaps.others.slice(0, 200).map((gap) => <li><b>{gap.title}{gap.period && `, ${gap.period}`}</b><br /><span class="quiet">{gap.amount && `${gap.amount} `}{gap.says}</span></li>)}</ul>{gaps.others.length > 200 && <p class="quiet">Showing the first 200.</p>}</details>}
 </section>
 

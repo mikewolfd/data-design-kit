@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
-import { readFile } from 'node:fs/promises';
+import { cellsOf } from './csv';
 
 const catalogId = 'congress-authored';
 const nativeRelease = '0ed378bde1c3dfbf218d1b3be9b067551dbc522f3b00bc854fe8b9f9a664b311';
@@ -88,10 +88,23 @@ test('nested values keep every occurrence on the screen and in the download', as
   await expect(page.locator('dl.values')).toBeVisible();
 
   const download = page.waitForEvent('download');
-  await page.getByRole('button', { name: 'Download these 7 rows' }).click();
-  const saved = JSON.parse(await readFile((await (await download).path())!, 'utf8'));
-  expect(saved.rows).toEqual(read.rows);
-  expect(saved.version).toBe(read.binding.versionId);
+  await page.getByRole('button', { name: 'Download these 7 rows (CSV)' }).click();
+  const [head, ...lines] = await cellsOf(await download);
+  expect(lines).toHaveLength(7);
+  /* A list keeps every item, in order. Numbers are compared as the text the reader sent. */
+  const exact = (value: any): any =>
+    Array.isArray(value)
+      ? value.map(exact)
+      : value && typeof value === 'object'
+        ? '$number' in value
+          ? Number(value.$number)
+          : Object.fromEntries(Object.entries(value).map(([key, item]) => [key, exact(item)]))
+        : value;
+  read.rows.forEach((row: any, at: number) => {
+    for (const [name, value] of Object.entries(row))
+      if (Array.isArray(value))
+        expect(JSON.parse(lines[at]![head!.indexOf(name)]!)).toEqual(exact(value));
+  });
 });
 
 for (const [name, viewport] of [

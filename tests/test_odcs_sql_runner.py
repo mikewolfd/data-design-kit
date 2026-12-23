@@ -1214,6 +1214,11 @@ def test_duckdb_cli_scoped_join_views_and_bounded_subprocess_limits(
             for block in join_script.split("DROP VIEW IF EXISTS")[:-1]:
                 assert block.count("CREATE OR REPLACE TEMP VIEW ") <= 2
 
+    # The script reaches the program's standard input in full.
+    script = "SELECT 'é';\n" * 20_000
+    echo = [sys.executable, "-c", "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"]
+    assert odcs_sql_runner._run_duckdb_cli_bounded(echo, script, resources=QualityResources()) == (0, script, "")
+
     # Verify bounded subprocess runner enforces timeout, maxEncodedMessageBytes, and maxStderrBytes
     slow_script = tmp_path / "slow.py"
     slow_script.write_text("import time; time.sleep(5)\n", encoding="utf-8")

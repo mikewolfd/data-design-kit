@@ -57,7 +57,7 @@ if (!shown) {
     const found = await viewOf(entry.id);
     if (!found) continue;
     const known = labelsOf(found.view);
-    const front = await frontInTime(found.container, found.read, { known, structured: found.view.structured }, Math.min(1200, left));
+    const front = await frontInTime(found.container, found.read, { known, structured: found.view.structured, sortable: found.view.sortable }, Math.min(1200, left));
     /* The rows have the last word on whether there is an amount to draw. */
     if (!front?.rows.length || pictureWorth(front.picture) < 2) continue;
     shown = { view: found.view, read: found.read, known, front, id: entry.id };
@@ -72,7 +72,7 @@ const connects = shown && atlas.joins.some(({ from, to }) => from === shown.id |
     <div class="head"><h2><a href={datasetHref(shown.id)}>{shown.view.title}</a></h2><p class="quiet">One table from {shown.view.publisher}{shown.view.rows && `, ${count(Number(shown.view.rows.replaceAll(',', '')), 'row')}`}</p></div>
     {connects && <Map atlas={atlas} id={shown.id} />}
     <div class="picture home-picture">
-      <RowsFront client:load read={shown.read} known={shown.known} structured={shown.view.structured} front={shown.front} tableHref={table!} from={shown.told ? { told: shown.told } : {}} tall="clamp(220px,23vw,330px)" />
+      <RowsFront client:load read={shown.read} known={shown.known} structured={shown.view.structured} sortable={shown.view.sortable} front={shown.front} tableHref={table!} from={shown.told ? { told: shown.told } : {}} tall="clamp(220px,23vw,330px)" />
       {shown.view.example && <p class="note" style="margin-top:8px">{shown.view.example}</p>}
     </div>
     <p style="margin-top:12px"><a class="link strong" href={table!}>Browse the rows</a>{connects && <a class="link strong" style="margin-left:24px" href={screenHref('connections', placeOf(shown.id))}>See every connection</a>}</p>

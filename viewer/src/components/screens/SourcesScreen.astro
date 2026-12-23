@@ -6,7 +6,7 @@ import Made from '../../../style-guide/src/components/Made.astro';
 import { madeShort } from '../../../style-guide/src/data/made';
 import { Strand, type Node } from '../../../style-guide/src/components/Strand';
 import { sourcesView, type CheckLine } from '../../lib/screens/dataset-view';
-import { datasetHref, screenHref } from '../../lib/screens/links';
+import { datasetHref } from '../../lib/screens/links';
 import { verdictOf } from '../../lib/screens/verdict';
 import { count } from '../../lib/screens/names';
 import type { DatasetPage } from '../../server/page';
@@ -14,6 +14,7 @@ import { compactById } from '../../server/screens';
 import { FullRecord } from './FullRecord';
 import { Citation } from './Citation';
 import DatasetBar from './DatasetBar.astro';
+import Facts from './Facts.astro';
 import KnownGaps from './KnownGaps.astro';
 import Notices from './Notices.astro';
 interface Props { page: DatasetPage }
@@ -59,10 +60,15 @@ const groups = [...Map.groupBy([...said.checks].sort((a, b) => order.indexOf(a.s
   <Notices view={view} screen="sources" />
   <section class="wrap" style="padding-top:clamp(20px,3vw,44px)">
     <h1 style="margin:4px 0 16px;max-width:18ch">Where this data came from</h1>
-    <p class="lead" style="max-width:48ch">{makers.length ? `Published by ${makers.join(' and ')}${others > 0 ? ` and ${others} more` : ''}. ` : `Prepared by ${view.publisher}. The catalog doesn’t name the original source. `}{said.checks.length ? `${verdict.says}.` : 'No check reports have been released for it.'}</p>
+    <p class="lead" style="max-width:48ch">{`${view.facts.source.short}. ${view.facts.updated.short}. `}{said.checks.length ? `${verdict.says}.` : 'No check reports have been released for it.'}</p>
     <div class="read" style="margin-top:12px"><Made data={view.made} /></div>
     {view.example && <p class="note" style="margin-top:12px"><b>{view.example}</b></p>}
     <div style="margin-top:clamp(28px,4vw,56px)"><Strand label="How the data got here" nodes={nodes} /></div>
+  </section>
+
+  <section class="wrap section" id="facts">
+    <div class="head"><h2>What the catalog says about it</h2></div>
+    <Facts facts={view.facts} />
   </section>
 
   {(made.length > 0 || said.sources.length > 0 || said.publishers.length > 0) && <section class="wrap section">
@@ -99,11 +105,11 @@ const groups = [...Map.groupBy([...said.checks].sort((a, b) => order.indexOf(a.s
     </> : <p class="read">The publisher has not released any check reports for this data. That is not a sign of a problem. To confirm a value, compare it with the original source.</p>}
   </section>
 
-  <KnownGaps gaps={said.gaps} fills={said.fills} covers={view.covers.length ? `${screenHref('dataset', view.place)}#covers` : undefined} />
+  <KnownGaps gaps={said.gaps} fills={said.fills} says={view.facts.leavesOut.stated} />
 
   <section class="wrap section">
-    <div class="head"><h2>Terms and credit</h2></div>
-    {said.terms.length ? <ul class="rules begin">{said.terms.map((item) => <li><b>{item.url ? <a href={item.url}>{item.title}</a> : item.title}</b>{item.says && <><br /><span class="quiet">{item.says}</span></>}</li>)}</ul> : <p class="read">The catalog states no terms of use for this data. Check with the publisher before you republish it.</p>}
+    <div class="head"><h2>How to credit it</h2></div>
+    <p class="read">{view.citationNote}</p>
     <div style="margin-top:20px"><Citation client:visible text={view.citation} origin={Astro.url.origin} /></div>
     {said.help.length > 0 && <p style="margin-top:16px" class="actions">{said.help.map((item) => <a class="link" href={item.url}>{item.title}</a>)}</p>}
   </section>

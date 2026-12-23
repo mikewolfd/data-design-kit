@@ -4,7 +4,7 @@ import type { ReadRequest, ReadResult } from '../../domain/types';
 import { request } from '../../lib/client';
 import { count } from '../../lib/screens/names';
 import { isTooLarge, largeWords, readFront, type Label } from '../../lib/screens/read';
-import type { Front, Told } from '../../lib/screens/rows';
+import { lower, type Front, type Told } from '../../lib/screens/rows';
 import type { WholeFile } from '../../lib/screens/use';
 import { FullFile } from './FullFile';
 import { RowsChart, lookedAt } from './RowsChart';
@@ -14,6 +14,8 @@ type Props = {
   read: ReadRequest;
   known: Label[];
   structured: boolean;
+  /** Small enough to open with its newest rows. */
+  sortable?: boolean;
   front?: Front | undefined;
   tableHref: string;
   rows?: string | undefined;
@@ -32,6 +34,7 @@ export function RowsFront({
   read,
   known,
   structured,
+  sortable = false,
   front: given,
   tableHref,
   rows,
@@ -50,6 +53,7 @@ export function RowsFront({
     readFront((body) => request<ReadResult>('/api/read', abort.signal, body), read, {
       known,
       structured,
+      sortable,
       ...(from?.told ? { every: true } : {}),
     })
       .then((next) => {
@@ -117,7 +121,7 @@ export function RowsFront({
   const chart = 'marks' in picture ? picture : undefined;
   const place = chart
     ? Math.min(
-        at ?? Math.round((chart.marks.length - 1) * (from?.told ? 1 : 0.8)),
+        at ?? Math.round((chart.marks.length - 1) * (from?.told || front.newest ? 1 : 0.8)),
         chart.marks.length - 1,
       )
     : 0;
@@ -136,7 +140,10 @@ export function RowsFront({
   const top = picture.kind === 'kinds' ? Math.max(...picture.tallies.map((item) => item.count)) : 1;
   const open = (index: number) => {
     if (chart) setAt(start + index);
-    else location.assign(`${tableHref}&row=${near[index]}`);
+    else {
+      const order = front.newest ? `&newest=${encodeURIComponent(front.newest.name)}` : '';
+      location.assign(`${tableHref}&row=${near[index]}${order}`);
+    }
   };
   return (
     <>
@@ -173,7 +180,17 @@ export function RowsFront({
       )}
       {picture.kind === 'rows' && (
         <div className="picture-says">
-          <p>{lookedAt(front)}.</p>
+          <p>
+            {lookedAt(front)}
+            {front.end === 'whole'
+              ? ''
+              : front.newest
+                ? ` by ${lower(front.newest.label)}`
+                : front.filed
+                  ? ', in the order the publisher’s file keeps them'
+                  : ''}
+            .
+          </p>
         </div>
       )}
       {(!from || picture.kind === 'rows') && (
@@ -184,7 +201,13 @@ export function RowsFront({
             {...(chart ? { open: near.indexOf(current!) } : {})}
             onOpen={open}
             narrow={narrow}
-            caption={chart ? 'Rows around the one marked on the chart' : 'The first rows'}
+            caption={
+              chart
+                ? 'Rows around the one marked on the chart'
+                : front.newest
+                  ? 'The newest rows'
+                  : 'The first rows'
+            }
           />
           {front.large && (
             <p className="note" style={{ marginTop: 8 }}>

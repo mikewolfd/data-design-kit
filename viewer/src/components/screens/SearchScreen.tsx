@@ -5,7 +5,10 @@ import { madeBy } from '../../../style-guide/src/data/made';
 import { linkCounts, type Entry, type LinkEnds } from '../../lib/screens/compact';
 import { datasetHref } from '../../lib/screens/links';
 import { count } from '../../lib/screens/names';
+import { visit } from '../../lib/screens/place';
+import { searchTitle } from '../../lib/screens/titles';
 import { hitsIn, RowHits, useRowHits } from './RowHits';
+import { useTitle } from './useTitle';
 
 export type Shelf = { id: string; title: string };
 type Props = { shelves: Shelf[]; start: string; only?: string | undefined };
@@ -161,7 +164,7 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
       ...(nextQuery ? { q: nextQuery } : {}),
       ...(nextOnly ? { catalog: nextOnly } : {}),
     });
-    history.pushState(null, '', at.size ? `?${at}` : location.pathname);
+    visit(at.size ? `?${at}` : location.pathname);
   };
 
   /* Words typed but not yet searched go along with the publisher. */
@@ -238,6 +241,7 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
           .map((word) => ({ word, n: search(entries, word).length }))
           .filter((item) => item.n > 0);
   const whose = only ? shelves.find((shelf) => shelf.id === only)?.title : undefined;
+  useTitle(searchTitle(query, whose));
   const from = whose ? ` from ${whose}` : '';
   const said = `${query ? ` for “${query}”` : ''}${from}`;
   const some = answers.some((answer) => answer.entries.some((entry) => entry.rows));

@@ -3,6 +3,7 @@ import type { Way } from '../../../style-guide/src/components/UseIt';
 import type { DatasetView } from './dataset-view';
 import { madeBy } from '../../../style-guide/src/data/made';
 import { datasetPrompt } from './assistant';
+import { lineText, listOf } from './facts';
 import { screenHref } from './links';
 import { count, type Column } from './names';
 
@@ -40,15 +41,19 @@ export function waysToUse(view: DatasetView, link: string): Way[] {
     ...(made.warn ? [`${made.says}.`] : []),
     ...view.before.map((item) => item.says),
   ];
-  const covers = (mark: string) =>
-    view.covers.length
-      ? `${[
-          wrapped('What it covers:', mark),
-          ...view.covers.slice(0, 5).map((text) => wrapped(`- ${text}`, mark)),
-        ].join('\n')}\n`
-      : '';
+  const facts = (mark: string) =>
+    `${listOf(view.facts)
+      .map(({ name, lines }) =>
+        wrapped(
+          `${name}: ${lines.slice(0, 5).map(lineText).join(' ')}${lines.length > 5 ? ` ${count(lines.length - 5, 'more note')} at ${link}` : ''}`,
+          mark,
+        ),
+      )
+      .join(
+        '\n',
+      )}\n${view.facts.note.length ? `${wrapped(`The publisher’s own note: ${view.facts.note.join(' ')}`, mark)}\n` : ''}`;
   const notes = (mark: string) =>
-    covers(mark) +
+    facts(mark) +
     (cautions.length
       ? `${[
           wrapped('Before you use it, from the catalog:', mark),
@@ -100,11 +105,7 @@ export function waysToUse(view: DatasetView, link: string): Way[] {
     {
       name: 'Citation',
       prose: true,
-      says: view.citationIsOurs
-        ? view.citesCatalogOnly
-          ? 'The publisher gave no citation. This one names the catalog, so add the original source if you know it.'
-          : 'The publisher gave no citation, so this one uses the names the catalog lists.'
-        : 'In the publisher’s own words.',
+      says: view.citationNote,
       text: view.citation,
     },
   ];

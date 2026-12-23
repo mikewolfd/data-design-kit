@@ -24,17 +24,14 @@ import os
 from pathlib import Path
 import re
 import secrets
-import selectors
 import shutil
-import signal
 import subprocess
 import tempfile
-from time import monotonic
 from typing import Any
 from urllib.parse import unquote, urlsplit
 from urllib.request import url2pathname
 
-from .documents import read_json
+from .documents import CodedError, read_json
 from .odcs_sql_counters import (
     compile_odcs_quality_counters,
     compile_relationship_join_metrics_queries,
@@ -85,9 +82,9 @@ def _validate_resources_and_threads(
     elif isinstance(resources, Mapping):
         resolved_resources = QualityResources(**resources)
     else:
-        raise ValueError("resources must be a QualityResources instance.")
+        raise CodedError("QUALITY-LIMITS-INVALID", "resources must be a QualityResources instance.")
     if not _is_strict_int(threads) or threads < 1:
-        raise ValueError(f"threads must be a positive integer, got {threads!r}.")
+        raise CodedError("QUALITY-LIMITS-INVALID", f"threads must be a positive integer, got {threads!r}.")
     return resolved_resources, threads
 
 
@@ -126,17 +123,18 @@ def _extract_schema_object(
 ) -> tuple[dict[str, Any], str]:
     """Return ``(schema_object, resolved_table_name)`` from an ODCS contract or schema object."""
     if not isinstance(contract, Mapping):
-        raise ValueError("Expected an ODCS DataContract or schema object mapping.")
+        raise CodedError("QUALITY-CONTRACT-INVALID", "Expected an ODCS DataContract or schema object mapping.")
 
     if isinstance(contract.get("schema"), Sequence) and not isinstance(
         contract.get("schema"), (str, bytes, bytearray)
     ):
         schema_list = list(contract["schema"])
         if not schema_list:
-            raise ValueError("ODCS contract contains an empty 'schema' array.")
+            raise CodedError("QUALITY-CONTRACT-INVALID", "ODCS contract contains an empty 'schema' array.")
         if table_name is None:
             if len(schema_list) != 1:
-                raise ValueError(
+                raise CodedError(
+                    "QUALITY-CONTRACT-INVALID",
                     f"ODCS contract has {len(schema_list)} schema objects; pass table_name."
                 )
             schema_obj = schema_list[0]
@@ -150,17 +148,17 @@ def _extract_schema_object(
                 None,
             )
             if schema_obj is None:
-                raise ValueError(f"ODCS contract does not define schema object {table_name!r}.")
+                raise CodedError("QUALITY-CONTRACT-INVALID", f"ODCS contract does not define schema object {table_name!r}.")
         if not isinstance(schema_obj, Mapping):
-            raise ValueError("ODCS schema object must be a mapping.")
+            raise CodedError("QUALITY-CONTRACT-INVALID", "ODCS schema object must be a mapping.")
         resolved = table_name or str(schema_obj.get("name") or schema_obj.get("id") or "")
         if not resolved.strip():
-            raise ValueError("ODCS schema object missing non-empty 'name'.")
+            raise CodedError("QUALITY-CONTRACT-INVALID", "ODCS schema object missing non-empty 'name'.")
         return dict(schema_obj), resolved
 
     resolved = table_name or str(contract.get("name") or contract.get("id") or "")
     if not resolved.strip():
-        raise ValueError("ODCS schema object missing non-empty 'name'.")
+        raise CodedError("QUALITY-CONTRACT-INVALID", "ODCS schema object missing non-empty 'name'.")
     return dict(contract), resolved
 
 
@@ -211,7 +209,8 @@ def _normalize_catalog_for_join_metrics(
             tmap,
         )
 
-    raise ValueError(
+    raise CodedError(
+        "QUALITY-CATALOG-INVALID",
         "Expected an assembled DDK catalog dict ('datasets') or project.ddk.json ('artifacts')."
     )
 
@@ -239,9 +238,9 @@ def _normalize_parquet_paths(parquet_path: Path | str | Sequence[Path | str]) ->
     elif isinstance(parquet_path, Sequence) and not isinstance(parquet_path, (bytes, bytearray)):
         raw_paths = [Path(p) for p in parquet_path]
     else:
-        raise ValueError("parquet_path must be a Path, string, or sequence of paths.")
+        raise CodedError("QUALITY-FILES-INVALID", "parquet_path must be a Path, string, or sequence of paths.")
     if not raw_paths:
-        raise ValueError("parquet_path sequence must not be empty.")
+        raise CodedError("QUALITY-FILES-INVALID", "parquet_path sequence must not be empty.")
     resolved = [p.resolve() for p in raw_paths]
     missing = [p.name for p in resolved if not p.is_file()]
     if missing:
@@ -260,7 +259,7 @@ def _bounded_single_row_sql(sql: str) -> str:
     """Wrap a counter query in ``LIMIT 2`` so runaway multi-row SQL cannot exhaust RAM."""
     clean = str(sql).strip().rstrip(";").strip()
     if not clean:
-        raise ValueError("Expected a non-empty SQL query.")
+        raise CodedError("QUALITY-SQL-EMPTY", "Expected a non-empty SQL query.")
     return f"SELECT * FROM (\n{clean}\n) AS _ddk_lim LIMIT 2"
 
 
@@ -291,7 +290,7 @@ def _resolve_duckdb_cli() -> str:
 
 def _resolve_engine(engine: str, *, docspec_bin: Path | str | None = None) -> str:
     if engine not in _SUPPORTED_ENGINES:
-        raise ValueError(f"Unsupported engine {engine!r} (valid: {sorted(_SUPPORTED_ENGINES)}).")
+        raise CodedError("QUALITY-ENGINE-UNSUPPORTED", f"Unsupported engine {engine!r} (valid: {sorted(_SUPPORTED_ENGINES)}).")
     if engine == "duckdb-python":
         try:
             importlib.import_module("duckdb")
@@ -346,193 +345,54 @@ def _run_duckdb_cli_bounded(
     *,
     resources: QualityResources,
 ) -> tuple[int, str, str]:
-    """Run DuckDB CLI with bounded stdin/stdout/stderr pipes and wall-clock timeout."""
-    script_bytes = script.encode("utf-8")
-    max_stdout = resources.maxEncodedMessageBytes
-    max_stderr = resources.maxStderrBytes
-    timeout = float(resources.readTimeoutSeconds)
-    cleanup_timeout = float(resources.cleanupTimeoutSeconds)
+    """Run DuckDB CLI on *script* within the time and output limits of *resources*."""
+    from .adapters.native import run_bounded
 
+    max_stdout, max_stderr = resources.maxEncodedMessageBytes, resources.maxStderrBytes
+    timeout = float(resources.readTimeoutSeconds)
     try:
-        proc = subprocess.Popen(
-            list(argv),
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            start_new_session=True,
-        )
+        with tempfile.TemporaryFile() as stdin:
+            stdin.write(script.encode("utf-8"))
+            stdin.seek(0)
+            done = run_bounded(
+                list(argv),
+                timeout=timeout,
+                limit=max(max_stdout, max_stderr),
+                stop_on_stdout_limit=True,
+                stdin=stdin,
+            )
+    except subprocess.TimeoutExpired as exc:
+        raise QualityOperationalError(
+            "QUALITY-TIMEOUT", f"DuckDB CLI did not stop after readTimeoutSeconds={timeout}."
+        ) from exc
     except OSError as exc:
         raise QualityOperationalError(
-            "QUALITY-CLI-IO",
-            f"Failed to launch DuckDB CLI {argv[0]!r}: {exc}",
+            "QUALITY-CLI-IO", f"Failed to run DuckDB CLI {argv[0]!r}: {exc}"
         ) from exc
-
-    assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
-    selector = selectors.DefaultSelector()
-    stdin_offset = 0
-    stdin_open = True
-    out_buf = bytearray()
-    err_buf = bytearray()
-    out_truncated = False
-    err_truncated = False
-    timed_out = False
-    stopped = False
-    deadline = monotonic() + timeout
-    drain_deadline: float | None = None
-
-    def stop_child() -> None:
-        nonlocal stopped, drain_deadline
-        stopped = True
-        if drain_deadline is None:
-            drain_deadline = monotonic() + cleanup_timeout
-        if proc.returncode is not None:
-            return
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        except OSError:
-            try:
-                proc.kill()
-            except OSError:
-                pass
-
-    def close_stdin() -> None:
-        nonlocal stdin_open
-        if not stdin_open:
-            return
-        stdin_open = False
-        try:
-            selector.unregister(proc.stdin)
-        except (KeyError, ValueError, OSError):
-            pass
-        try:
-            proc.stdin.close()
-        except OSError:
-            pass
-
-    try:
-        os.set_blocking(proc.stdin.fileno(), False)
-        os.set_blocking(proc.stdout.fileno(), False)
-        os.set_blocking(proc.stderr.fileno(), False)
-        if script_bytes:
-            selector.register(proc.stdin, selectors.EVENT_WRITE, "stdin")
-        else:
-            close_stdin()
-        selector.register(proc.stdout, selectors.EVENT_READ, "stdout")
-        selector.register(proc.stderr, selectors.EVENT_READ, "stderr")
-
-        while True:
-            now = monotonic()
-            if not stopped and now >= deadline:
-                timed_out = True
-                stop_child()
-            if drain_deadline is not None and now >= drain_deadline:
-                break
-            if not selector.get_map():
-                try:
-                    proc.wait(timeout=max(0.0, min(0.05, (drain_deadline or deadline) - now)))
-                    break
-                except subprocess.TimeoutExpired:
-                    continue
-            wait_slice = min(0.05, max(0.0, (drain_deadline or deadline) - now))
-            for key, _ in selector.select(wait_slice):
-                tag = key.data
-                if tag == "stdin":
-                    chunk = memoryview(script_bytes)[stdin_offset : stdin_offset + 65536]
-                    try:
-                        written = os.write(proc.stdin.fileno(), chunk)
-                        stdin_offset += written
-                        if stdin_offset >= len(script_bytes):
-                            close_stdin()
-                    except BlockingIOError:
-                        continue
-                    except OSError:
-                        close_stdin()
-                    continue
-
-                try:
-                    data = os.read(key.fileobj.fileno(), 65536)
-                except BlockingIOError:
-                    continue
-                except OSError:
-                    data = b""
-                if not data:
-                    try:
-                        selector.unregister(key.fileobj)
-                    except (KeyError, ValueError, OSError):
-                        pass
-                    continue
-                if tag == "stdout":
-                    rem = max_stdout - len(out_buf)
-                    if rem > 0:
-                        out_buf.extend(data[:rem])
-                    if len(data) > rem:
-                        out_truncated = True
-                        stop_child()
-                else:
-                    rem = max_stderr - len(err_buf)
-                    if rem > 0:
-                        err_buf.extend(data[:rem])
-                    if len(data) > rem:
-                        err_truncated = True
-                        stop_child()
-
-        if proc.returncode is None:
-            try:
-                proc.wait(timeout=max(0.0, (drain_deadline or deadline) - monotonic()))
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                stop_child()
-                try:
-                    proc.wait(timeout=cleanup_timeout)
-                except subprocess.TimeoutExpired:
-                    pass
-    except BaseException:
-        stop_child()
-        try:
-            proc.wait(timeout=cleanup_timeout)
-        except subprocess.TimeoutExpired:
-            pass
-        raise
-    finally:
-        close_stdin()
-        try:
-            selector.close()
-        except OSError:
-            pass
-        for pipe in (proc.stdout, proc.stderr):
-            try:
-                pipe.close()
-            except OSError:
-                pass
-
-    if timed_out:
-        raise QualityOperationalError(
-            "QUALITY-TIMEOUT",
-            f"DuckDB CLI exceeded readTimeoutSeconds={timeout}.",
-        )
-    if out_truncated:
+    if done["cancelled"]:
+        raise KeyboardInterrupt
+    if done["stdoutTruncated"] or len(done["stdout"]) > max_stdout:
         raise QualityOperationalError(
             "QUALITY-OUTPUT-LIMIT",
             f"DuckDB CLI stdout exceeded maxEncodedMessageBytes={max_stdout}.",
         )
-    if err_truncated:
+    if done["stderrTruncated"] or len(done["stderr"]) > max_stderr:
         raise QualityOperationalError(
             "QUALITY-STDERR-LIMIT",
             f"DuckDB CLI stderr exceeded maxStderrBytes={max_stderr}.",
         )
-
+    if done["timedOut"] or done["drainIncomplete"]:
+        raise QualityOperationalError(
+            "QUALITY-TIMEOUT", f"DuckDB CLI exceeded readTimeoutSeconds={timeout}."
+        )
     try:
-        stdout_text = bytes(out_buf).decode("utf-8")
+        stdout_text = done["stdout"].decode("utf-8")
     except UnicodeDecodeError as exc:
         raise QualityOperationalError(
             "QUALITY-PROTOCOL-ERROR",
             f"DuckDB CLI emitted invalid UTF-8 on stdout: {exc}",
         ) from exc
-    stderr_text = bytes(err_buf).decode("utf-8", errors="replace")
-    assert proc.returncode is not None
-    return proc.returncode, stdout_text, stderr_text
+    return done["exitCode"], stdout_text, done["stderr"].decode("utf-8", errors="replace")
 
 
 def _duckdb_cli_cache_key(duckdb_bin: str) -> tuple[str, int, int] | None:
@@ -859,7 +719,7 @@ def _execute_queries_on_views(
                 for item in response.get("result", {}).get("queries", ())
             }
 
-    raise ValueError(f"Unsupported engine {engine_name!r}.")
+    raise CodedError("QUALITY-ENGINE-UNSUPPORTED", f"Unsupported engine {engine_name!r}.")
 
 
 def _classify_counter_value(
@@ -1055,7 +915,7 @@ def _resolve_uri_or_path(raw: str, *, base_dirs: Sequence[Path]) -> Path:
     if parts.scheme == "file":
         return Path(url2pathname(unquote(parts.path))).resolve()
     if parts.scheme:
-        raise ValueError(f"Unsupported non-local URI for SQL runner: {raw!r}.")
+        raise CodedError("QUALITY-FILES-INVALID", f"Unsupported non-local URI for SQL runner: {raw!r}.")
     candidate = Path(raw)
     if candidate.is_absolute():
         return candidate.resolve()
@@ -1098,7 +958,7 @@ def _load_odcs_schema_for_catalog_dataset(
                 table_name=str(obj_name) if isinstance(obj_name, str) and obj_name else None,
             )
             return schema_obj
-    raise ValueError(f"Catalog does not contain an ODCS schema definition for dataset {alias!r}.")
+    raise CodedError("QUALITY-CONTRACT-MISSING", f"Catalog does not contain an ODCS schema definition for dataset {alias!r}.")
 
 
 def _select_catalog_representation_paths(
@@ -1136,7 +996,8 @@ def _select_catalog_representation_paths(
         elif len(versions) == 1:
             chosen_version = versions[0]
         else:
-            raise ValueError(
+            raise CodedError(
+                "QUALITY-FILES-INVALID",
                 f"Dataset {alias!r} has multiple versions in catalog; pass parquet_map to disambiguate."
             )
 
@@ -1151,7 +1012,8 @@ def _select_catalog_representation_paths(
     if not reps:
         return None
     if len(reps) != 1:
-        raise ValueError(
+        raise CodedError(
+            "QUALITY-FILES-INVALID",
             f"Dataset {alias!r} version {version_id!r} has {len(reps)} representations; pass parquet_map."
         )
     rep = reps[0]
@@ -1168,10 +1030,10 @@ def _select_catalog_representation_paths(
         paths: list[Path] = []
         for member in members:
             if not isinstance(member, Mapping):
-                raise ValueError(f"Invalid representation member entry for {alias!r}.")
+                raise CodedError("QUALITY-FILES-INVALID", f"Invalid representation member entry for {alias!r}.")
             m_raw = member.get("location") or member.get("path")
             if not isinstance(m_raw, str) or not m_raw.strip():
-                raise ValueError(f"Representation member for {alias!r} missing path/location.")
+                raise CodedError("QUALITY-FILES-INVALID", f"Representation member for {alias!r} missing path/location.")
             paths.append(_resolve_uri_or_path(m_raw, base_dirs=[loc_path, *base_dirs]))
         return _normalize_parquet_paths(paths)
     if loc_path.is_dir():
@@ -1201,7 +1063,7 @@ def _lookup_parquet_override(
     elif isinstance(raw, Sequence) and not isinstance(raw, (bytes, bytearray)):
         raw_seq = raw
     else:
-        raise ValueError(f"parquet_map[{alias!r}] must be a path or sequence of paths.")
+        raise CodedError("QUALITY-FILES-INVALID", f"parquet_map[{alias!r}] must be a path or sequence of paths.")
     resolved = [
         _resolve_uri_or_path(str(item), base_dirs=base_dirs) if isinstance(item, str) else Path(item).resolve()
         for item in raw_seq
@@ -1241,7 +1103,7 @@ def _filter_selected_aliases(
     selected_set = set(selected_aliases)
     unknown = sorted(selected_set - set(all_aliases))
     if unknown:
-        raise ValueError(f"Unknown selected_aliases in catalog quality check: {unknown}")
+        raise CodedError("QUALITY-DATASET-UNKNOWN", f"Unknown selected_aliases in catalog quality check: {unknown}")
     return sorted(selected_set)
 
 
@@ -1276,35 +1138,38 @@ def _index_manifest_contracts(
     manifest: Any,
 ) -> tuple[dict[str, list[Mapping[str, Any]]], dict[tuple[str, str], Mapping[str, Any]]]:
     if not isinstance(manifest, Mapping):
-        raise ValueError("manifest.json must be a JSON object.")
+        raise CodedError("QUALITY-MANIFEST-INVALID", "manifest.json must be a JSON object.")
     raw_contracts = manifest.get("contracts")
     if (
         not isinstance(raw_contracts, Sequence)
         or isinstance(raw_contracts, (str, bytes, bytearray))
         or not raw_contracts
     ):
-        raise ValueError("manifest.json must contain a non-empty 'contracts' list.")
+        raise CodedError("QUALITY-MANIFEST-INVALID", "manifest.json must contain a non-empty 'contracts' list.")
 
     by_path: dict[str, list[Mapping[str, Any]]] = {}
     by_path_and_table: dict[tuple[str, str], Mapping[str, Any]] = {}
     for idx, entry in enumerate(raw_contracts):
         if not isinstance(entry, Mapping):
-            raise ValueError(f"manifest.json contracts[{idx}] must be an object.")
+            raise CodedError("QUALITY-MANIFEST-INVALID", f"manifest.json contracts[{idx}] must be an object.")
         c_rel = entry.get("contract_rel_path")
         if not isinstance(c_rel, str) or not c_rel.strip():
-            raise ValueError(
+            raise CodedError(
+                "QUALITY-MANIFEST-INVALID",
                 f"manifest.json contracts[{idx}] missing non-empty 'contract_rel_path'."
             )
         by_path.setdefault(c_rel, []).append(entry)
         tbl = entry.get("table_name")
         if tbl is not None:
             if not isinstance(tbl, str) or not tbl.strip():
-                raise ValueError(
+                raise CodedError(
+                    "QUALITY-MANIFEST-INVALID",
                     f"manifest.json contracts[{idx}] has invalid 'table_name' {tbl!r}."
                 )
             key = (c_rel, tbl)
             if key in by_path_and_table:
-                raise ValueError(
+                raise CodedError(
+                    "QUALITY-MANIFEST-INVALID",
                     f"Duplicate manifest.json contract/table entry {(c_rel, tbl)!r}."
                 )
             by_path_and_table[key] = entry
@@ -1329,7 +1194,8 @@ def _match_manifest_entry(
     if len(candidates) == 1:
         return candidates[0]
     if len(candidates) > 1:
-        raise ValueError(
+        raise CodedError(
+            "QUALITY-MANIFEST-INVALID",
             f"Ambiguous manifest.json entries for contract {contract_rel!r}; "
             f"none matched table {resolved_table!r}."
         )
@@ -1344,7 +1210,8 @@ def _manifest_entry_parquet_rel_files(entry: Mapping[str, Any]) -> list[str]:
             or isinstance(parts, (str, bytes, bytearray))
             or not parts
         ):
-            raise ValueError(
+            raise CodedError(
+                "QUALITY-MANIFEST-INVALID",
                 f"Manifest entry for {entry.get('contract_rel_path')!r} has invalid 'partitions'."
             )
         raw_members: Sequence[Any] = parts
@@ -1353,12 +1220,14 @@ def _manifest_entry_parquet_rel_files(entry: Mapping[str, Any]) -> list[str]:
     rel_files: list[str] = []
     for member in raw_members:
         if not isinstance(member, Mapping):
-            raise ValueError(
+            raise CodedError(
+                "QUALITY-MANIFEST-INVALID",
                 f"Manifest member for {entry.get('contract_rel_path')!r} must be an object."
             )
         pq_rel = member.get("parquet_rel_path")
         if not isinstance(pq_rel, str) or not pq_rel.strip():
-            raise ValueError(
+            raise CodedError(
+                "QUALITY-MANIFEST-INVALID",
                 f"Manifest member for {entry.get('contract_rel_path')!r} missing 'parquet_rel_path'."
             )
         rel_files.append(pq_rel)
@@ -1409,10 +1278,10 @@ def _resolve_catalog_inputs(
             ):
                 manifest = _read_json_cached(str(base_dir / "manifest.json"))
     else:
-        raise ValueError("catalog_or_dir must be a directory path, file path, or mapping.")
+        raise CodedError("QUALITY-CATALOG-INVALID", "catalog_or_dir must be a directory path, file path, or mapping.")
 
     if not isinstance(doc, Mapping):
-        raise ValueError("Catalog or project document must be a JSON object.")
+        raise CodedError("QUALITY-CATALOG-INVALID", "Catalog or project document must be a JSON object.")
 
     data_root = Path(data_dir).resolve() if data_dir is not None else base_dir
     base_dirs = [d for d in (data_root, base_dir) if d is not None]
@@ -1423,7 +1292,7 @@ def _resolve_catalog_inputs(
     if "datasets" in doc:
         raw_datasets = doc.get("datasets")
         if not isinstance(raw_datasets, Sequence) or isinstance(raw_datasets, (str, bytes, bytearray)):
-            raise ValueError("Catalog 'datasets' must be a list.")
+            raise CodedError("QUALITY-CATALOG-INVALID", "Catalog 'datasets' must be a list.")
         by_alias: dict[str, Mapping[str, Any]] = {}
         for ds in raw_datasets:
             if isinstance(ds, Mapping) and isinstance(ds.get("alias"), str) and ds["alias"]:
@@ -1458,7 +1327,8 @@ def _resolve_catalog_inputs(
             if abs_files is None:
                 abs_files = _fallback_data_dir_paths(alias, table_name, data_root=data_root)
             if abs_files is None:
-                raise ValueError(
+                raise CodedError(
+                    "QUALITY-FILES-MISSING",
                     f"No Parquet file mapping found for dataset {alias!r}; pass parquet_map or data_dir."
                 )
             dataset_tables[alias] = table_name
@@ -1499,7 +1369,7 @@ def _resolve_catalog_inputs(
             ds_art = project_datasets[alias]
             contract_rel = ds_art.get("path")
             if not isinstance(contract_rel, str) or not contract_rel.strip():
-                raise ValueError(f"Dataset {alias!r} missing contract 'path'.")
+                raise CodedError("QUALITY-CATALOG-INVALID", f"Dataset {alias!r} missing contract 'path'.")
             contract_path = _resolve_uri_or_path(
                 contract_rel,
                 base_dirs=[d for d in (base_dir,) if d is not None],
@@ -1533,14 +1403,15 @@ def _resolve_catalog_inputs(
                 display_files = _format_display_files(abs_files, data_root)
             elif entry is not None:
                 if data_root is None:
-                    raise ValueError("data_dir is required to resolve manifest parquet_rel_path values.")
+                    raise CodedError("QUALITY-FILES-MISSING", "data_dir is required to resolve manifest parquet_rel_path values.")
                 rel_files = _manifest_entry_parquet_rel_files(entry)
                 abs_files = _normalize_parquet_paths([data_root / rf for rf in rel_files])
                 display_files = rel_files
             else:
                 abs_files = _fallback_data_dir_paths(alias, table_name, data_root=data_root)
                 if abs_files is None:
-                    raise ValueError(
+                    raise CodedError(
+                        "QUALITY-FILES-MISSING",
                         f"No Parquet file mapping found for dataset {alias!r}; pass manifest.json, parquet_map, or data_dir."
                     )
                 display_files = _format_display_files(abs_files, data_root)
@@ -1567,7 +1438,8 @@ def _resolve_catalog_inputs(
         }
         return dataset_specs, norm_catalog, dataset_tables
 
-    raise ValueError(
+    raise CodedError(
+        "QUALITY-CATALOG-INVALID",
         "Expected an assembled DDK catalog ('datasets') or project.ddk.json ('artifacts')."
     )
 
@@ -1635,7 +1507,8 @@ def evaluate_catalog_quality(
             abs_files: list[Path] = list(spec["abs_files"])
             display_files: list[str] = list(spec["display_files"])
             if table_name in views_for_joins:
-                raise ValueError(
+                raise CodedError(
+                    "QUALITY-TABLE-REPEATED",
                     f"Duplicate table_name {table_name!r} across catalog aliases "
                     f"(collides on alias {alias!r}); cannot register unambiguous SQL views."
                 )

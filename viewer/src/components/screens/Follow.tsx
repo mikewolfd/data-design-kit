@@ -14,12 +14,15 @@ import {
 } from '../../lib/screens/follow';
 import { datasetHref, screenHref } from '../../lib/screens/links';
 import { columnWords, count } from '../../lib/screens/names';
+import { visit } from '../../lib/screens/place';
+import { followTitle } from '../../lib/screens/titles';
 import { columnsIn, openRows } from '../../lib/screens/read';
 import type { RowSource } from '../../lib/screens/row-source';
 import { cell, type Row, type RowColumn } from '../../lib/screens/rows';
 import { Filings } from './Filings';
 import { Values } from './OpenRow';
 import { sourceOf } from './rowSources';
+import { useTitle } from './useTitle';
 
 type Links = {
   links: RecordLink[];
@@ -520,10 +523,17 @@ function Pane({
   );
 }
 
+const pathTo = (trail: Stop[], at: number) =>
+  trail
+    .slice(0, at + 1)
+    .map(stopKey)
+    .join();
+
 /** Start from one row. Choose a row it leads to and that one opens beside it, until the links run out. */
 export function Follow() {
   const [trail, setTrail] = useState<Stop[]>();
-  const [top, setTop] = useState<{ title: string; source: RowSource }>();
+  /** What each open row is called, by its place in the trail. */
+  const [names, setNames] = useState<Record<string, { title: string; source: RowSource }>>({});
   const [moved, setMoved] = useState(0);
   const seen = useRef(new Map<string, Row>());
   const lane = useRef<HTMLOListElement>(null);
@@ -540,10 +550,14 @@ export function Follow() {
     if (moved) lane.current?.scrollTo({ left: lane.current.scrollWidth });
   }, [moved, trail]);
   const go = (next: Stop[]) => {
-    history.pushState(null, '', trailHref(next));
+    visit(trailHref(next));
     setMoved(moved + 1);
     setTrail(next);
   };
+  const paths = (trail ?? []).map((_, at) => pathTo(trail!, at));
+  const top = names[paths[0] ?? ''];
+  const last = names[paths.at(-1) ?? ''];
+  useTitle(last && followTitle(last.source.title, last.title));
   if (!trail) return <h1 className="long">Opening the row</h1>;
   if (!trail.length)
     return (
@@ -574,10 +588,7 @@ export function Follow() {
       </p>
       <ol className="lane" ref={lane} aria-label="The path you are following">
         {trail.map((stop, at) => {
-          const key = trail
-            .slice(0, at + 1)
-            .map(stopKey)
-            .join();
+          const key = paths[at]!;
           return (
             <Pane
               key={key}
@@ -587,7 +598,7 @@ export function Follow() {
               next={trail[at + 1]}
               focus={moved > 0 && at === trail.length - 1}
               onBack={() => go(trail.slice(0, at + 1))}
-              onNamed={(name) => at === 0 && setTop(name)}
+              onNamed={(name) => setNames((now) => ({ ...now, [key]: name }))}
               onOpen={(next, row) => {
                 seen.current.set(stopKey(next), row);
                 go([...trail.slice(0, at + 1), next]);
