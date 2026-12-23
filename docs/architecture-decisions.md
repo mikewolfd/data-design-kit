@@ -263,3 +263,29 @@
 **Consequence.** Function programs run with the permissions of the person who runs the job. They are not sandboxed, and `repeatable` is the author's statement. Retained managed jobs refuse functions until their inputs can be sealed with the job.
 
 **Requirement links:** [DDK-CATALOG-012](specification.md#DDK-CATALOG-012), [DDK-CONF-005](specification.md#DDK-CONF-005).
+
+## ADR-018 — Plan and start a build from contracts with `ddk run`
+
+**Status:** proposed December 23, 2026; amends ADR-015.
+
+**Problem.** A project that builds many tables repeats the same steps around DocSpec: read the contracts, write a JobSpec, start DocSpec, check the results against the contracts, and assemble the catalog. The contracts already hold what those steps need, and DDK already has most of the parts: contract resolution, rule lowering to SQL ([DDK-CATALOG-012](specification.md#DDK-CATALOG-012)), the DocSpec adapter and the catalog build. The first dad_data build needed about 350 lines to connect them. Every other project would write them again.
+
+**Decision.** `ddk run PROJECT [DATASET ...]` turns a project's contracts into one DocSpec job, starts it, and builds the catalog from its record.
+
+1. **The contract is the definition.** A property's standard ODCS `transformLogic` is its SQL. A property without one reads the raw column of the same name as its declared type. Row filters, grouping and joins to a shared lookup are one project setting on the ODCS object. A table that needs more is a SQL file.
+2. **A project program gets the files.** DDK gives the project's reader each ODCS server address and its settings, and gets back a Parquet file of text columns and a download record: address, time, size and SHA-256. DDK opens no publisher file and ships no reader.
+3. **DocSpec computes.** DDK writes the JobSpec, with each contract's rules as `JobSpec.queries`, and starts DocSpec through the existing adapter. No DDK code computes a row.
+4. **A broken rule stops the run.** An output that breaks a contract rule is not cataloged as passing. The report names the rule and the number of rows.
+5. **The record is the evidence.** The JobSpec becomes a job production and the `JobResult` its run, under the binding rules of DDK-CATALOG-012. A `ddk run` gets no weaker checks than a job started by hand.
+
+`ddk check` stays offline and never starts a job. `ddk run` has no schedule, retries, publishing or release selection.
+
+**Alternatives:** keep the connecting code in each project; put it in DocSpec, which would then need to read ODCS; use dbt or SQLMesh, which would add a third transformation format.
+
+**Reason.** The connecting code reads contracts and writes catalog records, which is DDK's subject. Execution stays in DocSpec, so ADR-015's ownership line moves in one place only: DDK may now write and start a job, not just read one.
+
+**Consequence.** ADR-015's sentence that DDK "does not author transformations" and [DDK-CONF-005](specification.md#DDK-CONF-005) need an exception for JobSpecs generated from declared `transformLogic`. The specification, a conformance case and a work package follow once this is accepted. The reader runs with the permissions of the person who starts the run.
+
+**Evidence so far.** dad_data builds three real sources this way (a CSV, an Excel file and a data service) with 116 contract rules checked in DocSpec. The CDC table matches its Python version on every value, and the two Pennsylvania tables match except for an intended change to county names.
+
+**Requirement links:** [DDK-CATALOG-012](specification.md#DDK-CATALOG-012), [DDK-CONF-005](specification.md#DDK-CONF-005).
