@@ -70,8 +70,12 @@ export function marked(text: string, query: string): string[] {
 
 /** The name the publisher stores a dataset under, such as "congress-bills" in "spicygov/congress-bills". */
 const storedName = (entry: Entry) => entry.id.slice(entry.id.indexOf('/') + 1);
-/** Whether every word of the stored name was typed, and nothing else. */
-const isStoredName = (entry: Entry, wanted: string[]) => { const name = tokens(storedName(entry)); return name.length === wanted.length && wanted.every((word) => fit(name, word)) && name.every((item) => fit(wanted, item)); };
+/** Whether a title was only made from a name, because the publisher gave none. */
+const isMade = (entry: Entry) => entry.madeFrom !== undefined && entry.title === columnWords(entry.madeFrom);
+/** The names a dataset goes by. A made title is one of them, and can differ from the name it is stored under. */
+const namesOf = (entry: Entry) => [storedName(entry), ...(isMade(entry) ? [entry.madeFrom!, entry.title] : [])].map(tokens);
+/** Whether every word of one of its names was typed, and nothing else. */
+const isStoredName = (entry: Entry, wanted: string[]) => namesOf(entry).some((name) => name.length === wanted.length && wanted.every((word) => fit(name, word)) && name.every((item) => fit(wanted, item)));
 
 /** Whether a dataset was asked for by name: its title has every word that was typed, or they are its stored name. */
 export const named = (entry: Entry, query: string) => { const wanted = words(query); const title = tokens(entry.title); return wanted.every((word) => fit(title, word)) || isStoredName(entry, wanted); };
@@ -89,8 +93,10 @@ export function search(entries: Entry[], query: string): Match[] {
   /* The lowest score of a table that has every typed word in its title, name or row meaning. */
   let floor = Infinity;
   for (const entry of entries) {
-    const title = tokens(entry.title);
-    const name = tokens(storedName(entry));
+    /* A title made from the stored name was never written for readers, so its words count only as a name's. */
+    const made = isMade(entry);
+    const title = made ? [] : tokens(entry.title);
+    const name = namesOf(entry).flat();
     const row = tokens(entry.row ?? '');
     const publisher = tokens(entry.publisher);
     const byName = isStoredName(entry, wanted);
@@ -104,7 +110,7 @@ export function search(entries: Entry[], query: string): Match[] {
       if (inTitle) return (score += 10 * inTitle);
       const inName = fit(name, word);
       if (inName) {
-        why ??= `Stored under the name ${storedName(entry)}`;
+        if (!made) why ??= `Stored under the name ${storedName(entry)}`;
         return (score += (byName ? 10 : 7) * inName);
       }
       const inRow = fit(row, word);
@@ -144,8 +150,8 @@ export function search(entries: Entry[], query: string): Match[] {
       meant.push({ entry, score: score + Math.min(entry.joins, 20) / 50, ...(why ? { why } : {}) });
       continue;
     }
-    if (title.length <= wanted.length + 2) score += 2;
-    if (subjects(entry.title).some((subject) => wanted.some((word) => sameFamily(subject, word)))) score += 3;
+    if (!made && title.length <= wanted.length + 2) score += 2;
+    if (!made && subjects(entry.title).some((subject) => wanted.some((word) => sameFamily(subject, word)))) score += 3;
     if (byName) score += 4;
     score += Math.min(entry.joins, 20) / 10;
     if (!passing) floor = Math.min(floor, score);

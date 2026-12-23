@@ -900,7 +900,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
                 return {
                   id: `${snapshot.id}/${d.alias}`,
                   publisher: '',
-                  title: plainTitle(snapshot, d).title,
+                  ...plainTitle(snapshot, d),
                   ...(intro.rowMeaning ? { row: intro.rowMeaning } : {}),
                   ...(intro.purpose ? { about: intro.purpose } : {}),
                   columns: [...(disclosedDatasetColumns(snapshot, d.id) ?? [])],

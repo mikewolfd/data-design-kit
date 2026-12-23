@@ -13,6 +13,8 @@ export type Entry = {
   id: string;
   publisher: string;
   title: string;
+  /** The stored name the title was made from, when the publisher gave none. */
+  madeFrom?: string;
   row?: string;
   /** The publisher's description, which search reads and no list shows. */
   about?: string;
@@ -105,9 +107,7 @@ export function compactCatalog(
       [item.id, item.alias],
     ]),
   );
-  const titles = new Map(
-    catalog.datasets.map((item) => [item.alias, plainTitle(snapshot, item).title]),
-  );
+  const titles = new Map(catalog.datasets.map((item) => [item.alias, plainTitle(snapshot, item)]));
   const joins: StatedJoin[] = [];
   const outside: OutsideJoin[] = [];
   const claimed = new Set(federated.map((link) => link.id));
@@ -132,7 +132,7 @@ export function compactCatalog(
     joins.push({
       ...shared,
       to: keyOf(snapshot.id, to),
-      thing: thingOf(shared.fromColumns, shared.toColumns, titles.get(to)!),
+      thing: thingOf(shared.fromColumns, shared.toColumns, titles.get(to)!.title),
     });
   }
   for (const link of federated) {
@@ -189,10 +189,12 @@ export function compactCatalog(
       const columns = columnsOf(snapshot.definitions?.[dataset.alias]?.properties);
       const rows = datasetRecordAccess(snapshot, dataset).state === 'available';
       const made = madeBy(dataset);
+      const { madeFrom } = titles.get(dataset.alias)!;
       return {
         id: keyOf(snapshot.id, dataset.alias),
         publisher: snapshot.title,
-        title: titles.get(dataset.alias)!,
+        title: titles.get(dataset.alias)!.title,
+        ...(madeFrom ? { madeFrom } : {}),
         ...(row ? { row } : {}),
         ...(intro.purpose && intro.purpose !== row ? { about: intro.purpose } : {}),
         columns: columns.map((column) => column.name),

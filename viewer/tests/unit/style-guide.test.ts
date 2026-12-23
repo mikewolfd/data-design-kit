@@ -259,6 +259,26 @@ test('only a listed word counts as meaning the same, not another form of it', ()
   assert.deepEqual(found('statutes'), []);
 });
 
+test('a title written for readers comes before one made from a stored name', () => {
+  const entry = (id: string, title: string, more = {}) => ({ id: `p/${id}`, title, publisher: 'P', columns: [], joins: 0, ...more });
+  const made = entry('mart-1-turnout-residual-votes', 'Mart 1 turnout residual votes', { madeFrom: 'mart_1_turnout_residual_votes', joins: 20 });
+  const written = entry('roll-call-votes', 'House and Senate roll-call votes');
+  assert.deepEqual(search([made, written], 'votes').map((match) => match.entry), [written, made]);
+  assert.equal(search([made], 'residual votes').length, 1);
+  assert.equal(search([made], 'mart_1_turnout_residual_votes').length, 1);
+  const product = { ...made, title: 'Uncounted votes' };
+  assert.deepEqual(search([written, product], 'votes').map((match) => match.entry), [product, written]);
+});
+
+test('a made title still finds its table when the stored name says something else', () => {
+  const entry = { id: 'p/t_0042', title: 'Drug prices', madeFrom: 'drug_prices', publisher: 'P', columns: [], joins: 0 };
+  const written = { id: 'p/costs', title: 'Drug prices by year', publisher: 'P', columns: [], joins: 0 };
+  for (const query of ['drug prices', 'drug', 'drug_prices', 't_0042']) assert.equal(search([entry], query).length, 1, query);
+  assert.equal(search([entry], 'drug')[0]?.why, undefined);
+  assert.ok(named(entry, 'drug_prices'));
+  assert.deepEqual(search([entry, written], 'drug').map((match) => match.entry), [written, entry]);
+});
+
 test('forms of one word match, and words that only look alike do not', () => {
   for (const [one, other] of [['congressional', 'congress'], ['vote', 'voting'], ['voter', 'voted'], ['legislator', 'legislation'], ['regulation', 'regulatory'], ['nominee', 'nomination'], ['lobbyist', 'lobbying'], ['compared', 'comparison']] as const) {
     assert.ok(sameFamily(one, other), `${one} and ${other}`);
