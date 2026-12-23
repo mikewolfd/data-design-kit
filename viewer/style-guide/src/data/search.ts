@@ -40,6 +40,7 @@ export function sameFamily(one: string, other: string): boolean {
 const sameMeaning = [
   ['legislator', 'lawmaker', 'congressman', 'congresswoman', 'member of Congress'],
   ['donation', 'contribution'],
+  ['donor', 'contributor'],
   ['spending', 'expense', 'expenditure', 'disbursement'],
   ['nonprofit', 'charity', 'tax-exempt'],
   ['lawsuit', 'litigation'],
@@ -47,9 +48,9 @@ const sameMeaning = [
   ['doctor', 'physician'],
 ].map((group) => group.map((phrase) => words(phrase)));
 
-/** The other ways to say a typed word, each as the words it takes. */
+/** The other ways to say a typed word, each as the words it takes. Only the listed words count, because "legislation" is no member of Congress. */
 const synonyms = (word: string) =>
-  sameMeaning.flatMap((group) => (group.some((phrase) => phrase.length === 1 && sameFamily(phrase[0]!, word)) ? group.filter((phrase) => phrase.length > 1 || !sameFamily(phrase[0]!, word)) : []));
+  sameMeaning.flatMap((group) => (group.some((phrase) => phrase.length === 1 && phrase[0] === word) ? group.filter((phrase) => phrase.length > 1 || phrase[0] !== word) : []));
 
 /** How well a list of words has the one that was typed: 1 for the word or its beginning, less for another form of it, 0 for neither. */
 const fit = (list: string[], word: string) =>
@@ -110,7 +111,7 @@ export function search(entries: Entry[], query: string): Match[] {
       if (inRow) return (score += 4 * inRow);
       if (publisher.includes(word)) return (score += 3);
       about ??= tokens(entry.about ?? '');
-      const means = (list: string[]) => others.get(word)!.some((phrase) => phrase.every((part) => fit(list, part) > 0));
+      const means = (list: string[]) => others.get(word)!.some((phrase) => phrase.every((part) => list.includes(part)));
       /* Below the word itself in a title or row, above most passing mentions in a description or a column. */
       const swap = means(title) || means(name) ? 2.5 : means(row) ? 2.2 : 0;
       if (swap) {

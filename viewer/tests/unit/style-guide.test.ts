@@ -248,6 +248,17 @@ test('a word that only means the same never passes the typed words in a title, n
   assert.equal(mixed?.why, 'Uses a word with the same meaning');
 });
 
+test('only a listed word counts as meaning the same, not another form of it', () => {
+  const titles = ['Members of Congress', 'Legislative districts', 'Federal spending', 'Lawful residents'];
+  const found = (query: string) => search(titles.map((title) => ({ id: `p/${title}`, title, publisher: 'P', columns: [], joins: 0 })), query).map((match) => match.entry.title);
+  assert.deepEqual(found('legislation'), ['Legislative districts']);
+  assert.deepEqual(found('legislative'), ['Legislative districts']);
+  assert.deepEqual(found('lawmakers'), ['Members of Congress']);
+  assert.deepEqual(found('expensive'), []);
+  assert.deepEqual(found('expenses'), ['Federal spending']);
+  assert.deepEqual(found('statutes'), []);
+});
+
 test('forms of one word match, and words that only look alike do not', () => {
   for (const [one, other] of [['congressional', 'congress'], ['vote', 'voting'], ['voter', 'voted'], ['legislator', 'legislation'], ['regulation', 'regulatory'], ['nominee', 'nomination'], ['lobbyist', 'lobbying'], ['compared', 'comparison']] as const) {
     assert.ok(sameFamily(one, other), `${one} and ${other}`);
