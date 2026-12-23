@@ -92,6 +92,10 @@ h1.name {
 .plot.low svg {
   border-bottom: var(--line-begin);
 }
+/* The rows did not open, so the page goes on without a gap. */
+.home-picture:not(:has(.waiting, .picture-says)) {
+  display: none;
+}
 .waiting {
   display: grid;
   align-content: center;
