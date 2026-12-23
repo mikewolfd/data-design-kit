@@ -17,6 +17,7 @@ import {
   timestampTick,
 } from '../../domain/temporal';
 import type { ExactObject } from '../../domain/types';
+import { few, openWith } from '../../../style-guide/src/data/opening';
 
 export type RowColumn = { name: string; label: string; type: string };
 export type Row = ExactObject;
@@ -206,9 +207,57 @@ export function dateColumn(rows: Row[], columns: RowColumn[]): RowColumn | undef
   return varied.find((column) => !handled.test(column.name)) ?? varied[0];
 }
 
+/** An amount some files keep as text, such as "38,086". A leading zero makes it a code. It is put in its place, never drawn. */
+const amountText = /^[-−+(]?[$€£]?(?:0|[1-9]\d{0,2}(?:,\d{3})+|[1-9]\d*)(?:\.\d+)?%?\)?$/;
+const plainName = (name: string) => name.replace(/([a-z])([A-Z])/g, '$1_$2');
+
+/** Whether every value a column has is a number, also when the file keeps its numbers as text. */
+export function holdsNumbers(rows: Row[], column: string): boolean {
+  const values = rows.flatMap((row) => {
+    const value = cell(row, column);
+    return blankWords(value) === undefined ? [value] : [];
+  });
+  const typed = (value: unknown) => typeof value === 'string' && amountText.test(value.trim());
+  return (
+    values.length > 0 &&
+    (values.every((value) => drawnNumber(value) !== undefined) ||
+      (!notMeasured.test(plainName(column)) &&
+        values.every((value) => drawnNumber(value) !== undefined || typed(value))))
+  );
+}
+
+/** The columns a table opens with: what names a row, then dates, amounts, other words, codes and at last what is mostly blank. */
+export function openingColumns(rows: Row[], columns: RowColumn[], limit?: number): string[] {
+  const filled = columns.filter(
+    (column) => share(rows, (row) => blankWords(cell(row, column.name)) === undefined) > 0.2,
+  );
+  const name = nameColumn(rows, filled);
+  /* The guide sorts by type. The rows know it better than the catalog, which often calls everything text. */
+  const typeOf = (column: RowColumn) => {
+    if (column === name) return 'string';
+    if (share(rows, (row) => drawnTime(cell(row, column.name)) !== undefined) >= 0.8) return 'date';
+    const numbers = rows.flatMap((row) => drawnNumber(cell(row, column.name)) ?? []);
+    if (holdsNumbers(rows, column.name) && !isClock(plainName(column.name), numbers))
+      return 'number';
+    return 'text';
+  };
+  const typed = filled.map((column) => ({ name: column.name, type: typeOf(column) }));
+  let first = typed.length ? openWith(typed, [], limit) : [];
+  /* The guide never opens with a code. Where a code is all that names a row, it goes in as a title, so every screen calls the row the same. */
+  if (name && first[0] !== name.name) {
+    const title = '\u0000 title';
+    const asTitle = typed.map((column) =>
+      column.name === name.name ? { ...column, name: title } : column,
+    );
+    first = openWith(asTitle, [], limit).map((item) => (item === title ? name.name : item));
+  }
+  const blank = columns.filter((column) => !filled.includes(column)).map((column) => column.name);
+  return [...first, ...blank].slice(0, limit ?? few);
+}
+
 export function amountColumn(rows: Row[], columns: RowColumn[]): RowColumn | undefined {
   return columns.find((column) => {
-    const name = column.name.replace(/([a-z])([A-Z])/g, '$1_$2');
+    const name = plainName(column.name);
     if (notMeasured.test(name)) return false;
     const numbers = rows.flatMap((row) => drawnNumber(cell(row, column.name)) ?? []);
     if (isClock(name, numbers)) return false;

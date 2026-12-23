@@ -2,7 +2,16 @@
 import type { ReadRequest, ReadResult } from '../../domain/types';
 import { exactEqual } from '../../domain/exact';
 import { apart, columnWords } from './names';
-import { cell, frontOf, type End, type Front, type Row, type RowColumn } from './rows';
+import { few } from '../../../style-guide/src/data/opening';
+import {
+  cell,
+  frontOf,
+  openingColumns,
+  type End,
+  type Front,
+  type Row,
+  type RowColumn,
+} from './rows';
 
 export type Ask = (request: ReadRequest) => Promise<ReadResult>;
 export type Label = { name: string; label: string; type: string };
@@ -11,6 +20,8 @@ export type Table = {
   known: Label[];
   /** Whether its reader can be asked for some columns and not others. */
   structured: boolean;
+  /** Set where a wide table should open with its most telling columns, at the price of one more small question. */
+  telling?: boolean;
 };
 
 class RowsError extends Error {
@@ -27,7 +38,6 @@ const sizes = [100, 25, 5];
 const least = sizes.at(-1)!;
 /** Above this many columns, only the first few are opened and the rest wait until someone wants them. */
 const many = 60;
-const few = 40;
 /** The most columns one question may name. */
 const most = 256;
 const pageTooLarge = /^(result_budget|column_budget|browser_budget)$/;
@@ -64,6 +74,20 @@ export async function readRows(
     }
   }
   throw new RowsError('no_rows', 'The rows were not returned.');
+}
+
+/** The columns to open a very wide table with. A few rows say which ones; without them, the first in the file. */
+async function tellingColumns(ask: Ask, request: ReadRequest, known: Label[]): Promise<string[]> {
+  const names = known.map((column) => column.name);
+  const slow = new Promise<undefined>((done) => setTimeout(done, 4000));
+  const some = await Promise.race([readRows(ask, request, 25).catch(() => undefined), slow]);
+  if (!some?.result.rows.length) return names.slice(0, few);
+  const arrived = new Set(some.result.columns);
+  return openingColumns(
+    some.result.rows,
+    known.filter((column) => arrived.has(column.name)),
+    few,
+  );
 }
 
 /** Tries smaller and smaller groups of columns until the ones that are too large stand alone. */
@@ -113,13 +137,20 @@ export type Opened = {
 export async function openRows(
   ask: Ask,
   request: ReadRequest,
-  { known, structured }: Table,
+  { known, structured, telling }: Table,
   onto?: { asked?: string[]; limit: number; rows: number; order?: ReadResult['rowOrder'] },
 ): Promise<Opened> {
-  const names = structured
-    ? known.map((column) => column.name).filter((name) => name && name.length <= 128)
+  const askable = structured
+    ? known.filter((column) => column.name && column.name.length <= 128)
     : [];
-  const asked = onto ? onto.asked : names.length > many ? names.slice(0, few) : undefined;
+  const names = askable.map((column) => column.name);
+  const asked = onto
+    ? onto.asked
+    : names.length <= many
+      ? undefined
+      : telling
+        ? await tellingColumns(ask, request, askable)
+        : names.slice(0, few);
   const opened = async (wanted: ReadRequest, large: string[]): Promise<Opened> => ({
     ...(await readRows(ask, wanted, onto?.limit)),
     ...(wanted.columns ? { asked: wanted.columns } : {}),

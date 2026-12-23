@@ -162,10 +162,22 @@ test('a row opens with every exact value, and 500 columns stay out of the way un
   await page.setViewportSize({ width: 390, height: 844 });
   await largeTable(page);
   await page.goto(`/table?${observations}`);
-  await expect(page.getByRole('columnheader')).toHaveCount(6);
-  await page.getByRole('searchbox', { name: 'Find a column' }).fill('extra 499');
+  await expect(page.getByRole('columnheader')).toHaveCount(40);
+  const opener = page.getByRole('button', { name: 'Choose columns' });
+  await opener.click();
+  const field = page.getByRole('searchbox', { name: 'Find a column' });
+  await expect(field).toBeFocused();
+  await field.fill('extra 499');
   await page.getByRole('checkbox', { name: 'Extra 499' }).check();
-  await expect(page.getByRole('columnheader')).toHaveCount(7);
+  await expect(page.getByRole('columnheader')).toHaveCount(41);
+  /* It lands beside the row's name, where it can be seen to arrive. */
+  await expect(page.getByRole('columnheader').nth(1)).toContainText('Extra 499');
+  /* Taking a column out from its heading leaves the keyboard on the next heading. */
+  await page.getByRole('button', { name: 'Remove Extra 499' }).press('Enter');
+  await expect(page.getByRole('columnheader')).toHaveCount(40);
+  await expect(page.getByRole('columnheader').nth(1).getByRole('button')).toBeFocused();
+  await page.getByRole('button', { name: 'Done' }).click();
+  await expect(opener).toBeFocused();
   await page.getByRole('button', { name: 'Record 1 about something' }).click();
   const row = page.getByRole('region', { name: 'Record 1 about something' });
   await expect(row).toBeFocused();
@@ -791,13 +803,19 @@ test('a table wider than a phone says so, and its arrows bring each column in', 
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`/table?${observations}`);
-  await expect(page.getByText('Column 1, and column 2 of 4')).toBeVisible();
+  await expect(page.getByText('Column 1, and column 2 of 7')).toBeVisible();
   const later = page.getByRole('button', { name: 'Later columns' });
-  await later.click();
-  await later.click();
-  await expect(page.getByText('Column 1, and column 4 of 4')).toBeVisible();
+  /* Dates and amounts come first, so the last column is one of the plain ones. */
+  const last = page.getByRole('columnheader').last();
+  await expect(last).not.toBeInViewport();
+  for (let press = 0; press < 7 && (await later.isEnabled()); press += 1) {
+    const before = await page.getByText(/^Column 1, and column/).textContent();
+    await later.click();
+    await expect(page.getByText(before!, { exact: true })).toHaveCount(0);
+  }
+  await expect(page.getByText(/^Column 1, and column.* 7 of 7$/)).toBeVisible();
   await expect(later).toBeDisabled();
-  await expect(page.getByRole('columnheader', { name: 'Station code' })).toBeInViewport();
+  await expect(last).toBeInViewport();
   await page.setViewportSize({ width: 1440, height: 900 });
   await expect(later).toHaveCount(0);
 });
