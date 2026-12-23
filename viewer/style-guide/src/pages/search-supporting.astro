@@ -1,0 +1,9 @@
+---
+import Page from '../layouts/Page.astro';
+import { SearchScreen } from '../components/SearchScreen';
+import { links } from '../data/screens';
+import { livePlaces } from '../data/live';
+---
+<Page title="Search with supporting data" here="find" says="Search page of a public data catalog where records of how other data was matched wait below the main results.">
+  <div class="wrap last searching" style="padding-top:24px"><SearchScreen client:load places={livePlaces} start="witness matches" links={links} fixed sample /></div>
+</Page>

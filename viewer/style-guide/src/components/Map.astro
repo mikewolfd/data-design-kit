@@ -1,26 +1,30 @@
 ---
 /* What feeds a dataset, what it shares and what lies beyond, drawn from the links publishers state. */
-import { find, builtFrom, joins } from '../data/catalogs';
+import { find, groupInputs, joinsOf } from '../data/catalogs';
 import { mapOf } from '../data/map';
+import { madeShort } from '../data/made';
 import { links } from '../data/screens';
 import { sharedThing } from '../data/words';
 interface Props { id: string; from?: string[]; name?: string }
 const { id, name } = Astro.props;
 const here = find(id);
-const from = Astro.props.from ?? (builtFrom.get(id) ?? []).map((source) => find(source).title);
-const { near, nearMore, far, farMore } = mapOf(joins, id);
+const from = Astro.props.from ?? (groupInputs.get(id) ?? []).map((source) => find(source).title);
+const { near, nearMore, far, farMore } = mapOf(joinsOf(id), id);
+/* Sources named for this dataset get a solid line. A list its whole group shares gets dots, because nobody said which ones this dataset used. */
+const loose = !Astro.props.from;
+const also = (id: string) => { const says = madeShort(find(id)); return says ? `, ${says}` : ''; };
 const inSentence = (title: string) => (/^[A-Z][a-z]/.test(title) ? title.charAt(0).toLowerCase() + title.slice(1) : title);
 type Item = { title: string; says?: string; href?: string; to?: number; more?: boolean };
 const nearItems: Item[] = [
-  ...near.map((item) => ({ title: find(item.id).title, says: `same ${sharedThing(item.hubColumns, find(item.hub).title)}`, href: links[item.id] })),
+  ...near.map((item) => ({ title: find(item.id).title, says: `same ${sharedThing(item.hubColumns, find(item.hub).title)}${also(item.id)}`, href: links[item.id] })),
   ...(nearMore ? [{ title: `${nearMore} more`, more: true }] : []),
 ];
 const farItems: Item[] = [
-  ...far.map((item) => ({ title: find(item.id).title, says: `through ${inSentence(find(near[item.through]!.id).title)}`, href: links[item.id], to: item.through })),
+  ...far.map((item) => ({ title: find(item.id).title, says: `through ${inSentence(find(near[item.through]!.id).title)}${also(item.id)}`, href: links[item.id], to: item.through })),
   ...(farMore ? [{ title: `${farMore} more`, more: true, to: far.at(-1)?.through }] : []),
 ];
 const columns = [
-  { head: 'Comes from', items: from.map((title): Item => ({ title })) },
+  { head: loose ? 'Its group’s sources' : 'Comes from', items: from.map((title): Item => ({ title })) },
   { head: 'This dataset', here: true, items: [{ title: name ?? here.title, says: `published by ${here.publisher}` }] as Item[] },
   { head: 'Shares something with', items: nearItems },
   { head: 'And from there', items: farItems },
@@ -32,16 +36,16 @@ const at = columns.findIndex((column) => column.here);
 const lines = columns.slice(1).flatMap((column, index) => {
   const left = columns[index]!;
   const [x1, x2] = [four[index]![0] + four[index]![1], four[index + 1]![0]];
-  if (index + 1 <= at) return left.items.map((_, i) => curve(x1, y(i, left.items.length), x2, 50));
-  if (index === at) return column.items.map((_, i) => curve(x1, 50, x2, y(i, column.items.length)));
-  return column.items.map((item, i) => curve(x1, y(item.to ?? 0, left.items.length), x2, y(i, column.items.length)));
+  if (index + 1 <= at) return left.items.map((_, i) => ({ d: curve(x1, y(i, left.items.length), x2, 50), loose }));
+  if (index === at) return column.items.map((_, i) => ({ d: curve(x1, 50, x2, y(i, column.items.length)), loose: false }));
+  return column.items.map((item, i) => ({ d: curve(x1, y(item.to ?? 0, left.items.length), x2, y(i, column.items.length)), loose: false }));
 });
 const tall = Math.max(260, Math.max(...columns.map((column) => column.items.length)) * 88);
 ---
 <div>
   <div class="map-heads wide" aria-hidden="true">{columns.map((column, index) => <span class="map-head" style={`--x:${four[index]![0]}%;--w:${four[index]![1]}%`}>{column.head}</span>)}</div>
   <div class="map" style={`--tall:${tall}px`}>
-    <svg class="wide" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">{lines.map((d) => <path vector-effect="non-scaling-stroke" d={d}></path>)}</svg>
+    <svg class="wide" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">{lines.map(({ d, loose }) => <path class={loose ? 'loose' : undefined} vector-effect="non-scaling-stroke" d={d}></path>)}</svg>
     {columns.map((column, index) => (
       <div class={index ? 'map-col' : 'map-col map-first'} style={`--x:${four[index]![0]}%;--w:${four[index]![1]}%`}>
         <p class="map-head phone">{column.head}</p>
