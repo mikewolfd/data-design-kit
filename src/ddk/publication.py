@@ -3749,6 +3749,19 @@ class ExternalParquetObjectSpec:
                   "output_name must be a nonempty string when provided")
 
 
+_VERSION_DATES = frozenset({"publishedAt", "retrievedAt", "sourceUpdatedAt"})
+
+
+def _is_utc_instant(value: str) -> bool:
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z", value):
+        return False
+    try:
+        datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return True
+
+
 @dataclass(frozen=True)
 class ExternalTableSpec:
     """Logical table pairing an ODCS v3.2.0 contract with pre-existing immutable or live external Parquet objects."""
@@ -3774,6 +3787,8 @@ class ExternalTableSpec:
     model: Mapping[str, Any] | None = None
     row_meaning: str | None = None
     series: Mapping[str, Any] | None = None
+    # When this version of the table was published, taken from its source, or last changed by its source.
+    dates: Mapping[str, str] | None = None
 
     def __post_init__(self):
         _need(_SAFE_KEY_PART.fullmatch(self.table_name or ""),
@@ -3823,6 +3838,17 @@ class ExternalTableSpec:
                 f"External table {self.table_name!r} series requires a non-empty string 'id'",
             )
             object.__setattr__(self, "series", MappingProxyType(deepcopy(dict(self.series))))
+        if self.dates is not None:
+            _need(
+                isinstance(self.dates, Mapping) and bool(self.dates) and set(self.dates) <= _VERSION_DATES,
+                f"External table {self.table_name!r} dates must name at least one of {sorted(_VERSION_DATES)} and nothing else",
+            )
+            for name, value in self.dates.items():
+                _need(
+                    isinstance(value, str) and _is_utc_instant(value),
+                    f"External table {self.table_name!r} {name} must be a UTC time like 2026-01-31T00:00:00Z, got {value!r}",
+                )
+            object.__setattr__(self, "dates", MappingProxyType(dict(self.dates)))
         members = tuple(self.members)
         _need(bool(members), f"External table {self.table_name!r} requires at least one Parquet member")
         for m in members:
@@ -4473,6 +4499,7 @@ def normalize_external_generation_descriptor(
                 model=entry.get("model"),
                 row_meaning=entry["row_meaning"] if "row_meaning" in entry else entry.get("rowMeaning"),
                 series=entry.get("series"),
+                dates=entry.get("dates"),
             )
         )
 
@@ -4723,6 +4750,7 @@ def build_external_generation_bundle(
                 model=t.model,
                 row_meaning=t.row_meaning,
                 series=t.series,
+                dates=t.dates,
             )
             for t in resolved_tables
         )
@@ -5119,6 +5147,7 @@ def build_external_generation_bundle(
             **({"model": deepcopy(dict(t.model))} if t.model is not None else {}),
             **({"row_meaning": t.row_meaning} if t.row_meaning is not None else {}),
             **({"series": deepcopy(dict(t.series))} if t.series is not None else {}),
+            **({"dates": dict(t.dates)} if t.dates is not None else {}),
             **({"iceberg_snapshot": t.iceberg_snapshot.to_manifest_dict()} if t.iceberg_snapshot is not None else {}),
             "members": [
                 {
@@ -5664,6 +5693,7 @@ def build_external_generation_bundle(
                 ),
                 "record": meta_rec,
                 "sources": [],
+                **({"dates": dict(t.dates)} if t.dates is not None else {}),
             })
             rep_entry: dict[str, Any] = {
                 "id": rep_id,
