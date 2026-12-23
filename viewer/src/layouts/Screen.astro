@@ -4,9 +4,11 @@ import '../../style-guide/src/styles/tokens.css';
 import '../../style-guide/src/styles/base.css';
 import '../../style-guide/src/styles/additions.css';
 import '../styles/screens.css';
+import logo from '../../style-guide/src/assets/octopus.svg';
+import MadeBy from '../../style-guide/src/components/MadeBy.astro';
 import ModePick from '../../style-guide/src/components/ModePick.astro';
 import { paletteCss } from '../../style-guide/src/data/palettes';
-import { paletteOf } from '../lib/theme';
+import { hasLogo, paletteOf } from '../lib/theme';
 import { configuredViewerTheme } from '../server/theme';
 interface Props { title: string; says: string; here?: 'find' | 'connections'; /** Search engines should skip pages that only report trouble. */ hidden?: boolean }
 const { title, says, here, hidden } = Astro.props;
@@ -27,14 +29,14 @@ const short = says.length > 200 ? `${says.slice(0, says.lastIndexOf(' ', 200))}â
     <link rel="preload" href="/fonts/libre-franklin-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
     <style is:inline set:html={paletteCss([palette])}></style>
     <script is:inline>
-      /* Runs before the first paint, so a chosen appearance never flashes. */
-      try { const mode = localStorage.getItem('ddk-mode'); if (mode === 'light' || mode === 'dark') document.documentElement.dataset.mode = mode; } catch { /* Storage can be blocked. The device setting still works. */ }
+      /* Runs before the first paint, so a chosen appearance never flashes. Without a choice, pages are light. */
+      try { const mode = localStorage.getItem('ddk-mode'); if (mode === 'light' || mode === 'dark' || mode === 'auto') document.documentElement.dataset.mode = mode; } catch { /* Storage can be blocked. Pages are then light. */ }
     </script>
   </head>
   <body>
     <a class="skip" href="#content">Skip to content</a>
     <header class="wrap top">
-      <a class="brand" href="/">{theme.brand.name}</a>
+      <a class="brand" href="/">{hasLogo(theme) && <img src={logo.src} width="34" height="34" alt="" />}{theme.brand.name}</a>
       <nav aria-label="Main">
         <a href="/find" aria-current={here === 'find' ? 'page' : undefined}>Find data</a>
         <a href="/connections" aria-current={here === 'connections' ? 'page' : undefined}>Connections</a>
@@ -43,17 +45,17 @@ const short = says.length > 200 ? `${says.slice(0, says.lastIndexOf(' ', 200))}â
     <main id="content"><slot /></main>
     <footer class="wrap foot">
       <span>Data stays with its publishers. This site shows it.</span>
+      <MadeBy />
       <ModePick name="mode" />
     </footer>
     <script>
       const modes = [...document.querySelectorAll<HTMLInputElement>('input[data-mode]')];
       const show = (id: string) => modes.forEach((mode) => { mode.checked = mode.dataset.mode === id; });
-      show(document.documentElement.dataset.mode ?? 'auto');
+      show(document.documentElement.dataset.mode ?? 'light');
       modes.forEach((mode) => mode.addEventListener('change', () => {
-        const id = mode.dataset.mode ?? 'auto';
-        if (id === 'auto') delete document.documentElement.dataset.mode;
-        else document.documentElement.dataset.mode = id;
-        try { if (id === 'auto') localStorage.removeItem('ddk-mode'); else localStorage.setItem('ddk-mode', id); } catch { /* The choice then lasts for this page. */ }
+        const id = mode.dataset.mode ?? 'light';
+        document.documentElement.dataset.mode = id;
+        try { localStorage.setItem('ddk-mode', id); } catch { /* The choice then lasts for this page. */ }
         show(id);
       }));
     </script>
