@@ -467,7 +467,43 @@ export type Front = {
 const clipped = (value: unknown): unknown =>
   typeof value === 'string' && value.length > 400 ? `${value.slice(0, 400)}…` : value;
 
-export function frontOf(rows: Row[], columns: RowColumn[], end: End, total?: number): Front {
+/** How to tell rows that were chosen for a page and asked for newest first. */
+export type Told = {
+  /** What the rows are, to follow “The newest 100”. */
+  rows: string;
+  /** What to call a row: the first of these columns that is filled. */
+  title: string[];
+  /** Said about each row where filled, unless it is the title already. A label goes before the ones that need it. */
+  also: { column: string; label?: string }[];
+  /** A fact a newcomer needs to read some rows right, such as a rule about which votes pass. */
+  explain?: { column: string; has: string; says: string }[];
+};
+
+const filled = (row: Row, column: string) => blankWords(cell(row, column)) === undefined;
+export const toldTitle = (row: Row, told: Told): string | undefined => {
+  const column = told.title.find((name) => filled(row, name));
+  return column && shownText(cell(row, column));
+};
+export function toldOf(row: Row, told: Told): string[] {
+  const title = told.title.find((name) => filled(row, name));
+  return [
+    ...told.also
+      .filter(({ column }) => column !== title && filled(row, column))
+      .map(({ column, label }) => `${label ? `${label}: ` : ''}${shownText(cell(row, column))}`),
+    ...(told.explain ?? [])
+      .filter(({ column, has }) => shownText(cell(row, column)).toLowerCase().includes(has))
+      .map(({ says }) => says),
+  ];
+}
+
+/** `every` keeps all the columns, for a page that asked for only the ones it shows. */
+export function frontOf(
+  rows: Row[],
+  columns: RowColumn[],
+  end: End,
+  total?: number,
+  every = false,
+): Front {
   const picture = pictureOf(rows, columns);
   const name = nameColumn(rows, columns)?.name;
   const drawn =
@@ -484,7 +520,11 @@ export function frontOf(rows: Row[], columns: RowColumn[], end: End, total?: num
     item === pair?.amount.name ? [item, pair.against!.name] : [item],
   );
   const wanted = [
-    ...new Set([...first, ...drawn.flatMap((column) => (column ? [column.name] : []))]),
+    ...new Set([
+      ...first,
+      ...drawn.flatMap((column) => (column ? [column.name] : [])),
+      ...(every ? columns.map((column) => column.name) : []),
+    ]),
   ];
   return {
     picture,

@@ -4,7 +4,7 @@ import type { ReadRequest, ReadResult } from '../../domain/types';
 import { request } from '../../lib/client';
 import { count } from '../../lib/screens/names';
 import { isTooLarge, largeWords, readFront, type Label } from '../../lib/screens/read';
-import type { Front } from '../../lib/screens/rows';
+import type { Front, Told } from '../../lib/screens/rows';
 import type { WholeFile } from '../../lib/screens/use';
 import { FullFile } from './FullFile';
 import { RowsChart, lookedAt } from './RowsChart';
@@ -23,7 +23,7 @@ type Props = {
   from?: {
     title: string;
     href: string;
-    /** What to call these rows, when they were chosen for this page. */ rows?: string;
+    /** How to tell these rows, when they were chosen for this page. */ told?: Told;
   };
   tall?: string;
 };
@@ -52,6 +52,7 @@ export function RowsFront({
     readFront((body) => request<ReadResult>('/api/read', abort.signal, body), read, {
       known,
       structured,
+      ...(from?.told ? { every: true } : {}),
     })
       .then((next) => {
         if (!abort.signal.aborted) setFront(next);
@@ -123,7 +124,7 @@ export function RowsFront({
   const chart = 'marks' in picture ? picture : undefined;
   const place = chart
     ? Math.min(
-        at ?? Math.round((chart.marks.length - 1) * (from?.rows ? 1 : 0.8)),
+        at ?? Math.round((chart.marks.length - 1) * (from?.told ? 1 : 0.8)),
         chart.marks.length - 1,
       )
     : 0;
@@ -153,7 +154,7 @@ export function RowsFront({
           at={place}
           onPick={setAt}
           {...(tall ? { tall } : {})}
-          {...(from?.rows ? { called: from.rows } : {})}
+          {...(from?.told ? { told: from.told } : {})}
         >
           {link}
         </RowsChart>
