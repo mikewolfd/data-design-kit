@@ -1,6 +1,7 @@
 /** Ready-to-paste starts for one dataset. Each carries the publisher's cautions, because people copy the text and not the page. */
 import type { Way } from '../../../style-guide/src/components/UseIt';
 import type { DatasetView } from './dataset-view';
+import { madeBy } from '../../../style-guide/src/data/made';
 import { count, firstSentence, typeWords, type Column } from './names';
 
 const wrapped = (text: string, mark: string, width = 88): string => {
@@ -34,7 +35,11 @@ const starters = (columns: Column[]) =>
 const columnsInWords = 150;
 
 export function waysToUse(view: DatasetView, link: string): Way[] {
-  const cautions = view.before.map((item) => item.says);
+  const made = madeBy(view.made);
+  const cautions = [
+    ...(made.warn ? [`${made.says}.`] : []),
+    ...view.before.map((item) => item.says),
+  ];
   const covers = (mark: string) =>
     view.covers.length
       ? `${[
@@ -46,7 +51,7 @@ export function waysToUse(view: DatasetView, link: string): Way[] {
     covers(mark) +
     (cautions.length
       ? `${[
-          wrapped('Before you use it, from the publisher:', mark),
+          wrapped('Before you use it, from the catalog:', mark),
           ...cautions.slice(0, 5).map((text) => wrapped(`- ${text}`, mark)),
           ...(cautions.length > 5
             ? [wrapped(`- ${count(cautions.length - 5, 'more note')} at ${link}`, mark)]
@@ -99,6 +104,7 @@ export function waysToUse(view: DatasetView, link: string): Way[] {
             view.row
               ? `One row: ${firstSentence(view.row) || view.row}`
               : 'The publisher does not say what one row is. Do not assume it.',
+            `Who made the values: ${made.says}.${made.also ? ` ${made.also}.` : ''}`,
             ...(cautions.length
               ? [`Before you count:\n${cautions.map((text) => `- ${text}`).join('\n')}`]
               : []),

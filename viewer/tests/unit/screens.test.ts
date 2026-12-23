@@ -309,6 +309,7 @@ const entry = (id: string): Entry => ({
   joins: 0,
   rows: false,
   kept: false,
+  leads: false,
 });
 const catalog = (
   id: string,
@@ -326,6 +327,7 @@ const catalog = (
   joins: [],
   outside: [],
   builtFrom: [],
+  groupInputs: [],
   ...more,
 });
 

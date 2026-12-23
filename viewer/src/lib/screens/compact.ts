@@ -3,6 +3,8 @@ import type { CatalogSnapshot, FieldPath } from '../../domain/types';
 import { isWithheldDataset } from '../dataset-products';
 import { datasetIntroduction, datasetRecordAccess } from '../content';
 import { columnsOf, firstSentence, plainTitle, thingOf } from './names';
+import { mayHoldAmountsOverTime } from './rows';
+import { madeBy, madeShort } from '../../../style-guide/src/data/made';
 import { questionsOf } from './ask';
 import { keyOf } from './links';
 
@@ -17,10 +19,18 @@ export type Entry = {
   rows: boolean;
   /** Kept in the catalog without being part of any product, such as an earlier layout. */
   kept: boolean;
+  /** Who made the values and what the dataset is for, in the catalog's own words. */
+  origin?: string;
+  role?: string;
+  /** The catalog's facts allow it on the front page. Its rows still have to open. */
+  leads: boolean;
 };
 /** Says who publishes a linked dataset, when that is not the publisher the reader is already with. */
 export const fromElsewhere = (here: Entry, other: Entry): string =>
   other.publisher === here.publisher ? '' : `from ${other.publisher}`;
+/** What a list says after a linked dataset's name: another publisher, and the two kinds a reader could mistake. */
+export const besideName = (here: Entry, other: Entry): string =>
+  [fromElsewhere(here, other), madeShort(other)].filter(Boolean).join(', ');
 export type StatedJoin = {
   from: string;
   to: string;
@@ -45,7 +55,10 @@ export type CompactCatalog = {
   entries: Entry[];
   joins: StatedJoin[];
   outside: OutsideJoin[];
+  /** What a build record says each dataset was made from. */
   builtFrom: [string, string[]][];
+  /** What the groups a dataset belongs to list as inputs, for datasets that no build record names. */
+  groupInputs: [string, string[]][];
   /** A few of the publisher's own questions, the ones that open with an answer first. */
   asks: { id: string; title: string; key: string; reads: string }[];
   askCount: number;
@@ -130,25 +143,35 @@ export function compactCatalog(
         dataset: link.target.dataset,
       });
   }
-  const builtFrom = new Map<string, Set<string>>();
-  const built = (output: string, inputs: string[]) => {
+  type Inputs = Map<string, Set<string>>;
+  const add = (lists: Inputs, output: string, inputs: string[]) => {
     const to = aliases.get(output);
     if (!to) return;
-    const list = builtFrom.get(to) ?? new Set<string>();
+    const list = lists.get(to) ?? new Set<string>();
     for (const input of inputs) {
       const from = aliases.get(input);
       if (from && from !== to) list.add(from);
     }
-    if (list.size) builtFrom.set(to, list);
+    if (list.size) lists.set(to, list);
   };
+  const builtFrom: Inputs = new Map();
+  for (const production of catalog.productions)
+    for (const output of production.outputs) add(builtFrom, output, production.inputs);
+  /* A product lists what goes in and what comes out, and never which input made which output. */
+  const groupInputs: Inputs = new Map();
   for (const product of catalog.products) {
     const inputs = product.ports
       .filter((port) => port.direction === 'input')
       .map((port) => port.dataset);
-    for (const port of product.ports) if (port.direction === 'output') built(port.dataset, inputs);
+    for (const port of product.ports)
+      if (port.direction === 'output' && !builtFrom.has(aliases.get(port.dataset) ?? ''))
+        add(groupInputs, port.dataset, inputs);
   }
-  for (const production of catalog.productions)
-    for (const output of production.outputs) built(output, production.inputs);
+  const listed = (lists: Inputs): [string, string[]][] =>
+    [...lists].map(([to, from]) => [
+      keyOf(snapshot.id, to),
+      [...from].map((alias) => keyOf(snapshot.id, alias)),
+    ]);
   const asks = questionsOf(snapshot);
   return {
     id: snapshot.id,
@@ -159,16 +182,26 @@ export function compactCatalog(
     entries: datasets.map((dataset) => {
       const intro = datasetIntroduction(snapshot, dataset);
       const row = firstSentence(intro.rowMeaning ?? '') || firstSentence(intro.purpose ?? '');
+      const columns = columnsOf(snapshot.definitions?.[dataset.alias]?.properties);
+      const rows = datasetRecordAccess(snapshot, dataset).state === 'available';
+      const made = madeBy(dataset);
       return {
         id: keyOf(snapshot.id, dataset.alias),
         publisher: snapshot.title,
         title: titles.get(dataset.alias)!,
         ...(row ? { row } : {}),
-        columns: columnsOf(snapshot.definitions?.[dataset.alias]?.properties).map(
-          (column) => column.name,
-        ),
+        columns: columns.map((column) => column.name),
         joins: 0,
-        rows: datasetRecordAccess(snapshot, dataset).state === 'available',
+        rows,
+        ...(dataset.origin ? { origin: dataset.origin } : {}),
+        ...(dataset.role ? { role: dataset.role } : {}),
+        leads:
+          rows &&
+          Boolean(intro.rowMeaning?.trim()) &&
+          made.stated &&
+          !made.warn &&
+          !made.also &&
+          mayHoldAmountsOverTime(columns),
         kept: offered.size > 0 && !offered.has(dataset.alias),
       };
     }),
@@ -184,10 +217,8 @@ export function compactCatalog(
           : [];
       })
       .slice(0, 3),
-    builtFrom: [...builtFrom].map(([to, from]) => [
-      keyOf(snapshot.id, to),
-      [...from].map((alias) => keyOf(snapshot.id, alias)),
-    ]),
+    builtFrom: listed(builtFrom),
+    groupInputs: listed(groupInputs),
   };
 }
 
@@ -201,6 +232,7 @@ export type Atlas = {
   entries: Map<string, Entry>;
   joins: StatedJoin[];
   builtFrom: Map<string, string[]>;
+  groupInputs: Map<string, string[]>;
 };
 
 export function atlasOf(catalogs: CompactCatalog[], silent: Silent[] = []): Atlas {
@@ -247,6 +279,7 @@ export function atlasOf(catalogs: CompactCatalog[], silent: Silent[] = []): Atla
     entries,
     joins,
     builtFrom: new Map(catalogs.flatMap((catalog) => catalog.builtFrom)),
+    groupInputs: new Map(catalogs.flatMap((catalog) => catalog.groupInputs)),
   };
 }
 

@@ -68,7 +68,7 @@ Two things happening together don't show that one caused the other. Write "Compa
 
 ### Say who made the values
 
-Put one of these sentences near the title, chosen from what the catalog records as the dataset's `origin`. The style guide's `made.html` draws it on each screen. That design is not agreed yet, and the viewer does not show it.
+Put one of these sentences near the title, chosen from what the catalog records as the dataset's `origin`. The style guide's `made.html` draws it on each screen, and the viewer shows it.
 
 | The catalog says | Write |
 | --- | --- |

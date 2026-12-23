@@ -255,6 +255,22 @@ export function openingColumns(rows: Row[], columns: RowColumn[], limit?: number
   return [...first, ...blank].slice(0, limit ?? few);
 }
 
+/** Whether the catalog lists both a date and something that could be counted. The rows still have the last word. */
+export function mayHoldAmountsOverTime(columns: RowColumn[]): boolean {
+  const dated = (column: RowColumn) =>
+    /^(date|timestamp)/i.test(column.type) ||
+    /(^|[_\s.-])(date|day|month|year|at|on)$/i.test(plainName(column.name));
+  return (
+    columns.some(dated) &&
+    columns.some(
+      (column) =>
+        /^(integer|number|decimal|float|double)/i.test(column.type) &&
+        !dated(column) &&
+        !notMeasured.test(plainName(column.name)),
+    )
+  );
+}
+
 export function amountColumn(rows: Row[], columns: RowColumn[]): RowColumn | undefined {
   return columns.find((column) => {
     const name = plainName(column.name);

@@ -42,7 +42,7 @@ Set `CHROMIUM_PATH` to test with a browser that is already installed.
 | Lists inside a row, and tables wider than a phone | `src/components/Nested.tsx`, `src/components/SideScroll.tsx` |
 | Comparing two layouts of a dataset | `src/data/changes.ts` |
 | Python, R, SQL, AI assistant and citation text | `src/data/use.ts` |
-| Who made the values (proposed) | `src/data/made.ts`, `src/components/Made.astro`, `src/pages/made.astro` |
+| Who made the values | `src/data/made.ts`, `src/components/Made.astro`, `src/pages/made.astro` |
 | Facts copied from the live catalogs | `src/data/live.json`, `src/data/live.ts` |
 | How the whole design fits together | `src/pages/whole.astro` |
 | Screens | `src/pages/` |
@@ -63,11 +63,12 @@ Set `CHROMIUM_PATH` to test with a browser that is already installed.
 12. Searching rows says which rows were not searched. It finds rows and never ranks or sums them up.
 13. Past 60 columns, a table opens with 40: what each row is called, then dates, amounts, other words, and codes last. Inside each group the publisher's order stays. When the amounts are years and don't all fit, the newest open. “Choose columns” sits above the table, beside the column count.
 
-Proposed on December 23, 2026. Not agreed yet, and not in the viewer. `made.html` shows them all:
-
 14. Say who made the values in one sentence near the title, and beside each search result. Only a computer model gets the caution mark. When the publisher hasn't said, the dataset page says so and search leaves it out. Never show level names, and never guess.
 15. In search, records of how other data was collected or matched wait below the results, under one line that counts them. They stay in the results when a title has every word typed, or when there is nothing else. Data that only feeds other data is never tucked away.
-16. “Used to build this dataset” needs a build record that names the dataset. A list of sources that belongs to a whole group says that, and its lines on the map are dotted.
+16. “Used to build this dataset” needs a build record that names the dataset. A list of sources that belongs to a whole group says that, and its lines on the map are dotted. A saved question that returns the dataset is not a build record.
+17. The front page leads with rows from a dataset only when its publisher said what a row is, someone other than a computer model is stated to have made the values, it holds a date and an amount, it isn't a record of how other data was collected, and its rows open. With none like that, the page has no picture.
+
+`made.html` shows rules 14 to 17 together. They were agreed on December 23, 2026
 
 ## Data in the guide
 

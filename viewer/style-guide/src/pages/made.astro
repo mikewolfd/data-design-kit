@@ -1,5 +1,5 @@
 ---
-/* The proposal for telling datasets apart: what readers see, where, and what DDK would have to record. */
+/* The agreed design for telling datasets apart: what readers see, where, and what DDK would have to record. */
 import Page from '../layouts/Page.astro';
 import Made from '../components/Made.astro';
 import { liveTotal } from '../data/live';
@@ -40,10 +40,10 @@ const record: [string, string, string][] = [
 ];
 const code = (text: string) => text.split('`').map((part, at) => ({ part, code: at % 2 === 1 }));
 ---
-<Page title="Who made the values" says="Design proposal in a style guide. Shows how each screen of a public data catalog says who made a dataset’s values, how records about other data are kept apart, and what the catalog must record.">
+<Page title="Who made the values" says="Design page in a style guide. Shows how each screen of a public data catalog says who made a dataset’s values, how records about other data are kept apart, and what the catalog must record.">
   <div class="wrap front">
     <h1>Say who made the values</h1>
-    <div class="front-side"><p class="lead">People don’t need to know which layer a dataset sits in. They need to know whether the numbers are the source’s own.</p><p class="quiet">Proposed December 23, 2026. Not in the viewer yet.</p></div>
+    <div class="front-side"><p class="lead">People don’t need to know which layer a dataset sits in. They need to know whether the numbers are the source’s own.</p><p class="quiet">Agreed December 23, 2026.</p></div>
   </div>
   <section class="wrap picture">
     <table class="say made-kinds"><thead><tr><th scope="col">What the page says</th><th scope="col">Example</th><th scope="col">Of {liveTotal} public datasets</th></tr></thead><tbody>
@@ -75,8 +75,8 @@ const code = (text: string) => text.split('`').map((part, at) => ({ part, code: 
   </section>
   <section class="wrap section last" id="record">
     <div class="head"><h2>What DDK itself would change</h2><p class="quiet">For people who run a catalog</p></div>
-    <table class="say"><thead><tr><th scope="col">Today</th><th scope="col">Proposed</th><th scope="col">So that</th></tr></thead><tbody>
-      {record.map(([now, next, why]) => <tr><td>{code(now).map((item) => item.code ? <code>{item.part}</code> : item.part)}</td><td data-l="Proposed">{code(next).map((item) => item.code ? <code>{item.part}</code> : item.part)}</td><td data-l="So that">{why}</td></tr>)}
+    <table class="say"><thead><tr><th scope="col">Today</th><th scope="col">Agreed change</th><th scope="col">So that</th></tr></thead><tbody>
+      {record.map(([now, next, why]) => <tr><td>{code(now).map((item) => item.code ? <code>{item.part}</code> : item.part)}</td><td data-l="Agreed change">{code(next).map((item) => item.code ? <code>{item.part}</code> : item.part)}</td><td data-l="So that">{why}</td></tr>)}
     </tbody></table>
     <p class="read" style="margin-top:20px">Two things need the publishers. No public catalog holds a build record, so every list of sources stays a group list until one does. And a page can only say that a model was used, because DDK keeps the model’s name and method out of public catalogs.</p>
   </section>

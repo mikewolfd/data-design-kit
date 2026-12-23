@@ -81,7 +81,8 @@ There are several kinds of connection, and they promise different things. Name t
 | --- | --- | --- |
 | Row to row | These columns match, so rows can be joined | A relationship |
 | Shared thing | Both datasets identify the same kind of thing | A shared `concept` |
-| Built from | This dataset was made using that one | Product ports and recorded productions |
+| Built from | This dataset was made using that one | Recorded productions |
+| Its group's sources | A product offers this dataset and lists that one as an input. Nobody said it was used for this one | Product ports |
 | Editions | These are the same series at different times | The series declared by the publisher |
 | Across publishers | Rows match a dataset in another catalog | A relationship with an exact version pair, or a federation link |
 | Source | The data was taken from here | A source record |

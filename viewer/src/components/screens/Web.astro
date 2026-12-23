@@ -1,7 +1,7 @@
 ---
 /* Everything one dataset shares, and with whom. */
 import { branches } from '../../../style-guide/src/data/graph';
-import { fromElsewhere, type Atlas, type Entry } from '../../lib/screens/compact';
+import { besideName, type Atlas, type Entry } from '../../lib/screens/compact';
 import { datasetHref } from '../../lib/screens/links';
 import { columnWords, count, thingOf } from '../../lib/screens/names';
 interface Props { atlas: Atlas; id: string }
@@ -10,9 +10,12 @@ const find = (key: string) => atlas.entries.get(key)!;
 const here = find(id);
 const list = branches(atlas.joins, id);
 const first = 8;
-const sources = (atlas.builtFrom.get(id) ?? []).filter((source) => atlas.entries.has(source)).map((source) => ({ source: find(source), others: [...atlas.builtFrom].filter(([other, from]) => other !== id && from.includes(source)).length }));
+/* A list that a whole group shares doesn't say which of its sources this dataset used. */
+const loose = !atlas.builtFrom.has(id);
+const lists = loose ? atlas.groupInputs : atlas.builtFrom;
+const sources = (lists.get(id) ?? []).filter((source) => atlas.entries.has(source)).map((source) => ({ source: find(source), others: [...lists].filter(([other, from]) => other !== id && from.includes(source)).length }));
 const byTitle = (keys: string[]) => keys.map(find).sort((a, b) => a.title.localeCompare(b.title));
-const from = (other: Entry) => { const says = fromElsewhere(here, other); return says && `, ${says}`; };
+const from = (other: Entry) => { const says = besideName(here, other); return says && `, ${says}`; };
 /* A shared match rate is only shown when every link in the group was measured the same way. */
 const measured = (hub: string, columns: string[]) => [...new Set(atlas.joins.filter((join) => join.to === hub && join.toColumns.join() === columns.join() && (join.from === id || hub === id)).map((join) => join.measured))];
 ---
@@ -46,7 +49,8 @@ const measured = (hub: string, columns: string[]) => [...new Set(atlas.joins.fil
       );
     })}
     {sources.map(({ source, others }) => (
-      <li><h3>Same source</h3><p class="web-hub"><a href={datasetHref(source.id)}><b>{source.title}</b></a>{from(source)}. {others > 0 ? `${count(others, 'more dataset')} ${others === 1 ? 'was' : 'were'} built from it.` : 'Nothing else here was built from it.'}</p></li>
+      loose ? <li class="loose"><h3>Same listed source</h3><p class="web-hub"><a href={datasetHref(source.id)}><b>{source.title}</b></a>{from(source)}. Listed as an input to the group this dataset belongs to, so it may not have been used for this one. {others > 0 ? `The same is true of ${count(others, 'more dataset')}.` : 'No other dataset here is in that group.'}</p></li>
+      : <li><h3>Same source</h3><p class="web-hub"><a href={datasetHref(source.id)}><b>{source.title}</b></a>{from(source)}. {others > 0 ? `${count(others, 'more dataset')} ${others === 1 ? 'was' : 'were'} built from it.` : 'Nothing else here was built from it.'}</p></li>
     ))}
   </ul>
 </div>

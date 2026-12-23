@@ -688,6 +688,57 @@ test('rows that mention the words are kept apart, and a failed look inside is sa
   await expect(page.locator('.pane')).toHaveCount(1);
 });
 
+test('a model is marked in the results, and records of collecting wait below them', async ({
+  page,
+}) => {
+  const entry = (name: string, more: object) => ({
+    id: `watershed/${name}`,
+    publisher: 'Watershed observatory',
+    title: name,
+    row: 'One row is one river reading.',
+    columns: ['day'],
+    joins: 0,
+    rows: false,
+    kept: false,
+    leads: false,
+    ...more,
+  });
+  const entries = [
+    entry('Daily readings', { origin: 'publisher', role: 'source_record' }),
+    entry('Reading estimates', { origin: 'model', role: 'derived' }),
+    entry('Download log', { origin: 'rule', role: 'evidence' }),
+  ];
+  await page.route('**/api/catalogs/*/entries', (route) =>
+    route.fulfill({
+      json: {
+        publisher: 'Any',
+        searchable: false,
+        entries: route.request().url().includes('/watershed/') ? entries : [],
+      },
+    }),
+  );
+  await page.goto('/find?q=river');
+  await expect(h1(page)).toHaveText('3 datasets for “river”');
+  await expect(page.locator('.made-warn')).toHaveCount(1);
+  await expect(page.locator('.made-warn')).toContainText('come from a computer model');
+  await expect(page.getByRole('link', { name: 'Download log' })).toBeHidden();
+  await page.getByText('1 of the 3 shows how other data was collected or matched').click();
+  await expect(page.getByRole('link', { name: 'Download log' })).toBeVisible();
+  /* Asked for by name, it is a result like any other. */
+  await page.goto('/find?q=download+log');
+  await expect(page.getByRole('link', { name: 'Download log' })).toBeVisible();
+});
+
+test('sources a whole group shares are never said to have built one dataset', async ({ page }) => {
+  await page.goto('/sources?catalog=hard-cases&dataset=core-eia860-scd-generators');
+  await expect(
+    page.getByRole('heading', { name: 'What its group lists as sources' }),
+  ).toBeVisible();
+  await expect(page.getByText('Used to build this dataset')).toHaveCount(0);
+  await page.goto('/dataset?catalog=hard-cases&dataset=core-eia860-scd-generators');
+  await expect(page.locator('.map path.loose')).toHaveCount(2);
+});
+
 test('each catalog’s rows are searched once, however late the other catalogs open', async ({
   page,
 }) => {

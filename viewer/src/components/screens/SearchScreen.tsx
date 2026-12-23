@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Looked, type Look } from '../../../style-guide/src/components/Looked';
-import { search, words, type Match } from '../../../style-guide/src/data/search';
+import { named, search, words, type Match } from '../../../style-guide/src/data/search';
+import { madeBy } from '../../../style-guide/src/data/made';
 import type { Entry } from '../../lib/screens/compact';
 import { datasetHref } from '../../lib/screens/links';
 import { count } from '../../lib/screens/names';
@@ -37,6 +38,7 @@ function sharedStart(title: string, others: string[]): number {
 
 function Found({ match, query, others }: { match: Match; query: string; others: string[] }) {
   const entry = match.entry as Entry;
+  const made = madeBy(entry);
   const at = sharedStart(entry.title, others);
   const title = at ? (
     <>
@@ -62,8 +64,26 @@ function Found({ match, query, others }: { match: Match; query: string; others: 
             <span className="quiet">The publisher has not described this data.</span>
           )}
         </p>
+        {made.warn && (
+          <p className="made-warn">
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              aria-hidden="true"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.4"
+            >
+              <path d="M12 3 2.5 20.5h19zM12 9.5v5M12 17v1.6" />
+            </svg>
+            <b>{made.says}</b>
+          </p>
+        )}
       </div>
       <div className="why quiet">
+        {made.stated && !made.warn && <p>{made.says}</p>}
+        {made.also && <p>{made.also}</p>}
         <p>From {entry.publisher}</p>
         <p>
           {entry.columns.length ? count(entry.columns.length, 'column') : 'Columns not listed'}
@@ -174,7 +194,13 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
       )
       .map((entry) => ({ entry, score: 0 }));
   const matches = query ? search(entries, query) : inOrder(entries);
-  const main = matches.filter((match) => !(match.entry as Entry).kept);
+  const offered = matches.filter((match) => !(match.entry as Entry).kept);
+  /* Records of how other data was collected or matched wait below the rest, unless one was asked for by name. */
+  const records = offered.filter(
+    ({ entry }) => entry.role === 'evidence' && !(query && named(entry, query)),
+  );
+  const behind = records.length === offered.length ? [] : records;
+  const main = offered.filter((match) => !behind.includes(match));
   const older = matches.filter((match) => (match.entry as Entry).kept);
   const looking = looks.some((look) => look.state === 'looking');
   const missing = asked.filter((shelf) => found[shelf.id] === 'failed');
@@ -320,6 +346,15 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
       )}
       {main.length > 0 && (
         <List key={`${query}|${only}|${rowsOnly}`} matches={main} query={query} />
+      )}
+      {behind.length > 0 && (
+        <details className="more behind">
+          <summary>
+            {behind.length} of the {matches.length} {behind.length === 1 ? 'shows' : 'show'} how
+            other data was collected or matched
+          </summary>
+          <List key={`behind|${query}|${only}|${rowsOnly}`} matches={behind} query={query} />
+        </details>
       )}
       {older.length > 0 &&
         (main.length === 0 ? (
