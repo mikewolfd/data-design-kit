@@ -251,7 +251,7 @@ export function searchText(
   const nothing = partly ? 'nothing found, but not everything was searched' : 'nothing found';
   return [
     `Search for "${query}": ${found.length ? count(found.length, 'dataset') : inRows ? 'no dataset is about it, but rows mention it' : nothing}`,
-    `Looked at the title, row description and column names of ${count(looked, 'dataset')}.`,
+    `Looked at the title, stored name, description and column names of ${count(looked, 'dataset')}.`,
     ...missing(silent),
     ...(found.length
       ? [

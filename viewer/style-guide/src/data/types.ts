@@ -23,7 +23,7 @@ export type Dataset = {
 };
 
 /** The slim record each catalog file carries for search. */
-export type Entry = Omit<Dataset, 'columns' | 'about'> & { columns: string[]; joins: number };
+export type Entry = Omit<Dataset, 'columns'> & { columns: string[]; joins: number };
 
 export type CatalogFile = { publisher: string; entries: Entry[] };
 

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { CatalogFile, Entry } from '../data/types';
-import { named as isNamed, search, words, type Match } from '../data/search';
+import { marked, named as isNamed, search, words, type Match } from '../data/search';
 import { count } from '../data/words';
 import { madeBy } from '../data/made';
 import { billIn } from '../data/bills';
@@ -14,10 +14,7 @@ type Props = { rows?: Rows; places: Place[]; start: string; links: Record<string
 const page = 10;
 
 function Marked({ text, query }: { text: string; query: string }) {
-  const wanted = words(query).filter((word) => word.length > 2);
-  if (!wanted.length) return text;
-  const parts = text.split(new RegExp(`(\\b(?:${wanted.map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\\w*)`, 'gi'));
-  return parts.map((part, index) => (index % 2 ? <mark key={index}>{part}</mark> : part));
+  return marked(text, query).map((part, index) => (index % 2 ? <mark key={index}>{part}</mark> : part));
 }
 
 /** Where long titles start the same way, the shared start goes quiet so the difference can be seen. */
@@ -140,7 +137,7 @@ export function SearchScreen({ places, start, links, rows, fixed = false, sample
       )}
       {!looking && missing.length === 0 && matches.length === 0 && query && !inside.length && (
         <div className="outcome" style={{ borderTop: 0, paddingTop: 12 }}>
-          <p>We checked the title, row description and column names of all {total} datasets. {near.length > 0 ? 'Fewer words find more:' : 'Try a broader word, or start from something the data would mention, such as a bill or an agency.'}</p>
+          <p>We checked the title, stored name, description and column names of all {total} datasets. {near.length > 0 ? 'Fewer words find more:' : 'Try a broader word, or start from something the data would mention, such as a bill or an agency.'}</p>
           {near.length > 0 && <div className="actions">{near.map((item) => <button key={item.word} type="button" className="link strong" onClick={() => setQuery(item.word)}>{item.word} ({item.n})</button>)}</div>}
         </div>
       )}

@@ -2,6 +2,19 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 23, 2026 finding datasets by ordinary words
+
+Dataset search on the Find page, `GET /api/ai?q=` and `catalog_browse` now matches other forms of a word, and also reads a dataset's stored name and whole description. Node 22 and Chromium on Linux.
+
+| Check | Result |
+| --- | --- |
+| 100 hand-written everyday searches over the titles, descriptions and names of 557 datasets, taken from the six publisher repositories | The expected table was found for 93, and in the first three for 80. Before this change, 62 and 51. With the old titles, 67 and 65 |
+| Each stored name typed as a search | 557 of 557 found. Before, 128 |
+| `astro check` | 0 errors |
+| Viewer unit tests, without PyArrow or DocSpec | The same 126 tests fail with and without this change |
+| `screens.spec.ts` and `information-architecture.spec.ts` | 69 and 10 passed |
+| Live data | `not_run`: links between datasets, which break ties, were left out of the 100 searches |
+
 ## December 23, 2026 query server for AI assistants
 
 A small server with DuckDB that runs one assistant's question at a time, for a site that is bound to it. Node 22 on Linux.

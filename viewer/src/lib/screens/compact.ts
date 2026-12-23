@@ -14,6 +14,8 @@ export type Entry = {
   publisher: string;
   title: string;
   row?: string;
+  /** The publisher's description, which search reads and no list shows. */
+  about?: string;
   columns: string[];
   joins: number;
   /** Rows can be opened on this site. */
@@ -192,6 +194,7 @@ export function compactCatalog(
         publisher: snapshot.title,
         title: titles.get(dataset.alias)!,
         ...(row ? { row } : {}),
+        ...(intro.purpose && intro.purpose !== row ? { about: intro.purpose } : {}),
         columns: columns.map((column) => column.name),
         joins: 0,
         rows,
