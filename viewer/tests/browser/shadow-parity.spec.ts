@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
-import { readFile } from 'node:fs/promises';
+import { cellsOf } from './csv';
 
 const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 
@@ -10,7 +10,7 @@ test.describe('Shadow-mode live R2 + SereneDB parity (opt-in)', () => {
     'Set DDK_SHADOW_PARITY=1 to run live R2 + SereneDB shadow parity browser checks.',
   );
 
-  test('renders both live R2 shadow catalogs, reads real rows, exports page JSON, queries SereneDB, and passes WCAG 2.2 AA', async ({
+  test('renders both live R2 shadow catalogs, reads real rows, saves the rows as a spreadsheet, queries SereneDB, and passes WCAG 2.2 AA', async ({
     page,
     request,
   }) => {
@@ -58,8 +58,9 @@ test.describe('Shadow-mode live R2 + SereneDB parity (opt-in)', () => {
       await expect(page.locator('tbody tr').first()).toBeVisible();
       const download = page.waitForEvent('download');
       await page.getByRole('button', { name: /^Download th/ }).click();
-      const saved = JSON.parse(await readFile((await (await download).path())!, 'utf8'));
-      expect(saved.rows).toEqual(read.rows);
+      const [head, ...lines] = await cellsOf(await download);
+      expect(head!.length).toBeGreaterThan(1);
+      expect(lines).toHaveLength(read.rows.length);
       expect((await new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze()).violations).toEqual([]);
     }
     expect(errors).toEqual([]);

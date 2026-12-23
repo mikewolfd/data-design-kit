@@ -99,6 +99,8 @@ A question can run this way when every table it reads is one or more whole Parqu
 
 Tables split into many files are slow, because each file takes several requests. Counting 27 million comments in 181 files took longer than the limit.
 
+**Spreadsheets.** The same engine makes a CSV file of a whole table, the rows of it that match an exact filter, or every row of an answer (`SheetDownload.tsx`, `makeSheet` in `src/lib/engine`). It streams rows, so none of them wait in the engine's memory. It stops at 1,000,000 rows, 300 MB read, 500 million characters or 10 minutes. A file with rows missing is saved only after the reader is told, or when the button already said "the first 1,000,000 rows", and its name says how many rows it has. A read that fails saves nothing. Dates are `2010-07-02`, times are `2025-01-02 03:04:05`, and a column whose times have a zone gets `(UTC)` after its name. Lists and groups are written as JSON. Where a browser can't open the files, the page saves only the rows it has opened, and the name says so.
+
 ## The query server for AI assistants
 
 An assistant has no browser to work answers out in, so a small server does it: [`query-server/`](../query-server), a Cloudflare Container with DuckDB. A site has it when its Worker has a `QUERY_SERVER` service binding. The snapshot then says `capabilities.assistantSql`, and these answer: MCP `catalog_query`, `/api/sql`, `/api/query`, and `GET /api/ai?catalog=…&sql=…` for assistants that can only open links. Pages for people still use the reader's browser.

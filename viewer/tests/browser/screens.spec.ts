@@ -1,5 +1,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
+import { cellsOf } from './csv';
 
 const observations = 'catalog=watershed&dataset=observations';
 const pages = [
@@ -1201,7 +1203,10 @@ test('a question the server can’t run waits for the reader, then runs in their
 }) => {
   const sent: string[] = [];
   page.on('request', (request) => sent.push(new URL(request.url()).pathname));
-  await allowHere(page, 'return { rows: [{ id: work.sql }], columns: ["id"], more: false };');
+  await allowHere(
+    page,
+    'return { rows: [{ id: work.sql }], columns: ["id"], types: ["VARCHAR"], more: false };',
+  );
   await page.goto(`/ask?${observations}&with.minimum_concentration=0.5`);
   const answer = page.getByRole('region', { name: 'Answer', exact: true });
   await expect(answer).toContainText('Your browser can work this out');
@@ -1235,6 +1240,145 @@ test('a question that reads a lot asks before it goes on, and says when to give 
   await answer.getByRole('button', { name: 'Go on' }).click();
   await expect(answer).toContainText('more than 300 MB, which is too much for a browser');
   await expect(answer.getByRole('button', { name: 'Go on' })).toHaveCount(0);
+});
+
+/** The example's rows are inside its catalog, so the page is told that a browser can open them as files. */
+const allowSheets = async (page: Page, engine: string, bytes = 10) => {
+  await page.route('**/table?**', async (route) => {
+    const response = await route.fetch();
+    const body = (await response.text()).replace(
+      '&quot;opens&quot;:[0,false]',
+      '&quot;opens&quot;:[0,true]',
+    );
+    await route.fulfill({ response, body });
+  });
+  await page.route('**/api/files', (route) =>
+    route.fulfill({
+      json: { tables: [{ name: 'rows', urls: ['https://a.example/a.parquet'], bytes }] },
+    }),
+  );
+  await page.route('**/_astro/engine.*.js', (route) =>
+    route.fulfill({
+      contentType: 'text/javascript',
+      body: `export class Stopped extends Error { constructor(why) { super(why); this.why = why; } }
+        export async function makeSheet(work) { ${engine} }`,
+    }),
+  );
+};
+const manyRows = () => ({
+  columns: ['title', 'day'],
+  rows: Array.from({ length: 30 }, (_, at) => ({
+    title: `Record ${at}`,
+    day: { type: 'date', days: { $number: String(14792 + at) } },
+  })),
+  returned: 30,
+  hasMore: true,
+});
+
+test('the rows on the page are saved as a spreadsheet with dates, named as only the first', async ({
+  page,
+}) => {
+  await answers(page, manyRows);
+  await page.goto(`/table?${observations}`);
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download these 30 rows (CSV)' }).click();
+  const file = await download;
+  expect(file.suggestedFilename()).toMatch(/_from-the-first-30-rows.*\.csv$/);
+  const [head, first] = await cellsOf(file);
+  expect([head, first]).toEqual([
+    ['title', 'day'],
+    ['Record 0', '2010-07-02'],
+  ]);
+  /* This catalog's files can't be opened by a browser, so nothing offers every row. */
+  await expect(page.getByRole('button', { name: /every row|Download all/ })).toHaveCount(0);
+});
+
+test('every row that matches is saved from the whole table, under a name with the filter', async ({
+  page,
+}) => {
+  await answers(page, manyRows);
+  await allowSheets(page, 'return { file: new Blob([work.sql]), rows: 4210 };');
+  await page.goto(`/table?${observations}&find=title&is=O%27Hare`);
+  const download = page.waitForEvent('download');
+  await page
+    .getByRole('button', { name: 'Download every matching row in the table (CSV)' })
+    .click();
+  const file = await download;
+  expect(file.suggestedFilename()).toMatch(/_title-is-o-hare\.csv$/);
+  expect(await readFile((await file.path())!, 'utf8')).toBe(
+    `SELECT * FROM "rows" WHERE "title" = 'O''Hare'`,
+  );
+  await expect(page.getByText('Saved all 4,210 rows.')).toBeVisible();
+  const { violations } = await new AxeBuilder({ page }).withTags(rules).analyze();
+  expect(violations.map((item) => item.id)).toEqual([]);
+});
+
+test('a table too large for a spreadsheet asks first, and never saves part of it as all of it', async ({
+  page,
+}) => {
+  let saved = 0;
+  page.on('download', () => (saved += 1));
+  await answers(page, manyRows);
+  await allowSheets(
+    page,
+    'return { file: new Blob(["a"]), rows: 640000, why: "size" };',
+    2_100_000_000,
+  );
+  await page.goto(`/table?${observations}`);
+  await page.getByRole('button', { name: /^Download (every row|all|the first)/ }).click();
+  await expect(page.getByText('This table’s files are 2.1 GB.')).toBeVisible();
+  await page.getByRole('button', { name: 'Make the spreadsheet' }).click();
+  await expect(page.getByText('This isn’t every row.')).toBeVisible();
+  expect(saved).toBe(0);
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Save the first 640,000 rows' }).click();
+  expect((await download).suggestedFilename()).toMatch(/_first-640000-rows\.csv$/);
+  await expect(page.getByText('There are more that aren’t in the file')).toBeVisible();
+});
+
+test('a spreadsheet that fails saves nothing and says so', async ({ page }) => {
+  let saved = 0;
+  page.on('download', () => (saved += 1));
+  await answers(page, manyRows);
+  await allowSheets(page, 'work.onRows(20000); throw new Error("lost");');
+  await page.goto(`/table?${observations}`);
+  await page.getByRole('button', { name: /^Download (every row|all|the first)/ }).click();
+  await expect(page.getByText('The spreadsheet wasn’t made, so nothing was saved.')).toBeVisible();
+  expect(saved).toBe(0);
+});
+
+test('an answer with more rows than the page shows can be saved whole, by the real engine', async ({
+  page,
+}) => {
+  await page.route('**/ask?**', async (route) => {
+    const response = await route.fetch();
+    const body = (await response.text()).replace(
+      '&quot;inBrowser&quot;:[0,false]',
+      '&quot;inBrowser&quot;:[0,true]',
+    );
+    await route.fulfill({ response, body });
+  });
+  /* With no files to read, the engine needs nothing from its maker's site. */
+  await page.route('**/api/files', (route) => route.fulfill({ json: { tables: [] } }));
+  await page.goto(`/ask?${observations}`);
+  await page.getByRole('button', { name: 'Change the SQL' }).click();
+  await page
+    .getByRole('textbox', { name: 'Your SQL' })
+    .fill("SELECT i AS n, DATE '2010-07-02' AS day FROM range(250000) t(i)");
+  await page.getByRole('button', { name: 'Run it' }).click();
+  await expect(page.getByText('More than 100 rows')).toBeVisible();
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download every row of this answer (CSV)' }).click();
+  const file = await download;
+  expect(file.suggestedFilename()).toMatch(/_my-own-sql\.csv$/);
+  const lines = await cellsOf(file);
+  expect(lines).toHaveLength(250_001);
+  expect([lines[0], lines[1], lines.at(-1)]).toEqual([
+    ['n', 'day'],
+    ['0', '2010-07-02'],
+    ['249999', '2010-07-02'],
+  ]);
+  await expect(page.getByText('Saved all 250,000 rows.')).toBeVisible();
 });
 
 test('one dataset’s connections open on things it carries itself', async ({ page }) => {

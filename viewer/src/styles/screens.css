@@ -157,6 +157,20 @@ h1.name {
   gap: 4px 32px;
   align-items: center;
 }
+/* A download that has something to say takes the whole line. */
+.sheet {
+  margin-top: 12px;
+}
+.sheet:focus {
+  outline: none;
+}
+.sheet > * + * {
+  margin-top: 12px;
+}
+.use-list .sheet {
+  margin-top: 0;
+  max-width: 34rem;
+}
 .use-list .citation,
 .use-list .cite {
   grid-column: 1/-1;

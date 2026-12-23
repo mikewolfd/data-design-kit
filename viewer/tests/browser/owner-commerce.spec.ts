@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { parseExactData } from '../../src/domain/exact';
 import { DEFAULT_DOCSPEC_SHA256 } from '../../src/server/commerce-native';
+import { cellsOf } from './csv';
 
 const versionId =
   'urn:ddk:file-version:667e1cdb71e36ebef8639a894100bcc50d3ab83bc4c02f18ab2e3f9a6f71eb24';
@@ -101,10 +102,11 @@ test(`${runNative ? 'real DocSpec execution' : 'retained DocSpec responses'}: ro
   }
   await expect(page.locator('tbody tr')).toHaveCount(3);
   const download = page.waitForEvent('download');
-  await page.getByRole('button', { name: 'Download these 3 rows' }).click();
-  const saved = JSON.parse(await readFile((await (await download).path())!, 'utf8'));
-  expect(saved.version).toBe(versionId);
-  expect(saved.rows).toEqual(read.rows);
+  await page.getByRole('button', { name: 'Download these 3 rows (CSV)' }).click();
+  const [head, ...lines] = await cellsOf(await download);
+  expect(lines.map((line) => line[head!.indexOf('amount_cents')])).toEqual(
+    read.rows.map((row: any) => row.amount_cents.$number),
+  );
 
   const querying = page.waitForResponse((r) => r.url().endsWith('/api/query'));
   await page.goto(
