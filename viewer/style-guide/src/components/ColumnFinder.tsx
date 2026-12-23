@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import type { Column } from '../data/types';
 import { columnWords, count, typeWords } from '../data/words';
 
+import { ColumnCodes, mentions } from './ColumnCodes';
 import { useEarly } from './useEarly';
 
 const page = 24;
@@ -29,7 +30,7 @@ export function ColumnFinder({ columns, grouped = true }: { columns: Column[]; g
   const inGroup = groups.find((item) => item.name === group);
   const found = columns.filter((column) => {
     const hay = `${column.name} ${columnWords(column.name)} ${column.says ?? ''}`.toLowerCase();
-    return (!inGroup || inGroup.starts.includes(column.name)) && wanted.every((word) => hay.includes(word));
+    return (!inGroup || inGroup.starts.includes(column.name)) && wanted.every((word) => hay.includes(word) || column.codes?.some((list) => mentions(list, word)));
   });
   const described = columns.some((column) => column.says);
   const top = Math.max(...groups.map((item) => item.n), 1);
@@ -51,7 +52,7 @@ export function ColumnFinder({ columns, grouped = true }: { columns: Column[]; g
         <p role="status" style={{ fontSize: 'var(--size-lead)' }}><b>{found.length === columns.length ? `All ${count(columns.length, 'column')}` : `${found.length} of ${columns.length} columns`}</b></p>
         {!described && <p className="quiet">The publisher has not described any of them, so names are all there is.</p>}
         {found.length === 0 ? (
-          <div className="outcome" style={{ marginTop: 12 }}><h2>No column mentions “{text}”</h2><p>We looked through every column name and description{group ? ` in ${group}` : ''}.</p><div className="actions"><button type="button" className="main" onClick={() => { setText(''); setGroup(null); if (field.current) field.current.value = ''; }}>Show all columns</button></div></div>
+          <div className="outcome" style={{ marginTop: 12 }}><h2>No column mentions “{text}”</h2><p>We looked through every column name{columns.some((column) => column.codes) ? ', description and listed value' : ' and description'}{group ? ` in ${group}` : ''}.</p><div className="actions"><button type="button" className="main" onClick={() => { setText(''); setGroup(null); if (field.current) field.current.value = ''; }}>Show all columns</button></div></div>
         ) : (
           <ul className="rules begin" style={{ marginTop: 12 }}>
             {found.slice(0, shown).map((column) => (
@@ -59,6 +60,7 @@ export function ColumnFinder({ columns, grouped = true }: { columns: Column[]; g
                 <b>{columnWords(column.name)}</b> <span className="quiet small">{typeWords(column.type)}</span>
                 {described && <p className="small">{column.says ?? <span className="quiet">Not described.</span>}</p>}
                 <p className="small quiet"><code>{column.name}</code></p>
+                {column.codes?.map((list, at) => <ColumnCodes key={at} list={list} wanted={wanted.filter((word) => !`${column.name} ${columnWords(column.name)} ${column.says ?? ''}`.toLowerCase().includes(word))} />)}
               </li>
             ))}
           </ul>

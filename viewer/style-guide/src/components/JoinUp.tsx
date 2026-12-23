@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { columnsUsed, joinLine, withJoin, type SqlTable } from '../data/tables';
+import { columnsUsed, joinLine, reads, withColumn, withJoin, type SqlTable } from '../data/tables';
 import { count } from '../data/words';
 import { Copy } from './Copy';
 
@@ -75,7 +75,7 @@ export function JoinUp({
   /** What to say when the SQL changed and this place can't run it. */
   refuse: string;
 }) {
-  const [tables, setTables] = useState(start);
+  const [chosen, setChosen] = useState(start);
   const [sql, setSql] = useState(first);
   const [refused, setRefused] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -84,18 +84,35 @@ export function JoinUp({
   const box = useRef<HTMLTextAreaElement>(null);
   const reply = useRef<HTMLElement>(null);
   const untouched = useRef(first);
+  const opener = useRef<HTMLButtonElement>(null);
+  /* Until someone puts the cursor in the box, its place there means nothing. */
+  const placed = useRef(false);
+
+  const here = new Set(chosen.map((table) => table.name));
+  /* A stated link only holds while the table it leads from is here. Taking that one out loosens the rest. */
+  const tied = (table: SqlTable): SqlTable => {
+    if (!table.by || here.has(table.by.with)) return table;
+    const { by: _, ...plain } = table;
+    return plain;
+  };
+  const tables = chosen.map(tied);
 
   const change = (next: string) => {
     setSql(next);
     setRefused(false);
   };
-  const add = (table: SqlTable) => {
-    const line = joinLine(table);
-    setTables([...tables, table]);
+  const original = (name: string) => [...start, ...others].find((table) => table.name === name);
+  const land = () => requestAnimationFrame(() => opener.current?.focus());
+  const add = (name: string) => {
+    const table = original(name);
+    if (!table) return;
+    const line = joinLine(tied(table));
+    setChosen([...chosen, table]);
     setAdding(false);
     setText('');
+    land();
     /* SQL that someone has edited is theirs. The line is offered under it instead. */
-    if (line && sql === untouched.current) {
+    if (line && sql === untouched.current && !reads(sql, name)) {
       const next = withJoin(sql, line);
       untouched.current = next;
       change(next);
@@ -108,20 +125,25 @@ export function JoinUp({
       .split('\n')
       .filter((item) => item !== line)
       .join('\n');
-    if (sql === untouched.current) untouched.current = next;
-    setTables(tables.filter((item) => item !== table));
-    change(next);
-    setSaid(`${table.title} taken out`);
+    setChosen(chosen.filter((item) => item.name !== table.name));
+    land();
+    /* The line goes only when it was put there for them and nothing else needs the table. */
+    if (sql === untouched.current && !reads(next, table.name)) {
+      untouched.current = next;
+      change(next);
+      setSaid(`${table.title} taken out, here and in the SQL`);
+    } else setSaid(`${table.title} taken out. The SQL has not changed`);
   };
   const put = (table: SqlTable, column: string) => {
     const name = `${table.name}.${column}`;
-    const at = box.current?.selectionStart ?? sql.length;
-    const end = box.current?.selectionEnd ?? at;
-    change(sql.slice(0, at) + name + sql.slice(end));
     setSaid(`${name} is in the SQL`);
+    if (!placed.current || !box.current) return change(withColumn(sql, name));
+    const { selectionStart: at, selectionEnd: end } = box.current;
+    const text = `${/\w$/.test(sql.slice(0, at)) ? ' ' : ''}${name}`;
+    change(sql.slice(0, at) + text + sql.slice(end));
     requestAnimationFrame(() => {
       box.current?.focus();
-      box.current?.setSelectionRange(at + name.length, at + name.length);
+      box.current?.setSelectionRange(at + text.length, at + text.length);
     });
   };
 
@@ -131,17 +153,9 @@ export function JoinUp({
     if (!stale) reply.current?.focus();
   };
 
-  const here = new Set(tables.map((table) => table.name));
   const used = (table: SqlTable) => columnsUsed(sql, table, tables);
   const words = text.toLowerCase().split(/\s+/).filter(Boolean);
-  /* A stated link is only useful when the table it leads from is already here. */
-  const left = others
-    .filter((table) => !here.has(table.name))
-    .map((table): SqlTable => {
-      if (!table.by || here.has(table.by.with)) return table;
-      const { by: _, ...plain } = table;
-      return plain;
-    });
+  const left = [...start.slice(1), ...others].filter((table) => !here.has(table.name)).map(tied);
   const found = left
     .filter((table) => {
       const hay = `${table.title} ${table.name} ${table.columns.join(' ')}`.toLowerCase();
@@ -152,6 +166,9 @@ export function JoinUp({
     const line = joinLine(table);
     return line && !sql.includes(line);
   });
+  const absent = [...start, ...others].filter(
+    (table) => !here.has(table.name) && reads(sql, table.name),
+  );
   const stale = sql !== first;
 
   return (
@@ -182,7 +199,12 @@ export function JoinUp({
       </div>
       <div className="joinup-add">
         {!adding ? (
-          <button type="button" className="link strong" onClick={() => setAdding(true)}>
+          <button
+            type="button"
+            ref={opener}
+            className="link strong"
+            onClick={() => setAdding(true)}
+          >
             Add another table
           </button>
         ) : (
@@ -219,14 +241,21 @@ export function JoinUp({
                     type="button"
                     className="link strong"
                     aria-label={`Add ${table.title}`}
-                    onClick={() => add(table)}
+                    onClick={() => add(table.name)}
                   >
                     Add
                   </button>
                 </li>
               ))}
             </ul>
-            <button type="button" className="link" onClick={() => setAdding(false)}>
+            <button
+              type="button"
+              className="link"
+              onClick={() => {
+                setAdding(false);
+                land();
+              }}
+            >
               Close the list
             </button>
           </section>
@@ -246,8 +275,26 @@ export function JoinUp({
             autoCapitalize="off"
             rows={sql.split('\n').length + 1}
             value={sql}
+            onPointerUp={() => {
+              placed.current = true;
+            }}
+            onKeyUp={({ key }) => {
+              /* Tabbing into the box is passing by, not choosing a place in it. */
+              if (key !== 'Tab' && key !== 'Shift') placed.current = true;
+            }}
             onChange={(event) => change(event.target.value)}
           />
+          {absent.map((table) => (
+            <div key={table.name} className="joinup-line stop" role="status">
+              <p>
+                <b>The SQL still reads {table.title}, which isn’t one of the tables above.</b> Add
+                it, or take <code>{table.name}</code> out of the SQL.
+              </p>
+              <button type="button" className="link strong" onClick={() => add(table.name)}>
+                Add {table.title}
+              </button>
+            </div>
+          ))}
           {loose.map((table) => (
             <div key={table.name} className="joinup-line">
               <p>
@@ -267,7 +314,8 @@ export function JoinUp({
                 className="link strong"
                 onClick={() => {
                   untouched.current = first;
-                  setTables(start);
+                  setChosen(start);
+                  placed.current = false;
                   change(first);
                   setSaid('The first SQL is back');
                 }}

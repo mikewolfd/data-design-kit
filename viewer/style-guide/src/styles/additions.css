@@ -97,6 +97,9 @@
   padding: 2px 0 2px 16px;
   margin-top: 16px;
 }
+.joinup-line.stop {
+  border-left: var(--line-stop);
+}
 .joinup-line > code {
   display: block;
   margin-top: 4px;
@@ -634,4 +637,52 @@
 
 .side-table tbody th {
   padding-block: 0;
+}
+
+/* What a column's codes stand for */
+.code-list {
+  max-width: var(--read);
+}
+.code-list > p,
+.code-list > .code-extra {
+  margin-top: 14px;
+}
+.code-caution {
+  border-left: 3px solid var(--caution);
+  padding-left: 14px;
+}
+.codes {
+  margin-top: 10px;
+  border-top: var(--line-divide);
+}
+.codes > div {
+  display: grid;
+  grid-template-columns: minmax(6.5rem, max-content) minmax(0, 1fr);
+  gap: 2px 20px;
+  padding: 7px 0;
+  border-bottom: var(--line-divide);
+}
+.codes > div.on {
+  box-shadow: inset 3px 0 var(--mark);
+  padding-left: 12px;
+}
+.codes dt {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.code-extra {
+  border-left: var(--line-stop);
+  padding-left: 14px;
+}
+.code-extra h4 {
+  font-size: var(--size-body);
+}
+.code-extra .codes > div {
+  grid-template-columns: minmax(0, 1fr);
+}
+.three-codes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
+  gap: 32px 48px;
+  margin-top: 16px;
 }

@@ -1,11 +1,14 @@
 ---
 import Page from '../layouts/Page.astro';
+import { ColumnCodes } from '../components/ColumnCodes';
+import { ColumnFinder } from '../components/ColumnFinder';
 import { Copy } from '../components/Copy';
 import { FindLine } from '../components/FindLine';
 import { LongValue } from '../components/LongValue';
 import { Nested } from '../components/Nested';
 import { SideScroll } from '../components/SideScroll';
 import { find } from '../data/catalogs';
+import { codesOf } from '../data/codes';
 import { parties, positionIn, senators, voteOf, voteId } from '../data/senate';
 import { votes } from '../data/votes';
 const vote = voteOf(317)!;
@@ -17,7 +20,8 @@ const most = kinds[0]!.n;
 const totals = Object.keys(parties).map((party) => { const own = senators.filter((senator) => senator.party === party).map((senator) => positionIn(senator, vote.n)); return { party: parties[party], yes: own.filter((item) => item === 'yes').length, no: own.filter((item) => item === 'no').length, absent: own.filter((item) => item === 'absent').length }; });
 const deep = { station: 'ALDER', place: { basin: 'North', reach: { name: 'Upper', gauge: { kind: 'Float', serial: { maker: 'Not known', number: 12 } } } } };
 const wide = votes.slice(0, 5);
-const toc = [['row', 'One row'], ['inside', 'Lists inside a row'], ['wide', 'Wide tables on a phone'], ['titles', 'Very long titles'], ['pictures', 'Rows without dates'], ['choosing', 'Versions and files'], ['checks', 'Check results'], ['versions', 'Comparing versions'], ['filings', 'Lists from elsewhere'], ['controls', 'Controls']];
+const coded = find('spicy-regs/current-bill-actions').columns.map((column) => (['action_code', 'action_type'].includes(column.name) ? { ...column, codes: [codesOf('current-bill-actions', column.name)] } : column));
+const toc = [['row', 'One row'], ['codes', 'Values that need explaining'], ['inside', 'Lists inside a row'], ['wide', 'Wide tables on a phone'], ['titles', 'Very long titles'], ['pictures', 'Rows without dates'], ['choosing', 'Versions and files'], ['checks', 'Check results'], ['versions', 'Comparing versions'], ['filings', 'Lists from elsewhere'], ['controls', 'Controls']];
 ---
 <Page title="The smaller parts" says="Reference page of a style guide. Shows one row opened in full, pictures for rows without dates, version and file choices, check results, lists from other sites and every state of a button and a field.">
   <div class="wrap front">
@@ -37,6 +41,19 @@ const toc = [['row', 'One row'], ['inside', 'Lists inside a row'], ['wide', 'Wid
       </dl>
     </div>
     <ul class="rules read" style="margin-top:20px"><li>A blank cell says “Blank”. Text that is empty says “Empty text”, because the two are different facts</li><li>Numbers keep every digit the publisher wrote</li><li>If some values are still on the way, the row opens with the ones it has</li><li>Past 60 columns, show 60 and a link for the rest</li></ul>
+  </section>
+
+  <section class="wrap section" id="codes">
+    <div class="head"><h2>Values that need explaining</h2><p class="quiet">The columns of Bill actions, with the lists its publisher copied</p></div>
+    <p class="read" style="margin-bottom:24px">Each list sits under its column and stays closed. A search looks inside too: type “veto” and the list that has it opens, with the match on top.</p>
+    <ColumnFinder client:visible columns={coded} grouped={false} />
+    <h3 class="begin" style="margin-top:48px">Other kinds of list</h3>
+    <div class="three-codes">
+      <div><p class="quiet">Values inside a part of the column, with some the list lacks</p><ColumnCodes client:visible open list={codesOf('current-unified-agenda', 'related_rins.rin_relation')} /></div>
+      <div><p class="quiet">Nothing to explain, so it only names them</p><ColumnCodes client:visible open list={codesOf('current-dockets', 'docket_type')} /></div>
+      <div><p class="quiet">Only these are allowed (made up)</p><ColumnCodes client:visible open list={{ only: true, codes: [{ value: '1', means: 'Small' }, { value: '2', means: 'Large' }, { value: '', means: 'Size not recorded' }], extra: [], unseen: [] }} /></div>
+    </div>
+    <ul class="rules read" style="margin-top:24px"><li>Show 12, then offer the rest</li><li>A value outside the list gets dots down its side and the publisher’s reason</li><li>Say when the list was compared with the data. If nothing says so, say that</li><li>A publisher’s warning comes before the values</li><li>With no list, show nothing. Never guess what a code means</li></ul>
   </section>
 
   <section class="wrap section" id="inside">

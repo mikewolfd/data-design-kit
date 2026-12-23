@@ -23,11 +23,31 @@ export function withJoin(sql: string, line: string): string {
   return [...lines.slice(0, at + 1), line, ...lines.slice(at + 1)].join('\n');
 }
 
+/** The SQL without its quoted text, every other character still in its place. */
+const code = (sql: string) => sql.replace(/'[^']*'/g, (text) => "'".repeat(text.length));
+/** Whether the SQL still reads from a table. Quoted text is a value, so it never counts. */
+export const reads = (sql: string, name: string) =>
+  new RegExp(`\\b(?:from|join)\\s+${name}\\b|(?<![\\w.])${name}\\s*\\.`, 'i').test(code(sql));
+
+/** Adds a column to the end of the first SELECT list, where it can be read back. SQL without one gets it at the end. */
+export function withColumn(sql: string, column: string): string {
+  const said = code(sql);
+  /* The FROM that ends the list, not one inside brackets such as extract(year FROM day). */
+  const from = [...said.matchAll(/\s+from\s/gi)].find(({ index }) => {
+    const before = said.slice(0, index);
+    return before.split('(').length === before.split(')').length;
+  });
+  if (!from || !/^\s*select\s/i.test(said))
+    return `${sql}${/\s$|^$/.test(sql) ? '' : ' '}${column}`;
+  const at = from.index;
+  return `${sql.slice(0, at)},\n       ${column}${sql.slice(at)}`;
+}
+
 /** The columns of one table that the SQL names. A bare name that two tables share says nothing about either, and quoted text is a value. */
 export function columnsUsed(sql: string, table: SqlTable, tables: SqlTable[]): Set<string> {
-  const code = sql.replace(/'[^']*'/g, '');
-  const full = new Set([...code.matchAll(/(\w+)\.(\w+)/g)].map(([name]) => name));
-  const bare = new Set([...code.matchAll(/(?<![\w.])\w+(?![\w.])/g)].map(([name]) => name));
+  const said = code(sql);
+  const full = new Set([...said.matchAll(/(\w+)\.(\w+)/g)].map(([name]) => name));
+  const bare = new Set([...said.matchAll(/(?<![\w.])\w+(?![\w.])/g)].map(([name]) => name));
   const alone = (name: string) => tables.filter((item) => item.columns.includes(name)).length === 1;
   return new Set(
     table.columns.filter(

@@ -28,6 +28,7 @@ Set `CHROMIUM_PATH` to test with a browser that is already installed.
 | Which publisher colors are accepted | `src/data/theme.ts` |
 | Questions, their answers and their SQL | `src/data/ask.ts` |
 | Joining tables in SQL | `src/data/tables.ts`, `src/components/JoinUp.tsx` |
+| What a column's codes mean | `src/data/codes.ts`, `src/components/ColumnCodes.tsx` |
 | Looking up one value | `src/data/lookup.ts`, `src/components/FindLine.tsx` |
 | What is missing, and how full each column is | `src/data/gaps.ts`, `src/components/Short.astro` |
 | A publisher's written guide | `src/data/guide.ts`, `src/components/HowTo.astro` |
@@ -48,7 +49,7 @@ Set `CHROMIUM_PATH` to test with a browser that is already installed.
 6. Warn only when it could change someone's decision.
 7. There is no tools menu. Each tool sits where its question comes up, and a dataset's bar lists only the places that dataset has.
 8. Answer first, method under it. The SQL shown must be the SQL that gives the answer.
-9. Edited SQL belongs to the person who edited it. Adding a table writes the join only while the SQL is untouched; otherwise the line is offered to copy.
+9. Edited SQL belongs to the person who edited it. Adding a table writes the join only while the SQL is untouched; otherwise the line is offered to copy. Taking a table out follows the same rule, and the page says so when the SQL still reads that table.
 10. A state's line comes from what happened. “Try again” appears only when trying again could help.
 11. Open on a worked example, never an empty box, and keep the question in the address.
 12. Searching rows says which rows were not searched. It finds rows and never ranks or sums them up.
@@ -61,7 +62,7 @@ The row data is Senate votes and nothing else. `src/data/votes.json` holds 132 U
 
 `src/data/positions.json` holds how each senator voted in four of them (307, 315, 317 and 340), read from senate.gov's file for each roll call on the same day. A unit test loads both files into DuckDB and checks every answer on the Ask screen against its own SQL. `changes.html` compares two layouts that Spicy Regs keeps in its catalog, and `ask-saved.html` lists the queries that Congressional Tech publishes.
 
-`sources-gaps.html` shows what this sample lacks: positions for 128 of its 132 votes, the year's earlier Senate votes, and House votes. The publisher records no gaps. `ask-guide.html` uses the one guide in the repository, from the made-up `watershed` fixture, and `parts.html` labels its made-up examples.
+`sources-gaps.html` shows what this sample lacks: positions for 128 of its 132 votes, the year's earlier Senate votes, and House votes. The publisher records no gaps. `ask-guide.html` uses the one guide in the repository, from the made-up `watershed` fixture, and `parts.html` labels its made-up examples. Its code lists for bill actions, dockets and the regulatory agenda are the ones Spicy Regs copied from each source.
 
 The two joins between Spicy Regs and Congressional Tech follow the `bill-id` and `bioguide-id` identifiers listed in `deploy/spicygov/federation.json`.
 

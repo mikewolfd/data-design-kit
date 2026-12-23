@@ -35,7 +35,7 @@ const all = find('spicy-regs/current-roll-call-votes').columns.length;
     <ul class="gaps">
       {some.map((fill) => <li><div><h3>{fill.label}</h3><p>Blank on {blanks(fill)}</p></div><div><Short share={(fill.filled / rows) * 100} /><p>{fill.why}</p></div></li>)}
       <li><div><h3>{count(full.length, 'more column')}</h3><p>Filled in on every row</p></div><div><Short share={100} /><p>{full.map((fill) => fill.label).join(', ')}</p></div></li>
-      <li><div><h3>{count(all - fills.length, 'other column')}</h3><p>Nobody has measured these</p></div><div><Short /><p>This guide did not read them, so it can’t say how full they are.</p></div></li>
+      <li><div><h3>{count(all - fills.length, 'other column')}</h3><p>Not counted here</p></div><div><Short /><p>This guide did not read them, so it can’t say how full they are.</p></div></li>
     </ul>
   </section>
 </Page>

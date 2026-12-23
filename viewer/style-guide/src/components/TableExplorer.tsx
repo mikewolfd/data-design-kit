@@ -120,7 +120,7 @@ export function TableExplorer({ votes, total }: { votes: Vote[]; total: number }
       />
       <div className="status">
         <div role="status">
-          <p>{answer ? (found.length ? <><b>{count(found.length, 'vote')}</b> where {asked!.field.label.toLowerCase()} is exactly “{asked!.text}”</> : <>Not in the newest {votes.length}</>) : filtered ? <><b>{count(found.length, 'vote')}</b> in the newest {votes.length} from the Senate</> : <>Showing the <b>newest {votes.length}</b> Senate votes</>}</p>
+          <p>{answer ? (found.length ? <><b>{count(found.length, 'vote')}</b> where {asked!.field.label.toLowerCase()} is exactly “{String(found[0]?.[asked!.field.key])}”</> : <>Not in the newest {votes.length}</>) : filtered ? <><b>{count(found.length, 'vote')}</b> in the newest {votes.length} from the Senate</> : <>Showing the <b>newest {votes.length}</b> Senate votes</>}</p>
           <p className="quiet small" style={{ fontSize: 'var(--size-small)' }}>{(total - votes.length).toLocaleString('en-US')} other rows {answer ? 'were not looked at' : 'are not counted here'}.</p>
         </div>
         {answer && <button type="button" className="link strong" onClick={() => setAsked(null)}>Show every row</button>}

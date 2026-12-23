@@ -13,7 +13,8 @@ import { contrast, planeTheme } from '../../style-guide/src/data/theme';
 import { columnWords, firstSentence, sharedThing, splitTitle } from '../../style-guide/src/data/words';
 import { votes } from '../../style-guide/src/data/votes';
 import { fields, lookUp } from '../../style-guide/src/data/lookup';
-import { columnsUsed, partyRows, partySql, withJoin } from '../../style-guide/src/data/tables';
+import { codesOf } from '../../style-guide/src/data/codes';
+import { columnsUsed, partyRows, partySql, reads, withColumn, withJoin } from '../../style-guide/src/data/tables';
 import { amount, fills, gaps, whole } from '../../style-guide/src/data/gaps';
 import { endings, groups } from '../../style-guide/src/data/states';
 
@@ -185,7 +186,7 @@ test('a lookup is exact, refuses the wrong kind of value and offers the nearest 
 });
 
 test('what is missing is counted from the rows, and an unknown total stays unknown', () => {
-  assert.deepEqual(gaps.map(amount), ['4 of 132 votes are here', '132 of 340 votes held in 2026 are here', 'None here. Nobody has counted how many there should be']);
+  assert.deepEqual(gaps.map(amount), ['4 of 132 votes are here', '132 of 340 votes are here', 'None here. How many there should be is not stated']);
   assert.equal(whole.here, whole.should);
   assert.equal(fills.find((fill) => fill.label === 'Bill')?.filled, votes.filter((vote) => vote.bill).length);
 });
@@ -196,4 +197,22 @@ test('only a look that did not finish offers to try again', () => {
     assert.ok(known.has(state.ending), `${screen}: ${state.where}`);
     if (/again$/i.test(state.offers ?? '')) assert.ok(['part', 'stopped'].includes(state.ending), `${screen}: ${state.where}`);
   }
+});
+
+test('a column joins the SELECT list, and a table counts as read only outside quotes', () => {
+  assert.equal(withColumn('SELECT a\nFROM t', 't.b'), 'SELECT a,\n       t.b\nFROM t');
+  assert.equal(withColumn("SELECT extract(year FROM d), ' from '\nFROM t", 'b'), "SELECT extract(year FROM d), ' from ',\n       b\nFROM t");
+  assert.equal(withColumn('SELECT', 'b'), 'SELECT b');
+  assert.equal(reads('SELECT 1 FROM bills', 'bills'), true);
+  assert.equal(reads("SELECT 'from bills' FROM big_bills", 'bills'), false);
+});
+
+test('a code list keeps what the publisher did and did not check', () => {
+  const types = codesOf('current-bill-actions', 'action_type');
+  assert.deepEqual(types.extra.map(({ value }) => value), ['Veto']);
+  assert.equal(types.compared, 'October 31, 2026');
+  const codes = codesOf('current-bill-actions', 'action_code');
+  assert.equal(codes.compared, undefined);
+  assert.match(codes.caution ?? '', /does not exist/);
+  assert.equal(codesOf('current-unified-agenda', 'related_rins.rin_relation').part, 'rin relation');
 });

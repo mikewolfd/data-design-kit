@@ -266,6 +266,65 @@ test('adding a table writes its join, and edited SQL is left alone', async ({ pa
   await expect(page.getByText('To bring in Congressional bills, add this line')).toBeVisible();
 });
 
+test('a column goes into the SELECT list until someone chooses a place', async ({ page }) => {
+  await page.goto('/ask-tables.html');
+  const sql = page.getByRole('textbox', { name: 'SQL across these tables' });
+  await page.getByRole('button', { name: 'Put member_key in the SQL' }).click();
+  await expect(sql).toHaveValue(/^SELECT roll_call_votes\.vote_day,[^]* AS no,\n {7}member_votes\.member_key\nFROM member_votes/);
+  await sql.click();
+  await sql.press('Control+End');
+  await sql.pressSequentially(', ');
+  await page.getByRole('button', { name: 'Put vote_id in the SQL, already used' }).first().click();
+  await expect(sql).toHaveValue(/, member_votes\.vote_id$/);
+  await expect(sql).toBeFocused();
+});
+
+test('taking a table out never rewrites the SQL behind someone’s back', async ({ page }) => {
+  await page.goto('/ask-tables.html');
+  const sql = page.getByRole('textbox', { name: 'SQL across these tables' });
+  const first = await sql.inputValue();
+  const opener = page.getByRole('button', { name: 'Add another table' });
+  const add = async () => {
+    await opener.click();
+    await page.getByRole('searchbox', { name: 'Find a table' }).fill('congressional bills');
+    await page.getByRole('button', { name: 'Add Congressional bills' }).click();
+  };
+  const out = (name: string) => page.getByRole('region', { name, exact: true }).getByRole('button', { name: 'Take it out' }).click();
+
+  /* A join this page wrote, and nothing else uses, goes with its table. */
+  await add();
+  await out('Congressional bills');
+  await expect(sql).toHaveValue(first);
+  await expect(opener).toBeFocused();
+
+  /* A table the SQL still names leaves the SQL alone, and the page says so. What hung from it hangs from nothing. */
+  await add();
+  const joined = await sql.inputValue();
+  await page.getByRole('region', { name: 'Tables in this SQL' }).or(page.getByRole('group', { name: 'Tables in this SQL' })).getByRole('button', { name: 'Take it out' }).first().click();
+  await expect(sql).toHaveValue(joined);
+  await expect(page.getByText(/The SQL still reads .*which isn’t one of the tables above/)).toBeVisible();
+  await expect(page.getByText('no stated link')).toBeVisible();
+
+  /* Edited SQL keeps its join. */
+  await page.reload();
+  await add();
+  const edited = `${await sql.inputValue()}\nLIMIT 5`;
+  await sql.fill(edited);
+  await out('Congressional bills');
+  await expect(sql).toHaveValue(edited);
+  await expect(page.getByText(/The SQL still reads Congressional bills/)).toBeVisible();
+});
+
+test('a search opens the code list that has the word', async ({ page }) => {
+  await page.goto('/parts.html');
+  const part = page.locator('#codes');
+  await part.getByRole('searchbox', { name: 'Find a column' }).fill('veto');
+  await expect(part.getByText('In the data, but not in the list').first()).toBeVisible();
+  await expect(part.locator('.codes > .on').first()).toContainText(/veto/i);
+  await part.getByRole('searchbox', { name: 'Find a column' }).fill('zzzz');
+  await expect(part.getByText('We looked through every column name, description and listed value.')).toBeVisible();
+});
+
 test('a lookup finds an exact value, offers a near one, and admits what it did not read', async ({ page }) => {
   await page.goto('/table.html');
   const form = page.getByRole('form', { name: 'Look up one value' });

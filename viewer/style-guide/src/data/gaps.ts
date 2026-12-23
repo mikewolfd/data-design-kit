@@ -18,7 +18,7 @@ export type Gap = {
 export function amount({ here, should, of }: Gap): string {
   const n = here.toLocaleString('en-US');
   if (should === undefined)
-    return `${here ? n : 'None'} here. Nobody has counted how many there should be`;
+    return `${here ? n : 'None'} here. How many there should be is not stated`;
   if (here >= should) return `All ${should.toLocaleString('en-US')} ${of} are here`;
   return `${n} of ${should.toLocaleString('en-US')} ${of} ${here === 1 ? 'is' : 'are'} here`;
 }
@@ -42,11 +42,11 @@ export const gaps: Gap[] = [
     ],
   },
   {
-    title: 'Senate votes before July 23, 2026',
+    title: 'Senate votes in 2026',
     here: votes.length,
     should: newest,
-    of: 'votes held in 2026',
-    says: 'The Senate numbers its votes from 1 each year. This guide starts at number 209.',
+    of: 'votes',
+    says: 'The Senate numbers its votes from 1 each year. This guide starts at number 209, from July 23, so the 208 before it are missing.',
     checked: 'December 22, 2026',
     known: [
       ['Who says how many', `The newest vote is number ${newest}`],

@@ -84,6 +84,13 @@ export const groups: { screen: string; href: string; states: State[] }[] = [
     screen: 'Search',
     href: 'search.html',
     states: [
+      {
+        where: 'The list of catalogs did not open',
+        ending: 'stopped',
+        says: 'We couldn’t start the search',
+        more: 'The list of catalogs did not open. Nothing was searched.',
+        offers: 'Try again',
+      },
       { where: 'While searching', ending: 'busy', says: 'Looking for “bridge inspection bills”' },
       {
         where: 'Everyone answered',
@@ -446,6 +453,13 @@ export const groups: { screen: string; href: string; states: State[] }[] = [
         ending: 'cant',
         says: 'This link doesn’t say which dataset',
         offers: 'Search for the data you want',
+      },
+      {
+        where: 'A catalog that isn’t here',
+        ending: 'cant',
+        says: 'This site has no catalog by that name',
+        more: 'The link may be old, or the catalog may have moved.',
+        offers: 'Search everything that is here',
       },
       {
         where: 'A renamed dataset',
