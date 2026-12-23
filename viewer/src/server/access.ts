@@ -517,7 +517,7 @@ export class CatalogAccess {
         read: Boolean(owner?.reader),
         structuredRead: Boolean(owner?.reader?.supportsStructuredRead),
         query: Boolean(owner?.query),
-        ...(owner?.sql ? { sql: true } : {}),
+        ...(owner?.sql ? { sql: true } : owner?.reader ? { inBrowser: true } : {}),
         ...(owner?.evidence ? { evidence: true } : {}),
         ...(owner?.reader?.supportedDatasetIds
           ? { readDatasetIds: owner.reader.supportedDatasetIds }

@@ -4,11 +4,14 @@ import { count } from '../../lib/screens/names';
 import {
   cell,
   shownText,
+  toldOf,
+  toldTitle,
   towering,
   valueText,
   type Front,
   type Mark,
   type Picture,
+  type Told,
 } from '../../lib/screens/rows';
 import { Arrow } from '../../../style-guide/src/components/Marks';
 
@@ -19,8 +22,8 @@ type Props = {
   at: number;
   onPick: (at: number) => void;
   tall?: string;
-  /** What these rows are, when they were asked for newest first. */
-  called?: string;
+  /** How to tell these rows, when they were asked for newest first. */
+  told?: Told;
   children?: ReactNode;
 };
 
@@ -57,7 +60,7 @@ export const lookedAt = (front: Front) =>
       : `All ${count(front.rows.length, 'row')}`;
 
 /** Every row at once. One count rises from the line. A yes and a no share it, so the split never depends on color. */
-export function RowsChart({ front, picture, at, onPick, tall, called, children }: Props) {
+export function RowsChart({ front, picture, at, onPick, tall, told, children }: Props) {
   const [said, setSaid] = useState('');
   const { marks, amount, against } = picture;
   const last = marks.length - 1;
@@ -82,6 +85,7 @@ export function RowsChart({ front, picture, at, onPick, tall, called, children }
       .join('');
   const nameOf = (item: Mark) => {
     const own = front.rows[item.row]!;
+    if (told) return toldTitle(own, told) ?? `Row ${item.row + 1}`;
     return front.name ? shownText(cell(own, front.name)) : `Row ${item.row + 1}`;
   };
   const words = (item: Mark) => {
@@ -101,7 +105,9 @@ export function RowsChart({ front, picture, at, onPick, tall, called, children }
   const extra = front.columns.find((column) => !drawn.has(column.name));
   const small = [
     picture.kind === 'time' && shownText(cell(row, picture.date.name)),
-    extra && `${extra.label}: ${shownText(cell(row, extra.name))}`,
+    ...(told
+      ? toldOf(row, told)
+      : [extra && `${extra.label}: ${shownText(cell(row, extra.name))}`]),
   ]
     .filter(Boolean)
     .join('. ');
@@ -109,7 +115,7 @@ export function RowsChart({ front, picture, at, onPick, tall, called, children }
     <div>
       <div className="picture-says">
         <p>
-          {called ? `The newest ${front.rows.length} ${called}` : lookedAt(front)},{' '}
+          {told ? `The newest ${front.rows.length} ${told.rows}` : lookedAt(front)},{' '}
           {picture.kind === 'time'
             ? `in order of ${lower(picture.date.label)}`
             : 'from least to most'}

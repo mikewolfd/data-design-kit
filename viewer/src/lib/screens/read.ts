@@ -22,6 +22,8 @@ export type Table = {
   structured: boolean;
   /** Set where a wide table should open with its most telling columns, at the price of one more small question. */
   telling?: boolean;
+  /** Set where the page asked for only the columns it shows, so none is dropped. */
+  every?: boolean;
 };
 
 class RowsError extends Error {
@@ -319,7 +321,13 @@ export async function readFront(ask: Ask, request: ReadRequest, table: Table): P
   const { result, large } = await openRows(ask, request, table);
   const labels = new Map(table.known.map((column) => [column.name, column.label]));
   return {
-    ...frontOf(result.rows, columnsIn(result, table.known), endOf(result), result.total),
+    ...frontOf(
+      result.rows,
+      columnsIn(result, table.known),
+      endOf(result),
+      result.total,
+      table.every,
+    ),
     ...(large.length ? { large: large.map((name) => labels.get(name) ?? name) } : {}),
   };
 }

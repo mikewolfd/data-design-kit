@@ -37,6 +37,7 @@ The generic startup-pinned `DocSpecCatalogOwner` (`src/server/docspec-owner.ts` 
 | `GET /api/catalogs/spicyregs/reference?datasetId=urn:ddk:dataset:agency-stats` | Up to ten disclosed records from a reviewed live Civic Tech DC table in the selected public release |
 | `POST /api/read` | Bounded page for exact catalog/dataset/version/representation and optional release/filter/cursor |
 | `POST /api/query` | Explicit recipe, exact execution inputs, parameter values and optional complete release |
+| `POST /api/files` | The public addresses, disclosed columns and sizes of the files behind exact bindings, for [answers worked out in a browser](#answers-worked-out-in-the-readers-browser) |
 | `POST /api/sql` | Authored read-only SQL and exact catalog input bindings, only when the local owner exposes SQL capability |
 | `GET /api/companion` | Requested admitted companion bytes, verified against exact inventory; no arbitrary path traversal |
 | `POST /api/evidence` | Exact registered owner record, verified against its retained digest |
@@ -85,13 +86,49 @@ Older configurations may still have a `localSql` object from the retired Python 
 
 `POST /api/evidence` reads only original URI/digest pairs declared by the pinned catalog, within permitted roots and byte limits. A known URI with a different digest refuses. Catalog-wide captured originals do not imply a link to every displayed row or version; missing version-level lineage stays explicit.
 
+## Answers worked out in the reader's browser
+
+Where the server can't run a query, `/ask` can work it out in the reader's own browser with [DuckDB](https://duckdb.org/docs/current/clients/wasm/overview.html). This is always the case on Cloudflare. On the Node server it applies when the owner has a reader and no SQL. The snapshot says so with `capabilities.inBrowser`. The server only says where the files are, and `/api/sql`, `/api/query` and the MCP tools still refuse, unless the site has the query server described next.
+
+A question can run this way when every table it reads is one or more whole Parquet files at `https` addresses, 250 at most. The host must let other sites read its files and accept range requests. If it doesn't, the reader sees that the answer didn't arrive.
+
+- **Nothing downloads until the reader asks for an answer.** The engine is about 9 MB, and the part that reads Parquet is about 3 MB more. That part comes from `extensions.duckdb.org`, and DuckDB checks its signature. The rest comes from this site.
+- **A question stops** after 60 seconds, or after it has read 50 MB. The reader can let it go on to 300 MB. At most 100 rows are shown.
+- **Only a question runs.** The reader's SQL runs as one prepared statement inside a `SELECT`. The engine may open the question's files and no other address, and these settings are locked before the SQL runs.
+- **Columns the catalog hides are left out** of the tables, and so are groups with hidden parts. This isn't access control: the files are public, so anyone can open them directly.
+
+Tables split into many files are slow, because each file takes several requests. Counting 27 million comments in 181 files took longer than the limit.
+
+## The query server for AI assistants
+
+An assistant has no browser to work answers out in, so a small server does it: [`query-server/`](../query-server), a Cloudflare Container with DuckDB. A site has it when its Worker has a `QUERY_SERVER` service binding. The snapshot then says `capabilities.assistantSql`, and these answer: MCP `catalog_query`, `/api/sql`, `/api/query`, and `GET /api/ai?catalog=…&sql=…` for assistants that can only open links. Pages for people still use the reader's browser.
+
+- **The cost is capped by the number of machines, which is one.** It has half a processor and 4 GiB, and sleeps two minutes after the last question. If it never slept it would cost about $59 a month, $5 plan included, at the prices read on December 23, 2026. Raising `max_instances` or `instance_type` raises that.
+- **It has no public address.** The site's Worker checks the catalog, the versions and the columns, then sends it the files' addresses and the SQL. It holds no keys.
+- **Each question gets a process of its own**, one at a time, for 25 seconds and 2.5 GiB at most. Up to five may be in line, and later ones are told to try again. An answer is 100 rows and 480 KB at most.
+- **The same SQL rules apply** as in the browser: one prepared question, the named files, the columns the catalog shows. `explain` and `columnsByBinding` are refused.
+
+To run it, deploy the server first, from `query-server/`. This needs Docker, and a Cloudflare token that may edit Workers and Containers. Name the settings file, because Wrangler otherwise finds the viewer's build settings:
+
+```sh
+npx wrangler deploy --config wrangler.jsonc
+```
+
+Then add the binding to the viewer's Worker and deploy that:
+
+```json
+"services": [{ "binding": "QUERY_SERVER", "service": "ddk-query-server" }]
+```
+
+Remove the binding to turn it off.
+
 ## Work and retention limits
 
 The implementation declares separate limits: 4 MiB per `catalog.lock.json`, 16 MiB per catalog control or companion file, 2,048 listed inventory files, 32 configured sources, at most 2 retained parsed catalog sets and 128 MiB of retained wire/serialized-metadata accounting, 64 KiB request bodies, 512 KiB read/query results, at most 100 requested rows, and 8 concurrent API requests. Control/row reads and request bodies have deadlines. The fixture reader alone may parse up to 10,000 rows from a small pinned JSON file; it is not the native scalability path.
 
 These accounting limits are not a measured JavaScript heap or whole-process RSS guarantee. Parsed objects, active responses and concurrent calls add overhead. Native adapters own their own memory, read, scan, timeout and cancellation budgets. A row limit alone does not bound scanned bytes or guarantee streaming.
 
-The browser retains only what the open page needs and the choice of light or dark, with no IndexedDB, service worker, persistent row cache or automatic prefetch. Incoming catalog responses are capped at 16 MiB, SQL previews at 1 MiB, and page/reference downloads at 1 MiB. Blob URLs are revoked. Switching exact contexts aborts requests, stale responses cannot overwrite the new task, and failures retain filters/parameters for retry. Server catalog cache retirement releases both raw bytes and parsed metadata. Disposable build and test files stay in this application workspace.
+The browser retains only what the open page needs, including the query engine after a question has run in it, and the choice of light or dark, with no IndexedDB, service worker, persistent row cache or automatic prefetch. Incoming catalog responses are capped at 16 MiB, SQL previews at 1 MiB, and page/reference downloads at 1 MiB. Blob URLs are revoked. Switching exact contexts aborts requests, stale responses cannot overwrite the new task, and failures retain filters/parameters for retry. Server catalog cache retirement releases both raw bytes and parsed metadata. Disposable build and test files stay in this application workspace.
 
 ## Impact reports
 

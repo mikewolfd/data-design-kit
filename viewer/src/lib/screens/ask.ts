@@ -12,6 +12,7 @@ import { isRecordResource } from '../content';
 import { jsonInput, objectOf, releaseFor, selectedVersion, versionsOf } from '../display';
 import { findDataset, type DatasetView } from './dataset-view';
 import { keyOf } from './links';
+import { filesOf } from './open-files';
 import { columnWords, count, firstSentence, plainTitle, type Column } from './names';
 import { blankWords, cell, drawnNumber, shownText, type Row } from './rows';
 
@@ -45,13 +46,15 @@ export type Question = {
   path: string;
   /** Set when this site can work the answer out. */
   run?: { bindings: Record<string, ExactBinding>; releaseId?: string };
+  /** The reader's own browser works it out, because this site's server can't. */
+  here?: true;
   /** Why it can't, in plain words. */
   why?: string;
   none?: string;
 };
 
 const kinds = ['string', 'integer', 'number', 'boolean'] as const;
-const written = (value: unknown): string =>
+export const writtenValue = (value: unknown): string =>
   typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean'
     ? String(value)
     : typeof objectOf(value).$number === 'string'
@@ -67,13 +70,13 @@ function blanksOf(recipe: CatalogRecipe, given: Record<string, string>): Blank[]
     const type = kinds.find((kind) => kind === (field.type ?? 'string'));
     if (!type) return undefined;
     const examples = Array.isArray(field.examples) ? field.examples : [];
-    const options = Array.isArray(field.enum) ? field.enum.map(written) : undefined;
+    const options = Array.isArray(field.enum) ? field.enum.map(writtenValue) : undefined;
     return {
       name,
       label: typeof field.title === 'string' ? field.title : columnWords(name),
       type,
       ...(typeof field.description === 'string' ? { says: field.description } : {}),
-      start: given[name] ?? (written(field.default ?? examples[0]) || options?.[0] || ''),
+      start: given[name] ?? (writtenValue(field.default ?? examples[0]) || options?.[0] || ''),
       ...(options?.length ? { options } : {}),
       required: required.includes(name),
     };
@@ -167,12 +170,17 @@ export function questionsOf(snapshot: CatalogSnapshot, alias?: string): Question
     const able =
       capabilities.query &&
       (!capabilities.queryRecipeIds || capabilities.queryRecipeIds.includes(recipe.id));
-    const run =
-      able && blanks
+    const bound: Bound | undefined =
+      blanks && (able || capabilities.inBrowser)
         ? workflow
           ? { bindings: workflow.bindings }
           : bind(snapshot, recipe)
         : undefined;
+    const here =
+      !able &&
+      bound !== undefined &&
+      Object.values(bound.bindings).every((item) => filesOf(snapshot, item.representationId));
+    const run = able || here ? bound : undefined;
     return [
       {
         id: recipe.id,
@@ -193,13 +201,16 @@ export function questionsOf(snapshot: CatalogSnapshot, alias?: string): Question
         }),
         path: recipe.sql,
         ...(run
-          ? { run }
+          ? { run, ...(here ? { here: true as const } : {}) }
           : {
-              why: !capabilities.query
-                ? 'This site can’t run it, so copy it and run it on your own copy.'
-                : !able
-                  ? 'This question can’t run here, because the publisher hasn’t linked it to rows. You can copy it and run it yourself.'
-                  : 'This site can’t open the exact versions this question needs. You can copy it and run it yourself.',
+              why:
+                capabilities.inBrowser && !able
+                  ? 'This site can’t open the files this question reads. You can copy it and run it yourself.'
+                  : !capabilities.query
+                    ? 'This site can’t run it, so copy it and run it on your own copy.'
+                    : !able
+                      ? 'This question can’t run here, because the publisher hasn’t linked it to rows. You can copy it and run it yourself.'
+                      : 'This site can’t open the exact versions this question needs. You can copy it and run it yourself.',
             }),
         ...(workflow?.emptyMessage ? { none: workflow.emptyMessage } : {}),
       },
@@ -212,6 +223,8 @@ export type Plain = {
   table: string;
   title: string;
   binding: ExactBinding;
+  /** The reader's own browser works it out, because this site's server can't. */
+  here?: true;
   counts: Column[];
   amounts: Column[];
   texts: Column[];
@@ -230,8 +243,10 @@ const first = (columns: Column[], test: RegExp) =>
   [...columns].sort((a, b) => Number(test.test(b.name)) - Number(test.test(a.name)));
 
 export function plainQuestions(snapshot: CatalogSnapshot, view: DatasetView): Plain | undefined {
-  if (!snapshot.capabilities.sql || !view.read) return undefined;
+  if (!view.read) return undefined;
   const { datasetId, versionId, representationId, releaseId } = view.read;
+  const { sql, inBrowser } = snapshot.capabilities;
+  if (!sql && !(inBrowser && filesOf(snapshot, representationId))) return undefined;
   const columns = view.columns.filter((column) => simple.test(column.type) && !column.inside);
   const words = columns.filter((column) => column.type === 'string');
   const plain = columns.filter((column) => !coded.test(column.name));
@@ -241,6 +256,7 @@ export function plainQuestions(snapshot: CatalogSnapshot, view: DatasetView): Pl
       : 'data',
     title: view.title,
     binding: { datasetId, versionId, representationId, ...(releaseId ? { releaseId } : {}) },
+    ...(sql ? {} : { here: true as const }),
     counts: first(
       plain.filter((column) => column.type !== 'number' && column.type !== 'timestamp'),
       grouping,
@@ -297,11 +313,21 @@ export function valueOf(blank: Blank, typed: string): ExactValue | undefined {
   }
 }
 
-/** The publisher's SQL with the reader's choices written in, ready to run elsewhere. Quoted text and comments stay as they are. */
-export function filledSql(sql: string, blanks: Blank[], pick: Choices): string {
+/**
+ * The publisher's SQL with the reader's choices written in, ready to run elsewhere. Quoted text and comments stay as
+ * they are. A choice left empty keeps its place, or becomes NULL when the SQL is about to run.
+ */
+export function filledSql(
+  sql: string,
+  blanks: Blank[],
+  pick: Choices,
+  empty: 'kept' | 'null' = 'kept',
+): string {
   const said = (blank: Blank | undefined, before: string) => {
     const typed = blank && pick[blank.name];
-    if (!blank || typed === undefined || (typed === '' && !blank.required)) return before;
+    if (!blank) return before;
+    if (typed === undefined || (typed === '' && !blank.required))
+      return empty === 'null' ? 'NULL' : before;
     const value = valueOf(blank, typed);
     return value === undefined
       ? before

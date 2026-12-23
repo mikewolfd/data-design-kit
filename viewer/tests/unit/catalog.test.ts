@@ -576,6 +576,7 @@ test('registered owner capability appears in discovery and positive exact read u
     read: true,
     structuredRead: false,
     query: false,
+    inBrowser: true,
   });
   const result = await access.read(request);
   assert.equal(result.status, 'ok');

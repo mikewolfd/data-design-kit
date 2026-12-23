@@ -16,6 +16,7 @@ import {
   type Entry,
 } from '../../src/lib/screens/compact';
 import { datasetHref, oldLinkTarget, placeOf } from '../../src/lib/screens/links';
+import { homeLeads } from '../../deployments/spicygov';
 import { columnsOf, dayWords, sizeWords, thingOf } from '../../src/lib/screens/names';
 import { endOf, readFront, readRows } from '../../src/lib/screens/read';
 import { setTestPlatformContainer } from '../../src/server/container';
@@ -28,6 +29,8 @@ import {
   frontOf,
   pictureOf,
   pictureWorth,
+  toldOf,
+  toldTitle,
   valueText,
   type Row,
   type RowColumn,
@@ -483,7 +486,7 @@ test('the opening picture is chosen by the catalogs, and skipped when they chang
     columns: ['day', 'seats'],
     newest: 'day',
     only: { column: 'chamber', value: 'House' },
-    rows: 'terms',
+    told: { rows: 'terms', title: [], also: [] },
   });
   const columns = ['day', 'seats', 'chamber'];
   const pick = (first: object) =>
@@ -514,4 +517,25 @@ test('row bookkeeping is never drawn, and two parties face each other', () => {
     ['majority_seats', 'minority_seats'].map(column),
   );
   assert.equal('against' in seats && seats.against?.name, 'minority_seats');
+});
+
+test('a vote on the home page names its bill and the two thirds it needed', () => {
+  const { told } = homeLeads.find(({ id }) => id === 'spicygov/roll-call-votes')!;
+  const vote = {
+    question: 'On Motion to Suspend the Rules and Pass',
+    result: 'Failed',
+    vote_desc: 'Clean Lakes Act',
+    legis_num: 'H R 5103',
+  };
+  assert.equal(toldTitle(vote, told), 'Clean Lakes Act');
+  assert.deepEqual(toldOf(vote, told), [
+    'On Motion to Suspend the Rules and Pass',
+    'Measure: H\u00a0R\u00a05103',
+    'Result: Failed',
+    'This kind of vote needs two thirds to pass',
+  ]);
+  /* With no name, the question leads and nothing is said twice. “ADJOURN” is no bill number. */
+  const plain = { ...vote, vote_desc: '', legis_num: 'ADJOURN', question: 'On Motion to Adjourn' };
+  assert.equal(toldTitle(plain, told), 'On Motion to Adjourn');
+  assert.deepEqual(toldOf(plain, told), ['Result: Failed']);
 });

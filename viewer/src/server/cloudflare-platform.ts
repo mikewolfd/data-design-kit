@@ -31,11 +31,13 @@ import type {
   SearchSourceMapTarget,
 } from '../domain/types';
 import type { RemoteParquetShardInput } from './hyparquet-shards';
+import { askRecipe, askSql } from './query-server';
 import { datasetKeyIndexes, queryRemoteRows } from './key-index';
 import type {
   CatalogReadOptions,
   CatalogServicePort,
   CloudflareR2BucketLike,
+  CloudflareServiceFetcherLike,
   CloudflareWorkerEnv,
   ObjectByteStorePort,
 } from './ports';
@@ -370,6 +372,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     private readonly fetchImpl?: typeof fetch,
     private readonly pointerTtlMs: number = 0,
     private readonly selection?: Selection,
+    private readonly queryServer?: CloudflareServiceFetcherLike,
   ) {
     if (registrations.length > LIMITS.files)
       throw new EdgeViewerError('invalid_config', 'Catalog registrations exceed the discovery budget.', 500);
@@ -393,7 +396,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       const selected = await selectFederation(store, last?.service.selection);
       const service = last?.service.selection === selected ? last.service :
         new CloudflareEdgeCatalogService(this.store, [...this.registrations.values()],
-          this.defaultAudience, this.searchConfigured, this.fetchImpl, this.pointerTtlMs, selected);
+          this.defaultAudience, this.searchConfigured, this.fetchImpl, this.pointerTtlMs, selected, this.queryServer);
       if (this.active === last) this.active = { service, checked: Date.now() };
       return service;
     } catch (error) {
@@ -732,6 +735,8 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         read: true,
         structuredRead: true,
         query: false,
+        inBrowser: true,
+        ...(this.queryServer ? { assistantSql: true } : {}),
         search: searchEnabled,
         rowAction: true,
         rowActionKinds: ['inspect_row', 'follow_relationship'],
@@ -1135,16 +1140,20 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     });
   }
 
-  async query(_body: unknown): Promise<unknown> {
+  async query(body: unknown): Promise<unknown> {
+    return this.queryServer ? askRecipe(this, this.queryServer, body) : this.noQueries();
+  }
+
+  async sql(body: unknown): Promise<unknown> {
+    return this.queryServer ? askSql(this, this.queryServer, body) : this.noQueries();
+  }
+
+  private noQueries(): never {
     throw new EdgeViewerError(
       'query_requires_compute_worker',
       'Arbitrary SQL execution is disabled on the stateless Cloudflare Edge Worker; use /api/read (Hyparquet R2 range reads) or /api/search (SereneDB).',
       501,
     );
-  }
-
-  async sql(body: unknown): Promise<unknown> {
-    return this.query(body);
   }
 
   async evidence(_body: unknown): Promise<unknown> {

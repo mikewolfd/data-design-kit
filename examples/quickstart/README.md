@@ -20,6 +20,12 @@ You need Python 3.12 or later, and a Parquet file at a public `https` address. T
 
    Have several files? List their addresses one after another.
 
+   It also checks whether visitors' browsers can read your file from this site. They need that to run questions on your data. If your server refuses, people can still find your data and open its rows. To allow it, set your server or storage service to do the following. Its settings may call this CORS.
+
+   - Send `Access-Control-Allow-Origin: *` with the file, for `GET` and `HEAD` requests.
+   - Answer range requests with status 206, for both `GET` and `HEAD`.
+   - If it answers `OPTIONS` requests, allow the `Range` header. DDK doesn't check this one, and only some browsers ask.
+
 3. **Add what only you know.** Open `permits.json` and replace each text that starts with `FILL IN`. [permits.json](permits.json) here is a finished example.
 
    | Name | What to write |

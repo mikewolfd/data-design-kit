@@ -1,0 +1,20 @@
+{
+  "name": "ddk-query-server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild server.ts answer.ts --bundle --platform=node --format=esm --main-fields=module,main --external:@duckdb/node-api --outdir=dist",
+    "test": "npm run build && node --test server.test.mjs",
+    "check": "tsc -p ."
+  },
+  "dependencies": {
+    "@duckdb/node-api": "2.0.1-r.2"
+  },
+  "devDependencies": {
+    "@cloudflare/containers": "0.3.7",
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "@types/node": "^22.20.8",
+    "esbuild": "0.28.2",
+    "typescript": "^6.0.3"
+  }
+}
