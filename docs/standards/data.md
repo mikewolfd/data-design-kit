@@ -44,7 +44,7 @@ If you do not know an answer, say so. Never guess, and never leave a reader to a
 | --- | --- | --- |
 | D8 | Every dataset must say what one row is, in one sentence that stands on its own. | Review |
 | D9 | Every dataset must declare what makes a row unique, or say that nothing does. Use `primaryKey` or `rowIdentity`, not both. `rowIdentity` wins if both are present. [DDK-POLICY-002][] | Policy `row-identity` |
-| D10 | Every column must have a description. State its unit, currency, time zone and code list where they apply. | Review |
+| D10 | Every column must have a description. State its unit, currency, time zone and code list where they apply. A number should also declare what zero and blank mean. | Policy `number-meaning` where a project turns it on ([DDK-POLICY-010][]); review |
 | D11 | Missing, null, empty text and an empty list mean different things. Say which ones can occur and what each means. | Review |
 | D12 | Money and identifiers must use exact types. Store an identifier as text if it can start with a zero. | Review |
 | D13 | A column calculated from others must name them and show the logic. [DDK-POLICY-007][] | Policy `view-sources` |
@@ -133,5 +133,6 @@ The [layered](../../examples/layered/data-standard.ddk.json) and [nested](../../
 [DDK-POLICY-006]: ../specification.md#DDK-POLICY-006
 [DDK-POLICY-007]: ../specification.md#DDK-POLICY-007
 [DDK-POLICY-008]: ../specification.md#DDK-POLICY-008
+[DDK-POLICY-010]: ../specification.md#DDK-POLICY-010
 [DDK-POLICY-009]: ../specification.md#DDK-POLICY-009
 [DDK-REF-002]: ../specification.md#DDK-REF-002

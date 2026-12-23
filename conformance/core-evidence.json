@@ -607,6 +607,20 @@
       ]
     },
     {
+      "id": "CASE-POLICY-010-UNSTATED",
+      "tests": [
+        "tests/test_column_meaning.py::test_the_rule_names_each_thing_a_number_leaves_unsaid"
+      ],
+      "coverage": "exercised"
+    },
+    {
+      "id": "CASE-POLICY-010-YEARS",
+      "tests": [
+        "tests/test_column_meaning.py::test_years_and_zero_are_counted_over_the_rows"
+      ],
+      "coverage": "exercised"
+    },
+    {
       "id": "CASE-CLI-DROPPED-REFUSAL",
       "coverage": "exercised",
       "tests": [

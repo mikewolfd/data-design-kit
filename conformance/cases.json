@@ -5276,6 +5276,36 @@
       }
     },
     {
+      "id": "CASE-POLICY-010-UNSTATED",
+      "requirements": [
+        "DDK-POLICY-010"
+      ],
+      "profile": "core",
+      "runtimeStatus": "planned",
+      "scenario": "A count column does not say what zero means, and a share has no upper bound.",
+      "expected": {
+        "decision": "failed",
+        "checkStatus": "failed",
+        "exitCode": 1,
+        "diagnostic": "POLICY-NUMBER-MEANING"
+      }
+    },
+    {
+      "id": "CASE-POLICY-010-YEARS",
+      "requirements": [
+        "DDK-POLICY-010"
+      ],
+      "profile": "core",
+      "runtimeStatus": "planned",
+      "scenario": "A column is blank in one of the years its contract lists, and holds a value in a year it does not list.",
+      "expected": {
+        "decision": "failed",
+        "checkStatus": "failed",
+        "exitCode": 1,
+        "diagnostic": "CATALOG-QUALITY-FAILED"
+      }
+    },
+    {
       "id": "CASE-CLI-DROPPED-REFUSAL",
       "requirements": [
         "DDK-CLI-001",
