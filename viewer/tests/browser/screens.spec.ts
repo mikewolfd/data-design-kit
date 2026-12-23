@@ -180,17 +180,46 @@ test('filters say how many rows were looked at, and the whole table can be asked
   const asked: Record<string, any>[] = [];
   await largeTable(page, asked);
   await page.goto(`/table?${observations}`);
-  await expect(page.getByText('Showing the first 100 rows')).toBeVisible();
+  await expect(page.getByText('Showing the newest 100 rows')).toBeVisible();
   await page
     .getByRole('group', { name: 'Filter by State' })
     .getByRole('button', { name: /Open/ })
     .click();
-  await expect(page.getByText('34 rows in the first 100 rows')).toBeVisible();
+  await expect(page.getByText('34 rows in the newest 100 rows')).toBeVisible();
   await page.getByRole('button', { name: 'Look through the whole table' }).click();
   await expect(page.getByText('Where State is Open')).toBeVisible();
   expect(asked.at(-1)!.filters).toEqual([{ column: 'state', op: 'eq', value: 'Open' }]);
   await page.getByRole('button', { name: 'Clear filters' }).click();
+  await expect(page.getByText('Showing the newest 100 rows')).toBeVisible();
+});
+
+test('a table opens newest first, says so, and can go back to the order of its file', async ({
+  page,
+}) => {
+  const asked: Record<string, any>[] = [];
+  await largeTable(page, asked);
+  await page.goto(`/table?${observations}`);
+  await expect(page.getByText(/^Newest first, by day\.$/i)).toBeVisible();
+  expect(asked.at(-1)!.sort).toEqual([{ column: 'day', direction: 'desc' }]);
+  /* More rows come from the same question. */
+  await page.getByRole('button', { name: 'Show 20 more' }).click();
+  await page.getByRole('button', { name: 'Show the file’s own order' }).click();
   await expect(page.getByText('Showing the first 100 rows')).toBeVisible();
+  await expect(page.getByText('Not sorted by date.')).toBeVisible();
+  expect(asked.at(-1)!.sort).toBeUndefined();
+  await page.getByRole('button', { name: 'Show the newest first' }).click();
+  await expect(page.getByText('Showing the newest 100 rows')).toBeVisible();
+
+  /* A place in the list means a row only in the order the link was made in. */
+  await page.goto(`/table?${observations}&row=2`);
+  await expect(page.getByText('Showing the first 100 rows')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Record 2 about something' })).toBeVisible();
+  await page.goto(`/table?${observations}&row=2&newest=day`);
+  await expect(page.getByText('Showing the newest 100 rows')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Record 2 about something' })).toBeVisible();
+  await page.goto(`/table?${observations}&row=2&newest=another`);
+  await expect(page.getByText('Showing the newest 100 rows')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Record 2 about something' })).toHaveCount(0);
 });
 
 test('a row opens with every exact value, and 500 columns stay out of the way until asked for', async ({
@@ -959,7 +988,7 @@ test('a typed value is looked up in the whole table, and the address keeps it', 
   await page.reload();
   await expect(page.getByText('Where State is exactly “Open”')).toBeVisible();
   await page.getByRole('button', { name: 'Clear filters' }).click();
-  await expect(page.getByText('Showing the first 100 rows')).toBeVisible();
+  await expect(page.getByText('Showing the newest 100 rows')).toBeVisible();
   await expect(page).not.toHaveURL(/find=/);
 });
 

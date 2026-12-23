@@ -4,7 +4,8 @@ import type { Column } from './types';
 export const few = 40;
 
 type Kind = 'name' | 'date' | 'amount' | 'other' | 'code';
-const codeWord = /(?:^|[^a-z])(?:code|id|key|fips|uuid|hash|url|uri|zip)(?:$|[^a-z])/;
+/** A word in a column's name that marks a code. The name is in lower case. */
+export const codeWord = /(?:^|[^a-z])(?:code|id|key|fips|uuid|hash|url|uri|zip)(?:$|[^a-z])/;
 const words = (name: string) => name.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
 
 /** Amounts are often typed as text, such as "-566,000". A leading zero, as in "04013", marks a code. */

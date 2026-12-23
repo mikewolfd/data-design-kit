@@ -27,7 +27,7 @@ const start = openWith(known.map(({ name, type }) => ({ name, type: plainType(ty
     <p class="quiet read" style="margin-bottom:12px">{view.facts.source.short}. {view.facts.updated.short}. <a href={`${back}#covers`}>What it covers and leaves out</a></p>
     {view.read && view.example && <p class="quiet" style="margin-bottom:20px">{view.example}</p>}
     {view.read
-      ? <TableExplorer client:load read={view.read} known={known} title={view.title} file={wholeFile(view)} {...(view.rows ? { total: view.rows } : {})} opens={view.opens} structured={view.structured} follows={view.follows} example={Boolean(view.example)} keys={view.keys} place={{ ...view.place, dataset: view.place.dataset! }} />
+      ? <TableExplorer client:load read={view.read} known={known} title={view.title} file={wholeFile(view)} {...(view.rows ? { total: view.rows } : {})} opens={view.opens} structured={view.structured} sortable={view.sortable} follows={view.follows} example={Boolean(view.example)} keys={view.keys} place={{ ...view.place, dataset: view.place.dataset! }} />
       : known.length
         ? <div style="margin-top:28px"><EmptyTable client:load columns={known} start={start} why={view.noRows} /></div>
         : <><p class="lead" style="margin:16px 0 24px">{view.noRows} It does not list the columns either.</p><p><a class="main" href={back}>See what is known about it</a></p></>}

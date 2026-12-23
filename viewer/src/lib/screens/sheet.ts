@@ -46,7 +46,8 @@ export function sheetFile(
   ].filter(Boolean);
   return `${name.join('_')}.csv`;
 }
-export const firstPart = (rows: number) => `first ${count(rows, 'row').replaceAll(',', '')}`;
+export const firstPart = (rows: number, newest = false) =>
+  `${newest ? 'newest' : 'first'} ${count(rows, 'row').replaceAll(',', '')}`;
 
 /** Rows already on the page. `types` is given for an answer worked out here, whose times arrive as standard text. */
 export function sheetOf(rows: Row[], columns: RowColumn[], types: Record<string, string> = {}) {

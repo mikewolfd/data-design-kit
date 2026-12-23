@@ -7,6 +7,8 @@ import {
   isRefused,
   isPageTooLarge,
   isTooLarge,
+  newestFirst,
+  openNewest,
   openRows,
   reopenRows,
   type Table,
@@ -14,6 +16,10 @@ import {
 import { type End, type Row, type RowColumn } from '../../lib/screens/rows';
 
 export type Loaded = {
+  /** The question these rows answer. More of them come only from asking the same one. */
+  request: ReadRequest;
+  /** The date they are sorted by, newest first. */
+  newest?: RowColumn;
   rows: Row[];
   /** The columns these rows were opened with, in the order they arrived. */
   columns: RowColumn[];
@@ -36,7 +42,12 @@ type Failure = 'large' | 'refused' | 'other';
 export type RowsState = { loaded?: Loaded; busy: boolean; failed?: Failure };
 
 /** Rows from one table, a page at a time. Only the answer to the newest question is ever shown. */
-export function useRows(read: ReadRequest, table: Table) {
+export function useRows(
+  read: ReadRequest,
+  table: Table,
+  /** Whether the page should open in the source's own order, even where the newest rows could come first. */
+  filed: () => boolean,
+) {
   const [state, setState] = useState<RowsState>({ busy: true });
   const turn = useRef<AbortController | null>(null);
   /** The columns the page last opened, so another question about the same table doesn't choose them again. */
@@ -51,22 +62,30 @@ export function useRows(read: ReadRequest, table: Table) {
   };
 
   const load = useCallback(
-    async (wanted: ReadRequest, onto?: Loaded, also?: string) => {
+    async (wanted: ReadRequest, onto?: Loaded, also?: string, inOrder = false) => {
       const { signal, ask } = begin();
       setState({ busy: true, ...(onto ? { loaded: onto } : {}) });
       try {
-        const { result, limit, asked, large } = await openRows(
-          ask,
-          { ...wanted, ...onto?.next },
-          table,
-          onto && {
-            ...(onto.asked ? { asked: onto.asked } : {}),
-            limit: onto.limit,
-            rows: onto.rows.length,
-            ...(onto.order ? { order: onto.order } : {}),
-          },
-          { ...(kept.current ? { before: kept.current.asked } : {}), ...(also ? { also } : {}) },
-        );
+        const opened =
+          onto || inOrder || wanted.filters
+            ? await openRows(
+                ask,
+                { ...wanted, ...onto?.next },
+                table,
+                onto && {
+                  ...(onto.asked ? { asked: onto.asked } : {}),
+                  limit: onto.limit,
+                  rows: onto.rows.length,
+                  ...(onto.order ? { order: onto.order } : {}),
+                },
+                {
+                  ...(kept.current ? { before: kept.current.asked } : {}),
+                  ...(also ? { also } : {}),
+                },
+              )
+            : await openNewest(ask, wanted, table, kept.current?.asked);
+        const { result, limit, asked, large } = opened;
+        const newest = onto?.newest ?? opened.newest;
         if (signal.aborted) return;
         const known = onto?.large ?? kept.current?.large ?? [];
         const tooLarge = [
@@ -82,6 +101,8 @@ export function useRows(read: ReadRequest, table: Table) {
         setState({
           busy: false,
           loaded: {
+            request: newest && !onto ? newestFirst(wanted, newest.name) : wanted,
+            ...(newest ? { newest } : {}),
             rows: [...(onto?.rows ?? []), ...result.rows],
             columns,
             ...(asked ? { asked } : {}),
@@ -108,12 +129,12 @@ export function useRows(read: ReadRequest, table: Table) {
 
   /** Brings in columns that were not opened with the rows. Says whether they arrived. */
   const add = useCallback(
-    async (wanted: ReadRequest, onto: Loaded, names: string[]): Promise<boolean> => {
+    async (onto: Loaded, names: string[]): Promise<boolean> => {
       const { signal, ask } = begin();
       setState({ busy: true, loaded: onto });
       try {
         const asked = [...(onto.asked ?? onto.columns.map((column) => column.name)), ...names];
-        const { rows, limit } = await reopenRows(ask, wanted, asked, onto.rows.length);
+        const { rows, limit } = await reopenRows(ask, onto.request, asked, onto.rows.length);
         if (signal.aborted) return true;
         kept.current = { asked, large: onto.large };
         const labels = new Map(table.known.map((column) => [column.name, column]));
@@ -141,7 +162,7 @@ export function useRows(read: ReadRequest, table: Table) {
   );
 
   useEffect(() => {
-    void load(read);
+    void load(read, undefined, undefined, filed());
     return () => turn.current?.abort();
     // The table a page is about never changes while the page is open.
     // eslint-disable-next-line react-hooks/exhaustive-deps
