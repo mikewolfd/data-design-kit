@@ -86,7 +86,9 @@ export function useNames(
 
   const nameOf: NameOf = (row, column) => {
     const at = linkOf(links, known, column.name, row);
+    /* Without a look-up nobody knows the row is there, or that the code means the same thing in both tables. */
     if (!at || at.waiting || at.found === 'failed' || at.link.way === 'large') return undefined;
+    if (!at.link.names.length) return undefined;
     const text = typeof at.found === 'object' ? at.found.name : undefined;
     return { ...(text ? { text } : {}), href: recordHref(row, at.link), title: at.link.title };
   };

@@ -632,8 +632,8 @@ const aboutSource = /(^|[_\s.-])source([_\s.-]|$)/i;
 function frontColumns(
   rows: Row[],
   columns: RowColumn[],
-  linked: string[] = [],
-  room = 6,
+  linked?: Linked,
+  room = linked?.joins ? 4 : 6,
 ): string[] {
   const opening = openingColumns(rows, columns, columns.length);
   const filled = columns.filter(
@@ -654,7 +654,11 @@ function frontColumns(
     ),
     amountColumn(rows, filled),
   ].flatMap((column) => (column ? [column.name] : []));
-  const leads = linked.filter((name) => filled.some((column) => column.name === name));
+  const leads = (linked?.show ?? []).filter((name) =>
+    filled.some((column) => column.name === name),
+  );
+  if (linked?.joins && leads.length)
+    return [...new Set([...leads, ...chosen, ...opening])].slice(0, room);
   return [...new Set([...chosen.slice(0, 1), ...leads, ...chosen, ...opening])].slice(0, room);
 }
 
@@ -755,7 +759,9 @@ export function frontOf(
     : withoutHashes(rows, given, linked?.show);
   /* The first rows of a file are in no order that means anything, so a picture of them would mislead. */
   const picture: Picture =
-    end === 'whole' || newest || every ? pictureOf(rows, columns) : { kind: 'rows' };
+    !linked?.joins && (end === 'whole' || newest || every)
+      ? pictureOf(rows, columns)
+      : { kind: 'rows' };
   const name = nameColumn(rows, columns)?.name;
   const drawn =
     picture.kind === 'time'
@@ -767,7 +773,7 @@ export function frontOf(
           : [];
   /* A yes and a no read as one fact, so they sit side by side. */
   const pair = 'against' in picture && picture.against ? picture : undefined;
-  const first = frontColumns(rows, columns, linked?.show).flatMap((item) =>
+  const first = frontColumns(rows, columns, linked).flatMap((item) =>
     item === pair?.amount.name ? [item, pair.against!.name] : [item],
   );
   const wanted = [

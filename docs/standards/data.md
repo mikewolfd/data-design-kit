@@ -62,6 +62,8 @@ If you do not know an answer, say so. Never guess, and never leave a reader to a
 
 The usual layers are original (L0), source (L1), extracted (L2), linked (L3) and answers (L4). Use a layer only when it has a job. State it once, in the `layer` field of `project.ddk.json`. An older folder name or `layer:` tag still works, but `ddk check` fails if they disagree. Leave it out if you don't know: nothing guesses it.
 
+Tag a table `kind:linking` when each row only says that one thing goes with another, and any other columns only say how the match was made. State a relationship for each side, because the viewer lists the table with the datasets it joins and not in search results. Leave the tag off when the link is news in itself, such as a cosponsor, a vote or a grant.
+
 ## Connections
 
 A connection is a claim that rows in two datasets belong together. It is worth as much care as a column.

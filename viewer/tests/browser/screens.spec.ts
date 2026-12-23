@@ -1679,3 +1679,22 @@ test('the row read out under a chart goes by its name too', async ({ page }) => 
   await page.goto(`/dataset?${observations}`);
   await expect(page.locator('.readout .what')).toHaveText('Alder Creek (current register)');
 });
+
+test('linking tables fold below the rest and are left out of the count, but turn up by name', async ({
+  page,
+}) => {
+  await page.route('**/api/catalogs/grants/entries', async (route) => {
+    const answer = await (await route.fetch()).json();
+    for (const entry of answer.entries) if (entry.id === 'grants/programs') entry.linking = true;
+    await route.fulfill({ json: answer });
+  });
+  await page.goto('/find?catalog=grants');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^1 dataset/);
+  const link = page.getByRole('link', { name: 'Synthetic grant programs' });
+  await expect(link).toBeHidden();
+  await page.getByText('1 linking table').click();
+  await expect(link).toBeVisible();
+  await page.goto('/find?catalog=grants&q=grant+programs');
+  await expect(link).toBeVisible();
+  await expect(page.getByText('1 linking table')).toHaveCount(0);
+});

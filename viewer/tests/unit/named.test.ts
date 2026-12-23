@@ -58,6 +58,7 @@ test('a table is named by its own name column, never by the name of something el
   assert.deepEqual(nameFields(['fips', 'county_name'], 'dim-county-2022'), ['county_name']);
   assert.deepEqual(nameFields(['bill_id', 'sponsor_name'], 'congress-bills'), []);
   assert.deepEqual(nameFields(['agency_code', 'comments'], 'agency-stats'), []);
+  assert.deepEqual(nameFields(['id', 'organization_name'], 'court-people-positions'), []);
 });
 
 test('a link names a row only through the other table’s key', async () => {
@@ -70,6 +71,29 @@ test('a link names a row only through the other table’s key', async () => {
     catalog.identities = catalog.identities.filter(({ dataset }) => dataset !== 'programs');
   });
   assert.deepEqual(unkeyed.links, []);
+});
+
+test('a link of several columns names none of them, and leaves the links of one column alone', async () => {
+  /* As a vote and a senator lead to how that senator voted: the name is the senator's, not the vote's. */
+  const together = (catalog: CatalogSnapshot['catalog'], keep: boolean) => {
+    const lookup = catalog.relationships.find(({ target }) => target.dataset === 'programs')!;
+    const both = structuredClone(lookup);
+    both.id += ':together';
+    both.source.paths = [[{ field: 'program_code' }], [{ field: 'note' }]];
+    both.target.paths = [[{ field: 'code' }], [{ field: 'name' }]];
+    catalog.relationships = [...(keep ? [lookup] : []), both];
+    const key = catalog.identities.find(({ dataset }) => dataset === 'programs')!;
+    const pair = structuredClone(key);
+    pair.fields.push({ ...structuredClone(key.fields[0]!), path: [{ field: 'name' }] });
+    catalog.identities.push(pair);
+  };
+  const { links } = await changed((catalog) => together(catalog, false));
+  assert.deepEqual(links, []);
+  const kept = await changed((catalog) => together(catalog, true));
+  assert.deepEqual(
+    kept.links.map(({ column, sourceFields }) => ({ column, sourceFields })),
+    [{ column: 'program_code', sourceFields: ['program_code'] }],
+  );
 });
 
 test('a table too large to search while someone waits is not searched', async () => {

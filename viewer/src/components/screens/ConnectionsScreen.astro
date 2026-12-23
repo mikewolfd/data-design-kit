@@ -9,6 +9,7 @@ import { loadAtlas } from '../../server/screens';
 import DatasetBar from './DatasetBar.astro';
 import { Both } from '../../../style-guide/src/components/Both';
 import { sharedThings } from '../../lib/screens/compact';
+import LinkedThrough from './LinkedThrough.astro';
 import Things from './Things.astro';
 import { TrailFinder } from './TrailFinder';
 import Web from './Web.astro';
@@ -50,6 +51,7 @@ const joins = atlas.joins.map(({ from, to, fromColumns, toColumns, thing }) => (
     {here && (oneStep > 0 || made + listed > 0) && <Web atlas={atlas} id={id} />}
     {!here && atlas.joins.length > 0 && <Things atlas={atlas} show={12} />}
   </section>
+  {here && <LinkedThrough atlas={atlas} id={id} />}
   {silent.length > 0 && <p class="wrap read" style="padding-top:24px">{silent.join(' and ')} did not answer, so some links may be missing. <a href={Astro.url.pathname + Astro.url.search}>Try again</a></p>}
   {names.length > 1 && atlas.joins.length > 0 && far && (
     <section class="wrap section">

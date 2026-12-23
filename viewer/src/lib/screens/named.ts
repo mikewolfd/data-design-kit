@@ -32,6 +32,8 @@ export type NameLink = {
 };
 /** What a table's own catalog says about its IDs, for choosing the columns a page shows. */
 export type Linked = {
+  /** The table only joins others, so both ends come first and no chart is drawn. */
+  joins?: boolean;
   /** The columns whose names are worth a place on the page. */
   show: string[];
   /** Every column a link needs, sent along with the rows even where it isn't shown. */
@@ -50,7 +52,6 @@ const whole = [
   'label',
   'case_name',
   'legal_business_name',
-  'organization_name',
   'document_title',
 ];
 const parts = [

@@ -1,5 +1,6 @@
 /** The little that home, search and connections need from a catalog, so a phone never downloads the whole thing. */
 import type { CatalogSnapshot, FieldPath } from '../../domain/types';
+import { isLinking } from '../linking';
 import { isWithheldDataset } from '../dataset-products';
 import { datasetIntroduction, datasetRecordAccess } from '../content';
 import { columnsOf, firstSentence, plainTitle, thingOf } from './names';
@@ -25,6 +26,8 @@ export type Entry = {
   rows: boolean;
   /** Kept in the catalog without being part of any product, such as an earlier layout. */
   kept: boolean;
+  /** Its publisher marked it as a table that only joins others. */
+  linking?: boolean;
   /** Who made the values and what the dataset is for, in the catalog's own words. */
   origin?: string;
   role?: string;
@@ -34,9 +37,11 @@ export type Entry = {
 /** Says who publishes a linked dataset, when that is not the publisher the reader is already with. */
 export const fromElsewhere = (here: Entry, other: Entry): string =>
   other.publisher === here.publisher ? '' : `from ${other.publisher}`;
-/** What a list says after a linked dataset's name: another publisher, and the two kinds a reader could mistake. */
+/** What a list says after a linked dataset's name: another publisher, and the kinds a reader could mistake. */
 export const besideName = (here: Entry, other: Entry): string =>
-  [fromElsewhere(here, other), madeShort(other)].filter(Boolean).join(', ');
+  [fromElsewhere(here, other), other.linking && 'a linking table', madeShort(other)]
+    .filter(Boolean)
+    .join(', ');
 export type StatedJoin = {
   from: string;
   to: string;
@@ -201,8 +206,10 @@ export function compactCatalog(
         rows,
         ...(dataset.origin ? { origin: dataset.origin } : {}),
         ...(dataset.role ? { role: dataset.role } : {}),
+        ...(isLinking(dataset) ? { linking: true } : {}),
         leads:
           rows &&
+          !isLinking(dataset) &&
           Boolean(intro.rowMeaning?.trim()) &&
           made.stated &&
           !made.warn &&
@@ -460,6 +467,7 @@ export function openers(atlas: Atlas): Entry[] {
     .sort(
       (a, b) =>
         Number(a.kept) - Number(b.kept) ||
+        Number(a.linking ?? false) - Number(b.linking ?? false) ||
         pointsTo(b) - pointsTo(a) ||
         b.joins - a.joins ||
         a.title.localeCompare(b.title),
