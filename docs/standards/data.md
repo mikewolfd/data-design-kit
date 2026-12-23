@@ -35,7 +35,7 @@ If you do not know an answer, say so. Never guess, and never leave a reader to a
 | D3 | Identities must be absolute URIs and must not change when a title, file or address changes. Use `urn:<owner>:<scope>:dataset:<name>`. [DDK-MODEL-001][] | Review |
 | D4 | Any change to a published definition must get a new version. The same identity and version must never have two contents. [DDK-REF-002][] | `ddk check`, within one project |
 | D5 | **New.** Choose the version number by its effect on users. Major: a column, key or meaning changed or went away. Minor: something was added. Patch: only wording changed. | Review |
-| D6 | Titles must name the subject in plain words. **New:** aim for 48 characters or fewer. Put the long official name in the description. | `tests/test_data_standard_proposed.py` for the examples, review |
+| D6 | Titles must name the subject in plain words. **New:** aim for 48 characters or fewer. Put the long official name in the description. | `tests/test_data_standard_proposed.py` for the examples, `ddk review` for jargon and repeats, review |
 | D7 | Column labels should be 60 characters or fewer. | Review |
 
 ## Rows and columns
@@ -82,7 +82,7 @@ A connection is a claim that rows in two datasets belong together. It is worth a
 
 | ID | Rule | Checked by |
 | --- | --- | --- |
-| D29 | Do not write row counts, file sizes, fingerprints or "as of" dates in descriptions. Record them on the exact version. [DDK-POLICY-008][] | Policy `prose-no-decaying-facts` |
+| D29 | Do not write row counts, file sizes, fingerprints or "as of" dates in descriptions. Record them on the exact version. [DDK-POLICY-008][] | Policy `prose-no-decaying-facts`; `ddk review` compares some notes with the data |
 | D30 | State coverage on each version: complete, partial or unknown, and of what. The first and last dates found do not prove that everything between them is present. | Review |
 | D31 | Keep "there were none", "we did not look", "we looked and failed" and "we do not know" separate. [DDK-CATALOG-006][] | Tests in DDK; review for your data |
 | D32 | Use one status: `proposed`, `draft`, `active`, `deprecated` or `retired`. `active` does not mean the data is available or correct. [DDK-POLICY-009][] | Policy `status-vocabulary` |
@@ -95,6 +95,8 @@ A connection is a claim that rows in two datasets belong together. It is worth a
 | D34 | A result belongs to one exact version. Never carry a pass over to the next one. [DDK-CATALOG-005][] | `ddk catalog` |
 | D35 | A public catalog must be made with a disclosure policy that lists what may be shown. Never put secrets or private paths in metadata. See the [catalog API](../catalog-api.md). | Tests in DDK; review of your policy |
 | D36 | Published data should name its license or terms, how to cite it, its known problems and who to contact. See the [publisher extension](../../viewer/docs/publisher-extension.md). | Review |
+
+`ddk review` warns about some of these before publishing. The [operator guide](../operator-guide.md#review-what-readers-will-see) lists what it looks for.
 
 ## Turn on the optional checks
 
