@@ -7,6 +7,7 @@ the draft marks those texts, and ``unfinished`` finds the marks before anything 
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
+from http.client import HTTPException
 import re
 from typing import Any
 from urllib.parse import unquote, urlsplit
@@ -17,6 +18,7 @@ from .documents import json_pointer
 FILL_IN = "FILL IN: "
 _WHAT_IT_COVERS = FILL_IN + "what the data covers, and what it leaves out"
 _ONE_ROW = FILL_IN + "what one row is, such as One building permit"
+_ANY_SITE = "https://example.org"
 _UNITS = {"s": "second", "ms": "millisecond", "us": "microsecond", "ns": "nanosecond"}
 
 
@@ -132,6 +134,34 @@ def _table(url: str, *, allow_insecure_http: bool) -> dict[str, Any]:
             }],
         },
     }
+
+
+def browser_access(url: str, *, allow_insecure_http: bool = False) -> str:
+    """Make the two requests a visitor's browser makes to read part of this file from another site's page.
+
+    Answers ``allowed``, ``other-sites-refused``, ``parts-refused`` or ``unknown``.
+    """
+    from .catalog_access import _HttpRangeParquetFile
+
+    source = None
+    try:
+        source = _HttpRangeParquetFile(url, allow_insecure_http=allow_insecure_http)
+        for method, part in (("HEAD", "bytes=0-"), ("GET", "bytes=0-3")):
+            answer = source._send(method, {"Range": part, "Origin": _ANY_SITE})
+            if answer.status not in (200, 206):
+                return "unknown"
+            if answer.headers.get("Access-Control-Allow-Origin", "").strip() not in {"*", _ANY_SITE}:
+                return "other-sites-refused"
+            if answer.status != 206 or not answer.headers.get("Content-Length"):
+                return "parts-refused"
+            if method == "HEAD":
+                answer.read()
+        return "allowed"
+    except (CatalogError, OSError, HTTPException):
+        return "unknown"  # The draft is already made, and this check must not cost the publisher that.
+    finally:
+        if source is not None:
+            source.close()
 
 
 def draft_descriptor(urls: Sequence[str], *, allow_insecure_http: bool = False) -> dict[str, Any]:

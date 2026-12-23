@@ -23,6 +23,10 @@ EXAMPLE = ROOT / "examples/quickstart/permits.json"
 class _Site(http.server.BaseHTTPRequestHandler):
     """An ordinary web server: whole files, parts of files, and an ETag."""
 
+    open_to_browsers = False
+    head_in_parts = True
+    answers_left = None
+
     def __init__(self, folder, *args):
         self.folder = folder
         super().__init__(*args)
@@ -31,13 +35,19 @@ class _Site(http.server.BaseHTTPRequestHandler):
         pass
 
     def _answer(self, *, body):
+        if self.answers_left is not None:
+            if not self.answers_left:
+                self.send_error(503)
+                return
+            self.answers_left.pop()
         path = self.folder / unquote(self.path).lstrip("/")
         if not path.is_file():
             self.send_error(404)
             return
         data, status, part = path.read_bytes(), 200, None
         tag = hashlib.sha256(data).hexdigest()
-        if asked := re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range", "")):
+        wanted = self.headers.get("Range", "") if body or self.head_in_parts else ""
+        if asked := re.fullmatch(r"bytes=(\d+)-(\d*)", wanted):
             first, last = int(asked[1]), min(int(asked[2] or len(data) - 1), len(data) - 1)
             data, status, part = data[first:last + 1], 206, f"bytes {first}-{last}/{len(data)}"
         self.send_response(status)
@@ -45,6 +55,8 @@ class _Site(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         if part:
             self.send_header("Content-Range", part)
+        if self.open_to_browsers:
+            self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         if body:
             self.wfile.write(data)
@@ -182,10 +194,32 @@ def test_the_messages_a_person_reads(site, tmp_path, capsys, monkeypatch):
     described = tmp_path / "drafted.json"
     assert main(["describe", f"{site[1]}/permits.parquet", "--output", str(described)]) == 0
     said = capsys.readouterr().out
+    assert "send Access-Control-Allow-Origin: *" in said
     assert "permits: 3 columns" in said and "dataGranularityDescription: what one row is" in said
     assert main(["publish-external", str(described), "--output", str(tmp_path / "out"), "--format", "human"]) == 1
     said = capsys.readouterr().out
     assert said.startswith("DDK failed") and "drafted.json still needs your words" in said
+
+
+@pytest.mark.parametrize(("open_to_browsers", "head_in_parts", "access"), [
+    (True, True, "allowed"), (False, True, "other-sites-refused"), (True, False, "parts-refused"),
+])
+def test_a_draft_says_whether_visitors_browsers_can_read_the_file(
+    describe, monkeypatch, open_to_browsers, head_in_parts, access,
+):
+    monkeypatch.setattr(_Site, "open_to_browsers", open_to_browsers)
+    monkeypatch.setattr(_Site, "head_in_parts", head_in_parts)
+    code, report, described = describe("permits.parquet")
+    assert (code, report["decision"]) == (0, "passed") and described.exists()
+    assert report["metadata"]["describe"]["browserAccess"] == {"permits": access}
+
+
+def test_a_draft_is_kept_when_the_browser_check_cannot_be_made(describe, monkeypatch):
+    # Reading the columns of this small file takes one HEAD and one GET. Every later request fails.
+    monkeypatch.setattr(_Site, "answers_left", ["HEAD", "GET"])
+    code, report, described = describe("permits.parquet")
+    assert (code, report["decision"]) == (0, "passed") and described.exists()
+    assert report["metadata"]["describe"]["browserAccess"] == {"permits": "unknown"}
 
 
 def test_a_second_draft_never_replaces_the_first(describe):

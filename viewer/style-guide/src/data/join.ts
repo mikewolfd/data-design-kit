@@ -37,6 +37,8 @@ export const joinSteps: JoinStep[] = [
       label: 'Command that describes a file',
       copy: 'Copy the command',
     },
+    after:
+      'It also says whether visitors’ browsers can read your file from this site. They need that to run questions on it. If your server refuses, people can still find your data and open its rows. The command says which setting to change.',
   },
   {
     title: 'Add what only you know',
