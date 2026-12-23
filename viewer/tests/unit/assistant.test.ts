@@ -86,7 +86,7 @@ const view = {
   place: { catalog: 'senate', dataset: 'votes' },
   columns: [{ name: 'yea', label: 'Yea', type: 'integer' }],
   before: [],
-      made: {},
+  made: {},
   covers: [],
   leavesOut: [],
   downloads: [],

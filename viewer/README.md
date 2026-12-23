@@ -54,7 +54,7 @@ The bundled `spicy-regs` and `congress` entries are captured metadata from Novem
 
 ## What you can do
 
-Nine pages are for everyone: the front page, search (`/find`), a dataset (`/dataset`), its rows (`/table`), questions and their answers (`/ask`), one row and what it leads to (`/follow`), what a dataset connects to (`/connections`), how it changed (`/changes`) and where it came from (`/sources`). Every word and picture on them comes from the catalog or from rows it can open. Links made before these pages existed, such as `/?catalog=…&tab=Data`, `/workbench`, `/datamap` and `/ontology`, open the page that took their place.
+Nine pages are for everyone: the front page, search (`/find`), a dataset (`/dataset`), its rows (`/table`), questions and their answers (`/ask`), one row and what it leads to (`/follow`), what a dataset connects to (`/connections`), how it changed (`/changes`) and where it came from (`/sources`). A tenth, `/add-data`, tells publishers how to add their own. Every word and picture on the nine comes from the catalog or from rows it can open. Links made before these pages existed, such as `/?catalog=…&tab=Data`, `/workbench`, `/datamap` and `/ontology`, open the page that took their place.
 
 - **Find data.** Search titles, descriptions and identifiers, browse collections and fields, and filter to datasets with records you can open.
 - **Read records.** Pick an exact version, page and filter its rows, look one value up across the whole table, inspect nested values and export a page with its request.

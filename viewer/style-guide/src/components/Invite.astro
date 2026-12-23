@@ -1,0 +1,16 @@
+---
+/* The last thing on the front page: an invitation to people who have data of their own. */
+import { join } from '../data/join';
+interface Props { page?: string }
+const { page = join.page } = Astro.props;
+---
+<section class="plane invite" aria-labelledby="invite">
+  <div class="wrap">
+    <h2 id="invite">Got data? <br />Leave it where it is</h2>
+    <div>
+      <p class="lead">Keep your files on your own site and federate them with DDK. You describe them once, and people can find them here beside everyone else’s.</p>
+      <p class="actions"><a class="link strong" href={`${page}#quickstart`}>Follow the quickstart</a><a class="link strong" href={join.request}>Request an integration</a></p>
+      <p class="quiet small">The request opens a public form on GitHub. You need a free account there.</p>
+    </div>
+  </div>
+</section>

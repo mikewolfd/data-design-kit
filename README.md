@@ -60,6 +60,7 @@ The [operator guide](docs/operator-guide.md) has options, exit codes and native 
 
 | If you want to | Read |
 | --- | --- |
+| Add your own data without moving it | [Quickstart](examples/quickstart/README.md) |
 | Run DDK or the viewer | [Operator guide](docs/operator-guide.md), [viewer guide](viewer/README.md) |
 | Use a catalog from Python | [Catalog API](docs/catalog-api.md) |
 | Follow records between catalogs | [Federation guide](docs/federation.md) |
@@ -75,7 +76,7 @@ The [operator guide](docs/operator-guide.md) has options, exit codes and native 
 | `src/ddk/` | The Python package |
 | `viewer/` | The React/Astro catalog viewer, a separate app with its own Node toolchain |
 | `schemas/`, `vocab/`, `vendor/` | DDK formats, the graph vocabulary and pinned upstream schemas |
-| `examples/` | Authored projects: [commerce](examples/commerce/README.md), [layered](examples/layered/README.md), [nested](examples/nested/README.md) and [hard cases](examples/hard-cases/README.md) |
+| `examples/` | Authored projects: [commerce](examples/commerce/README.md), [layered](examples/layered/README.md), [nested](examples/nested/README.md), [hard cases](examples/hard-cases/README.md) and the [quickstart](examples/quickstart/README.md) |
 | `conformance/` | Requirements, independent cases and their evidence |
 | `docs/`, `.tickets/` | Documentation and work items |
 
