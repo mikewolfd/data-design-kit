@@ -1,0 +1,41 @@
+---
+import Page from '../layouts/Page.astro';
+import VotesNav from '../components/VotesNav.astro';
+import Short from '../components/Short.astro';
+import { amount, blanks, fills, gaps, rows, share, whole } from '../data/gaps';
+import { count } from '../data/words';
+import { find } from '../data/catalogs';
+const some = fills.filter((fill) => fill.filled < rows);
+const full = fills.filter((fill) => fill.filled === rows);
+const all = find('spicy-regs/current-roll-call-votes').columns.length;
+---
+<Page title="What is missing from roll-call votes" says="Sources page of a public data catalog showing what is missing. Draws how much of each source is here, and how many rows each column is filled in on.">
+  <VotesNav here="Sources" />
+  <section class="wrap front">
+    <h1 style="max-width:14ch">What is missing here</h1>
+    <div class="front-side"><p class="lead" style="max-width:40ch">Two different things. Records that never arrived, and columns left blank on the rows that did.</p></div>
+  </section>
+  <section class="wrap picture" aria-labelledby="missing">
+    <div class="picture-says"><h2 id="missing" class="lesser" style="margin:0">Records that never arrived</h2><p class="quiet"><b class="yes">Solid is here.</b> Dots are missing</p></div>
+    <ul class="gaps">
+      {gaps.map((gap) => (
+        <li>
+          <div><h3>{gap.title}</h3><p>{amount(gap)}</p></div>
+          <div><Short share={share(gap)} /><p>{gap.says}</p>
+            <details class="more"><summary>How we know</summary><dl class="facts">{gap.known.map(([name, value]) => <><dt>{name}</dt><dd>{value.startsWith('https://') ? <a href={value}>{new URL(value).hostname}</a> : value}</dd></>)}<dt>Last checked</dt><dd class={gap.checked ? undefined : 'quiet'}>{gap.checked ?? 'Not stated'}</dd></dl></details>
+          </div>
+        </li>
+      ))}
+      <li><div><h3>{whole.title}</h3><p>{amount(whole)}</p></div><div><Short share={share(whole)} /><p>{whole.says}</p></div></li>
+    </ul>
+    <p class="quiet read" style="margin-top:16px">These are gaps in this guide’s own copy. The publisher has recorded none for its data, which is not proof that nothing is missing.</p>
+  </section>
+  <section class="wrap section last" aria-labelledby="blanks">
+    <div class="picture-says"><h2 id="blanks" class="lesser" style="margin:0">Columns left blank</h2><p class="quiet">On the {rows} rows that are here</p></div>
+    <ul class="gaps">
+      {some.map((fill) => <li><div><h3>{fill.label}</h3><p>Blank on {blanks(fill)}</p></div><div><Short share={(fill.filled / rows) * 100} /><p>{fill.why}</p></div></li>)}
+      <li><div><h3>{count(full.length, 'more column')}</h3><p>Filled in on every row</p></div><div><Short share={100} /><p>{full.map((fill) => fill.label).join(', ')}</p></div></li>
+      <li><div><h3>{count(all - fills.length, 'other column')}</h3><p>Not counted here</p></div><div><Short /><p>This guide did not read them, so it can’t say how full they are.</p></div></li>
+    </ul>
+  </section>
+</Page>

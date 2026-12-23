@@ -312,6 +312,9 @@ export function Ask() {
             </>
           )}
           <Copy text={draft ?? found.sql} label="Copy the SQL" />
+          <a className="link" href="ask-tables.html">
+            Join another table
+          </a>
         </div>
         {refused && (
           <p role="alert" className="read" style={{ marginTop: 16 }}>

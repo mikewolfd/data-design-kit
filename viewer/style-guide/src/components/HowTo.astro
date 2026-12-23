@@ -1,0 +1,24 @@
+---
+/* What a publisher wrote about answering a question. On its own it is the page. Under an answer it is a short note. */
+import { Strand } from './Strand';
+interface Props {
+  guide: { question: string; summary: string; steps: { label: string; says: string; href?: string }[]; by: string; reviewed: string; covers?: string; leaves?: string; again?: string };
+  small?: boolean;
+}
+const { guide, small = false } = Astro.props;
+const facts = [['Written by', guide.by], ['Last reviewed', guide.reviewed], ['Covers', guide.covers], ['Leaves out', guide.leaves], ['Review it again when', guide.again]] as const;
+---
+{small ? (
+  <section class="howto" aria-label="From the publisher">
+    <p class="quiet">From the publisher</p>
+    <h3>{guide.question}</h3>
+    <p class="read">{guide.summary}</p>
+    <ol>{guide.steps.map((step) => <li><b>{step.href ? <a href={step.href}>{step.label}</a> : step.label}</b> <span class="quiet">{step.says}</span></li>)}</ol>
+    <p class="quiet small">{guide.by}, reviewed {guide.reviewed}</p>
+  </section>
+) : (
+  <>
+    <Strand label="Steps, in order" nodes={guide.steps.map((step, at) => ({ ...(at ? { tie: 'then' } : { here: true }), kind: `Step ${at + 1}`, title: step.label, says: step.says, ...(step.href ? { href: step.href } : {}) }))} />
+    <dl class="facts" style="margin-top:clamp(28px,4vw,56px)">{facts.map(([name, value]) => <><dt>{name}</dt><dd class={value ? undefined : 'quiet'}>{value || 'Not stated'}</dd></>)}</dl>
+  </>
+)}

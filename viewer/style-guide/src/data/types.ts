@@ -1,5 +1,5 @@
 /** What a screen needs to know about a dataset. All of it comes from publisher metadata. */
-export type Column = { name: string; type: string; says?: string };
+export type Column = { name: string; type: string; says?: string; codes?: CodeList[] };
 
 export type Dataset = {
   id: string;
@@ -35,4 +35,22 @@ export type Vote = {
   no: number;
   what: string;
   bill?: string;
+};
+
+export type Code = { value: string; means?: string };
+/** The values a column holds and what each stands for, where the publisher wrote it down. */
+export type CodeList = {
+  /** The name inside a list or group, when the values belong to a part of the column. */
+  part?: string;
+  /** The definition allows only these. A list copied from a source can be incomplete. */
+  only: boolean;
+  codes: Code[];
+  caution?: string;
+  /** Values that turned up in the data but not in the list, each with the publisher's reason. */
+  extra: Code[];
+  /** Values in the list that the publisher never found in the data. */
+  unseen: string[];
+  from?: { url: string; where: string };
+  /** The day the publisher compared the list with the data. */
+  compared?: string;
 };

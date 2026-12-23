@@ -12,6 +12,11 @@ import { heard, senators, voteId } from '../../style-guide/src/data/senate';
 import { contrast, planeTheme } from '../../style-guide/src/data/theme';
 import { columnWords, firstSentence, sharedThing, splitTitle } from '../../style-guide/src/data/words';
 import { votes } from '../../style-guide/src/data/votes';
+import { fields, lookUp } from '../../style-guide/src/data/lookup';
+import { codesOf } from '../../style-guide/src/data/codes';
+import { columnsUsed, partyRows, partySql, reads, withColumn, withJoin } from '../../style-guide/src/data/tables';
+import { amount, fills, gaps, whole } from '../../style-guide/src/data/gaps';
+import { endings, groups } from '../../style-guide/src/data/states';
 
 const joins = [
   { from: 'positions', to: 'votes', fromColumns: ['vote_id'], toColumns: ['vote_id'] },
@@ -109,8 +114,8 @@ before(async () => {
   conn = db.connect();
   conn.query('CREATE TABLE member_votes (vote_id VARCHAR, lis_id VARCHAR, member_name VARCHAR, party VARCHAR, state VARCHAR, position_normalized VARCHAR)');
   conn.query(`INSERT INTO member_votes VALUES ${senators.flatMap((senator) => senator.votes.map(({ n, position }) => `(${[voteId(n), senator.id, senator.name, senator.party, senator.state, stored[position]].map(quote).join(',')})`)).join(',')}`);
-  conn.query('CREATE TABLE roll_call_votes (chamber VARCHAR, congress VARCHAR, session VARCHAR, roll_number VARCHAR, vote_day VARCHAR, yea BIGINT, nay BIGINT)');
-  conn.query(`INSERT INTO roll_call_votes VALUES ${votes.map((vote) => { const [month, day] = vote.long.replace(',', '').split(' '); return `('senate','119','2','${vote.n}','2026-${numbers[month ?? '']}-${String(day).padStart(2, '0')}',${vote.yes},${vote.no})`; }).join(',')}`);
+  conn.query('CREATE TABLE roll_call_votes (vote_id VARCHAR, result VARCHAR, chamber VARCHAR, congress VARCHAR, session VARCHAR, roll_number VARCHAR, vote_day VARCHAR, yea BIGINT, nay BIGINT)');
+  conn.query(`INSERT INTO roll_call_votes VALUES ${votes.map((vote) => { const [month, day] = vote.long.replace(',', '').split(' '); return `(${quote(voteId(vote.n))},${quote(vote.result)},'senate','119','2','${vote.n}','2026-${numbers[month ?? '']}-${String(day).padStart(2, '0')}',${vote.yes},${vote.no})`; }).join(',')}`);
 });
 after(() => conn?.close());
 
@@ -153,4 +158,61 @@ test('two layouts are compared by name and type, and code is matched by whole wo
   assert.deepEqual([found.gone, found.arrived, found.same].map((list) => list.map((item) => item.name)), [['a'], ['d'], ['c']]);
   assert.deepEqual(found.retyped, [{ name: 'b', was: 'string', now: 'date' }]);
   assert.deepEqual(mentioned('SELECT name_source_2, org FROM t', ['name_source', 'org']), ['org']);
+});
+
+test('the two-table answer matches what its SQL returns', () => {
+  const rows = conn.query(partySql).toArray().map((row) => row.toJSON());
+  const day = (text: string) => { const [month, date] = text.replace(',', '').split(' '); return `2026-${numbers[month ?? '']}-${String(date).padStart(2, '0')}`; };
+  assert.deepEqual(rows.map((row) => [row.vote_day, row.result, row.party, Number(row.yes), Number(row.no)]), partyRows.map((row) => [day(row.day), row.result, row.party, row.yes, row.no]));
+});
+
+test('a join goes after the others, and quoted text is never taken for a column', () => {
+  assert.equal(withJoin('SELECT a\nFROM t\nWHERE a', 'JOIN u ON 1'), 'SELECT a\nFROM t\nJOIN u ON 1\nWHERE a');
+  assert.equal(withJoin('SELECT 1', 'JOIN u ON 1'), 'SELECT 1');
+  const table = (name: string, columns: string[]) => ({ name, columns, title: name, href: '' });
+  const [one, two] = [table('one', ['id', 'yea']), table('two', ['id', 'day'])];
+  assert.deepEqual([...columnsUsed("SELECT id, day, one.id FROM one WHERE x = 'yea'", one, [one, two])], ['id']);
+  assert.deepEqual([...columnsUsed("SELECT id, day, one.id FROM one WHERE x = 'yea'", two, [one, two])], ['day']);
+});
+
+test('a lookup is exact, refuses the wrong kind of value and offers the nearest real one', () => {
+  const field = (key: string) => fields.find((item) => item.key === key)!;
+  const found = lookUp(votes, field('bill'), ' H.R. 11270 ');
+  assert.ok(found.state === 'found' && found.votes.length === 3);
+  const near = lookUp(votes, field('result'), 'confirm');
+  assert.ok(near.state === 'none' && near.near[0]?.value === 'Confirmed');
+  assert.equal(lookUp(votes, field('yes'), '5x').state, 'wrong');
+  assert.deepEqual(lookUp(votes, field('yes'), '101'), { state: 'none', near: [] });
+});
+
+test('what is missing is counted from the rows, and an unknown total stays unknown', () => {
+  assert.deepEqual(gaps.map(amount), ['4 of 132 votes are here', '132 of 340 votes are here', 'None here. How many there should be is not stated']);
+  assert.equal(whole.here, whole.should);
+  assert.equal(fills.find((fill) => fill.label === 'Bill')?.filled, votes.filter((vote) => vote.bill).length);
+});
+
+test('only a look that did not finish offers to try again', () => {
+  const known = new Set(endings.map((item) => item.ending));
+  for (const { screen, states } of groups) for (const state of states) {
+    assert.ok(known.has(state.ending), `${screen}: ${state.where}`);
+    if (/again$/i.test(state.offers ?? '')) assert.ok(['part', 'stopped'].includes(state.ending), `${screen}: ${state.where}`);
+  }
+});
+
+test('a column joins the SELECT list, and a table counts as read only outside quotes', () => {
+  assert.equal(withColumn('SELECT a\nFROM t', 't.b'), 'SELECT a,\n       t.b\nFROM t');
+  assert.equal(withColumn("SELECT extract(year FROM d), ' from '\nFROM t", 'b'), "SELECT extract(year FROM d), ' from ',\n       b\nFROM t");
+  assert.equal(withColumn('SELECT', 'b'), 'SELECT b');
+  assert.equal(reads('SELECT 1 FROM bills', 'bills'), true);
+  assert.equal(reads("SELECT 'from bills' FROM big_bills", 'bills'), false);
+});
+
+test('a code list keeps what the publisher did and did not check', () => {
+  const types = codesOf('current-bill-actions', 'action_type');
+  assert.deepEqual(types.extra.map(({ value }) => value), ['Veto']);
+  assert.equal(types.compared, 'October 31, 2026');
+  const codes = codesOf('current-bill-actions', 'action_code');
+  assert.equal(codes.compared, undefined);
+  assert.match(codes.caution ?? '', /does not exist/);
+  assert.equal(codesOf('current-unified-agenda', 'related_rins.rin_relation').part, 'rin relation');
 });

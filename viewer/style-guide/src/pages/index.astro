@@ -21,12 +21,12 @@ const screens = [
   { name: 'Home', href: 'home.html', job: 'Search, or start from a bill, an agency or a plant', more: [] },
   { name: 'Search', href: 'search.html', job: 'Say what one row of each result holds', more: [['No matches', 'search-none.html'], ['Couldn’t finish', 'search-unfinished.html'], ['A bill number', 'search-id.html'], ['Rows only', 'search-rows.html'], ['Very long titles', 'search-long.html']] },
   { name: 'Dataset', href: 'dataset.html', job: 'Lead with one picture, then say what the data can’t tell you', more: [['No dates or counts', 'dataset-bills.html'], ['No links', 'dataset-plain.html'], ['Two pages only', 'dataset-matches.html'], ['No description', 'dataset-undescribed.html'], ['431-character title', 'dataset-long-title.html'], ['700 columns', 'dataset-wide.html'], ['No title', 'dataset-generators.html']] },
-  { name: 'Table', href: 'table.html', job: 'Narrow the rows by choosing a bar', more: [['700 columns', 'table-wide.html']] },
-  { name: 'Ask', href: 'ask.html', job: 'Fill in a question, read the answer, then change the SQL', more: [['Rows can’t be read', 'ask-saved.html']] },
+  { name: 'Table', href: 'table.html', job: 'Narrow the rows by choosing a bar, or ask for one value', more: [['700 columns', 'table-wide.html']] },
+  { name: 'Ask', href: 'ask.html', job: 'Fill in a question, read the answer, then change the SQL', more: [['Two tables joined', 'ask-tables.html'], ['Explained in words', 'ask-guide.html'], ['Rows can’t be read', 'ask-saved.html']] },
   { name: 'Connections', href: 'connections.html', job: 'Show what a dataset shares, and the way to any other', more: [['Shared sources', 'connections-source.html']] },
   { name: 'Follow', href: 'follow.html', job: 'Go from a bill to a vote to a senator, one row at a time', more: [['Start from a senator', 'follow.html?senator=S389']] },
   { name: 'Changes', href: 'changes.html', job: 'Say what left and what arrived, and check your code against it', more: [] },
-  { name: 'Sources', href: 'sources.html', job: 'Say who counted, then who checked', more: [['With check reports', 'sources-checked.html']] },
+  { name: 'Sources', href: 'sources.html', job: 'Say who counted, then who checked', more: [['What is missing', 'sources-gaps.html'], ['With check reports', 'sources-checked.html']] },
 ];
 const colors = [
   { name: 'Ground', token: '--ground', ink: '--ink', use: 'The page' },
@@ -136,6 +136,7 @@ const voice = [
     <div class="head"><h2>Every dataset gets a picture it has earned</h2><p class="quiet">Use the first one the data allows</p></div>
     <ul class="screens" style="border-top:var(--line-begin)">
       <li><a class="go" href="dataset.html">Rows over time</a><p>Draw every row that was read, oldest to newest. Dragging reads one in words</p><p class="quiet">Needs rows, a date and a count</p></li>
+      <li><a class="go" href="parts.html#pictures">Rows in order of size</a><p>Without a date, draw the rows from least to most. With neither, count how many are of each kind</p><p class="quiet">Needs rows, and a count or a few kinds</p></li>
       <li><a class="go" href="dataset-bills.html">Its place on the map</a><p>Draw what feeds it, what it joins and what lies beyond</p><p class="quiet">Needs one stated link or source</p></li>
       <li><a class="go" href="dataset-wide.html">Its column names</a><p>Draw how the names begin, so 700 columns turn into six groups</p><p class="quiet">Needs 40 columns, half of them in groups</p></li>
       <li><a class="go" href="dataset-plain.html">What one row holds</a><p>Set the column names large, over dotted lines</p><p class="quiet">Needs a list of columns</p></li>
@@ -173,6 +174,7 @@ const voice = [
     <table class="say" style="margin-top:48px"><thead><tr><th scope="col">What happened</th><th scope="col">What we say</th><th scope="col">What people can do</th></tr></thead><tbody>
       {[['Some publishers answered', '12 datasets so far', 'Read them, or try the silent publisher'], ['A filter leaves no loaded rows', 'None of the newest 132 match. The rest have not been looked at', 'Clear the filters'], ['No description', 'The publisher has not described this data', 'Read the columns, or open the original'], ['No check reports', 'The publisher has not released any check reports', 'Compare with the source'], ['A limit that changes the answer', 'Amendments cover the 119th Congress only', 'Decide before downloading']].map((row) => <tr><td>{row[0]}</td><td data-l="We say">{row[1]}</td><td data-l="Next">{row[2]}</td></tr>)}
     </tbody></table>
+    <p class="actions" style="margin-top:20px"><a class="link strong" href="states.html">Every state on every screen</a><a class="link strong" href="parts.html">The smaller parts</a></p>
   </section>
 
   <section class="wrap section" id="voice">
@@ -196,7 +198,7 @@ const voice = [
       <li><b>Newcomers.</b> Nobody outside the project has been timed on the two-minute test</li>
       <li><b>Side-by-side reviews.</b> No blind comparison with Hugging Face, Our World in Data or Kaggle has been run</li>
       <li><b>Rows.</b> Only the vote data has real rows here: {votes.length} Senate votes read from senate.gov, with shortened titles, and how each senator voted in four of them. Other datasets show their real columns and links</li>
-      <li><b>Rows without dates.</b> A picture for data that has rows but no dates is not designed yet. Such a dataset falls back to its map or columns</li>
+      <li><b>Guides.</b> No real catalog here has one, so that page uses made-up example data and says so</li>
       <li><b>Actions.</b> The download is not connected, and changed SQL does not run in this guide</li>
     </ul>
   </section>

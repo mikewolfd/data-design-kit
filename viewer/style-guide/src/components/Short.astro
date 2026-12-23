@@ -1,0 +1,6 @@
+---
+/* How much is here, drawn to length. Solid is here, dots are missing, and an upright line marks an end that somebody has counted. */
+interface Props { share?: number | undefined }
+const { share } = Astro.props;
+---
+<div class={share === undefined ? 'short endless' : 'short'} style={`--here:${share ?? 0}%`} aria-hidden="true"><i></i>{share !== 100 && <s></s>}</div>

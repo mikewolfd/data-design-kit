@@ -8,7 +8,7 @@ import { votes } from '../data/votes';
   <VotesNav here="Rows" />
   <div class="wrap last" style="padding-top:clamp(16px,2vw,32px)">
     <h1 class="long" style="margin:8px 0 4px">Browse the votes</h1>
-    <p class="quiet" style="margin-bottom:20px">Choose a bar to narrow the rows.</p>
+    <p class="quiet" style="margin-bottom:20px">Choose a bar to narrow the rows, or ask for one value.</p>
     <TableExplorer client:load votes={votes} total={30738} />
   </div>
 </Page>
