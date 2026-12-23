@@ -3,13 +3,18 @@ import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import type { APIRoute } from 'astro';
 import {
+  datasetPrompt,
   datasetText,
+  rowPages,
   rowsText,
   searchText,
   sitePrompt,
   type RowsRead,
 } from '../../src/lib/screens/assistant';
 import type { DatasetView } from '../../src/lib/screens/dataset-view';
+import { rowAsked } from '../../src/lib/screens/follow';
+import { answerPages } from '../../src/server/answer-page';
+import { inferSqlDatasetBindings } from '../../src/server/read-binding';
 import { GET as textGet } from '../../src/pages/api/ai';
 import { rowsMentioning } from '../../src/server/cross-catalog';
 import type { CatalogServicePort, SearchEnginePort } from '../../src/server/ports';
@@ -117,6 +122,105 @@ test('rows read before the time was up are not given as matches', async (t) => {
   const { text } = await open(`${observations}&column=station_code&value=NOPE`);
   assert.match(text, /exactly "NOPE": reading took too long/);
   assert.doesNotMatch(text, /9007199254740993/);
+});
+
+const rowOf = (address: string) => {
+  const url = new URL(address);
+  return [
+    url.pathname,
+    url.searchParams.get('dataset'),
+    { ...rowAsked(url.searchParams.get('row')) },
+  ];
+};
+
+test('every row an assistant reads comes with the page that opens that row for a person', async () => {
+  const id = { $number: '9007199254740993' };
+  const { text: all } = await open(observations);
+  const [first] = /^1\. (\S+)$/m.exec(all)?.slice(1) ?? [];
+  assert.deepEqual(rowOf(first!), ['/table', 'observations', { id }]);
+  assert.match(all, /^14\. https/m);
+  const { text: one } = await open(`${observations}&column=id&value=${id.$number}`);
+  const page = /Page for people, showing the row found: (\S+)/.exec(one)?.[1];
+  assert.deepEqual(rowOf(page!), ['/table', 'observations', { id }]);
+  const { text: some } = await open(`${observations}&column=station_code&value=ALDER`);
+  const rows = /Page for people, showing the rows found: (\S+)/.exec(some)?.[1];
+  assert.deepEqual(rowOf(rows!), ['/table', 'observations', { station_code: 'ALDER' }]);
+  assert.match(some, /^7\. https/m);
+  const { text: none } = await open(`${observations}&column=station_code&value=NOPE`);
+  assert.match(none, /showing the same look-up: \S+find=station_code&is=NOPE/);
+});
+
+test('no page is promised for rows the site can’t look up again', () => {
+  const place = { catalog: 'c', dataset: 'd' };
+  const rows = [{ id: 'a', part: 2 }] as never;
+  const closed = rowPages(site, { place, keys: ['id'], structured: false }, rows);
+  assert.deepEqual(closed, [null]);
+  const [open] = rowPages(site, { place, keys: ['id', 'part'], structured: true }, rows);
+  assert.deepEqual(rowOf(open!), ['/table', 'd', { id: 'a', part: 2 }]);
+});
+
+test('column notes arrive whole, and a page that shortens them says so', () => {
+  const says = 'Counts witnesses. Leaves out written statements.';
+  const noted = (n: number) => ({
+    ...view,
+    columns: Array.from({ length: n }, (_, at) => ({ name: `c${at}`, label: '', type: '', says })),
+  });
+  const text = (n: number) => datasetPrompt({ ...noted(n), read: undefined } as never, site).text;
+  assert.match(text(2), /c1: Counts witnesses\. Leaves out written statements\./);
+  const long = datasetPrompt(
+    {
+      ...noted(100),
+      columns: noted(100).columns.map((c) => ({ ...c, says: says.repeat(20) })),
+    } as never,
+    site,
+  ).text;
+  assert.match(long, /only the first sentence of each note\. The full notes are at/);
+  assert.doesNotMatch(long, /Leaves out written/);
+});
+
+test('an answer from SQL leads to the page where a person can run the same SQL', async () => {
+  const container = await resolveRequestContainer();
+  const base = await container.catalogService.snapshot('watershed');
+  const snapshot = { ...base, capabilities: { ...base.capabilities, sql: true } };
+  const pagesOf = (sql: string) =>
+    answerPages(site, snapshot, sql, inferSqlDatasetBindings(snapshot, sql));
+  const joined = 'SELECT count(*) FROM "observations" JOIN stations USING (station_code)';
+  const { opens, pages } = pagesOf(joined);
+  assert.equal(opens, true);
+  const url = new URL(pages[0]!);
+  assert.equal(url.pathname, '/ask');
+  assert.equal(url.searchParams.get('sql'), joined);
+  assert.deepEqual([url.searchParams.get('dataset'), ...url.searchParams.getAll('table')].sort(), [
+    'observations',
+    'stations',
+  ]);
+  const long = pagesOf(`${joined} WHERE ${'true AND '.repeat(300)} true`);
+  assert.equal(long.opens, false);
+  assert.ok(long.pages.every((page) => new URL(page).pathname === '/dataset'));
+});
+
+test('MCP rows and hits carry the page that shows each one to a person', async () => {
+  const response = await call(mcpPost, '/api/mcp', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: {
+        name: 'catalog_read',
+        arguments: { catalogId: 'watershed', dataset: 'observations', limit: 2 },
+      },
+    }),
+  });
+  const { result } = JSON.parse(await response.text());
+  assert.equal(result.structuredContent.rowPages.length, 2);
+  assert.deepEqual(rowOf(result.structuredContent.rowPages[0]), [
+    '/table',
+    'observations',
+    { id: { $number: '9007199254740993' } },
+  ]);
+  assert.equal(result.structuredContent.rows.length, 2);
 });
 
 test('a request it cannot answer is refused with a code', async () => {
@@ -257,6 +361,7 @@ test('a search finds rows in every catalog, with a way to open each one', async 
   assert.ok(
     text.includes(`Row: ${site}/api/ai?catalog=money&dataset=gifts&column=gift_id&value=a+b`),
   );
+  assert.match(text, /Page for people: \S+\/table\?catalog=money&dataset=gifts&row=\S+a\+b/);
   assert.match(text, /Source: https:\/\/publisher\.example\/1/);
   assert.match(text, /Row key: file=x, line=2/);
   assert.doesNotMatch(text, /withheld words|javascript:/);

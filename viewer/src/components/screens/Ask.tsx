@@ -6,6 +6,7 @@ import { sizeWords } from '../../lib/screens/names';
 import {
   countName,
   filledSql,
+  plainIds,
   plainSql,
   valueOf,
   type Blank,
@@ -48,14 +49,6 @@ const plainNames: Record<PlainId, string> = {
   most: 'Which rows have the highest or lowest value?',
   mention: 'Which rows mention a word?',
 };
-const plainIds = (plain: Plain | undefined): PlainId[] =>
-  plain
-    ? [
-        ...(plain.counts.length ? (['count'] as const) : []),
-        ...(plain.amounts.length ? (['most'] as const) : []),
-        ...(plain.texts.length ? (['mention'] as const) : []),
-      ]
-    : [];
 const listFor = (plain: Plain, id: PlainId) =>
   id === 'count' ? plain.counts : id === 'most' ? plain.amounts : plain.texts;
 const limit = 100;

@@ -13,7 +13,7 @@ import {
   kindOf,
   type Look,
 } from '../../lib/screens/find';
-import { trailHref, whereOf } from '../../lib/screens/follow';
+import { rowAsked, trailHref, whereOf } from '../../lib/screens/follow';
 import type { Place } from '../../lib/screens/links';
 import { columnWords, count } from '../../lib/screens/names';
 import { request } from '../../lib/client';
@@ -167,6 +167,8 @@ export function TableExplorer({
     typed?: boolean;
     /** The column a typed value was looked up in. */
     column?: string;
+    /** A link named one row, so it opens when nothing else matches. */
+    one?: boolean;
   }>();
   /** The value in the look-up line, once the reader has touched it or a link has filled it in. */
   const [look, setLook] = useState<Look>();
@@ -220,6 +222,7 @@ export function TableExplorer({
   useEffect(() => {
     if (!loaded || !wanted.current) return;
     wanted.current = false;
+    if (whole?.one && loaded.rows.length === 1) return setOpen(0);
     const asked = new URLSearchParams(location.search).get('row');
     if (asked && /^\d+$/.test(asked) && loaded.rows[Number(asked)]) setOpen(Number(asked));
   }, [loaded]);
@@ -271,8 +274,32 @@ export function TableExplorer({
     }
     history.replaceState(null, '', address);
   };
+  /** Looks for the row a link names by its values, which can be a key of several columns. */
+  const lookupRow = (where: Row) => {
+    const names = Object.keys(where);
+    const next = {
+      ...read,
+      filters: names.map((column) => ({
+        column,
+        op: 'eq' as const,
+        value: cell(where, column) as ExactValue,
+      })),
+    };
+    const says = names.map((column) => {
+      const value = shownText(cell(where, column));
+      return `${labelOf(column).label} is ${value.length > 80 ? `${value.slice(0, 80)}…` : value}`;
+    });
+    setWhole({ read: next, says: says.join(' and '), typed: true, one: true, column: names[0]! });
+    void load(next, undefined, names[0]);
+  };
   useEffect(() => {
     const asked = new URLSearchParams(location.search);
+    const named = rowAsked(asked.get('row'));
+    if (named) {
+      if (structured) lookupRow(named);
+      else setMisfit('This catalog can’t look up one row across a whole table.');
+      return;
+    }
     const [column, text] = [asked.get('find'), asked.get('is')];
     if (!column || text === null) return;
     if (!structured) {
@@ -720,7 +747,11 @@ export function TableExplorer({
             </p>
           )}
           {whole?.typed && ended && !filtered && (
-            <p>Capital letters and spaces count, so “Smith” and “smith” are different values.</p>
+            <p>
+              {whole.one
+                ? 'The row may have changed or been removed since the link was made.'
+                : 'Capital letters and spaces count, so “Smith” and “smith” are different values.'}
+            </p>
           )}
           <div className="actions">
             <button type="button" className="main" onClick={clear}>

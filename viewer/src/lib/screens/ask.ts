@@ -280,6 +280,16 @@ export function plainQuestions(snapshot: CatalogSnapshot, view: DatasetView): Pl
   return found.counts.length || found.amounts.length || found.texts.length ? found : undefined;
 }
 
+/** The plain questions a table's columns allow, in the order the page offers them. */
+export const plainIds = (plain: Plain | undefined): PlainId[] =>
+  plain
+    ? [
+        ...(plain.counts.length ? (['count'] as const) : []),
+        ...(plain.amounts.length ? (['most'] as const) : []),
+        ...(plain.texts.length ? (['mention'] as const) : []),
+      ]
+    : [];
+
 const named = (name: string) => `"${name.replaceAll('"', '""')}"`;
 const quoted = (text: string) => `'${text.replaceAll("'", "''")}'`;
 
