@@ -130,8 +130,10 @@ test('what the catalog says about a copy is said before it is used', () => {
     }).view;
   assert.ok(says(covering('sampled')).includes('The catalog calls this a sample.'));
   assert.ok(says(covering('window')).includes('This covers part of the record: 2015 to 2026.'));
-  assert.ok(covering('true_range').covers.includes('Order date runs from 2015 to 2026.'));
-  assert.ok(!covering('window').covers.some((line) => /runs from/.test(line)));
+  const covered = (kind: 'window' | 'true_range') =>
+    covering(kind).facts.covers.lines.map(({ title }) => title);
+  assert.ok(covered('true_range').includes('Order date runs from 2015 to 2026.'));
+  assert.ok(!covered('window').some((line) => /runs from/.test(line)));
   assert.equal(covering('empty').empty, true);
   assert.equal(shopWith({ tags: ['coverage:empty'] }).view.empty, true);
   assert.equal(shopWith({}).view.empty, false);

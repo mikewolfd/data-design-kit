@@ -10,6 +10,8 @@ import { datasetLayer } from '../../lib/dataset-layer';
 import { madeBy } from '../../../style-guide/src/data/made';
 import { search } from '../../../style-guide/src/data/search';
 import { plainTitle } from '../../lib/screens/names';
+import { datasetView } from '../../lib/screens/dataset-view';
+import { factsText } from '../../lib/screens/facts';
 import { buildCatalogProductIndex, isWithheldDataset } from '../../lib/dataset-products';
 import { buildCatalogSeriesIndex } from '../../lib/dataset-series';
 import { createNoEvalJsonSchemaValidator } from '../../lib/json-schema';
@@ -992,6 +994,8 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               ...(products.length > 0 ? { products } : {}),
               ...(series ? { series } : {}),
               ...(description ? { description } : {}),
+              /* The same facts, in the same words, as the pages and /api/ai. A blank one says so. */
+              ...(singleDataset ? { tableFacts: factsText(datasetView(snapshot, d, { catalog: snapshot.id, dataset: d.alias }, 'https://ddk.invalid').facts) } : {}),
               ...(singleDataset && intro.usage ? { usage: intro.usage } : {}),
               ...(limitations ? { limitations } : {}),
               ...(singleDataset && intro.rowMeaning ? { rowMeaning: intro.rowMeaning } : {}),

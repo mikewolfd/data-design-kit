@@ -198,14 +198,30 @@ test('the text people copy carries the publisher’s cautions, and code only com
     row: 'One vote.',
     columns: [{ name: 'yea', label: 'Yea', type: 'integer', says: 'Votes for.' }],
     before: [{ says: 'Speaker elections have no count.' }],
-    covers: ['Sampled, and still growing.'],
+    facts: {
+      source: {
+        name: 'Where it came from',
+        stated: false,
+        short: 'Original source not named',
+        lines: [],
+      },
+      updated: { name: 'Last updated', stated: false, short: 'Last update not stated', lines: [] },
+      covers: {
+        name: 'What it covers',
+        stated: true,
+        lines: [{ title: 'Sampled, and still growing.' }],
+      },
+      leavesOut: { name: 'What it leaves out', stated: true, lines: [{ title: 'Voice votes' }] },
+      terms: { name: 'Terms of use', stated: false, lines: [] },
+      note: [],
+      makers: [],
+    },
     made: { origin: 'publisher' },
-    leavesOut: ['Voice votes'],
     noRows: 'The rows are not shared.',
     place: { catalog: 'senate', dataset: 'votes' },
     downloads: [{ url: 'https://x.test/v.parquet', says: 'Parquet file, 2 MB' }],
     citation: 'Senate office. Votes.',
-    citationIsOurs: true,
+    citationNote: 'Ours.',
   } as unknown as DatasetView;
   const ways = waysToUse(view, 'https://site.test/dataset');
   assert.deepEqual(

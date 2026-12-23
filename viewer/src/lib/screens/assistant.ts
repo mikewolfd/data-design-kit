@@ -1,4 +1,5 @@
 /** Words for someone's own AI assistant: the prompt a reader copies, and the plain text it can open. */
+import { factsText } from './facts';
 import { keyOf, placeOf, type Place } from './links';
 import type { CompactCatalog, Entry } from './compact';
 import type { DatasetView } from './dataset-view';
@@ -68,8 +69,7 @@ function described(view: DatasetView): string[] {
     rowMeaning(view),
     `Who made the values: ${made.says}.${made.also ? ` ${made.also}.` : ''}`,
     ...(before.length ? [`Before you count:\n${list(before)}`] : []),
-    ...(view.covers.length ? [`What it covers:\n${list(view.covers)}`] : []),
-    ...(view.leavesOut.length ? [`What it leaves out:\n${list(view.leavesOut)}`] : []),
+    ...factsText(view.facts),
     columns.length ? `Columns:\n${list(columns)}` : 'The publisher has not listed the columns.',
   ];
 }
@@ -387,7 +387,6 @@ export function datasetText(
   return [
     `${view.title}, published by ${view.publisher}`,
     `Page for people: ${view.link}`,
-    ...(view.updated ? [`${view.updated}.`] : []),
     ...(view.otherCopy
       ? ['The link was made for another copy of this catalog. This is the current copy.']
       : []),
@@ -408,7 +407,7 @@ export function datasetText(
       ? [`Files:\n${view.downloads.map((file) => `- ${file.url} (${file.says})`).join('\n')}`]
       : []),
     ...(links.length ? [`Connects to, in this catalog:\n${links.join('\n')}`] : []),
-    `Credit: ${view.citation}`,
+    `Credit: ${view.citation}\n${view.citationNote}`,
     `Every dataset in this catalog: ${textHref(origin, { catalog: view.place.catalog })}`,
   ].join('\n\n');
 }

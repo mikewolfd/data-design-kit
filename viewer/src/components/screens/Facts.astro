@@ -1,0 +1,16 @@
+---
+/* The same facts, in the same words, on every page about a dataset. A blank one says that it is blank. */
+import { listOf, type TableFacts } from '../../lib/screens/facts';
+interface Props { facts: TableFacts }
+const { facts } = Astro.props;
+const first = 4;
+---
+<dl class="facts table-facts">
+  {listOf(facts).map(({ name, stated, lines }) => <><dt>{name}</dt><dd class={stated ? undefined : 'quiet'}>
+    {[lines.slice(0, first), lines.slice(first)].filter((part) => part.length).map((part, at) => {
+      const items = <Fragment>{part.map((item) => <p class="read">{item.url ? <a href={item.url}>{item.title}</a> : item.title}{item.says && ` (${item.says})`}</p>)}</Fragment>;
+      return at ? <details class="more"><summary>{part.length} more</summary>{items}</details> : items;
+    })}
+  </dd></>)}
+  {facts.note.length > 0 && <><dt>The publisher’s own note</dt><dd>{facts.note.map((item) => <p class="read" style="white-space:pre-line">{item}</p>)}</dd></>}
+</dl>

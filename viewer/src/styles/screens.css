@@ -429,3 +429,20 @@ h4.lesser {
     white-space: nowrap;
   }
 }
+
+/* The facts every table is judged by. */
+.table-facts {
+  gap: 14px 32px;
+}
+.table-facts dd > p + p {
+  margin-top: 4px;
+}
+@media (max-width: 820px) {
+  .table-facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .table-facts dd {
+    margin-bottom: 14px;
+  }
+}
