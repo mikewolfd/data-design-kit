@@ -335,3 +335,27 @@ form.blank-pick {
 .sql-add .field input {
   font-size: var(--size-lead);
 }
+.codes {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 12px;
+}
+.codes > div {
+  display: grid;
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
+  gap: 2px 16px;
+}
+.codes dt {
+  min-width: 3rem;
+  overflow-wrap: anywhere;
+}
+.codes dt:only-child {
+  grid-column: 1 / -1;
+}
+.codes dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.codes.told > div {
+  grid-template-columns: minmax(0, 1fr);
+}

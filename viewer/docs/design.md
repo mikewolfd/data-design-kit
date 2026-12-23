@@ -24,6 +24,7 @@ The viewer has nine pages (front page, search, dataset, table, ask, follow, conn
 - **A question opens on an answer.** `/ask` lists the questions a publisher wrote. Where the catalog takes SQL, it adds three plain ones that work for any table. The SQL shown is the SQL that ran. SQL that arrives in a link waits until the reader runs it. A reader can add other tables from the same catalog to their SQL, and the ones the publisher says join come first. An answer from before a change says so. What a publisher wrote about a question sits below the answer.
 - **Looking up a value asks the whole table.** `/table` says when nothing matches, when the look did not finish and when the catalog can't look values up. Those three are never merged.
 - **Known gaps and blank cells stay apart.** `/sources` lists what the catalog records as missing, then how often each measured column is filled in. A column nobody measured says so. Only a gap that could change a decision also appears on `/dataset`.
+- **Codes come with their meanings.** Where the publisher lists what the values of a column stand for, `/dataset` shows the list with the column, and finding a column searches the meanings too. It says where the list comes from, whether it was compared with the data, and which values turned up without being in it.
 - **Values that tie have no winner,** and a count that stopped early says so.
 - **A trail of rows is the address.** `/follow` keeps each row by its stated key, or by up to four short values when no key is stated, and says when those match more than one row. It follows only connections that a catalog states.
 - **A comparison says what it did not compare.** `/changes` compares columns where both sides list them, and otherwise only what the publisher recorded. It never compares rows.
@@ -41,6 +42,8 @@ An older viewer lived at `/workbench`, `/datamap` and `/ontology` until December
 - Publisher row actions, plain-text reading fields and prepared value counts are still checked when a catalog loads, but no page draws them. MCP clients can follow links with `catalog_row_action`.
 - Nobody can open a captured source file from a page. `POST /api/evidence` still returns it.
 - The list of a publisher's datasets and tools that need updating after a change is not drawn. `GET /api/impact` still returns it.
+- The descriptions Congress gives of seven upstream tables, with their limits, are still read but not drawn. Those tables are not in the catalog.
+- Some recorded facts are not drawn: whether a column can be blank, its limits, its example values and its storage type; the model or method column of a derived dataset; the date a version was retrieved; service levels; and, on a link, how blank keys are treated, why a key may stay unmatched and what an outside target leaves out. `GET /api/catalogs/:id` returns them all.
 - The recorded processing checks and the exact comparison of an answer with its request had panels of their own. Neither is drawn now.
 
 ## System boundary

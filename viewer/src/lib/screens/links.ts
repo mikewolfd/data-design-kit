@@ -58,7 +58,9 @@ export function oldLinkTarget(query: URLSearchParams, path = '/'): string | unde
     ? 'connections'
     : get('recipe') || get('guide')
       ? 'ask'
-      : (newScreens[get('tab') || 'Overview'] ?? 'dataset');
+      : Object.hasOwn(newScreens, get('tab'))
+        ? newScreens[get('tab')]!
+        : 'dataset';
   if (screen !== 'find' && catalog && dataset && !(guide && screen === 'ask'))
     return screenHref(
       screen,
@@ -75,6 +77,7 @@ export function oldLinkTarget(query: URLSearchParams, path = '/'): string | unde
   if (map) return '/connections';
   if (screen === 'ask') {
     const ask = new URLSearchParams(catalog ? { catalog } : {});
+    if (catalog && get('recipe')) ask.set('q', get('recipe'));
     return `/ask${ask.size ? `?${ask}` : ''}${guide}`;
   }
   const find = new URLSearchParams();
