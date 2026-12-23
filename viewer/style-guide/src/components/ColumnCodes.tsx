@@ -80,7 +80,7 @@ export function ColumnCodes({
           ? 'The column’s definition allows no other value.'
           : list.compared
             ? `The publisher compared the list with the data on ${list.compared}. Other values can still turn up.`
-            : 'Nothing says the list was compared with the data, so other values can turn up.'}
+            : 'The publisher hasn’t said whether it checked this list against the data. Other values may appear.'}
         {list.from && (
           <>
             {' '}

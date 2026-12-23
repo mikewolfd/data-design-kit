@@ -48,7 +48,7 @@ Each thing has one parent and one home. Everything else links to that home.
 | I9 | The dataset page is the center. Every other page about a dataset must link back to it, and shows a link only to pages that dataset has. |
 | I10 | A dataset page must keep this order: what it is, one picture, cautions, what it covers and leaves out, connections, columns, how to use it. Cautions must come before the columns and the ways to use it. |
 | I11 | Plain words come first. Exact names, fingerprints and formats go one step deeper, never missing. |
-| I12 | The main menu holds only what a newcomer needs: find data, and connections. |
+| I12 | The main menu links only to what a newcomer needs: find data, and connections. The Explore with AI button sits beside those links, because it opens no page. |
 | I13 | **New.** Add a page only for a thing in the table above or a question the current pages cannot answer. Otherwise add a section. |
 
 | Page | The question it answers |
@@ -62,6 +62,7 @@ Each thing has one parent and one home. Everything else links to that home.
 | `/follow` | What does this one row lead to? |
 | `/changes` | How does this differ from an earlier one? |
 | `/sources` | Where did it come from, was it checked, and what is known to be missing? |
+| `/add-data` | How do I get my own data in here? |
 
 ## Addresses
 
@@ -81,7 +82,8 @@ There are several kinds of connection, and they promise different things. Name t
 | --- | --- | --- |
 | Row to row | These columns match, so rows can be joined | A relationship |
 | Shared thing | Both datasets identify the same kind of thing | A shared `concept` |
-| Built from | This dataset was made using that one | Product ports and recorded productions |
+| Built from | This dataset was made using that one | Recorded productions |
+| Its group's sources | A product offers this dataset and lists that one as an input. Nobody said it was used for this one | Product ports |
 | Editions | These are the same series at different times | The series declared by the publisher |
 | Across publishers | Rows match a dataset in another catalog | A relationship with an exact version pair, or a federation link |
 | Source | The data was taken from here | A source record |
@@ -113,6 +115,6 @@ Before adding one, write down its parent, its one home, its address, which conne
 
 ## How this is checked
 
-Browser tests in `viewer/tests/browser/screens.spec.ts` cover accessibility, page width and the empty and unfinished states on the nine public pages. `viewer/tests/browser/information-architecture.spec.ts` covers rules I8 to I10, I12, I14, I17, I19, I23, I24, I26 and I29 on example data. `viewer/tests/browser/information-architecture-proposed.spec.ts` covers the proposed rule I21, and `viewer/tests/unit/pages.test.ts` fails when a page is added without being listed, for I13. `ddk check` and `ddk catalog` test declared relationships, as the [data standard](data.md#connections) lists. The rest needs a person to review it.
+Browser tests in `viewer/tests/browser/screens.spec.ts` cover accessibility, page width and the empty and unfinished states on the ten public pages. `viewer/tests/browser/information-architecture.spec.ts` covers rules I8 to I10, I12, I14, I17, I19, I23, I24, I26 and I29 on example data. `viewer/tests/browser/information-architecture-proposed.spec.ts` covers the proposed rule I21, and `viewer/tests/unit/pages.test.ts` fails when a page is added without being listed, for I13. `ddk check` and `ddk catalog` test declared relationships, as the [data standard](data.md#connections) lists. The rest needs a person to review it.
 
 Nobody has yet watched a newcomer use these pages. Treat the page order and names as a well-reasoned guess until that happens.

@@ -17,7 +17,7 @@ const oneStep = [...near.values()].filter((steps) => steps === 1).length;
   <VotesNav here="Connections" />
   <section class="wrap" style="padding-top:clamp(24px,3vw,40px)">
     <h1 class="long" style="max-width:24ch;font-size:var(--size-title)">Votes lead to bills, members and committees</h1>
-    <p class="lead" style="margin:16px 0 clamp(28px,4vw,56px);max-width:52ch">{oneStep} datasets join straight to House and Senate roll-call votes. {near.size} can be reached by following the links onward.</p>
+    <p class="lead" style="margin:16px 0 clamp(28px,4vw,56px);max-width:52ch">{oneStep} datasets connect directly to House and Senate roll-call votes. {near.size - oneStep} more connect through other datasets.</p>
     <Web id={id} />
   </section>
   <section class="wrap section">
@@ -27,6 +27,6 @@ const oneStep = [...near.values()].filter((steps) => steps === 1).length;
   <section class="wrap section last" id="both">
     <div class="head"><h2>Find data that has both</h2><p class="quiet">The numbers show how many datasets would be left</p></div>
     <Both client:visible things={sharedThings().slice(0, 14)} names={names} joins={slim} links={links} start={['bill', 'member of Congress']} />
-    <p class="read" style="margin-top:16px">{datasets.length - new Set(joins.flatMap((join) => [join.from, join.to])).size} of the {datasets.length} datasets have no stated links. That means nobody has written one down, not that none exists.</p>
+    <p class="read" style="margin-top:16px">{datasets.length - new Set(joins.flatMap((join) => [join.from, join.to])).size} of the {datasets.length} datasets have no listed links. There may be links the publishers haven’t listed.</p>
   </section>
 </Page>

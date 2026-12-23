@@ -2,7 +2,7 @@
 
 The viewer helps a reader decide whether an exact dataset is useful for a task, inspect its records when a supported reader exists, and carry its identity and limitations into the next step. These are task hypotheses, not findings from user research. Acceptance uses independent fixtures and task-based browser checks; research with actual users remains future work.
 
-The viewer has nine pages (front page, search, dataset, table, ask, follow, connections, changes, sources). They follow the [style guide](style-guide.md): one focus and one main action each, plain words first, and exact names one step deeper. Together they cover the tasks below. Motion is limited to short focus/hover feedback and progress indication; reduced-motion preferences remove it.
+The viewer has nine pages for reading data (front page, search, dataset, table, ask, follow, connections, changes, sources) and one for people who have data to add (`/add-data`). They follow the [style guide](style-guide.md): one focus and one main action each, plain words first, and exact names one step deeper. Together they cover the tasks below. Motion is limited to short focus/hover feedback and progress indication; reduced-motion preferences remove it.
 
 | Reader task | Working surface | Evidence retained |
 | --- | --- | --- |
@@ -13,6 +13,7 @@ The viewer has nine pages (front page, search, dataset, table, ask, follow, conn
 | Assess suitability | `/sources`, and cautions on `/dataset` | Required check outcomes, evidence level, version/rule/evaluator, unknown and not_run |
 | Understand a change | `/changes` | Exact base/candidate, metadata, requalification and computation distinguished |
 | Inspect work and selection | `/sources` | Owner operation references, input coverage, observed outcome and publisher selections |
+| Add my own data | `/add-data`, from the foot of the front page | Nothing is collected here. The request is a public GitHub issue |
 | Share or export | The address of any page, and downloads on `/table`, `/ask` and `/dataset` | Catalog digest, version/representation, query/filter context, explicit sample scope |
 
 ## What the pages promise
@@ -29,6 +30,7 @@ The viewer has nine pages (front page, search, dataset, table, ask, follow, conn
 - **Looking up a value asks the whole table.** `/table` says when nothing matches, when the look did not finish and when the catalog can't look values up. Those three are never merged.
 - **Known gaps and blank cells stay apart.** `/sources` lists what the catalog records as missing, then how often each measured column is filled in. A column nobody measured says so. Only a gap that could change a decision also appears on `/dataset`.
 - **Codes come with their meanings.** Where the publisher lists what the values of a column stand for, `/dataset` shows the list with the column, and finding a column searches the meanings too. It says where the list comes from, whether it was compared with the data, and which values turned up without being in it.
+- **Any AI assistant can be brought along.** "Explore with AI" is in the menu of every page. One press copies a prompt about the dataset on screen, or about the whole site elsewhere, and shows what was copied. It names no assistant. One with an MCP connection uses `/api/mcp`; one that can only open links reads `/api/ai`, the same facts as plain text with links to follow; one that can do neither is told to say so and use the description in the prompt. The site sends nothing to an assistant itself.
 - **Values that tie have no winner,** and a count that stopped early says so.
 - **A trail of rows is the address.** `/follow` keeps each row by its stated key, or by up to four short values when no key is stated, and says when those match more than one row. It follows only connections that a catalog states.
 - **A comparison says what it did not compare.** `/changes` compares columns where both sides list them, and otherwise only what the publisher recorded. It never compares rows.

@@ -116,16 +116,16 @@ export function SqlTables({
                   <button
                     type="button"
                     className="link"
-                    aria-label={`Take out ${table.title}`}
+                    aria-label={`Remove ${table.title}`}
                     onClick={() => onDrop(table.name)}
                   >
-                    Take out
+                    Remove
                   </button>
                 )}
               </div>
               {line && !sql.includes(line) && (
                 <p className="sql-join">
-                  <span className="quiet">The publisher says they join this way</span>
+                  <span className="quiet">The publisher says to match them like this</span>
                   <code>{line}</code>
                   <Copy text={line} label="Copy" />
                 </p>
@@ -149,8 +149,7 @@ export function SqlTables({
       </ul>
       {added.length > 0 && all.size > 1 && (
         <p className="read">
-          The catalog doesn’t list these tables under the same release, so their rows may not line
-          up.
+          These tables may come from different versions, so their rows may not match.
         </p>
       )}
       {!open ? (

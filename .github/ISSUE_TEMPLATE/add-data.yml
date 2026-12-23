@@ -1,0 +1,53 @@
+name: Add your data
+description: Ask for your data to be included. Your files stay where they are.
+title: "Add data: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Anyone can read this request, so leave out passwords, private links and personal details. Not sure about an answer? Write "not sure" and send it anyway.
+  - type: input
+    id: publisher
+    attributes:
+      label: Who publishes the data?
+      description: The name people should see beside it.
+      placeholder: City of Example, Permits Office
+    validations:
+      required: true
+  - type: input
+    id: address
+    attributes:
+      label: Where is it?
+      description: If you followed the quickstart, give the address of your current.json. Otherwise, give the address of the file or the page it's on.
+      placeholder: https://data.example.org/ddk/current.json
+    validations:
+      required: true
+  - type: textarea
+    id: about
+    attributes:
+      label: What is it, and what is one row?
+      description: Say what it covers and what it leaves out. If you wrote a description file but haven't put it online, paste it here.
+      placeholder: Building permits the city issued since 2019. One row is one permit. Applications that were turned down are not included.
+    validations:
+      required: true
+  - type: textarea
+    id: links
+    attributes:
+      label: What could it connect to?
+      description: Name any columns that hold a shared ID, such as a bill number, an agency code or a county code.
+    validations:
+      required: false
+  - type: input
+    id: terms
+    attributes:
+      label: How may people reuse it?
+      description: A licence, a link to your terms, or "not stated".
+    validations:
+      required: false
+  - type: checkboxes
+    id: public
+    attributes:
+      label: Before you send this
+      options:
+        - label: This data is already public, or I have permission to make it public.
+          required: true

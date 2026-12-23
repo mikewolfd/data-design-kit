@@ -10,7 +10,10 @@ test('a theme needs no catalog, and each part can be set by itself', () => {
   const defaults = parseViewerTheme();
   assert.deepEqual([defaults.brand.name, defaults.brand.mark], ['DDK Data Warehouse', 'ddk']);
   const custom = parseViewerTheme({ brand: { name: 'River records', mark: 'rr' } });
-  assert.deepEqual([custom.brand.tagline, custom.palette], ['Data Design Kit', defaults.palette]);
+  assert.deepEqual(
+    [custom.brand.tagline, custom.palette],
+    [defaults.brand.tagline, defaults.palette],
+  );
   assert.deepEqual([hasLogo(defaults), hasLogo(custom)], [true, false]);
   custom.brand.mark = 'changed';
   assert.equal(parseViewerTheme().brand.mark, 'ddk');

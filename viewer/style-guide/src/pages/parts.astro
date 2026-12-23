@@ -1,4 +1,5 @@
 ---
+import ExploreAi from '../components/ExploreAi.astro';
 import Page from '../layouts/Page.astro';
 import { ColumnCodes } from '../components/ColumnCodes';
 import { ColumnFinder } from '../components/ColumnFinder';
@@ -97,7 +98,7 @@ const toc = [['row', 'One row'], ['codes', 'Values that need explaining'], ['ins
     <div class="head"><h2>Choosing a version or a file</h2><p class="quiet">Made-up choices</p></div>
     <form class="version-line" action="parts.html#choosing">
       <p>You are looking at <span class="keep"><span class="blank-pick"><select name="version" aria-label="Version"><option>June 2026</option><option>December 2026, the newest</option><option>December 2025, no longer opens</option></select></span>,</span> and the file <span class="blank-pick"><select name="file" aria-label="File"><option>Votes</option><option>Column guide</option></select></span></p>
-      <p class="actions"><button type="submit" class="link strong">Show this one</button></p>
+      <p class="actions"><button type="submit" class="link strong">Show this version and file</button></p>
     </form>
     <div class="version-old"><p><b>A newer version came out in December 2026.</b> This page, its rows and its links all stay on June 2026 until you change it.</p><p class="actions"><a class="link strong" href="#choosing">See the newest</a><a class="link" href="changes.html">What changed since</a></p></div>
     <div class="two" style="margin-top:32px">
@@ -110,7 +111,7 @@ const toc = [['row', 'One row'], ['codes', 'Values that need explaining'], ['ins
     <div class="head"><h2>Check results</h2><p class="quiet">Made-up checks</p></div>
     <ul class="verdicts" style="border-top:var(--line-begin)">
       <li><svg class="verdict-bad" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 3 2.5 20.5h19zM12 9.5v5M12 17v1.6"></path></svg><div><b class="lost">Failed.</b> Counts the publisher promised match the file<p class="quiet">Expected 120 rows, found 118</p></div></li>
-      <li><div class="end-line end-part" aria-hidden="true"></div><div><b>Result not known.</b> The file is the one the publisher accepted<p class="quiet">No record of an accepted file exists</p></div></li>
+      <li><div class="end-line end-part" aria-hidden="true"></div><div><b>Result not known.</b> The file matches the one the publisher approved<p class="quiet">No record of an approved file exists</p></div></li>
       <li><div class="end-line end-cant" aria-hidden="true"></div><div><b>Not run.</b> Every link leads to a real record<p class="quiet">No outside service was contacted</p></div></li>
       <li><div class="end-line end-found" aria-hidden="true"></div><div><b>Passed.</b> No two rows are complete copies of each other</div></li>
     </ul>
@@ -131,6 +132,15 @@ const toc = [['row', 'One row'], ['codes', 'Values that need explaining'], ['ins
       <div><h3 class="begin">14 filings at the FCC</h3><ul class="rules"><li><b>Comment, March 3, 2026</b><br /><span class="quiet">Example Broadband Association</span></li><li><b>Reply, March 18, 2026</b><br /><span class="quiet">Name not stated</span></li></ul><p class="quiet">Showing 2 of 14</p></div>
       <ul class="rules begin"><li>Name the site in the heading, because a link leaves DDK</li><li>Ask for it only once someone opens the row it belongs to</li><li>If that site is slow or silent, the rest of the row stays readable</li></ul>
     </div>
+  </section>
+
+  <section class="wrap section" id="explore-ai">
+    <div class="head"><h2>Explore with AI</h2><p class="quiet">The address is made up</p></div>
+    <div class="two">
+      <div><button type="button" class="link strong" data-explore-ai>Explore with AI</button></div>
+      <ul class="rules begin"><li>It sits in the menu on every page. On a dataset’s pages it is about that dataset, elsewhere about the whole site</li><li>One press copies the prompt, then shows what was copied. If the browser refuses, the text is selected to copy by hand</li><li>Name no assistant. The prompt says what to do with a connection, with web pages only, and with neither</li><li>The prompt includes the publisher’s warnings and asks the assistant to say what it could not open</li></ul>
+    </div>
+    <ExploreAi about="Watershed observations" connect="https://data.example/api/mcp" text={`Help me explore one public dataset: Watershed observations.\n\nIf you can open web pages, open https://data.example/api/ai?catalog=watershed&dataset=observations. If you can’t, tell me that first.\n\nMy question: `} />
   </section>
 
   <section class="wrap section last" id="controls">

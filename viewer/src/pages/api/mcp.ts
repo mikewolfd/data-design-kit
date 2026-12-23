@@ -1472,8 +1472,11 @@ export async function handleMcpRequest(
   }
 }
 
-export const GET: APIRoute = ({ locals }) =>
+export const GET: APIRoute = ({ request, locals }) =>
   withApi(async () => {
+    /* A client that asks to listen for events is told there are none, as the MCP transport requires. */
+    if (request?.headers.get('accept')?.includes('text/event-stream'))
+      return new Response(null, { status: 405, headers: { allow: 'POST' } });
     const searchConfigured = await resolveSearchConfigured(locals);
     const activeTools = searchConfigured ? [...MCP_TOOLS, ...MCP_SEARCH_TOOLS] : MCP_TOOLS;
     return json({
@@ -1490,13 +1493,15 @@ export const GET: APIRoute = ({ locals }) =>
 export const POST: APIRoute = ({ request, locals }) =>
   withApi(async () => {
     const container = await resolveRequestContainer(locals);
-    return json(
-      await handleMcpRequest(await body(request), {
-        access: container.catalogService as unknown as McpDeps['access'],
-        store: container.catalogService,
-        searchEngine: container.searchEngine,
-        signal: request.signal,
-        requestUrl: request.url,
-      }),
-    );
+    const message: unknown = await body(request);
+    const reply = await handleMcpRequest(message, {
+      access: container.catalogService as unknown as McpDeps['access'],
+      store: container.catalogService,
+      searchEngine: container.searchEngine,
+      signal: request.signal,
+      requestUrl: request.url,
+    });
+    /* A notification has no id and gets no answer, only word that it arrived. */
+    const heard = !reply.error && message !== null && typeof message === 'object' && !Object.hasOwn(message, 'id');
+    return heard ? new Response(null, { status: 202 }) : json(reply);
   });

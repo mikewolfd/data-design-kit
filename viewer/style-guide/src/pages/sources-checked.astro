@@ -15,8 +15,8 @@ const plain: [string, string][] = [
   ['rejects duplicate', 'No two rows are complete copies of each other'],
   ['Arrow schema', 'Every column has the type the publisher says it has'],
   ['nonnull', 'The columns that identify a row are never blank'],
-  ['prepare definition', 'The file was made with the stated recipe'],
-  ['whole-candidate', 'The file is the one the publisher accepted'],
+  ['prepare definition', 'The file was built the way the publisher described'],
+  ['whole-candidate', 'The file matches the one the publisher approved'],
   ['Authored row obligation', 'Counts the publisher promised match the file'],
 ];
 const say = (scope: string) => plain.find(([start]) => scope.includes(start))?.[1] ?? scope;

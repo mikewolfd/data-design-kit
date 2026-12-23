@@ -31,6 +31,7 @@ import argparse
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
+import gc
 from hashlib import file_digest, sha256
 import http.server
 import json
@@ -726,6 +727,10 @@ def benchmark_serving_workloads(
     warm_timings: list[float] = []
     cold_phase = PhaseBreakdown()
     warm_phase = PhaseBreakdown()
+
+    # A full garbage collection takes longer the more unrelated tests are loaded, and can outlast the warm limit.
+    # Do it now, so it is unlikely to land inside a timed call.
+    gc.collect()
 
     # Measure cold lookup (empty cache / fresh call)
     t0 = time.perf_counter_ns()

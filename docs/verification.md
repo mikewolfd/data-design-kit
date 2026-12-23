@@ -2,6 +2,41 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 23, 2026 wording fixes
+
+Applies the content audit's findings to the viewer and the style guide. Node 22 and Chromium on Linux, with the bundled catalogs.
+
+- **Behavior:** check results keep "not run" apart from "result not known". The dataset page names which date it shows. Copied code and AI text include the coverage note. A new citation credits the publishers the catalog names.
+- **Tests:** a new test covers how check results are worded. Another fails when a retired phrase returns to a page or a style guide sample.
+- **Not covered:** live catalogs, phones, a screen reader, and real readers.
+
+## December 23, 2026 page review fixes
+
+Fixes faults found by opening every tab of all 560 live datasets. Node and Chrome on macOS, without a DocSpec program.
+
+| Check | Result |
+| --- | --- |
+| `astro check` | 0 errors |
+| Viewer unit tests | 548 passed, 77 failed. The same number failed before this change on this computer |
+| `tests/browser/screens.spec.ts` | 60 passed |
+| Both information architecture browser specs | 13 passed, before the last wording and test edits |
+| Live catalogs, local build | Find and Connections both say 29 for Congressional bills. Home and Ask both say 22 questions. Both precinct Changes pages run from 2024 to 2026 |
+| Cloudflare build | `not_run` |
+
+## December 23, 2026 Explore with AI
+
+Adds the "Explore with AI" button, the plain-text pages at `GET /api/ai`, and two MCP transport fixes: a notification now gets 202, and a request to listen for events gets 405. Node 22 and Chromium on Linux.
+
+| Check | Result |
+| --- | --- |
+| `tests/unit/assistant.test.ts` | 7 passed |
+| `screens.spec.ts` and `information-architecture*.spec.ts`, with the hard cases on | 73 passed, 1 failed because its text now appears twice on the page. Passed after the test asked for the exact line |
+| `npm run guide:test` | 62 passed |
+| The official MCP TypeScript client against `/api/mcp` | Connected, listed tools, browsed and read rows |
+| Each copied prompt given to a fresh Claude Haiku model that could only open addresses | 2 of 2 usable. One found and showed the right rows. The other found the right datasets and said that their rows do not open here |
+| Unit tests that need Python with pyarrow, or DocSpec | `not_run` here; continuous integration runs them |
+| ChatGPT, Gemini, Copilot or claude.ai, and the published site | `not_run` |
+
 ## December 23, 2026 content inventory
 
 `viewer/scripts/content-inventory.ts` lists the text of the nine pages from their source. Node 22 and Chromium on Linux.

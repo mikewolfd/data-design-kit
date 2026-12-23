@@ -102,14 +102,14 @@ export const groups: { screen: string; href: string; states: State[] }[] = [
         where: 'Everyone answered',
         ending: 'none',
         says: 'No dataset matches “bridge inspection bills”',
-        more: 'We read the title, row meaning and column names of all 246 datasets.',
+        more: 'We checked the title, row description and column names of all 246 datasets.',
         offers: 'Use fewer words',
       },
       {
         where: 'Someone is silent',
         ending: 'part',
         says: '12 datasets so far',
-        more: 'Spicy Regs did not answer, so its datasets went unread.',
+        more: 'Spicy Regs did not answer, so its datasets weren’t checked.',
         offers: 'Try Spicy Regs again',
       },
       {
@@ -383,7 +383,7 @@ export const groups: { screen: string; href: string; states: State[] }[] = [
       {
         where: 'No questions',
         ending: 'none',
-        says: 'Nobody has written a question for this data yet',
+        says: 'This publisher has no questions for this dataset yet',
         offers: 'Browse the rows',
       },
     ],
@@ -438,7 +438,7 @@ export const groups: { screen: string; href: string; states: State[] }[] = [
         where: 'No links',
         ending: 'none',
         says: 'No publisher here has linked this data to any other',
-        more: 'Nobody has written a link down. That doesn’t mean none exists.',
+        more: 'There may be links the publishers haven’t listed.',
       },
       {
         where: 'No way across',
@@ -449,7 +449,7 @@ export const groups: { screen: string; href: string; states: State[] }[] = [
         where: 'Someone is silent',
         ending: 'part',
         says: 'Congressional Tech did not answer, so some links may be missing',
-        offers: 'Look again',
+        offers: 'Try again',
       },
     ],
   },
@@ -457,7 +457,11 @@ export const groups: { screen: string; href: string; states: State[] }[] = [
     screen: 'Changes',
     href: 'changes.html',
     states: [
-      { where: 'Same layout', ending: 'none', says: 'The columns are the same' },
+      {
+        where: 'Same columns',
+        ending: 'none',
+        says: 'The columns are the same, but rows may differ',
+      },
       {
         where: 'Nothing to compare',
         ending: 'cant',

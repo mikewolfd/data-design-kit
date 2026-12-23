@@ -75,6 +75,14 @@ test('a day that does not exist is shown as it was written', () => {
   for (const day of ['2026-02-30', '2025-02-29', '2026-04-31T10:00:00'])
     assert.equal(shownText(day), day);
   assert.equal(shownText('2024-02-29'), 'Feb 29, 2024');
+  assert.equal(shownText('2026-12-23T02:06:16Z'), 'Dec 23, 2026, 02:06:16 UTC');
+  assert.equal(shownText('2026-12-20T11:26:09.522260+00:00'), 'Dec 20, 2026, 11:26:09 UTC');
+  assert.equal(shownText('2008-03-13T04:00:00Z'), 'Mar 13, 2008, 04:00 UTC');
+  assert.equal(shownText('2008-03-13T00:00:00Z'), 'Mar 13, 2008');
+  assert.equal(shownText('2008-03-13T04:00:00'), 'Mar 13, 2008, 04:00');
+  /* Another time zone, an hour that does not exist and a day that does not exist stay as written. */
+  for (const odd of ['2008-03-13T04:00:00-05:00', '2008-03-13T25:00:00Z', '2023-02-29T04:00:00Z'])
+    assert.equal(shownText(odd), odd);
 });
 
 test('blank lists and text nobody can see are named, each in its own words', () => {

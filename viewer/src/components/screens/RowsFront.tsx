@@ -5,6 +5,8 @@ import { request } from '../../lib/client';
 import { count } from '../../lib/screens/names';
 import { isTooLarge, largeWords, readFront, type Label } from '../../lib/screens/read';
 import type { Front } from '../../lib/screens/rows';
+import type { WholeFile } from '../../lib/screens/use';
+import { FullFile } from './FullFile';
 import { RowsChart, lookedAt } from './RowsChart';
 import { RowsTable } from './RowsTable';
 
@@ -15,6 +17,8 @@ type Props = {
   front?: Front | undefined;
   tableHref: string;
   rows?: string | undefined;
+  /** Where all of the data can be had, for rows too large to open here. */
+  file?: WholeFile | undefined;
   /** On the front page: the picture alone, with the dataset it came from. */
   from?: { title: string; href: string };
   tall?: string;
@@ -29,6 +33,7 @@ export function RowsFront({
   front: given,
   tableHref,
   rows,
+  file,
   from,
   tall,
 }: Props) {
@@ -73,8 +78,7 @@ export function RowsFront({
       <div className="waiting">
         {failed === 'large' ? (
           <p role="alert">
-            <b>These rows are too large to show here.</b> The data itself is fine. The original file
-            has all of it.
+            <b>These rows are too large to show on this page.</b> <FullFile file={file} />
           </p>
         ) : failed ? (
           <div role="alert">

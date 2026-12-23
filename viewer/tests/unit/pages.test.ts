@@ -14,6 +14,7 @@ const PAGES = resolve(dirname(fileURLToPath(import.meta.url)), '../../src/pages'
 /** Each page and the question that only it answers. */
 const QUESTIONS: Record<string, string> = {
   'index.astro': 'What is here, and where do I start?',
+  'add-data.astro': 'How do I get my own data in here?',
   'find.astro': 'Which dataset has what I need?',
   'dataset.astro': 'What is this, and can I use it?',
   'table.astro': 'What do the rows say?',
@@ -21,6 +22,7 @@ const QUESTIONS: Record<string, string> = {
   'follow.astro': 'What does this one row lead to?',
   'changes.astro': 'What changed, and will my work still run?',
   'connections.astro': 'What does this join to, and how sure is that?',
+  '404.astro': 'Why is nothing at this address, and where can I look instead?',
   'sources.astro': 'Where did it come from, and was it checked?',
 };
 

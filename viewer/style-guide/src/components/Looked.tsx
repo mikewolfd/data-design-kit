@@ -7,13 +7,13 @@ export function Looked({ looks }: { looks: Look[] }) {
   const total = looks.reduce((sum, look) => sum + (look.datasets ?? 0), 0);
   return (
     <>
-    {!failed && <p className={`looked-all phone${looking ? ' stop' : ''}`}>{looking ? 'Looking' : 'Looked'} through all {total} datasets</p>}
+    {!failed && <p className={`looked-all phone${looking ? ' stop' : ''}`}>{looking ? 'Checking' : 'Checked'} the titles, descriptions and columns of {total} datasets</p>}
     <ul className={failed ? 'looked' : 'looked wide'} aria-label="Where we looked">
       {looks.map((look) => (
         <li key={look.publisher} className={look.state === 'done' ? undefined : 'stop'}>
           <b>{look.publisher}</b>
           <span className="quiet small">
-            {look.state === 'done' ? `Looked through all ${look.datasets}` : look.state === 'looking' ? 'Still looking' : 'Did not answer'}
+            {look.state === 'done' ? `Checked all ${look.datasets} descriptions` : look.state === 'looking' ? 'Still looking' : 'Did not answer'}
           </span>
         </li>
       ))}

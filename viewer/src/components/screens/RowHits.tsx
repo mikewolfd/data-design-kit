@@ -266,7 +266,7 @@ export function RowHits({ shelves, inside, query, titles, unread, onLook }: Prop
               className="link strong"
               onClick={() => late.forEach(({ id }) => onLook(id))}
             >
-              Search again
+              Try again
             </button>
           </p>
         )}

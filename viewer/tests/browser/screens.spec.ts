@@ -18,7 +18,9 @@ const pages = [
     'a followed row',
     `/follow?${observations}&row=${encodeURIComponent('{"station_code":"ALDER"}')}`,
   ],
+  ['add your data', '/add-data'],
   ['not here', '/dataset?catalog=watershed&dataset=nothing'],
+  ['no such page', '/nowhere'],
 ] as const;
 const rules = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 
@@ -103,8 +105,12 @@ test('the chart, its words and the rows under it follow one choice', async ({ pa
   await page.keyboard.press('ArrowRight');
   await expect(chart).not.toHaveAttribute('aria-valuetext', before!);
   await expect(page.locator('tr[aria-current]')).toHaveCount(1);
-  await expect(page.getByText('Example data. These rows are made up')).toBeVisible();
-  await page.getByRole('link', { name: 'Browse the rows' }).click();
+  await expect(
+    page.getByText('Example data. These rows are made up to show how the site works.', {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await page.locator('.front-side').getByRole('link', { name: 'Browse the rows' }).click();
   await expect(page).toHaveURL(/\/table\?/);
 });
 
@@ -455,6 +461,11 @@ test('old links open the screen that took their place, and lost versions are sai
   await page.goto(`/dataset?${observations}&snapshot=older`);
   await expect(page.getByText('The catalog has changed since this link was made.')).toBeVisible();
   expect((await page.goto('/dataset?catalog=nowhere&dataset=x'))!.status()).toBe(404);
+  expect((await page.goto('/nowhere'))!.status()).toBe(404);
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(
+    'There is no page at this address',
+  );
+  await expect(page.getByRole('searchbox')).toBeVisible();
 });
 
 test('pages open light even on a dark device, and a reader’s choice holds on every screen', async ({
@@ -483,6 +494,9 @@ test('every page names the product and who makes it', async ({ page }) => {
   await expect(
     page.getByRole('banner').getByRole('link', { name: 'DDK Data Warehouse' }),
   ).toBeVisible();
+  await expect(page.getByRole('banner')).toContainText(
+    'Explore data that stays with its publishers',
+  );
   await expect(page.getByRole('contentinfo')).toContainText('DDK Data Warehouse by');
   const maker = page.getByRole('contentinfo').getByRole('link', { name: 'TealWolf Consulting' });
   await expect(maker).toHaveAttribute('href', 'https://tealwolf.consulting');
@@ -493,7 +507,9 @@ test('every page names the product and who makes it', async ({ page }) => {
 
 test('unchecked is never called passed', async ({ page }) => {
   await page.goto(`/sources?${observations}`);
-  await expect(page.locator('#checks')).toContainText('Its one check has no clear result');
+  await expect(page.locator('#checks')).toContainText(
+    'One check is listed, but its result isn’t known',
+  );
   await expect(page.locator('#checks')).toContainText('Result not known');
 });
 
@@ -686,6 +702,57 @@ test('rows that mention the words are kept apart, and a failed look inside is sa
   await expect(page.locator('.pane')).toHaveCount(1);
 });
 
+test('a model is marked in the results, and records of collecting wait below them', async ({
+  page,
+}) => {
+  const entry = (name: string, more: object) => ({
+    id: `watershed/${name}`,
+    publisher: 'Watershed observatory',
+    title: name,
+    row: 'One row is one river reading.',
+    columns: ['day'],
+    joins: 0,
+    rows: false,
+    kept: false,
+    leads: false,
+    ...more,
+  });
+  const entries = [
+    entry('Daily readings', { origin: 'publisher', role: 'source_record' }),
+    entry('Reading estimates', { origin: 'model', role: 'derived' }),
+    entry('Download log', { origin: 'rule', role: 'evidence' }),
+  ];
+  await page.route('**/api/catalogs/*/entries', (route) =>
+    route.fulfill({
+      json: {
+        publisher: 'Any',
+        searchable: false,
+        entries: route.request().url().includes('/watershed/') ? entries : [],
+      },
+    }),
+  );
+  await page.goto('/find?q=river');
+  await expect(h1(page)).toHaveText('3 datasets for “river”');
+  await expect(page.locator('.made-warn')).toHaveCount(1);
+  await expect(page.locator('.made-warn')).toContainText('come from a computer model');
+  await expect(page.getByRole('link', { name: 'Download log' })).toBeHidden();
+  await page.getByText('1 of the 3 shows how other data was collected or matched').click();
+  await expect(page.getByRole('link', { name: 'Download log' })).toBeVisible();
+  /* Asked for by name, it is a result like any other. */
+  await page.goto('/find?q=download+log');
+  await expect(page.getByRole('link', { name: 'Download log' })).toBeVisible();
+});
+
+test('sources a whole group shares are never said to have built one dataset', async ({ page }) => {
+  await page.goto('/sources?catalog=hard-cases&dataset=core-eia860-scd-generators');
+  await expect(
+    page.getByRole('heading', { name: 'What its group lists as sources' }),
+  ).toBeVisible();
+  await expect(page.getByText('Used to build this dataset')).toHaveCount(0);
+  await page.goto('/dataset?catalog=hard-cases&dataset=core-eia860-scd-generators');
+  await expect(page.locator('.map path.loose')).toHaveCount(2);
+});
+
 test('each catalog’s rows are searched once, however late the other catalogs open', async ({
   page,
 }) => {
@@ -724,7 +791,7 @@ test('each catalog’s rows are searched once, however late the other catalogs o
 
 test('versions that list the same columns are not said to be the same', async ({ page }) => {
   await page.goto(`/changes?${observations}`);
-  await expect(page.getByText('Whether any rows changed')).toBeVisible();
+  await expect(page.getByText('Which rows changed')).toBeVisible();
   await expect(page.getByText('Whether the columns changed')).toBeVisible();
 });
 
@@ -734,6 +801,53 @@ test('the text for an AI assistant names every column and can be copied', async 
   const use = page.locator('#use');
   await use.getByRole('button', { name: 'AI assistant' }).click();
   await expect(use).toContainText('concentration');
+});
+
+test('Explore with AI copies a prompt about what is on screen', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const copied = () => page.evaluate(() => navigator.clipboard.readText());
+  const press = () =>
+    page
+      .getByRole('navigation', { name: 'Main' })
+      .getByRole('button', { name: 'Explore with AI' })
+      .click();
+  const box = page.getByRole('dialog', { name: 'Explore with AI' });
+
+  await page.goto('/');
+  await press();
+  await expect(box.getByRole('status').first()).toHaveText('Copied');
+  const site = await copied();
+  const { origin } = new URL(page.url());
+  expect(site).toContain(`${origin}/api/ai`);
+  expect(site).toContain(`${origin}/api/mcp`);
+
+  await page.goto(`/table?${observations}`);
+  await press();
+  await expect(box.getByRole('status').first()).toHaveText('Copied');
+  const text = await copied();
+  expect(text).toContain('Watershed observations');
+  expect(text).toContain('- concentration (number)');
+  /* The address in the prompt has to open, and lead to the rows. */
+  const address = /open (\S+dataset=observations)\./.exec(text)?.[1];
+  const answer = await page.request.get(address!);
+  expect(answer.headers()['content-type']).toContain('text/plain');
+  expect(await answer.text()).toContain('9007199254740993,ALDER,0.200000000000000001');
+
+  const { violations } = await new AxeBuilder({ page }).withTags(rules).analyze();
+  expect(violations.map((item) => item.id)).toEqual([]);
+  await page.keyboard.press('Escape');
+  await expect(box).toBeHidden();
+});
+
+test('Explore with AI says so when the browser refuses to copy', async ({ page }) => {
+  await page.addInitScript(() => {
+    navigator.clipboard.writeText = () => Promise.reject(new Error('refused'));
+  });
+  await page.goto('/');
+  await page.getByRole('main').getByRole('button', { name: 'Explore with AI' }).click();
+  const box = page.getByRole('dialog', { name: 'Explore with AI' });
+  await expect(box.getByRole('status').first()).toContainText('blocked copying');
+  expect(await page.evaluate(() => String(getSelection()))).toContain('My question:');
 });
 
 test('bars on a phone are as long as their numbers say', async ({ page }) => {
@@ -948,12 +1062,12 @@ test('a table taken out stays out, and one from another release says so', async 
   await page.getByRole('button', { name: /^Add .*station/i }).click();
   await page.getByRole('button', { name: 'Add a table' }).click();
   await page.getByRole('button', { name: 'Add River gauges' }).click();
-  await page.getByRole('button', { name: /^Take out .*station/i }).click();
-  await expect(page.getByText('under the same release')).toHaveCount(0);
+  await page.getByRole('button', { name: /^Remove .*station/i }).click();
+  await expect(page.getByText('may come from different versions')).toHaveCount(0);
   open();
-  await expect(page.getByRole('button', { name: 'Take out River gauges' })).toBeVisible();
-  await expect(page.getByRole('button', { name: /^Take out/ })).toHaveCount(1);
-  await expect(page.getByText('under the same release')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Remove River gauges' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Remove/ })).toHaveCount(1);
+  await expect(page.getByText('may come from different versions')).toBeVisible();
 });
 
 test('a reader’s SQL can use another table, and an old answer says it is old', async ({ page }) => {
@@ -986,7 +1100,7 @@ test('a reader’s SQL can use another table, and an old answer says it is old',
   await expect(page.getByRole('searchbox', { name: 'Find a table in this catalog' })).toHaveCount(
     0,
   );
-  await expect(page.getByText('under the same release')).toHaveCount(0);
+  await expect(page.getByText('may come from different versions')).toHaveCount(0);
   await expect(answer).not.toContainText('You have changed the SQL');
   await page.getByRole('textbox', { name: 'Your SQL' }).fill('SELECT name FROM stations');
   await expect(answer).toContainText('You have changed the SQL since this answer');
@@ -998,7 +1112,7 @@ test('a reader’s SQL can use another table, and an old answer says it is old',
   await expect(page).toHaveURL(/table=stations/);
   await page.reload();
   await expect(answer).toContainText('This link came with its own SQL');
-  await expect(page.getByRole('button', { name: /^Take out/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Remove/ })).toBeVisible();
   expect(asked).toHaveLength(1);
 });
 

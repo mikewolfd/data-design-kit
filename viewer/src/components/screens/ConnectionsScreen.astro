@@ -1,5 +1,6 @@
 ---
 import Screen from '../../layouts/Screen.astro';
+import { datasetPrompt } from '../../lib/screens/assistant';
 import { reach } from '../../../style-guide/src/data/graph';
 import { datasetHref } from '../../lib/screens/links';
 import { count } from '../../lib/screens/names';
@@ -19,6 +20,7 @@ const here = atlas.entries.get(id);
 const near = here ? reach(atlas.joins, id) : new Map<string, number>();
 const oneStep = [...near.values()].filter((steps) => steps === 1).length;
 const made = atlas.builtFrom.get(id)?.length ?? 0;
+const listed = atlas.groupInputs.get(id)?.length ?? 0;
 const tied = new Set(atlas.joins.flatMap((join) => [join.from, join.to]));
 const names = [...atlas.entries.values()].filter((entry) => tied.has(entry.id) || entry.id === id).map(({ id, title, publisher }) => ({ id, title, publisher })).sort((a, b) => a.title.localeCompare(b.title));
 /* Open the finder on a pair that has something to show: the farthest dataset this one can reach. */
@@ -37,18 +39,18 @@ const links = Object.fromEntries(names.map((item) => [item.id, datasetHref(item.
 const title = here ? `How ${page!.view.title} connects` : 'How the data connects';
 const joins = atlas.joins.map(({ from, to, fromColumns, toColumns, thing }) => ({ from, to, fromColumns, toColumns, thing }));
 ---
-<Screen title={title} here="connections" says={here ? `What ${page!.view.title} shares with other datasets, and the steps between any two.` : 'See which datasets mention the same things, and find the steps from one to another.'}>
+<Screen {...(page ? { prompt: datasetPrompt(page.view, Astro.url.origin) } : {})} title={title} here="connections" says={here ? `What ${page!.view.title} shares with other datasets, and the steps between any two.` : 'See which datasets mention the same things, and find the steps from one to another.'}>
   {page && <DatasetBar page={page} here="Connections" />}
   <section class="wrap" style="padding-top:clamp(20px,3vw,44px)">
-    <h1 class="long" style="max-width:24ch;font-size:var(--size-title)">{here ? (oneStep ? `${count(oneStep, 'dataset')} ${oneStep === 1 ? 'joins' : 'join'} straight to this one` : made ? 'Built from other data here' : 'No stated links yet') : atlas.unlisted ? 'We couldn’t open the list of catalogs' : 'The same things turn up across the data'}</h1>
+    <h1 class="long" style="max-width:24ch;font-size:var(--size-title)">{here ? (oneStep ? `${count(oneStep, 'dataset')} ${oneStep === 1 ? 'connects' : 'connect'} directly to this one` : made ? 'Built from other data here' : listed ? `Its group of datasets lists ${count(listed, 'source')}` : 'No stated links yet') : atlas.unlisted ? 'We couldn’t open the list of catalogs' : 'The same things turn up across the data'}</h1>
     <p class="lead" style="margin:16px 0 clamp(28px,4vw,56px);max-width:52ch">
-      {atlas.unlisted ? <>The links between datasets can’t be shown just now. <a href={Astro.url.pathname + Astro.url.search}>Try again</a></> : here ? (near.size > oneStep ? `${near.size} can be reached by following the links onward.` : oneStep ? 'Nothing more is reached by following the links onward.' : made ? 'No publisher has linked its rows to another dataset.' : 'Nobody has written down a link from this data to any other. That does not mean none exists.')
-        : tied.size ? `${tied.size} of ${count(total, 'dataset')} are linked to another by something they both mention. Open one to see who carries it.` : total ? `None of the ${count(total, 'dataset')} here has a stated link to another.` : 'No dataset could be read just now.'}
+      {atlas.unlisted ? <>The links between datasets can’t be shown just now. <a href={Astro.url.pathname + Astro.url.search}>Try again</a></> : here ? (near.size > oneStep ? `${count(near.size - oneStep, 'more dataset')} ${near.size - oneStep === 1 ? 'connects' : 'connect'} through other datasets.` : oneStep ? 'No other datasets connect through these.' : made || listed ? 'No publisher has linked its rows to another dataset.' : 'No publisher here lists a link to this dataset. There may be links they haven’t listed.')
+        : tied.size ? `${tied.size} of ${count(total, 'dataset')} are linked to another by something they both mention. Open one to see which datasets include it.` : total ? `None of the ${count(total, 'dataset')} here has a stated link to another.` : 'No dataset could be read just now.'}
     </p>
-    {here && (oneStep > 0 || made > 0) && <Web atlas={atlas} id={id} />}
+    {here && (oneStep > 0 || made + listed > 0) && <Web atlas={atlas} id={id} />}
     {!here && atlas.joins.length > 0 && <Things atlas={atlas} show={12} />}
   </section>
-  {silent.length > 0 && <p class="wrap read" style="padding-top:24px">{silent.join(' and ')} did not answer, so some links may be missing. <a href={Astro.url.pathname + Astro.url.search}>Look again</a></p>}
+  {silent.length > 0 && <p class="wrap read" style="padding-top:24px">{silent.join(' and ')} did not answer, so some links may be missing. <a href={Astro.url.pathname + Astro.url.search}>Try again</a></p>}
   {names.length > 1 && atlas.joins.length > 0 && far && (
     <section class="wrap section">
       <div class="head"><h2>Get from one dataset to another</h2><p class="quiet">Uses links the publishers have stated</p></div>
@@ -60,6 +62,6 @@ const joins = atlas.joins.map(({ from, to, fromColumns, toColumns, thing }) => (
     <Both client:visible things={things} names={names} joins={joins} links={links} start={start} />
   </section>}
   <section class="wrap section last">
-    {tied.size > 0 && total > tied.size && <p class="read" style="margin-top:16px">{total - tied.size} of the {total} datasets have no stated links. That means nobody has written one down, not that none exists.</p>}
+    {tied.size > 0 && total > tied.size && <p class="read" style="margin-top:16px">{total - tied.size} of the {total} datasets have no listed links. There may be links the publishers haven’t listed.</p>}
   </section>
 </Screen>
