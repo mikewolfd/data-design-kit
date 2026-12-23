@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { CatalogFile, Entry } from '../data/types';
-import { search, words, type Match } from '../data/search';
+import { named as isNamed, search, words, type Match } from '../data/search';
 import { count } from '../data/words';
+import { madeBy } from '../data/made';
 import { billIn } from '../data/bills';
 import { Looked, type Look } from './Looked';
 import { SearchBox } from './SearchBox';
@@ -9,7 +10,7 @@ import { SearchBox } from './SearchBox';
 export type Place = { publisher: string; file: string; datasets: number; fallback?: string };
 type Rows = { dataset: string; href: string; file: string; note: string };
 type RowHit = { text: string; says: string; href: string };
-type Props = { rows?: Rows; places: Place[]; start: string; links: Record<string, string>; fixed?: boolean };
+type Props = { rows?: Rows; places: Place[]; start: string; links: Record<string, string>; fixed?: boolean; /** Holds only the datasets that match `start`, so any other search goes to the full page. */ sample?: boolean };
 const page = 10;
 
 function Marked({ text, query }: { text: string; query: string }) {
@@ -33,6 +34,7 @@ function sharedStart(title: string, others: string[]): number {
 
 function Answer({ match, query, href, others }: { match: Match; query: string; href: string | undefined; others: string[] }) {
   const { entry } = match;
+  const made = madeBy(entry);
   const at = sharedStart(entry.title, others);
   const long = entry.title.length > 160 ? ' very' : '';
   const title = at ? <><span className="same">{entry.title.slice(0, at)}</span>{entry.title.slice(at)}</> : <Marked text={entry.title} query={query} />;
@@ -41,8 +43,11 @@ function Answer({ match, query, href, others }: { match: Match; query: string; h
       <div>
         <h2 className={`title${long}`}>{href ? <a href={href}>{title}</a> : title}</h2>
         <p style={{ marginTop: 6 }}>{entry.row?.toLowerCase().includes(entry.title.slice(0, 40).toLowerCase()) ? <span className="quiet">The description repeats the title.</span> : entry.row ? <Marked text={entry.row} query={query} /> : <span className="quiet">The publisher has not described this data.</span>}</p>
+        {made.warn && <p className="made-warn"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.4"><path d="M12 3 2.5 20.5h19zM12 9.5v5M12 17v1.6" /></svg><b>{made.says}</b></p>}
       </div>
       <div className="why quiet">
+        {made.stated && !made.warn && <p>{made.says}</p>}
+        {made.also && <p>{made.also}</p>}
         <p>From {entry.publisher}</p>
         <p>{entry.columns.length ? count(entry.columns.length, 'column') : 'Columns not listed'}{entry.joins > 0 && `, connects to ${count(entry.joins, 'dataset')}`}</p>
         {match.why && <p>{match.why}</p>}
@@ -64,7 +69,7 @@ function Inside({ rows, hits, query, bill }: { rows: Rows; hits: RowHit[]; query
 }
 
 /** Finished with nothing, and not finished, are two different answers. They never share a heading, a line or a button. */
-export function SearchScreen({ places, start, links, rows, fixed = false }: Props) {
+export function SearchScreen({ places, start, links, rows, fixed = false, sample = false }: Props) {
   const [lines, setLines] = useState<RowHit[] | 'failed'>([]);
   const [query, setQuery] = useState(start);
   const [shown, setShown] = useState(page);
@@ -102,6 +107,11 @@ export function SearchScreen({ places, start, links, rows, fixed = false }: Prop
   });
   const entries = Object.values(found).flatMap((answer) => (answer === 'failed' ? [] : answer));
   const matches = search(entries, query);
+  /* Records of how other data was collected or matched wait below the rest, unless their title is what was asked for. */
+  const behind = matches.filter((match) => match.entry.role === 'evidence' && !isNamed(match.entry, query));
+  const front = behind.length === matches.length ? matches : matches.filter((match) => !behind.includes(match));
+  const folded = front.length === matches.length ? [] : behind;
+  const answer = (match: Match) => <Answer key={match.entry.id} match={match} query={query} others={matches.map((item) => item.entry.title)} href={links[match.entry.id]} />;
   const looking = looks.some((look) => look.state === 'looking');
   const missing = looks.filter((look) => look.state === 'failed');
   const total = places.reduce((sum, place) => sum + place.datasets, 0);
@@ -111,7 +121,7 @@ export function SearchScreen({ places, start, links, rows, fixed = false }: Prop
 
   return (
     <>
-      <SearchBox key={query} start={query} onSearch={(next) => { setQuery(next); setShown(page); if (!fixed) history.replaceState(null, '', `?q=${encodeURIComponent(next)}`); }} />
+      <SearchBox key={query} start={query} {...(sample ? {} : { onSearch: (next: string) => { setQuery(next); setShown(page); if (!fixed) history.replaceState(null, '', `?q=${encodeURIComponent(next)}`); } })} />
       <Looked looks={looks} />
       <div role="status" style={{ marginTop: 24 }}>
         {looking ? <h1 className="long">Looking for “{query}”</h1>
@@ -138,9 +148,10 @@ export function SearchScreen({ places, start, links, rows, fixed = false }: Prop
       {matches.length > 0 && (
         <>
           <ol style={{ borderTop: 'var(--line-begin)', marginTop: 16 }}>
-            {matches.slice(0, shown).map((match) => <Answer key={match.entry.id} match={match} query={query} others={matches.map((item) => item.entry.title)} href={links[match.entry.id]} />)}
+            {front.slice(0, shown).map(answer)}
           </ol>
-          {matches.length > shown && <button type="button" className="link strong" style={{ marginTop: 12 }} onClick={() => setShown(shown + page)}>Show {Math.min(page, matches.length - shown)} more</button>}
+          {front.length > shown && <button type="button" className="link strong" style={{ marginTop: 12 }} onClick={() => setShown(shown + page)}>Show {Math.min(page, front.length - shown)} more</button>}
+          {folded.length > 0 && <details className="more behind"><summary>{folded.length} of the {matches.length} {folded.length === 1 ? 'shows' : 'show'} how other data was collected or matched</summary><ol>{folded.map(answer)}</ol></details>}
         </>
       )}
       {rows && !looking && query && inside.length > 0 && matches.length > 0 && <Inside rows={rows} hits={inside} query={query} bill={named?.bill} />}

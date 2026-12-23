@@ -1,0 +1,10 @@
+---
+/* Who made the values, in one sentence near the title. A computer model gets the caution mark, because it could change what someone does. */
+import type { Dataset } from '../data/types';
+import { madeBy } from '../data/made';
+interface Props { data: Pick<Dataset, 'origin' | 'role'> }
+const { says, also, warn } = madeBy(Astro.props.data);
+---
+{warn
+  ? <div class="caution made"><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 3 2.5 20.5h19zM12 9.5v5M12 17v1.6"></path></svg><p><b>{says}.</b>{also && ` ${also}.`}</p></div>
+  : <p class="made">{says}.{also && ` ${also}.`}</p>}

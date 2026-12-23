@@ -47,8 +47,8 @@ const retired =
   /\bnobody\b|\bcarr(y|ies)\b|row meaning|\bonward\b|straight to|\blayouts?\b|\bthe reader\b|its reader|take out|(look|search) again|data itself is|clear result|went unread|not known: /i;
 
 test('no page brings back a phrase the content audit retired', () => {
-  /* These three talk about the design, not to someone looking for data. */
-  const about = new Set(['index.astro', 'whole.astro', 'states.astro']);
+  /* These four talk about the design, not to someone looking for data. */
+  const about = new Set(['index.astro', 'whole.astro', 'states.astro', 'made.astro']);
   const samples = ['pages', 'components'].flatMap((folder) =>
     readdirSync(new URL(`../../style-guide/src/${folder}/`, import.meta.url))
       .filter((name) => /\.(astro|tsx)$/.test(name) && !about.has(name))

@@ -1,25 +1,29 @@
 ---
 /* What feeds a dataset, what it shares and what lies beyond, drawn from the links publishers state. */
-import { find, builtFrom, joins } from '../data/catalogs';
+import { find, groupInputs, joinsOf } from '../data/catalogs';
 import { drawMap, mapOf, type MapEntry } from '../data/map';
+import { madeShort } from '../data/made';
 import { links } from '../data/screens';
 import { sharedThing } from '../data/words';
 interface Props { id: string; from?: string[]; name?: string }
 const { id, name } = Astro.props;
 const here = find(id);
-const from = Astro.props.from ?? (builtFrom.get(id) ?? []).map((source) => find(source).title);
-const { near, nearMore, far, farMore, farMoreFrom } = mapOf(joins, id);
+const from = Astro.props.from ?? (groupInputs.get(id) ?? []).map((source) => find(source).title);
+const { near, nearMore, far, farMore, farMoreFrom } = mapOf(joinsOf(id), id);
+/* Sources named for this dataset get a solid line. A list its whole group shares gets dots, because nobody said which ones this dataset used. */
+const loose = !Astro.props.from && from.length > 0;
+const also = (id: string) => { const says = madeShort(find(id)); return says ? `, ${says}` : ''; };
 const inSentence = (title: string) => (/^[A-Z][a-z]/.test(title) ? title.charAt(0).toLowerCase() + title.slice(1) : title);
 const nearItems: MapEntry[] = [
-  ...near.map((item) => ({ title: find(item.id).title, says: `same ${sharedThing(item.hubColumns, find(item.hub).title)}`, href: links[item.id] })),
+  ...near.map((item) => ({ title: find(item.id).title, says: `same ${sharedThing(item.hubColumns, find(item.hub).title)}${also(item.id)}`, href: links[item.id] })),
   ...(nearMore ? [{ title: `${nearMore} more`, more: true }] : []),
 ];
 const farItems: MapEntry[] = [
-  ...far.map((item) => ({ title: find(item.id).title, says: `through ${inSentence(find(near[item.through]!.id).title)}`, href: links[item.id], from: item.through })),
+  ...far.map((item) => ({ title: find(item.id).title, says: `through ${inSentence(find(near[item.through]!.id).title)}${also(item.id)}`, href: links[item.id], from: item.through })),
   ...(farMore ? [{ title: `${farMore} more`, more: true, from: farMoreFrom }] : []),
 ];
 const { columns, lines, rows } = drawMap([
-  { kind: 'from', head: 'Comes from', items: from.map((title) => ({ title })) },
+  { kind: 'from', head: loose ? 'Its group’s sources' : 'Comes from', items: from.map((title) => ({ title })) },
   { kind: 'here', head: 'This dataset', items: [{ title: name ?? here.title, says: `published by ${here.publisher}` }] },
   { kind: 'near', head: 'Connects directly to', items: nearItems },
   { kind: 'far', head: 'Through another dataset', items: farItems },
@@ -27,8 +31,8 @@ const { columns, lines, rows } = drawMap([
 ---
 <div>
   <div class="map-heads wide" aria-hidden="true">{columns.map((column) => <span class={`map-head map-${column.kind}`} style={`--x:${column.left}%;--w:${column.width}%`}>{column.head}</span>)}</div>
-  <div class="map" style={`--rows:${rows}`}>
-    <svg class="wide" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">{lines.map((d) => <path vector-effect="non-scaling-stroke" d={d}></path>)}</svg>
+  <div class:list={['map', { 'map-loose': loose }]} style={`--rows:${rows}`}>
+    <svg class="wide" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">{lines.map((d, at) => <path class={loose && at < from.length ? 'loose' : undefined} vector-effect="non-scaling-stroke" d={d}></path>)}</svg>
     {columns.map((column) => (
       <div class={`map-col map-${column.kind}`} style={`--x:${column.left}%;--w:${column.width}%`}>
         <p class="map-head phone">{column.head}</p>
