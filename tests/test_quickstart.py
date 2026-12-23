@@ -25,6 +25,7 @@ class _Site(http.server.BaseHTTPRequestHandler):
 
     open_to_browsers = False
     head_in_parts = True
+    answers_left = None
 
     def __init__(self, folder, *args):
         self.folder = folder
@@ -34,6 +35,11 @@ class _Site(http.server.BaseHTTPRequestHandler):
         pass
 
     def _answer(self, *, body):
+        if self.answers_left is not None:
+            if not self.answers_left:
+                self.send_error(503)
+                return
+            self.answers_left.pop()
         path = self.folder / unquote(self.path).lstrip("/")
         if not path.is_file():
             self.send_error(404)
@@ -206,6 +212,14 @@ def test_a_draft_says_whether_visitors_browsers_can_read_the_file(
     code, report, described = describe("permits.parquet")
     assert (code, report["decision"]) == (0, "passed") and described.exists()
     assert report["metadata"]["describe"]["browserAccess"] == {"permits": access}
+
+
+def test_a_draft_is_kept_when_the_browser_check_cannot_be_made(describe, monkeypatch):
+    # Reading the columns of this small file takes one HEAD and one GET. Every later request fails.
+    monkeypatch.setattr(_Site, "answers_left", ["HEAD", "GET"])
+    code, report, described = describe("permits.parquet")
+    assert (code, report["decision"]) == (0, "passed") and described.exists()
+    assert report["metadata"]["describe"]["browserAccess"] == {"permits": "unknown"}
 
 
 def test_a_second_draft_never_replaces_the_first(describe):

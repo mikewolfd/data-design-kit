@@ -143,8 +143,9 @@ def browser_access(url: str, *, allow_insecure_http: bool = False) -> str:
     """
     from .catalog_access import _HttpRangeParquetFile
 
-    source = _HttpRangeParquetFile(url, allow_insecure_http=allow_insecure_http)
+    source = None
     try:
+        source = _HttpRangeParquetFile(url, allow_insecure_http=allow_insecure_http)
         for method, part in (("HEAD", "bytes=0-"), ("GET", "bytes=0-3")):
             answer = source._send(method, {"Range": part, "Origin": _ANY_SITE})
             if answer.status not in (200, 206):
@@ -156,10 +157,11 @@ def browser_access(url: str, *, allow_insecure_http: bool = False) -> str:
             if method == "HEAD":
                 answer.read()
         return "allowed"
-    except (OSError, HTTPException):
-        return "unknown"
+    except (CatalogError, OSError, HTTPException):
+        return "unknown"  # The draft is already made, and this check must not cost the publisher that.
     finally:
-        source.close()
+        if source is not None:
+            source.close()
 
 
 def draft_descriptor(urls: Sequence[str], *, allow_insecure_http: bool = False) -> dict[str, Any]:
