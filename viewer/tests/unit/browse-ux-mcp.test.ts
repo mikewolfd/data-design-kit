@@ -230,13 +230,15 @@ test('MCP catalog_browse enriches dataset output with layer, role, products, and
   assert.deepEqual(sc.series, snap.catalog.series);
   const eavsDs = sc.datasets.find((d: any) => d.alias === 'eavs-2024');
   const turnoutDs = sc.datasets.find((d: any) => d.alias === 'answers/turnout-summary');
-  assert.equal(eavsDs.layer, 'source');
+  assert.equal(eavsDs.layer, 'not stated');
   assert.equal(eavsDs.role, 'source_record');
   assert.deepEqual(eavsDs.products, [
     { id: 'urn:eavs:product:elections', alias: 'elections-product', name: 'Election Administration' },
   ]);
   assert.deepEqual(eavsDs.series, { id: 'urn:eavs:series', edition: 2024, title: 'EAVS Survey' });
   assert.equal(turnoutDs.layer, 'answers');
+  assert.equal(eavsDs.origin, 'not stated');
+  assert.equal(eavsDs.whoMadeTheValues, 'The publisher hasn’t said who made these values');
   assert.equal(turnoutDs.role, 'application');
   assert.equal(turnoutDs.series, undefined);
 });
