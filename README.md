@@ -49,6 +49,7 @@ The example metadata is illustrative and does not show that a real run happened.
 | `ddk catalog` | Assemble a catalog, with optional DCAT, OpenLineage, graph and RML exports |
 | `ddk run` | Build tables from the SQL, joins and rules in their contracts, with DocSpec, and catalog them |
 | `ddk impact` | Compare two versions of a project and list what is affected |
+| `ddk compare` | Compare a new version of a table with the one readers have, and fail on lost rows, blanks and large changes |
 | `ddk mcp` | Serve a built catalog to an MCP client |
 | `ddk describe` | Draft a description of public Parquet files, ready for `ddk publish-external` |
 | `ddk publish-external` | Build and publish a catalog over existing Parquet files |

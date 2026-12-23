@@ -852,6 +852,51 @@
       }
     },
     {
+      "id": "CASE-IMPACT-005-LOST-GROUP",
+      "requirements": [
+        "DDK-IMPACT-005"
+      ],
+      "profile": "impact",
+      "runtimeStatus": "planned",
+      "scenario": "One state and year is missing from the candidate while every remaining row is unchanged.",
+      "expected": {
+        "decision": "failed",
+        "checkStatus": "failed",
+        "exitCode": 1,
+        "diagnostic": "IMPACT-DATA-GROUP-LOST"
+      }
+    },
+    {
+      "id": "CASE-IMPACT-005-COLUMN-CHANGE",
+      "requirements": [
+        "DDK-IMPACT-005"
+      ],
+      "profile": "impact",
+      "runtimeStatus": "planned",
+      "scenario": "A column in one group goes blank, becomes zero, has its blanks filled in, or moves its average.",
+      "expected": {
+        "decision": "failed",
+        "checkStatus": "failed",
+        "exitCode": 1,
+        "diagnostic": "IMPACT-DATA-BLANK"
+      }
+    },
+    {
+      "id": "CASE-IMPACT-005-ACCEPTED",
+      "requirements": [
+        "DDK-IMPACT-005"
+      ],
+      "profile": "impact",
+      "runtimeStatus": "planned",
+      "scenario": "A person accepted one lost group with a reason; the same acceptance is then used with another base file.",
+      "expected": {
+        "decision": "failed",
+        "checkStatus": "failed",
+        "exitCode": 1,
+        "diagnostic": "IMPACT-DATA-GROUP-LOST"
+      }
+    },
+    {
       "id": "CASE-LOCK-001",
       "requirements": [
         "DDK-LOCK-001"
