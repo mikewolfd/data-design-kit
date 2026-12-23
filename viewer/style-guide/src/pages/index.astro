@@ -8,6 +8,9 @@ import { VoteFront } from '../components/VoteChart';
 import { Strand } from '../components/Strand';
 import { ThemeTry } from '../components/ThemeTry';
 import { TrailFinder } from '../components/TrailFinder';
+import logo from '../assets/octopus.svg';
+import MadeBy from '../components/MadeBy.astro';
+import { product } from '../data/brand';
 import { palettes } from '../data/palettes';
 import { datasets, joins } from '../data/catalogs';
 import { links, nameOf } from '../data/screens';
@@ -16,17 +19,17 @@ import { votes } from '../data/votes';
 const names = datasets.map((item) => nameOf(item.id)).sort((a, b) => a.title.localeCompare(b.title));
 const slim = joins.map(({ from, to, fromColumns, toColumns }) => ({ from, to, fromColumns, toColumns }));
 const mini = votes.slice(0, 44).reverse();
-const toc = [['themes', 'Themes'], ['screens', 'Screens'], ['whole', 'How it fits together'], ['color', 'Color'], ['type', 'Type'], ['lines', 'Lines, space and motion'], ['picture', 'The lead picture'], ['charts', 'Tables and charts'], ['connections', 'Connections'], ['states', 'States'], ['voice', 'Voice'], ['theming', 'Publisher theming'], ['limits', 'What is not proven yet']];
+const toc = [['name', 'Name and logo'], ['themes', 'Themes'], ['screens', 'Screens'], ['whole', 'How it fits together'], ['color', 'Color'], ['type', 'Type'], ['lines', 'Lines, space and motion'], ['picture', 'The lead picture'], ['charts', 'Tables and charts'], ['connections', 'Connections'], ['states', 'States'], ['voice', 'Voice'], ['theming', 'Publisher theming'], ['limits', 'What is not proven yet']];
 const screens = [
   { name: 'Home', href: 'home.html', job: 'Search, or start from a bill, an agency or a plant', more: [] },
-  { name: 'Search', href: 'search.html', job: 'Say what one row of each result holds', more: [['No matches', 'search-none.html'], ['Couldn’t finish', 'search-unfinished.html'], ['A bill number', 'search-id.html'], ['Rows only', 'search-rows.html'], ['Very long titles', 'search-long.html']] },
-  { name: 'Dataset', href: 'dataset.html', job: 'Lead with one picture, then say what the data can’t tell you', more: [['No dates or counts', 'dataset-bills.html'], ['No links', 'dataset-plain.html'], ['Two pages only', 'dataset-matches.html'], ['No description', 'dataset-undescribed.html'], ['431-character title', 'dataset-long-title.html'], ['700 columns', 'dataset-wide.html'], ['No title', 'dataset-generators.html']] },
+  { name: 'Search', href: 'search.html', job: 'Say what one row of each result holds', more: [['No matches', 'search-none.html'], ['Couldn’t finish', 'search-unfinished.html'], ['A bill number', 'search-id.html'], ['Rows only', 'search-rows.html'], ['Very long titles', 'search-long.html'], ['A model in the results', 'search-made.html'], ['Supporting data', 'search-supporting.html']] },
+  { name: 'Dataset', href: 'dataset.html', job: 'Lead with one picture, then say what the data can’t tell you', more: [['No dates or counts', 'dataset-bills.html'], ['No links', 'dataset-plain.html'], ['Two pages only', 'dataset-matches.html'], ['No description', 'dataset-undescribed.html'], ['431-character title', 'dataset-long-title.html'], ['700 columns', 'dataset-wide.html'], ['No title', 'dataset-generators.html'], ['Uses a model', 'dataset-model.html']] },
   { name: 'Table', href: 'table.html', job: 'Narrow the rows by choosing a bar, or ask for one value', more: [['Amounts before codes', 'table-amounts.html'], ['700 columns', 'table-wide.html']] },
   { name: 'Ask', href: 'ask.html', job: 'Fill in a question, read the answer, then change the SQL', more: [['Two tables joined', 'ask-tables.html'], ['Explained in words', 'ask-guide.html'], ['Rows can’t be read', 'ask-saved.html']] },
-  { name: 'Connections', href: 'connections.html', job: 'Show what a dataset shares, and the way to any other', more: [['Shared sources', 'connections-source.html']] },
+  { name: 'Connections', href: 'connections.html', job: 'Show what a dataset shares, and the way to any other', more: [['Shared sources', 'connections-source.html'], ['Which use a model', 'connections-model.html']] },
   { name: 'Follow', href: 'follow.html', job: 'Go from a bill to a vote to a senator, one row at a time', more: [['Start from a senator', 'follow.html?senator=S389']] },
   { name: 'Changes', href: 'changes.html', job: 'Say what left and what arrived, and check your code against it', more: [] },
-  { name: 'Sources', href: 'sources.html', job: 'Say who counted, then who checked', more: [['What is missing', 'sources-gaps.html'], ['With check reports', 'sources-checked.html']] },
+  { name: 'Sources', href: 'sources.html', job: 'Say who counted, then who checked', more: [['What is missing', 'sources-gaps.html'], ['With check reports', 'sources-checked.html'], ['Which sources isn’t stated', 'sources-inputs.html']] },
 ];
 const colors = [
   { name: 'Ground', token: '--ground', ink: '--ink', use: 'The page' },
@@ -69,8 +72,15 @@ const voice = [
   <section class="wrap picture" aria-label="The Senate’s newest votes"><VoteFront client:load votes={votes} start={23} tall="clamp(220px,25vw,350px)" /></section>
   <nav class="wrap" aria-label="In this guide" style="padding-top:32px"><ul class="toc">{toc.map(([id, name]) => <li><a class="link" href={`#${id}`}>{name}</a></li>)}</ul></nav>
 
+  <section class="wrap section" id="name">
+    <div class="head"><h2>Name and logo</h2><p class="quiet">One head, with an arm in each source</p></div>
+    <p class="brand" style="font-size:var(--size-section);white-space:normal;line-height:1.2"><img src={logo.src} width="96" height="96" alt="" />{product.name}</p>
+    <p style="margin-top:12px"><MadeBy /></p>
+    <ul class="rules read" style="margin-top:20px"><li>Write “{product.name}” in full. The octopus stands beside the name and never replaces it, except in a browser tab</li><li>The octopus keeps its own colors in every theme, in light and dark. A site that uses its own name goes without it</li><li>The line at the foot of every page links to {product.maker.name}. It stays there when a site uses its own name at the top</li><li>Use the {product.maker.name} logo as it is. Don’t recolor it to match a theme</li></ul>
+  </section>
+
   <section class="wrap section" id="themes">
-    <div class="head"><h2>Four themes to start from</h2><p class="quiet">Each has a light and a dark version. Your choice follows you</p></div>
+    <div class="head"><h2>Four themes to start from</h2><p class="quiet">Each has a light and a dark version. Pages open light until you choose, and your choice follows you</p></div>
     <div style="margin-bottom:12px"><ModePick name="mode-top" /></div>
     <div class="themes">
       {palettes.map((item, at) => (
@@ -102,7 +112,7 @@ const voice = [
     <div class="wrap head"><h2>A calm page, deep ink and one strong color</h2><p class="quiet">One color draws the data and the links. A second appears only against it</p></div>
     {['', 'night'].map((mode) => (
       <div class={mode}><div class="wrap" style="padding-block:24px">
-        <h3 style="margin-bottom:12px">{mode ? 'Dark' : 'Light, or as your device is set'}</h3>
+        <h3 style="margin-bottom:12px">{mode ? 'Dark' : 'Light, as every page first opens'}</h3>
         <div class="swatches">
           <div class="swatch plane"><b>Plane</b><span>This dataset, on a map or trail</span><code>--plane</code></div>
           {colors.map((color) => <div class="swatch" style={`background:var(${color.token});color:var(${color.ink});outline:1px solid var(--divide);outline-offset:-1px`}><b>{color.name}</b><span>{color.use}</span><code>{color.token}</code></div>)}
@@ -157,8 +167,8 @@ const voice = [
     <h3 style="margin:48px 0 16px">The trail: how to get from one to another</h3>
     <TrailFinder client:visible names={names} joins={slim} from="spicy-regs/current-member-votes" to="congressional-tech/committees" links={links} />
     <div class="two" style="margin-top:40px">
-      <div><h3 class="begin">Four things connect</h3><ul class="rules"><li><b>A row to a row.</b> <a href="dataset.html">This vote, that bill</a></li><li><b>A dataset to a dataset.</b> <a href="connections.html">Same bill, 24 others</a></li><li><b>A dataset to its source.</b> <a href="connections-source.html">Built from the same form</a></li><li><b>A publisher to a publisher.</b> Named wherever a line crosses from one to another</li></ul></div>
-      <div><h3 class="begin">Rules for lines</h3><ul class="rules"><li>Draw only links a publisher has stated. Matching column names is not enough</li><li>Say when nobody has measured how many rows match</li><li>End in dots when the trail stops. Don’t hide the end</li><li>Never draw the whole catalog as a web. Start from one dataset</li></ul></div>
+      <div><h3 class="begin">Four things connect</h3><ul class="rules"><li><b>A row to a row.</b> <a href="dataset.html">This vote, that bill</a></li><li><b>A dataset to a dataset.</b> <a href="connections.html">Same bill, 24 others</a></li><li><b>A dataset to its source.</b> <a href="connections-source.html">Listed in the same group as this form</a></li><li><b>A publisher to a publisher.</b> Named wherever a line crosses from one to another</li></ul></div>
+      <div><h3 class="begin">Rules for lines</h3><ul class="rules"><li>Draw only links a publisher has stated. Matching column names is not enough</li><li>Lead with dots from sources that belong to a whole group. Nobody said which ones this dataset used</li><li>Say when nobody has measured how many rows match</li><li>End in dots when the trail stops. Don’t hide the end</li><li>Never draw the whole catalog as a web. Start from one dataset</li></ul></div>
     </div>
     <div style="margin-top:40px"><h3 style="margin-bottom:12px">Handing over to spicydashboard</h3><p class="read" style="margin-bottom:20px">DDK stops at the data. A page about one bill or one person belongs to spicydashboard, so the trail can end with a link to it, by name. It appears only when the operator supplies an address.</p>
       <Strand label="A trail that ends in spicydashboard" nodes={[{ here: true, kind: 'This vote', title: '88 to 9', says: 'House and Senate roll-call votes' }, { tie: 'same bill', kind: 'What it was about', title: 'H.R. 11270', says: 'In Congressional bills' }, { tie: 'read about it', kind: 'Leaves DDK', title: 'H.R. 11270 in spicydashboard', says: 'Example only. No address is set' }]} />
@@ -174,7 +184,7 @@ const voice = [
     <table class="say" style="margin-top:48px"><thead><tr><th scope="col">What happened</th><th scope="col">What we say</th><th scope="col">What people can do</th></tr></thead><tbody>
       {[['Some publishers answered', '12 datasets so far', 'Read them, or try the silent publisher'], ['A filter leaves no loaded rows', 'None of the newest 132 match. The rest have not been looked at', 'Clear the filters'], ['No description', 'The publisher has not described this data', 'Read the columns, or open the original'], ['No check reports', 'The publisher has not released any check reports', 'Compare with the source'], ['A limit that changes the answer', 'Amendments cover the 119th Congress only', 'Decide before downloading']].map((row) => <tr><td>{row[0]}</td><td data-l="We say">{row[1]}</td><td data-l="Next">{row[2]}</td></tr>)}
     </tbody></table>
-    <p class="actions" style="margin-top:20px"><a class="link strong" href="states.html">Every state on every screen</a><a class="link strong" href="parts.html">The smaller parts</a></p>
+    <p class="actions" style="margin-top:20px"><a class="link strong" href="states.html">Every state on every screen</a><a class="link strong" href="parts.html">The smaller parts</a><a class="link strong" href="made.html">Who made the values</a></p>
   </section>
 
   <section class="wrap section" id="voice">

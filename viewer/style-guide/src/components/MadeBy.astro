@@ -1,0 +1,6 @@
+---
+/* Says whose product this is, at the foot of every page, even when a site uses its own name at the top. The logo is the header logo of tealwolf.consulting, unchanged. */
+import { product } from '../data/brand';
+import logo from '../assets/tealwolf.svg';
+---
+<span class="made-by">{product.name} by <a href={product.maker.site}><img src={logo.src} width="114" height="30" alt={product.maker.name} /></a></span>

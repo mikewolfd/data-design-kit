@@ -1,0 +1,49 @@
+---
+import Page from '../layouts/Page.astro';
+import Made from '../components/Made.astro';
+import { Strand } from '../components/Strand';
+/* Read from the Data & Democracy catalog on December 23, 2026. Its titles are table names, shown in words. */
+const inputs: [string, string][] = [
+  ['USPS base service standards, November 2026', 'publisher'], ['USPS district tail variance, 2021 to 2026', 'publisher'], ['USPS fast facility routing, 2026', 'publisher'], ['USPS SPM by three-digit ZIP', 'publisher'],
+  ['Mail returns in Wisconsin, Maryland, Oregon and Arizona', 'publisher'], ['Signature rejections in 50 states, 2010 to 2022', 'third_party'], ['Texas SB1 mail rejections by county', 'third_party'], ['Precinct rejections in seven counties', 'third_party'], ['Washington signature and late rejections', 'third_party'],
+];
+const own = inputs.filter(([, origin]) => origin === 'publisher');
+const others = inputs.filter(([, origin]) => origin !== 'publisher');
+const outcomes = [
+  ['found', 'Collected', 'The publisher kept a copy of it'],
+  ['none', 'Read, and nothing in it', 'The source opened and held no records'],
+  ['none', 'Confirmed not there', 'The publisher recorded that the source has no such file'],
+  ['stopped', 'Couldn’t be collected', 'Records may be missing here because of it'],
+  ['cant', 'Not known', 'Nothing says whether it was collected'],
+  ['cant', 'A word we don’t know', 'Show the publisher’s word in quotation marks, and don’t guess'],
+];
+---
+<Page title="Sources of USPS county exposure" says="Sources page of a public data catalog. Says when a list of sources belongs to a whole group of datasets, and when a build record names the sources of this one.">
+  <section class="wrap" style="padding-top:clamp(16px,2vw,32px)">
+    <h1 class="long" style="margin:8px 0 16px;max-width:24ch">USPS county exposure, 2026: which sources it used isn’t stated</h1>
+    <div class="read"><Made data={{ origin: 'rule', role: 'derived' }} /></div>
+    <p class="read" style="margin-top:12px">It belongs to a group of 6 datasets, Mail Voting Lifecycle &amp; USPS Delivery. The publisher lists {inputs.length} inputs for the group. Nothing says which of them this dataset used.</p>
+  </section>
+  <section class="wrap section">
+    <div class="head"><h2>What the group lists as its sources</h2><p class="quiet">Any of them may not have been used for this one</p></div>
+    <div class="two">
+      <div><h3 class="begin">The original source’s own values</h3><ul class="rules">{own.map(([title]) => <li>{title}</li>)}</ul></div>
+      <div><h3 class="begin">From another organization</h3><ul class="rules">{others.map(([title]) => <li>{title}</li>)}</ul></div>
+    </div>
+  </section>
+  <section class="wrap section">
+    <div class="head"><h2>When a build record names this dataset</h2><p class="quiet">Made-up example, from the shop in DDK’s examples</p></div>
+    <Strand label="A build record that names its inputs" nodes={[
+      { kind: 'Used to build this dataset', title: 'Orders and customers', says: 'Both named in the build record' },
+      { tie: 'built by “summarize”', here: true, kind: 'This dataset', title: 'Daily revenue', says: 'Worked out from other data by fixed rules' },
+    ]} />
+    <p class="read" style="margin-top:24px">Only this record earns the words “used to build this dataset” and a solid line. A saved question that returns the dataset doesn’t count, because it reads the finished table.</p>
+  </section>
+  <section class="wrap section last">
+    <div class="head"><h2>How collecting each source went</h2><p class="quiet">Every answer DDK can record</p></div>
+    <ul class="verdicts" style="border-top:var(--line-begin)">
+      {outcomes.map(([ending, says, more]) => <li><div class={`end-line end-${ending}`} aria-hidden="true"></div><div><b>{says}.</b> {more}</div></li>)}
+    </ul>
+    <p class="quiet read" style="margin-top:16px">No public catalog records this yet, so today the section is left out.</p>
+  </section>
+</Page>

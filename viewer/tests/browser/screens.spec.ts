@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 
 const observations = 'catalog=watershed&dataset=observations';
 const pages = [
@@ -40,6 +40,7 @@ for (const [name, url] of pages)
         colorScheme,
         reducedMotion: 'reduce',
       });
+      await followDevice(context);
       const page = await context.newPage();
       const errors: string[] = [];
       page.on('pageerror', (error) => errors.push(error.message));
@@ -58,6 +59,9 @@ for (const [name, url] of pages)
     }
   });
 
+/** Pages open light, so a test of dark first asks for the device's setting. */
+const followDevice = (context: BrowserContext) =>
+  context.addInitScript(() => localStorage.setItem('ddk-mode', 'auto'));
 const h1 = (page: Page) => page.getByRole('heading', { level: 1 });
 
 test('nothing found and not finished never look alike', async ({ page }) => {
@@ -459,14 +463,38 @@ test('old links open the screen that took their place, and lost versions are sai
   await expect(page.getByRole('searchbox')).toBeVisible();
 });
 
-test('a reader’s light or dark choice holds on every screen', async ({ page }) => {
-  await page.emulateMedia({ colorScheme: 'light' });
+test('pages open light even on a dark device, and a reader’s choice holds on every screen', async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
   await page.goto('/');
-  await page.getByRole('radio', { name: 'Dark' }).check();
   const ground = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  await expect(page.getByRole('radio', { name: 'Light' })).toBeChecked();
+  expect(await ground()).toBe('rgb(255, 255, 255)');
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.getByRole('radio', { name: 'Dark' }).check();
   const dark = await ground();
   await page.goto(`/sources?${observations}`);
   expect(await ground()).toBe(dark);
+  await page.getByRole('radio', { name: 'Match my device' }).check();
+  await page.goto('/');
+  expect(await ground()).toBe('rgb(255, 255, 255)');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  expect(await ground()).toBe(dark);
+});
+
+test('every page names the product and who makes it', async ({ page }) => {
+  await page.goto('/connections');
+  await expect(page).toHaveTitle(/ · DDK Data Warehouse$/);
+  await expect(
+    page.getByRole('banner').getByRole('link', { name: 'DDK Data Warehouse' }),
+  ).toBeVisible();
+  await expect(page.getByRole('contentinfo')).toContainText('DDK Data Warehouse by');
+  const maker = page.getByRole('contentinfo').getByRole('link', { name: 'TealWolf Consulting' });
+  await expect(maker).toHaveAttribute('href', 'https://tealwolf.consulting');
+  expect(
+    await maker.locator('img').evaluate((logo: HTMLImageElement) => logo.naturalWidth),
+  ).toBeGreaterThan(0);
 });
 
 test('unchecked is never called passed', async ({ page }) => {
@@ -492,6 +520,7 @@ for (const name of ['covid19', 'ncei-0086075', 'ncei-0315508', 'core-eia860-scd-
         viewport: { width, height: 900 },
         colorScheme,
       });
+      await followDevice(context);
       const page = await context.newPage();
       for (const screen of ['dataset', 'table', 'connections', 'sources']) {
         await page.goto(`/${screen}?catalog=hard-cases&dataset=${name}`);
