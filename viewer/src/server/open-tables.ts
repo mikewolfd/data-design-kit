@@ -2,6 +2,7 @@
 import { isObject } from '../domain/exact';
 import type { CatalogSnapshot, ExactBinding } from '../domain/types';
 import type { OpenTable } from '../lib/engine/sql';
+import { isWithheldDataset } from '../lib/dataset-products';
 import { filesOf } from '../lib/screens/open-files';
 import { disclosedDatasetColumns, withheldDatasetColumns } from './read-disclosure';
 import { fail } from './shared';
@@ -24,6 +25,7 @@ export function openTables(snapshot: CatalogSnapshot, bindings: unknown): OpenTa
     const version = catalog.versions.find((item) => item.id === binding?.versionId);
     if (
       !dataset ||
+      isWithheldDataset(dataset) ||
       !found ||
       !version ||
       found.file.version !== version.id ||

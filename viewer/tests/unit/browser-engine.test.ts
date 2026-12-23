@@ -183,6 +183,7 @@ test('a column with hidden parts is left out, and a mismatched file is refused',
   ]);
   assert.throws(() => openTables(catalogOf(file({ version: 'v2' })), binding));
   assert.throws(() => openTables(catalogOf(file(), { id: 'urn:other' }), binding));
+  assert.throws(() => openTables(catalogOf(file(), { disclosure: 'withheld' }), binding));
   assert.throws(() => openTables(catalogOf(file()), { 'a b': binding.money }));
   assert.throws(() => openTables(catalogOf(file()), {}));
 });
