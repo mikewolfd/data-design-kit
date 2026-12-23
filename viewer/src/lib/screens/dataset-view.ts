@@ -197,8 +197,13 @@ function rowTotal(
   return total === undefined ? undefined : total.toLocaleString('en-US');
 }
 
-/** More rows or files than this take too long to sort for a page that is opening. */
-const mostSorted = { rows: 100_000, files: 8 };
+/** More rows, files or bytes than this take too long to sort for a page that is opening. */
+const mostSorted = { rows: 100_000, files: 8, bytes: 20 * 1024 * 1024 };
+
+const bytesOf = (resource?: CatalogRepresentation): number =>
+  resource?.byteSize ??
+  resource?.members?.reduce((sum, { byteSize }) => sum + (byteSize ?? 0), 0) ??
+  0;
 
 const unavailableRows: Record<string, string> = {
   no_versions: 'This catalog describes the data but lists no copy of it to open.',
@@ -428,7 +433,8 @@ export function datasetView(
       snapshot.capabilities.structuredRead === true &&
       rows !== undefined &&
       Number(rows.replaceAll(',', '')) <= mostSorted.rows &&
-      (resource?.members?.length ?? 1) <= mostSorted.files,
+      (resource?.members?.length ?? 1) <= mostSorted.files &&
+      bytesOf(resource) <= mostSorted.bytes,
     ...(isLinking(dataset) ? { joins: joinEnds(snapshot, dataset) } : {}),
     follows: snapshot.capabilities.rowAction ?? snapshot.capabilities.read === true,
     noRows: lost

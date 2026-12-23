@@ -174,7 +174,11 @@ export async function frontInTime(
     return (await container.catalogService.read(wanted)) as ReadResult;
   };
   return Promise.race([
-    readFront(ask, request, table).catch(() => undefined),
+    readFront(ask, request, table).then(
+      /* Late, some of its questions were turned away, and it may hold other rows than the browser will find. */
+      (front) => (Date.now() < ends ? front : undefined),
+      () => undefined,
+    ),
     wait(budgetMs).then(() => undefined),
   ]);
 }

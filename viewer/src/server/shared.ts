@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import { READ_REQUEST_BYTES } from '../domain/read-limits';
 import {
   exactObjectEntries,
+  exactObjectField,
   exactSafeInteger,
   exactStringify,
   isObject,
@@ -347,6 +348,35 @@ export function fittingRows<T>(rows: readonly T[]): T[] {
     return i > 0 && bytes > LIMITS.rowBytes;
   });
   return rows.slice(0, end < 0 ? rows.length : end);
+}
+
+/** A page too large to send, with how many bytes a row takes in each column, so the next question can fit. */
+export function failWithSizes(columnBytes: Record<string, number>): never {
+  throw new ViewerError(
+    'result_budget',
+    'The result exceeds the supported response byte budget. Request fewer rows or columns.',
+    413,
+    { columnBytes },
+  );
+}
+
+/** A page of rows that is checked against the response budget, naming what each column takes when it is over. */
+export function rowsBudget<T extends { rows: ExactObject[]; columns: string[] }>(result: T): T {
+  if (Buffer.byteLength(JSON.stringify(result) ?? '') <= LIMITS.resultBytes) return result;
+  const { rows, columns } = result;
+  if (!rows.length) return resultBudget(result);
+  failWithSizes(
+    Object.fromEntries(
+      columns.map((name) => {
+        const bytes = rows.reduce(
+          (sum, row) =>
+            sum + Buffer.byteLength(JSON.stringify(exactObjectField(row, name)) ?? '') + name.length + 4,
+          0,
+        );
+        return [name, Math.ceil(bytes / rows.length)];
+      }),
+    ),
+  );
 }
 
 export function resultBudget<T>(result: T): T {
