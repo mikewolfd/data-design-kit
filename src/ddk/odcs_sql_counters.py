@@ -10,6 +10,7 @@ import re
 from typing import Any, Literal, TYPE_CHECKING
 
 from .catalog_access import CatalogError
+from .column_meaning import column_meaning, declared_years, declares_meaning
 from .documents import CodedError, json_dumps
 
 if TYPE_CHECKING:
@@ -395,6 +396,35 @@ def compile_odcs_quality_counters(
                     "range",
                     f"COUNT(CASE WHEN {col} IS NOT NULL AND {col} > {lit} THEN 1 END)",
                     f"Property {prop_name!r} must be <= {bound}.",
+                )
+
+        # Zero and years from the column's declared meaning (DDK-POLICY-010)
+        meaning = column_meaning(prop) or {}
+        if declares_meaning(prop) and not meaning:
+            unmapped.append({"id": f"{prop_name}:meaning", "reason": "Write one meaning, as an object."})
+        if meaning.get("zero") == "never":
+            add_scalar_counter(
+                f"{prop_name}:zero", "zero", f"COUNT(CASE WHEN {col} = 0 THEN 1 END)",
+                f"Property {prop_name!r} must never be 0.",
+            )
+        if "years" in meaning:
+            years = declared_years(meaning)
+            if years is None:
+                unmapped.append({"id": f"{prop_name}:years", "reason": "Give years as a column and a list of whole numbers."})
+            else:
+                year, listed = quote_sql_ident(years[0]), sorted(years[1])
+                known = ", ".join(map(str, listed))
+                add_scalar_counter(
+                    f"{prop_name}:years", "years",
+                    f"COUNT(CASE WHEN {col} IS NOT NULL AND ({year} IS NULL OR {year} NOT IN ({known})) THEN 1 END)",
+                    f"Property {prop_name!r} must be blank outside {known}.",
+                )
+                # One term for each year, because several COUNT(DISTINCT ...) in one query can fail to plan.
+                absent = " + ".join(
+                    f"CASE WHEN COUNT(CASE WHEN {year} = {value} THEN {col} END) = 0 THEN 1 ELSE 0 END" for value in listed)
+                add_scalar_counter(
+                    f"{prop_name}:years-present", "years", absent,
+                    f"Property {prop_name!r} must have a value in each of {known}.",
                 )
 
         # Property-level ODCS quality array

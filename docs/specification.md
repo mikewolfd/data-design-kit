@@ -319,7 +319,7 @@ A failed reference or cycle check MUST block checks that require that relationsh
 <a id="policies"></a>
 ## 9. Project policies and shared definitions
 
-The policy schema is [policy.schema.json](../schemas/0.1/policy.schema.json). A policy document contains stable rule IDs and typed rule configurations. Core rules are `fields-exist`, `row-identity`, `quality-fields`, `vocabulary`, `layer-order`, `view-sources`, `prose-no-decaying-facts`, and `status` (`status-vocabulary`). Adapter coverage is requested through explicit check groups and adapter capabilities rather than a handwritten mapping-completeness list.
+The policy schema is [policy.schema.json](../schemas/0.1/policy.schema.json). A policy document contains stable rule IDs and typed rule configurations. Core rules are `fields-exist`, `row-identity`, `quality-fields`, `vocabulary`, `layer-order`, `view-sources`, `prose-no-decaying-facts`, `status` (`status-vocabulary`), and `number-meaning`. Adapter coverage is requested through explicit check groups and adapter capabilities rather than a handwritten mapping-completeness list.
 
 An extension rule uses an absolute URI as its `check` value and places its arguments in `configuration`. A core checker can therefore parse an unrecognized rule and report unknown coverage without accepting arbitrary structural keys.
 
@@ -369,6 +369,19 @@ A `prose-no-decaying-facts` rule checks descriptive prose across registered ODCS
 ### DDK-POLICY-009 — Pinned status vocabulary
 
 A `status` (or `status-vocabulary`) rule checks that registered ODCS dataset contracts and ODPS product definitions (or the subset selected by `artifacts`, `dataset`, or `artifact`) declare lifecycle statuses drawn from the pinned vocabulary: `proposed`, `draft`, `active`, `deprecated`, and `retired` (or an explicit `allowed` subset). Pinned statuses have defined meanings: `proposed` for envisioned or design-review assets with no contract commitment; `draft` for active development not intended for operational production use; `active` for assets available and supported for production use under their declared contract or interface; `deprecated` for assets planned for retirement and supported only for transition; and `retired` for decommissioned assets not for new dependencies. Without enforcement, custom and absent publisher statuses MUST remain preserved and distinguishable on catalog records. Under enforcement, an unsupported status value MUST fail (`POLICY-STATUS-UNSUPPORTED`). When `allowAbsent` is false (default true), an absent status MUST fail (`POLICY-STATUS-ABSENT`). Declaring `active` status alone MUST NOT establish data availability, current selection, quality acceptance, or publication authority.
+
+<a id="DDK-POLICY-010"></a>
+### DDK-POLICY-010 — Meaning of numbers
+
+A column MAY say what its numbers mean in one custom property, `vendor: ddk`, `property: meaning`, with these fields:
+
+- `unit`: what is counted or measured, such as `ballots`. A `share` runs from 0 to 1.
+- `zero` and `blank`: what each one says, such as "The county rejected none" and "The county did not answer". `zero: "never"` says that a zero is a mistake.
+- `years`: `{"column", "values"}`, the table's year column and every year in which this column has values.
+
+A `number-meaning` rule checks each `integer` or `number` column that is not part of the row identity, in every dataset or in those listed in `datasets`. It MUST fail (`POLICY-NUMBER-MEANING`) for a column with no meaning, no `unit`, no `zero` unless its bounds exclude zero, or no `blank` unless it is `required`; for a `share` without a minimum of 0 and a maximum of 1; and for `years` that name no whole-number column. `severity` is `error` by default, or `warning`. The rule reads declarations only. It cannot tell whether the words are true.
+
+`zero: "never"` and `years` are also contract rules. Wherever DDK lowers a contract's rules to SQL, it MUST count zeros that should not exist, values outside the listed years, and listed years with no value at all.
 
 ### 9.1 Extension ownership (informative)
 

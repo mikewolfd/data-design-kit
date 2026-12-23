@@ -9,6 +9,7 @@ from typing import Any, TYPE_CHECKING
 import re
 
 from .catalog_access import CatalogError, row_identity_names
+from .column_meaning import meaning_problems
 from .definitions import PINNED_STATUSES
 from .documents import DocumentError, json_pointer, pointer_get
 from .interfaces import json_contains
@@ -21,7 +22,7 @@ if TYPE_CHECKING:
 KNOWN_RULES = {
     "fields-exist", "row-identity", "quality-fields", "vocabulary",
     "layer-order", "view-sources", "concept-joins", "prose-no-decaying-facts",
-    "status", "status-vocabulary",
+    "status", "status-vocabulary", "number-meaning",
 }
 PROSE_KEYS = frozenset({"description", "purpose", "usage", "limitations", "instructions"})
 DECAYING_PROSE_PATTERNS = (
@@ -85,6 +86,9 @@ def check_policy(inventory: ProjectInventory, artifact: Artifact) -> None:
             continue
         if kind == "prose-no-decaying-facts":
             _prose_no_decaying_facts(inventory, artifact, rule, subject, where)
+            continue
+        if kind == "number-meaning":
+            _number_meaning(inventory, artifact, rule, subject, where)
             continue
         if kind in {"status", "status-vocabulary"}:
             _status_vocabulary(inventory, artifact, rule, subject, where)
@@ -449,6 +453,44 @@ def _prose_no_decaying_facts(inventory, artifact, rule, subject, where):
                     ))
                     break
     report.add("DDK-POLICY-008", "core.policies", subject, "failed" if problems else "passed",
+               required=required, diagnostics=problems)
+
+
+def _number_meaning(
+    inventory: ProjectInventory, artifact: Artifact, rule: dict[str, Any], subject: str, where: dict[str, str],
+) -> None:
+    """Fail when a number column does not say its unit, what zero and blank mean, or gives years no build can check."""
+    report, severity = inventory.report, rule.get("severity", "error")
+    required = None if severity == "error" else False
+    try:
+        targets = [inventory.resolve(reference, artifact.namespace, "dataset") for reference in rule["datasets"]] \
+            if "datasets" in rule else [
+                item for _, item in sorted(inventory.artifacts.items())
+                if item.kind == "dataset" and (not artifact.namespace or item.namespace == artifact.namespace
+                                               or item.namespace.startswith(f"{artifact.namespace}/"))]
+    except DocumentError as exc:
+        report.add("DDK-POLICY-010", "core.policies", subject, "not_run", required=required,
+                   reason=str(exc), diagnostics=[diagnostic(exc.code, str(exc), **where)])
+        return
+    if unread := [target.alias for target in targets if target.effective is None]:
+        report.add("DDK-POLICY-010", "core.policies", subject, "not_run", required=required,
+                   reason=f"The effective definition is unavailable for {', '.join(unread)}.")
+        return
+    problems = []
+    for target in targets:
+        columns = {prop["name"]: prop for prop in target.effective.get("properties", [])}
+        try:
+            identity = set(row_identity_names(target.effective) or ())
+        except DocumentError:
+            identity = set()
+        for name, prop in columns.items():
+            if prop.get("logicalType") not in {"integer", "number"} or name in identity:
+                continue
+            problems.extend(
+                diagnostic("POLICY-NUMBER-MEANING", f"{target.alias}: {name} {problem}.", severity=severity, **where,
+                           related=[location(inventory.display_path(target.path), target.pointer)])
+                for problem in meaning_problems(prop, columns))
+    report.add("DDK-POLICY-010", "core.policies", subject, "failed" if problems else "passed",
                required=required, diagnostics=problems)
 
 

@@ -385,6 +385,36 @@
               "check"
             ],
             "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "common.schema.json#/$defs/alias"
+              },
+              "check": {
+                "const": "number-meaning"
+              },
+              "severity": {
+                "enum": [
+                  "warning",
+                  "error"
+                ]
+              },
+              "datasets": {
+                "type": "array",
+                "items": {
+                  "$ref": "common.schema.json#/$defs/artifactRef"
+                },
+                "minItems": 1,
+                "uniqueItems": true
+              }
+            },
+            "required": [
+              "id",
+              "check"
+            ],
+            "additionalProperties": false
           }
         ]
       },
