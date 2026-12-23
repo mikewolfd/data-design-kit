@@ -25,6 +25,7 @@ import {
   type Column,
   type PlainTitle,
 } from './names';
+import { matchesCatalogPin } from '../catalog-pin';
 import { isLinking } from '../linking';
 import { isWithheldDataset } from '../dataset-products';
 import { codesOf } from './codes';
@@ -134,7 +135,8 @@ function joinEnds(snapshot: CatalogSnapshot, dataset: CatalogDataset): JoinEnd[]
       : [];
   });
   const outside = (snapshot.federation?.links ?? [])
-    .filter(({ source }) => starts(source.dataset))
+    /* Two catalogs can use the same table name, so the name alone doesn't say whose link it is. */
+    .filter(({ source }) => matchesCatalogPin(source.pin, snapshot) && starts(source.dataset))
     .map(({ source, target }) => ({
       columns: columnsIn(source.paths),
       title: columnWords(target.dataset),

@@ -1,4 +1,5 @@
 /** Which of a table's columns lead to a named thing in another table, and how to read its name. */
+import { matchesCatalogPin } from '../lib/catalog-pin';
 import { isLinking } from '../lib/linking';
 import { titleOf } from '../lib/display';
 import { whenClauses } from '../domain/row-actions';
@@ -129,7 +130,9 @@ export async function linkedColumns(
   /* Links to other catalogs need their columns too, though only the page's reader can open those. */
   const ends = [
     ...snapshot.catalog.relationships.map(({ source }) => source),
-    ...(snapshot.federation?.links ?? []).map(({ source }) => source),
+    ...(snapshot.federation?.links ?? [])
+      .map(({ source }) => source)
+      .filter(({ pin }) => matchesCatalogPin(pin, snapshot)),
   ].filter(({ dataset }) => dataset === start?.id || dataset === start?.alias);
   const carry = ends.flatMap(({ paths, when }) => [
     ...paths.map(topField).filter((name) => name !== undefined),

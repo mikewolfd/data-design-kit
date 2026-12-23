@@ -73,6 +73,37 @@ test('a marked table is listed as one, never leads, and says what it joins to pe
   assert.match(text, /- program_code leads to Synthetic grant programs/);
 });
 
+test('a link of another catalog’s table of the same name is not taken for this one’s', async () => {
+  const { snapshot, dataset } = await marked();
+  const pin = {
+    registration: snapshot.id,
+    id: snapshot.catalog.id,
+    audience: snapshot.catalog.audience,
+    lockSha256: snapshot.identity.lockSha256,
+  };
+  const link = (registration: string, field: string) => ({
+    id: `urn:test:${field}`,
+    source: { pin: { ...pin, registration }, dataset: 'awards', paths: [[{ field }]] },
+    target: { pin: { ...pin, registration: 'peer' }, dataset: 'things', paths: [[{ field }]] },
+  });
+  snapshot.federation = {
+    links: [link('elsewhere', 'recipient_name'), link(snapshot.id, 'award_id')],
+  } as never;
+  const view = datasetView(
+    snapshot,
+    dataset,
+    { catalog: 'grants', dataset: 'awards' },
+    'https://ddk.invalid',
+  );
+  assert.deepEqual(
+    view.joins!.map(({ columns }) => columns[0]),
+    ['program_code', 'award_id'],
+  );
+  const { carry } = await linkedColumns(store, snapshot, dataset.id);
+  assert.ok(carry.includes('award_id'));
+  assert.ok(!carry.includes('recipient_name'));
+});
+
 test('an unmarked table reads as it did', async () => {
   const snapshot = await store.snapshot('grants');
   const entry = compactCatalog(snapshot).entries.find(({ id }) => id === 'grants/awards')!;
