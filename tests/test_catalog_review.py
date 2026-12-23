@@ -75,6 +75,16 @@ def test_a_listed_group_of_values_that_sql_cannot_read() -> None:
     assert review_catalog(catalog) == []  # A local catalog hides nothing.
 
 
+def test_a_column_without_a_type_is_not_called_unreadable() -> None:
+    untyped = {"name": "chamber", "description": "House or Senate."}
+    catalog = _catalog({"votes": {"properties": [_column("vote_id"), untyped]}})
+    findings = review_catalog(catalog)
+    assert _codes(findings) == ["COLUMN-UNTYPED"]
+    assert "`chamber`" in findings[0]["message"] and "vote_id" not in findings[0]["message"]
+    untyped["logicalType"] = "string"
+    assert review_catalog(catalog) == []
+
+
 @pytest.mark.parametrize(("says", "expected"), [
     ("Current through Public Law 119-73. Later: current through Public Law 119-102.", ["NOTES-CONFLICT"]),
     ("Starts with the 108th Congress. Starts in the 119th Congress.", ["NOTES-CONFLICT"]),

@@ -72,6 +72,7 @@ ddk review spicy=out/spicy-gov regs=out/spicy-regs
 | Code (`CATALOG-REVIEW-…`) | What it found |
 | --- | --- |
 | `COLUMN-UNREADABLE` | A listed column that SQL on the site can't read, because it holds groups of values |
+| `COLUMN-UNTYPED` | A listed column with no type that DDK knows, which SQL on the site may leave out |
 | `NOTES-CONFLICT` | Two notes on one table give different start or "current through" values |
 | `NOTES-OUTDATED` | A note says "current through" one value, and a release column holds another on every row. This reads Parquet footers, never rows, and needs the schema check to be on |
 | `TITLE-SHARED` | Several tables with one title |

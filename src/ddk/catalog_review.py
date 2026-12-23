@@ -95,14 +95,22 @@ def _unreadable_columns(alias: str, definition: Mapping[str, Any], paths: list[l
     if paths is None:  # A local catalog hides nothing, so its readers can use every column.
         return
     paths = [path for path in paths if path]  # An empty path stands for the whole row.
-    names = [prop["name"] for prop in _properties(definition)
-             if column_use(paths, prop["name"], defined_column_kind(prop)) == "partial"
-             and not _SAYS_UNREADABLE.search(prop.get("description") or "")]
-    if names:
+    found: dict[str, list[str]] = defaultdict(list)
+    for prop in _properties(definition):
+        kind = defined_column_kind(prop)
+        if (column_use(paths, prop["name"], kind) == "partial"
+                and not _SAYS_UNREADABLE.search(prop.get("description") or "")):
+            found[kind].append(prop["name"])
+    if names := found["composite"]:
         yield "CATALOG-REVIEW-COLUMN-UNREADABLE", (
             f"{alias} lists {_listed(names)}, but SQL can't read {'it' if len(names) == 1 else 'them'}. Columns "
             "that hold groups of values are shown only with a row. Publish the values as plain columns or as a "
             "table of their own, or say in the column's note that SQL can't read it.")
+    if names := found["unknown"]:
+        yield "CATALOG-REVIEW-COLUMN-UNTYPED", (
+            f"{alias} doesn't state a type that DDK knows for {_listed(names)}, so the site can't tell whether SQL "
+            f"can read {'it' if len(names) == 1 else 'them'} and may leave {'it' if len(names) == 1 else 'them'} out. "
+            "Give each column a `logicalType`.")
 
 
 def _conflicting_notes(
@@ -317,6 +325,14 @@ def review_before_publishing(
                                f"{type(exc).__name__}: {exc}", path="catalog.ddk.json", severity="warning")]
     log_findings(findings, str(catalog.get("id", "Catalog")))
     return tuple(findings)
+
+
+def review_shared_titles(titles: Iterable[tuple[str, str]], subject: str) -> None:
+    """Log each title that several tables have. A mistake in the check itself is logged, never raised."""
+    try:
+        log_findings(shared_titles(titles), subject)
+    except Exception as exc:  # noqa: BLE001 - a refresh must not stop because of this check
+        LOG.warning("%s: couldn't compare the titles of its tables: %s: %s", subject, type(exc).__name__, exc)
 
 
 def log_findings(findings: Sequence[Mapping[str, Any]], subject: str) -> None:
