@@ -1,16 +1,17 @@
-import { useEffect, useState, type ReactNode, type Ref } from 'react';
+import { useEffect, useMemo, useState, type ReactNode, type Ref } from 'react';
 import {
   blankWords,
   bytesIn,
   cell,
+  groupIn,
   groupLines,
-  isGroup,
   shownText,
   valueText,
   type Row,
   type RowColumn,
 } from '../../lib/screens/rows';
 import { decodeExactBinary } from '../../domain/exact';
+import { isHash } from '../../lib/screens/hashes';
 import { count } from '../../lib/screens/names';
 import { Nested } from './Nested';
 import { Arrow } from '../../../style-guide/src/components/Marks';
@@ -79,6 +80,7 @@ function Long({ parts, code }: { parts: string[]; code?: boolean }) {
 /** One value in full: lists and groups as words and small tables, with the exact JSON one press away. */
 function Value({ value, name }: { value: unknown; name: string }) {
   const [json, setJson] = useState(false);
+  const group = useMemo(() => groupIn(value), [value]);
   if (typeof value === 'string' && value.length <= letters && /^https?:\/\/\S+$/.test(value))
     return (
       <a href={value} rel="noreferrer">
@@ -87,10 +89,10 @@ function Value({ value, name }: { value: unknown; name: string }) {
     );
   const bytes = bytesIn(value);
   if (bytes !== undefined) return <Bytes value={value} size={bytes} name={name} />;
-  if (isGroup(value) && !blankWords(value))
+  if (group && !blankWords(group))
     return (
       <>
-        {json ? <Long code parts={groupLines(value)} /> : <Nested value={value} />}
+        {json ? <Long code parts={groupLines(group)} /> : <Nested value={group} />}
         <button
           type="button"
           className="link small"
@@ -115,8 +117,14 @@ function Value({ value, name }: { value: unknown; name: string }) {
   return <Long parts={exact.split('\n')} />;
 }
 
-export function Values({ row, columns }: { row: Row; columns: RowColumn[] }) {
+export function Values({ row, columns: given }: { row: Row; columns: RowColumn[] }) {
   const [all, setAll] = useState(false);
+  const [coded, setCoded] = useState(false);
+  /* Long made codes wait below the values a person reads, unless the row holds nothing else. */
+  const codes = given.filter((column) => isHash(cell(row, column.name)));
+  const folded = codes.length > 0 && codes.length < given.length ? codes : [];
+  const read = given.filter((column) => !folded.includes(column));
+  const columns = coded ? [...read, ...folded] : read;
   const shown = all || columns.length <= values + 10 ? columns : columns.slice(0, values);
   return (
     <>
@@ -137,6 +145,21 @@ export function Values({ row, columns }: { row: Row; columns: RowColumn[] }) {
         <p>
           <button type="button" className="link strong" onClick={() => setAll(true)}>
             Show all {columns.length} values
+          </button>
+        </p>
+      )}
+      {folded.length > 0 && (
+        <p>
+          <button
+            type="button"
+            className="link small"
+            aria-expanded={coded}
+            onClick={() => {
+              setCoded(!coded);
+              if (!coded) setAll(true);
+            }}
+          >
+            {coded ? 'Hide' : 'Show'} {count(folded.length, 'long code')} made for computers
           </button>
         </p>
       )}
