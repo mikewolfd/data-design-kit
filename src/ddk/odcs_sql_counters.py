@@ -3,15 +3,32 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
+from decimal import Decimal
 from hashlib import sha256
-from typing import Any, TYPE_CHECKING
+import math
 import re
+from typing import Any, Literal, TYPE_CHECKING
 
 from .catalog_access import CatalogError
-from .documents import json_dumps
+from .documents import CodedError, json_dumps
 
 if TYPE_CHECKING:
     from .inventory import Artifact, ProjectInventory
+
+_SUPPORTED_SQL_DIALECTS = frozenset({"datafusion", "duckdb"})
+_TS_OFFSET_RE = re.compile(
+    r"[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}(?::?\d{2})?)$"
+)
+
+
+def _validate_dialect(dialect: Any) -> Literal["datafusion", "duckdb"]:
+    """Validate that *dialect* is an explicitly supported SQL compiler target."""
+    if not isinstance(dialect, str) or dialect not in _SUPPORTED_SQL_DIALECTS:
+        raise CodedError(
+            "QUALITY-DIALECT-UNSUPPORTED",
+            f"Unsupported SQL dialect {dialect!r} (expected 'datafusion' or 'duckdb')."
+        )
+    return dialect  # type: ignore[return-value]
 
 
 def quote_sql_ident(name: str) -> str:
@@ -19,16 +36,43 @@ def quote_sql_ident(name: str) -> str:
     return '"' + str(name).replace('"', '""') + '"'
 
 
-def format_sql_literal(value: Any, logical_type: str | None = None) -> str:
-    """Format a scalar Python value as a deterministic DataFusion SQL literal."""
+def _format_decimal_literal(value: Decimal) -> str:
+    if not value.is_finite():
+        raise CodedError("QUALITY-NUMBER-UNSUPPORTED", f"Non-finite numeric literal is not supported in SQL: {value!r}.")
+    if value == 0:
+        return "0"
+    norm = value.normalize()
+    _, _, exp = norm.as_tuple()
+    if isinstance(exp, int) and -40 <= exp <= 40:
+        return format(norm, "f")
+    return str(norm)
+
+
+def format_sql_literal(
+    value: Any,
+    logical_type: str | None = None,
+    *,
+    dialect: Literal["datafusion", "duckdb"] = "datafusion",
+) -> str:
+    """Format a scalar Python value as a deterministic SQL literal."""
+    dialect = _validate_dialect(dialect)
     if isinstance(value, bool):
         return "TRUE" if value else "FALSE"
-    if isinstance(value, (int, float)):
-        return repr(value) if isinstance(value, float) else str(value)
-    text = str(value).replace("'", "''")
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise CodedError("QUALITY-NUMBER-UNSUPPORTED", f"Non-finite numeric literal is not supported in SQL: {value!r}.")
+        return repr(value)
+    if isinstance(value, Decimal):
+        return _format_decimal_literal(value)
+    raw = str(value)
+    text = raw.replace("'", "''")
     if logical_type == "date":
         return f"DATE '{text}'"
     if logical_type == "timestamp":
+        if dialect == "duckdb" and _TS_OFFSET_RE.search(raw.strip()):
+            return f"CAST('{text}' AS TIMESTAMPTZ)"
         return f"CAST('{text}' AS TIMESTAMP)"
     return f"'{text}'"
 
@@ -80,7 +124,7 @@ def _is_int(value):
 
 
 def _is_number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return isinstance(value, (int, float, Decimal)) and not isinstance(value, bool)
 
 
 def compile_odcs_quality_counters(
@@ -89,12 +133,17 @@ def compile_odcs_quality_counters(
     *,
     query_name: str | None = None,
     table_schema: str = "outputs",
+    dialect: Literal["datafusion", "duckdb"] = "datafusion",
 ) -> dict[str, Any]:
-    """Lower standard ODCS 3.x quality rules on an object/properties into DocSpec SQL zero-counters.
+    """Lower standard ODCS 3.x quality rules on an object/properties into SQL zero-counters.
 
     Every uniqueness check lowers to a spill-capable ``GROUP BY ... HAVING COUNT(*) > 1`` subquery
     rather than ``COUNT(DISTINCT ...)`` so datasets with multiple unique columns never trigger
-    multi-distinct planner failures or unbounded in-memory hash sets in DataFusion.
+    multi-distinct planner failures or unbounded in-memory hash sets.
+
+    Supported dialects:
+      - ``"datafusion"`` (default): emits DocSpec DataFusion SQL (``regexp_like``, ``array_distinct``).
+      - ``"duckdb"``: emits native DuckDB SQL (``regexp_matches``, ``list_distinct``).
 
     By default ``table_schema="outputs"`` targets the exported ``outputs.<table_name>`` relation
     registered by ``docspec`` after Parquet materialization. Pass ``table_schema=None`` only when
@@ -103,14 +152,18 @@ def compile_odcs_quality_counters(
     Returns a dictionary containing:
       - ``table``: target table/view name in the JobSpec
       - ``tableSchema``: target SQL schema (``"outputs"`` or ``None``)
+      - ``dialect``: target SQL dialect (``"datafusion"`` or ``"duckdb"``)
       - ``rules``: ordered list of compiled rule descriptors
-      - ``queries``: ordered list of ``{"name": ..., "sql": ...}`` DocSpec query objects
+      - ``queries``: ordered list of ``{"name": ..., "sql": ...}`` query objects
       - ``unmapped``: list of ODCS rules outside the zero-counter SQL profile
     """
+    dialect = _validate_dialect(dialect)
     if not isinstance(schema_obj, dict):
         raise ValueError("Expected an ODCS schema object dictionary.")
     if not isinstance(table_name, str) or not table_name.strip():
         raise ValueError("Expected a non-empty SQL table/view name.")
+
+    regex_fn = "regexp_matches" if dialect == "duckdb" else "regexp_like"
 
     quoted_table = _format_table_ref(table_name, table_schema)
     table_slug = _safe_query_suffix(table_name)
@@ -218,7 +271,7 @@ def compile_odcs_quality_counters(
                 item["value"] if isinstance(item, dict) and "value" in item else item
                 for item in raw_enum
             ]
-            in_list = ", ".join(format_sql_literal(v, lt) for v in enum_values)
+            in_list = ", ".join(format_sql_literal(v, lt, dialect=dialect) for v in enum_values)
             add_scalar_counter(
                 f"{prop_name}:enum",
                 "enum",
@@ -249,7 +302,7 @@ def compile_odcs_quality_counters(
             add_scalar_counter(
                 f"{prop_name}:pattern",
                 "pattern",
-                f"COUNT(CASE WHEN {col} IS NOT NULL AND NOT regexp_like({col}, {pat_lit}) THEN 1 END)",
+                f"COUNT(CASE WHEN {col} IS NOT NULL AND NOT {regex_fn}({col}, {pat_lit}) THEN 1 END)",
                 f"Property {prop_name!r} must match regex {pattern!r}.",
             )
 
@@ -271,12 +324,19 @@ def compile_odcs_quality_counters(
                 f"Property {prop_name!r} must contain at most {max_items} item(s).",
             )
         if opts.get("uniqueItems") is True:
+            if dialect == "duckdb":
+                distinct_items_sql = (
+                    f"(COALESCE(array_length(list_distinct({col})), 0) + "
+                    f"CASE WHEN list_position({col}, NULL) IS NOT NULL THEN 1 ELSE 0 END)"
+                )
+            else:
+                distinct_items_sql = f"COALESCE(array_length(array_distinct({col})), 0)"
             add_scalar_counter(
                 f"{prop_name}:uniqueItems",
                 "unique_items",
                 (
                     f"COUNT(CASE WHEN {col} IS NOT NULL AND "
-                    f"COALESCE(array_length({col}), 0) <> COALESCE(array_length(array_distinct({col})), 0) "
+                    f"COALESCE(array_length({col}), 0) <> {distinct_items_sql} "
                     f"THEN 1 END)"
                 ),
                 f"Property {prop_name!r} must contain no duplicate array items.",
@@ -285,7 +345,7 @@ def compile_odcs_quality_counters(
         # Range bounds in logicalTypeOptions
         exc_min = opts.get("exclusiveMinimum")
         if _is_number(exc_min):
-            lit = format_sql_literal(exc_min, lt)
+            lit = format_sql_literal(exc_min, lt, dialect=dialect)
             add_scalar_counter(
                 f"{prop_name}:exclusiveMinimum",
                 "range",
@@ -294,7 +354,7 @@ def compile_odcs_quality_counters(
             )
         elif "minimum" in opts and _is_number(opts["minimum"]):
             bound = opts["minimum"]
-            lit = format_sql_literal(bound, lt)
+            lit = format_sql_literal(bound, lt, dialect=dialect)
             if exc_min is True:
                 add_scalar_counter(
                     f"{prop_name}:exclusiveMinimum",
@@ -312,7 +372,7 @@ def compile_odcs_quality_counters(
 
         exc_max = opts.get("exclusiveMaximum")
         if _is_number(exc_max):
-            lit = format_sql_literal(exc_max, lt)
+            lit = format_sql_literal(exc_max, lt, dialect=dialect)
             add_scalar_counter(
                 f"{prop_name}:exclusiveMaximum",
                 "range",
@@ -321,7 +381,7 @@ def compile_odcs_quality_counters(
             )
         elif "maximum" in opts and _is_number(opts["maximum"]):
             bound = opts["maximum"]
-            lit = format_sql_literal(bound, lt)
+            lit = format_sql_literal(bound, lt, dialect=dialect)
             if exc_max is True:
                 add_scalar_counter(
                     f"{prop_name}:exclusiveMaximum",
@@ -382,7 +442,7 @@ def compile_odcs_quality_counters(
                 q.get("validValues") if isinstance(q.get("validValues"), list) else None
             )
             if valid_vals and q.get("mustBe") in (None, 0):
-                in_list = ", ".join(format_sql_literal(v, lt) for v in valid_vals)
+                in_list = ", ".join(format_sql_literal(v, lt, dialect=dialect) for v in valid_vals)
                 add_scalar_counter(
                     raw_id,
                     "enum",
@@ -399,7 +459,7 @@ def compile_odcs_quality_counters(
                 add_scalar_counter(
                     raw_id,
                     "pattern",
-                    f"COUNT(CASE WHEN {col} IS NOT NULL AND NOT regexp_like({col}, {pat_lit}) THEN 1 END)",
+                    f"COUNT(CASE WHEN {col} IS NOT NULL AND NOT {regex_fn}({col}, {pat_lit}) THEN 1 END)",
                     desc,
                 )
                 continue
@@ -417,11 +477,11 @@ def compile_odcs_quality_counters(
                 ("mustBeLessThan", ">="),
             ):
                 if key in q and _is_number(q[key]):
-                    range_clauses.append(f"{col} {op} {format_sql_literal(q[key], lt)}")
+                    range_clauses.append(f"{col} {op} {format_sql_literal(q[key], lt, dialect=dialect)}")
             if isinstance(q.get("mustBeBetween"), list) and len(q["mustBeBetween"]) == 2:
                 low_v, high_v = q["mustBeBetween"]
                 range_clauses.append(
-                    f"({col} < {format_sql_literal(low_v, lt)} OR {col} > {format_sql_literal(high_v, lt)})"
+                    f"({col} < {format_sql_literal(low_v, lt, dialect=dialect)} OR {col} > {format_sql_literal(high_v, lt, dialect=dialect)})"
                 )
             if range_clauses:
                 combined = " OR ".join(range_clauses)
@@ -548,6 +608,7 @@ def compile_odcs_quality_counters(
     return {
         "table": table_name,
         "tableSchema": table_schema,
+        "dialect": dialect,
         "rules": rules,
         "queries": queries,
         "unmapped": unmapped,
@@ -559,18 +620,21 @@ def compile_relationship_join_metrics_queries(
     *,
     table_schema: str = "outputs",
     dataset_tables: Mapping[str, str] | None = None,
+    dialect: Literal["datafusion", "duckdb"] = "datafusion",
 ) -> dict[str, Any]:
-    """Compile DataFusion SQL join-metrics queries for declared dataset-to-dataset relationships.
+    """Compile SQL join-metrics queries for declared dataset-to-dataset relationships.
 
-    Every generated query places deduplicated target keys on the LEFT side of a ``RIGHT ANTI JOIN``
-    so DataFusion builds the hash table on the small target key domain and streams the source table
-    without ``COUNT(DISTINCT ...)`` sets or multi-reference CTE re-planning.
+    In ``"datafusion"`` dialect (default), places deduplicated target keys on the LEFT side of a
+    ``RIGHT ANTI JOIN`` so DataFusion builds the hash table on the small target key domain. In
+    ``"duckdb"`` dialect, emits native DuckDB ``_src ANTI JOIN _tgt``.
 
     Returns a dictionary containing:
+      - ``dialect``: target SQL dialect (``"datafusion"`` or ``"duckdb"``)
       - ``relationships``: list of ``{"relationshipId", "query", "source", "target", "sql"}``
-      - ``queries``: list of ``{"name": ..., "sql": ...}`` DocSpec query objects
+      - ``queries``: list of ``{"name": ..., "sql": ...}`` query objects
       - ``skipped``: list of ``{"relationshipId", "reason"}`` for non-local/non-equality links
     """
+    dialect = _validate_dialect(dialect)
     if not isinstance(catalog, dict):
         raise ValueError("Expected an assembled DDK catalog dictionary.")
 
@@ -631,7 +695,7 @@ def compile_relationship_join_metrics_queries(
         tgt_when_clauses = endpoint_when_predicates(target.get("when"))
         src_when_pred = (
             " AND ".join(
-                f"{quote_sql_ident(c['field'])} = {format_sql_literal(c['equals'])}"
+                f"{quote_sql_ident(c['field'])} = {format_sql_literal(c['equals'], dialect=dialect)}"
                 for c in src_when_clauses
             )
             if src_when_clauses
@@ -639,7 +703,7 @@ def compile_relationship_join_metrics_queries(
         )
         tgt_when_pred = (
             " AND ".join(
-                f"{quote_sql_ident(c['field'])} = {format_sql_literal(c['equals'])}"
+                f"{quote_sql_ident(c['field'])} = {format_sql_literal(c['equals'], dialect=dialect)}"
                 for c in tgt_when_clauses
             )
             if tgt_when_clauses
@@ -673,6 +737,19 @@ def compile_relationship_join_metrics_queries(
             suffix += 1
         seen_q_names.add(q_name)
 
+        if dialect == "duckdb":
+            anti_join_sql = (
+                f"(SELECT {src_cols_sql} FROM {src_ref}{src_where}) AS _src "
+                f"ANTI JOIN (SELECT {tgt_cols_sql} FROM {tgt_ref}{tgt_where} GROUP BY {tgt_cols_sql}) AS _tgt "
+                f"ON {join_cond}"
+            )
+        else:
+            anti_join_sql = (
+                f"(SELECT {tgt_cols_sql} FROM {tgt_ref}{tgt_where} GROUP BY {tgt_cols_sql}) AS _tgt "
+                f"RIGHT ANTI JOIN (SELECT {src_cols_sql} FROM {src_ref}{src_where}) AS _src "
+                f"ON {join_cond}"
+            )
+
         sql = (
             "SELECT "
             "s.source_row_count, "
@@ -684,9 +761,7 @@ def compile_relationship_join_metrics_queries(
             f"FROM {src_ref}{s_where}) AS s "
             "CROSS JOIN ("
             "SELECT COUNT(*) AS unmatched_rows "
-            f"FROM (SELECT {tgt_cols_sql} FROM {tgt_ref}{tgt_where} GROUP BY {tgt_cols_sql}) AS _tgt "
-            f"RIGHT ANTI JOIN (SELECT {src_cols_sql} FROM {src_ref}{src_where}) AS _src "
-            f"ON {join_cond}"
+            f"FROM {anti_join_sql}"
             ") AS u"
         )
         queries.append({"name": q_name, "sql": sql})
@@ -699,6 +774,7 @@ def compile_relationship_join_metrics_queries(
         })
 
     return {
+        "dialect": dialect,
         "relationships": compiled_rels,
         "queries": queries,
         "skipped": skipped,
@@ -918,7 +994,7 @@ def evaluate_job_quality_queries(
                 },
             }
             must_be = rule.get("mustBe", 0)
-            if type(value) is not int:
+            if not _is_int(value):
                 checks.append({
                     **identity,
                     "status": "unknown",
@@ -936,7 +1012,7 @@ def evaluate_job_quality_queries(
                     **identity,
                     "status": "failed",
                     "record": record,
-                    "reason": f"Zero-counter SQL rule {rule['id']!r} observed {value} violation(s) (expected {must_be}).",
+                    "reason": f"{ds_alias}: Zero-counter SQL rule {rule['id']!r} observed {value} violation(s) (expected {must_be}).",
                 })
             obligations.append(identity)
 

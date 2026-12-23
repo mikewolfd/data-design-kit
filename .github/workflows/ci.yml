@@ -95,6 +95,8 @@ jobs:
           python-version: '3.12'
       - run: uv sync --frozen --extra dev --extra conformance
       - name: Run Python test suite
+        env:
+          DDK_REQUIRE_DUCKDB_QUALITY: '1'
         run: uv run --no-sync pytest tests/ -p no:cacheprovider -q
 
   viewer:

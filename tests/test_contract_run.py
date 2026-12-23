@@ -1,0 +1,247 @@
+"""`ddk run` builds tables from contracts and binds the run to them (DDK-CATALOG-016)."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+import json
+import os
+from pathlib import Path
+import sys
+
+import pyarrow.parquet as pq
+import pytest
+
+from ddk.cli import main
+from ddk.contract_run import plan_tables, read_files, run_project, table_sql
+from ddk.core import load_project
+from ddk.docspec_recipe_gate import DEFAULT_DOCSPEC_GATE_LIMITS
+from ddk.documents import CodedError, read_json
+
+# The project's own reader: every address stands for a CSV next to it.
+READER = """
+import json, sys
+import pyarrow as pa, pyarrow.csv as pc, pyarrow.parquet as pq
+asked = json.load(sys.stdin)
+files = []
+for index, file in enumerate(asked["files"]):
+    rows = pc.read_csv(file["server"]["location"].rsplit("/", 1)[1], convert_options=pc.ConvertOptions(
+        column_types={name: pa.string() for name in ("place", "name", "votes", "code")}))
+    for name, value in file["read"].get("add", {}).items():
+        rows = rows.append_column(name, pa.array([str(value)] * rows.num_rows))
+    path = f"{asked['downloads']}/{index}.parquet"
+    pq.write_table(rows, path)
+    files.append({"path": path, "record": {"address": file["server"]["location"]}})
+print(json.dumps({"files": files}))
+"""
+
+
+def _text(name: str, **more: object) -> dict:
+    return {"name": name, "logicalType": "string", **more}
+
+
+def _contract(name: str, properties: list[dict], build: dict, servers: list[dict]) -> dict:
+    return {
+        "apiVersion": "v3.2.0", "kind": "DataContract", "id": f"urn:example:contract:{name}", "version": "1.0.0",
+        "status": "active", "servers": servers,
+        "schema": [{"name": name, "logicalType": "object", "properties": properties,
+                    "customProperties": [{"vendor": "ddk", "property": "build", "value": build}]}],
+    }
+
+
+def _server(name: str, location: str, **read: object) -> dict:
+    return {"server": name, "type": "api", "location": f"https://data.example.org/{location}",
+            "customProperties": [{"vendor": "ddk", "property": "read", "value": read}]}
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    folder = tmp_path / "project"
+    folder.mkdir()
+    (folder / "read.py").write_text(READER)
+    (folder / "places.csv").write_text("code,name\n01,Adams\n02,Berks\n")
+    (folder / "votes-2020.csv").write_text("place,votes\nADAMS,10\nBERKS,20\nTOTAL,30\n")
+    # The second year has its columns in the other order.
+    (folder / "votes-2022.csv").write_text("votes,place\n7,ADAMS\n")
+    (folder / "totals.sql").write_text("SELECT year, SUM(votes) AS votes FROM votes GROUP BY year")
+    key = {"required": True, "primaryKey": True}
+    contracts = {
+        "places": _contract("places", [_text("Code", **key), _text("name", required=True)], {},
+                            [_server("places", "places.csv")]),
+        "votes": _contract(
+            "votes",
+            [{"name": "year", "logicalType": "integer", **key, "primaryKeyPosition": 1},
+             _text("Code", **key, primaryKeyPosition=2, transformLogic='place."Code"'),
+             {"name": "votes", "logicalType": "integer", "logicalTypeOptions": {"minimum": 1}}],
+            {"join": {"place": {"name": "raw.place"}}, "where": "raw.place <> 'TOTAL'"},
+            [_server("y2020", "votes-2020.csv", add={"year": 2020}), _server("y2022", "votes-2022.csv", add={"year": 2022})]),
+        "totals": _contract("totals", [{"name": "year", "logicalType": "integer", **key},
+                                       {"name": "votes", "logicalType": "integer"}],
+                            {"sql": "totals.sql", "from": ["votes"]}, []),
+    }
+    for name, contract in contracts.items():
+        if not contract["servers"]:
+            del contract["servers"]
+        (folder / f"{name}.odcs.json").write_text(json.dumps(contract))
+    (folder / "product.odps.json").write_text(json.dumps({
+        "apiVersion": "v1.1.0", "kind": "DataProduct", "id": "urn:example:product:votes", "version": "1.0.0",
+        "name": "Votes", "status": "draft",
+        "outputPorts": [{"name": name, "contractId": f"urn:example:contract:{name}", "version": "1.0.0"} for name in contracts],
+    }))
+    (folder / "project.ddk.json").write_text(json.dumps({
+        "specVersion": "0.1", "kind": "project", "id": "urn:example:project:votes", "version": "1.0.0",
+        "requiredChecks": ["core.documents", "core.references", "core.datasets", "core.policies"],
+        "catalog": {"id": "urn:example:catalog:votes"},
+        "run": {
+            "reader": [sys.executable, "read.py"], "columns": {"integer": "CAST({column} AS BIGINT)"},
+            "joins": {"place": {"table": "places", "on": "upper(place.name) = {name}"}},
+        },
+        "artifacts": {
+            **{name: {"kind": "dataset", "path": f"{name}.odcs.json", "object": name,
+                      "catalogId": f"urn:example:dataset:{name}", "role": "derived"} for name in contracts},
+            "product": {"kind": "product", "path": "product.odps.json"},
+        },
+    }))
+    return folder / "project.ddk.json"
+
+
+def _edit(path: Path, change: Callable[[dict], object]) -> None:
+    value = json.loads(path.read_text())
+    change(value)
+    path.write_text(json.dumps(value))
+
+
+
+def _run(project: Path, output: Path, *tables: str) -> dict:
+    binary = os.environ.get("DDK_DOCSPEC_BIN") or os.environ.get("DDK_DOCSPEC_BINARY")
+    if not binary:
+        pytest.skip("Select the DocSpec runtime binary via DDK_DOCSPEC_BIN or DDK_DOCSPEC_BINARY")
+    return run_project(project, output, docspec=binary, limits=DEFAULT_DOCSPEC_GATE_LIMITS, tables=tables, timeout=120)
+
+
+def test_a_table_is_built_after_the_tables_it_reads(project: Path) -> None:
+    inventory = load_project(project)
+    assert [table.name for table in plan_tables(inventory)] == ["places", "votes", "totals"]
+    assert [table.name for table in plan_tables(inventory, ["votes"])] == ["places", "votes"]
+
+
+def test_the_sql_comes_from_the_contract(project: Path) -> None:
+    inventory = load_project(project)
+    votes = plan_tables(inventory, ["votes"])[-1]
+    assert table_sql(votes, inventory.projects[""].value["run"], ["a", "b"], inventory.permitted_roots) == (
+        "SELECT arrow_cast(CAST(raw.year AS BIGINT), 'Int64') AS \"year\",\n"
+        "  arrow_cast(place.\"Code\", 'Utf8') AS \"Code\",\n"
+        "  arrow_cast(CAST(raw.votes AS BIGINT), 'Int64') AS \"votes\"\n"
+        "FROM (SELECT * FROM a\nUNION ALL BY NAME SELECT * FROM b) raw\n"
+        "LEFT JOIN places place ON upper(place.name) = raw.place\n"
+        "WHERE (raw.place <> 'TOTAL')")
+
+
+@pytest.mark.parametrize(("name", "build", "code"), [
+    ("votes", {"join": {"plaice": {}}}, "CATALOG-RUN-SETTING"),
+    ("votes", {"filter": "x"}, "CATALOG-RUN-SETTING"),
+    ("totals", {"sql": "totals.sql", "where": "x"}, "CATALOG-RUN-SETTING"),
+    ("totals", {"sql": "totals.sql", "from": ["nothing"]}, "CATALOG-RUN-TABLE-UNKNOWN"),
+    ("totals", {"sql": "totals.sql", "from": ["totals"]}, "CATALOG-RUN-CYCLE"),
+])
+def test_a_plan_that_cannot_work_is_refused(project: Path, name: str, build: dict, code: str) -> None:
+    """CASE-CATALOG-016-CYCLE and the other refusals that need no engine."""
+    _edit(project.with_name(f"{name}.odcs.json"),
+          lambda value: value["schema"][0]["customProperties"][0].update(value=build))
+    with pytest.raises(CodedError) as caught:
+        plan_tables(load_project(project))
+    assert caught.value.code == code
+
+
+def test_a_join_must_be_filled_in_exactly(project: Path) -> None:
+    _edit(project.with_name("votes.odcs.json"),
+          lambda value: _set_join(value, {"nom": "raw.place"}))
+    inventory = load_project(project)
+    with pytest.raises(CodedError, match="must set") as caught:
+        table_sql(plan_tables(inventory, ["votes"])[-1], inventory.projects[""].value["run"], ["a"], ())
+    assert caught.value.code == "CATALOG-RUN-SETTING"
+
+
+def _set_join(contract: dict, values: dict) -> None:
+    contract["schema"][0]["customProperties"][0]["value"]["join"]["place"] = values
+
+
+@pytest.mark.parametrize(("program", "said"), [
+    ("raise SystemExit('no such address')", "no such address"),
+    ("print('{\"files\": []}')", "must answer"),
+    ("print('{\"files\": [{\"path\": \"gone.parquet\", \"record\": {}}]}')", "does not exist"),
+])
+def test_a_reader_that_fails_or_answers_short_stops_the_run(project: Path, tmp_path: Path, program: str, said: str) -> None:
+    """CASE-CATALOG-016-READER: a failed or incomplete download never becomes a smaller table."""
+    project.with_name("read.py").write_text(program)
+    inventory, output = load_project(project), tmp_path / "out"
+    (output / "data").mkdir(parents=True)
+    with pytest.raises(CodedError, match=said) as caught:
+        read_files(inventory, plan_tables(inventory, ["places"]), output, refresh=False, timeout=60)
+    assert caught.value.code == "CATALOG-RUN-READER"
+
+
+def test_a_run_builds_the_tables_and_binds_them_to_their_contracts(project: Path, tmp_path: Path) -> None:
+    """CASE-CATALOG-016-RUN: contracts become tables, and the catalog names the run and its checks."""
+    output = tmp_path / "out"
+    report = _run(project, output)
+    assert report["decision"] == "passed", report
+    tables = report["metadata"]["run"]["tables"]
+    assert {name: table["rows"] for name, table in tables.items()} == {"places": 2, "votes": 3, "totals": 2}
+    assert (tables["votes"]["read"], tables["votes"]["unmatched"]) == ({"y2020": 3, "y2022": 1}, {"place": 0})
+    assert pq.read_table(output / "data/votes.parquet").to_pylist() == [
+        {"year": 2020, "Code": "01", "votes": 10}, {"year": 2020, "Code": "02", "votes": 20},
+        {"year": 2022, "Code": "01", "votes": 7}]
+    assert pq.read_table(output / "data/totals.parquet").to_pylist() == [{"year": 2020, "votes": 30}, {"year": 2022, "votes": 7}]
+    assert [row["address"] for row in json.loads((output / "data/votes.downloads.json").read_text())] == [
+        "https://data.example.org/votes-2020.csv", "https://data.example.org/votes-2022.csv"]
+    catalog = read_json(output / "catalog/catalog.ddk.json").value
+    [run] = catalog["runs"]
+    assert (run["production"], run["outcome"], len(run["outputs"])) == ("contract-run", "succeeded", 3)
+    assert catalog["checks"] and {check["status"] for check in catalog["checks"]} == {"passed"}
+
+
+def test_a_broken_rule_leaves_no_catalog_and_names_the_table(project: Path, tmp_path: Path) -> None:
+    """CASE-CATALOG-016-BROKEN-RULE: tables that break a rule are set aside, with the count."""
+    output = tmp_path / "out"
+    assert _run(project, output)["decision"] == "passed"
+    project.with_name("votes-2022.csv").write_text("votes,place\n0,ADAMS\n")
+    report = _run(project, output)
+    assert report["decision"] == "failed"
+    found = [item for check in report["checks"] for item in check["diagnostics"]]
+    assert [item["code"] for item in found] == ["CATALOG-QUALITY-FAILED"]
+    assert "votes: " in found[0]["message"] and "observed 1 violation" in found[0]["message"]
+    assert not (output / "catalog").exists() and not list((output / "data").glob("*.parquet"))
+    assert (output / "failed/votes.parquet").exists()
+
+
+def test_a_row_that_a_join_misses_is_counted(project: Path, tmp_path: Path) -> None:
+    project.with_name("votes-2022.csv").write_text("votes,place\n7,ADAMZ\n")
+    report = _run(project, tmp_path / "out")
+    assert report["decision"] == "failed"
+    assert report["metadata"]["run"]["tables"]["votes"]["unmatched"] == {"place": 1}
+
+
+def test_one_empty_file_stops_the_run(project: Path, tmp_path: Path) -> None:
+    """The other year still has rows, so only the count for each file can show the loss."""
+    project.with_name("votes-2022.csv").write_text("votes,place\n")
+    with pytest.raises(CodedError, match=r"votes \(file y2022\)") as caught:
+        _run(project, tmp_path / "out")
+    assert caught.value.code == "CATALOG-RUN-EMPTY"
+
+
+def test_an_empty_table_stops_the_run(project: Path, tmp_path: Path) -> None:
+    """CASE-CATALOG-016-EMPTY: no rows means no broken rows, so an empty table must fail by itself."""
+    project.with_name("places.csv").write_text("code,name\n")
+    with pytest.raises(CodedError) as caught:
+        _run(project, tmp_path / "out", "places")
+    assert caught.value.code == "CATALOG-RUN-EMPTY"
+    assert not (tmp_path / "out/catalog").exists()
+
+
+def test_the_command_reports_the_code(project: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    limits = tmp_path / "limits.json"
+    limits.write_text(json.dumps(DEFAULT_DOCSPEC_GATE_LIMITS))
+    code = main(["run", str(project), "nothing", "--output", str(tmp_path / "out"), "--docspec", sys.executable,
+                 "--limits", str(limits)])
+    assert code != 0
+    assert "CATALOG-RUN-TABLE-UNKNOWN" in capsys.readouterr().out

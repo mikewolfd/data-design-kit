@@ -175,6 +175,75 @@
       },
       "minProperties": 0
     },
+    "run": {
+      "type": "object",
+      "description": "How `ddk run` builds this project's tables (DDK-CATALOG-016).",
+      "properties": {
+        "reader": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "description": "The program that opens the project's files, started in the project's folder."
+        },
+        "functions": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/path"
+          },
+          "uniqueItems": true,
+          "description": "Folders of DocSpec catalog functions."
+        },
+        "columns": {
+          "type": "object",
+          "propertyNames": {
+            "enum": [
+              "string",
+              "integer",
+              "number",
+              "boolean",
+              "date",
+              "time",
+              "timestamp"
+            ]
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "The SQL for a column without transformLogic, by logical type. {column} is the raw column of the same name."
+        },
+        "joins": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "table": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*$"
+              },
+              "on": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "table",
+              "on"
+            ],
+            "additionalProperties": false
+          },
+          "description": "Joins that contracts use by name. A contract fills in each {parameter}."
+        }
+      },
+      "additionalProperties": false
+    },
     "requiredChecks": {
       "type": "array",
       "items": {

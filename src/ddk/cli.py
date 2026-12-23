@@ -96,6 +96,19 @@ def _parser():
     review.add_argument("--format", choices=("json", "human"), default="human")
     review.set_defaults(severity=(), output=None)
 
+    run = commands.add_parser("run", help="Build a project's tables from their contracts with DocSpec, and catalog the result")
+    run.add_argument("project")
+    run.add_argument("table", nargs="*", help="Build only these tables and the ones they read")
+    run.add_argument("--output", required=True, help="Folder for the data, the run's evidence and the catalog")
+    run.add_argument("--docspec", required=True, help="Path to the DocSpec program")
+    run.add_argument("--limits", required=True, help="DocSpec limits, as a JSON file")
+    run.add_argument("--refresh", action="store_true", help="Tell the project's reader to download its files again")
+    run.add_argument("--timeout", type=float, default=3600, help="Seconds allowed for the reader, and again for DocSpec")
+    run.add_argument("--export", action="append", default=[])
+    run.add_argument("--permit-root", action="append", default=[])
+    run.add_argument("--format", choices=("json", "human"), default="human")
+    run.set_defaults(severity=())
+
     describe = commands.add_parser("describe", help="Draft a publish-external descriptor from public Parquet files")
     describe.add_argument("url", nargs="+", help="Public https address of a Parquet file")
     describe.add_argument("-o", "--output", required=True, help="New JSON file for the draft")
@@ -201,6 +214,52 @@ def _parser():
     indexed.add_argument("--limit", type=int, default=10)
     indexed.add_argument("--version", help="Index version from the first page. Required for a nonzero offset.")
     indexed.set_defaults(severity=())
+
+    qc_cmd = commands.add_parser(
+        "quality-counters",
+        help="Evaluate compiled ODCS SQL quality counters and relationship join metrics on Parquet inputs",
+    )
+    qc_cmd.add_argument("--parquet", action="append", default=[], help="Parquet file path (repeatable)")
+    qc_cmd.add_argument("--contract", help="ODCS contract or schema JSON path (required with --parquet)")
+    qc_cmd.add_argument("--table-name", help="Schema object / SQL table name override for --parquet")
+    qc_cmd.add_argument("--project", help="Path to project.ddk.json or staged project directory")
+    qc_cmd.add_argument("--catalog", help="Path to catalog.ddk.json / catalog.json or catalog directory")
+    qc_cmd.add_argument("--data-dir", help="Data directory root for catalog/project Parquet inputs")
+    qc_cmd.add_argument(
+        "--include-join-metrics",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Execute compiled relationship join-metrics checks in catalog/project mode (default: true)",
+    )
+    qc_cmd.add_argument(
+        "--select-alias",
+        action="append",
+        default=[],
+        help="Restrict catalog/project evaluation to selected dataset alias (repeatable)",
+    )
+    qc_cmd.add_argument(
+        "--engine",
+        choices=("auto", "duckdb", "duckdb-python", "duckdb-cli", "docspec"),
+        default="auto",
+        help="SQL execution engine (default: auto)",
+    )
+    qc_cmd.add_argument(
+        "--memory-limit-bytes",
+        type=int,
+        default=512 << 20,
+        help="Engine memory limit in bytes (default: 536870912)",
+    )
+    qc_cmd.add_argument(
+        "--scratch-bytes",
+        type=int,
+        default=1 << 30,
+        help="Max scratch spill directory size in bytes (default: 1073741824)",
+    )
+    qc_cmd.add_argument("--threads", type=int, default=2, help="DuckDB worker threads (default: 2)")
+    qc_cmd.add_argument("--timeout", type=float, default=120, help="Execution timeout in seconds (default: 120)")
+    qc_cmd.add_argument("--format", choices=("json", "human"), default="human")
+    qc_cmd.add_argument("--output", help="Optional path to write JSON report atomically")
+    qc_cmd.set_defaults(severity=())
     return parser
 
 
@@ -235,6 +294,11 @@ def _named_directories(arguments, option):
 
 
 def _execute(args):
+    if args.command == "run":
+        from .contract_run import run_project
+        return run_project(args.project, args.output, docspec=args.docspec, limits=read_json(args.limits).value,
+                           tables=args.table, refresh=args.refresh, timeout=args.timeout, exports=args.export,
+                           permitted_roots=args.permit_root)
     shared = {"required_groups": args.require, "permitted_roots": args.permit_root}
     if args.command == "impact":
         return impact_projects(args.base, args.candidate, non_weakening=args.non_weakening, selection=args.select,
@@ -371,6 +435,12 @@ def _render_human(report, severities):
         print(f"  Wrote {draft['output']}. Replace each text that starts with FILL IN:")
         for item in draft["fillIn"]:
             print(f"  {item['pointer'].rsplit('/', 1)[-1]}: {item['text']}")
+    if run := report.get("metadata", {}).get("run"):
+        for name, table in run["tables"].items():
+            read = f" from {sum(table['read'].values()):,} read" if table["read"] else ""
+            missed = "".join(f", {count:,} with no match in {join}" for join, count in table["unmatched"].items())
+            print(f"  {name}: {table['rows']:,} rows{read}{missed}, {table['rules']} rules checked")
+        print(f"  {'Tables' if report['decision'] == 'passed' else 'Tables that did not pass'}: {run['data']}")
     for item in report["checks"]:
         visible = [record for record in item["diagnostics"]
                    if not severities or record["severity"] in severities]
@@ -717,11 +787,97 @@ def _indexed_read(args):
     return results if args.all else results[0]
 
 
+def _run_quality_counters_cli(args: argparse.Namespace) -> int:
+    from .odcs_sql_runner import (
+        evaluate_catalog_quality,
+        evaluate_parquet_quality,
+        format_quality_report_human,
+    )
+    from .quality import QualityResources
+
+    has_parquet = bool(args.parquet)
+    has_project = args.project is not None
+    has_catalog = args.catalog is not None
+    if sum((has_parquet, has_project, has_catalog)) != 1:
+        raise UsageError("quality-counters requires exactly one of --parquet, --project, or --catalog")
+
+    resources = QualityResources(
+        engineMemoryBytes=args.memory_limit_bytes,
+        scratchBytes=args.scratch_bytes,
+        readTimeoutSeconds=args.timeout,
+    )
+
+    if has_parquet:
+        if not args.contract or not str(args.contract).strip():
+            raise UsageError("--parquet requires a non-empty --contract path")
+        if any(not str(p).strip() for p in args.parquet):
+            raise UsageError("--parquet paths must be non-empty")
+        if args.table_name is not None and not args.table_name.strip():
+            raise UsageError("--table-name must be non-empty")
+        if args.data_dir is not None or args.select_alias:
+            raise UsageError("--data-dir and --select-alias are only valid with --project or --catalog")
+        contract = read_json(args.contract).value
+        report = evaluate_parquet_quality(
+            args.parquet,
+            contract,
+            table_name=args.table_name,
+            engine=args.engine,
+            resources=resources,
+            threads=args.threads,
+        )
+    else:
+        if args.contract is not None or args.table_name is not None:
+            raise UsageError("--contract and --table-name are only valid with --parquet")
+        target = args.project if has_project else args.catalog
+        if not str(target).strip():
+            raise UsageError("Catalog/project path must be non-empty")
+        if args.data_dir is not None and not str(args.data_dir).strip():
+            raise UsageError("--data-dir must be non-empty")
+        if any(not str(alias).strip() for alias in args.select_alias):
+            raise UsageError("--select-alias values must be non-empty")
+        report = evaluate_catalog_quality(
+            target,
+            data_dir=args.data_dir,
+            engine=args.engine,
+            include_join_metrics=bool(args.include_join_metrics),
+            selected_aliases=args.select_alias or None,
+            resources=resources,
+            threads=args.threads,
+        )
+
+    if args.output is not None:
+        if not str(args.output).strip():
+            raise UsageError("--output must be non-empty")
+        write_json_atomic(args.output, report)
+    if args.format == "json":
+        print(json_dumps(report))
+    else:
+        print(format_quality_report_human(report))
+    return 0 if report["decision"] == "passed" else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     code = None
     severities = ()
     json_output = any(argv[i:i+2] == ["--format", "json"] for i in range(len(argv))) or "--format=json" in argv
+    is_quality_counters = bool(argv and argv[0] == "quality-counters")
+    if is_quality_counters:
+        from .quality import QualityOperationalError
+        try:
+            args = _parser().parse_args(argv)
+            return _run_quality_counters_cli(args)
+        except (UsageError, DocumentError, OSError, ResourceLimit, ValueError, QualityOperationalError) as exc:
+            err_code = (
+                exc.code
+                if isinstance(exc, (CodedError, DocumentError, QualityOperationalError))
+                else ("CLI-USAGE" if isinstance(exc, UsageError) else "CLI-ERROR")
+            )
+            if json_output:
+                print(json_dumps({"decision": "error", "error": {"code": err_code, "message": str(exc)}}))
+            else:
+                print(f"DDK quality-counters error\n  {err_code}: {exc}")
+            return 2
     try:
         args = _parser().parse_args(argv)
         severities = args.severity or ()

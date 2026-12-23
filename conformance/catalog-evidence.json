@@ -2015,6 +2015,61 @@
       "evidence": "Rewrites local peer imports with PAIRED_VIEW to the verified public peer lock and public dataset aliases, passing verify_catalog_pair."
     },
     {
+      "id": "CASE-CATALOG-016-RUN",
+      "profile": "catalog.jobs",
+      "status": "verified",
+      "expectedDecision": "passed",
+      "expectedDiagnostic": null,
+      "tests": [
+        "tests/test_contract_run.py::test_a_run_builds_the_tables_and_binds_them_to_their_contracts"
+      ],
+      "evidence": "Real DocSpec run over independent CSV files; expected rows are written by hand."
+    },
+    {
+      "id": "CASE-CATALOG-016-BROKEN-RULE",
+      "profile": "catalog.jobs",
+      "status": "verified",
+      "expectedDecision": "failed",
+      "expectedDiagnostic": "CATALOG-QUALITY-FAILED",
+      "tests": [
+        "tests/test_contract_run.py::test_a_broken_rule_leaves_no_catalog_and_names_the_table"
+      ],
+      "evidence": "Real DocSpec run after a passing one; the earlier catalog and tables are gone, and the message names the table and count."
+    },
+    {
+      "id": "CASE-CATALOG-016-EMPTY",
+      "profile": "catalog.jobs",
+      "status": "verified",
+      "expectedDecision": "error",
+      "expectedDiagnostic": "CATALOG-RUN-EMPTY",
+      "tests": [
+        "tests/test_contract_run.py::test_an_empty_table_stops_the_run"
+      ],
+      "evidence": "Real DocSpec run over a file with only a header."
+    },
+    {
+      "id": "CASE-CATALOG-016-READER",
+      "profile": "catalog.jobs",
+      "status": "verified",
+      "expectedDecision": "error",
+      "expectedDiagnostic": "CATALOG-RUN-READER",
+      "tests": [
+        "tests/test_contract_run.py::test_a_reader_that_fails_or_answers_short_stops_the_run"
+      ],
+      "evidence": "Three readers that fail in different ways."
+    },
+    {
+      "id": "CASE-CATALOG-016-CYCLE",
+      "profile": "catalog.jobs",
+      "status": "verified",
+      "expectedDecision": "error",
+      "expectedDiagnostic": "CATALOG-RUN-CYCLE",
+      "tests": [
+        "tests/test_contract_run.py::test_a_plan_that_cannot_work_is_refused"
+      ],
+      "evidence": "Refused before the reader or DocSpec starts."
+    },
+    {
       "id": "CASE-CATALOG-012-JOB-PRODUCTION",
       "profile": "catalog.jobs",
       "status": "verified",

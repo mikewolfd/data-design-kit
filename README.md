@@ -2,7 +2,7 @@
 
 Data Design Kit (DDK) builds a data catalog from definitions you already maintain. It reads [ODCS](https://github.com/bitol-io/open-data-contract-standard) dataset contracts and [ODPS](https://github.com/bitol-io/open-data-product-standard) product definitions, checks them offline, and connects them to exact data versions, access methods, relationships and check results. Anything it cannot establish stays marked `unknown` or `not_run`.
 
-DDK does not run your pipelines. Transformations are SQL files that run as [DocSpec](https://github.com/Formspec-Labs/docspec-rs) job steps, and DDK reads their declarations and run records ([ADR-015](docs/architecture-decisions.md#adr-015--keep-ddk-to-the-evidence-bound-catalog)).
+DDK computes no rows. Transformations are SQL that runs as [DocSpec](https://github.com/Formspec-Labs/docspec-rs) job steps, and DDK reads their declarations and run records ([ADR-015](docs/architecture-decisions.md#adr-015--keep-ddk-to-the-evidence-bound-catalog)). `ddk run` can write and start that job from your contracts ([ADR-018](docs/architecture-decisions.md#adr-018--plan-and-start-a-build-from-contracts-with-ddk-run)).
 
 **See it working:** the [DDK viewer](https://ddk.spicygov.ai) serves six live catalogs of congressional, regulatory, entity and reference data, with record links between them.
 
@@ -47,6 +47,7 @@ The example metadata is illustrative and does not show that a real run happened.
 | --- | --- |
 | `ddk check` | Validate a project offline |
 | `ddk catalog` | Assemble a catalog, with optional DCAT, OpenLineage, graph and RML exports |
+| `ddk run` | Build tables from the SQL, joins and rules in their contracts, with DocSpec, and catalog them |
 | `ddk impact` | Compare two versions of a project and list what is affected |
 | `ddk mcp` | Serve a built catalog to an MCP client |
 | `ddk describe` | Draft a description of public Parquet files, ready for `ddk publish-external` |
@@ -54,6 +55,7 @@ The example metadata is illustrative and does not show that a real run happened.
 | `ddk review` | List what could mislead a reader in compiled catalogs, as warnings |
 | `ddk federation` | Build or refresh the index that links several catalogs |
 | `ddk indexed-read` | Look up records by key in large public Parquet tables |
+| `ddk quality-counters` | Run the quality checks written in ODCS contracts over local Parquet files |
 | `ddk managed` | Observe an external file, or run a managed DocSpec operation |
 
 The [operator guide](docs/operator-guide.md) has options, exit codes and native runtime setup.

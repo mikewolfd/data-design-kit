@@ -5081,6 +5081,81 @@
       }
     },
     {
+      "id": "CASE-CATALOG-016-RUN",
+      "requirements": [
+        "DDK-CATALOG-016"
+      ],
+      "profile": "catalog.jobs",
+      "runtimeStatus": "planned",
+      "scenario": "Three contracts, a join, two files with different column orders and a SQL file become tables. The catalog names the run and passes every rule.",
+      "expected": {
+        "decision": "passed",
+        "checkStatus": "passed",
+        "exitCode": 0,
+        "diagnostic": null
+      }
+    },
+    {
+      "id": "CASE-CATALOG-016-BROKEN-RULE",
+      "requirements": [
+        "DDK-CATALOG-016"
+      ],
+      "profile": "catalog.jobs",
+      "runtimeStatus": "planned",
+      "scenario": "A value breaks a contract rule. No catalog is written, and the tables are set aside.",
+      "expected": {
+        "decision": "failed",
+        "checkStatus": "failed",
+        "exitCode": 1,
+        "diagnostic": "CATALOG-QUALITY-FAILED"
+      }
+    },
+    {
+      "id": "CASE-CATALOG-016-EMPTY",
+      "requirements": [
+        "DDK-CATALOG-016"
+      ],
+      "profile": "catalog.jobs",
+      "runtimeStatus": "planned",
+      "scenario": "A source has a header and no rows, so no rule is broken. The run fails.",
+      "expected": {
+        "decision": "error",
+        "checkStatus": "not_run",
+        "exitCode": 3,
+        "diagnostic": "CATALOG-RUN-EMPTY"
+      }
+    },
+    {
+      "id": "CASE-CATALOG-016-READER",
+      "requirements": [
+        "DDK-CATALOG-016"
+      ],
+      "profile": "catalog.jobs",
+      "runtimeStatus": "planned",
+      "scenario": "The project's reader fails, answers for too few files, or names a file that does not exist.",
+      "expected": {
+        "decision": "error",
+        "checkStatus": "not_run",
+        "exitCode": 3,
+        "diagnostic": "CATALOG-RUN-READER"
+      }
+    },
+    {
+      "id": "CASE-CATALOG-016-CYCLE",
+      "requirements": [
+        "DDK-CATALOG-016"
+      ],
+      "profile": "catalog.jobs",
+      "runtimeStatus": "planned",
+      "scenario": "A table reads itself.",
+      "expected": {
+        "decision": "error",
+        "checkStatus": "not_run",
+        "exitCode": 3,
+        "diagnostic": "CATALOG-RUN-CYCLE"
+      }
+    },
+    {
       "id": "CASE-POLICY-009-PINNED",
       "requirements": [
         "DDK-POLICY-009"
