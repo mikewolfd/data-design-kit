@@ -93,6 +93,8 @@ export type DatasetView = PlainTitle & {
   empty: boolean;
   updated?: string;
   downloads: Download[];
+  /** Whether a browser can open the files behind these rows, so it can make a spreadsheet of all of them. */
+  opens: boolean;
   canQuery: boolean;
   canSearchText: boolean;
   /** An address that opens exactly this copy. */
@@ -447,6 +449,9 @@ export function datasetView(
     ],
     ...(dated ? { updated: `${dated[0]} ${dayWords(dated[1]!)}` } : {}),
     downloads,
+    opens: Boolean(
+      canRead && snapshot.capabilities.inBrowser && resource && filesOf(snapshot, resource.id),
+    ),
     canQuery: Boolean(
       canRead &&
       (snapshot.capabilities.sql ||

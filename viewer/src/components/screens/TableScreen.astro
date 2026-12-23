@@ -11,7 +11,7 @@ import Notices from './Notices.astro';
 import { TableExplorer } from './TableExplorer';
 interface Props { page: DatasetPage }
 const { page } = Astro.props;
-const { view, snapshot } = page;
+const { view } = page;
 const known = view.columns.map(({ name, label, type }) => ({ name, label, type }));
 const back = screenHref('dataset', view.place);
 /* Without rows only the catalog can say which columns are dates and amounts. */
@@ -25,7 +25,7 @@ const start = openWith(known.map(({ name, type }) => ({ name, type: plainType(ty
     <h1 class="long" style="margin:4px 0">{view.read ? 'Browse the rows' : known.length ? `Choose from ${known.length} columns` : 'No rows to browse'}</h1>
     {view.read && view.example && <p class="quiet" style="margin-bottom:20px">{view.example}</p>}
     {view.read
-      ? <TableExplorer client:load read={view.read} known={known} title={view.title} catalogTitle={snapshot.title} file={wholeFile(view)} {...(view.rows ? { total: view.rows } : {})} structured={view.structured} follows={view.follows} example={Boolean(view.example)} keys={view.keys} place={{ ...view.place, dataset: view.place.dataset! }} />
+      ? <TableExplorer client:load read={view.read} known={known} title={view.title} file={wholeFile(view)} {...(view.rows ? { total: view.rows } : {})} opens={view.opens} structured={view.structured} follows={view.follows} example={Boolean(view.example)} keys={view.keys} place={{ ...view.place, dataset: view.place.dataset! }} />
       : known.length
         ? <div style="margin-top:28px"><EmptyTable client:load columns={known} start={start} why={view.noRows} /></div>
         : <><p class="lead" style="margin:16px 0 24px">{view.noRows} It does not list the columns either.</p><p><a class="main" href={back}>See what is known about it</a></p></>}

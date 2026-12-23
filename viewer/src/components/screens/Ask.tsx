@@ -643,10 +643,9 @@ export function Ask({
                   : undefined
               }
               none={question?.none ?? 'No rows match'}
-              file={(question?.title ?? `${plain?.table}-${at}`)
-                .toLowerCase()
-                .replace(/[^a-z0-9]+/g, '-')
-                .slice(0, 60)}
+              file={question?.title ?? `${plain?.table} ${at}`}
+              filter={ran ? ['my own SQL'] : Object.values(pick).filter(Boolean)}
+              sheet={answer.sheet}
             />
           )}
           <div className="actions" style={{ marginTop: 16 }}>

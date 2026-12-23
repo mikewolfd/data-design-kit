@@ -679,23 +679,30 @@ function dateBins(rows: Row[], column: RowColumn): Filter | undefined {
   };
 }
 
-/** Rows as comma-separated text, every value exactly as the publisher wrote it. A missing value is left empty. */
-export function csvOf(rows: Row[], columns: RowColumn[]): string {
-  const quoted = (text: string) =>
-    /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
-  const said = (value: unknown) =>
-    value === undefined || value === null || typeof value === 'string'
-      ? (value ?? '')
-      : typeof value === 'boolean'
-        ? String(value)
-        : valueText(value);
-  return [
-    columns.map((column) => quoted(column.name)),
-    ...rows.map((row) => columns.map((column) => quoted(said(cell(row, column.name))))),
-  ]
-    .map((line) => line.join(','))
-    .join('\r\n');
+/** One value as comma-separated text holds it. A missing value is left empty, and an empty list is not. */
+function csvText(value: unknown): string {
+  if (value === undefined || value === null) return '';
+  if (typeof value === 'string') return value;
+  if (typeof value === 'boolean') return String(value);
+  if (isNonFinite(value)) return value.value;
+  return isGroup(value) ? formatExactValue(written(value)) : valueText(value);
 }
+export const csvLine = (values: unknown[]): string =>
+  values
+    .map((value) => {
+      const text = csvText(value);
+      return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+    })
+    .join(',');
+/** Excel reads accents only when a file starts with this mark. */
+export const sheetMark = '\uFEFF';
+
+/** Rows as comma-separated text, every value exactly as the publisher wrote it. */
+export const csvOf = (rows: Row[], columns: RowColumn[]): string =>
+  [
+    csvLine(columns.map((column) => column.name)),
+    ...rows.map((row) => csvLine(columns.map((column) => cell(row, column.name)))),
+  ].join('\r\n');
 
 /** Up to four columns that split the loaded rows usefully. Every filter is also a small chart. */
 export function filtersOf(rows: Row[], columns: RowColumn[], room = 4): Filter[] {

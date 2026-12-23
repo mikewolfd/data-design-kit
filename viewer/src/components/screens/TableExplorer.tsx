@@ -2,7 +2,14 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { SideScroll } from '../../../style-guide/src/components/SideScroll';
 import type { ExactValue, ReadRequest, ReadResult } from '../../domain/types';
-import { downloadJson } from '../../lib/display';
+import {
+  firstPart,
+  saveFile,
+  sheetFile,
+  sheetOf,
+  tableSource,
+  wholeWords,
+} from '../../lib/screens/sheet';
 import type { WholeFile } from '../../lib/screens/use';
 import { FullFile } from './FullFile';
 import {
@@ -32,17 +39,19 @@ import { FindValue } from './FindValue';
 import { FollowRow } from './FollowRow';
 import { OpenRow } from './OpenRow';
 import { RowsTable } from './RowsTable';
+import { SheetDownload } from './SheetDownload';
 import { useRows } from './useRows';
 
 type Props = {
   read: ReadRequest;
   known: Label[];
   title: string;
-  catalogTitle: string;
   /** Where all of the data can be had, for rows too large to open here. */
   file?: WholeFile | undefined;
   /** Rows the publisher says the whole table has, when it says. */
   total?: string | undefined;
+  /** Whether this browser can open the files itself, so it can make a spreadsheet of every row. */
+  opens: boolean;
   structured: boolean;
   /** The columns that name one row, and the page they are part of. */
   keys: string[];
@@ -143,9 +152,9 @@ export function TableExplorer({
   read,
   known,
   title,
-  catalogTitle,
   file,
   total,
+  opens,
   structured,
   keys,
   place,
@@ -164,6 +173,8 @@ export function TableExplorer({
   const [whole, setWhole] = useState<{
     read: ReadRequest;
     says: string;
+    /** The same, for the name of a download. */
+    words: string[];
     typed?: boolean;
     /** The column a typed value was looked up in. */
     column?: string;
@@ -245,6 +256,7 @@ export function TableExplorer({
     setWhole({
       read: next,
       says: `${label} is exactly ${said}`,
+      words: [`${label} is ${typeof value === 'boolean' ? said : wanted.text}`],
       typed: true,
       column: wanted.column,
     });
@@ -473,6 +485,7 @@ export function TableExplorer({
     setWhole({
       read: next,
       says: picked.map(({ filter, bin }) => `${filter.column.label} is ${bin.label}`).join(' and '),
+      words: picked.map(({ filter, bin }) => `${filter.column.label} is ${bin.label}`),
     });
     write();
     setPicks(new Map());
@@ -516,29 +529,48 @@ export function TableExplorer({
       : whole
         ? count(rows.length, 'match', 'matches')
         : `${count(rows.length, 'row')}, which is the whole table`;
-  const download = () => {
-    try {
-      downloadJson(`${read.datasetId.replace(/[^\w.-]+/g, '-').slice(-60)}-rows.json`, {
-        note: 'Only the rows shown on this page, not the full dataset. Large or exact numbers are stored as text, labelled $number.',
-        ...(some || leftOut
-          ? { columns: `${columns.length} of the ${known.length} columns the catalog lists` }
-          : {}),
-        title,
-        catalog: { id: read.catalogId, sha256: read.catalogSha256, title: catalogTitle },
-        version: read.versionId,
-        ...(whole ? { filter: whole.says } : {}),
-        ...(filtered
-          ? { shownFilter: picked.map(({ filter, bin }) => `${filter.column.label}: ${bin.label}`) }
-          : {}),
-        rows: found,
-      });
-      setProblem('');
-    } catch {
-      setProblem(
-        'These rows are too large to download from the page. The full file, or a smaller filter, will work.',
-      );
-    }
-  };
+  /* A bar with a range counts only the rows opened here, so no whole table can be asked for it. */
+  const ranged = picked.some(({ bin }) => bin.exact === undefined);
+  const narrowed = [
+    ...(whole?.words ?? []),
+    ...picked.map(({ filter, bin }) => `${filter.column.label} is ${bin.label}`),
+  ];
+  const download = () =>
+    saveFile(
+      sheetFile(place.dataset, {
+        filter: narrowed,
+        ...(ended && !some && !leftOut
+          ? {}
+          : {
+              part: [
+                ...(ended ? [] : [`from the ${firstPart(rows.length)}`]),
+                ...(some || leftOut
+                  ? [`${columns.length} of ${Math.max(known.length, columns.length)} columns`]
+                  : []),
+              ].join(' '),
+            }),
+      }),
+      sheetOf(found, columns),
+    );
+  const { says: every, first: onlyFirst } = wholeWords(whole ? undefined : total);
+  const asks = [
+    ...(whole?.read.filters ?? []).map(({ column, value }) => ({
+      column,
+      value: value as ExactValue,
+    })),
+    ...picked.map(({ filter, bin }) => ({ column: filter.column.name, value: bin.exact! })),
+  ];
+  const sheet = opens && found.length > 0 && !(ended && !some && !leftOut) && !ranged && (
+    <SheetDownload
+      key={JSON.stringify(asks)}
+      source={tableSource(read, asks)}
+      says={asks.length ? 'every matching row in the table' : every}
+      name={place.dataset}
+      filter={narrowed}
+      {...(!asks.length && onlyFirst ? { first: true } : {})}
+      file={file}
+    />
+  );
 
   return (
     <>
@@ -752,10 +784,17 @@ export function TableExplorer({
         {found.length > 0 && (
           <button type="button" className="link" onClick={download}>
             Download {found.length === 1 ? 'this row' : `these ${found.length} rows`}
-            {some && `, ${columns.length} of ${all.length} columns`}
+            {some && `, ${columns.length} of ${all.length} columns`} (CSV)
           </button>
         )}
       </div>
+      {sheet}
+      {opens && ranged && !ended && (
+        <p className="quiet">
+          This download has only rows opened here, because a bar with a range can’t be used on the
+          whole table. Clear the filters to download more.
+        </p>
+      )}
       {leftOut && <p className="quiet">{leftOut}</p>}
       <p role="status">
         {waiting.length > 0 && shownColumns.length > 0
