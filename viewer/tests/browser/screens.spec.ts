@@ -657,6 +657,42 @@ test('rows that mention the words are kept apart, and a failed look inside is sa
   await expect(page.locator('.pane')).toHaveCount(1);
 });
 
+test('each catalog’s rows are searched once, however late the other catalogs open', async ({
+  page,
+}) => {
+  let letOthersOpen = () => {};
+  const firstAsked = new Promise<void>((done) => (letOthersOpen = done));
+  let letFirstAnswer = () => {};
+  const othersAsked = new Promise<void>((done) => (letFirstAnswer = done));
+  const opened: string[] = [];
+  const asked: string[] = [];
+  await page.route('**/api/catalogs/*/entries', async (route) => {
+    const id = new URL(route.request().url()).pathname.split('/').at(-2)!;
+    if (id !== 'watershed') await firstAsked;
+    opened.push(id);
+    await route.fulfill({ json: { entries: [], searchable: true } });
+  });
+  await page.route('**/api/search?**', async (route) => {
+    const at = new URL(route.request().url()).searchParams;
+    asked.push(`${at.get('q')} in ${at.get('catalogId')}`);
+    if (at.get('catalogId') === 'watershed' && at.get('q') === 'zebra') {
+      letOthersOpen();
+      await othersAsked;
+    } else if (asked.length > 1) letFirstAnswer();
+    await route.fulfill({ json: { status: 'ok', results: [], hasMore: false } }).catch(() => {});
+  });
+  await page.goto('/find?q=zebra');
+  await expect(h1(page)).toHaveText('No dataset matches “zebra”');
+  expect(opened.length).toBeGreaterThan(1);
+  expect([...asked].sort()).toEqual(opened.map((id) => `zebra in ${id}`).sort());
+  /* Another question is a new search in every catalog. */
+  asked.length = 0;
+  await page.getByRole('searchbox', { name: 'Find data' }).fill('heron');
+  await page.getByRole('button', { name: 'Find data' }).click();
+  await expect(h1(page)).toHaveText('No dataset matches “heron”');
+  expect([...asked].sort()).toEqual(opened.map((id) => `heron in ${id}`).sort());
+});
+
 test('versions that list the same columns are not said to be the same', async ({ page }) => {
   await page.goto(`/changes?${observations}`);
   await expect(page.getByText('Whether any rows changed')).toBeVisible();

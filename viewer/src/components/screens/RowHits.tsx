@@ -75,10 +75,14 @@ function hitHref({ locator, source_url, url }: Hit): string | undefined {
   );
 }
 
-/** Asks each publisher's own row search. One that fails is reported, and never counted as empty. */
+/**
+ * Asks each publisher's own row search, once for each question. One that fails is reported, and never counted
+ * as empty.
+ */
 export function useRowHits(shelves: Shelf[], query: string) {
   const [inside, setInside] = useState<Inside>({});
   const turn = useRef<AbortController | null>(null);
+  const asked = useRef(new Set<string>());
   const names = shelves.map((shelf) => shelf.id).join();
   const look = useCallback(
     async (id: string) => {
@@ -104,11 +108,22 @@ export function useRowHits(shelves: Shelf[], query: string) {
   useEffect(() => {
     const abort = new AbortController();
     turn.current = abort;
+    asked.current = new Set();
     setInside({});
-    if (query) for (const id of names.split(',').filter(Boolean)) void look(id);
     return () => abort.abort();
+  }, [query]);
+  /* Catalogs open one after another, and a search that is already running goes on when the next one opens. */
+  useEffect(() => {
+    if (!query) return;
+    for (const id of names.split(',').filter((name) => name && !asked.current.has(name))) {
+      asked.current.add(id);
+      void look(id);
+    }
   }, [names, query, look]);
-  return { inside, look };
+  const shown = Object.fromEntries(
+    shelves.flatMap(({ id }) => (inside[id] ? [[id, inside[id]]] : [])),
+  );
+  return { inside: shown, look };
 }
 
 export const hitsIn = (inside: Inside): number =>
