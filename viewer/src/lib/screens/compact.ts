@@ -376,7 +376,7 @@ export function sharedThings(atlas: Atlas): Thing[] {
 
 /** Names that mean something only inside a catalog, such as “source identifier” or “resource iri”. */
 const inside =
-  /\b(codes?|identifiers?|ids?|keys?|numbers?|names?|values?|uuid|sources?|records?|geoid|fips|iri|uri|url|sha256|hash|abbr|ein|uei|cik|npi|tin|nid|rows?|entity)\b/i;
+  /\b(codes?|identifiers?|ids?|keys?|numbers?|names?|values?|uuid|sources?|records?|geoid|fips|iri|uri|url|sha256|hash|abbr|ein|uei|cik|npi|tin|nid|rows?|entity|reports?|packages?|snapshots?|publications?)\b/i;
 
 /** Things a newcomer knows, once each however many lists they come from, with every dataset that mentions them. */
 export function everydayThings(things: Thing[]): Thing[] {
@@ -436,9 +436,9 @@ export type Lead = {
   labels?: Record<string, string>;
 };
 
-/** The first chosen picture whose dataset is here, may lead, and still has the columns. The catalogs decide it, so a slow answer never swaps one picture for another. */
-export const leadOf = (atlas: Atlas, leads: Lead[]): Lead | undefined =>
-  leads.find(({ id, columns, only }) => {
+/** The chosen pictures whose dataset is here, may lead, and still has the columns, best first. */
+export const leadsHere = (atlas: Atlas, leads: Lead[]): Lead[] =>
+  leads.filter(({ id, columns, only }) => {
     const entry = atlas.entries.get(id);
     return (
       entry?.leads &&

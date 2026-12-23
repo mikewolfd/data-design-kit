@@ -8,7 +8,7 @@ import {
   linkEndsOf,
   fromElsewhere,
   everydayThings,
-  leadOf,
+  leadsHere,
   openers,
   plainPair,
   sharedThings,
@@ -439,6 +439,7 @@ test('a code is called by the thing it stands for', () => {
   assert.equal(named('county_geoid'), 'county');
   assert.equal(named('county_fips_2020'), 'county');
   assert.equal(named('cd_geoid_119'), 'congressional district');
+  assert.equal(named('org_id'), 'organization');
   assert.equal(named('state_of_the_art'), 'state of the art');
 });
 
@@ -486,12 +487,12 @@ test('the opening picture is chosen by the catalogs, and skipped when they chang
   });
   const columns = ['day', 'seats', 'chamber'];
   const pick = (first: object) =>
-    leadOf(
+    leadsHere(
       atlasOf([
         catalog('one', ['a', 'b'], { entries: [has('one/a', first), has('one/b', { columns })] }),
       ]),
       [lead('a'), lead('b')],
-    )?.id;
+    )[0]?.id;
   assert.equal(pick({ columns }), 'one/a');
   assert.equal(pick({ columns: ['day', 'seats'] }), 'one/b');
   assert.equal(pick({ columns, leads: false }), 'one/b');

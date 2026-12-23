@@ -83,19 +83,19 @@ export function federationForSnapshot(snapshot: CatalogSnapshot) {
 // and read as a true run of dates. Rows as their files store them are often in no useful order.
 export const homeLeads: Lead[] = [
   {
-    id: 'spicygov/congress-party-control',
-    columns: ['majority_party', 'effective_from', 'majority_seats', 'minority_seats', 'congress'],
-    newest: 'effective_from',
-    only: { column: 'chamber', value: 'House' },
-    rows: 'terms of the U.S. House',
-    labels: { effective_from: 'Start date', majority_party: 'Party in control' },
-  },
-  {
     id: 'spicygov/roll-call-votes',
     columns: ['question', 'vote_day', 'yea', 'nay', 'result'],
     newest: 'vote_day',
-    only: { column: 'chamber', value: 'House' },
+    only: { column: 'chamber', value: 'house' },
     rows: 'recorded votes in the U.S. House',
     labels: { vote_day: 'Date' },
+  },
+  {
+    id: 'spicygov/congress-party-control',
+    columns: ['majority_party', 'effective_from', 'majority_seats', 'minority_seats', 'congress'],
+    newest: 'effective_from',
+    only: { column: 'chamber', value: 'house' },
+    rows: 'terms of the U.S. House',
+    labels: { effective_from: 'Start date', majority_party: 'Party in control' },
   },
 ];

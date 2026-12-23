@@ -63,7 +63,7 @@ const plainly: [string, RegExp][] = [
   ['state', /(^|\b)state( (code|abbr|abbreviation|fips))+$/],
   ['county', /(^|\b)county (geoid|fips)( (code|\d{4}))*$/],
   ['congressional district', /^(cd|congressional district) geoid( \d{3})?$/],
-  ['organization', /^org$/],
+  ['organization', /^org( id)?$/],
 ];
 export function sharedThing(columns: string[], list = ''): string {
   const key = columns.map((name) => name.split('.')[0] ?? name);
