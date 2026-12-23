@@ -1304,7 +1304,7 @@ const manyRows = () => ({
   hasMore: true,
 });
 
-test('the rows on the page are saved as a spreadsheet with dates, named as only the first', async ({
+test('the rows on the page are saved as a spreadsheet with dates, named as only the newest', async ({
   page,
 }) => {
   await answers(page, manyRows);
@@ -1312,7 +1312,7 @@ test('the rows on the page are saved as a spreadsheet with dates, named as only 
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Download these 30 rows (CSV)' }).click();
   const file = await download;
-  expect(file.suggestedFilename()).toMatch(/_from-the-first-30-rows.*\.csv$/);
+  expect(file.suggestedFilename()).toMatch(/_from-the-newest-30-rows.*\.csv$/);
   const [head, first] = await cellsOf(file);
   expect([head, first]).toEqual([
     ['title', 'day'],
