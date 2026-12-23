@@ -266,7 +266,7 @@
 
 ## ADR-018 — Plan and start a build from contracts with `ddk run`
 
-**Status:** proposed December 23, 2026; amends ADR-015.
+**Status:** accepted December 23, 2026; amends ADR-015. Implemented as [DDK-CATALOG-016](specification.md#DDK-CATALOG-016).
 
 **Problem.** A project that builds many tables repeats the same steps around DocSpec: read the contracts, write a JobSpec, start DocSpec, check the results against the contracts, and assemble the catalog. The contracts already hold what those steps need, and DDK already has most of the parts: contract resolution, rule lowering to SQL ([DDK-CATALOG-012](specification.md#DDK-CATALOG-012)), the DocSpec adapter and the catalog build. The first dad_data build needed about 350 lines to connect them. Every other project would write them again.
 
@@ -284,8 +284,8 @@
 
 **Reason.** The connecting code reads contracts and writes catalog records, which is DDK's subject. Execution stays in DocSpec, so ADR-015's ownership line moves in one place only: DDK may now write and start a job, not just read one.
 
-**Consequence.** ADR-015's sentence that DDK "does not author transformations" and [DDK-CONF-005](specification.md#DDK-CONF-005) need an exception for JobSpecs generated from declared `transformLogic`. The specification, a conformance case and a work package follow once this is accepted. The reader runs with the permissions of the person who starts the run.
+**Consequence.** ADR-015's sentence that DDK "does not author transformations" and [DDK-CONF-005](specification.md#DDK-CONF-005) have an exception for JobSpecs generated from declared `transformLogic`. The reader runs with the permissions of the person who starts the run.
 
 **Evidence so far.** dad_data builds three real sources this way (a CSV, an Excel file and a data service) with 116 contract rules checked in DocSpec. The CDC table matches its Python version on every value, and the two Pennsylvania tables match except for an intended change to county names.
 
-**Requirement links:** [DDK-CATALOG-012](specification.md#DDK-CATALOG-012), [DDK-CONF-005](specification.md#DDK-CONF-005).
+**Requirement links:** [DDK-CATALOG-012](specification.md#DDK-CATALOG-012), [DDK-CATALOG-016](specification.md#DDK-CATALOG-016), [DDK-CONF-005](specification.md#DDK-CONF-005).
