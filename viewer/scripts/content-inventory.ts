@@ -195,6 +195,7 @@ const names: Record<string, string> = {
   follow: 'Follow a row (`/follow`)',
   changes: 'Changes (`/changes`)',
   sources: 'Sources (`/sources`)',
+  'add-data': 'Add your data (`/add-data`)',
 };
 
 /** Each page, and every file with words that it can reach. */
