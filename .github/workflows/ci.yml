@@ -163,7 +163,7 @@ jobs:
           set -euo pipefail
           docker build -t ddk-query-server -f viewer/query-server/Dockerfile viewer
           docker run -d --rm --memory 4g --cpus 0.5 -p 8080:8080 --name query ddk-query-server
-          curl -sf --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:8080/
+          curl -sf --retry 20 --retry-all-errors --retry-delay 1 http://127.0.0.1:8080/
           curl -s http://127.0.0.1:8080/ --json '{"tables":[{"name":"region","urls":["https://shell.duckdb.org/data/tpch/0_01/parquet/region.parquet"]}],"sql":"SELECT count(*) AS n FROM region","limit":1}' | tee answer.json
           docker logs query
           jq -e '.rows[0].n == 5' answer.json
