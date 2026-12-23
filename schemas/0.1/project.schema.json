@@ -231,6 +231,10 @@
               "on": {
                 "type": "string",
                 "minLength": 1
+              },
+              "as": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*$"
               }
             },
             "required": [

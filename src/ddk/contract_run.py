@@ -78,15 +78,20 @@ def plan_tables(inventory: ProjectInventory, selected: Iterable[str] = ()) -> li
         if build is None:
             continue
         name = artifact.effective["name"]
-        _known(build, {"from", "group", "join", "sql", "where"}, f"The build setting of {name}")
+        _known(build, {"from", "group", "join", "sql", "values", "where"}, f"The build setting of {name}")
         if "sql" in build and set(build) - {"sql", "from"}:
             raise CodedError("CATALOG-RUN-SETTING", f"{name} is built by a SQL file, so put its joins and filters there.")
+        if any(not _NAME.fullmatch(value) for value in build.get("values", {})):
+            raise CodedError("CATALOG-RUN-NAME", f"Name the values of {name} with lowercase letters, digits and _.")
         if not _NAME.fullmatch(name):
             raise CodedError("CATALOG-RUN-NAME", f"Rename the table {name!r}: use lowercase letters, digits and _.")
         if name in tables:
             raise CodedError("CATALOG-RUN-NAME", f"Two contracts build a table named {name!r}.")
         if missing := sorted(set(build.get("join", {})) - set(joins)):
             raise CodedError("CATALOG-RUN-SETTING", f"{name} uses joins that the project does not define: {missing}.")
+        aliases = [_alias(joins, join) for join in build.get("join", {})]
+        if len(set(aliases)) < len(aliases):
+            raise CodedError("CATALOG-RUN-SETTING", f"Two joins of {name} use the same name for their rows: {sorted(aliases)}.")
         needs = (*build.get("from", ()), *(joins[join]["table"] for join in build.get("join", {})))
         tables[name] = Table(alias, name, artifact, build, needs)
     wanted = list(selected) or sorted(tables)
@@ -111,6 +116,10 @@ def plan_tables(inventory: ProjectInventory, selected: Iterable[str] = ()) -> li
 
 def _run_settings(inventory: ProjectInventory) -> dict[str, Any]:
     return inventory.projects[""].value.get("run", {})
+
+
+def _alias(joins: Mapping[str, Any], name: str) -> str:
+    return joins[name].get("as", name)
 
 
 def _filled(template: str, values: Mapping[str, Any], where: str) -> str:
@@ -141,13 +150,15 @@ def _arrow_name(column: dict[str, Any]) -> str:
 def _rows(table: Table, settings: Mapping[str, Any], raw: list[str], unmatched: str | None = None) -> list[str]:
     """The rows a table is made from, or with ``unmatched``, only those that this join found nothing for."""
     files = "\nUNION ALL BY NAME ".join(f"SELECT * FROM {name}" for name in raw)
+    if values := table.build.get("values"):
+        files = f"SELECT *, {', '.join(f'{sql} AS {name}' for name, sql in values.items())} FROM ({files}) raw"
     lines, conditions = [f"FROM ({files}) raw"], [table.build["where"]] if "where" in table.build else []
     for name, values in table.build.get("join", {}).items():
         join = settings["joins"][name]
         source = f"(SELECT *, true AS ddk_matched FROM {join['table']})" if name == unmatched else join["table"]
-        lines.append(f"LEFT JOIN {source} {name} ON {_filled(join['on'], values, f'The join {name!r} in {table.name}')}")
+        lines.append(f"LEFT JOIN {source} {_alias(settings['joins'], name)} ON {_filled(join['on'], values, f'The join {name!r} in {table.name}')}")
     if unmatched:
-        conditions.append(f"{unmatched}.ddk_matched IS NULL")
+        conditions.append(f"{_alias(settings['joins'], unmatched)}.ddk_matched IS NULL")
     if conditions:
         lines.append("WHERE " + " AND ".join(f"({condition})" for condition in conditions))
     return lines
