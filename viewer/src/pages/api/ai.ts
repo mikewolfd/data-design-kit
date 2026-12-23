@@ -18,7 +18,7 @@ import { columnWords } from '../../lib/screens/names';
 import { columnsIn, endOf, isRefused, openRows } from '../../lib/screens/read';
 import type { Row } from '../../lib/screens/rows';
 import { resolveRequestContainer } from '../../server/container';
-import { rowsMentioning } from '../../server/cross-catalog';
+import { rowsMentioning, until } from '../../server/cross-catalog';
 import { withApi } from '../../server/http';
 import { datasetPage } from '../../server/page';
 import type { CatalogServicePort } from '../../server/ports';
@@ -28,6 +28,20 @@ import { configuredViewerTheme } from '../../server/theme';
 
 /** Few enough to read in a chat, whatever the table holds. */
 const rowsOnPage = 20;
+
+/**
+ * Assistants give up on a page that takes too long and learn nothing. Claude's web fetch gave up on one that
+ * took 16 seconds. A value that is really there, among 27 million rows, took 7 with everything else on the page.
+ */
+const patienceMs = 8_000;
+const tookTooLong =
+  'reading took too long and was stopped before everything was checked. This does not mean there are none.';
+/** The reader ran out of time or of what it may read. */
+const ranOut = (error: unknown) =>
+  !!error &&
+  typeof error === 'object' &&
+  (('name' in error && error.name === 'TimeoutError') ||
+    ('code' in error && /^(remote_budget|read_interrupted|deadline)$/.test(String(error.code))));
 
 const plain = (text: string) =>
   new Response(`${text}\n`, {
@@ -42,12 +56,13 @@ async function rowsOf(
   service: CatalogServicePort,
   view: DatasetView,
   request: ReadRequest,
+  late: AbortSignal,
   also?: string,
 ): Promise<{ read: RowsRead; rows: Row[] }> {
   const known = view.columns.map(({ name, label, type }) => ({ name, label, type }));
   try {
     const { result } = await openRows(
-      async (wanted) => (await service.read(wanted)) as ReadResult,
+      async (wanted) => (await until(service.read(wanted, { signal: late }), late)) as ReadResult,
       request,
       { known, structured: view.structured },
       undefined,
@@ -72,7 +87,9 @@ async function rowsOf(
       read: {
         problem: isRefused(error)
           ? 'the reader refused this request, so nothing was looked at.'
-          : 'they did not open. Try again shortly. This does not mean there are none.',
+          : late.aborted || ranOut(error)
+            ? tookTooLong
+            : 'they did not open. Try again shortly. This does not mean there are none.',
       },
     };
   }
@@ -83,6 +100,7 @@ async function lookUp(
   service: CatalogServicePort,
   view: DatasetView & { read: ReadRequest },
   asked: Asked,
+  late: AbortSignal,
 ): Promise<RowsRead> {
   if (!view.structured)
     return { problem: 'this catalog can’t look up one value across a whole dataset.' };
@@ -91,14 +109,16 @@ async function lookUp(
     label: columnWords(asked.column),
     type: '',
   };
-  const { rows } = await rowsOf(service, view, view.read, asked.column);
+  const { rows } = await rowsOf(service, view, view.read, late, asked.column);
+  /* These rows were not matched against the value, so they are never the answer. */
+  if (late.aborted) return { problem: tookTooLong };
   const kind = kindOf(label, rows);
   if (!kind)
     return { problem: 'this column holds lists, groups or bytes, which can’t be looked up.' };
   const typed = typedValue(kind, asked.value);
   if ('wrong' in typed) return { problem: `nothing was looked up. ${typed.wrong}` };
   const filters = [{ column: asked.column, op: 'eq' as const, value: typed.value }];
-  return (await rowsOf(service, view, { ...view.read, filters }, asked.column)).read;
+  return (await rowsOf(service, view, { ...view.read, filters }, late, asked.column)).read;
 }
 
 /** The site as plain text, for assistants that can open a link but not run a page's scripts or call an API. */
@@ -127,10 +147,11 @@ export const GET: APIRoute = ({ url, request, locals }) =>
         boundedText(asked.value, 'value');
       }
       const service = container.catalogService;
-      const first = view.read && !asked ? await rowsOf(service, view, view.read) : undefined;
+      const late = AbortSignal.timeout(patienceMs);
+      const first = view.read && !asked ? await rowsOf(service, view, view.read, late) : undefined;
       const read =
         view.read && asked
-          ? await lookUp(service, { ...view, read: view.read }, asked)
+          ? await lookUp(service, { ...view, read: view.read }, asked, late)
           : first?.read;
       /* The example is a value that is really there. */
       const [sample] =

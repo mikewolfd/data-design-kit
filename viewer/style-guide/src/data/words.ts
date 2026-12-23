@@ -58,6 +58,13 @@ const shared: Record<string, string> = {
   plant_id_eia: 'power plant', generator_id: 'generator', boiler_id: 'boiler', utility_id_eia: 'utility', plant_id_pudl: 'power plant', utility_id_pudl: 'utility', plant_name_ferc1: 'power plant',
   link_key: 'document link', witness_key: 'witness', agenda_item_id: 'agenda item', handle: 'video channel', publisher_id: 'scorecard publisher',
 };
+/** Columns often name a code. A reader knows the thing, not its code or the year of its list. */
+const plainly: [string, RegExp][] = [
+  ['state', /(^|\b)state( (code|abbr|abbreviation|fips))+$/],
+  ['county', /(^|\b)county (geoid|fips)( (code|\d{4}))*$/],
+  ['congressional district', /^(cd|congressional district) geoid( \d{3})?$/],
+  ['organization', /^org( id)?$/],
+];
 export function sharedThing(columns: string[], list = ''): string {
   const key = columns.map((name) => name.split('.')[0] ?? name);
   if (key.length > 1 && key.includes('report_date')) return `${sharedThing(key.filter((name) => name !== 'report_date'), list)} and report date`;
@@ -73,5 +80,6 @@ export function sharedThing(columns: string[], list = ''): string {
   if (key.includes('usc_section_key')) return 'section of law';
   if (key.includes('term_index')) return 'term in office';
   for (const name of [...key].reverse()) if (shared[name]) return shared[name];
-  return columnWords(key.at(-1) ?? 'value').toLowerCase();
+  const said = columnWords(key.at(-1) ?? 'value').toLowerCase();
+  return plainly.find(([, code]) => code.test(said))?.[0] ?? said;
 }

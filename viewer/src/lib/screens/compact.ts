@@ -374,19 +374,78 @@ export function sharedThings(atlas: Atlas): Thing[] {
     .sort((a, b) => b.datasets.length - a.datasets.length || a.name.localeCompare(b.name));
 }
 
-/** Names that mean something only inside a catalog, such as “recipient state code” or “source identifier”. */
+/** Names that mean something only inside a catalog, such as “source identifier” or “resource iri”. */
 const inside =
-  /\b(codes?|identifiers?|ids?|keys?|numbers?|names?|values?|uuid|sources?|records?)\b/i;
+  /\b(codes?|identifiers?|ids?|keys?|numbers?|names?|values?|uuid|sources?|records?|geoid|fips|iri|uri|url|sha256|hash|abbr|ein|uei|cik|npi|tin|nid|rows?|entity|reports?|packages?|snapshots?|publications?)\b/i;
+
+/** Things a newcomer knows, once each however many lists they come from, with every dataset that mentions them. */
+export function everydayThings(things: Thing[]): Thing[] {
+  const byName = new Map<string, Thing>();
+  for (const thing of things) {
+    if (inside.test(thing.name)) continue;
+    const same = byName.get(thing.name);
+    byName.set(
+      thing.name,
+      same
+        ? { ...same, whose: '', datasets: [...new Set([...same.datasets, ...thing.datasets])] }
+        : thing,
+    );
+  }
+  return [...byName.values()].sort(
+    (a, b) => b.datasets.length - a.datasets.length || a.name.localeCompare(b.name),
+  );
+}
+
+/** Pairs worth asking about first, because the answer is not nearly every dataset. */
+const goodPairs = [
+  ['bill', 'committee'],
+  ['docket', 'agency'],
+  ['bill', 'lobbying filing'],
+  ['state', 'committee'],
+];
 
 /** Two everyday things that some dataset mentions together, for a question a newcomer can read. */
 export function plainPair(things: Thing[]): [Thing, Thing] | undefined {
   const plain = things.filter(({ name }) => !inside.test(name));
-  for (const [at, one] of plain.entries())
-    for (const other of plain.slice(at + 1))
-      if (one.name !== other.name && one.datasets.some((id) => other.datasets.includes(id)))
-        return [one, other];
-  return undefined;
+  const pairs = plain.flatMap((one, at) =>
+    plain
+      .slice(at + 1)
+      .filter(
+        (other) =>
+          one.name !== other.name && one.datasets.some((id) => other.datasets.includes(id)),
+      )
+      .map((other): [Thing, Thing] => [one, other]),
+  );
+  for (const names of goodPairs)
+    for (const pair of pairs) if (pair.every(({ name }) => names.includes(name))) return pair;
+  return pairs[0];
 }
+
+/** One picture chosen for this site: which rows of which dataset to open with, and what to call them. */
+export type Lead = {
+  /** The dataset's key, such as `spicygov/congress-party-control`. */
+  id: string;
+  /** Only these columns are read, in this order. */
+  columns: string[];
+  /** The newest rows by this date. */
+  newest: string;
+  only?: { column: string; value: string };
+  /** What the rows are, to follow “The newest 100”. */
+  rows: string;
+  /** Plainer names than the catalog has for some columns. */
+  labels?: Record<string, string>;
+};
+
+/** The chosen pictures whose dataset is here, may lead, and still has the columns, best first. */
+export const leadsHere = (atlas: Atlas, leads: Lead[]): Lead[] =>
+  leads.filter(({ id, columns, only }) => {
+    const entry = atlas.entries.get(id);
+    return (
+      entry?.leads &&
+      !entry.kept &&
+      [...columns, ...(only ? [only.column] : [])].every((name) => entry.columns.includes(name))
+    );
+  });
 
 /** Datasets to open the site with, best first. One that points to other lists holds events or records. One that is only pointed at is often a list of codes. */
 export function openers(atlas: Atlas): Entry[] {

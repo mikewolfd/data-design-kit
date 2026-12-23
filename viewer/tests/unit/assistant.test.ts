@@ -1,6 +1,6 @@
 /** What an AI assistant is told: the copied prompt, the plain-text pages and the MCP handshake. */
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import type { APIRoute } from 'astro';
 import {
   datasetText,
@@ -15,6 +15,7 @@ import { rowsMentioning } from '../../src/server/cross-catalog';
 import type { CatalogServicePort, SearchEnginePort } from '../../src/server/ports';
 import { fail } from '../../src/server/shared';
 import { GET as mcpGet, POST as mcpPost } from '../../src/pages/api/mcp';
+import { resolveRequestContainer, setTestPlatformContainer } from '../../src/server/container';
 
 const site = 'https://data.example';
 const call = (route: APIRoute, path: string, init?: RequestInit) => {
@@ -69,6 +70,55 @@ test('a value is looked up in the whole dataset, and none is told apart from not
   }
 });
 
+/** Puts another reader behind the pages, and a time limit that the test decides. */
+async function withReader(
+  t: TestContext,
+  late: AbortSignal,
+  read: (real: () => Promise<unknown>) => Promise<unknown>,
+) {
+  const container = await resolveRequestContainer();
+  const real = container.catalogService;
+  t.after(() => setTestPlatformContainer(undefined));
+  setTestPlatformContainer({
+    ...container,
+    catalogService: new Proxy(real, {
+      get: (service, name) => {
+        if (name === 'read') return (body: unknown) => read(() => service.read(body));
+        const found = Reflect.get(service, name) as unknown;
+        return typeof found === 'function' ? found.bind(service) : found;
+      },
+    }),
+  });
+  t.mock.method(AbortSignal, 'timeout', () => late);
+}
+
+test('a reader that never answers is given up on, and the page still says what is known', async (t) => {
+  const stop = new AbortController();
+  await withReader(t, stop.signal, () => {
+    setTimeout(() => stop.abort(), 20);
+    return new Promise(() => {});
+  });
+  for (const more of ['', '&column=station_code&value=ALDER']) {
+    const { status, text } = await open(`${observations}${more}`);
+    assert.equal(status, 200);
+    assert.match(text, /took too long .* This does not mean there are none/);
+    assert.match(text, /Nested readings are separate occurrences/);
+  }
+});
+
+test('rows read before the time was up are not given as matches', async (t) => {
+  const stop = new AbortController();
+  /* The time runs out after the first rows arrive and before the value is looked for. */
+  await withReader(t, stop.signal, async (real) => {
+    const answer = await real();
+    queueMicrotask(() => queueMicrotask(() => stop.abort()));
+    return answer;
+  });
+  const { text } = await open(`${observations}&column=station_code&value=NOPE`);
+  assert.match(text, /exactly "NOPE": reading took too long/);
+  assert.doesNotMatch(text, /9007199254740993/);
+});
+
 test('a request it cannot answer is refused with a code', async () => {
   for (const [query, status, code] of [
     [`${observations}&column=id`, 400, 'invalid_request'],
@@ -109,6 +159,11 @@ const told = (read: RowsRead) =>
     asked: { column: 'yea', value: '5' },
     own: { joins: [], entries: [] },
   });
+
+test('a page that is not the whole dataset says that the next rows are not here', () => {
+  const part = told({ rows: [{ yea: 5 }], columns: [], left: 0, all: false, stopped: false });
+  assert.match(part, /There may be more matches\. This page can’t show the rows after these\./);
+});
 
 test('a look that stopped early never reads as nothing there', () => {
   const early = told({ rows: [], columns: [], left: 0, all: false, stopped: true });
@@ -211,7 +266,14 @@ test('a search finds rows in every catalog, with a way to open each one', async 
 test('no rows, no row search and a failed row search are three different answers', async () => {
   const none = await searched(engineThat(async () => ({ results: [], hasMore: false })));
   assert.match(none, /nothing found/);
-  assert.match(none, /were searched too, and none matches/);
+  assert.match(none, /not everything was searched/);
+  assert.match(none, /No row matches in the catalogs that were fully searched/);
+  assert.match(none, /Not all rows were searched in: Quiet catalog\./);
+  const whole = await searched(
+    engineThat(async () => ({ results: [] })),
+    'money',
+  );
+  assert.match(whole, /The rows were searched too, and none matches/);
   const off = await searched(engineThat(undefined, false));
   assert.match(off, /The rows themselves were not searched/);
   const broken = await searched(
@@ -223,4 +285,36 @@ test('no rows, no row search and a failed row search are three different answers
   const unindexed = engineThat(async () => fail('search_not_indexed', 'Not indexed.'));
   assert.match(await searched(unindexed, 'quiet'), /The rows themselves were not searched/);
   for (const text of [off, broken]) assert.doesNotMatch(text, /none matches/);
+});
+
+test('a catalog that never answers is named, and the rows of the others are still given', async (t) => {
+  t.mock.method(AbortSignal, 'timeout', () => {
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(new DOMException('late', 'TimeoutError')), 20);
+    return stop.signal;
+  });
+  const hit = (catalogId: string, title: string) => ({
+    title,
+    locator: { catalogId, dataset: 'd', primaryKey: { id: title } },
+  });
+  const several = {
+    list: async () => ({ catalogs: ['money', 'votes', 'slow', 'down'].map((id) => ({ id })) }),
+    snapshot: async (id: string) => ({ id }),
+  } as unknown as CatalogServicePort;
+  const engine = engineThat(async (_, { snapshots }) => {
+    const id = snapshots[0]?.id ?? '';
+    if (id === 'slow') return new Promise(() => {});
+    if (id === 'down') throw new Error('down');
+    return { results: [hit(id, `${id} 1`), hit(id, `${id} 2`)] };
+  });
+  const found = await rowsMentioning(several, engine, { query: 'acme', limit: 3 });
+  assert.ok(found.outcome === 'looked');
+  assert.deepEqual(
+    found.hits.map(({ title }) => title),
+    ['money 1', 'votes 1', 'money 2'],
+  );
+  assert.equal(found.more, true);
+  assert.deepEqual(found.unread, ['slow', 'down']);
+  const only = await rowsMentioning(several, engine, { query: 'acme', limit: 3, catalog: 'slow' });
+  assert.deepEqual(only, { outcome: 'failed' });
 });
