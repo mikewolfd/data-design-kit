@@ -131,13 +131,6 @@
   },
   {
     "file": "src/lib/screens/use.ts",
-    "now": "What it leaves out: …",
-    "better": "What it covers: … What it leaves out: …",
-    "why": "The text for an AI assistant drops the coverage note, so a sample can be read as the full data. The code comments drop it too.",
-    "misleads": true
-  },
-  {
-    "file": "src/lib/screens/use.ts",
     "now": "The publisher gave no citation, so this one is built from the catalog and links to exactly what you see.",
     "better": "The publisher gave no citation. This one names the catalog, so add the original source if you know it.",
     "why": "It credits the catalog as if it were the original source.",

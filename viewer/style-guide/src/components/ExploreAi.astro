@@ -1,0 +1,50 @@
+---
+/* Any button marked data-explore-ai copies the prompt and opens this, so people see what they copied. */
+interface Props { text: string; /** The dataset the prompt is about. Without one it is about the whole site. */ about?: string; /** The site's address as the server knows it. */ origin?: string; /** Where an assistant can connect. */ connect?: string }
+const { text, about, origin, connect } = Astro.props;
+---
+<dialog class="explore-ai" aria-labelledby="explore-ai-title" data-origin={origin}>
+  <div class="explore-head"><h2 id="explore-ai-title">Explore with AI</h2><form method="dialog"><button class="link">Close</button></form></div>
+  <p class="read"><b data-copied hidden>Copied. </b>{about ? <>This prompt is about <b>{about}</b>.</> : 'This prompt is about everything on this site.'} Paste it into any AI assistant and add your question at the end.</p>
+  <p class="read explore-local" hidden>This copy of the site runs on your computer, so only an assistant that also runs there can open it.</p>
+  <pre class="code prose" tabindex="0" aria-label="Prompt to copy"><code data-explore-text>{text}</code></pre>
+  <div class="actions"><button type="button" class="main" data-copy="[data-explore-text]">Copy prompt</button><span role="status" class="quiet"></span></div>
+  {connect && <details class="more"><summary>Connect your assistant instead</summary>
+    <p class="read">Some assistants can add a connection, often called a connector or MCP server. It lets them search and look up rows directly. Add this address. It needs no sign-in.</p>
+    <p class="explore-address"><code data-explore-connect>{connect}</code></p>
+    <div class="actions"><button type="button" class="link strong" data-copy="[data-explore-connect]">Copy address</button><span role="status" class="quiet"></span></div>
+  </details>}
+</dialog>
+<script>
+  const box = document.querySelector<HTMLDialogElement>('dialog.explore-ai');
+  if (box) {
+    /* The server can sit behind another address, so the text uses the one the reader sees. */
+    const { origin } = box.dataset;
+    if (origin && origin !== location.origin)
+      for (const code of box.querySelectorAll('code')) code.textContent = (code.textContent ?? '').replaceAll(origin, location.origin);
+    const local = box.querySelector<HTMLElement>('.explore-local');
+    if (local) local.hidden = !/^(localhost|127\.|\[::1\])/.test(location.hostname);
+    const copy = async (button: Element | null) => {
+      const code = button && box.querySelector(button.getAttribute('data-copy') ?? '');
+      const said = button?.nextElementSibling;
+      if (!code || !said) return;
+      said.textContent = '';
+      try {
+        await navigator.clipboard.writeText(code.textContent ?? '');
+        said.textContent = 'Copied';
+        return true;
+      } catch {
+        getSelection()?.selectAllChildren(code);
+        said.textContent = 'Your browser blocked copying. The text is selected, so copy it from there.';
+      }
+    };
+    box.querySelectorAll('[data-copy]').forEach((button) => button.addEventListener('click', () => void copy(button)));
+    /* Pages can send their parts late, so the page listens and not each button. */
+    document.addEventListener('click', (event) => {
+      if (!(event.target instanceof Element) || !event.target.closest('[data-explore-ai]')) return;
+      box.showModal();
+      void copy(box.querySelector('[data-copy]')).then((done) => { const first = box.querySelector<HTMLElement>('[data-copied]'); if (first) first.hidden = !done; });
+    });
+    box.addEventListener('click', (event) => { if (event.target === box) box.close(); });
+  }
+</script>

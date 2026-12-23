@@ -1,5 +1,6 @@
 ---
 import Screen from '../../layouts/Screen.astro';
+import { datasetPrompt } from '../../lib/screens/assistant';
 import { BreakCheck } from '../../../style-guide/src/components/BreakCheck';
 import type { Compared } from '../../server/changes';
 import type { DatasetPage } from '../../server/page';
@@ -48,7 +49,7 @@ const once = [...Map.groupBy(uses, ({ id }) => id)].map(([id, links]) => ({ id, 
 const asks = columns ? questionsOf(snapshot, view.place.dataset).length : 0;
 const unknown = ['Whether any rows changed. Nothing here compares rows', ...(chosen === 'report' ? ['When the layout changed. The report gives no date'] : []), ...(!columns ? ['Whether the columns changed. The catalog keeps one list of columns for every version'] : []), 'Who else uses this data outside this catalog'];
 ---
-<Screen title={`What changed in ${view.title}`} says={`What the publisher recorded as different in ${view.title}, and whether work written for the earlier one still runs.`}>
+<Screen prompt={datasetPrompt(view, Astro.url.origin)} title={`What changed in ${view.title}`} says={`What the publisher recorded as different in ${view.title}, and whether work written for the earlier one still runs.`}>
   <DatasetBar page={page} here="Changes" />
   <Notices view={view} screen="changes" />
   <section class="wrap" style="padding-top:clamp(20px,3vw,44px)">

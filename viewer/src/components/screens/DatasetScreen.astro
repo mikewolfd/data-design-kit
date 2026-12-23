@@ -1,5 +1,6 @@
 ---
 import Screen from '../../layouts/Screen.astro';
+import { datasetPrompt } from '../../lib/screens/assistant';
 import { nameGroups } from '../../../style-guide/src/data/map';
 import { screenHref } from '../../lib/screens/links';
 import { columnWords, count, typeWords } from '../../lib/screens/names';
@@ -48,7 +49,7 @@ const moreCautions = view.before.slice(3);
 const asks = questionsOf(snapshot, place.dataset).length > 0 || plainQuestions(snapshot, view) !== undefined;
 const choices = view.versions.length > 1 || view.resources.length > 1;
 ---
-<Screen title={view.title} says={[view.lead, `From ${view.publisher}.`, columns.length && `${count(columns.length, 'column')}.`].filter(Boolean).join(' ')}>
+<Screen prompt={datasetPrompt(view, Astro.url.origin)} title={view.title} says={[view.lead, `From ${view.publisher}.`, columns.length && `${count(columns.length, 'column')}.`].filter(Boolean).join(' ')}>
   <DatasetBar page={page} here="About" />
   <Notices view={view} screen="dataset" />
   <div class={size?.includes('longest') ? 'wrap front even' : 'wrap front'}>

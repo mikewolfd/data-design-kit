@@ -2,6 +2,20 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 23, 2026 Explore with AI
+
+Adds the "Explore with AI" button, the plain-text pages at `GET /api/ai`, and two MCP transport fixes: a notification now gets 202, and a request to listen for events gets 405. Node 22 and Chromium on Linux.
+
+| Check | Result |
+| --- | --- |
+| `tests/unit/assistant.test.ts` | 7 passed |
+| `screens.spec.ts` and `information-architecture*.spec.ts`, with the hard cases on | 73 passed, 1 failed because its text now appears twice on the page. Passed after the test asked for the exact line |
+| `npm run guide:test` | 62 passed |
+| The official MCP TypeScript client against `/api/mcp` | Connected, listed tools, browsed and read rows |
+| Each copied prompt given to a fresh Claude Haiku model that could only open addresses | 2 of 2 usable. One found and showed the right rows. The other found the right datasets and said that their rows do not open here |
+| Unit tests that need Python with pyarrow, or DocSpec | `not_run` here; continuous integration runs them |
+| ChatGPT, Gemini, Copilot or claude.ai, and the published site | `not_run` |
+
 ## December 23, 2026 content inventory
 
 `viewer/scripts/content-inventory.ts` lists the text of the nine pages from their source. Node 22 and Chromium on Linux.

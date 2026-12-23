@@ -1,0 +1,166 @@
+import type { APIRoute } from 'astro';
+import { search } from '../../../style-guide/src/data/search';
+import type { ReadRequest, ReadResult } from '../../domain/types';
+import {
+  catalogText,
+  datasetText,
+  searchText,
+  startText,
+  type Asked,
+  type RowsRead,
+} from '../../lib/screens/assistant';
+import type { Entry } from '../../lib/screens/compact';
+import type { DatasetView } from '../../lib/screens/dataset-view';
+import { kindOf, sampleOf, typedColumns, typedValue } from '../../lib/screens/find';
+import { columnWords } from '../../lib/screens/names';
+import { columnsIn, endOf, isRefused, openRows } from '../../lib/screens/read';
+import type { Row } from '../../lib/screens/rows';
+import { resolveRequestContainer } from '../../server/container';
+import { withApi } from '../../server/http';
+import { datasetPage } from '../../server/page';
+import type { CatalogServicePort } from '../../server/ports';
+import { compactById, loadAtlas } from '../../server/screens';
+import { boundedText, fail } from '../../server/shared';
+
+/** Few enough to read in a chat, whatever the table holds. */
+const rowsOnPage = 20;
+
+const plain = (text: string) =>
+  new Response(`${text}\n`, {
+    headers: {
+      'content-type': 'text/plain; charset=utf-8',
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+    },
+  });
+
+async function rowsOf(
+  service: CatalogServicePort,
+  view: DatasetView,
+  request: ReadRequest,
+  also?: string,
+): Promise<{ read: RowsRead; rows: Row[] }> {
+  const known = view.columns.map(({ name, label, type }) => ({ name, label, type }));
+  try {
+    const { result } = await openRows(
+      async (wanted) => (await service.read(wanted)) as ReadResult,
+      request,
+      { known, structured: view.structured },
+      undefined,
+      also ? { also } : {},
+    );
+    const rows = result.rows.slice(0, rowsOnPage);
+    const stopped = result.outcome === 'incomplete';
+    return {
+      rows: result.rows,
+      read: {
+        rows,
+        columns: columnsIn(result, known),
+        left: Math.max(0, known.length - result.columns.length),
+        all: !stopped && endOf(result) === 'whole' && rows.length === result.rows.length,
+        stopped,
+        ...(result.total === undefined ? {} : { total: result.total }),
+      },
+    };
+  } catch (error) {
+    return {
+      rows: [],
+      read: {
+        problem: isRefused(error)
+          ? 'the reader refused this request, so nothing was looked at.'
+          : 'they did not open. Try again shortly. This does not mean there are none.',
+      },
+    };
+  }
+}
+
+/** Asks for one exact value. The first rows say what kind of value the column holds, which a catalog can get wrong. */
+async function lookUp(
+  service: CatalogServicePort,
+  view: DatasetView & { read: ReadRequest },
+  asked: Asked,
+): Promise<RowsRead> {
+  if (!view.structured)
+    return { problem: 'this catalog can’t look up one value across a whole dataset.' };
+  const label = view.columns.find((column) => column.name === asked.column) ?? {
+    name: asked.column,
+    label: columnWords(asked.column),
+    type: '',
+  };
+  const { rows } = await rowsOf(service, view, view.read, asked.column);
+  const kind = kindOf(label, rows);
+  if (!kind)
+    return { problem: 'this column holds lists, groups or bytes, which can’t be looked up.' };
+  const typed = typedValue(kind, asked.value);
+  if ('wrong' in typed) return { problem: `nothing was looked up. ${typed.wrong}` };
+  const filters = [{ column: asked.column, op: 'eq' as const, value: typed.value }];
+  return (await rowsOf(service, view, { ...view.read, filters }, asked.column)).read;
+}
+
+/** The site as plain text, for assistants that can open a link but not run a page's scripts or call an API. */
+export const GET: APIRoute = ({ url, locals }) =>
+  withApi(async () => {
+    const get = (name: string) => url.searchParams.get(name)?.trim() || undefined;
+    const catalog = get('catalog');
+    const query = get('q');
+    const container = await resolveRequestContainer(locals);
+    if (catalog && get('dataset')) {
+      const page = await datasetPage(locals, url);
+      if ('status' in page)
+        fail(
+          page.status === 404 ? 'dataset_not_found' : 'catalog_unavailable',
+          `${page.title}. ${page.says}`,
+          page.status,
+        );
+      const { view } = page;
+      const column = get('column');
+      const value = url.searchParams.get('value') ?? undefined;
+      if ((column === undefined) !== (value === undefined))
+        fail('invalid_request', 'To look up a value, give both column and value.');
+      const asked = column !== undefined && value !== undefined ? { column, value } : undefined;
+      if (asked) {
+        boundedText(asked.column, 'column');
+        boundedText(asked.value, 'value');
+      }
+      const service = container.catalogService;
+      const first = view.read && !asked ? await rowsOf(service, view, view.read) : undefined;
+      const read =
+        view.read && asked
+          ? await lookUp(service, { ...view, read: view.read }, asked)
+          : first?.read;
+      /* The example is a value that is really there. */
+      const [sample] =
+        first && view.structured
+          ? typedColumns(view.columns, first.rows).flatMap(({ name }) => {
+              const text = sampleOf(name, first.rows);
+              return text && text.length <= 40 ? [{ column: name, value: text }] : [];
+            })
+          : [];
+      return plain(
+        datasetText(url.origin, view, {
+          own: await compactById(container, view.place.catalog),
+          ...(read ? { read } : {}),
+          ...(asked ? { asked } : {}),
+          ...(sample ? { sample } : {}),
+        }),
+      );
+    }
+    if (catalog && !query) {
+      const from = Number(get('from') ?? '0');
+      if (!Number.isSafeInteger(from) || from < 0)
+        fail('invalid_request', 'from must be a whole number, 0 or more.');
+      return plain(catalogText(url.origin, await compactById(container, catalog), from));
+    }
+    const atlas = await loadAtlas(locals);
+    if (atlas.unlisted)
+      fail('catalog_unavailable', 'The list of catalogs did not open. Nothing was searched.', 503);
+    if (!query) return plain(startText(url.origin, atlas.catalogs, atlas.silent));
+    boundedText(query, 'q');
+    const entries = [...atlas.entries.values()].filter(
+      (entry) => !catalog || entry.id.startsWith(`${catalog}/`),
+    );
+    const found = search(entries, query).map((match) => match.entry as Entry);
+    return plain(
+      searchText(url.origin, query, found, { looked: entries.length, silent: atlas.silent }),
+    );
+  });

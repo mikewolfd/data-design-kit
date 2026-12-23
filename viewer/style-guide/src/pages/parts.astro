@@ -1,4 +1,5 @@
 ---
+import ExploreAi from '../components/ExploreAi.astro';
 import Page from '../layouts/Page.astro';
 import { ColumnCodes } from '../components/ColumnCodes';
 import { ColumnFinder } from '../components/ColumnFinder';
@@ -131,6 +132,15 @@ const toc = [['row', 'One row'], ['codes', 'Values that need explaining'], ['ins
       <div><h3 class="begin">14 filings at the FCC</h3><ul class="rules"><li><b>Comment, March 3, 2026</b><br /><span class="quiet">Example Broadband Association</span></li><li><b>Reply, March 18, 2026</b><br /><span class="quiet">Name not stated</span></li></ul><p class="quiet">Showing 2 of 14</p></div>
       <ul class="rules begin"><li>Name the site in the heading, because a link leaves DDK</li><li>Ask for it only once someone opens the row it belongs to</li><li>If that site is slow or silent, the rest of the row stays readable</li></ul>
     </div>
+  </section>
+
+  <section class="wrap section" id="explore-ai">
+    <div class="head"><h2>Explore with AI</h2><p class="quiet">The address is made up</p></div>
+    <div class="two">
+      <div><button type="button" class="link strong" data-explore-ai>Explore with AI</button></div>
+      <ul class="rules begin"><li>It sits in the menu on every page. On a dataset’s pages it is about that dataset, elsewhere about the whole site</li><li>One press copies the prompt, then shows what was copied. If the browser refuses, the text is selected to copy by hand</li><li>Name no assistant. The prompt says what to do with a connection, with web pages only, and with neither</li><li>The prompt carries the publisher’s warnings and asks the assistant to say what it could not open</li></ul>
+    </div>
+    <ExploreAi about="Watershed observations" connect="https://data.example/api/mcp" text={`Help me explore one public dataset: Watershed observations.\n\nIf you can open web pages, open https://data.example/api/ai?catalog=watershed&dataset=observations. If you can’t, tell me that first.\n\nMy question: `} />
   </section>
 
   <section class="wrap section last" id="controls">

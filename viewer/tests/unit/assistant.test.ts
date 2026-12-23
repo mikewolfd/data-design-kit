@@ -1,0 +1,131 @@
+/** What an AI assistant is told: the copied prompt, the plain-text pages and the MCP handshake. */
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type { APIRoute } from 'astro';
+import { datasetText, rowsText, sitePrompt, type RowsRead } from '../../src/lib/screens/assistant';
+import type { DatasetView } from '../../src/lib/screens/dataset-view';
+import { GET as textGet } from '../../src/pages/api/ai';
+import { GET as mcpGet, POST as mcpPost } from '../../src/pages/api/mcp';
+
+const site = 'https://data.example';
+const call = (route: APIRoute, path: string, init?: RequestInit) => {
+  const request = new Request(`${site}${path}`, init);
+  return route({
+    url: new URL(request.url),
+    request,
+    locals: {},
+    params: {},
+  } as never) as Promise<Response>;
+};
+const open = async (query: string) => {
+  const response = await call(textGet, `/api/ai${query}`);
+  return {
+    status: response.status,
+    type: response.headers.get('content-type'),
+    text: await response.text(),
+  };
+};
+const observations = '?catalog=watershed&dataset=observations';
+
+test('an assistant can go from the first address to the rows by following links', async () => {
+  const start = /open (\S+)\. It is plain text/.exec(sitePrompt(site).text)?.[1];
+  assert.equal(start, `${site}/api/ai`);
+  const first = await open('');
+  assert.match(first.type ?? '', /^text\/plain/);
+  assert.ok(first.text.includes(`${site}/api/ai?catalog=watershed\n`));
+  const catalog = await open('?catalog=watershed');
+  assert.ok(catalog.text.includes(`${site}/api/ai${observations}`));
+  const dataset = await open(observations);
+  assert.match(dataset.text, /Nested readings are separate occurrences/);
+  assert.match(dataset.text, /First rows \(14 rows, as CSV\)\. Every row is shown\./);
+  assert.match(dataset.text, /^9007199254740993,ALDER,0\.200000000000000001,/m);
+  assert.ok(dataset.text.includes(`${site}/api/ai?catalog=watershed&dataset=stations`));
+});
+
+test('a value is looked up in the whole dataset, and none is told apart from not looked', async () => {
+  const found = await open(`${observations}&column=station_code&value=ALDER`);
+  assert.match(found.text, /exactly "ALDER" \(7 rows, as CSV\)\. Every match is shown\./);
+  const none = await open(`${observations}&column=station_code&value=NOPE`);
+  assert.match(none.text, /exactly "NOPE": none\. The whole dataset was checked\./);
+  for (const [column, value] of [
+    ['readings', 'x'],
+    ['no_such_column', 'x'],
+    ['id', 'not a number'],
+  ]) {
+    const { text } = await open(`${observations}&column=${column}&value=${value}`);
+    assert.doesNotMatch(text, /none\. The whole dataset was checked/, column);
+    assert.match(text, /can’t be looked up|nothing was looked/, column);
+  }
+});
+
+test('a request it cannot answer is refused with a code', async () => {
+  for (const [query, status, code] of [
+    [`${observations}&column=id`, 400, 'invalid_request'],
+    ['?catalog=watershed&from=-1', 400, 'invalid_request'],
+    ['?catalog=nowhere', 404, 'unknown_catalog'],
+    ['?catalog=watershed&dataset=nothing', 404, 'dataset_not_found'],
+  ] as const) {
+    const answer = await open(query);
+    assert.equal(answer.status, status, query);
+    assert.equal(JSON.parse(answer.text).error.code, code, query);
+  }
+});
+
+test('search reads titles and columns and says that rows were not searched', async () => {
+  const { text } = await open('?q=station');
+  assert.match(text, /Synthetic station register/);
+  assert.match(text, /The rows themselves were not searched/);
+  assert.match((await open('?q=zebra')).text, /Search for "zebra": nothing found/);
+});
+
+const view = {
+  title: 'Votes',
+  publisher: 'Senate office',
+  place: { catalog: 'senate', dataset: 'votes' },
+  columns: [{ name: 'yea', label: 'Yea', type: 'integer' }],
+  before: [],
+  covers: [],
+  leavesOut: [],
+  downloads: [],
+  link: `${site}/dataset`,
+  citation: 'Senate office.',
+  read: {},
+} as unknown as DatasetView;
+const told = (read: RowsRead) =>
+  datasetText(site, view, {
+    read,
+    asked: { column: 'yea', value: '5' },
+    own: { joins: [], entries: [] },
+  });
+
+test('a look that stopped early never reads as nothing there', () => {
+  const early = told({ rows: [], columns: [], left: 0, all: false, stopped: true });
+  assert.match(early, /This does not mean there are none/);
+  assert.doesNotMatch(early, /The whole dataset was checked/);
+});
+
+test('long values are cut and the page says so, and exact numbers keep every digit', () => {
+  const columns = ['text', 'n'].map((name) => ({ name, label: name, type: '' }));
+  const { text, cut } = rowsText(
+    [{ text: 'a'.repeat(500), n: { $number: '9007199254740993' } }] as never,
+    columns,
+  );
+  assert.ok(cut);
+  assert.equal(text, `text,n\r\n${'a'.repeat(300)}…,9007199254740993`);
+});
+
+test('the MCP address follows the handshake that connecting assistants expect', async () => {
+  const post = (message: object) =>
+    call(mcpPost, '/api/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(message),
+    });
+  const heard = await post({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  assert.equal(heard.status, 202);
+  assert.equal(await heard.text(), '');
+  assert.equal((await post({ jsonrpc: '2.0', id: 1, method: 'tools/list' })).status, 200);
+  const listening = await call(mcpGet, '/api/mcp', { headers: { accept: 'text/event-stream' } });
+  assert.equal(listening.status, 405);
+  assert.equal((await call(mcpGet, '/api/mcp')).status, 200);
+});

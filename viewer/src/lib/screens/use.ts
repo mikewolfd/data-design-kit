@@ -1,7 +1,8 @@
 /** Ready-to-paste starts for one dataset. Each carries the publisher's cautions, because people copy the text and not the page. */
 import type { Way } from '../../../style-guide/src/components/UseIt';
 import type { DatasetView } from './dataset-view';
-import { count, firstSentence, typeWords, type Column } from './names';
+import { datasetPrompt } from './assistant';
+import { count, type Column } from './names';
 
 const wrapped = (text: string, mark: string, width = 88): string => {
   const lines: string[] = [];
@@ -30,8 +31,6 @@ const starters = (columns: Column[]) =>
     .map((column) => column.name)
     .filter((name) => /^[A-Za-z]\w{0,60}$/.test(name))
     .slice(0, 5);
-
-const columnsInWords = 150;
 
 export function waysToUse(view: DatasetView, link: string): Way[] {
   const cautions = view.before.map((item) => item.says);
@@ -71,35 +70,13 @@ export function waysToUse(view: DatasetView, link: string): Way[] {
           },
         ]
       : [];
-  const columns = view.columns
-    .slice(0, columnsInWords)
-    .map((column) => {
-      const says = column.says && firstSentence(column.says);
-      const kind = column.type ? ` (${typeWords(column.type).toLowerCase()})` : '';
-      return `- ${column.name}${kind}${says ? `: ${says}` : ''}`;
-    })
-    .join('\n');
-  const rest = view.columns.length - columnsInWords;
   const assistant: Way[] = view.columns.length
     ? [
         {
           name: 'AI assistant',
           prose: true,
-          says: `Paste this before your question${file ? ', and attach the file' : ''}. It tells the assistant what each column means and what to watch for.`,
-          text: [
-            `You are helping me read one dataset: ${view.title}, published by ${view.publisher}.${file ? ` The file is at ${file.url}.` : ''}`,
-            view.row
-              ? `One row: ${firstSentence(view.row) || view.row}`
-              : 'The publisher does not say what one row is. Do not assume it.',
-            ...(cautions.length
-              ? [`Before you count:\n${cautions.map((text) => `- ${text}`).join('\n')}`]
-              : []),
-            ...(view.leavesOut.length
-              ? [`What it leaves out:\n${view.leavesOut.map((text) => `- ${text}`).join('\n')}`]
-              : []),
-            'When you answer, name the columns you used and show the rows behind any number. If these columns cannot answer my question, say so and stop. Do not fill gaps from memory.',
-            `Columns:\n${columns}${rest > 0 ? `\n- and ${count(rest, 'more column')}, listed at ${link}` : ''}`,
-          ].join('\n\n'),
+          says: 'Paste this into any AI assistant and add your question. It says how to open the data, what each column means and what to watch for.',
+          text: datasetPrompt(view, new URL(link).origin).text,
         },
       ]
     : [];
