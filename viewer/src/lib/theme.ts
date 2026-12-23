@@ -9,7 +9,7 @@ export type ViewerTheme = {
 };
 
 const defaults: ViewerTheme = {
-  brand: { name: product.name, mark: 'ddk', tagline: product.line },
+  brand: { name: product.name, mark: 'ddk', tagline: '' },
   palette: palettes[0].id,
 };
 

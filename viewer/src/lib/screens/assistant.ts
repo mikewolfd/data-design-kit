@@ -38,7 +38,7 @@ const honest = [
 export function sitePrompt(origin: string, name: string): Prompt {
   return {
     text: [
-      `Help me explore the public data in ${name}, at ${origin}. It brings datasets from several publishers together in one place.`,
+      `Help me explore the public data in ${name}, at ${origin}. You can search datasets from several publishers there and open the rows behind them.`,
       `Use the first of these that works for you:\n1. If you have tools from ${origin}/api/mcp, start with catalog_browse. Whole catalogs are long, so pass a catalogId and one word as the query. To look for a name or subject inside the rows of every catalog, use catalog_search with catalogIds "all", if it is listed.\n2. If you can open web pages, open ${textHref(origin)}. It is plain text. It can search every catalog, and its links lead to every dataset and its first rows.\n3. If you can do neither, tell me that first.`,
       `How to answer:\n${list(honest)}`,
       'If I have not asked anything below, tell me in plain words what data is here and suggest three questions it could answer.',
