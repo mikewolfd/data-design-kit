@@ -16,11 +16,23 @@ export type Hit = {
   snippet?: { text?: string; spans?: Span[]; highlights?: Span[]; redacted?: boolean };
   locator?: { catalogId: string; dataset: string; primaryKey?: Row };
 };
-type Found = { results?: Hit[]; hasMore?: boolean };
+type Found = {
+  results?: Hit[];
+  hasMore?: boolean;
+  /** Parts of the catalog the search did not get an answer from. */
+  skippedCatalogs?: { reason?: string }[];
+};
 export type Inside = Record<string, Found | 'looking' | 'failed'>;
 
 const most = 20;
 const few = 5;
+/** A search over a large catalog's rows can take over 15 seconds. The search service itself stops at 25. */
+const patience = 30_000;
+/** An index the publisher never made was not missed by this search. */
+export const isPartial = (found: Found): boolean =>
+  (found.skippedCatalogs ?? []).some(
+    ({ reason }) => reason !== 'search_not_indexed' && reason !== 'missing_search_collection',
+  );
 
 /** The words around a match, with the match itself marked. Text the publisher withholds never gets here. */
 function Around({ snippet }: { snippet: NonNullable<Hit['snippet']> }) {
@@ -71,6 +83,9 @@ export function useRowHits(shelves: Shelf[], query: string) {
         found = await request<Found>(
           `/api/search?${new URLSearchParams({ catalogId: id, q: query, limit: String(most) })}`,
           signal,
+          undefined,
+          undefined,
+          patience,
         );
         if (!Array.isArray(found.results)) found = 'failed';
       } catch {
@@ -160,14 +175,17 @@ export function RowHits({ shelves, inside, query, titles, unread, onLook }: Prop
   const failed = shelves.filter((shelf) => inside[shelf.id] === 'failed');
   const looking = shelves.filter((shelf) => inside[shelf.id] === 'looking');
   const read = shelves.filter((shelf) => typeof inside[shelf.id] === 'object');
-  const empty = read.filter((shelf) => !(inside[shelf.id] as Found).results?.length);
+  const partial = read.filter((shelf) => isPartial(inside[shelf.id] as Found));
+  const empty = read.filter(
+    (shelf) => !(inside[shelf.id] as Found).results?.length && !partial.includes(shelf),
+  );
   const groups = read.flatMap((shelf) => {
     const { results = [], hasMore } = inside[shelf.id] as Found;
     return [...Map.groupBy(results, (hit) => hit.locator?.dataset ?? '')].map(
       ([dataset, hits]) => ({
         key: `${shelf.id}/${dataset}`,
         hits,
-        more: Boolean(hasMore),
+        more: Boolean(hasMore) || partial.includes(shelf),
         title:
           titles.get(`${shelf.id}/${dataset}`) ?? (dataset ? columnWords(dataset) : shelf.title),
         href: dataset
@@ -196,6 +214,19 @@ export function RowHits({ shelves, inside, query, titles, unread, onLook }: Prop
         {empty.length > 0 && (
           <p>
             The rows of {and(empty.map(({ title }) => title))} were searched too, and none matches.
+          </p>
+        )}
+        {partial.length > 0 && (
+          <p>
+            Only some of the rows of {and(partial.map(({ title }) => title))} were searched, because
+            part of the search did not answer. Other rows there may mention this.{' '}
+            <button
+              type="button"
+              className="link strong"
+              onClick={() => partial.forEach(({ id }) => onLook(id))}
+            >
+              Search again
+            </button>
           </p>
         )}
         {failed.length > 0 && (

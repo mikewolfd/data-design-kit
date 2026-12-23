@@ -401,3 +401,9 @@ h4.lesser {
 .codes dt:only-child {
   grid-column: 1 / -1;
 }
+
+@media (min-width: 821px) {
+  .table.rows td.brief {
+    white-space: nowrap;
+  }
+}

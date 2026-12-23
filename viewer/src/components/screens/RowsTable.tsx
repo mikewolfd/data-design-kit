@@ -32,6 +32,10 @@ export function RowsTable({ rows, columns, open, onOpen, caption, narrow, wide, 
     [
       numbers.has(column.name) && (column === columns[0] ? brief && 'digits' : 'num'),
       narrow && !narrow.includes(column.name) && 'wide',
+      /* A long title beside a short code would otherwise squeeze it until its end is cut off. */
+      column !== columns[0] &&
+        rows.every((row) => shownText(cell(row, column.name)).length <= 14) &&
+        'brief',
     ]
       .filter(Boolean)
       .join(' ') || undefined;

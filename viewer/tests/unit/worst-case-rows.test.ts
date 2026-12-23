@@ -435,6 +435,31 @@ test('an answer that is not about size is never hunted down column by column', a
   assert.equal(turns, 1);
 });
 
+/* Two live tables of 80 and 96 million rows have an index of their own parts that is over the read limit. */
+test('a file too big to open says so, and a search that ran out is not repeated', async () => {
+  let turns = 0;
+  const ask = async (): Promise<ReadResult> => {
+    turns += 1;
+    return {
+      status: 'unknown',
+      rows: [],
+      columns: [],
+      error: { code: 'remote_budget', message: 'Remote Parquet byte fetch limit reached.' },
+    } as unknown as ReadResult;
+  };
+  await assert.rejects(
+    openRows(ask, start, { known: [column('a')], structured: true }),
+    isTooLarge,
+  );
+  assert.equal(turns, 3, 'fewer rows may still fit');
+  turns = 0;
+  await assert.rejects(
+    readRows(ask, { ...start, filters: [{ column: 'a', op: 'eq', value: 'x' }] }),
+    isTooLarge,
+  );
+  assert.equal(turns, 1);
+});
+
 const wide = Object.fromEntries(Array.from({ length: 500 }, (_, at) => [`c${at}`, 10]));
 
 test('a table with 500 columns opens with its first 40 in one question', async () => {
