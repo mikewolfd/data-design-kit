@@ -2,22 +2,19 @@
 import Screen from '../layouts/Screen.astro';
 import FindForm from '../components/screens/FindForm.astro';
 import HomeBody from '../components/screens/HomeBody.astro';
-import { aiNote, opening, plainOpening } from '../../style-guide/src/data/brand';
-import { hasLogo } from '../lib/theme';
-import { configuredViewerTheme } from '../server/theme';
+import { aiNote, opening } from '../../style-guide/src/data/brand';
 import { oldLinkTarget } from '../lib/screens/links';
 /* Links shared before these screens existed all began here. */
 const moved = oldLinkTarget(Astro.url.searchParams);
 if (moved) return Astro.redirect(moved, 302);
-const { title, says, headline, lead, example, tries } = hasLogo(await configuredViewerTheme(Astro.locals)) ? opening : plainOpening;
+const { title, says, headline, lead, example } = opening;
 ---
 <Screen title={title} says={says}>
   <div class="wrap front">
     <h1>{headline}</h1>
     <div class="front-side">
       <p class="lead">{lead}</p>
-      <FindForm example={example} />
-      {tries.length > 0 && <p class="tries"><span class="quiet">Try</span> {tries.map((word) => <a href={`/find?${new URLSearchParams({ q: word })}`}>{word}</a>)}</p>}
+      <FindForm example={example} button="Find a table" />
       <div class="front-ai"><button type="button" class="main second" data-explore-ai>Explore with AI</button><p class="quiet small">{aiNote}</p></div>
     </div>
   </div>

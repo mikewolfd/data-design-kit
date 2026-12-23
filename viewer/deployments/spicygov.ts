@@ -125,21 +125,30 @@ export const homeLeads: Lead[] = [
   },
 ];
 
-/** Questions the front page offers to hand to an assistant. Each was tried on the live row search, which found rows for it. */
-export const homeQuestions: { ask: string; from: string; needs: string[] }[] = [
+/** Tables the front page offers to open, one from each publisher. The rows of each opened on the live site on December 23, 2026. */
+export const homeTables: { id: string; holds: string }[] = [
   {
-    ask: 'What have Congress and federal agencies done about PFAS in drinking water?',
-    from: 'Bills, rules and research reports',
-    needs: ['spicygov', 'congressional-tech'],
+    id: 'spicygov/cms-part-d-drug-spending',
+    holds: 'What Medicare’s drug plans spent, by drug, maker and year',
   },
   {
-    ask: 'What do court cases, regulations and research reports here say about insulin?',
-    from: 'Court opinions, federal regulations and research reports',
-    needs: ['spicygov'],
+    id: 'spicyregs/rulemaking-lifecycles',
+    holds: 'The days between a proposed rule and the final one',
   },
   {
-    ask: 'Why are mail ballots rejected, and what has the Postal Service changed?',
-    from: 'Election data, rules and research reports',
-    needs: ['eavs-clc', 'spicygov'],
+    id: 'eavs-clc/verified-voting-2024',
+    holds: 'The voting equipment each place used in 2024',
+  },
+  {
+    id: 'congressional-tech/witnesses',
+    holds: 'Hearing witnesses, with their job and organization',
+  },
+  {
+    id: 'spicyentities/organization-crosswalk',
+    holds: 'One organization’s ID in SAM.gov, the SEC, the IRS and other lists',
+  },
+  {
+    id: 'refspec/usc-popular-names',
+    holds: 'Where the U.S. Code keeps a law known by a popular name',
   },
 ];

@@ -98,7 +98,7 @@ If the dataset's `role` is `evidence`, add "This shows how other data was collec
 | --- | --- | --- |
 | row | record, observation, occurrence, entity | One name for one thing |
 | what one row is | grain, row meaning | People can answer it |
-| dataset | table, asset, resource | Use "table" only for the grid on the page |
+| dataset | asset, resource | Use "table" for the grid on the page, and on the front page, where a table is what people came to open |
 | publisher | owner, provider | Whoever put the catalog out |
 | original source | upstream, provenance | Whoever first recorded the fact |
 | connects to, by bill | joins, carries, relationship | It says what is shared |
@@ -135,9 +135,9 @@ An audit on December 23, 2026 found 90 lines to change on the nine pages, and 23
 
 | Where | Before | After | What was wrong |
 | --- | --- | --- | --- |
-| Home | Find public data and know what you're using | See where a name turns up in government records | It could describe any data portal. It didn't say what a visitor gets |
-| Every page, under the name | Explore data that stays with its publishers | Nothing. The line is gone | Where files are kept matters to publishers. Visitors came for an answer |
-| Home, questions | Organization cross-registry identifier crosswalk | Why are mail ballots rejected, and what has the Postal Service changed? | It wasn't a question, and this site couldn't run it. Offer only what a visitor can do from the page |
+| Home | Find public data and know what you're using | Open any table and see how it connects | It could describe any data portal. It didn't say what a visitor can do here |
+| Every page, under the name | Explore data that stays with its publishers | Nothing. The line is gone | Where files are kept matters to publishers. Visitors came to use a table |
+| Home, examples | Organization cross-registry identifier crosswalk | Hearing witnesses, with their job and organization | Say what a table holds, not what a query is called |
 | Dataset, coverage | 30,738 votes: the House from 1990, and the Senate, up to 2026. | 30,738 votes up to 2026. House votes start in 1990. The Senate's start date isn't stated here. | It hid a gap that a "first since" claim depends on |
 | Dataset, date | Updated December 1, 2026 | Published December 1, 2026 | Three different dates shared one label |
 | Rows, count | The whole table has 30,738 rows. The rest are not counted here. | These counts cover only the rows opened here. The whole table has 30,738. | The reader had to work out what the counts covered |
@@ -161,10 +161,11 @@ The [content inventory](content-inventory.md) lists every line on the pages. Whe
 
 ## Introduce DDK
 
-The site is the **DDK Data Warehouse**, by TealWolf Consulting. Use the full name once, then "DDK" or "this site". 
-**First, say what the visitor gets:** search one name and see where it turns up across hearings, bills, court opinions, grants and lobbying filings, then open the rows and check them. No hunting through a dozen sites, and no trusting what an AI remembers. The front page opens with this.
+The site is the **DDK Data Warehouse**, by TealWolf Consulting. Use the full name once, then "DDK" or "this site".
 
-Say "turns up", not "everything about". Not every publisher's rows can be searched yet, and two people can share a name. Working with AI supports the message but isn't the message: other public data sites connect to assistants too.
+**First, say what the visitor can do:** open any table in the warehouse, make sense of it, and see which other tables it connects to, by yourself or with an AI assistant. The front page opens with this, then shows one real table doing it.
+
+DDK is the viewer for the tables. It isn't a search engine for government records, and other kinds of data can join. Don't name a subject in the headline. Examples can come from any table here, named as a table.
 
 **Don't open with how the site is built.** "Federated", "many publishers" and "the data stays where it is" answer a publisher's question, not a visitor's. Keep them for [Add your data](../src/pages/add-data.astro), where they are the reason to join.
 

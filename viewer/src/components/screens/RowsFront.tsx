@@ -19,10 +19,8 @@ type Props = {
   rows?: string | undefined;
   /** Where all of the data can be had, for rows too large to open here. */
   file?: WholeFile | undefined;
-  /** On the front page: the picture alone, with the dataset it came from. */
+  /** On the front page: the picture alone. The page names the table above it. */
   from?: {
-    title: string;
-    href: string;
     /** How to tell these rows, when they were chosen for this page. */ told?: Told;
   };
   tall?: string;
@@ -105,11 +103,6 @@ export function RowsFront({
       </div>
     );
   const { picture } = front;
-  const link = from && (
-    <>
-      From <a href={from.href}>{from.title}</a>
-    </>
-  );
   if (!front.rows.length)
     return (
       <div className={front.end === 'whole' ? 'blank ended' : 'blank'}>
@@ -155,9 +148,7 @@ export function RowsFront({
           onPick={setAt}
           {...(tall ? { tall } : {})}
           {...(from?.told ? { told: from.told } : {})}
-        >
-          {link}
-        </RowsChart>
+        />
       )}
       {picture.kind === 'kinds' && (
         <>
@@ -165,7 +156,6 @@ export function RowsFront({
             <p>
               {lookedAt(front)}, counted by <b className="yes">{picture.column.label}</b>.
             </p>
-            {link && <p>{link}</p>}
           </div>
           <ul className="names">
             {picture.tallies.map((item) => (
@@ -184,7 +174,6 @@ export function RowsFront({
       {picture.kind === 'rows' && (
         <div className="picture-says">
           <p>{lookedAt(front)}.</p>
-          {link && <p>{link}</p>}
         </div>
       )}
       {(!from || picture.kind === 'rows') && (

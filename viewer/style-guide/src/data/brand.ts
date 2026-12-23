@@ -4,23 +4,13 @@ export const product = {
   maker: { name: 'TealWolf Consulting', site: 'https://tealwolf.consulting' },
 };
 
-/** What the front page says first: what a visitor gets, not how the site is built. A site under another name gets the plainer one. */
+/** What the front page says first: every table is here, any of them can be used, and they connect. */
 export const opening = {
-  title: 'See where a name turns up in government records',
-  says: 'Search a company, a person or a subject across hearings, bills, court opinions, grants and lobbying filings at once, then open the rows and check them. Works with your own AI assistant.',
-  headline: 'See where a name turns up in government records',
-  lead: 'One search looks inside hearings, bills, court opinions, grants and lobbying filings. Open the rows and check them yourself.',
-  example: 'A company, a person or a subject',
-  /** Each found rows in several datasets on the live site on December 23, 2026. */
-  tries: ['Pfizer', 'insulin', 'PFAS'],
-};
-export const plainOpening: typeof opening = {
-  title: 'Find public data and check it yourself',
-  says: 'Search public data in one place, then open the rows and check them. Works with your own AI assistant.',
-  headline: 'Find public data and check it yourself',
-  lead: 'Search by subject, place or column. See the rows, where they came from and what they leave out.',
-  example: 'A subject, a place or a column',
-  tries: [],
+  title: 'Open any table and see how it connects',
+  says: 'Every table in the warehouse in one place. See what a row means, filter the rows, ask a question and follow it to related tables, by yourself or with your own AI assistant.',
+  headline: 'Open any table and see how it connects',
+  lead: 'Every table in the warehouse is here. See what a row means, filter the rows, ask a question, and follow it into the tables it connects to.',
+  example: 'A table, a subject or a column',
 };
 /** What the Explore with AI button does, in the words beside it. */
-export const aiNote = 'Copies a prompt that sends your own AI assistant to these records';
+export const aiNote = 'Copies a prompt so your own AI assistant can open these tables too';
