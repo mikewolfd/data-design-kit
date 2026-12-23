@@ -176,33 +176,48 @@ async function largeTable(page: Page, asked: Record<string, any>[] = []) {
   });
 }
 
+/* The example tables have no date, so this catalog lists one, as text, as many real ones do. */
+async function listsDay(page: Page) {
+  await page.route('**/table?**', async (route) => {
+    const response = await route.fetch();
+    const listed = await response.text();
+    const body = listed.replace(
+      '&quot;name&quot;:[0,&quot;note&quot;],&quot;label&quot;:[0,&quot;Record note&quot;]',
+      '&quot;name&quot;:[0,&quot;day&quot;],&quot;label&quot;:[0,&quot;Day&quot;]',
+    );
+    expect(body).not.toBe(listed);
+    await route.fulfill({ response, body });
+  });
+}
+
 test('filters say how many rows were looked at, and the whole table can be asked', async ({
   page,
 }) => {
   const asked: Record<string, any>[] = [];
   await largeTable(page, asked);
   await page.goto(`/table?${observations}`);
-  await expect(page.getByText('Showing the newest 100 rows')).toBeVisible();
+  await expect(page.getByText('Showing the first 100 rows')).toBeVisible();
   await page
     .getByRole('group', { name: 'Filter by State' })
     .getByRole('button', { name: /Open/ })
     .click();
-  await expect(page.getByText('34 rows in the newest 100 rows')).toBeVisible();
+  await expect(page.getByText('34 rows in the first 100 rows')).toBeVisible();
   await page.getByRole('button', { name: 'Look through the whole table' }).click();
   await expect(page.getByText('Where State is Open')).toBeVisible();
   expect(asked.at(-1)!.filters).toEqual([{ column: 'state', op: 'eq', value: 'Open' }]);
   await page.getByRole('button', { name: 'Clear filters' }).click();
-  await expect(page.getByText('Showing the newest 100 rows')).toBeVisible();
+  await expect(page.getByText('Showing the first 100 rows')).toBeVisible();
 });
 
 test('a table opens newest first, says so, and can go back to the order of its file', async ({
   page,
 }) => {
+  await listsDay(page);
   const asked: Record<string, any>[] = [];
   await largeTable(page, asked);
   await page.goto(`/table?${observations}`);
   await expect(page.getByText(/^Newest first, by day\.$/i)).toBeVisible();
-  expect(asked.at(-1)!.sort).toEqual([{ column: 'day', direction: 'desc' }]);
+  expect(asked.map(({ sort }) => sort)).toContainEqual([{ column: 'day', direction: 'desc' }]);
   /* More rows come from the same question. */
   await page.getByRole('button', { name: 'Show 20 more' }).click();
   await page.getByRole('button', { name: 'Show the file’s own order' }).click();
@@ -222,6 +237,19 @@ test('a table opens newest first, says so, and can go back to the order of its f
   await page.goto(`/table?${observations}&row=2&newest=another`);
   await expect(page.getByText('Showing the newest 100 rows')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Record 2 about something' })).toHaveCount(0);
+});
+
+test('a date that only the rows reveal is offered, and sorted by when someone asks', async ({
+  page,
+}) => {
+  const asked: Record<string, any>[] = [];
+  await largeTable(page, asked);
+  await page.goto(`/table?${observations}`);
+  await expect(page.getByText('Showing the first 100 rows')).toBeVisible();
+  expect(asked.some(({ sort }) => sort)).toBe(false);
+  await page.getByRole('button', { name: 'Show the newest first' }).click();
+  await expect(page.getByText(/^Newest first, by day\.$/i)).toBeVisible();
+  expect(asked.at(-1)!.sort).toEqual([{ column: 'day', direction: 'desc' }]);
 });
 
 test('a row opens with every exact value, and 500 columns stay out of the way until asked for', async ({
@@ -1025,7 +1053,7 @@ test('a typed value is looked up in the whole table, and the address keeps it', 
   await page.reload();
   await expect(page.getByText('Where State is exactly “Open”')).toBeVisible();
   await page.getByRole('button', { name: 'Clear filters' }).click();
-  await expect(page.getByText('Showing the newest 100 rows')).toBeVisible();
+  await expect(page.getByText('Showing the first 100 rows')).toBeVisible();
   await expect(page).not.toHaveURL(/find=/);
 });
 
@@ -1346,6 +1374,7 @@ const manyRows = () => ({
 test('the rows on the page are saved as a spreadsheet with dates, named as only the newest', async ({
   page,
 }) => {
+  await listsDay(page);
   await answers(page, manyRows);
   await page.goto(`/table?${observations}`);
   const download = page.waitForEvent('download');

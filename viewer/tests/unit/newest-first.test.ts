@@ -63,6 +63,28 @@ test('the few columns on a dataset page include the outcome and leave out codes'
   );
 });
 
+test('the few columns about a witness say whose they are, not where the file keeps them', () => {
+  const rows = Array.from({ length: 100 }, (_, at) => ({
+    witness_key: `w-${1000 + at}-key`,
+    occasion: ['hearing', 'markup'][at % 2]!,
+    source: ['house', 'senate'][at % 2]!,
+    source_locator: ['witness/0', 'witness/1', 'witness/2'][at % 3]!,
+    name: `Witness Number ${at}`,
+    position: `Director of ${at}`,
+    panel: n(at % 3),
+    organization: `Organization ${at}`,
+    location: 'Denver, CO',
+    display_order: n(at % 9),
+  })) as unknown as Row[];
+  const shown = frontOf(
+    rows,
+    Object.keys(rows[0]!).map((name) => column(name)),
+    'more',
+  ).columns.map(({ name }) => name);
+  assert.deepEqual(shown.slice(0, 4), ['name', 'position', 'organization', 'occasion']);
+  assert.ok(!shown.includes('source_locator') && !shown.includes('display_order'));
+});
+
 test('a table full of amounts still says where each row is before them', () => {
   const amounts = Array.from({ length: 50 }, (_, at) => `ballots_${at}_cast`);
   const rows = Array.from({ length: 20 }, (_, at) => ({
@@ -85,7 +107,13 @@ test('only a date that says how new a row is puts the newest first', () => {
     newestColumn(names.map((name) => column(name, 'date')))?.name;
   assert.equal(named('updated_at', 'birth_date', 'end_date', 'vote_date'), 'vote_date');
   assert.equal(named('retrieved_at', 'expiration_date', 'date_of_birth'), undefined);
-  assert.equal(newestColumn(voteColumns), undefined, 'nothing here is typed as a date');
+  assert.equal(named('dump_date', 'observed_at', 'recorded_at', 'snapshot_date'), undefined);
+  assert.equal(newestColumn([column('open_day', 'integer')]), undefined);
+  assert.equal(
+    newestColumn(voteColumns)?.name,
+    'vote_date',
+    'a date kept as text is known by name',
+  );
   assert.equal(newestColumn(voteColumns, votes)?.name, 'vote_date');
   assert.equal(beginsNewest([{ day: '9999-12-31' }] as Row[], 'day'), false);
   assert.equal(beginsNewest([{ day: null }] as Row[], 'day'), false);
@@ -107,55 +135,100 @@ test('a picture is drawn from the newest rows or a whole table, never from an ar
   assert.equal(kind('more', 900, false, columns[2]), 'time');
 });
 
+type Kind = {
+  fail?: boolean;
+  last?: string;
+  days?: (at: number) => string;
+  slow?: number;
+  name?: string;
+};
 /** A reader of 300 dated rows, oldest first, that sorts when asked. */
-function reader(type: string, { fail = false, last = '2026-06-01' } = {}) {
+function reader(
+  type: string,
+  { fail, last = '2026-06-01', days, slow = 0, name = 'vote_day' }: Kind = {},
+) {
   const all = Array.from({ length: 300 }, (_, at) => ({
     title: `Rule ${at}`,
-    day: at === 299 ? last : new Date(Date.UTC(2025, 0, 1 + at)).toISOString().slice(0, 10),
+    [name]:
+      days?.(at) ??
+      (at === 299 ? last : new Date(Date.UTC(2025, 0, 1 + at)).toISOString().slice(0, 10)),
   }));
   const asked: ReadRequest[] = [];
   const ask = async (request: ReadRequest) => {
     asked.push(request);
+    if (request.sort && slow) await new Promise((done) => setTimeout(done, slow));
     if (fail && request.sort) throw Object.assign(new Error('slow'), { code: 'read_interrupted' });
-    const rows = request.sort ? [...all].sort((a, b) => b.day.localeCompare(a.day)) : all;
+    const by = request.sort?.[0]?.column ?? '';
+    const rows = by
+      ? [...all].sort((a, b) => String(b[by as 'title']).localeCompare(String(a[by as 'title'])))
+      : all;
     return {
       status: 'ok',
-      columns: ['title', 'day'],
+      columns: ['title', name],
       rows: rows.slice(0, request.limit),
-      rowOrder: request.sort ? 'query-result' : 'source-row',
+      rowOrder: by ? 'query-result' : 'source-row',
       hasMore: true,
     } as unknown as ReadResult;
   };
-  const table = { known: [column('title'), column('day', type)], structured: true, sortable: true };
+  const table = { known: [column('title'), column(name, type)], structured: true, sortable: true };
   return { asked, ask, table, request: { catalogId: 'c' } as ReadRequest };
 }
 
-test('a small table opens with its newest rows, and says which date', async () => {
-  for (const type of ['date', 'string']) {
+test('a small table opens with its newest rows, and both questions go out at once', async () => {
+  for (const type of ['date', 'string', '']) {
     const { asked, ask, table, request } = reader(type);
-    const opened = await openNewest(ask, request, table);
-    assert.equal(opened.newest?.name, 'day');
-    assert.equal(opened.result.rows[0]!.day, '2026-06-01');
-    /* A date the catalog names is sorted by at once. One it calls text is found by looking at the rows. */
-    assert.equal(asked.length, type === 'date' ? 1 : 2);
+    const opening = openNewest(ask, request, table);
+    assert.equal(asked.length, 2, 'nothing waits for the plain rows to name the date');
+    const opened = await opening;
+    assert.equal(opened.newest?.name, 'vote_day');
+    assert.equal(opened.result.rows[0]!.vote_day, '2026-06-01');
   }
 });
 
 test('a table keeps its own order when it is large, when sorting fails, or when the newest date is a stand-in', async () => {
   const large = reader('date');
   const opened = await openNewest(large.ask, large.request, { ...large.table, sortable: false });
-  assert.equal(opened.newest, undefined);
+  assert.equal(opened.newest ?? opened.later, undefined);
   assert.equal(large.asked.length, 1);
   for (const { ask, request, table } of [
     reader('date', { fail: true }),
     reader('string', { fail: true }),
     reader('date', { last: '9999-12-31' }),
+    reader('string', { last: 'unknown' }),
   ]) {
     const front = await readFront(ask, request, table);
     assert.equal(front.newest, undefined);
     assert.equal(front.filed, true);
-    assert.equal(front.rows[0]!.day, '2025-01-01');
+    assert.equal(front.rows[0]!.vote_day, '2025-01-01');
   }
+});
+
+test('a slow sort gives way to the plain rows, and can still be asked for', async () => {
+  const { ask, request, table } = reader('string', { slow: 1200 });
+  const began = Date.now();
+  const opened = await openNewest(ask, request, table);
+  assert.ok(Date.now() - began < 1100);
+  assert.equal(opened.newest, undefined);
+  assert.equal(opened.later?.name, 'vote_day');
+  const waited = await openNewest(ask, request, table, { wanted: opened.later! });
+  assert.equal(waited.newest?.name, 'vote_day');
+});
+
+test('a date only the rows reveal is offered, never waited for', async () => {
+  const { asked, ask, request, table } = reader('string', { name: 'filed' });
+  const opened = await openNewest(ask, request, table);
+  assert.equal(asked.length, 1);
+  assert.equal(opened.newest, undefined);
+  assert.equal(opened.later?.name, 'filed');
+});
+
+test('an order by one and the same day is never claimed', async () => {
+  const same = reader('date', { days: () => '2026-12-01' });
+  const opened = await openNewest(same.ask, same.request, same.table);
+  assert.equal(opened.newest ?? opened.later, undefined);
+  /* A page of one busy day is still the newest when the table begins with another. */
+  const busy = reader('date', { days: (at) => (at < 100 ? '2020-01-01' : '2026-12-01') });
+  assert.equal((await openNewest(busy.ask, busy.request, busy.table)).newest?.name, 'vote_day');
 });
 
 function python(): string {
