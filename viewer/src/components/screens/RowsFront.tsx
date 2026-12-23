@@ -2,9 +2,11 @@ import { useEffect, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { ReadRequest, ReadResult } from '../../domain/types';
 import { request } from '../../lib/client';
+import { easyValues } from '../../lib/screens/easy';
 import { count } from '../../lib/screens/names';
-import { isTooLarge, largeWords, readFront, type Label } from '../../lib/screens/read';
-import { lower, type Front, type Told } from '../../lib/screens/rows';
+import { codeWords, isTooLarge, largeWords, readFront, type Label } from '../../lib/screens/read';
+import { cell, lower, type Front, type Told } from '../../lib/screens/rows';
+import { isHash } from '../../lib/screens/hashes';
 import type { WholeFile } from '../../lib/screens/use';
 import { FullFile } from './FullFile';
 import { RowsChart, lookedAt } from './RowsChart';
@@ -137,6 +139,18 @@ export function RowsFront({
       ? [chart.amount.name, chart.against?.name]
       : [picture.kind === 'kinds' ? picture.column.name : front.columns[1]?.name]),
   ].filter((name): name is string => Boolean(name));
+  /* Said only where a number in view lost digits. */
+  const rounded = front.columns.some((column) => {
+    const say = easyValues(front.rows, column.name);
+    return near.some((index) => {
+      const { exact } = say(cell(front.rows[index]!, column.name));
+      return exact !== undefined && !isHash(exact);
+    });
+  });
+  const notes = [
+    !from && rounded && 'Numbers are rounded here. The Rows page has the exact ones.',
+    !from && codeWords(front.codes ?? []),
+  ].filter(Boolean);
   const top = picture.kind === 'kinds' ? Math.max(...picture.tallies.map((item) => item.count)) : 1;
   const open = (index: number) => {
     if (chart) setAt(start + index);
@@ -198,6 +212,7 @@ export function RowsFront({
           <RowsTable
             rows={near.map((index) => front.rows[index]!)}
             columns={front.columns}
+            among={front.rows}
             {...(chart ? { open: near.indexOf(current!) } : {})}
             onOpen={open}
             narrow={narrow}
@@ -212,6 +227,11 @@ export function RowsFront({
           {front.large && (
             <p className="note" style={{ marginTop: 8 }}>
               {largeWords(front.large)}
+            </p>
+          )}
+          {notes.length > 0 && (
+            <p className="quiet small" style={{ marginTop: 8 }}>
+              {notes.join(' ')}
             </p>
           )}
           {!from && (

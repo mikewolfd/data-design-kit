@@ -24,7 +24,7 @@ import { rowAsked, trailHref, whereOf } from '../../lib/screens/follow';
 import type { Place } from '../../lib/screens/links';
 import { columnWords, count } from '../../lib/screens/names';
 import { request } from '../../lib/client';
-import { beside, largeWords, readWhole, type Label } from '../../lib/screens/read';
+import { beside, codeWords, largeWords, readWhole, type Label } from '../../lib/screens/read';
 import {
   cell,
   filtersOf,
@@ -33,6 +33,7 @@ import {
   newestColumn,
   openingColumns,
   shownText,
+  withoutHashes,
   type Filter,
   type Row,
 } from '../../lib/screens/rows';
@@ -381,6 +382,8 @@ export function TableExplorer({
   }, [loaded]);
 
   const showing = chosen ?? start;
+  const codes = useMemo(() => withoutHashes(rows, columns).hidden, [loaded?.rows, loaded?.columns]);
+  const unseen = codes.filter((column) => !showing.includes(column.name));
   const opened = new Set(columns.map((column) => column.name));
   const large = new Set(loaded?.large);
   /* A table opened with only some of its columns still offers all of them. */
@@ -728,6 +731,11 @@ export function TableExplorer({
               </>
             )}
           </p>
+          {unseen.length > 0 && (
+            <p className="quiet small" style={{ fontSize: 'var(--size-small)' }}>
+              {codeWords(unseen.map((column) => column.label))}
+            </p>
+          )}
           {dated && (loaded.newest || !ended) && (
             <p className="quiet small" style={{ fontSize: 'var(--size-small)' }}>
               {loaded.newest
@@ -751,8 +759,17 @@ export function TableExplorer({
             </p>
           )}
         </div>
-        {(canAskWhole || filtered || whole || canReorder) && (
+        {(canAskWhole || filtered || whole || canReorder || unseen.length > 0) && (
           <div className="actions">
+            {unseen.length > 0 && (
+              <button
+                type="button"
+                className="link strong"
+                onClick={() => choose([...showing, ...unseen.map((column) => column.name)])}
+              >
+                Show the long codes
+              </button>
+            )}
             {canReorder && (
               <button
                 type="button"
@@ -817,6 +834,7 @@ export function TableExplorer({
           <SideScroll label="Rows, scrolls sideways">
             <RowsTable
               wide
+              raw
               {...(choosing
                 ? {
                     head: (column: Label) => (

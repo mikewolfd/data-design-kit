@@ -7,16 +7,9 @@ import {
   isObject,
   parseRequest,
 } from '../../domain/exact';
+import { easyTexts } from './easy';
 import { screenHref, type Place } from './links';
-import {
-  blankWords,
-  cell,
-  firstColumns,
-  nameColumn,
-  shownText,
-  type Row,
-  type RowColumn,
-} from './rows';
+import { blankWords, cell, firstColumns, nameColumn, type Row, type RowColumn } from './rows';
 
 export type Stop = { place: Place & { dataset: string }; where: Row };
 
@@ -125,8 +118,9 @@ export function sayRows(rows: Row[], columns: RowColumn[], matched: string[]): S
   const picked = firstColumns(rows, from, 5)
     .filter((item) => item !== name?.name)
     .flatMap((item) => from.find((column) => column.name === item) ?? []);
-  const short = (value: unknown, room: number) => {
-    const text = shownText(value).replace(/\s+/g, ' ').trim();
+  const texts = new Map(from.map((column) => [column.name, easyTexts(rows, column.name)] as const));
+  const short = (row: Row, column: string, room: number) => {
+    const text = texts.get(column)!(cell(row, column)).replace(/\s+/g, ' ').trim();
     return text.length > room ? `${text.slice(0, room)}…` : text;
   };
   return rows.map((row) => {
@@ -136,13 +130,13 @@ export function sayRows(rows: Row[], columns: RowColumn[], matched: string[]): S
     return {
       title: lead
         ? own
-          ? short(cell(row, lead.name), 140)
-          : `${lead.label}: ${short(cell(row, lead.name), 100)}`
+          ? short(row, lead.name, 140)
+          : `${lead.label}: ${short(row, lead.name, 100)}`
         : 'A row with only long text',
       says: filled
         .filter((column) => column !== lead)
         .slice(0, 3)
-        .map((column) => `${column.label}: ${short(cell(row, column.name), 60)}`)
+        .map((column) => `${column.label}: ${short(row, column.name, 60)}`)
         .join(', '),
     };
   });

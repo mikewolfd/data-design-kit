@@ -148,6 +148,23 @@ def nested() -> pa.Table:
     })
 
 
+def raw_values() -> pa.Table:
+    """What a computer writes and a person has to read: long codes, long decimals, and JSON kept as text."""
+    n = 60
+    code = [sha256(str(i).encode()).hexdigest() for i in range(n)]
+    office = [{"name": f"Office {i % 7}", "address": {"city": "Boston", "state": "MA"}, "open": i % 2 == 0} for i in range(n)]
+    return pa.table({
+        "record_id": code,
+        "source_uuid": [f"{c[:8]}-{c[8:12]}-{c[12:16]}-{c[16:20]}-{c[20:32]}" for c in code],
+        "docket": [f"EPA-HQ-OAR-2021-{i:04}-00000000001234" for i in range(n)],
+        "average_cost": [1000 / 7 * (i + 1) for i in range(n)],
+        "error_rate": [0.00123456 * (i + 1) for i in range(n)],
+        "latitude": [38.8894840000003 + i / 1000 for i in range(n)],
+        "office": [json.dumps(item) for item in office],
+        "staff": [json.dumps([{"name": f"Person {p}", "grade": p} for p in range(i % 4)]) for i in range(n)],
+    })
+
+
 def wide() -> pa.Table:
     return pa.table({f"measure_{c:03}": [None if (r + c) % 4 else r * c for r in range(120)] for c in range(500)})
 
@@ -177,6 +194,7 @@ def made_up(rows: int) -> dict[str, tuple[str, str, pa.Table]]:
         "made-up-not-a-number": ("not a number", "one reading, three of them NaN or infinite", not_numbers()),
         "made-up-odd-text": ("odd text", "one name that could break a page or change its layout", odd_text()),
         "made-up-nested": ("nested values", "one record that holds lists and groups", nested()),
+        "made-up-raw-values": ("raw values", "one record with long codes, long decimals and JSON", raw_values()),
         "made-up-500-columns": ("500 columns", "one set of measures, mostly blank", wide()),
         "made-up-same-rows": ("identical rows", "one copy of the same record", pa.table({"a": ["same"] * 100, "b": [1] * 100})),
         "made-up-one-row": ("one row", "the only record", pa.table({"name": ["Only one"], "amount": [5]})),

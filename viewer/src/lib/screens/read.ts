@@ -28,6 +28,8 @@ export type Table = {
   sortable?: boolean;
   /** Set where the page asked for only the columns it shows, so none is dropped. */
   every?: boolean;
+  /** Columns that stay on a dataset's page even when they hold only long made codes. */
+  keep?: string[];
 };
 
 class RowsError extends Error {
@@ -375,8 +377,19 @@ export async function readFront(ask: Ask, request: ReadRequest, table: Table): P
       result.total,
       table.every,
       newest,
+      table.keep,
     ),
     ...(!newest && !request.sort && result.rowOrder === 'source-row' ? { filed: true } : {}),
     ...(large.length ? { large: large.map((name) => labels.get(name) ?? name) } : {}),
   };
+}
+
+/** The words for columns of long made codes, or nothing when there are none. */
+export function codeWords(labels: string[]): string | undefined {
+  if (!labels.length) return undefined;
+  const said =
+    labels.length === 1
+      ? `“${labels[0]}” is`
+      : `${labels.length} columns, such as “${labels[0]}”, are`;
+  return `${said} hidden because ${labels.length === 1 ? 'it holds' : 'they hold'} only long codes made for computers.`;
 }

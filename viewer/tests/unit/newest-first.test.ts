@@ -38,7 +38,7 @@ const votes = Array.from({ length: 100 }, (_, at) => ({
 })) as unknown as Row[];
 const voteColumns = Object.keys(votes[0]!).map((name) => column(name));
 
-test('a table opens with who, when and what was decided, and ends with codes and fingerprints', () => {
+test('a table opens with who, when and what was decided, and ends with codes, without fingerprints', () => {
   assert.deepEqual(openingColumns(votes, voteColumns), [
     'member_name',
     'vote_date',
@@ -51,7 +51,6 @@ test('a table opens with who, when and what was decided, and ends with codes and
     'roll_call_number',
     'vote_id',
     'bioguide_id',
-    'record_sha256',
     'retrieved_at',
   ]);
 });

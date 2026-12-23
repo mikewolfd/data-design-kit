@@ -1475,8 +1475,52 @@ test('a table wider than a phone says so, and its arrows bring each column in', 
   await expect(page.getByText(/^Column 1, and column.* 7 of 7$/)).toBeVisible();
   await expect(later).toBeDisabled();
   await expect(last).toBeInViewport();
+  /* The nested column shows its JSON here, which is wide. Without it the rest fits a desktop. */
   await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByRole('button', { name: 'Choose columns' }).click();
+  await page.getByRole('button', { name: 'Remove Nested readings' }).click();
   await expect(later).toHaveCount(0);
+});
+
+test('the About page rounds and says JSON in words, and the Rows page keeps values as published', async ({
+  page,
+}) => {
+  const code = (at: number) => `${at}b`.padStart(8, '0').repeat(8);
+  await answers(page, () => ({
+    columns: ['record_id', 'title', 'cost', 'office'],
+    rows: Array.from({ length: 30 }, (_, at) => ({
+      record_id: code(at),
+      title: `Record ${at}`,
+      cost: { $number: `${at + 1}.123456` },
+      office: JSON.stringify({ name: `Office ${at}`, open: true }),
+    })),
+    returned: 30,
+    total: 30,
+  }));
+  await page.goto(`/table?${observations}`);
+  await expect(page.getByRole('cell', { name: '1.123456', exact: true })).toBeVisible();
+  await expect(page.getByRole('cell', { name: '{"name":"Office 0","open":true}' })).toBeVisible();
+  await expect(page.getByRole('columnheader', { name: 'Record ID' })).toHaveCount(0);
+  await expect(page.getByText('“Record ID” is hidden')).toBeVisible();
+  await page.getByRole('button', { name: 'Show the long codes' }).click();
+  await expect(page.getByRole('cell', { name: code(0) })).toBeVisible();
+  await page.getByRole('button', { name: 'Record 0' }).click();
+  const row = page.getByRole('region', { name: 'Record 0' });
+  await expect(row.getByText('Office 0')).toBeVisible();
+  await expect(row.getByText(code(0))).toHaveCount(0);
+  await row.getByRole('button', { name: 'Show 1 long code' }).click();
+  await expect(row.getByText(code(0))).toBeVisible();
+  /* The server's own first rows are taken out, so the page asks for these. */
+  await page.route('**/dataset?**', async (route) => {
+    const response = await route.fetch();
+    const body = (await response.text()).replace(/&quot;front&quot;:\[0,/, '&quot;gone&quot;:[0,');
+    await route.fulfill({ response, body });
+  });
+  await page.goto(`/dataset?${observations}`);
+  const rows = page.getByRole('region', { name: 'The first rows' });
+  await expect(rows.getByRole('cell', { name: /^\d+\.12$/ }).first()).toBeVisible();
+  await expect(rows.getByText(/Name: Office \d+; Open: Yes/).first()).toBeVisible();
+  await expect(rows.getByText('Numbers are rounded here.')).toBeVisible();
 });
 
 test('an opened row reads as words, and keeps the exact value', async ({ page }) => {
