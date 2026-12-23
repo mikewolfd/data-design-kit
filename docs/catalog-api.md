@@ -53,7 +53,7 @@ This is a trusted local composition API. Public/partially disclosed catalogs, re
 
 Recipes preserve `title`, ordered `notes`, and explicit `parameterOrder`. The order must name each parameter property once. `contextualRelationships` links explanatory relationships without adding their endpoints to the query's actual inputs. Consumers can show the context without claiming that the query read those datasets.
 
-Products carry their ODPS `name`, `type`, `domain`, `status`, `description` and `context`. Datasets carry `role`, `origin`, contract `status`, object `description`, `tags` and `context`, plus a `contract` block with the contract-level description, context, tags, canonical URLs and the SLA entries that apply to that object. A layered map can import the same project through several paths; the assembly details record each later path in `importAliases` and every record loads once.
+Products carry their ODPS `name`, `type`, `domain`, `status`, `description` and `context`. Datasets carry `role`, `layer`, `origin`, contract `status`, object `description`, `tags` and `context`, plus a `contract` block with the contract-level description, context, tags, canonical URLs and the SLA entries that apply to that object. A layered map can import the same project through several paths; the assembly details record each later path in `importAliases` and every record loads once.
 
 Request `catalog.recipes` to validate each recipe's SQL against synthesized zero-row Parquet inputs through an explicitly selected DocSpec executable (`prepare-job` plus a zero-row `docspec job` run, without opening production data payloads):
 

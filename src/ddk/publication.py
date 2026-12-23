@@ -46,6 +46,7 @@ from .catalog_access import (
     field_at, field_type, row_identity_names,
 )
 from .catalog_delivery import CatalogArtifacts, FrozenCatalogRelease, export_frozen_catalog_release
+from .catalog_descriptions import LAYERS
 from .catalog_managed_jobs import managed_job_publication_inputs
 from .documents import CodedError, json_dumps, parse_json, read_json
 from .locks import verify_remote_release_lock_pin, write_json_atomic
@@ -65,7 +66,7 @@ _VALID_DATASET_ROLES = frozenset({"original", "source_record", "derived", "appli
 _VALID_DATASET_ORIGINS = frozenset({"publisher", "third_party", "rule", "human", "model"})
 _READ_PRESET_BYTES = 32 * 1024
 _READ_PRESET_VALUE_BYTES = 4 * 1024
-_VALID_DATASET_LAYERS = frozenset({"original", "source", "extracted", "linked", "answers"})
+_VALID_DATASET_LAYERS = frozenset(LAYERS)
 
 
 def _validate_source_mode(source_mode: Any, *, context: str) -> str:
@@ -74,6 +75,17 @@ def _validate_source_mode(source_mode: Any, *, context: str) -> str:
         f"{context} source_mode must be 'pinned' or 'live_external', got {source_mode!r}",
     )
     return source_mode
+
+
+def _drop_layer_tags(holder: dict[str, Any]) -> None:
+    """The registration's `layer` field is the one owner of a level, so an older `layer:` tag must not compete with it."""
+    if "tags" not in holder:
+        return
+    kept = [tag for tag in holder["tags"] or () if not (isinstance(tag, str) and tag.startswith("layer:"))]
+    if kept:
+        holder["tags"] = kept
+    else:
+        del holder["tags"]
 
 
 def _member_uses_external_http_origin(
@@ -5241,24 +5253,20 @@ def build_external_generation_bundle(
                 }
             )
             if t.layer is not None or t.row_meaning is not None:
-                target_tag = f"layer:{t.layer}" if t.layer is not None else None
                 updated_schemas = []
                 for entry in full_contract.get("schema") or ():
                     if isinstance(entry, Mapping) and entry.get("name") == schema_obj["name"]:
                         entry_copy = deepcopy(dict(entry))
-                        if target_tag is not None:
-                            existing_tags = [
-                                str(tag)
-                                for tag in (entry_copy.get("tags") or ())
-                                if isinstance(tag, str) and not tag.startswith("layer:")
-                            ]
-                            entry_copy["tags"] = [*existing_tags, target_tag]
+                        if t.layer is not None:
+                            _drop_layer_tags(entry_copy)
                         if t.row_meaning is not None:
                             entry_copy["dataGranularityDescription"] = t.row_meaning
                         updated_schemas.append(entry_copy)
                     else:
                         updated_schemas.append(entry)
                 full_contract["schema"] = updated_schemas
+                if t.layer is not None:
+                    _drop_layer_tags(full_contract)
             if concept_alias_by_iri:
                 _attach_concept_definition_links(
                     full_contract,
@@ -5302,6 +5310,7 @@ def build_external_generation_bundle(
                 "catalogId": ds_catalog_id,
                 "role": t.role,
                 "origin": t.origin,
+                **({"layer": t.layer} if t.layer is not None else {}),
                 **({"model": deepcopy(dict(t.model))} if t.model is not None else {}),
                 **({"series": deepcopy(dict(t.series))} if t.series is not None else {}),
             }

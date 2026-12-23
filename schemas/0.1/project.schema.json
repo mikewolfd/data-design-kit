@@ -51,6 +51,9 @@
                   "evidence"
                 ]
               },
+              "layer": {
+                "$ref": "common.schema.json#/$defs/datasetLayer"
+              },
               "origin": {
                 "$ref": "common.schema.json#/$defs/datasetOrigin"
               },

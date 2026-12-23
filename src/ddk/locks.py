@@ -292,13 +292,15 @@ def verify_execution_inputs(
     return report.build()
 
 
-def write_json_atomic(path: Path | str, value: Any) -> None:
+def write_json_atomic(path: Path | str, value: Any, *, for_editing: bool = False) -> None:
+    """Replace a file in one step. ``for_editing`` keeps the given order and puts each part on its own line."""
     path = Path(path)
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as stream:
             temporary = Path(stream.name)
-            stream.write((json_dumps(value) + "\n").encode("utf-8"))
+            text = json_dumps(value, sort_keys=False, indent=2) if for_editing else json_dumps(value)
+            stream.write((text + "\n").encode("utf-8"))
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)

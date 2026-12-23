@@ -53,14 +53,14 @@ If you do not know an answer, say so. Never guess, and never leave a reader to a
 
 | ID | Rule | Checked by |
 | --- | --- | --- |
-| D14 | Every dataset must have a `role`: `original`, `source_record`, `derived`, `application` or `evidence`. | `ddk check` rejects other values |
+| D14 | Every dataset must have a `role`: `original`, `source_record`, `derived`, `application` or `evidence`. | `ddk check` rejects other values and reports a missing one |
 | D15 | Every dataset should have an `origin`: `publisher`, `third_party`, `rule`, `human` or `model`. An `original` must come from a publisher or third party. Do not use the older value `derived`. | `ddk check` |
 | D16 | Data made by a model must name the model, its version, its configuration and whether a person reviewed it. | `ddk catalog` adds a note, but still passes |
 | D17 | Never change an original to fix it. Put the correction in a new dataset that names its source. | Review |
 | D18 | Data must flow one way, from originals toward answers. [DDK-POLICY-006][] | Policy `layer-order` |
 | D19 | Source records must keep the exact address, time retrieved and fingerprint. [DDK-CATALOG-003][] | `ddk catalog`, for the facts it is given |
 
-The usual layers are original (L0), source (L1), extracted (L2), linked (L3) and answers (L4). Use a layer only when it has a job.
+The usual layers are original (L0), source (L1), extracted (L2), linked (L3) and answers (L4). Use a layer only when it has a job. State it once, in the `layer` field of `project.ddk.json`. An older folder name or `layer:` tag still works, but `ddk check` fails if they disagree. Leave it out if you don't know: nothing guesses it.
 
 ## Connections
 

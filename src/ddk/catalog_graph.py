@@ -223,9 +223,10 @@ def graph_document(catalog: dict[str, Any]) -> tuple[dict[str, Any], Graph]:
 
     for dataset in catalog["datasets"]:
         item = nodes.node(dataset["id"], "prov:Entity")
-        layer = dataset["alias"].strip("/").rpartition("/")[0]
+        layer = dataset.get("layer") or dataset["alias"].strip("/").rpartition("/")[0]
         nodes.add(root, "dcat:themeTaxonomy", _ref("ddkv:DatasetRole"))
-        nodes.add(item, "dcat:theme", _concept("role", dataset["role"]),
+        nodes.add(item, "dcat:theme",
+                  _concept("role", dataset["role"]) if dataset.get("role") else open_concept("role", "not stated"),
                   open_concept("status", dataset["status"]) if dataset.get("status") else None,
                   open_concept("layer", layer) if layer else None)
         if isinstance(dataset.get("description"), str):

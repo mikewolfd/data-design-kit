@@ -1429,8 +1429,8 @@ def serve_catalog_browse(
 ) -> dict[str, Any]:
     """Browse datasets, disclosed definitions/columns, versions, representations and recipes."""
     from .catalog_delivery import load_catalog_artifacts
+    from .catalog_descriptions import NOT_STATED, dataset_layer, who_made
     from .catalog_query import disclosed_dataset_columns
-    from .federation_ontology import dataset_layer, downstream_datasets
 
     captured = load_catalog_artifacts(directory, expected_lock_sha256=expected_lock_sha256, audience=audience)
     catalog = captured.catalog
@@ -1448,7 +1448,6 @@ def serve_catalog_browse(
     visible_datasets = [ds for ds in catalog.get("datasets", ()) if ds.get("disclosure") != "withheld"]
     visible_aliases = {ds["alias"] for ds in visible_datasets}
     visible_ids = {ds["id"] for ds in visible_datasets}
-    downstream = downstream_datasets(catalog)
 
     products_by_dataset: dict[str, set[str]] = {}
     product_terms_by_alias: dict[str, list[str]] = {}
@@ -1485,7 +1484,7 @@ def serve_catalog_browse(
         purpose = contract_desc.get("purpose") if isinstance(contract_desc, dict) else None
         limitations = contract_desc.get("limitations") if isinstance(contract_desc, dict) else None
         desc = ds.get("description") or (purpose if isinstance(purpose, str) and not purpose.startswith("Deterministic ODCS ") else None) or ds.get("rowMeaning")
-        ds_layer = dataset_layer(ds, ds["id"] in downstream)
+        ds_layer = dataset_layer(ds)
         ds_role = ds.get("role") if isinstance(ds.get("role"), str) and ds["role"].strip() else None
         ds_products = sorted(products_by_dataset.get(ds["alias"], set()) | products_by_dataset.get(ds["id"], set()))
         raw_series = ds.get("series")
@@ -1516,8 +1515,10 @@ def serve_catalog_browse(
         datasets.append({
             "id": ds["id"],
             "alias": ds["alias"],
-            "layer": ds_layer,
-            **({"role": ds_role} if ds_role else {}),
+            "layer": ds_layer or NOT_STATED,
+            "role": ds_role or NOT_STATED,
+            "origin": ds.get("origin") or NOT_STATED,
+            "whoMadeTheValues": who_made(ds),
             **({"products": ds_products} if ds_products else {}),
             **({"series": ds_series} if ds_series is not None else {}),
             "disclosedColumns": cols,

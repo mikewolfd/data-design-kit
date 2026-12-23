@@ -192,7 +192,7 @@ function makeMinimalSnapshot(overrides?: Partial<CatalogSnapshot>): CatalogSnaps
 test('ddk-erdu: catalog.schema.json matches pinned digest and lookup-keys stay in extensions', () => {
   const schemaPath = resolve(process.cwd(), '../schemas/0.1/catalog.schema.json');
   const digest = createHash('sha256').update(readFileSync(schemaPath)).digest('hex');
-  assert.equal(digest, '8b5323995ad244fa9d932ab19ca287abdbd188c13c17418381971220b494e1b2');
+  assert.equal(digest, '28e71f1b643160ea8051693562e324ca1208debbab8ddd388f69a0ac134e70c7');
 
   const snapshot = makeMinimalSnapshot();
   const keys = extractLookupKeys(snapshot, snapshot.catalog.datasets[0]);
