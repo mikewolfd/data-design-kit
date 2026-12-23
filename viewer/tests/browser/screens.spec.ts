@@ -494,6 +494,9 @@ test('every page names the product and who makes it', async ({ page }) => {
   await expect(
     page.getByRole('banner').getByRole('link', { name: 'DDK Data Warehouse' }),
   ).toBeVisible();
+  await expect(page.getByRole('banner')).toContainText(
+    'Explore data that stays with its publishers',
+  );
   await expect(page.getByRole('contentinfo')).toContainText('DDK Data Warehouse by');
   const maker = page.getByRole('contentinfo').getByRole('link', { name: 'TealWolf Consulting' });
   await expect(maker).toHaveAttribute('href', 'https://tealwolf.consulting');
