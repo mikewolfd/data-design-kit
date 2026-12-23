@@ -162,10 +162,22 @@ test('a row opens with every exact value, and 500 columns stay out of the way un
   await page.setViewportSize({ width: 390, height: 844 });
   await largeTable(page);
   await page.goto(`/table?${observations}`);
-  await expect(page.getByRole('columnheader')).toHaveCount(6);
-  await page.getByRole('searchbox', { name: 'Find a column' }).fill('extra 499');
+  await expect(page.getByRole('columnheader')).toHaveCount(40);
+  const opener = page.getByRole('button', { name: 'Choose columns' });
+  await opener.click();
+  const field = page.getByRole('searchbox', { name: 'Find a column' });
+  await expect(field).toBeFocused();
+  await field.fill('extra 499');
   await page.getByRole('checkbox', { name: 'Extra 499' }).check();
-  await expect(page.getByRole('columnheader')).toHaveCount(7);
+  await expect(page.getByRole('columnheader')).toHaveCount(41);
+  /* It lands beside the row's name, where it can be seen to arrive. */
+  await expect(page.getByRole('columnheader').nth(1)).toContainText('Extra 499');
+  /* Taking a column out from its heading leaves the keyboard on the next heading. */
+  await page.getByRole('button', { name: 'Remove Extra 499' }).press('Enter');
+  await expect(page.getByRole('columnheader')).toHaveCount(40);
+  await expect(page.getByRole('columnheader').nth(1).getByRole('button')).toBeFocused();
+  await page.getByRole('button', { name: 'Done' }).click();
+  await expect(opener).toBeFocused();
   await page.getByRole('button', { name: 'Record 1 about something' }).click();
   const row = page.getByRole('region', { name: 'Record 1 about something' });
   await expect(row).toBeFocused();
@@ -175,6 +187,86 @@ test('a row opens with every exact value, and 500 columns stay out of the way un
   ).toBeLessThanOrEqual(0);
   await row.getByRole('button', { name: 'Close this row' }).click();
   await expect(page.getByRole('button', { name: 'Record 1 about something' })).toBeFocused();
+});
+
+test('a lookup in a very wide table keeps the columns the page opened with', async ({ page }) => {
+  /* The page is told that the example table has 82 more columns than it does. */
+  const extra = Array.from({ length: 80 }, (_, at) => `part_${at}_code`);
+  await page.route('**/table?**', async (route) => {
+    const response = await route.fetch();
+    const more = [...extra, 'title', 'paid'].map(
+      (name) =>
+        `[0,{"name":[0,"${name}"],"label":[0,"${name === 'title' ? 'Title' : name}"],"type":[0,"string"]}],`,
+    );
+    const body = (await response.text()).replace(
+      '&quot;known&quot;:[1,[',
+      (start) => start + more.join('').replaceAll('"', '&quot;'),
+    );
+    await route.fulfill({ response, body });
+  });
+  const asked: Record<string, any>[] = [];
+  await answers(page, (body) => {
+    asked.push(body);
+    const names: string[] = body.columns ?? [...extra, 'title', 'paid'];
+    const size = body.filters ? 1 : body.limit;
+    return {
+      columns: names,
+      rows: Array.from({ length: size }, (_, at) =>
+        Object.fromEntries(
+          names.map((name) => [
+            name,
+            name === 'title'
+              ? `Payment ${at}`
+              : name === 'paid'
+                ? `${at},100`
+                : `A long word ${name}`,
+          ]),
+        ),
+      ),
+      returned: size,
+      ...(body.filters
+        ? { total: 1, continuation: 'complete' }
+        : { continuation: 'more', hasMore: true, nextCursor: 'next' }),
+    };
+  });
+  const headings = page.getByRole('columnheader');
+  await page.goto(`/table?${observations}`);
+  await expect(headings.first()).toHaveText('Title');
+  const before = await headings.allTextContents();
+  const searched = extra.find((name) => !before.includes(name))!;
+  const count = asked.length;
+  const find = page.getByRole('form', { name: 'Look up one value' });
+  await find.getByRole('combobox', { name: 'Find rows where' }).selectOption(searched);
+  await find.getByRole('textbox').fill('something');
+  await find.getByRole('button', { name: 'Find these rows' }).click();
+  await expect(page.getByText(/^Where .* is exactly “something”/)).toBeVisible();
+  /* One question, the same columns, and the one that was searched beside the row's name. */
+  await expect(headings).toHaveText([before[0]!, searched, ...before.slice(1)]);
+  expect(asked.slice(count).map((body) => Boolean(body.filters))).toEqual([true]);
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+  await expect(page.getByText('Showing the first 100 rows')).toBeVisible();
+  expect(asked).toHaveLength(count + 2);
+  await expect(headings.first()).toHaveText('Title');
+  /* A link that opens on the lookup asks the table itself which columns matter, never the few matches. */
+  asked.length = 0;
+  await page.goto(`/table?${observations}&find=${searched}&is=something`);
+  await expect(headings.nth(1)).toHaveText(searched);
+  await expect(headings.first()).toHaveText('Title');
+  expect(asked.filter((body) => body.filters)).toHaveLength(1);
+});
+
+test('taking out the last column leaves the keyboard on the search for another', async ({
+  page,
+}) => {
+  await page.goto(`/table?${observations}`);
+  await page.getByRole('button', { name: 'Choose columns' }).click();
+  const out = page.getByRole('columnheader').getByRole('button', { name: /^Remove / });
+  for (let left = await out.count(); left > 0; left -= 1) {
+    await out.first().press('Enter');
+    await expect(out).toHaveCount(left - 1);
+  }
+  await expect(page.getByText('No columns chosen.')).toBeVisible();
+  await expect(page.getByRole('searchbox', { name: 'Find a column' })).toBeFocused();
 });
 
 test('rows that fail to open are never shown as an empty table', async ({ page }) => {
@@ -791,13 +883,19 @@ test('a table wider than a phone says so, and its arrows bring each column in', 
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`/table?${observations}`);
-  await expect(page.getByText('Column 1, and column 2 of 4')).toBeVisible();
+  await expect(page.getByText('Column 1, and column 2 of 7')).toBeVisible();
   const later = page.getByRole('button', { name: 'Later columns' });
-  await later.click();
-  await later.click();
-  await expect(page.getByText('Column 1, and column 4 of 4')).toBeVisible();
+  /* Dates and amounts come first, so the last column is one of the plain ones. */
+  const last = page.getByRole('columnheader').last();
+  await expect(last).not.toBeInViewport();
+  for (let press = 0; press < 7 && (await later.isEnabled()); press += 1) {
+    const before = await page.getByText(/^Column 1, and column/).textContent();
+    await later.click();
+    await expect(page.getByText(before!, { exact: true })).toHaveCount(0);
+  }
+  await expect(page.getByText(/^Column 1, and column.* 7 of 7$/)).toBeVisible();
   await expect(later).toBeDisabled();
-  await expect(page.getByRole('columnheader', { name: 'Station code' })).toBeInViewport();
+  await expect(last).toBeInViewport();
   await page.setViewportSize({ width: 1440, height: 900 });
   await expect(later).toHaveCount(0);
 });

@@ -21,6 +21,9 @@ import {
   drawnTime,
   filtersOf,
   groupLines,
+  holdsNumbers,
+  nameColumn,
+  openingColumns,
   shownText,
   towering,
   valueText,
@@ -172,6 +175,126 @@ test('codes and clock counts are not drawn as amounts', () => {
     assert.equal(drawn(name, [1, 2, 3, 4]), false, name);
   assert.equal(drawn('created_at', [1700000000, 1700000001, 1700000002]), false);
   assert.equal(drawn('response_time', [12, 40, 31]), true);
+});
+
+test('a wide table opens with dates and amounts before codes, also when amounts are kept as text', () => {
+  const names = [
+    'Agency code',
+    'Bureau code',
+    'Zip',
+    'Agency name',
+    'Account name',
+    '1962',
+    '1986',
+    '1987',
+    'Day',
+  ];
+  const rows = Array.from({ length: 20 }, (_, at) => ({
+    'Agency code': n(at),
+    'Bureau code': n(at * 2),
+    Zip: `0${1000 + at}`,
+    'Agency name': ['Treasury', 'Health'][at % 2]!,
+    'Account name': `Account number ${at}`,
+    '1962': '0',
+    '1986': `${at + 1},086`,
+    '1987': `-${at + 1}`,
+    Day: date(20000 + at),
+  })) as Row[];
+  const open = (limit?: number) =>
+    openingColumns(
+      rows,
+      names.map((name) => column(name)),
+      limit,
+    );
+  assert.deepEqual(open().slice(0, 6), [
+    'Account name',
+    'Day',
+    '1962',
+    '1986',
+    '1987',
+    'Agency name',
+  ]);
+  assert.deepEqual(new Set(open().slice(6)), new Set(['Zip', 'Agency code', 'Bureau code']));
+  /* Too many years for the room: the newest stay. */
+  assert.deepEqual(open(4), ['Account name', 'Day', '1986', '1987']);
+  assert.ok(holdsNumbers(rows, '1986'));
+  assert.ok(!holdsNumbers(rows, 'Zip'));
+});
+
+test('a code that names the rows still opens the table', () => {
+  const rows = Array.from({ length: 10 }, (_, at) => ({
+    record: n(at),
+    level: n(at * 3),
+    station_code: ['ALDER', 'BIRCH'][at % 2]!,
+  })) as Row[];
+  const columns = ['record', 'level', 'station_code'].map((name) => column(name));
+  assert.equal(nameColumn(rows, columns)?.name, 'station_code');
+  assert.deepEqual(openingColumns(rows, columns), ['station_code', 'record', 'level']);
+});
+
+test('a very wide table is asked for a few rows first, and opens with what they say matters', async () => {
+  const known = [
+    ...Array.from({ length: 70 }, (_, at) => column(`part_${at}_code`)),
+    column('title'),
+    column('paid'),
+  ];
+  const asked: ReadRequest[] = [];
+  const ask = async (request: ReadRequest) => {
+    asked.push(request);
+    const columns = request.columns ?? known.map(({ name }) => name);
+    const rows = Array.from({ length: request.limit! }, (_, at) =>
+      Object.fromEntries(
+        columns.map((name) => [
+          name,
+          name === 'title' ? `Payment ${at}` : name === 'paid' ? `${at},100` : 'x',
+        ]),
+      ),
+    );
+    return { status: 'ok', columns, rows, returned: rows.length } as unknown as ReadResult;
+  };
+  const request = { catalogId: 'c' } as ReadRequest;
+  const { asked: columns } = await openRows(ask, request, {
+    known,
+    structured: true,
+    telling: true,
+  });
+  assert.deepEqual(columns!.slice(0, 2), ['title', 'paid']);
+  assert.equal(columns!.length, 40);
+  assert.deepEqual(
+    asked.map(({ limit }) => limit),
+    [25, 100],
+  );
+  /* A search asks once more at most, keeps the columns it is given and adds the one it searched. */
+  const filters = [{ column: 'part_60_code', op: 'eq' as const, value: 'x' }];
+  const search = { ...request, filters };
+  const table = { known, structured: true, telling: true };
+  asked.length = 0;
+  const again = await openRows(ask, search, table, undefined, {
+    before: columns!,
+    also: 'part_60_code',
+  });
+  assert.deepEqual(again.asked, ['title', 'part_60_code', ...columns!.slice(1)]);
+  assert.equal(asked.length, 1);
+  asked.length = 0;
+  const linked = await openRows(ask, search, table, undefined, { also: 'part_60_code' });
+  assert.deepEqual(linked.asked, again.asked);
+  assert.deepEqual(
+    asked.map((body) => [body.limit, Boolean(body.filters)]),
+    [
+      [25, false],
+      [100, true],
+    ],
+  );
+  /* When the small question fails, the table still opens. */
+  const poor = async (wanted: ReadRequest) => {
+    if (!wanted.columns) throw Object.assign(new Error('slow'), { code: 'timeout' });
+    return ask(wanted);
+  };
+  const plain = await openRows(poor, request, { known, structured: true, telling: true });
+  assert.deepEqual(
+    plain.asked,
+    known.slice(0, 40).map(({ name }) => name),
+  );
 });
 
 test('a rounding error next to a wide range is drawn as zero, and a small range keeps its own ends', () => {

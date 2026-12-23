@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { SideScroll } from '../../../style-guide/src/components/SideScroll';
 import { typeWords } from '../../lib/screens/names';
 import type { Label } from '../../lib/screens/read';
-import { ColumnPicker } from './ColumnPicker';
+import { ColumnPicker, Remove, toggled } from './ColumnPicker';
 
 /** A table whose rows this site cannot open. The columns are real and the cells stay blank. */
 export function EmptyTable({
@@ -15,17 +15,20 @@ export function EmptyTable({
   why: string;
 }) {
   const [chosen, setChosen] = useState(start);
-  const toggle = (name: string) =>
-    setChosen((now) => (now.includes(name) ? now.filter((item) => item !== name) : [...now, name]));
+  const [choosing, setChoosing] = useState(false);
   const table = chosen.flatMap((name) => columns.find((column) => column.name === name) ?? []);
   return (
     <>
-      <div className="head" style={{ marginBottom: 12 }}>
-        <h2>Your table</h2>
-        <p role="status" className="quiet">
-          {chosen.length} of {columns.length} columns showing
-        </p>
-      </div>
+      <ColumnPicker
+        columns={columns}
+        chosen={chosen}
+        start={start}
+        open={choosing}
+        onOpen={setChoosing}
+        onChoose={setChosen}
+      >
+        <p>{why}</p>
+      </ColumnPicker>
       {table.length > 0 ? (
         <SideScroll label="Your table, scrolls sideways">
           <table className="table chosen">
@@ -35,14 +38,12 @@ export function EmptyTable({
                   <th key={column.name} scope="col">
                     {column.label}
                     <small>{typeWords(column.type)}</small>
-                    <button
-                      type="button"
-                      className="link"
-                      onClick={() => toggle(column.name)}
-                      aria-label={`Remove ${column.label}`}
-                    >
-                      Remove
-                    </button>
+                    {choosing && (
+                      <Remove
+                        column={column}
+                        onRemove={(name) => setChosen(toggled(chosen, name))}
+                      />
+                    )}
                   </th>
                 ))}
               </tr>
@@ -61,14 +62,11 @@ export function EmptyTable({
           </table>
         </SideScroll>
       ) : (
-        <p>No columns chosen. Add one below.</p>
+        <p>No columns chosen. Choose one above.</p>
       )}
       <p className="quiet" style={{ marginTop: 12 }}>
-        {why} The cells are blank and the columns are real.
+        The cells are blank and the columns are real.
       </p>
-      <div className="section">
-        <ColumnPicker columns={columns} chosen={chosen} onToggle={toggle} />
-      </div>
     </>
   );
 }

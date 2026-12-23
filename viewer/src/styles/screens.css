@@ -57,6 +57,13 @@ h1.name {
 .chosen.rows td {
   max-width: 340px;
 }
+/* While columns are being chosen, each heading has its own way out below its name. */
+.chosen.rows thead th .link {
+  display: block;
+}
+.chosen.rows thead th.num .link {
+  margin-left: auto;
+}
 .chosen.rows th.num,
 .chosen.rows td.num {
   min-width: 110px;

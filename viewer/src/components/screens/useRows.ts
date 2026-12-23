@@ -36,6 +36,8 @@ export type RowsState = { loaded?: Loaded; busy: boolean; failed?: Failure };
 export function useRows(read: ReadRequest, table: Table) {
   const [state, setState] = useState<RowsState>({ busy: true });
   const turn = useRef<AbortController | null>(null);
+  /** The columns the page last opened, so another question about the same table doesn't choose them again. */
+  const kept = useRef<{ asked: string[]; large: string[] } | undefined>(undefined);
 
   const begin = () => {
     turn.current?.abort();
@@ -46,7 +48,7 @@ export function useRows(read: ReadRequest, table: Table) {
   };
 
   const load = useCallback(
-    async (wanted: ReadRequest, onto?: Loaded) => {
+    async (wanted: ReadRequest, onto?: Loaded, also?: string) => {
       const { signal, ask } = begin();
       setState({ busy: true, ...(onto ? { loaded: onto } : {}) });
       try {
@@ -60,8 +62,14 @@ export function useRows(read: ReadRequest, table: Table) {
             rows: onto.rows.length,
             ...(onto.order ? { order: onto.order } : {}),
           },
+          { ...(kept.current ? { before: kept.current.asked } : {}), ...(also ? { also } : {}) },
         );
         if (signal.aborted) return;
+        const known = onto?.large ?? kept.current?.large ?? [];
+        const tooLarge = [
+          ...new Set([...known.filter((name) => onto || !asked?.includes(name)), ...large]),
+        ];
+        if (asked) kept.current = { asked, large: tooLarge };
         /* A column that turns out too large on a later page leaves the earlier rows too, so no row looks as if it lacked a value. */
         const arrived = new Set(result.columns);
         const columns = onto
@@ -74,7 +82,7 @@ export function useRows(read: ReadRequest, table: Table) {
             rows: [...(onto?.rows ?? []), ...result.rows],
             columns,
             ...(asked ? { asked } : {}),
-            large: [...new Set([...(onto?.large ?? []), ...large])],
+            large: tooLarge,
             limit,
             ...(result.rowOrder ? { order: result.rowOrder } : {}),
             end: endOf(result, onto?.rows.length),
@@ -103,6 +111,7 @@ export function useRows(read: ReadRequest, table: Table) {
         const asked = [...(onto.asked ?? onto.columns.map((column) => column.name)), ...names];
         const { rows, limit } = await reopenRows(ask, wanted, asked, onto.rows.length);
         if (signal.aborted) return true;
+        kept.current = { asked, large: onto.large };
         const labels = new Map(table.known.map((column) => [column.name, column]));
         setState({
           busy: false,

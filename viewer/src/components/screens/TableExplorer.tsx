@@ -15,17 +15,17 @@ import { trailHref, whereOf } from '../../lib/screens/follow';
 import type { Place } from '../../lib/screens/links';
 import { columnWords, count } from '../../lib/screens/names';
 import { request } from '../../lib/client';
-import { largeWords, readWhole, type Label } from '../../lib/screens/read';
+import { beside, largeWords, readWhole, type Label } from '../../lib/screens/read';
 import {
   cell,
   filtersOf,
-  firstColumns,
   nameColumn,
+  openingColumns,
   shownText,
   type Filter,
   type Row,
 } from '../../lib/screens/rows';
-import { ColumnPicker } from './ColumnPicker';
+import { ColumnPicker, Remove, toggled } from './ColumnPicker';
 import { FindValue } from './FindValue';
 import { FollowRow } from './FollowRow';
 import { OpenRow } from './OpenRow';
@@ -152,11 +152,17 @@ export function TableExplorer({
     const where = structured ? whereOf(row, keys) : undefined;
     return where && trailHref([{ place, where }]);
   };
-  const table = useMemo(() => ({ known, structured }), [known, structured]);
+  const table = useMemo(() => ({ known, structured, telling: true }), [known, structured]);
   const { loaded, busy, failed, load, add } = useRows(read, table);
   const [picks, setPicks] = useState<Picks>(new Map());
   /** Set once the whole table was asked for the chosen values, not just the rows on this page. */
-  const [whole, setWhole] = useState<{ read: ReadRequest; says: string; typed?: boolean }>();
+  const [whole, setWhole] = useState<{
+    read: ReadRequest;
+    says: string;
+    typed?: boolean;
+    /** The column a typed value was looked up in. */
+    column?: string;
+  }>();
   /** The value in the look-up line, once the reader has touched it or a link has filled it in. */
   const [look, setLook] = useState<Look>();
   /** Why the value in a link could not be looked up. */
@@ -168,6 +174,7 @@ export function TableExplorer({
   const [chosen, setChosen] = useState<string[]>();
   const [shown, setShown] = useState(page);
   const [more, setMore] = useState(false);
+  const [choosing, setChoosing] = useState(false);
   /** The open row, by its place among the rows that are loaded. */
   const [open, setOpen] = useState<number>();
   const [problem, setProblem] = useState('');
@@ -177,8 +184,28 @@ export function TableExplorer({
   const rows = loaded?.rows ?? [];
   const columns = loaded?.columns ?? [];
   const filters = useMemo(() => filtersOf(rows, columns), [loaded?.rows]);
-  const start = useMemo(() => (loaded ? firstColumns(rows, columns, 6) : []), [Boolean(loaded)]);
-  const name = useMemo(() => nameColumn(rows, columns), [loaded?.rows]);
+  /** The columns the table's own first rows opened with. The rows that match a search never change them. */
+  const first = useRef<string[] | undefined>(undefined);
+  const start = useMemo(() => {
+    if (first.current || !loaded) return first.current ?? [];
+    if (!whole) {
+      const names = openingColumns(rows, columns);
+      if (rows.length) first.current = names;
+      return names;
+    }
+    /* A link opened on a search, so only the columns of a wide table were chosen from the table's own rows. */
+    const had = new Set(columns.map((column) => column.name));
+    const names =
+      loaded.asked?.filter((column) => had.has(column)) ?? openingColumns(rows, columns);
+    return whole.column && had.has(whole.column) ? beside(names, whole.column) : names;
+  }, [Boolean(loaded)]);
+  const name = useMemo(
+    () =>
+      whole && !front.length && loaded?.asked
+        ? columns.find((column) => column.name === start[0])
+        : nameColumn(front.length ? front : rows, columns),
+    [loaded?.rows, front],
+  );
 
   useEffect(() => {
     if (open !== undefined) panel.current?.focus();
@@ -210,11 +237,21 @@ export function TableExplorer({
     const { label } = labelOf(wanted.column);
     setMisfit('');
     const said = typeof value === 'boolean' ? (value ? 'Yes' : 'No') : `“${wanted.text}”`;
-    setWhole({ read: next, says: `${label} is exactly ${said}`, typed: true });
+    setWhole({
+      read: next,
+      says: `${label} is exactly ${said}`,
+      typed: true,
+      column: wanted.column,
+    });
+    /* The column that was searched is always among the answers. */
+    setChosen((now) => {
+      const shown = now ?? first.current;
+      return shown ? beside(shown, wanted.column) : now;
+    });
     setPicks(new Map());
     setOpen(undefined);
     setShown(page);
-    void load(next);
+    void load(next, undefined, wanted.column);
   };
   /** The address holds what was looked up, so a copied link opens the same rows. */
   const write = (wanted?: Look) => {
@@ -432,11 +469,9 @@ export function TableExplorer({
     setOpen(undefined);
     void load(next);
   };
-  const toggle = (column: string) => {
+  const choose = (names: string[]) => {
     setProblem('');
-    setChosen(
-      showing.includes(column) ? showing.filter((item) => item !== column) : [...showing, column],
-    );
+    setChosen(names);
   };
   const shownColumns = showing.flatMap(
     (item) => columns.find((column) => column.name === item) ?? [],
@@ -544,7 +579,14 @@ export function TableExplorer({
           rows opened here.
         </p>
       )}
-      <div className="status">
+      <ColumnPicker
+        columns={all}
+        chosen={showing}
+        start={start}
+        open={choosing}
+        onOpen={setChoosing}
+        onChoose={choose}
+      >
         <div role="status">
           <p>
             {whole && <>Where {whole.says}: </>}
@@ -572,19 +614,21 @@ export function TableExplorer({
             </p>
           )}
         </div>
-        <div className="actions">
-          {canAskWhole && (
-            <button type="button" className="link strong" onClick={askWhole}>
-              Look through the whole table
-            </button>
-          )}
-          {(filtered || whole) && (
-            <button type="button" className="link strong" onClick={clear}>
-              Clear filters
-            </button>
-          )}
-        </div>
-      </div>
+        {(canAskWhole || filtered || whole) && (
+          <div className="actions">
+            {canAskWhole && (
+              <button type="button" className="link strong" onClick={askWhole}>
+                Look through the whole table
+              </button>
+            )}
+            {(filtered || whole) && (
+              <button type="button" className="link strong" onClick={clear}>
+                Clear filters
+              </button>
+            )}
+          </div>
+        )}
+      </ColumnPicker>
       {openRow && (
         <OpenRow
           box={panel}
@@ -626,6 +670,13 @@ export function TableExplorer({
           <SideScroll label="Rows, scrolls sideways">
             <RowsTable
               wide
+              {...(choosing
+                ? {
+                    head: (column: Label) => (
+                      <Remove column={column} onRemove={(name) => choose(toggled(showing, name))} />
+                    ),
+                  }
+                : {})}
               rows={found.slice(0, shown)}
               columns={shownColumns}
               {...(at >= 0 ? { open: at } : {})}
@@ -634,7 +685,7 @@ export function TableExplorer({
             />
           </SideScroll>
         ) : (
-          <p>{waiting.length ? 'Opening the columns' : 'No columns chosen. Add one below.'}</p>
+          <p>{waiting.length ? 'Opening the columns' : 'No columns chosen. Choose one above.'}</p>
         )
       ) : (
         <div className={whole && !ended ? 'outcome outcome-stop' : 'outcome'}>
@@ -702,11 +753,6 @@ export function TableExplorer({
           ? 'The next rows didn’t open. The ones above are still good. You can try again.'
           : problem}
       </p>
-      {all.length > 1 && (
-        <div className="section">
-          <ColumnPicker columns={all} chosen={showing} onToggle={toggle} />
-        </div>
-      )}
     </>
   );
 }
