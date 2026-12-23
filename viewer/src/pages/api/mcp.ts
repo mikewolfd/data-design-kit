@@ -1,7 +1,7 @@
 import { federationForList, federationForSnapshot } from '../../../deployments/spicygov';
 import { discoverRecordLinks } from '../../server/record-links';
 import { catalogRouteMetadata, withSearchReadFallback } from '../../server/catalog-routes';
-import { findDatasetByAliasOrId, resolveCatalogDatasetBinding } from '../../server/read-binding';
+import { findDatasetByAliasOrId, inferSqlDatasetBindings, resolveCatalogDatasetBinding } from '../../server/read-binding';
 import { isBinaryField } from '../../domain/exact';
 import { SUPPORTED_PARAMETER_TYPES } from '../../domain/row-actions';
 import { datasetBriefSummary, excerptText, extractLookupKeys, extractReadPresets } from '../../domain/read-presets';
@@ -395,39 +395,6 @@ function resolveBindingEntry(
     datasetRef: tableAlias,
     releaseId: defaultReleaseId,
   });
-}
-
-function inferSqlDatasetBindings(
-  snapshot: CatalogSnapshot,
-  sql: string,
-  defaultReleaseId?: string,
-): Record<string, ExactBinding> {
-  const stripped = sql
-    .replace(/'(?:''|[^'])*'/g, "''")
-    .replace(/--[^\n]*/g, ' ')
-    .replace(/\/\*[\s\S]*?\*\//g, ' ');
-  const cteNames = new Set<string>();
-  const cteRegex = /\b(?:WITH(?:\s+RECURSIVE)?|,)\s*(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*))\s+AS\s*\(/gi;
-  let match: RegExpExecArray | null;
-  while ((match = cteRegex.exec(stripped)) !== null) {
-    cteNames.add((match[1] ?? match[2]!).toLowerCase());
-  }
-  const out: Record<string, ExactBinding> = {};
-  const tableRegex = /\b(?:FROM|JOIN)\s+(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_/-]*))/gi;
-  while ((match = tableRegex.exec(stripped)) !== null) {
-    const rawIdent = (match[1] ?? match[2]!).trim();
-    if (!rawIdent || cteNames.has(rawIdent.toLowerCase())) continue;
-    const ds = findDatasetByAliasOrId(snapshot, rawIdent);
-    if (!ds) continue;
-    const key = /^[A-Za-z_][A-Za-z0-9_-]*$/.test(rawIdent) ? rawIdent : ds.alias;
-    if (!out[key]) {
-      out[key] = resolveCatalogDatasetBinding(snapshot, {
-        datasetRef: ds.id,
-        releaseId: defaultReleaseId,
-      });
-    }
-  }
-  return out;
 }
 
 async function resolveQueryArguments(

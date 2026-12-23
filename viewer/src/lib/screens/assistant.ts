@@ -327,6 +327,32 @@ function readText(read: RowsRead, asked?: Asked): string {
   ].join('\n');
 }
 
+export type Worked = { sql: string; rows: Row[]; columns: string[]; more: boolean };
+/** The answer to SQL an assistant wrote, for one that can only open links. */
+export function workedText(origin: string, catalog: string, worked: Worked): string {
+  const { sql, rows, columns, more } = worked;
+  const { text, cut } = rowsText(
+    rows,
+    columns.map((name) => ({ name, label: name, type: '' })),
+  );
+  return [
+    `Worked out from the publisher’s files, over every row the question covers:\n${sql}`,
+    rows.length
+      ? `Answer (${count(rows.length, 'row')}, as CSV). ${more ? 'There are more rows than this page shows, so don’t total or count these. Ask for a total or a shorter list in the SQL.' : 'Every row of the answer is shown.'}${cut ? ` Values longer than ${longest} characters are cut and end in "…".` : ''}\n${text}`
+      : 'Answer: no rows.',
+    'Before you report it, read the warnings on the page of each dataset you used. Show the person the SQL.',
+    `Every dataset in this catalog: ${textHref(origin, { catalog })}`,
+  ].join('\n\n');
+}
+
+/** How an assistant asks for a count or a total. The table goes by the dataset's short name. */
+const sqlWords = (origin: string, { catalog, dataset }: Place) => {
+  const table = `"${dataset}"`;
+  const example = `SELECT count(*) AS n FROM ${table}`;
+  return `To count, total or rank over the whole dataset, write DuckDB SQL. The table is ${table}, and other datasets of this catalog can be joined by the name in their address. The page shows up to ${sqlRowsOnPage} rows. An example:\n${textHref(origin, { catalog }, { sql: example })}`;
+};
+export const sqlRowsOnPage = 100;
+
 export function datasetText(
   origin: string,
   view: DatasetView,
@@ -334,11 +360,14 @@ export function datasetText(
     read,
     asked,
     sample,
+    sql,
     own,
   }: {
     read?: RowsRead;
     asked?: Asked;
     sample?: Asked;
+    /** This site can run SQL for an assistant. */
+    sql?: boolean;
     own: Pick<CompactCatalog, 'joins' | 'entries'>;
   },
 ): string {
@@ -374,6 +403,7 @@ export function datasetText(
           `To look up a value in the whole dataset, name a column and the exact value, such as\n${textHref(origin, view.place, sample)}\n${handOver}`,
         ]
       : []),
+    ...(sql && view.read ? [sqlWords(origin, view.place)] : []),
     ...(view.downloads.length
       ? [`Files:\n${view.downloads.map((file) => `- ${file.url} (${file.says})`).join('\n')}`]
       : []),

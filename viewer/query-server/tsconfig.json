@@ -1,0 +1,6 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": { "types": ["node", "@cloudflare/workers-types"], "skipLibCheck": true, "noEmit": true },
+  "include": ["*.ts"],
+  "exclude": ["node_modules", "dist"]
+}

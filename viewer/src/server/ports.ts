@@ -35,6 +35,8 @@ export interface CloudflareWorkerEnv {
   DDK_R2_PUBLIC_URL?: string;
   DDK_R2_BUCKET?: CloudflareR2BucketLike;
   SERENEDB?: CloudflareServiceFetcherLike;
+  /** The small server that runs SQL for assistants (query-server/). Without it, this site refuses SQL. */
+  QUERY_SERVER?: CloudflareServiceFetcherLike;
   DDK_SERENEDB_URL?: string;
   SERENEDB_URL?: string;
   DDK_SERENEDB_TOKEN?: string;

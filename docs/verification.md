@@ -2,6 +2,18 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 23, 2026 query server for AI assistants
+
+A small server with DuckDB that runs one assistant's question at a time, for a site that is bound to it. Node 22 on Linux.
+
+| Check | Result |
+| --- | --- |
+| `query-server/server.test.mjs`, on made-up local files: exact values, 11 refused statements, memory, time and queue limits | 6 passed |
+| `tests/unit/query-server.test.ts`, with a stand-in server | 5 passed |
+| `astro check`, and the server's own type check | 0 errors |
+| Building the image and reading a file over the web | `not_run` on this computer, which can't reach DuckDB's extension site. CI does both |
+| In a Cloudflare Container, and on live catalogs | `not_run`: nothing is deployed |
+
 ## December 23, 2026 answers worked out in the reader's browser
 
 Where the server refuses SQL, the question page can run it in the reader's browser with DuckDB, straight from the publisher's files. Node 22 and Chromium on Linux with the bundled catalogs, plus the live catalogs' files in a Mac browser.
