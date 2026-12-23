@@ -3,6 +3,7 @@ export class RequestError extends Error {
     public code: string,
     public technicalMessage: string,
     public status: number,
+    public data?: Record<string, unknown>,
   ) {
     super(requestMessage(code, technicalMessage));
     this.name = 'RequestError';
@@ -99,6 +100,7 @@ export async function request<T>(
       parsed.error?.code ?? 'request_failed',
       parsed.error?.message ?? `The request could not be completed (${response.status}).`,
       response.status,
+      parsed.error?.data,
     );
   return parsed as T;
 }

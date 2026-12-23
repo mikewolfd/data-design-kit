@@ -345,6 +345,9 @@ const outcomeName =
 /** Names that lead a computer back to a file and tell a reader nothing. */
 const traceName =
   /(^|[_\s.-])(sha\d*|hash|digest|fingerprint|checksum|etag|uuid|guid|locator|locator[_\s]json)$/i;
+/** Numbers that say where a row stood in someone's list, such as "Display order". */
+const placeName =
+  /(^|[_\s.-])(order|ordinal|seq|sequence|(display|sort|list|row|item)[_\s.-](index|position|number|no))$/i;
 /** Addresses, fingerprints and made identifiers, whatever their column is called. */
 const codeValue =
   /^(https?:\/\/\S+|[\da-f]{16,}|[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}|(?=\S*\d)(?=\S*[-_:/])\S{8,})$/i;
@@ -367,6 +370,7 @@ function weightOf(rows: Row[], column: RowColumn, names: Set<string>): Weight {
     if (/(^|[_\s.-])(year|yr)$/i.test(name)) return 'when';
     const numbers = values.flatMap((value) => drawnNumber(value) ?? []);
     if (isClock(name, numbers)) return 'trace';
+    if (placeName.test(name)) return 'trace';
     return notMeasured.test(name) ? 'order' : 'amount';
   }
   const texts = values.filter(textual);
@@ -640,9 +644,8 @@ function frontColumns(
     (column) => share(rows, (row) => blankWords(cell(row, column.name)) === undefined) > 0.2,
   );
   const names = new Set(columns.map((column) => plainName(column.name).toLowerCase()));
-  const read = filled.filter((column) =>
-    ['outcome', 'words'].includes(weightOf(rows, column, names)),
-  );
+  const weights = new Map(filled.map((column) => [column.name, weightOf(rows, column, names)]));
+  const read = filled.filter((column) => ['outcome', 'words'].includes(weights.get(column.name)!));
   const chosen = [
     nameColumn(rows, filled),
     dateColumn(rows, filled) ?? newestColumn(filled, rows),
@@ -657,9 +660,14 @@ function frontColumns(
   const leads = (linked?.show ?? []).filter((name) =>
     filled.some((column) => column.name === name),
   );
-  if (linked?.joins && leads.length)
-    return [...new Set([...leads, ...chosen, ...opening])].slice(0, room);
-  return [...new Set([...chosen.slice(0, 1), ...leads, ...chosen, ...opening])].slice(0, room);
+  const best =
+    linked?.joins && leads.length
+      ? [...leads, ...chosen]
+      : [...chosen.slice(0, 1), ...leads, ...chosen];
+  const shown = [...new Set([...best, ...opening])];
+  /* What only a computer needs fills no space here, unless there is next to nothing else. */
+  const telling = shown.filter((name) => best.includes(name) || weights.get(name) !== 'trace');
+  return (telling.length >= 3 ? telling : shown).slice(0, room);
 }
 
 /** A few columns worth showing first: a name, a date, an amount and a kind, then whatever comes next. */
