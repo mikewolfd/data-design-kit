@@ -5479,3 +5479,80 @@ def test_external_generation_honors_input_ports_and_forwards_identities(tmp_path
 
 
 
+
+
+def _published_with_dates(tmp_path: Path, name: str, dates: dict[str, Any] | None) -> Any:
+    contract = {
+        "apiVersion": "v3.2.0",
+        "kind": "DataContract",
+        "id": "urn:test:contract:boats",
+        "version": "1.0.0",
+        "status": "active",
+        "schema": [{
+            "name": "boats",
+            "logicalType": "object",
+            "properties": [
+                {"name": "id", "logicalType": "string", "physicalType": "string", "primaryKey": True, "primaryKeyPosition": 1, "required": True},
+            ],
+        }],
+    }
+    path = tmp_path / "boats.parquet"
+    pq.write_table(pa.table({"id": ["b1"]}), path)
+    raw = path.read_bytes()
+    table = {
+        "table_name": "boats",
+        "contract": contract,
+        "members": [{
+            "remote_key": "main/boats.parquet",
+            "url": "https://cdn.example.com/main/boats.parquet",
+            "sha256": hashlib.sha256(raw).hexdigest(),
+            "size": len(raw),
+            "rows": 1,
+        }],
+    }
+    if dates is not None:
+        table["dates"] = dates
+    return build_external_generation_bundle(
+        descriptor={
+            "dataset": "harbor",
+            "catalog_id": "urn:ddk:catalog:harbor",
+            "project_id": "urn:ddk:project:harbor",
+            "base_url": "https://cdn.example.com",
+            "observed_at": "2026-12-20T00:00:00Z",
+            "tables": [table],
+        },
+        destination=RemoteDestination(
+            owned_prefix="s3://test-bkt/main",
+            release_prefix="main/releases",
+            pointer_key="main/current.json",
+            properties={"public_base_url": "https://cdn.example.com", "bucket": "test-bkt"},
+        ),
+        output_dir=tmp_path / name,
+        verify_schema_parity=False,
+    )
+
+
+def test_external_table_dates_reach_the_public_catalog(tmp_path: Path) -> None:
+    """Each table states its own dates, and a new date is a new release."""
+    dates = {"publishedAt": "2026-12-19T03:00:00Z"}
+    dated = _published_with_dates(tmp_path, "dated", dates)
+    catalog = json.loads((dated.catalog_dir / "catalog.ddk.json").read_text(encoding="utf-8"))
+    assert [version["dates"] for version in catalog["versions"]] == [dates]
+
+    undated = _published_with_dates(tmp_path, "undated", None)
+    catalog = json.loads((undated.catalog_dir / "catalog.ddk.json").read_text(encoding="utf-8"))
+    assert all("dates" not in version for version in catalog["versions"])
+    assert undated.release_id != dated.release_id
+
+
+@pytest.mark.parametrize("dates", [
+    {},
+    {"updated": "2026-12-19T03:00:00Z"},
+    {"publishedAt": "2026-12-19"},
+    {"publishedAt": "2026-13-40T03:00:00Z"},
+    {"publishedAt": None},
+])
+def test_external_table_refuses_dates_it_cannot_name(tmp_path: Path, dates: dict[str, Any]) -> None:
+    with pytest.raises(CatalogError) as error:
+        _published_with_dates(tmp_path, "refused", dates)
+    assert error.value.code == "CATALOG-PUBLICATION"
