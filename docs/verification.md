@@ -9,6 +9,7 @@ Dataset search on the Find page, `GET /api/ai?q=` and `catalog_browse` now match
 | Check | Result |
 | --- | --- |
 | 100 hand-written everyday searches over the titles, descriptions and names of 557 datasets, taken from the six publisher repositories | The expected table was found for 93, and in the first three for 80. Before this change, 62 and 51. With the old titles, 67 and 65 |
+| The same 100 searches with the short list of words that mean the same, such as legislators and members of Congress | 97 found, 81 in the first three. None of the 93 found before it moved |
 | Each stored name typed as a search | 557 of 557 found. Before, 128 |
 | `astro check` | 0 errors |
 | Viewer unit tests, without PyArrow or DocSpec | The same 126 tests fail with and without this change |

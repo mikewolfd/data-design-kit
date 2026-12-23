@@ -36,6 +36,21 @@ export function sameFamily(one: string, other: string): boolean {
   return false;
 }
 
+/** Words and phrases that mean the same to an ordinary reader. Only add ones a reader would swap without a second thought. */
+const sameMeaning = [
+  ['legislator', 'lawmaker', 'congressman', 'congresswoman', 'member of Congress'],
+  ['donation', 'contribution'],
+  ['spending', 'expense', 'expenditure', 'disbursement'],
+  ['nonprofit', 'charity', 'tax-exempt'],
+  ['lawsuit', 'litigation'],
+  ['law', 'statute'],
+  ['doctor', 'physician'],
+].map((group) => group.map((phrase) => words(phrase)));
+
+/** The other ways to say a typed word, each as the words it takes. */
+const synonyms = (word: string) =>
+  sameMeaning.flatMap((group) => (group.some((phrase) => phrase.length === 1 && sameFamily(phrase[0]!, word)) ? group.filter((phrase) => phrase.length > 1 || !sameFamily(phrase[0]!, word)) : []));
+
 /** How well a list of words has the one that was typed: 1 for the word or its beginning, less for another form of it, 0 for neither. */
 const fit = (list: string[], word: string) =>
   list.some((item) => item === word || (word.length > 3 && item.startsWith(word))) ? 1 : list.some((item) => sameFamily(item, word)) ? 0.8 : 0;
@@ -63,11 +78,15 @@ export const named = (entry: Entry, query: string) => { const wanted = words(que
 /** What a title names: "votes" in "House and Senate roll-call votes" and in "Votes by member", and both in "Bills and resolutions in Congress". */
 const subjects = (title: string) => (title.split(/[(,:]|\s(?:of|by|for|from|in|per|on|with|to)\s/)[0] ?? '').split(/\sand\s/).flatMap((part) => tokens(part).slice(-1));
 
-/** Every word must match the title, the stored name, the row meaning, the publisher, the description or a column. Titles count most, above all when they name the thing itself. */
+/** Every word must match the title, the stored name, the row meaning, the publisher, the description or a column, or a word that means the same must. Titles count most, above all when they name the thing itself. */
 export function search(entries: Entry[], query: string): Match[] {
   const wanted = words(query);
   if (!wanted.length) return [];
+  const others = new Map(wanted.map((word) => [word, synonyms(word)]));
   const found: Match[] = [];
+  const meant: Match[] = [];
+  /* The lowest score of a table that has every typed word in its title, name or row meaning. */
+  let floor = Infinity;
   for (const entry of entries) {
     const title = tokens(entry.title);
     const name = tokens(storedName(entry));
@@ -77,6 +96,8 @@ export function search(entries: Entry[], query: string): Match[] {
     let about: string[] | undefined;
     let score = 0;
     let why: string | undefined;
+    let swapped = false;
+    let passing = false;
     const all = wanted.every((word) => {
       const inTitle = fit(title, word);
       if (inTitle) return (score += 10 * inTitle);
@@ -89,23 +110,48 @@ export function search(entries: Entry[], query: string): Match[] {
       if (inRow) return (score += 4 * inRow);
       if (publisher.includes(word)) return (score += 3);
       about ??= tokens(entry.about ?? '');
+      const means = (list: string[]) => others.get(word)!.some((phrase) => phrase.every((part) => fit(list, part) > 0));
+      /* Below the word itself in a title or row, above most passing mentions in a description or a column. */
+      const swap = means(title) || means(name) ? 2.5 : means(row) ? 2.2 : 0;
+      if (swap) {
+        swapped = true;
+        why = 'Uses a word with the same meaning';
+        return (score += swap);
+      }
       const inAbout = fit(about, word);
       if (inAbout) {
-        why ??= 'Mentioned in its description';
+        passing = true;
+        if (!swapped) why ??= 'Mentioned in its description';
         return (score += 2 * inAbout);
       }
       const column = entry.columns.find((item) => fit(tokens(item.replaceAll('_', ' ')), word));
       if (column) {
-        why ??= `Has a column named ${columnWords(column)}`;
+        passing = true;
+        if (!swapped) why ??= `Has a column named ${columnWords(column)}`;
         return (score += 1);
+      }
+      if (means(about)) {
+        swapped = true;
+        why = 'Its description uses a word with the same meaning';
+        return (score += 0.5);
       }
       return false;
     });
     if (!all) continue;
+    /* The extra points are for tables called what was typed, so a word that only means the same earns none. */
+    if (swapped) {
+      meant.push({ entry, score: score + Math.min(entry.joins, 20) / 50, ...(why ? { why } : {}) });
+      continue;
+    }
     if (title.length <= wanted.length + 2) score += 2;
     if (subjects(entry.title).some((subject) => wanted.some((word) => sameFamily(subject, word)))) score += 3;
     if (byName) score += 4;
-    found.push({ entry, score: score + Math.min(entry.joins, 20) / 10, ...(why ? { why } : {}) });
+    score += Math.min(entry.joins, 20) / 10;
+    if (!passing) floor = Math.min(floor, score);
+    found.push({ entry, score, ...(why ? { why } : {}) });
   }
+  /* They move down together, so none passes a table that uses the typed words themselves. */
+  const down = Math.max(0, Math.max(...meant.map((match) => match.score)) - floor + 0.01);
+  for (const match of meant) found.push({ ...match, score: match.score - down });
   return found.sort((a, b) => b.score - a.score || a.entry.title.localeCompare(b.entry.title));
 }
