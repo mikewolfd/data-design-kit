@@ -226,8 +226,10 @@ function readText(read: RowsRead, asked?: Asked): string {
     : stopped
       ? 'The look stopped before the whole dataset was checked, so there may be more.'
       : `There may be more${asked ? ' matches' : total === undefined ? ' rows' : `: the dataset has ${total.toLocaleString('en-US')} rows`}.`;
+  /* Assistants guess at addresses for the next page and take the same rows for new ones. */
+  const only = all ? '' : ' This page can’t show the rows after these.';
   return [
-    `${asked ? `Rows${where}` : 'First rows'} (${count(rows.length, 'row')}, as CSV). ${reach}${cut ? ` Values longer than ${longest} characters are cut and end in "…".` : ''}${left > 0 ? ` ${count(left, 'column')} left out here.` : ''}`,
+    `${asked ? `Rows${where}` : 'First rows'} (${count(rows.length, 'row')}, as CSV). ${reach}${only}${cut ? ` Values longer than ${longest} characters are cut and end in "…".` : ''}${left > 0 ? ` ${count(left, 'column')} left out here.` : ''}`,
     text,
   ].join('\n');
 }

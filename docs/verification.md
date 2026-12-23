@@ -37,6 +37,18 @@ Adds the "Explore with AI" button, the plain-text pages at `GET /api/ai`, and tw
 | Unit tests that need Python with pyarrow, or DocSpec | `not_run` here; continuous integration runs them |
 | ChatGPT, Gemini, Copilot or claude.ai, and the published site | `not_run` |
 
+### On live data
+
+The test copy at 5dd29c6, opened through Claude Code's web fetch, which passes pages through a small model.
+
+| Check | Result |
+| --- | --- |
+| The copied site prompt with a question about one federal rule, given to a fresh Claude Haiku model | Found the three organizations that asked for meetings, with dates and the column used. A separate lookup gave the same three |
+| The same prompt with no question | Described the catalogs and offered three questions |
+| Start page, search, two catalogs and three datasets, the largest with 27 million rows | Opened, with 20 rows for each dataset |
+| Looking up a comment ID that does not exist | Failed: the fetch got a server error. The page now stops reading after 15 seconds and says so, tested only with a stand-in reader |
+| Dataset prompts, a live MCP connection, ChatGPT, Gemini, Copilot and claude.ai | `not_run` |
+
 ## December 23, 2026 content inventory
 
 `viewer/scripts/content-inventory.ts` lists the text of the nine pages from their source. Node 22 and Chromium on Linux.

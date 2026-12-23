@@ -6,6 +6,7 @@ import { datasetText, rowsText, sitePrompt, type RowsRead } from '../../src/lib/
 import type { DatasetView } from '../../src/lib/screens/dataset-view';
 import { GET as textGet } from '../../src/pages/api/ai';
 import { GET as mcpGet, POST as mcpPost } from '../../src/pages/api/mcp';
+import { resolveRequestContainer, setTestPlatformContainer } from '../../src/server/container';
 
 const site = 'https://data.example';
 const call = (route: APIRoute, path: string, init?: RequestInit) => {
@@ -60,6 +61,33 @@ test('a value is looked up in the whole dataset, and none is told apart from not
   }
 });
 
+test('a reader that never answers is given up on, and the page still says what is known', async (t) => {
+  const container = await resolveRequestContainer();
+  const real = container.catalogService;
+  t.after(() => setTestPlatformContainer(undefined));
+  setTestPlatformContainer({
+    ...container,
+    catalogService: new Proxy(real, {
+      get: (service, name) => {
+        if (name === 'read') return () => new Promise(() => {});
+        const found = Reflect.get(service, name) as unknown;
+        return typeof found === 'function' ? found.bind(service) : found;
+      },
+    }),
+  });
+  t.mock.method(AbortSignal, 'timeout', () => {
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(new DOMException('late', 'TimeoutError')), 20);
+    return stop.signal;
+  });
+  for (const more of ['', '&column=station_code&value=ALDER']) {
+    const { status, text } = await open(`${observations}${more}`);
+    assert.equal(status, 200);
+    assert.match(text, /took too long .* This does not mean there are none/);
+    assert.match(text, /Nested readings are separate occurrences/);
+  }
+});
+
 test('a request it cannot answer is refused with a code', async () => {
   for (const [query, status, code] of [
     [`${observations}&column=id`, 400, 'invalid_request'],
@@ -100,6 +128,11 @@ const told = (read: RowsRead) =>
     asked: { column: 'yea', value: '5' },
     own: { joins: [], entries: [] },
   });
+
+test('a page that is not the whole dataset says that the next rows are not here', () => {
+  const part = told({ rows: [{ yea: 5 }], columns: [], left: 0, all: false, stopped: false });
+  assert.match(part, /There may be more matches\. This page can’t show the rows after these\./);
+});
 
 test('a look that stopped early never reads as nothing there', () => {
   const early = told({ rows: [], columns: [], left: 0, all: false, stopped: true });
