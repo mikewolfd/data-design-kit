@@ -8,7 +8,6 @@
   "src/domain/types.ts",
   "src/features/publisher-metadata/index.ts",
   "src/features/publisher-metadata/schema.ts",
-  "src/lib/dataset-layer.ts",
   "src/lib/dataset-products.ts",
   "src/lib/dataset-series.ts",
   "src/lib/display.ts",

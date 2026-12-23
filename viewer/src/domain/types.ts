@@ -72,7 +72,6 @@ export type CatalogDatasetOrigin =
   | 'rule'
   | 'human'
   | 'derived'
-  | 'aggregation'
   | 'model';
 export type DatasetSeriesEdition = string | number;
 export type CatalogDatasetSeriesRef = {
@@ -95,6 +94,7 @@ export type CatalogDataset = {
   title?: string;
   rowMeaning?: string;
   role?: string;
+  layer?: string;
   origin?: CatalogDatasetOrigin;
   model?: {
     id: string;

@@ -75,7 +75,7 @@ def test_ddk_s0qv_and_erdu_external_descriptor_extensions_carried_and_validated(
     # catalog.schema.json pin (updated with ss-qojk endpointDiscriminator.all support).
     schema_path = Path(__file__).resolve().parents[1] / "schemas" / "0.1" / "catalog.schema.json"
     assert hashlib.sha256(schema_path.read_bytes()).hexdigest() == (
-        "c44fafbd62b0e0d880c181c0b0b6a1fad719e475272eba9be5b6447a0bd69af7"
+        "e941b660937b96a9ada35d973318d8f045715bb32d151f003dfd08a62523f790"
     )
 
     data_dir = tmp_path / "data"

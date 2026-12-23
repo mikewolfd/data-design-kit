@@ -6,10 +6,11 @@ from pathlib import Path
 from typing import Any
 
 from .capabilities import discover_capabilities
+from .catalog_descriptions import stated_layers
 from .documents import DocumentError, RegistryError, ResourceLimit, json_pointer, resolve_path, schema_registry
 from .inventory import ProjectInventory
 from .policies import check_policy, record_definition_uses
-from .results import CORE_GROUPS, diagnostic
+from .results import CORE_GROUPS, diagnostic, location
 
 RETIRED_DESIGN_GROUPS = frozenset({"core.graph", "core.calls"})
 
@@ -213,6 +214,27 @@ def _inventory_unavailable(inventory, handled_groups):
         )
 
 
+def _check_role_and_layer(inventory, alias, artifact):
+    """DDK-CATALOG-003: say when a role is missing, and refuse a layer that its field, folder and tags state differently."""
+    report = inventory.report
+    _, project, entry = inventory.registrations[alias]
+    path = inventory.display_path(project.path)
+    pointer = json_pointer(("artifacts", alias.rpartition("/")[2]))
+    if not entry.get("role"):
+        reason = f"Dataset {alias!r} doesn't state its `role`, so readers are told its purpose is not stated."
+        report.add("DDK-CATALOG-003", "core.datasets", f"{alias}/role", "unknown", required=False, reason=reason,
+                   diagnostics=[diagnostic("CATALOG-ROLE-MISSING", reason, path=path, pointer=pointer, severity="warning")])
+    tags = (artifact.effective or {}).get("tags", ())
+    contract = {"tags": (artifact.value or {}).get("tags", ())}
+    stated = stated_layers({"alias": alias, "layer": entry.get("layer"), "tags": tags, "contract": contract})
+    if len({layer for _, layer in stated}) > 1:
+        places = ", ".join(f"{place} says `{layer}`" for place, layer in dict.fromkeys(stated))
+        report.add("DDK-CATALOG-003", "core.datasets", f"{alias}/layer", "failed", diagnostics=[
+            diagnostic("CATALOG-LAYER-CONFLICT", f"Dataset {alias!r} has more than one layer: {places}. "
+                       "Keep the field and remove the others.", path=path, pointer=pointer,
+                       related=[location(inventory.display_path(artifact.path), artifact.pointer)])])
+
+
 def check_inventory(
     inventory: ProjectInventory,
     required_groups: Iterable[str] = (),
@@ -251,6 +273,8 @@ def check_inventory(
             artifact = inventory.artifacts.get(alias)
             if artifact and artifact.kind == "policy":
                 check_policy(inventory, artifact)
+            elif artifact and artifact.kind == "dataset":
+                _check_role_and_layer(inventory, alias, artifact)
         record_definition_uses(inventory, inventory.selected_aliases)
     except ResourceLimit as exc:
         _resource_error(inventory, exc)

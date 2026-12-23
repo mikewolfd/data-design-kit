@@ -16,7 +16,7 @@ async function baseSnapshot() {
   );
 }
 
-test('datasetLayer classifies explicit multi-layer prefixes and flat role/recipe topology', async () => {
+test('datasetLayer reads the folder and never guesses from a role, a recipe or a word in a name', async () => {
   const snap = await baseSnapshot();
   snap.catalog.datasets = [
     {
@@ -90,7 +90,7 @@ test('datasetLayer classifies explicit multi-layer prefixes and flat role/recipe
   snap.catalog.productions = [];
 
   const layers = Object.fromEntries(
-    snap.catalog.datasets.map((ds) => [ds.alias, datasetLayer(snap, ds)]),
+    snap.catalog.datasets.map((ds) => [ds.alias, datasetLayer(ds) ?? 'not stated']),
   );
   assert.deepEqual(layers, {
     'original/originals': 'original',
@@ -98,13 +98,13 @@ test('datasetLayer classifies explicit multi-layer prefixes and flat role/recipe
     'extracted/bill-sections': 'extracted',
     'linked/meetings': 'linked',
     'answers/hearing-list': 'answers',
-    'flat-source': 'source',
-    'flat-mid': 'linked',
-    'flat-answer': 'answers',
+    'flat-source': 'not stated',
+    'flat-mid': 'not stated',
+    'flat-answer': 'not stated',
   });
 });
 
-test('datasetLayer honors explicit layer:* tags on flat aliases without overriding alias prefixes', async () => {
+test('datasetLayer reads the field first, then the folder, then a layer tag', async () => {
   const snap = await baseSnapshot();
   const def = snap.catalog.datasets[0].definition;
   snap.catalog.datasets = [
@@ -157,8 +157,17 @@ test('datasetLayer honors explicit layer:* tags on flat aliases without overridi
       definition: def,
     },
     {
-      alias: 'invalid-layer-fallback',
-      id: 'urn:test:invalid-layer-fallback',
+      alias: 'source/field-wins',
+      id: 'urn:test:field-wins',
+      role: 'derived',
+      origin: 'rule',
+      layer: 'linked',
+      tags: ['layer:answers'],
+      definition: def,
+    },
+    {
+      alias: 'invalid-layer',
+      id: 'urn:test:invalid-layer',
       role: 'source_record',
       origin: 'publisher',
       tags: ['layer:bogus'],
@@ -169,7 +178,7 @@ test('datasetLayer honors explicit layer:* tags on flat aliases without overridi
   snap.catalog.productions = [];
 
   const layers = Object.fromEntries(
-    snap.catalog.datasets.map((ds) => [ds.alias, datasetLayer(snap, ds)]),
+    snap.catalog.datasets.map((ds) => [ds.alias, datasetLayer(ds) ?? 'not stated']),
   );
   assert.deepEqual(layers, {
     'bill-outcomes': 'original',
@@ -178,7 +187,8 @@ test('datasetLayer honors explicit layer:* tags on flat aliases without overridi
     'fr-docket-links': 'linked',
     'agency-stats': 'answers',
     'source/prefix-wins': 'source',
-    'invalid-layer-fallback': 'source',
+    'source/field-wins': 'linked',
+    'invalid-layer': 'not stated',
   });
 
 });
