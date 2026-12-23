@@ -839,6 +839,35 @@ test('Explore with AI copies a prompt about what is on screen', async ({ page, c
   await expect(box).toBeHidden();
 });
 
+test('a question on the front page is copied at the end of the prompt', async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const copied = () => page.evaluate(() => navigator.clipboard.readText());
+  const box = page.getByRole('dialog', { name: 'Explore with AI' });
+  await page.goto('/');
+  /* The offered questions need real catalogs, and this server has only examples. */
+  await page.evaluate(() => {
+    const button = document.createElement('button');
+    button.dataset.exploreAi = '';
+    button.dataset.question = 'Why are mail ballots rejected?';
+    button.textContent = 'Why are mail ballots rejected?';
+    document.querySelector('main')!.prepend(button);
+  });
+  await page.getByRole('button', { name: 'Why are mail ballots rejected?' }).click();
+  await expect(box.getByRole('status').first()).toHaveText('Copied');
+  await expect(box).toContainText('Your question is at the end');
+  expect(await copied()).toMatch(/My question: Why are mail ballots rejected\?$/);
+  await page.keyboard.press('Escape');
+
+  /* The plain button starts over, without the last question. */
+  await page.getByRole('main').getByRole('button', { name: 'Explore with AI' }).click();
+  await expect(box.getByRole('status').first()).toHaveText('Copied');
+  await expect(box).toContainText('add your question at the end');
+  expect(await copied()).not.toContain('mail ballots');
+});
+
 test('Explore with AI says so when the browser refuses to copy', async ({ page }) => {
   await page.addInitScript(() => {
     navigator.clipboard.writeText = () => Promise.reject(new Error('refused'));
