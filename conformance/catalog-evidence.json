@@ -2070,6 +2070,17 @@
       "evidence": "Refused before the reader or DocSpec starts."
     },
     {
+      "id": "CASE-CATALOG-016-PREVIOUS",
+      "profile": "catalog.jobs",
+      "status": "verified",
+      "expectedDecision": "error",
+      "expectedDiagnostic": "CATALOG-RUN-CYCLE",
+      "tests": [
+        "tests/test_contract_run.py::test_a_run_fails_when_a_table_moved_away_from_the_one_readers_have"
+      ],
+      "evidence": "Refused before the reader or DocSpec starts."
+    },
+    {
       "id": "CASE-CATALOG-012-JOB-PRODUCTION",
       "profile": "catalog.jobs",
       "status": "verified",

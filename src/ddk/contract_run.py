@@ -7,7 +7,7 @@ connects them.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 import re
@@ -18,6 +18,7 @@ from .core import load_project
 from .documents import CodedError, json_dumps, parse_json, resolve_path
 from .odcs_sql_counters import compile_odcs_quality_counters
 from .policies import ddk_annotations
+from .results import ReportBuilder, decision
 
 if TYPE_CHECKING:
     from .inventory import Artifact, ProjectInventory
@@ -78,8 +79,8 @@ def plan_tables(inventory: ProjectInventory, selected: Iterable[str] = ()) -> li
         if build is None:
             continue
         name = artifact.effective["name"]
-        _known(build, {"from", "group", "join", "sql", "values", "where"}, f"The build setting of {name}")
-        if "sql" in build and set(build) - {"sql", "from"}:
+        _known(build, {"compare", "from", "group", "join", "sql", "values", "where"}, f"The build setting of {name}")
+        if "sql" in build and set(build) - {"compare", "sql", "from"}:
             raise CodedError("CATALOG-RUN-SETTING", f"{name} is built by a SQL file, so put its joins and filters there.")
         if any(not _NAME.fullmatch(value) for value in build.get("values", {})):
             raise CodedError("CATALOG-RUN-NAME", f"Name the values of {name} with lowercase letters, digits and _.")
@@ -306,12 +307,83 @@ def _staged_project(inventory: ProjectInventory, output: Path) -> Path:
     return path
 
 
+def _previous_tables(tables: list[Table], previous: Path | str | None, data: Path) -> dict[str, Path]:
+    """The files that readers have now, for the tables that have one."""
+    if previous is None:
+        return {}
+    folder = Path(previous).resolve()
+    if folder == data:
+        raise CodedError("CATALOG-RUN-PREVIOUS", "A run replaces the tables in its output folder. Keep the previous ones elsewhere.")
+    for table in tables:
+        groups = table.build.get("compare")
+        if not isinstance(groups, list) or set(groups) - {column["name"] for column in table.columns}:
+            raise CodedError("CATALOG-RUN-SETTING", f"{table.name} needs build.compare: the columns, such as a state and a year, "
+                             "whose every value must survive. Write [] to compare the whole table at once.")
+    found = {table.name: folder / f"{table.name}.parquet" for table in tables}
+    found = {name: path for name, path in found.items() if path.is_file()}
+    if not found:
+        raise CodedError("CATALOG-RUN-PREVIOUS", f"{folder} has no file for any table in this run.")
+    return found
+
+
+def _accepted_differences(previous: Mapping[str, Path], acceptances: Sequence[Any]) -> dict[str, Any]:
+    """Each list of accepted differences by its table. A list names the file it was written for, not the table."""
+    from .table_compare import read_acceptances, table_sha256
+
+    lists = {read_acceptances(document)[0]: document for document in acceptances}
+    if len(lists) != len(acceptances):
+        raise CodedError("CATALOG-RUN-ACCEPT", "Two lists of accepted differences name the same base file. Join them.")
+    found = {name: lists.pop(digest) for name, path in previous.items() if (digest := table_sha256(path)) in lists}
+    if lists:
+        raise CodedError("CATALOG-RUN-ACCEPT", "Some differences were accepted for a file that is not a previous table of this run. "
+                         f"Review them again: {', '.join(sorted(lists))}.")
+    return found
+
+
+def _compare_with_previous(
+    report: dict[str, Any], tables: list[Table], previous: Mapping[str, Path], data: Path, accepted: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Add one required check for each table that readers already have, and return the comparisons."""
+    from .table_compare import GROUP as COMPARED, REQUIREMENT as COMPARISON, add_comparison, compare_tables, comparison_record
+
+    builder = ReportBuilder(report["scope"]["projects"][0], required_groups=(COMPARED,))
+    records = {}
+    for table in tables:
+        path = previous.get(table.name)
+        if path is None:
+            builder.add(COMPARISON, COMPARED, table.name, "not_run", required=False,
+                        reason=f"{table.name} has no previous version to compare with")
+            continue
+        candidate = data / f"{table.name}.parquet"
+        found = compare_tables(path, candidate, groups=table.build["compare"], acceptances=accepted.get(table.name))
+        add_comparison(builder, table.name, found, path, candidate)
+        records[table.name] = comparison_record(found)
+    report["checks"] += builder.checks
+    report["coverage"]["requestedGroups"] = [*report["coverage"]["requestedGroups"], COMPARED]
+    report["decision"] = decision(report)
+    return records
+
+
+def _set_aside(tables: list[Table], output: Path) -> Path:
+    """Move tables that did not pass out of the folder that a release would take them from."""
+    failed = output / "failed"
+    failed.mkdir()
+    for table in tables:
+        (output / "data" / f"{table.name}.parquet").rename(failed / f"{table.name}.parquet")
+    shutil.rmtree(output / "catalog", ignore_errors=True)
+    return failed
+
+
 def run_project(
     project_path: Path | str, output: Path | str, *, docspec: Path | str, limits: Mapping[str, Any],
     tables: Iterable[str] = (), refresh: bool = False, timeout: float = 3600,
     permitted_roots: Iterable[Path | str] = (), exports: Iterable[str] = (),
+    previous: Path | str | None = None, acceptances: Sequence[Any] = (),
 ) -> dict[str, Any]:
-    """Build a project's tables from their contracts and return the report of the catalog over them."""
+    """Build a project's tables from their contracts and return the report of the catalog over them.
+
+    ``previous`` is a folder with the tables that readers have now. A table that lost something fails the run.
+    """
     from .adapters.docspec import DocSpecAdapter
     from .catalog import build_catalog
     from .core import check_project
@@ -325,6 +397,8 @@ def run_project(
     planned = plan_tables(inventory, tables)
     output = Path(output).resolve()
     data, failed = output / "data", output / "failed"
+    released = _previous_tables(planned, previous, data)
+    accepted = _accepted_differences(released, acceptances) if acceptances else {}
     for folder in (output / "catalog", failed, output / "scratch"):
         shutil.rmtree(folder, ignore_errors=True)
     for folder in (data, output / "downloads"):
@@ -357,14 +431,16 @@ def run_project(
     empty = [name for name, count in rows.items() if not count]
     empty += [f"{name} (file {server})" for name, item in summary.items() for server, count in item["read"].items() if not count]
     shutil.rmtree(output / "scratch", ignore_errors=True)
-    kept = data
+    kept, compared = data, {}
+    try:
+        if released and not empty:
+            compared = _compare_with_previous(report, planned, released, data, accepted)
+    except Exception:
+        _set_aside(planned, output)
+        raise
     if report["decision"] != "passed" or empty:
-        kept = failed
-        failed.mkdir()
-        for table in planned:
-            (data / f"{table.name}.parquet").rename(failed / f"{table.name}.parquet")
-        shutil.rmtree(output / "catalog", ignore_errors=True)
+        kept = _set_aside(planned, output)
     if empty:
         raise CodedError("CATALOG-RUN-EMPTY", f"These have no rows: {', '.join(empty)}.")
-    report["metadata"]["run"] = {"data": str(kept), "tables": summary}
+    report["metadata"]["run"] = {"data": str(kept), "tables": summary, **({"compared": compared} if compared else {})}
     return report

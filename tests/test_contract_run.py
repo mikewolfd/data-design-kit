@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -15,7 +16,7 @@ from ddk.cli import main
 from ddk.contract_run import plan_tables, read_files, run_project, table_sql
 from ddk.core import load_project
 from ddk.docspec_recipe_gate import DEFAULT_DOCSPEC_GATE_LIMITS
-from ddk.documents import CodedError, read_json
+from ddk.documents import CodedError, read_json, validate_document
 
 # The project's own reader: every address stands for a CSV next to it.
 READER = """
@@ -260,3 +261,68 @@ def test_the_command_reports_the_code(project: Path, tmp_path: Path, capsys: pyt
                  "--limits", str(limits)])
     assert code != 0
     assert "CATALOG-RUN-TABLE-UNKNOWN" in capsys.readouterr().out
+
+
+def _compared(project: Path, tmp_path: Path, votes: str) -> tuple[Path, Path]:
+    """A finished first release, and a project whose 2022 file has since changed."""
+    for name, groups in {"places": [], "votes": ["year"], "totals": ["year"]}.items():
+        _edit(project.with_name(f"{name}.odcs.json"),
+              lambda value: value["schema"][0]["customProperties"][0]["value"].update(compare=groups))
+    released = tmp_path / "released"
+    assert _run(project, tmp_path / "first")["decision"] == "passed"
+    (tmp_path / "first/data").rename(released)
+    project.with_name("votes-2022.csv").write_text(votes)
+    return project, released
+
+
+def _again(project: Path, tmp_path: Path, released: Path, *accept: dict) -> dict:
+    binary = os.environ.get("DDK_DOCSPEC_BIN") or os.environ.get("DDK_DOCSPEC_BINARY")
+    return run_project(project, tmp_path / "out", docspec=binary, limits=DEFAULT_DOCSPEC_GATE_LIMITS, timeout=120,
+                       previous=released, acceptances=accept)
+
+
+def test_a_run_fails_when_a_table_moved_away_from_the_one_readers_have(project: Path, tmp_path: Path) -> None:
+    """CASE-CATALOG-016-PREVIOUS: 70 votes break no rule, and only the released table shows they were 7."""
+    project, released = _compared(project, tmp_path, "votes,place\n70,ADAMS\n")
+    report = _again(project, tmp_path, released)
+    assert report["decision"] == "failed" and not validate_document(report)
+    found = {check["subject"]: [item["code"] for item in check["diagnostics"]]
+             for check in report["checks"] if check["group"] == "impact.data"}
+    assert found == {"places": [], "votes": ["IMPACT-DATA-SHIFT"], "totals": ["IMPACT-DATA-SHIFT"]}
+    assert (tmp_path / "out/failed/votes.parquet").exists() and not (tmp_path / "out/catalog").exists()
+
+    def accept(name: str) -> dict:
+        return {"base": sha256((released / f"{name}.parquet").read_bytes()).hexdigest(),
+                "accept": [{"rule": "IMPACT-DATA-SHIFT", "column": "votes", "group": {"year": 2022}, "reason": "Recount"}]}
+
+    report = _again(project, tmp_path, released, accept("votes"), accept("totals"))
+    assert report["decision"] == "passed"
+    assert report["metadata"]["run"]["compared"]["votes"]["accepted"][0]["reason"] == "Recount"
+    assert (tmp_path / "out/data/votes.parquet").exists()
+
+
+def test_a_table_that_readers_do_not_have_yet_is_not_called_compared(project: Path, tmp_path: Path) -> None:
+    project, released = _compared(project, tmp_path, "votes,place\n7,ADAMS\n")
+    (released / "totals.parquet").unlink()
+    report = _again(project, tmp_path, released)
+    status = {check["subject"]: check["status"] for check in report["checks"] if check["group"] == "impact.data"}
+    assert (report["decision"], status) == ("passed", {"places": "passed", "votes": "passed", "totals": "not_run"})
+
+
+def test_a_comparison_that_cannot_work_stops_before_anything_is_built(project: Path, tmp_path: Path) -> None:
+    released = tmp_path / "released"
+    released.mkdir()
+
+    def refused(previous: Path, *accept: dict) -> str:
+        with pytest.raises(CodedError) as caught:
+            run_project(project, tmp_path / "out", docspec=sys.executable, limits=DEFAULT_DOCSPEC_GATE_LIMITS,
+                        tables=["places"], previous=previous, acceptances=accept)
+        return caught.value.code
+
+    assert refused(released) == "CATALOG-RUN-SETTING"
+    _edit(project.with_name("places.odcs.json"),
+          lambda value: value["schema"][0]["customProperties"][0]["value"].update(compare=[]))
+    assert refused(released) == "CATALOG-RUN-PREVIOUS"
+    assert refused(tmp_path / "out/data") == "CATALOG-RUN-PREVIOUS"
+    (released / "places.parquet").write_bytes(b"anything")
+    assert refused(released, {"base": "0" * 64, "accept": []}) == "CATALOG-RUN-ACCEPT"

@@ -82,6 +82,8 @@ When a difference is right, say so in the file passed to `--accept`. The report 
 }
 ```
 
+`ddk run --previous released/` makes the same comparison for every table it builds. Each table's `build` setting must then name its groups, such as `"compare": ["state", "year"]`.
+
 ### Review what readers will see
 
 Publishing also reviews the catalog and warns about what could mislead a reader. The command puts the warnings in the `catalog.review` check of its report. Python callers find them in `review` on the publication plan and in the `ddk.review` log, which goes to standard error unless they set it up. They never change the decision, the exit code or the published files. `ddk review` runs the same review on compiled catalogs, except for the comparison with the data, and compares titles across the ones you name:
