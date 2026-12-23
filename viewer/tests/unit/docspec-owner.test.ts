@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { exactObjectField } from '../../src/domain/exact';
-import type { Catalog, CatalogSnapshot } from '../../src/domain/types';
+import type { Catalog, CatalogSnapshot, ExactValue } from '../../src/domain/types';
 import { CatalogAccess } from '../../src/server/access';
 import { CatalogStore, sha256, type CatalogRegistration } from '../../src/server/catalog-store';
 import {
@@ -1688,6 +1688,57 @@ test('public owner config accepts custom SQL only with enablePublicSql; local mo
       attempt('public', { enablePublicSql: 'true' }),
       (err: any) => err?.code === 'invalid_registration' && /enablePublicSql/.test(err.message),
     );
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('a value typed as text is compared as the kind its local column holds', async () => {
+  const tmp = await mkdtemp(join(tmpdir(), 'ddk-owner-typed-text-'));
+  try {
+    const file = join(tmp, 'kinds.parquet');
+    execFileSync(TEST_PARQUET_WRITER_PYTHON, [
+      '-c',
+      'import sys, pyarrow as pa, pyarrow.parquet as pq\n' +
+        'pq.write_table(pa.table({"live": [True, False], "n": [1, 2], "amount": [0.5, 1200.5], "code": ["007", "false"]}), sys.argv[1])',
+      file,
+    ]);
+    const { lockSha256 } = await writeMembersCatalog(tmp, ['live', 'n', 'amount', 'code'], [], file);
+    const standIn = await writeStandInDocspec(tmp);
+    const configPath = join(tmp, 'owners.json');
+    await writeFile(
+      configPath,
+      JSON.stringify([
+        { id: 'typed', directory: tmp, lockSha256, docspecBinary: standIn.binary, permittedRoots: [tmp] },
+      ]),
+    );
+    const loaded = await loadOperatorOwnerConfig(configPath, 'public');
+    try {
+      const access = new CatalogAccess(new CatalogStore(loaded.registrations, 'public'), loaded.owners);
+      const snapshot = await access.snapshot('typed');
+      const where = async (column: string, value: ExactValue) => {
+        await access.read({
+          catalogId: 'typed',
+          catalogSha256: snapshot.identity.catalogSha256,
+          datasetId: 'urn:test:public-sql:dataset:members',
+          versionId: 'urn:test:public-sql:version:members',
+          representationId: 'urn:test:public-sql:rep:members',
+          limit: 5,
+          filters: [{ column, op: 'eq', value }],
+        });
+        const call = (await standIn.calls()).filter(({ method }) => method === 'run_sql').at(-1)!;
+        return / WHERE (.*?)( ORDER BY| LIMIT|$)/.exec(call.params.sql)?.[1];
+      };
+      assert.equal(await where('live', 'false'), '"live" = FALSE');
+      assert.equal(await where('live', false), '"live" = FALSE');
+      assert.equal(await where('n', '2'), '"n" = 2');
+      assert.equal(await where('amount', '1200.50'), '"amount" = 1200.5');
+      assert.equal(await where('code', '007'), `"code" = '007'`);
+      assert.equal(await where('code', 'false'), `"code" = 'false'`);
+      await assert.rejects(where('live', 'no'), { code: 'invalid_parameters' });
+    } finally {
+      for (const owner of loaded.owners.values()) await owner.close();
+    }
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }

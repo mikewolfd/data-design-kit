@@ -36,6 +36,11 @@ const codeOf = (error: unknown) =>
 /** Asking again will not help, because it is the size of the values that stops them. */
 export const isTooLarge = (error: unknown): boolean =>
   pageTooLarge.test(codeOf(error)) || codeOf(error) === 'file_budget';
+/** The reader turned the question down, so it looked at nothing and asking again will not help. */
+export const isRefused = (error: unknown): boolean =>
+  /^(refused|native_scope_refused|disclosure_refused|disclosure_withheld|invalid_filter|invalid_parameters|unknown_column)$/.test(
+    codeOf(error),
+  );
 
 /** A page of rows, and the page size that worked so the next page can ask for the same. */
 export async function readRows(
@@ -51,7 +56,7 @@ export async function readRows(
         throw new RowsError('ambiguous', result.reason ?? 'The answer was unclear.');
       if (result.status === 'ok' && Array.isArray(result.rows)) return { result, limit };
       throw new RowsError(
-        result.error?.code ?? 'no_rows',
+        result.error?.code ?? (result.status === 'refused' ? 'refused' : 'no_rows'),
         result.error?.message ?? result.reason ?? 'The rows were not returned.',
       );
     } catch (error) {

@@ -23,7 +23,8 @@ import {
   type Column,
   type PlainTitle,
 } from './names';
-import type { Place } from './links';
+import { fillsOf, gapsOf, gapWarning, type Fills, type Gap } from './gaps';
+import { screenHref, type Place } from './links';
 
 export type Asked = {
   catalog: string;
@@ -82,7 +83,7 @@ export type DatasetView = PlainTitle & {
   rows?: string;
   covers: string[];
   leavesOut: string[];
-  before: { says: string; more?: string }[];
+  before: { says: string; more?: string; href?: string }[];
   updated?: string;
   downloads: Download[];
   canQuery: boolean;
@@ -273,6 +274,7 @@ export function datasetView(
     snapshot: snapshot.identity.catalogSha256,
   }))
     if (value) exactLink.searchParams.set(key, value);
+  const missing = gapWarning(gapsOf(snapshot, dataset, version).own);
   const series = resolveCatalogSeries(snapshot).seriesFor(dataset);
 
   return {
@@ -341,10 +343,13 @@ export function datasetView(
     ...(rows ? { rows } : {}),
     covers: covers.map(unticked),
     leavesOut: leavesOut.map(unticked),
-    before: before.map((item) => ({
-      says: unticked(item.says),
-      ...(item.more ? { more: unticked(item.more) } : {}),
-    })),
+    before: [
+      ...(missing ? [{ ...missing, href: `${screenHref('sources', place)}#missing` }] : []),
+      ...before.map((item) => ({
+        says: unticked(item.says),
+        ...(item.more ? { more: unticked(item.more) } : {}),
+      })),
+    ],
     ...(updated ? { updated: dayWords(updated) } : {}),
     downloads,
     canQuery: Boolean(canRead && (snapshot.capabilities.sql || snapshot.capabilities.query)),
@@ -370,6 +375,8 @@ export type SourcesView = {
   checkedScope?: string;
   /** The last recorded build that made this version. */
   built?: { on: string; ended: boolean; inputs: boolean };
+  gaps: { own: Gap[]; others: Gap[] };
+  fills?: Fills;
   exact: Exact[];
 };
 
@@ -418,6 +425,7 @@ export function sourcesView(
     portalText: 'For the descriptions',
     derivedView: 'For derived tables',
   };
+  const fills = fillsOf(snapshot, view.columns, version);
   const facts: [string, string | undefined][] = [
     ['Dataset name', dataset.id],
     ['Short name', dataset.alias],
@@ -483,6 +491,8 @@ export function sourcesView(
           },
         }
       : {}),
+    gaps: gapsOf(snapshot, dataset, version),
+    ...(fills ? { fills } : {}),
     exact: facts.flatMap(([name, value]) => (value ? [{ name, value }] : [])),
   };
 }

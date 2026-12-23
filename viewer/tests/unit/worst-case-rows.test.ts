@@ -142,6 +142,26 @@ test('an unsigned whole number is never read as a negative one', () => {
   assert.throws(() => parseFilterComparable(of('INT64', 'UINT_64'), n(-1)));
 });
 
+test('a yes or no typed into a link means what it says', () => {
+  const node = {
+    element: { name: 'answer', type: 'BOOLEAN' },
+    children: [],
+    count: 0,
+    path: ['answer'],
+  } as never;
+  assert.equal(parseFilterComparable(node, 'false'), false);
+  assert.equal(parseFilterComparable(node, false), false);
+  assert.equal(parseFilterComparable(node, 'true'), true);
+  /* The filter that skips whole parts of a file has to agree. */
+  const pushed = buildHyparquetFilter(
+    [{ column: 'answer', op: 'eq', value: 'false' }],
+    new Map([['answer', node]]),
+  );
+  assert.deepEqual(pushed, { answer: { $eq: false } });
+  for (const other of ['no', '', 'False', n(0)])
+    assert.throws(() => parseFilterComparable(node, other), { code: 'invalid_parameters' });
+});
+
 const rowsOf = (name: string, values: (number | string)[]) =>
   values.map((value) => ({ [name]: n(value) })) as unknown as Row[];
 

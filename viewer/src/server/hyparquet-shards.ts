@@ -449,6 +449,13 @@ function filterText(value: unknown): string {
   return String(text);
 }
 
+/** True or false, also when it was typed. Any other value is refused, because text such as "false" would count as true. */
+function filterBoolean(el: SchemaElement, value: unknown): boolean {
+  if (typeof value === 'boolean') return value;
+  if (value === 'true' || value === 'false') return value === 'true';
+  fail('invalid_parameters', `Invalid true or false filter value for ${el.name}.`, 400);
+}
+
 /** The unit of a timestamp column. */
 export function timestampUnit({ type, logical_type: logical, converted_type: converted }: SchemaElement) {
   if (logical?.type === 'TIMESTAMP')
@@ -526,7 +533,7 @@ export function parseFilterComparable(node: SchemaTree | undefined, rawVal: unkn
     if (tsUnit === 'us') return ms * 1000n;
     return ms * 1_000_000n;
   }
-  if (el.type === 'BOOLEAN') return Boolean(val);
+  if (el.type === 'BOOLEAN') return filterBoolean(el, val);
   if (el.type === 'INT32') {
     const integral = exactToIntegralBigInt(val);
     const [low, high] = isUnsigned(el, 32) ? [0n, 4294967295n] : [-2147483648n, 2147483647n];
@@ -654,7 +661,7 @@ function toHyparquetPushdownValue(
   if (typeof val === 'object' && val !== null && '$number' in val) {
     val = (val as { $number: string }).$number;
   }
-  if (el.type === 'BOOLEAN') return Boolean(val);
+  if (el.type === 'BOOLEAN') return filterBoolean(el, val);
   if (el.type === 'INT64') {
     return exactToIntegralBigInt(val);
   }

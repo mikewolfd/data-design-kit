@@ -342,6 +342,14 @@ function toSqlLiteral(value: unknown): string {
   fail('invalid_filter', 'Unsupported SQL literal filter value.', 400);
 }
 
+/** Typed text becomes the kind of value its column holds. The engine would compare 1200.5 with '1200.50' as text. */
+function settledLiteral(value: unknown, node: SchemaTree | undefined): string {
+  const type = node?.element.type;
+  if (type === 'BOOLEAN' || (typeof value === 'string' && /^(INT32|INT64|FLOAT|DOUBLE)$/.test(type ?? '')))
+    return String(parseFilterComparable(node, value)).toUpperCase();
+  return toSqlLiteral(value);
+}
+
 const SQL_OPS = { eq: '=', ne: '<>', lt: '<', lte: '<=', gt: '>', gte: '>=' };
 const ARROW_UNITS = { ms: 'Millisecond', us: 'Microsecond', ns: 'Nanosecond' };
 
@@ -445,7 +453,8 @@ function buildLocalStructuredReadSql(options: {
       whereClauses.push(flt.op === 'eq' ? `${col} IS NULL` : flt.op === 'ne' ? `${col} IS NOT NULL` : '1 = 0');
       continue;
     }
-    const typed = typedSql(col, flt, options.schema?.children.find(({ element }) => element.name === flt.column));
+    const node = options.schema?.children.find(({ element }) => element.name === flt.column);
+    const typed = typedSql(col, flt, node);
     if (typed) {
       whereClauses.push(typed);
       continue;
@@ -453,11 +462,12 @@ function buildLocalStructuredReadSql(options: {
     if (flt.op === 'in') {
       const vals = Array.isArray(flt.value) ? flt.value : [];
       const hasNull = vals.some((v) => v === null);
-      const nonNull = vals.filter((v) => v !== null).map(toSqlLiteral);
+      const nonNull = vals.filter((v) => v !== null).map((v) => settledLiteral(v, node));
       whereClauses.push(sqlInClause(col, hasNull, nonNull));
       continue;
     }
-    whereClauses.push(flt.op === 'ne' ? sqlNeClause(col, toSqlLiteral(flt.value)) : `${col} ${SQL_OPS[flt.op]} ${toSqlLiteral(flt.value)}`);
+    const literal = settledLiteral(flt.value, node);
+    whereClauses.push(flt.op === 'ne' ? sqlNeClause(col, literal) : `${col} ${SQL_OPS[flt.op]} ${literal}`);
   }
   const whereSql = whereClauses.length > 0 ? ` WHERE ${whereClauses.join(' AND ')}` : '';
   const orderParts = (options.sort ?? []).map((key) =>

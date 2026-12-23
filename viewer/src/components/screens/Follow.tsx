@@ -19,6 +19,7 @@ import type { RowSource } from '../../lib/screens/row-source';
 import { cell, type Row, type RowColumn } from '../../lib/screens/rows';
 import { Filings } from './Filings';
 import { Values } from './OpenRow';
+import { sourceOf } from './rowSources';
 
 type Links = {
   links: RecordLink[];
@@ -36,19 +37,6 @@ type Search =
 const eager = 4;
 const together = 2;
 const page = 12;
-
-const sources = new Map<string, Promise<RowSource>>();
-/** One table's description, asked for once. A failure is forgotten, so trying again really tries. */
-function sourceOf(place: Stop['place'] | { catalog: string; dataset: string }): Promise<RowSource> {
-  const { catalog, ...named } = place;
-  const address = `/api/catalogs/${encodeURIComponent(catalog)}/table?${new URLSearchParams(named)}`;
-  const kept = sources.get(address);
-  if (kept) return kept;
-  const asked = request<RowSource>(address, AbortSignal.timeout(20_000));
-  sources.set(address, asked);
-  asked.catch(() => sources.delete(address));
-  return asked;
-}
 
 /** The row a stop names. A row the reader just chose is already here and is not read again. */
 async function openStop(stop: Stop, seen: Row | undefined, signal: AbortSignal): Promise<Opened> {
