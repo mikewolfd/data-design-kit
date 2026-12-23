@@ -52,7 +52,6 @@ const whole = [
   'label',
   'case_name',
   'legal_business_name',
-  'organization_name',
   'document_title',
 ];
 const parts = [

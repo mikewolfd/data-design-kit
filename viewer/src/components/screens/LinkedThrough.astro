@@ -25,12 +25,15 @@ const shown: Shown[] = await Promise.all(tables.slice(0, open).map(async (entry)
   return { entry, view, ...(view.read ? { linked: await linkedColumns(container.catalogService, snapshot, page.dataset.id).catch(() => ({ joins: true, show: [], carry: [] })) } : {}) };
 }));
 const rest = tables.slice(open);
+/* What a table joins and what one row is, as far as its publisher says either. */
+const about = ({ entry, view }: Shown) =>
+  [view?.joins && joinsWords(view.joins.map(({ title }) => title)), entry.row?.replace(/\.$/, '')].filter(Boolean).map((text) => `${text}.`).join(' ');
 ---
 {tables.length > 0 && <section class="wrap section" id="linked">
   <div class="head"><h2>{tables[0]!.id === id && tables.length === 1 ? 'What it links' : 'What the linking tables here hold'}</h2><p class="quiet">Open either side of a row to follow the link</p></div>
   {shown.map(({ entry, view, linked }) => <div class="linked-through">
     <h3><a href={datasetHref(entry.id)}>{entry.title}</a></h3>
-    <p class="quiet read">{[view?.joins && joinsWords(view.joins.map(({ title }) => title)), entry.row?.replace(/\.$/, '')].filter(Boolean).join('. ')}.</p>
+    {about({ entry, view }) && <p class="quiet read">{about({ entry, view })}</p>}
     {view?.read && linked
       ? <RowsFront client:visible read={view.read} known={view.columns.map(({ name, label, type }) => ({ name, label, type }))} structured={view.structured} linked={linked} tableHref={screenHref('table', view.place)} file={wholeFile(view)} {...(view.rows ? { rows: view.rows } : {})} />
       : <p class="read">{view?.noRows ?? 'We couldn’t open this table just now.'}</p>}

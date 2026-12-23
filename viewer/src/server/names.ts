@@ -65,12 +65,11 @@ export async function namedColumns(
   /* Only a link to exactly one row can say what an ID stands for. */
   const usable = [...usableRoutes(snapshot, routes, releaseId)].filter(
     ({ route, destination, sourceFields, targetFields }) =>
+      /* A longer key, such as a vote and a senator, never says which of its columns the name is for. */
+      sourceFields.length === 1 &&
       isKey(route.target, destination, targetFields) &&
       /* A table that names its own rows needs no other to name them. */
       !(ownName && isKey(snapshot, own, sourceFields)),
-  );
-  const alone = new Set(
-    usable.flatMap(({ sourceFields }) => (sourceFields.length === 1 ? sourceFields : [])),
   );
   const links = usable.map(
     ({ route, destination, binding, sourceFields, targetFields }): NameLink & { rows: number } => {
@@ -80,8 +79,7 @@ export async function namedColumns(
         columns.slice(0, targetFields.length).every((name) => targetFields.includes(name)),
       );
       return {
-        /* The part of a longer key that no other link explains is the one this link is about. */
-        column: sourceFields.find((name) => !alone.has(name)) ?? sourceFields.at(-1)!,
+        column: sourceFields[0]!,
         sourceFields,
         targetFields,
         ...(from.when ? { when: from.when } : {}),
@@ -94,7 +92,7 @@ export async function namedColumns(
         way:
           rows !== undefined && rows > mostRows && !indexed
             ? 'large'
-            : indexed || targetFields.length > 1
+            : indexed
               ? 'each'
               : 'together',
         rows: rows ?? Infinity,
