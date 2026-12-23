@@ -318,10 +318,12 @@ def test_iceberg_name_mapping_build_and_validate_edge_cases() -> None:
         with pytest.raises(CatalogError, match=pattern):
             dp.build_iceberg_name_mapping(bad_schema)
 
-    # JSON `true` as field-id (Python True == 1) rejected by validate_iceberg_name_mapping
+    # JSON `true` or float `1.0` as field-id (Python True == 1 and 1.0 == 1) rejected by validate_iceberg_name_mapping
     simple_schema = {"type": "struct", "fields": [{"id": 1, "name": "id", "type": "string"}]}
     bool_meta = {"properties": {"schema.name-mapping.default": '[{"field-id": true, "names": ["id"]}]'}}
     assert any("boolean" in v for v in dp.validate_iceberg_name_mapping(bool_meta, simple_schema, table_name="t"))
+    float_meta = {"properties": {"schema.name-mapping.default": '[{"field-id": 1.0, "names": ["id"]}]'}}
+    assert any("float" in v for v in dp.validate_iceberg_name_mapping(float_meta, simple_schema, table_name="t"))
     assert any("missing" in v for v in dp.validate_iceberg_name_mapping({}, simple_schema, table_name="t"))
 
 
@@ -422,6 +424,83 @@ def test_avro_ocf_wire_decoder_and_schema_validator_edge_cases() -> None:
     tampered[-1] ^= 0xFF
     with pytest.raises(CatalogError, match="sync marker mismatch"):
         dp.inspect_avro_ocf_header(bytes(tampered))
+
+    # Non-'null' Avro codec fails closed
+    schema_bytes = json_dumps(ml_schema, sort_keys=True).encode("utf-8")
+    rec_one = base_prefix + ia._avro_encode_union(0)
+    sync_c = sha256(schema_bytes + rec_one).digest()[:16]
+    deflate_ocf = (
+        b"Obj\x01"
+        + ia._avro_encode_map({"avro.codec": b"deflate", "avro.schema": schema_bytes})
+        + sync_c
+        + ia._avro_encode_long(1)
+        + ia._avro_encode_long(len(rec_one))
+        + rec_one
+        + sync_c
+    )
+    with pytest.raises(CatalogError, match="Unsupported Avro OCF codec 'deflate'"):
+        dp.inspect_avro_ocf_header(deflate_ocf)
+
+    # Per-block record count mismatch fails closed even when aggregate count across blocks matches!
+    # Block 0 declares 2 records (contains 1), Block 1 declares 0 records (contains 1): total=2 == decoded=2
+    two_block_bad_ml = (
+        b"Obj\x01"
+        + ia._avro_encode_map({"avro.codec": b"null", "avro.schema": schema_bytes})
+        + sync_c
+        + ia._avro_encode_long(2)
+        + ia._avro_encode_long(len(rec_one))
+        + rec_one
+        + sync_c
+        + ia._avro_encode_long(0)
+        + ia._avro_encode_long(len(rec_one))
+        + rec_one
+        + sync_c
+    )
+    parsed_two = dp.inspect_avro_ocf_header(two_block_bad_ml)
+    assert parsed_two["block_records"] == [(2, rec_one), (0, rec_one)]
+    with pytest.raises(CatalogError, match="in block 0, OCF header declared 2"):
+        dp.decode_iceberg_manifest_list(two_block_bad_ml)
+
+    man_schema_bytes = json_dumps(man_ocf["schema"], sort_keys=True).encode("utf-8")
+    man_rec = man_ocf["blocks"][0]
+    sync_m = sha256(man_schema_bytes + man_rec).digest()[:16]
+    two_block_bad_man = (
+        b"Obj\x01"
+        + ia._avro_encode_map({"avro.codec": b"null", "avro.schema": man_schema_bytes})
+        + sync_m
+        + ia._avro_encode_long(2)
+        + ia._avro_encode_long(len(man_rec))
+        + man_rec
+        + sync_m
+        + ia._avro_encode_long(0)
+        + ia._avro_encode_long(len(man_rec))
+        + man_rec
+        + sync_m
+    )
+    with pytest.raises(CatalogError, match="in block 0, OCF header declared 2"):
+        dp.decode_iceberg_manifest_data_files(two_block_bad_man)
+
+    # Float32 overflow in partition value wraps OverflowError cleanly in CatalogError
+    float_schema = {
+        "type": "struct",
+        "schema-id": 0,
+        "fields": [{"id": 1, "name": "score", "required": False, "type": "float"}],
+    }
+    with pytest.raises(CatalogError, match="Invalid float partition value"):
+        dp.build_iceberg_v2_manifest_and_list(
+            iceberg_schema=float_schema,
+            snapshot_id=1,
+            manifest_url="https://example.test/m.avro",
+            data_files=[
+                dp.IcebergDataFileSpec(
+                    file_path="https://example.test/p.parquet",
+                    file_size_in_bytes=128,
+                    record_count=1,
+                    partition_values={"score": 1e100},  # type: ignore[dict-item]
+                )
+            ],
+            partition_spec=[{"source-id": 1, "field-id": 1000, "name": "score", "transform": "identity"}],
+        )
 
 
 def test_identity_partitioned_multi_type_roundtrip_and_bounds() -> None:
@@ -811,7 +890,119 @@ def test_publication_plan_stages_avro_and_readback_verifies_and_fails_closed(tmp
             verify_member_head=False,
         )
 
-    # Invalid IcebergTableSnapshotSpec avro_artifacts rejected in __post_init__
+    # Foreign-origin manifest_path (https://attacker.example/{man_rkey}) rejected fail-closed!
+    man_rkey = f"{dest.release_prefix}/{bundle.release_id}/{by_kind['manifest'].rel_key}"
+    attacker_man_url = f"https://attacker.example/{man_rkey}"
+    attacker_rec = b"".join(
+        [
+            ia._avro_encode_string(attacker_man_url),
+            ia._avro_encode_long(len(by_kind["manifest"].data)),
+            ia._avro_encode_int(0),
+            ia._avro_encode_int(0),
+            ia._avro_encode_long(1),
+            ia._avro_encode_long(1),
+            ia._avro_encode_long(ml_decoded["added_snapshot_id"]),
+            ia._avro_encode_int(3),
+            ia._avro_encode_int(0),
+            ia._avro_encode_int(0),
+            ia._avro_encode_long(5),
+            ia._avro_encode_long(0),
+            ia._avro_encode_long(0),
+            ia._avro_encode_union(1, ia._avro_encode_array(())),
+        ]
+    )
+    attacker_ml = ia._avro_encode_ocf(
+        bad_ml_ocf["schema"],
+        [attacker_rec],
+        extra_meta={k: v for k, v in bad_ml_ocf["metadata"].items() if not k.startswith("avro.")},
+    )
+    attacker_man_doc = deepcopy(man_doc)
+    for ca in attacker_man_doc["catalog_artifacts"]:
+        if ca["name"] == by_kind["manifest_list"].rel_key:
+            ca["size"] = len(attacker_ml)
+            ca["sha256"] = sha256(attacker_ml).hexdigest()
+            ca["blake3"] = blake3(attacker_ml).hexdigest()
+    attacker_man_bytes = dp._canonical_json_bytes(attacker_man_doc)
+    attacker_ptr = json.loads(bundle.plan.pointer_bytes.decode("utf-8"))
+    attacker_ptr["release_manifest"]["size"] = len(attacker_man_bytes)
+    attacker_ptr["release_manifest"]["sha256"] = sha256(attacker_man_bytes).hexdigest()
+    attacker_ptr["release_manifest"]["blake3"] = blake3(attacker_man_bytes).hexdigest()
+    attacker_ptr_bytes = dp._canonical_json_bytes(attacker_ptr)
+    attacker_objects = dict(objects)
+    attacker_objects[dest.pointer_key] = (attacker_ptr_bytes, '"etag-att"')
+    attacker_objects[attacker_ptr["release_manifest"]["remote_key"]] = (attacker_man_bytes, '"etag-man-a"')
+    attacker_objects[ml_rkey] = (attacker_ml, '"etag-ml-a"')
+    with pytest.raises(ValueError, match="not staged in catalog_artifacts"):
+        dp.verify_http_consumer_readback(
+            lambda k: attacker_objects[k],
+            dest,
+            expected_etag="etag-att",
+            expected_release_id=bundle.release_id,
+            verify_member_bytes=False,
+            verify_member_head=False,
+        )
+
+    # Foreign-origin manifest_list URL (https://attacker.example/{ml_rkey}) rejected fail-closed!
+    foreign_ml_url = f"https://attacker.example/{ml_rkey}"
+    foreign_meta_doc = json.loads(snap.metadata_bytes.decode("utf-8"))  # type: ignore[union-attr]
+    foreign_meta_doc["snapshots"][0]["manifest-list"] = foreign_ml_url
+    foreign_meta_bytes = (json_dumps(foreign_meta_doc, sort_keys=True) + "\n").encode("utf-8")
+    foreign_meta_sha = sha256(foreign_meta_bytes).hexdigest()
+    foreign_man_doc = deepcopy(man_doc)
+    foreign_man_doc["iceberg_snapshots"][0]["manifest_list"] = foreign_ml_url
+    foreign_man_doc["iceberg_snapshots"][0]["metadata_sha256"] = foreign_meta_sha
+    foreign_man_doc["logical_tables"][0]["iceberg_snapshot"]["manifest_list"] = foreign_ml_url
+    foreign_man_doc["logical_tables"][0]["iceberg_snapshot"]["metadata_sha256"] = foreign_meta_sha
+    meta_rkey = man_doc["iceberg_snapshots"][0]["remote_key"]
+    cat_doc_mut = json.loads(objects[f"{dest.release_prefix}/{bundle.release_id}/catalog/catalog.ddk.json"][0])
+    cat_doc_mut["representations"][0]["icebergSnapshot"]["manifestList"] = foreign_ml_url
+    cat_doc_mut["representations"][0]["icebergSnapshot"]["metadataSha256"] = foreign_meta_sha
+    cat_bytes_mut = (json_dumps(cat_doc_mut, sort_keys=True) + "\n").encode("utf-8")
+    lock_doc_mut = json.loads(objects[f"{dest.release_prefix}/{bundle.release_id}/catalog/catalog.lock.json"][0])
+    lock_doc_mut["icebergSnapshots"][0]["manifestList"] = foreign_ml_url
+    lock_doc_mut["icebergSnapshots"][0]["metadataSha256"] = foreign_meta_sha
+    for row in lock_doc_mut.get("extensions", {}).get("urn:ddk:catalog:output-set", ()):
+        if isinstance(row, dict) and row.get("path") == "catalog.ddk.json":
+            row["sha256"] = sha256(cat_bytes_mut).hexdigest()
+    lock_bytes_mut = (json_dumps(lock_doc_mut, sort_keys=True) + "\n").encode("utf-8")
+    for ca in foreign_man_doc["catalog_artifacts"]:
+        if ca["remote_key"] == meta_rkey:
+            ca["size"] = len(foreign_meta_bytes)
+            ca["sha256"] = foreign_meta_sha
+            ca["blake3"] = blake3(foreign_meta_bytes).hexdigest()
+        elif ca["name"] == "catalog.ddk.json":
+            ca["size"] = len(cat_bytes_mut)
+            ca["sha256"] = sha256(cat_bytes_mut).hexdigest()
+            ca["blake3"] = blake3(cat_bytes_mut).hexdigest()
+        elif ca["name"] == "catalog.lock.json":
+            ca["size"] = len(lock_bytes_mut)
+            ca["sha256"] = sha256(lock_bytes_mut).hexdigest()
+            ca["blake3"] = blake3(lock_bytes_mut).hexdigest()
+    foreign_man_bytes = dp._canonical_json_bytes(foreign_man_doc)
+    foreign_ptr = json.loads(bundle.plan.pointer_bytes.decode("utf-8"))
+    foreign_ptr["iceberg_snapshots"][0]["manifest_list"] = foreign_ml_url
+    foreign_ptr["iceberg_snapshots"][0]["metadata_sha256"] = foreign_meta_sha
+    foreign_ptr["release_manifest"]["size"] = len(foreign_man_bytes)
+    foreign_ptr["release_manifest"]["sha256"] = sha256(foreign_man_bytes).hexdigest()
+    foreign_ptr["release_manifest"]["blake3"] = blake3(foreign_man_bytes).hexdigest()
+    foreign_ptr_bytes = dp._canonical_json_bytes(foreign_ptr)
+    foreign_objects = dict(objects)
+    foreign_objects[dest.pointer_key] = (foreign_ptr_bytes, '"etag-for"')
+    foreign_objects[foreign_ptr["release_manifest"]["remote_key"]] = (foreign_man_bytes, '"etag-man-f"')
+    foreign_objects[meta_rkey] = (foreign_meta_bytes, '"etag-meta-f"')
+    foreign_objects[f"{dest.release_prefix}/{bundle.release_id}/catalog/catalog.ddk.json"] = (cat_bytes_mut, '"etag-cat-f"')
+    foreign_objects[f"{dest.release_prefix}/{bundle.release_id}/catalog/catalog.lock.json"] = (lock_bytes_mut, '"etag-lock-f"')
+    with pytest.raises(ValueError, match="foreign HTTP origin"):
+        dp.verify_http_consumer_readback(
+            lambda k: foreign_objects[k],
+            dest,
+            expected_etag="etag-for",
+            expected_release_id=bundle.release_id,
+            verify_member_bytes=False,
+            verify_member_head=False,
+        )
+
+    # Invalid IcebergTableSnapshotSpec avro_artifacts rejected in __post_init__ (P1-2 invariants)
     with pytest.raises(CatalogError, match="Unsafe remote publication relative path"):
         dp.IcebergTableSnapshotSpec(
             metadata_location=snap.metadata_location,
@@ -832,18 +1023,213 @@ def test_publication_plan_stages_avro_and_readback_verifies_and_fails_closed(tmp
             ),
         )
 
-    # Duplicate avro rel_key in build_remote_publication_plan fails closed
-    dup_snap = dp.IcebergTableSnapshotSpec(
+    # Duplicate rel_key within same snapshot fails in __post_init__
+    with pytest.raises(CatalogError, match="Duplicate Iceberg Avro artifact rel_key"):
+        dp.IcebergTableSnapshotSpec(
+            metadata_location=snap.metadata_location,
+            metadata_sha256=snap.metadata_sha256,
+            snapshot_id=snap.snapshot_id,
+            schema_id=snap.schema_id,
+            manifest_list=snap.manifest_list,
+            table_name=snap.table_name,
+            avro_artifacts=(by_kind["manifest"], by_kind["manifest"]),
+        )
+
+    # rel_key not ending in .avro fails in __post_init__
+    with pytest.raises(CatalogError, match="must end with '\\.avro'"):
+        dp.IcebergTableSnapshotSpec(
+            metadata_location=snap.metadata_location,
+            metadata_sha256=snap.metadata_sha256,
+            snapshot_id=snap.snapshot_id,
+            schema_id=snap.schema_id,
+            manifest_list=snap.manifest_list,
+            table_name=snap.table_name,
+            avro_artifacts=(
+                dp.IcebergAvroArtifact(
+                    table_name="projected_relationships",
+                    kind="manifest",
+                    rel_key="iceberg/projected_relationships/metadata/manifest.json",
+                    url="https://data.example.test/iceberg/projected_relationships/metadata/manifest.json",
+                    data=by_kind["manifest"].data,
+                    sha256=by_kind["manifest"].sha256,
+                ),
+            ),
+        )
+
+    # rel_key colliding with snapshot remote_rel_key fails in __post_init__
+    with pytest.raises(CatalogError, match="collides with snapshot remote_rel_key"):
+        dp.IcebergTableSnapshotSpec(
+            metadata_location=snap.metadata_location,
+            metadata_sha256=snap.metadata_sha256,
+            snapshot_id=snap.snapshot_id,
+            schema_id=snap.schema_id,
+            manifest_list=snap.manifest_list,
+            table_name=snap.table_name,
+            remote_rel_key=by_kind["manifest"].rel_key,
+            avro_artifacts=(by_kind["manifest"],),
+        )
+
+    # url not ending with rel_key fails in __post_init__
+    with pytest.raises(CatalogError, match="does not end with rel_key"):
+        dp.IcebergTableSnapshotSpec(
+            metadata_location=snap.metadata_location,
+            metadata_sha256=snap.metadata_sha256,
+            snapshot_id=snap.snapshot_id,
+            schema_id=snap.schema_id,
+            manifest_list=snap.manifest_list,
+            table_name=snap.table_name,
+            avro_artifacts=(
+                dp.IcebergAvroArtifact(
+                    table_name="projected_relationships",
+                    kind="manifest",
+                    rel_key="iceberg/projected_relationships/metadata/m1.avro",
+                    url="https://data.example.test/iceberg/projected_relationships/metadata/other.avro",
+                    data=by_kind["manifest"].data,
+                    sha256=by_kind["manifest"].sha256,
+                ),
+            ),
+        )
+
+    # table_name mismatch fails in __post_init__
+    with pytest.raises(CatalogError, match="disagrees with snapshot table_name"):
+        dp.IcebergTableSnapshotSpec(
+            metadata_location=snap.metadata_location,
+            metadata_sha256=snap.metadata_sha256,
+            snapshot_id=snap.snapshot_id,
+            schema_id=snap.schema_id,
+            manifest_list=snap.manifest_list,
+            table_name="projected_relationships",
+            avro_artifacts=(
+                dp.IcebergAvroArtifact(
+                    table_name="other_table",
+                    kind="manifest",
+                    rel_key=by_kind["manifest"].rel_key,
+                    url=by_kind["manifest"].url,
+                    data=by_kind["manifest"].data,
+                    sha256=by_kind["manifest"].sha256,
+                ),
+            ),
+        )
+
+    # More than one manifest_list artifact fails in __post_init__
+    ml2_rel = "iceberg/projected_relationships/metadata/snap-dup2.avro"
+    with pytest.raises(CatalogError, match="more than one manifest_list artifact"):
+        dp.IcebergTableSnapshotSpec(
+            metadata_location=snap.metadata_location,
+            metadata_sha256=snap.metadata_sha256,
+            snapshot_id=snap.snapshot_id,
+            schema_id=snap.schema_id,
+            manifest_list=snap.manifest_list,
+            table_name=snap.table_name,
+            avro_artifacts=(
+                by_kind["manifest_list"],
+                dp.IcebergAvroArtifact(
+                    table_name="projected_relationships",
+                    kind="manifest_list",
+                    rel_key=ml2_rel,
+                    url=f"https://data.example.test/{ml2_rel}",
+                    data=by_kind["manifest_list"].data,
+                    sha256=by_kind["manifest_list"].sha256,
+                ),
+            ),
+        )
+
+    # manifest_list artifact URL mismatching snap.manifest_list fails in __post_init__
+    with pytest.raises(CatalogError, match="disagrees with snapshot manifest_list"):
+        dp.IcebergTableSnapshotSpec(
+            metadata_location=snap.metadata_location,
+            metadata_sha256=snap.metadata_sha256,
+            snapshot_id=snap.snapshot_id,
+            schema_id=snap.schema_id,
+            manifest_list=snap.manifest_list,
+            table_name=snap.table_name,
+            avro_artifacts=(
+                dp.IcebergAvroArtifact(
+                    table_name="projected_relationships",
+                    kind="manifest_list",
+                    rel_key=ml2_rel,
+                    url=f"https://data.example.test/{ml2_rel}",
+                    data=by_kind["manifest_list"].data,
+                    sha256=by_kind["manifest_list"].sha256,
+                ),
+            ),
+        )
+
+    # P1-1: build_remote_publication_plan preserves avro_artifacts when snap.table_name is None!
+    unlabeled_snap = dp.IcebergTableSnapshotSpec(
         metadata_location=snap.metadata_location,
         metadata_sha256=snap.metadata_sha256,
         snapshot_id=snap.snapshot_id,
         schema_id=snap.schema_id,
         manifest_list=snap.manifest_list,
-        table_name=snap.table_name,
+        table_name=None,
         table_uuid=snap.table_uuid,
         metadata_bytes=snap.metadata_bytes,
         remote_rel_key=snap.remote_rel_key,
-        avro_artifacts=(by_kind["manifest"], by_kind["manifest"]),
+        avro_artifacts=snap.avro_artifacts,
+    )
+    unlabeled_plan = dp.build_remote_publication_plan(
+        job_inputs={
+            "dataset": "demo",
+            "expected_epoch": 1,
+            "expected_selection_revision": 1,
+            "job_request_digest": "a" * 64,
+            "policy_id": "urn:test:policy:1",
+            "candidate": {"manifest": {"digest": "b" * 64}},
+            "accepted_qualification": {"status": "passed"},
+            "completed_outputs": {
+                "rel_lobbies_00": {"sha256": s0["sha256"], "size": s0["size"], "rows": s0["rows"]},
+            },
+        },
+        catalog_release=bundle.catalog_release,
+        logical_tables=[
+            dp.LogicalTableSpec(
+                table_name="projected_relationships",
+                partition_keys=("relationship_type", "shard_bucket"),
+                members=(
+                    dp.LogicalTableMemberSpec(
+                        output_name="rel_lobbies_00",
+                        partition_values={"relationship_type": "lobbies_for", "shard_bucket": "00"},
+                        remote_rel_key=members[0].remote_key,
+                        preserve_remote_key=True,
+                    ),
+                ),
+                iceberg_snapshot=unlabeled_snap,
+            )
+        ],
+        destination=dest,
+        operation="op-unlabeled-snap",
+        expected_pointer=dp.ExpectedPointer.absent(),
+        release_id=bundle.release_id,
+    )
+    unlabeled_art_names = {a["name"] for a in unlabeled_plan.publish_command["catalog_artifacts"]}
+    assert by_kind["manifest"].rel_key in unlabeled_art_names
+    assert by_kind["manifest_list"].rel_key in unlabeled_art_names
+
+    # Duplicate avro rel_key across two different tables fails closed in build_remote_publication_plan
+    second_meta_doc = json.loads(snap.metadata_bytes.decode("utf-8"))  # type: ignore[union-attr]
+    second_meta_doc["location"] = second_meta_doc["location"] + "_copy"
+    second_meta_bytes = (json_dumps(second_meta_doc, sort_keys=True) + "\n").encode("utf-8")
+    second_snap = dp.IcebergTableSnapshotSpec(
+        metadata_location=snap.metadata_location + ".second",
+        metadata_sha256=sha256(second_meta_bytes).hexdigest(),
+        snapshot_id=snap.snapshot_id,
+        schema_id=snap.schema_id,
+        manifest_list=snap.manifest_list,
+        table_name="projected_relationships_copy",
+        table_uuid=snap.table_uuid,
+        metadata_bytes=second_meta_bytes,
+        remote_rel_key="iceberg/projected_relationships_copy/metadata/v2.metadata.json",
+        avro_artifacts=(
+            dp.IcebergAvroArtifact(
+                table_name="projected_relationships_copy",
+                kind="manifest",
+                rel_key=by_kind["manifest"].rel_key,
+                url=by_kind["manifest"].url,
+                data=by_kind["manifest"].data,
+                sha256=by_kind["manifest"].sha256,
+            ),
+        ),
     )
     with pytest.raises(CatalogError, match="Duplicate remote key"):
         dp.build_remote_publication_plan(
@@ -857,6 +1243,7 @@ def test_publication_plan_stages_avro_and_readback_verifies_and_fails_closed(tmp
                 "accepted_qualification": {"status": "passed"},
                 "completed_outputs": {
                     "rel_lobbies_00": {"sha256": s0["sha256"], "size": s0["size"], "rows": s0["rows"]},
+                    "rel_lobbies_01": {"sha256": s1["sha256"], "size": s1["size"], "rows": s1["rows"]},
                 },
             },
             catalog_release=bundle.catalog_release,
@@ -872,13 +1259,37 @@ def test_publication_plan_stages_avro_and_readback_verifies_and_fails_closed(tmp
                             preserve_remote_key=True,
                         ),
                     ),
-                    iceberg_snapshot=dup_snap,
-                )
+                    iceberg_snapshot=snap,
+                ),
+                dp.LogicalTableSpec(
+                    table_name="projected_relationships_copy",
+                    partition_keys=("relationship_type", "shard_bucket"),
+                    members=(
+                        dp.LogicalTableMemberSpec(
+                            output_name="rel_lobbies_01",
+                            partition_values={"relationship_type": "lobbies_for", "shard_bucket": "01"},
+                            remote_rel_key=members[1].remote_key,
+                            preserve_remote_key=True,
+                        ),
+                    ),
+                    iceberg_snapshot=second_snap,
+                ),
             ],
             destination=dest,
-            operation="op-dup-avro",
+            operation="op-dup-avro-cross-table",
             expected_pointer=dp.ExpectedPointer.absent(),
             release_id=bundle.release_id,
+        )
+
+    # P2-5: _read_member_footer_stats_for_bundle fails cleanly with CatalogError when local_path missing and storage=None
+    with pytest.raises(CatalogError, match="Neither an existing local_path .* nor storage"):
+        dp._read_member_footer_stats_for_bundle(
+            ext_table,
+            members[0],
+            props,
+            local_path=tmp_path / "does-not-exist.parquet",
+            storage=None,
+            strict_column_count=True,
         )
 
 
@@ -1135,7 +1546,7 @@ def test_duckdb_iceberg_scan_multi_file_identity_partitioned_with_virtual_shard_
 
     # Now synthesize local-path Iceberg snapshot with the exact same partition_keys=("relationship_type", "shard_bucket")
     # and run live DuckDB 1.5.6 iceberg_scan() + partition pruning + iceberg_metadata()!
-    table_dir = tmp_path / "local_iceberg" / "projected_relationships"
+    table_dir = tmp_path / "local_iceberg" / "iceberg" / "projected_relationships"
     meta_dir = table_dir / "metadata"
     meta_path = meta_dir / "v1.metadata.json"
     man_path = meta_dir / "manifest-v1.avro"

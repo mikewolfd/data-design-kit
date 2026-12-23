@@ -279,11 +279,15 @@ def inspect_avro_ocf_header(data: bytes) -> dict[str, Any]:
     pos += 16
     if "avro.schema" not in meta:
         raise _err("Avro OCF header is missing required 'avro.schema' metadata")
+    codec = meta.get("avro.codec", "null")
+    if codec != "null":
+        raise _err(f"Unsupported Avro OCF codec {codec!r}; only 'null' is supported")
     try:
         schema = json.loads(meta["avro.schema"])
     except ValueError as exc:
         raise _err(f"Avro OCF header has invalid 'avro.schema' JSON: {exc}") from exc
     blocks: list[bytes] = []
+    block_records: list[tuple[int, bytes]] = []
     record_count = 0
     while pos < len(view):
         cnt, pos = _avro_read_long(view, pos)
@@ -298,11 +302,13 @@ def inspect_avro_ocf_header(data: bytes) -> dict[str, Any]:
             raise _err("Avro OCF block sync marker mismatch")
         record_count += cnt
         blocks.append(block_data)
+        block_records.append((cnt, block_data))
     return {
         "metadata": meta,
         "schema": schema,
         "record_count": record_count,
         "blocks": blocks,
+        "block_records": block_records,
     }
 
 
@@ -611,13 +617,13 @@ def build_iceberg_name_mapping(iceberg_schema: Mapping[str, Any]) -> list[dict[s
     return result
 
 
-def _json_contains_bool(obj: Any) -> bool:
-    if type(obj) is bool:
+def _json_contains_bool_or_float(obj: Any) -> bool:
+    if isinstance(obj, (bool, float)):
         return True
     if isinstance(obj, Mapping):
-        return any(_json_contains_bool(v) for v in obj.values())
+        return any(_json_contains_bool_or_float(v) for v in obj.values())
     if isinstance(obj, list):
-        return any(_json_contains_bool(item) for item in obj)
+        return any(_json_contains_bool_or_float(item) for item in obj)
     return False
 
 
@@ -638,9 +644,10 @@ def validate_iceberg_name_mapping(
         parsed_mapping = json.loads(raw_mapping)
     except ValueError as exc:
         return [f"Iceberg table metadata.json for {table_name!r} has invalid schema.name-mapping.default JSON: {exc}"]
-    if _json_contains_bool(parsed_mapping):
+    if _json_contains_bool_or_float(parsed_mapping):
         return [
-            f"Iceberg table metadata.json for {table_name!r} schema.name-mapping.default must not contain boolean values"
+            f"Iceberg table metadata.json for {table_name!r} schema.name-mapping.default "
+            "must not contain boolean or float values"
         ]
     try:
         expected_mapping = build_iceberg_name_mapping(expected_schema)
@@ -905,18 +912,18 @@ def _coerce_and_encode_partition_value(
             raise _err(f"Float partition field {field_label!r} rejects bool {raw_value!r}")
         try:
             fv = float(raw_value)
-        except (TypeError, ValueError) as exc:
-            raise _err(f"Invalid float partition value {raw_value!r} for {field_label!r}") from exc
-        packed = struct.pack("<f", fv)
+            packed = struct.pack("<f", fv)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise _err(f"Invalid float partition value {raw_value!r} for {field_label!r}: {exc}") from exc
         return fv, packed, packed, math.isnan(fv)
     if norm == "double":
         if isinstance(raw_value, bool):
             raise _err(f"Double partition field {field_label!r} rejects bool {raw_value!r}")
         try:
             dv = float(raw_value)
-        except (TypeError, ValueError) as exc:
-            raise _err(f"Invalid double partition value {raw_value!r} for {field_label!r}") from exc
-        packed = struct.pack("<d", dv)
+            packed = struct.pack("<d", dv)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise _err(f"Invalid double partition value {raw_value!r} for {field_label!r}: {exc}") from exc
         return dv, packed, packed, math.isnan(dv)
     if norm == "binary":
         if not isinstance(raw_value, (bytes, bytearray, memoryview)):
@@ -1315,9 +1322,10 @@ def decode_iceberg_manifest_list(manifest_list_bytes: bytes) -> list[dict[str, A
     }
     has_partitions = "partitions" in field_names
     out: list[dict[str, Any]] = []
-    for block in parsed["blocks"]:
+    for block_idx, (expected_block_count, block) in enumerate(parsed["block_records"]):
         view = memoryview(block)
         pos = 0
+        block_decoded = 0
         while pos < len(view):
             manifest_path, pos = _avro_read_string(view, pos, label="manifest_list.manifest_path")
             mlen, pos = _avro_read_long(view, pos)
@@ -1407,6 +1415,12 @@ def decode_iceberg_manifest_list(manifest_list_bytes: bytes) -> list[dict[str, A
                     "deleted_rows_count": deleted_rows,
                     "partitions": partitions,
                 }
+            )
+            block_decoded += 1
+        if block_decoded != expected_block_count:
+            raise _err(
+                f"Decoded {block_decoded} Avro manifest_list record(s) in block {block_idx}, "
+                f"OCF header declared {expected_block_count}"
             )
     if len(out) != parsed["record_count"]:
         raise _err(
@@ -1503,9 +1517,10 @@ def decode_iceberg_manifest_data_files(
     parsed = inspect_avro_ocf_header(manifest_bytes)
     r102_fields, has_split_offsets = _extract_manifest_r102_fields(parsed["schema"], partition_spec)
     out: list[dict[str, Any]] = []
-    for block in parsed["blocks"]:
+    for block_idx, (expected_block_count, block) in enumerate(parsed["block_records"]):
         view = memoryview(block)
         pos = 0
+        block_decoded = 0
         while pos < len(view):
             status, pos = _avro_read_long(view, pos)
             u_snap, pos = _avro_read_long(view, pos)
@@ -1644,6 +1659,12 @@ def decode_iceberg_manifest_data_files(
                     "null_value_counts": decoded_maps[2],
                     "split_offsets": split_offsets,
                 }
+            )
+            block_decoded += 1
+        if block_decoded != expected_block_count:
+            raise _err(
+                f"Decoded {block_decoded} Avro manifest record(s) in block {block_idx}, "
+                f"OCF header declared {expected_block_count}"
             )
     if len(out) != parsed["record_count"]:
         raise _err(

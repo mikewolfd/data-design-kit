@@ -615,6 +615,8 @@ class IcebergTableSnapshotSpec:
             "Iceberg snapshot avro_artifacts must be a sequence of IcebergAvroArtifact",
         )
         arts = tuple(self.avro_artifacts)
+        seen_avro_rel_keys: set[str] = set()
+        manifest_list_count = 0
         for art in arts:
             _need(
                 isinstance(art, IcebergAvroArtifact),
@@ -625,6 +627,40 @@ class IcebergTableSnapshotSpec:
                 f"Invalid Iceberg Avro artifact kind: {art.kind!r}",
             )
             _safe_rel_path(art.rel_key, allow_equals=False)
+            _need(
+                art.rel_key.endswith(".avro"),
+                f"Iceberg Avro artifact rel_key must end with '.avro', got {art.rel_key!r}",
+            )
+            _need(
+                art.rel_key not in seen_avro_rel_keys,
+                f"Duplicate Iceberg Avro artifact rel_key: {art.rel_key!r}",
+            )
+            seen_avro_rel_keys.add(art.rel_key)
+            if self.remote_rel_key is not None:
+                _need(
+                    art.rel_key != self.remote_rel_key,
+                    f"Iceberg Avro artifact rel_key {art.rel_key!r} collides with snapshot remote_rel_key",
+                )
+            norm_art_url = art.url.replace("\\", "/")
+            _need(
+                norm_art_url == art.rel_key or norm_art_url.endswith("/" + art.rel_key),
+                f"Iceberg Avro artifact url {art.url!r} does not end with rel_key {art.rel_key!r}",
+            )
+            if self.table_name is not None:
+                _need(
+                    art.table_name == self.table_name,
+                    f"Iceberg Avro artifact table_name {art.table_name!r} disagrees with snapshot table_name {self.table_name!r}",
+                )
+            if art.kind == "manifest_list":
+                manifest_list_count += 1
+                _need(
+                    manifest_list_count <= 1,
+                    "Iceberg snapshot cannot contain more than one manifest_list artifact",
+                )
+                _need(
+                    art.url == self.manifest_list,
+                    f"Iceberg manifest_list artifact url {art.url!r} disagrees with snapshot manifest_list {self.manifest_list!r}",
+                )
             _need(
                 sha256(art.data).hexdigest() == art.sha256,
                 f"Supplied Iceberg Avro artifact {art.rel_key!r} SHA-256 differs from sha256",
@@ -1104,6 +1140,7 @@ def build_remote_publication_plan(
                     table_uuid=snap.table_uuid,
                     metadata_bytes=snap.metadata_bytes,
                     remote_rel_key=snap.remote_rel_key,
+                    avro_artifacts=snap.avro_artifacts,
                 )
             _need(snap.metadata_location not in seen_snap_locs,
                   f"Duplicate Iceberg snapshot metadata_location {snap.metadata_location!r}")
@@ -2182,7 +2219,9 @@ def verify_http_consumer_readback(
     def _find_staged_avro(uri: str) -> tuple[Mapping[str, Any], bytes] | None:
         if not isinstance(uri, str) or not uri:
             return None
-        if pub_base and uri.startswith(pub_base + "/"):
+        if uri.startswith(("http://", "https://")):
+            if not pub_base or not uri.startswith(pub_base + "/"):
+                return None
             cand_key = uri[len(pub_base) + 1 :]
             hit = catalog_entries_by_remote_key.get(cand_key)
             if hit is not None and str(hit[0].get("name", "")).endswith(".avro"):
@@ -2284,6 +2323,20 @@ def verify_http_consumer_readback(
 
         ml_uri = snap.get("manifest_list")
         staged_ml = _find_staged_avro(ml_uri) if isinstance(ml_uri, str) else None
+        if (
+            staged_ml is None
+            and isinstance(ml_uri, str)
+            and ml_uri.startswith(("http://", "https://"))
+            and pub_base
+            and not ml_uri.startswith(pub_base + "/")
+            and any(
+                str(e.get("name", "")).endswith(".avro") and ml_uri.endswith("/" + rk.lstrip("/"))
+                for rk, (e, _) in catalog_entries_by_remote_key.items()
+            )
+        ):
+            raise ValueError(
+                f"Remote Iceberg manifest_list {ml_uri!r} uses foreign HTTP origin outside {pub_base!r}"
+            )
         if staged_ml is not None:
             ml_art_entry, ml_bytes = staged_ml
             if sha256(ml_bytes).hexdigest() != ml_art_entry["sha256"]:
@@ -4713,9 +4766,15 @@ def _read_member_footer_stats_for_bundle(
 
     if local_path is not None and local_path.is_file():
         pf = pq.ParquetFile(local_path)
-    else:
+    elif storage is not None:
         reader = _ObjectStorageRangeFile(storage, member.remote_key, expected_size=member.size)
         pf = pq.ParquetFile(reader)
+    else:
+        raise CatalogError(
+            "CATALOG-PUBLICATION",
+            f"Neither an existing local_path ({local_path!r}) nor storage is available "
+            f"to inspect Parquet footer for {member.remote_key!r}",
+        )
     physical_top = set(pf.schema_arrow.names)
     declared_top = {str(p["name"]) for p in properties if isinstance(p, Mapping) and "name" in p}
     omitted = declared_top - physical_top
