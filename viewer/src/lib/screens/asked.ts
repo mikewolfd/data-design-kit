@@ -25,6 +25,21 @@ export const subjectWords = (typed: string): string[] =>
 
 const has = (list: string[], word: string) => list.some((item) => sameFamily(item, word));
 
+/** What a question wants counted: "public" and "comment" in "How many public comments did the EPA get?". */
+const countedIn = (typed: string): string[] => {
+  const [, after] = /\b(?:how many|number of|count of)\s+(.+)/i.exec(typed) ?? [];
+  const [things] = (after ?? '').split(/\b(?:of|in|on|by|for|to|and|or|per|from|with|at|about)\b/i);
+  const list = words(things ?? '');
+  const end = list.findIndex((word) => asking.has(word));
+  return (end < 0 ? list : list.slice(0, end)).slice(0, 2);
+};
+/** Whether a column holds how many there are of something asked about, as "comment_count" does for comments. */
+const countsOne = (name: string, wanted: string[]): boolean => {
+  const parts = words(name.replaceAll('_', ' '));
+  const things = parts.filter((part) => part !== 'count');
+  return things.length === 1 && things.length < parts.length && has(wanted, things[0]!);
+};
+
 /** `strong` is a match in what the item is about, not only in passing. */
 type Found<T> = { item: T; strength: number; strong: boolean }[];
 /**
@@ -80,15 +95,27 @@ export function likeQuestions(typed: string, questions: Question[]): Question[] 
 /** The tables that hold the same things, best first. Each word is looked up the way the Find page does it. */
 export function likeTables(typed: string, entries: Entry[]): Entry[] {
   const open = entries.filter((entry) => !entry.kept);
-  return ranked(subjectWords(typed), (word) => {
+  const wanted = subjectWords(typed);
+  const strongIn = (entry: Entry, word: string) =>
+    has(words(`${entry.title} ${entry.row ?? ''}`), word);
+  const found = ranked(wanted, (word) => {
     const found = search(open, word);
     const best = found[0]?.score ?? 1;
     return found.map(({ entry, score }) => ({
       item: entry as Entry,
       strength: score / best,
-      strong: has(words(`${entry.title} ${entry.row ?? ''}`), word),
+      strong: strongIn(entry as Entry, word),
     }));
   });
+  const things = countedIn(typed);
+  if (!things.length) return found;
+  /* A table that already holds the count answers "how many" without counting rows. Only two lead, because the rest of the list still matters. */
+  const shared = (entry: Entry) => wanted.filter((word) => strongIn(entry, word)).length;
+  const counted = open
+    .filter((entry) => entry.columns.some((name) => countsOne(name, things)))
+    .sort((a, b) => shared(b) - shared(a))
+    .slice(0, 2);
+  return [...counted, ...found.filter((entry) => !counted.includes(entry))];
 }
 
 export type Ready = { title: string; with: { q: PlainId } & Choices };
@@ -107,14 +134,18 @@ export function readyOf(typed: string, plain: Plain): Ready[] {
       .sort((a, b) => b.parts.length - a.parts.length)
       .map(({ column }) => column);
   const way = highest.test(typed) ? 'highest' : lowest.test(typed) ? 'lowest' : undefined;
+  const things = countedIn(typed);
+  const held = plain.amounts.filter(({ label }) => countsOne(label, things));
   const quoted = /["“]([^"”]{2,80})["”]/.exec(typed)?.[1]?.trim();
   const [text] = plain.texts;
   return [
-    ...(way
-      ? named(plain.amounts).map(({ name, label }): Ready => ({
-          title: `Which rows have the ${way} ${label}?`,
-          with: { q: 'most', 'with.column': name, 'with.way': way },
-        }))
+    ...(way || held.length
+      ? [...new Set([...held, ...(way ? named(plain.amounts) : [])])].map(
+          ({ name, label }): Ready => ({
+            title: `Which rows have the ${way ?? 'highest'} ${label}?`,
+            with: { q: 'most', 'with.column': name, 'with.way': way ?? 'highest' },
+          }),
+        )
       : []),
     ...(quoted && text
       ? [

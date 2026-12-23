@@ -8,6 +8,9 @@ export function searchTitle(query: string, publisher?: string): string {
 export const rowsTitle = (dataset: string, where?: string): string =>
   `Rows of ${dataset}${where ? ` where ${where}` : ''}`;
 
+/** What Ask calls SQL that someone changed or that came with a link, because the question it started from no longer says what it does. */
+export const ownSql = 'Your own SQL';
+
 export const askTitle = (dataset: string, question?: string): string =>
   question ? `${question} · ${dataset}` : `Ask ${dataset} a question`;
 
