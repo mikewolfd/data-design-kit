@@ -3,6 +3,7 @@ import type { CSSProperties } from 'react';
 import { count } from '../../lib/screens/names';
 import {
   cell,
+  lower,
   shownText,
   toldOf,
   toldTitle,
@@ -49,11 +50,9 @@ function ticksOf(marks: Mark[]): { says: string; x: number }[] {
   return ticks;
 }
 
-const lower = (text: string) =>
-  /^[A-Z][a-z]/.test(text) ? text.charAt(0).toLowerCase() + text.slice(1) : text;
 export const lookedAt = (front: Front) =>
   front.end !== 'whole'
-    ? `The first ${count(front.rows.length, 'row')}`
+    ? `The ${front.newest ? 'newest' : 'first'} ${count(front.rows.length, 'row')}`
     : front.rows.length === 1
       ? 'The only row'
       : `All ${count(front.rows.length, 'row')}`;

@@ -80,6 +80,8 @@ export type DatasetView = PlainTitle & {
   resource?: string;
   read?: ReadRequest;
   structured: boolean;
+  /** Small enough to be sorted while someone waits. */
+  sortable: boolean;
   /** Links from one row to matching rows elsewhere can be followed. */
   follows: boolean;
   noRows: string;
@@ -151,6 +153,9 @@ function rowTotal(
   const total = resource?.rowCount ?? exactToIntegralBigInt(observed);
   return total === undefined ? undefined : total.toLocaleString('en-US');
 }
+
+/** More rows or files than this take too long to sort for a page that is opening. */
+const mostSorted = { rows: 100_000, files: 8 };
 
 const unavailableRows: Record<string, string> = {
   no_versions: 'This catalog describes the data but lists no copy of it to open.',
@@ -417,6 +422,11 @@ export function datasetView(
         }
       : {}),
     structured: snapshot.capabilities.structuredRead === true,
+    sortable:
+      snapshot.capabilities.structuredRead === true &&
+      rows !== undefined &&
+      Number(rows.replaceAll(',', '')) <= mostSorted.rows &&
+      (resource?.members?.length ?? 1) <= mostSorted.files,
     follows: snapshot.capabilities.rowAction ?? snapshot.capabilities.read === true,
     noRows: lost
       ? 'This catalog does not list the version in your link.'

@@ -21,7 +21,9 @@ import { beside, largeWords, readWhole, type Label } from '../../lib/screens/rea
 import {
   cell,
   filtersOf,
+  lower,
   nameColumn,
+  newestColumn,
   openingColumns,
   shownText,
   type Filter,
@@ -44,6 +46,8 @@ type Props = {
   /** Rows the publisher says the whole table has, when it says. */
   total?: string | undefined;
   structured: boolean;
+  /** Small enough to open with its newest rows. */
+  sortable: boolean;
   /** The columns that name one row, and the page they are part of. */
   keys: string[];
   place: Place & { dataset: string };
@@ -51,6 +55,16 @@ type Props = {
   /** Set when the page has already said that these rows are made up. */
   example?: boolean;
 };
+/**
+ * A link to a row by its place holds only while the rows are in the order it was made in. It names the date they
+ * were sorted by. With no order given, says whether a table may open newest first.
+ */
+function orderMatches(newest: string | undefined): boolean {
+  const asked = new URLSearchParams(location.search);
+  const made = asked.get('newest') ?? '';
+  if (newest !== undefined) return made === newest;
+  return !/^\d+$/.test(asked.get('row') ?? '') || made !== '';
+}
 type Picks = ReadonlyMap<string, string>;
 const page = 20;
 
@@ -147,6 +161,7 @@ export function TableExplorer({
   file,
   total,
   structured,
+  sortable,
   keys,
   place,
   follows,
@@ -157,8 +172,15 @@ export function TableExplorer({
     const where = structured ? whereOf(row, keys) : undefined;
     return where && trailHref([{ place, where }]);
   };
-  const table = useMemo(() => ({ known, structured, telling: true }), [known, structured]);
-  const { loaded, busy, failed, load, add } = useRows(read, table);
+  const table = useMemo(
+    () => ({ known, structured, sortable, telling: true }),
+    [known, structured, sortable],
+  );
+  /** Whether the reader wants the source's own order. Until they say so, only a link can. */
+  const filed = useRef<boolean | undefined>(undefined);
+  const inOrder = () => (filed.current ??= !orderMatches(undefined));
+  const { loaded, busy, failed, load, add } = useRows(read, table, inOrder);
+  const again = () => void load(read, undefined, undefined, inOrder());
   const [picks, setPicks] = useState<Picks>(new Map());
   /** Set once the whole table was asked for the chosen values, not just the rows on this page. */
   const [whole, setWhole] = useState<{
@@ -221,7 +243,13 @@ export function TableExplorer({
     if (!loaded || !wanted.current) return;
     wanted.current = false;
     const asked = new URLSearchParams(location.search).get('row');
-    if (asked && /^\d+$/.test(asked) && loaded.rows[Number(asked)]) setOpen(Number(asked));
+    if (
+      asked &&
+      /^\d+$/.test(asked) &&
+      loaded.rows[Number(asked)] &&
+      orderMatches(loaded.newest?.name ?? '')
+    )
+      setOpen(Number(asked));
   }, [loaded]);
 
   useEffect(() => {
@@ -261,7 +289,7 @@ export function TableExplorer({
   /** The address holds what was looked up, so a copied link opens the same rows. */
   const write = (wanted?: Look) => {
     const address = new URL(location.href);
-    for (const key of ['find', 'is', 'as', 'row']) address.searchParams.delete(key);
+    for (const key of ['find', 'is', 'as', 'row', 'newest']) address.searchParams.delete(key);
     if (wanted) {
       address.searchParams.set('find', wanted.column);
       address.searchParams.set('is', wanted.text);
@@ -312,7 +340,7 @@ export function TableExplorer({
   useEffect(() => {
     if (busy || !loaded || !waiting.length) return;
     const names = waiting.map((column) => column.name);
-    void add(whole?.read ?? read, loaded, names).then((arrived) => {
+    void add(loaded, names).then((arrived) => {
       if (arrived) return;
       setChosen((now) => (now ?? start).filter((name) => !names.includes(name)));
       setProblem(`${waiting.map((column) => column.label).join(', ')} didn’t open.`);
@@ -327,7 +355,7 @@ export function TableExplorer({
     if (whole) {
       if (whole.typed) write();
       setWhole(undefined);
-      void load(read);
+      again();
     }
   };
 
@@ -387,7 +415,11 @@ export function TableExplorer({
         )}
         <div className="actions">
           {failed === 'other' && (
-            <button type="button" className="main" onClick={() => void load(whole?.read ?? read)}>
+            <button
+              type="button"
+              className="main"
+              onClick={() => (whole ? void load(whole.read) : again())}
+            >
               Try again
             </button>
           )}
@@ -496,7 +528,7 @@ export function TableExplorer({
   };
   /** One row with the columns that were not opened with the table. */
   const fill = (row: Row, missing: string[], signal: AbortSignal) =>
-    readWhole((body) => request<ReadResult>('/api/read', signal, body), whole?.read ?? read, row, {
+    readWhole((body) => request<ReadResult>('/api/read', signal, body), loaded.request, row, {
       offset: rows.indexOf(row),
       seen: [...opened],
       missing,
@@ -512,10 +544,23 @@ export function TableExplorer({
   const loadedWords = loaded.stopped
     ? `${count(rows.length, 'match', 'matches')} found so far`
     : !ended
-      ? `first ${count(rows.length, whole ? 'match' : 'row', whole ? 'matches' : 'rows')}`
+      ? `${loaded.newest ? 'newest' : 'first'} ${count(rows.length, whole ? 'match' : 'row', whole ? 'matches' : 'rows')}`
       : whole
         ? count(rows.length, 'match', 'matches')
         : `${count(rows.length, 'row')}, which is the whole table`;
+  /* Rows of a whole small table say all there is to say without an order. */
+  const dated = whole ? undefined : (loaded.newest ?? newestColumn(columns, rows));
+  /* Newest first is offered again only to someone who left it. Where it was tried and failed, it would fail again. */
+  const canReorder =
+    sortable && dated && !filtered && Boolean(loaded.newest || filed.current === true);
+  const reorder = (toFiled: boolean) => {
+    filed.current = toFiled;
+    write();
+    setPicks(new Map());
+    setOpen(undefined);
+    setShown(page);
+    again();
+  };
   const download = () => {
     try {
       downloadJson(`${read.datasetId.replace(/[^\w.-]+/g, '-').slice(-60)}-rows.json`, {
@@ -614,6 +659,15 @@ export function TableExplorer({
               </>
             )}
           </p>
+          {dated && (loaded.newest || !ended) && (
+            <p className="quiet small" style={{ fontSize: 'var(--size-small)' }}>
+              {loaded.newest
+                ? `Newest first, by ${lower(dated.label)}.`
+                : loaded.order === 'source-row'
+                  ? 'In the order the publisher’s file keeps them, which may not be by date.'
+                  : 'Not sorted by date.'}
+            </p>
+          )}
           {!ended && (
             <p className="quiet small" style={{ fontSize: 'var(--size-small)' }}>
               {loaded.stopped
@@ -628,8 +682,18 @@ export function TableExplorer({
             </p>
           )}
         </div>
-        {(canAskWhole || filtered || whole) && (
+        {(canAskWhole || filtered || whole || canReorder) && (
           <div className="actions">
+            {canReorder && (
+              <button
+                type="button"
+                className="link strong"
+                aria-disabled={busy}
+                onClick={() => !busy && reorder(Boolean(loaded.newest))}
+              >
+                {loaded.newest ? 'Show the file’s own order' : 'Show the newest first'}
+              </button>
+            )}
             {canAskWhole && (
               <button type="button" className="link strong" onClick={askWhole}>
                 Look through the whole table
@@ -743,7 +807,7 @@ export function TableExplorer({
             onClick={() => {
               if (busy) return;
               setShown(shown + page);
-              void load(whole?.read ?? read, loaded);
+              void load(loaded.request, loaded);
             }}
           >
             {busy ? 'Opening more rows' : `Open ${loaded.limit} more rows`}
