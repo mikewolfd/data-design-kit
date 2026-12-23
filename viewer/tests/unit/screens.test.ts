@@ -4,6 +4,8 @@ import { test } from 'node:test';
 import type { ReadResult } from '../../src/domain/types';
 import {
   atlasOf,
+  linkCounts,
+  linkEndsOf,
   fromElsewhere,
   sharedThings,
   type CompactCatalog,
@@ -342,6 +344,21 @@ test('links between catalogs appear only once both have answered', () => {
   const both = atlasOf([one, catalog('two', ['laws'])]);
   assert.equal(both.joins[0]!.to, 'two/laws');
   assert.equal(both.entries.get('two/laws')!.joins, 1);
+  /* Find counts from the ends alone, and has to say the same as Connections. */
+  const ends = (item: CompactCatalog) => ({
+    id: item.id,
+    entries: item.entries,
+    ...linkEndsOf(item),
+  });
+  const two = catalog('two', ['laws']);
+  assert.equal(linkCounts([ends(one)]).size, 0);
+  assert.deepEqual(
+    [...linkCounts([ends(one), ends(two)])],
+    [
+      ['one/bills', 1],
+      ['two/laws', 1],
+    ],
+  );
   assert.deepEqual(
     sharedThings(both).map(({ name, datasets }) => [name, datasets.length]),
     [['bill', 2]],

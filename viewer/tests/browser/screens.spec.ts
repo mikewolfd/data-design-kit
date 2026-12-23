@@ -19,6 +19,7 @@ const pages = [
     `/follow?${observations}&row=${encodeURIComponent('{"station_code":"ALDER"}')}`,
   ],
   ['not here', '/dataset?catalog=watershed&dataset=nothing'],
+  ['no such page', '/nowhere'],
 ] as const;
 const rules = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 
@@ -451,6 +452,11 @@ test('old links open the screen that took their place, and lost versions are sai
   await page.goto(`/dataset?${observations}&snapshot=older`);
   await expect(page.getByText('The catalog has changed since this link was made.')).toBeVisible();
   expect((await page.goto('/dataset?catalog=nowhere&dataset=x'))!.status()).toBe(404);
+  expect((await page.goto('/nowhere'))!.status()).toBe(404);
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(
+    'There is no page at this address',
+  );
+  await expect(page.getByRole('searchbox')).toBeVisible();
 });
 
 test('a reader’s light or dark choice holds on every screen', async ({ page }) => {

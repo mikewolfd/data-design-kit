@@ -2,6 +2,19 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 23, 2026 page review fixes
+
+Fixes faults found by opening every tab of all 560 live datasets. Node and Chrome on macOS, without a DocSpec program.
+
+| Check | Result |
+| --- | --- |
+| `astro check` | 0 errors |
+| Viewer unit tests | 548 passed, 77 failed. The same number failed before this change on this computer |
+| `tests/browser/screens.spec.ts` | 60 passed |
+| Both information architecture browser specs | 13 passed, before the last wording and test edits |
+| Live catalogs, local build | Find and Connections both say 29 for Congressional bills. Home and Ask both say 22 questions. Both precinct Changes pages run from 2024 to 2026 |
+| Cloudflare build | `not_run` |
+
 ## December 23, 2026 content inventory
 
 `viewer/scripts/content-inventory.ts` lists the text of the nine pages from their source. Node 22 and Chromium on Linux.

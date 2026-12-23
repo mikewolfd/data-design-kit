@@ -1,6 +1,7 @@
 /** Ready-to-paste starts for one dataset. Each carries the publisher's cautions, because people copy the text and not the page. */
 import type { Way } from '../../../style-guide/src/components/UseIt';
 import type { DatasetView } from './dataset-view';
+import { screenHref } from './links';
 import { count, firstSentence, typeWords, type Column } from './names';
 
 const wrapped = (text: string, mark: string, width = 88): string => {
@@ -115,4 +116,17 @@ export function waysToUse(view: DatasetView, link: string): Way[] {
       text: view.citation,
     },
   ];
+}
+
+export type WholeFile = { href: string; says: string };
+/** The one place to get all of the data, when the catalog gives an address for it. */
+export function wholeFile(view: DatasetView): WholeFile | undefined {
+  const [file, second] = view.downloads;
+  if (second)
+    return {
+      href: `${screenHref('dataset', view.place)}#use`,
+      says: `See all ${view.downloads.length} files`,
+    };
+  if (file) return { href: file.url, says: `Download the full file (${file.says})` };
+  return view.original ? { href: view.original, says: 'Open it at the publisher' } : undefined;
 }

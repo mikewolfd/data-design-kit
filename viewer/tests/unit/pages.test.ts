@@ -21,6 +21,7 @@ const QUESTIONS: Record<string, string> = {
   'follow.astro': 'What does this one row lead to?',
   'changes.astro': 'What changed, and will my work still run?',
   'connections.astro': 'What does this join to, and how sure is that?',
+  '404.astro': 'Why is nothing at this address, and where can I look instead?',
   'sources.astro': 'Where did it come from, and was it checked?',
 };
 

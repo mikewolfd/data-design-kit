@@ -156,20 +156,6 @@
     "why": "Say who has not said it."
   },
   {
-    "file": "src/components/screens/RowsFront.tsx",
-    "now": "These rows are too large to show here. The data itself is fine. The original file has all of it.",
-    "better": "These rows are too large to show on this page. Open the publisher’s file to read them.",
-    "why": "This site has not checked the file, so it cannot say the data is fine or complete.",
-    "misleads": true
-  },
-  {
-    "file": "src/components/screens/TableExplorer.tsx",
-    "now": "The data itself is fine, but even a few rows are more than this page can open. The original file has all of it.",
-    "better": "Even a few of these rows are more than this page can open. Open the publisher’s file to read them.",
-    "why": "This site has not checked the file, so it cannot say the data is fine or complete.",
-    "misleads": true
-  },
-  {
     "file": "src/components/screens/TableExplorer.tsx",
     "now": "Rows that match the filters above",
     "better": "With no filter: Rows of this table. With filters: Rows that match your filters",
