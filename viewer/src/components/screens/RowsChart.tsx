@@ -19,6 +19,8 @@ type Props = {
   at: number;
   onPick: (at: number) => void;
   tall?: string;
+  /** What these rows are, when they were asked for newest first. */
+  called?: string;
   children?: ReactNode;
 };
 
@@ -55,7 +57,7 @@ export const lookedAt = (front: Front) =>
       : `All ${count(front.rows.length, 'row')}`;
 
 /** Every row at once. One count rises from the line. A yes and a no share it, so the split never depends on color. */
-export function RowsChart({ front, picture, at, onPick, tall, children }: Props) {
+export function RowsChart({ front, picture, at, onPick, tall, called, children }: Props) {
   const [said, setSaid] = useState('');
   const { marks, amount, against } = picture;
   const last = marks.length - 1;
@@ -107,7 +109,7 @@ export function RowsChart({ front, picture, at, onPick, tall, children }: Props)
     <div>
       <div className="picture-says">
         <p>
-          {lookedAt(front)},{' '}
+          {called ? `The newest ${front.rows.length} ${called}` : lookedAt(front)},{' '}
           {picture.kind === 'time'
             ? `in order of ${lower(picture.date.label)}`
             : 'from least to most'}

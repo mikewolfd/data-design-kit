@@ -20,7 +20,11 @@ type Props = {
   /** Where all of the data can be had, for rows too large to open here. */
   file?: WholeFile | undefined;
   /** On the front page: the picture alone, with the dataset it came from. */
-  from?: { title: string; href: string };
+  from?: {
+    title: string;
+    href: string;
+    /** What to call these rows, when they were chosen for this page. */ rows?: string;
+  };
   tall?: string;
 };
 const room = 5;
@@ -73,6 +77,8 @@ export function RowsFront({
     dispatchEvent(new Event('rows-known'));
   }, [none, from]);
 
+  /* The front page never opens on an error. It goes without a picture. */
+  if (from && (failed || none)) return null;
   if (!front)
     return (
       <div className="waiting">
@@ -144,6 +150,7 @@ export function RowsFront({
           at={place}
           onPick={setAt}
           {...(tall ? { tall } : {})}
+          {...(from?.rows ? { called: from.rows } : {})}
         >
           {link}
         </RowsChart>

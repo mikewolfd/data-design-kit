@@ -1316,6 +1316,7 @@ Used by: every page.
 | agenda item | Keep |
 | video channel | Keep |
 | scorecard publisher | Keep |
+| congressional district | Keep |
 | … and report date | Keep |
 | member and vote | Keep |
 | scorecard measure | Keep |
@@ -1355,6 +1356,7 @@ Used by: index, find, dataset, table, ask, connections, follow, changes, sources
 | from … | Keep |
 | … of … rows matched when the publisher measured it | Keep |
 | The publisher expects at least …% of rows to match | Keep |
+| lobbying filing | Keep |
 
 ### `src/components/screens/Things.astro`
 
@@ -1589,6 +1591,7 @@ Used by: index, dataset.
 | The only row | Keep |
 | All … | Keep |
 | Row … | Keep |
+| The newest … | Keep |
 | in order of … | Keep |
 | from least to most | Keep |
 | … above the line, … below. | Keep |

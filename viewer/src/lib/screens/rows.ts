@@ -188,7 +188,7 @@ export function drawnTime(value: unknown): number | undefined {
 
 /** Codes, positions and years are numbers nobody measures, so they are never drawn as amounts. */
 const notMeasured =
-  /(^|[_\s.-])(since[_\s]1970|epoch|unix|unix[_\s]time|timestamp|date|(sub)?category|id|ids|key|code|number|num|no|year|yr|month|day|zip|fips|lat|lon|lng|latitude|longitude|index|idx|rank|row|page|version|district|congress|session|phone|cik|ein|uei|duns|sha256|hash)$/i;
+  /(^|[_\s.-])(since[_\s]1970|epoch|unix|unix[_\s]time|timestamp|date|(sub)?category|id|ids|key|code|number|num|no|year|yr|month|day|zip|fips|lat|lon|lng|latitude|longitude|index|idx|rank|row|page|version|district|congress|session|phone|cik|ein|uei|duns|sha256|hash|ordinal|position|sequence|seq|offset|bytes|(identifier|id|code|key|source|record|version|conflict)s?[_\s]count)$/i;
 
 /** Seconds or smaller units since 1970, under a name that says it is a time. */
 const clockName = /(^|[_\s.-])(time|at|on|updated|modified|created|seen|start|end)$/i;
@@ -342,20 +342,24 @@ export function kindColumn(rows: Row[], columns: RowColumn[]): RowColumn | undef
 
 export type Mark = { row: number; amount: number; against?: number; time?: number };
 
-/** Two counts that are a yes and a no can share one picture, one above the line and one below. */
-const yesNo = [
-  /^(yeas?|yes|ayes?|for|in[ _]favou?r|approve)$/i,
-  /^(nays?|noe?s?|against|oppose[ds]?|disapprove)$/i,
+/** Two counts that face each other, such as a yes and a no, can share one picture, one above the line and one below. */
+const facing = [
+  [
+    /^(yeas?|yes|ayes?|for|in[ _]favou?r|approve)$/i,
+    /^(nays?|noe?s?|against|oppose[ds]?|disapprove)$/i,
+  ],
+  [/^majority$/i, /^minority$/i],
 ] as const;
-const bare = (name: string) => name.replace(/[_ ]?(votes?|counts?|totals?)$/i, '');
+const bare = (name: string) => name.replace(/[_ ]?(votes?|seats?|counts?|totals?)$/i, '');
 
 function againstColumn(
   rows: Row[],
   amount: RowColumn,
   columns: RowColumn[],
 ): RowColumn | undefined {
-  if (!yesNo[0].test(bare(amount.name))) return undefined;
-  const other = columns.find((column) => yesNo[1].test(bare(column.name)));
+  const other = facing
+    .filter(([up]) => up.test(bare(amount.name)))
+    .flatMap(([, down]) => columns.find((column) => down.test(bare(column.name))) ?? [])[0];
   return other && share(rows, (row) => (drawnNumber(cell(row, other.name)) ?? -1) >= 0) >= 0.6
     ? other
     : undefined;

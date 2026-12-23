@@ -7,6 +7,8 @@ import {
   linkCounts,
   linkEndsOf,
   fromElsewhere,
+  everydayThings,
+  leadOf,
   openers,
   plainPair,
   sharedThings,
@@ -428,4 +430,87 @@ test('the question on the home page uses things a newcomer knows, or is left out
     plainPair([...inHouse, thing('bill', 'a'), thing('committee', 'a')])?.map(({ name }) => name),
     ['bill', 'committee'],
   );
+});
+
+test('a code is called by the thing it stands for', () => {
+  const named = (column: string) => thingOf([column], [column], 'A list');
+  assert.equal(named('recipient_state_code'), 'state');
+  assert.equal(named('state_abbr'), 'state');
+  assert.equal(named('county_geoid'), 'county');
+  assert.equal(named('county_fips_2020'), 'county');
+  assert.equal(named('cd_geoid_119'), 'congressional district');
+  assert.equal(named('state_of_the_art'), 'state of the art');
+});
+
+test('the home page lists everyday things, once each', () => {
+  const thing = (name: string, hub: string, ...datasets: string[]) => ({
+    name,
+    whose: hub,
+    hub,
+    datasets,
+  });
+  /* The names and their order are the live site's on December 23, 2026. */
+  const live = [
+    thing('state', 'recipients', 'a', 'b', 'c'),
+    thing('source identifier', 'sources', 'a', 'b', 'c'),
+    thing('county', 'one', 'a', 'b'),
+    thing('bill', 'bills', 'd', 'e'),
+    thing('county', 'two', 'b', 'c'),
+    thing('committee', 'committees', 'e'),
+    thing('resource iri', 'resources', 'a'),
+  ];
+  assert.deepEqual(
+    everydayThings(live).map(({ name, datasets }) => [name, datasets.length]),
+    [
+      ['county', 3],
+      ['state', 3],
+      ['bill', 2],
+      ['committee', 1],
+    ],
+  );
+  /* Two lists of counties are one thing to a reader, and a bill and a committee ask more than a state and a county. */
+  assert.deepEqual(
+    plainPair(live)?.map(({ name }) => name),
+    ['bill', 'committee'],
+  );
+});
+
+test('the opening picture is chosen by the catalogs, and skipped when they changed', () => {
+  const has = (id: string, more: object) => ({ ...entry(id), rows: true, leads: true, ...more });
+  const lead = (name: string) => ({
+    id: `one/${name}`,
+    columns: ['day', 'seats'],
+    newest: 'day',
+    only: { column: 'chamber', value: 'House' },
+    rows: 'terms',
+  });
+  const columns = ['day', 'seats', 'chamber'];
+  const pick = (first: object) =>
+    leadOf(
+      atlasOf([
+        catalog('one', ['a', 'b'], { entries: [has('one/a', first), has('one/b', { columns })] }),
+      ]),
+      [lead('a'), lead('b')],
+    )?.id;
+  assert.equal(pick({ columns }), 'one/a');
+  assert.equal(pick({ columns: ['day', 'seats'] }), 'one/b');
+  assert.equal(pick({ columns, leads: false }), 'one/b');
+  assert.equal(pick({ columns, kept: true }), 'one/b');
+});
+
+test('row bookkeeping is never drawn, and two parties face each other', () => {
+  const kept = pictureOf(
+    many((at) => ({
+      name: `Row ${at}`,
+      source_ordinal: number(at),
+      identifier_count: number((at * 7) % 20),
+    })),
+    ['name', 'source_ordinal', 'identifier_count'].map(column),
+  );
+  assert.ok(!('amount' in kept));
+  const seats = pictureOf(
+    many((at) => ({ majority_seats: number(218 + at), minority_seats: number(217 - at) })),
+    ['majority_seats', 'minority_seats'].map(column),
+  );
+  assert.equal('against' in seats && seats.against?.name, 'minority_seats');
 });
