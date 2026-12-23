@@ -1229,6 +1229,8 @@ test('a reader’s SQL can use another table, and an old answer says it is old',
   await page.reload();
   await expect(answer).toContainText('This link came with its own SQL');
   await expect(page.getByRole('button', { name: /^Remove/ })).toBeVisible();
+  /* The tab names the SQL that is open, not the question it started from. */
+  await expect(page).toHaveTitle(/^Your own SQL · /);
   expect(asked).toHaveLength(1);
 });
 
