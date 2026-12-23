@@ -7,7 +7,8 @@ import { nearOf } from '../../lib/screens/tables';
 import { screenHref } from '../../lib/screens/links';
 import type { DatasetPage } from '../../server/page';
 import { compactById } from '../../server/screens';
-import { Ask } from './Ask';
+import { askTitle } from '../../lib/screens/titles';
+import { Ask, openingQuestion } from './Ask';
 import DatasetBar from './DatasetBar.astro';
 import { GuideNote } from './GuideNote';
 import Notices from './Notices.astro';
@@ -16,19 +17,20 @@ const { page } = Astro.props;
 const { view, container, snapshot, dataset } = page;
 const questions = questionsOf(snapshot, dataset.alias);
 const plain = plainQuestions(snapshot, view);
+const opening = openingQuestion(questions, plain, Astro.url.searchParams.get('q'));
 const guides = guidesOf(snapshot, dataset.alias);
 const near = nearOf(await compactById(container, snapshot.id), view.key);
 const labels = Object.fromEntries(view.columns.map(({ name, label }) => [name, label]));
 const more = snapshot.catalog.recipes.length - questions.length;
 const all = more > 0 ? { href: `/ask?${new URLSearchParams({ catalog: snapshot.id })}`, says: `Questions about other data from ${snapshot.title}` } : undefined;
 ---
-<Screen prompt={datasetPrompt(view, Astro.url.origin)} title={`Ask ${view.title} a question`} says={`Fill in a plain question about ${view.title}, read the answer and its rows, then see and change the SQL behind it.`}>
+<Screen prompt={datasetPrompt(view, Astro.url.origin)} title={askTitle(view.title, opening?.words)} says={`Fill in a plain question about ${view.title}, read the answer and its rows, then see and change the SQL behind it.`}>
   <DatasetBar page={page} here="Ask" />
   <Notices view={view} screen="ask" />
   <div class="wrap last" style="padding-top:clamp(20px,3vw,44px)">
     {view.example && <p class="note" style="margin-bottom:12px"><b>{view.example}</b></p>}
     {questions.length || plain
-      ? <Ask client:load catalog={snapshot.id} sha256={snapshot.identity.catalogSha256} questions={questions} {...(plain ? { plain } : {})} sql={snapshot.capabilities.sql === true} inBrowser={snapshot.capabilities.inBrowser === true} labels={labels} guides={guides} near={near} about={view.key} {...(all ? { all } : {})} />
+      ? <Ask client:load dataset={view.title} catalog={snapshot.id} sha256={snapshot.identity.catalogSha256} questions={questions} {...(plain ? { plain } : {})} sql={snapshot.capabilities.sql === true} inBrowser={snapshot.capabilities.inBrowser === true} labels={labels} guides={guides} near={near} about={view.key} {...(all ? { all } : {})} />
       : <>
         <h1 class="long">{guides.length ? 'How the publisher uses this data' : 'This publisher has no questions for this dataset yet'}</h1>
         <p class="lead" style="margin:16px 0 24px;max-width:54ch">{view.read ? 'This site can’t run questions on it. You can still filter its rows.' : `${view.noRows} You can still see what its columns hold.`}</p>

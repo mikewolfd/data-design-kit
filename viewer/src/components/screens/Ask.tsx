@@ -17,12 +17,15 @@ import {
 import { guidesFor, type Guide } from '../../lib/screens/guides';
 import { datasetHref } from '../../lib/screens/links';
 import type { Column } from '../../lib/screens/names';
+import { visit } from '../../lib/screens/place';
+import { askTitle } from '../../lib/screens/titles';
 import { mostTables, tableName, type Near, type SqlTable } from '../../lib/screens/tables';
 import { Answer } from './Answer';
 import { GuideNote } from './GuideNote';
 import { sourceOf } from './rowSources';
 import { SqlTables } from './SqlTables';
 import { firstMost, lastMost, useAnswer, type Asking } from './useAnswer';
+import { useTitle } from './useTitle';
 
 type Props = {
   catalog: string;
@@ -40,6 +43,8 @@ type Props = {
   near: Near[];
   /** The dataset this page is about. */
   about: string;
+  /** What that dataset is called. */
+  dataset: string;
   /** Where the rest of the publisher's questions are, when this page shows only some. */
   all?: { href: string; says: string };
 };
@@ -56,6 +61,19 @@ const plainIds = (plain: Plain | undefined): PlainId[] =>
         ...(plain.texts.length ? (['mention'] as const) : []),
       ]
     : [];
+/** The question a page opens on: the one its address names, or else the first that can be answered. */
+export function openingQuestion(
+  questions: Question[],
+  plain: Plain | undefined,
+  wanted: string | null,
+): { id: string; words: string } | undefined {
+  const all = [
+    ...questions.map(({ id, title }) => ({ id, words: title })),
+    ...plainIds(plain).map((id) => ({ id: id as string, words: plainNames[id] })),
+  ];
+  const ready = questions.find((item) => item.run)?.id ?? plainIds(plain)[0];
+  return all.find((item) => item.id === wanted) ?? all.find((item) => item.id === ready) ?? all[0];
+}
 const listFor = (plain: Plain, id: PlainId) =>
   id === 'count' ? plain.counts : id === 'most' ? plain.amounts : plain.texts;
 const limit = 100;
@@ -100,13 +118,14 @@ export function Ask({
   guides,
   near,
   about,
+  dataset,
   all,
 }: Props) {
   const own = plainIds(plain);
   const canChange = onServer || inBrowser;
   const known = (id: string | null) =>
     questions.some((item) => item.id === id) || own.some((item) => item === id);
-  const opening = questions.find((item) => item.run)?.id ?? own[0] ?? questions[0]!.id;
+  const opening = openingQuestion(questions, plain, null)!.id;
   const [at, setAt] = useState(opening);
   const [pick, setPick] = useState<Choices>({});
   const [typed, setTyped] = useState<Choices>({});
@@ -121,6 +140,7 @@ export function Ask({
   const [trouble, setTrouble] = useState('');
   const tablesFor = useRef(0);
   const answerBox = useRef<HTMLElement>(null);
+  const sqlBox = useRef<HTMLTextAreaElement>(null);
   /** Set while the reader waits for SQL they ran themselves. */
   const follow = useRef(false);
   const [here, setHere] = useState('');
@@ -130,6 +150,8 @@ export function Ask({
   const started = useRef(false);
   const question = questions.find((item) => item.id === at);
   const plainId = own.find((item) => item === at);
+  const words = question?.title ?? (plainId && plainNames[plainId]);
+  useTitle(askTitle(dataset, words));
   const defaults = (id: string): Choices => {
     const found = questions.find((item) => item.id === id);
     if (found) return Object.fromEntries(found.blanks.map((blank) => [blank.name, blank.start]));
@@ -203,7 +225,8 @@ export function Ask({
       address.searchParams.set('sql', changed);
       for (const table of added) address.searchParams.append('table', table.alias);
     }
-    history[push ? 'pushState' : 'replaceState'](null, '', address);
+    if (push) visit(address);
+    else history.replaceState(null, '', address);
     setHere(address.href);
   };
   const noTables = () => {
@@ -522,7 +545,9 @@ export function Ask({
         </>
       ) : (
         <>
-          <h1 className="sr">Ask {plain?.title} a question</h1>
+          <h1 className="sr">
+            Ask {dataset} a question: {words}
+          </h1>
           <div className="ask-line">{sentence}</div>
         </>
       )}
@@ -786,6 +811,7 @@ export function Ask({
         ) : (
           <textarea
             className="code"
+            ref={sqlBox}
             aria-label="Your SQL"
             spellCheck={false}
             rows={Math.min(24, sql.split('\n').length + 2)}
@@ -819,6 +845,7 @@ export function Ask({
                   onClick={() => {
                     setDraft(sql);
                     setRan(false);
+                    requestAnimationFrame(() => sqlBox.current?.focus());
                   }}
                 >
                   Change the SQL
