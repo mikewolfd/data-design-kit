@@ -60,11 +60,27 @@ One wrong verb can turn a claim into a fact.
 | --- | --- |
 | **recorded**, **counted** | An official body kept the record or did the count |
 | **reported**, **said** | People or companies described themselves, as in a filing |
-| **estimated** | Someone worked it out from a sample or a model |
+| **estimated** | Someone worked it out from a sample |
 | **matched** | We or the publisher linked two records. Say how |
-| **labeled by AI** | The publisher confirms that a model made the label. Say whether a person checked it |
+| **estimated or written by a model** | The catalog says a model made the values. Say "AI" only if the publisher does, and say whether a person checked them |
 
 Two things happening together don't show that one caused the other. Write "Companies that commented also lobbied", not "Comments led to lobbying".
+
+### Say who made the values
+
+Put one of these sentences near the title, chosen from what the catalog records as the dataset's `origin`. No page shows this yet, and the design for it is not agreed.
+
+| The catalog says | Write |
+| --- | --- |
+| `publisher` | The original source's own values |
+| `third_party` | Values from another organization, not the original source |
+| `rule` | Worked out from other data by fixed rules |
+| `human` | Written or reviewed by a person |
+| `model` | Estimated or written by a computer model, not stated by the original source |
+| The older `derived` | Worked out from other data. How isn't stated |
+| Nothing | The publisher hasn't said who made these values |
+
+If the dataset's `role` is `evidence`, add "This shows how other data was collected or matched." Don't show level names such as "original", "source" or "answers". A download log can sit in the "original" level, and a reader would take the word to mean the source document.
 
 ## Give the number, then its limit
 
@@ -129,6 +145,7 @@ These lines are in the viewer or the style guide's sample pages today. Each new 
 | Connections | 2 datasets carry a program code | 2 datasets include a program code | Datasets don't carry things |
 | Connections, none | Nobody has written down a link from this data to any other. That does not mean none exists. | No publisher here lists a link to this dataset. There may be links they haven't listed. | We can't speak for everybody |
 | Changes | Four columns left, two arrived | 4 columns removed, 2 added | "Four columns left" can mean four remain |
+| Sources, inputs | Used to build this dataset | Listed as an input to the group of datasets this one belongs to. It may not have been used for this one. | The catalog often lists inputs for the whole group. Keep the old line only when a build record names this dataset |
 | Sources, checks | Its one check has no clear result. | One check is listed, but its result isn't known. | It sounded like a verdict on the data |
 
 ## Introduce DDK
