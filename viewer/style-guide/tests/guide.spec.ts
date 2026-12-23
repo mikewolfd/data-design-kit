@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright';
-import { expect, test } from '@playwright/test';
+import { expect, test, type BrowserContext } from '@playwright/test';
 
 const pages = [
   'index', 'home', 'search', 'search-none', 'search-unfinished', 'search-long', 'dataset', 'dataset-bills', 'dataset-plain', 'dataset-undescribed',
@@ -7,12 +7,15 @@ const pages = [
   'whole', 'ask', 'ask-saved', 'follow', 'changes', 'dataset-matches', 'search-id', 'search-rows',
   'ask-tables', 'ask-guide', 'sources-gaps', 'states', 'parts', 'made', 'dataset-model', 'connections-model', 'search-made', 'search-supporting', 'sources-inputs', 'add-data',
 ];
+/** Pages open light, so a test of dark first asks for the device's setting. */
+const followDevice = (context: BrowserContext) => context.addInitScript(() => localStorage.setItem('ddk-guide-mode', 'auto'));
 const rules = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 
 for (const name of pages) {
   test(`${name} is accessible and never scrolls sideways`, async ({ browser }) => {
     for (const [width, colorScheme] of [[1440, 'light'], [1440, 'dark'], [390, 'light'], [390, 'dark'], [320, 'light']] as const) {
       const context = await browser.newContext({ viewport: { width, height: 900 }, colorScheme, reducedMotion: 'reduce' });
+      await followDevice(context);
       const page = await context.newPage();
       const errors: string[] = [];
       page.on('pageerror', (error) => errors.push(error.message));
@@ -156,6 +159,7 @@ for (const theme of ['plum', 'harbor', 'newsprint']) for (const colorScheme of [
   test(`the ${theme} theme is readable on every kind of screen, ${colorScheme}`, async ({ browser }) => {
     test.slow();
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme, reducedMotion: 'reduce' });
+    await followDevice(context);
     const page = await context.newPage();
     for (const name of ['index', 'home', 'search', 'search-unfinished', 'dataset', 'dataset-wide', 'table', 'connections', 'sources', 'whole', 'ask', 'follow', 'changes', 'search-id', 'ask-tables', 'sources-gaps', 'states', 'parts']) {
       await page.goto(`/${name}.html?theme=${theme}`);
@@ -178,15 +182,14 @@ test('a chosen theme follows the reader from screen to screen', async ({ page })
   await expect(page.getByRole('radio', { name: 'Grove' })).toBeChecked();
 });
 
-test('light can be chosen on a device set to dark, in every theme, and it stays chosen', async ({ browser }) => {
+test('pages open light on a device set to dark, in every theme, until the reader chooses otherwise', async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: 'dark' });
   const page = await context.newPage();
   const ground = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
   await page.goto('/index.html');
-  expect(await ground()).toBe('rgb(14, 24, 20)');
-  await page.locator('#themes').getByRole('radio', { name: 'Light' }).check();
+  await expect(page.locator('#themes').getByRole('radio', { name: 'Light' })).toBeChecked();
   await expect(page.locator('footer').getByRole('radio', { name: 'Light' })).toBeChecked();
-  /* A page that embeds this one may say it is dark. The reader's choice still wins. */
+  /* A page that embeds this one may say it is dark. It still opens light. */
   await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
   expect(await ground()).toBe('rgb(255, 255, 255)');
   for (const [theme, color] of [['plum', 'rgb(255, 255, 255)'], ['harbor', 'rgb(255, 255, 255)'], ['grove', 'rgb(255, 255, 255)'], ['newsprint', 'rgb(251, 247, 238)']] as const) {

@@ -2,8 +2,11 @@
 import '../styles/tokens.css';
 import '../styles/base.css';
 import '../styles/additions.css';
+import logo from '../assets/octopus.svg';
+import MadeBy from '../components/MadeBy.astro';
 import ModePick from '../components/ModePick.astro';
 import ThemePick from '../components/ThemePick.astro';
+import { product } from '../data/brand';
 import { paletteCss, palettes } from '../data/palettes';
 interface Props { title: string; here?: 'find' | 'connections'; says: string }
 const { title, here, says } = Astro.props;
@@ -20,7 +23,7 @@ const { title, here, says } = Astro.props;
     <link rel="preload" href="/fonts/libre-franklin-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
     <style is:inline set:html={paletteCss(palettes)}></style>
     <script is:inline define:vars={{ ids: palettes.map((item) => item.id) }}>
-      /* Runs before the first paint, so a chosen theme never flashes. */
+      /* Runs before the first paint, so a chosen theme never flashes. Without a choice, pages are light. */
       const asked = new URLSearchParams(location.search).get('theme');
       const askedMode = new URLSearchParams(location.search).get('mode');
       let kept = null;
@@ -29,14 +32,14 @@ const { title, here, says } = Astro.props;
       const theme = [asked, kept].find((id) => ids.includes(id));
       if (theme) document.documentElement.dataset.palette = theme;
       const mode = [askedMode, keptMode].find((id) => ['light', 'dark', 'auto'].includes(id));
-      if (mode && mode !== 'auto') document.documentElement.dataset.mode = mode;
+      if (mode) document.documentElement.dataset.mode = mode;
     </script>
     <slot name="head" />
   </head>
   <body>
     <a class="skip" href="#content">Skip to content</a>
     <header class="wrap top">
-      <a class="brand" href="home.html">Data Design Kit</a>
+      <a class="brand" href="home.html"><img src={logo.src} width="34" height="34" alt="" />{product.name}</a>
       <nav aria-label="Main">
         <a href="search.html" aria-current={here === 'find' ? 'page' : undefined}>Find data</a>
         <a href="connections.html" aria-current={here === 'connections' ? 'page' : undefined}>Connections</a>
@@ -45,6 +48,8 @@ const { title, here, says } = Astro.props;
     <main id="content"><slot /></main>
     <footer class="wrap foot">
       <span>Data stays with its publishers. This site shows it.</span>
+      <MadeBy />
+      <a href="add-data.html">Add your data</a>
       <a href="index.html">DDK style guide</a>
       <ThemePick />
       <ModePick name="mode" />
@@ -64,11 +69,10 @@ const { title, here, says } = Astro.props;
       show(document.documentElement.dataset.palette ?? picks[0]?.value ?? '');
       const modes = [...document.querySelectorAll<HTMLInputElement>('input[data-mode]')];
       const showMode = (id: string) => modes.forEach((mode) => { mode.checked = mode.dataset.mode === id; });
-      showMode(document.documentElement.dataset.mode ?? 'auto');
+      showMode(document.documentElement.dataset.mode ?? 'light');
       modes.forEach((mode) => mode.addEventListener('change', () => {
-        const id = mode.dataset.mode ?? 'auto';
-        if (id === 'auto') delete document.documentElement.dataset.mode;
-        else document.documentElement.dataset.mode = id;
+        const id = mode.dataset.mode ?? 'light';
+        document.documentElement.dataset.mode = id;
         try { localStorage.setItem('ddk-guide-mode', id); } catch { /* The choice then lasts for this page. */ }
         showMode(id);
       }));
