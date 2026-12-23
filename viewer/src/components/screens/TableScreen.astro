@@ -3,6 +3,7 @@ import Screen from '../../layouts/Screen.astro';
 import { datasetPrompt } from '../../lib/screens/assistant';
 import { openWith } from '../../../style-guide/src/data/opening';
 import { screenHref } from '../../lib/screens/links';
+import { rowsTitle } from '../../lib/screens/titles';
 import { wholeFile } from '../../lib/screens/use';
 import type { DatasetPage } from '../../server/page';
 import DatasetBar from './DatasetBar.astro';
@@ -18,7 +19,7 @@ const back = screenHref('dataset', view.place);
 const plainType = (type: string) => /date|time/i.test(type) ? 'date' : /int|num|dec|double|float|real/i.test(type) ? 'number' : /char|text|string/i.test(type) ? 'string' : 'other';
 const start = openWith(known.map(({ name, type }) => ({ name, type: plainType(type) })), [], 12);
 ---
-<Screen prompt={datasetPrompt(view, Astro.url.origin)} title={`Rows of ${view.title}`} says={`Browse, filter and download rows of ${view.title}.`}>
+<Screen prompt={datasetPrompt(view, Astro.url.origin)} title={rowsTitle(view.title)} says={`Browse, filter and download rows of ${view.title}.`}>
   <DatasetBar page={page} here="Rows" />
   <Notices view={view} screen="table" />
   <div class="wrap last" style="padding-top:clamp(20px,3vw,44px)">

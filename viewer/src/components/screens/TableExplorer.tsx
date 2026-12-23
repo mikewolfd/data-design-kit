@@ -27,12 +27,14 @@ import {
   type Filter,
   type Row,
 } from '../../lib/screens/rows';
+import { rowsTitle } from '../../lib/screens/titles';
 import { ColumnPicker, Remove, toggled } from './ColumnPicker';
 import { FindValue } from './FindValue';
 import { FollowRow } from './FollowRow';
 import { OpenRow } from './OpenRow';
 import { RowsTable } from './RowsTable';
 import { useRows } from './useRows';
+import { useTitle } from './useTitle';
 
 type Props = {
   read: ReadRequest;
@@ -168,6 +170,7 @@ export function TableExplorer({
     /** The column a typed value was looked up in. */
     column?: string;
   }>();
+  useTitle(rowsTitle(title, whole?.says));
   /** The value in the look-up line, once the reader has touched it or a link has filled it in. */
   const [look, setLook] = useState<Look>();
   /** Why the value in a link could not be looked up. */

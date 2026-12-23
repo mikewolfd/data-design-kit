@@ -64,7 +64,7 @@ The standard source remains the fact owner. There is no app metadata registry, n
 
 Catalog, dataset, page and explicit version live in the address. Bound data requests carry the catalog digest and exact representation. Switching context aborts pending work; late responses cannot replace a newer selection. Errors preserve the chosen task and parameters, with explicit retry. The front page, dataset page and table page each read one page of at most 100 rows when opened. The browser keeps only the light or dark choice. No full-dataset export or automatic external fetching occurs.
 
-Semantic headings, landmarks, tables, labels, native buttons/selects, a skip link, visible focus, polite status announcements, a wrapping mobile layout, and reduced motion support form the baseline. Large/nested values expand on request. Null, missing, empty text, and empty lists have separate labels. Unknown types are displayed faithfully rather than coerced.
+Semantic headings, landmarks, tables, labels, native buttons/selects, a skip link, visible focus, polite status announcements, a wrapping mobile layout, and reduced motion support form the baseline. The layout keeps the keyboard's place on every page: when a button goes away as it is pressed, `src/lib/screens/place.ts` moves to the new heading, the first new line or the part that changed. A screen that opens another address calls `visit` from that file and names the tab with `useTitle`; the server takes the same words from `src/lib/screens/titles.ts`. Large/nested values expand on request. Null, missing, empty text, and empty lists have separate labels. Unknown types are displayed faithfully rather than coerced.
 
 ## Source-grounded decisions
 
