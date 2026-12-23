@@ -122,7 +122,10 @@ export function RowsFront({
 
   const chart = 'marks' in picture ? picture : undefined;
   const place = chart
-    ? Math.min(at ?? Math.round((chart.marks.length - 1) * 0.8), chart.marks.length - 1)
+    ? Math.min(
+        at ?? Math.round((chart.marks.length - 1) * (from?.rows ? 1 : 0.8)),
+        chart.marks.length - 1,
+      )
     : 0;
   const current = chart?.marks[place]?.row;
   /* Rows beside the chosen bar, in the chart's own order. */
