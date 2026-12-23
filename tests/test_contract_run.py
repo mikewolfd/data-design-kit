@@ -152,6 +152,21 @@ def test_a_plan_that_cannot_work_is_refused(project: Path, name: str, build: dic
     assert caught.value.code == code
 
 
+def test_values_and_a_join_alias_reach_the_sql(project: Path) -> None:
+    build = {"values": {"double": "2 * votes"}, "join": {"by_code": {"code": "raw.place"}}}
+    _edit(project.with_name("votes.odcs.json"), lambda value: value["schema"][0]["customProperties"][0].update(value=build))
+    _edit(project, lambda value: value["run"]["joins"].update(
+        by_code={"table": "places", "as": "place", "on": 'place."Code" = {code}'}))
+    inventory = load_project(project)
+    sql = table_sql(plan_tables(inventory, ["votes"])[-1], inventory.projects[""].value["run"], ["a"], ())
+    assert sql.endswith("FROM (SELECT *, 2 * votes AS double FROM (SELECT * FROM a) raw) raw\n"
+                        'LEFT JOIN places place ON place."Code" = raw.place')
+    _edit(project.with_name("votes.odcs.json"), lambda value: _set_join(value, {"name": "raw.place"}))
+    with pytest.raises(CodedError, match="same name") as caught:
+        plan_tables(load_project(project))
+    assert caught.value.code == "CATALOG-RUN-SETTING"
+
+
 def test_a_join_must_be_filled_in_exactly(project: Path) -> None:
     _edit(project.with_name("votes.odcs.json"),
           lambda value: _set_join(value, {"nom": "raw.place"}))
