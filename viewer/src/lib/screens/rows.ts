@@ -17,7 +17,7 @@ import {
   timestampTick,
 } from '../../domain/temporal';
 import type { ExactObject } from '../../domain/types';
-import { few, openWith } from '../../../style-guide/src/data/opening';
+import { codeWord, few } from '../../../style-guide/src/data/opening';
 
 export type RowColumn = { name: string; label: string; type: string };
 export type Row = ExactObject;
@@ -186,9 +186,13 @@ export function drawnTime(value: unknown): number | undefined {
   return Number.isNaN(time) ? undefined : time;
 }
 
+/** A label in the middle of a sentence. */
+export const lower = (text: string) =>
+  /^[A-Z][a-z]/.test(text) ? text.charAt(0).toLowerCase() + text.slice(1) : text;
+
 /** Codes, positions and years are numbers nobody measures, so they are never drawn as amounts. */
 const notMeasured =
-  /(^|[_\s.-])(since[_\s]1970|epoch|unix|unix[_\s]time|timestamp|date|(sub)?category|id|ids|key|code|number|num|no|year|yr|month|day|zip|fips|lat|lon|lng|latitude|longitude|index|idx|rank|row|page|version|district|congress|session|phone|cik|ein|uei|duns|sha256|hash|ordinal|position|sequence|seq|offset|bytes|(identifier|id|code|key|source|record|version|conflict)s?[_\s]count)$/i;
+  /(^|[_\s.-])(since[_\s]1970|epoch|unix|unix[_\s]time|timestamp|date|(sub)?category|id|ids|key|code|number|num|no|year|yr|month|day|zip|fips|lat|lon|lng|latitude|longitude|index|idx|rank|row|page|version|district|congress|session|roll|roll[_\s]?call|phone|cik|ein|uei|duns|sha256|hash|ordinal|position|sequence|seq|offset|bytes|(identifier|id|code|key|source|record|version|conflict)s?[_\s]count)$/i;
 
 /** Seconds or smaller units since 1970, under a name that says it is a time. */
 const clockName = /(^|[_\s.-])(time|at|on|updated|modified|created|seen|start|end)$/i;
@@ -198,10 +202,19 @@ const isClock = (name: string, numbers: number[]) =>
 const share = (rows: Row[], test: (row: Row) => boolean) =>
   rows.length ? rows.filter(test).length / rows.length : 0;
 
+/** The date something happened says more than the date a file was handled. */
+const handled =
+  /(updated|modified|created|retrieved|fetched|loaded|ingest|scraped|extracted|captured|checked|synced)/i;
+/** Dates that lie ahead, or that belong to a person, don't say which rows are new. */
+const notRecent =
+  /(^|[_\s.-])(expir\w*|ends?|ended|due|deadline|until|through|thru|birth|born|dob|death|died)([_\s.-]|$)/i;
+const tellsAge = (column: RowColumn) =>
+  !handled.test(column.name) && !notRecent.test(plainName(column.name));
+const isDated = (rows: Row[], column: RowColumn) =>
+  share(rows, (row) => drawnTime(cell(row, column.name)) !== undefined) >= 0.8;
+
 export function dateColumn(rows: Row[], columns: RowColumn[]): RowColumn | undefined {
-  const found = columns.filter(
-    (column) => share(rows, (row) => drawnTime(cell(row, column.name)) !== undefined) >= 0.8,
-  );
+  const found = columns.filter((column) => isDated(rows, column));
   const varied = found.filter(
     (column) =>
       new Set(
@@ -211,10 +224,23 @@ export function dateColumn(rows: Row[], columns: RowColumn[]): RowColumn | undef
         }),
       ).size > 2,
   );
-  /* The date something happened says more than the date a file was handled. */
-  const handled =
-    /(updated|modified|created|retrieved|fetched|loaded|ingest|scraped|extracted|captured|checked|synced)/i;
   return varied.find((column) => !handled.test(column.name)) ?? varied[0];
+}
+
+/** The date that says how new a row is. With no rows in hand, only what the catalog calls a date will do. */
+export function newestColumn(columns: RowColumn[], rows?: Row[]): RowColumn | undefined {
+  if (!rows)
+    return columns.find((column) => /^(date|timestamp)/i.test(column.type) && tellsAge(column));
+  const dated = columns.filter((column) => isDated(rows, column) && tellsAge(column));
+  /* The first rows may all be from one day, and their date still says how new they are. */
+  return dateColumn(rows, dated) ?? dated[0];
+}
+
+const yearMs = 31_557_600_000;
+/** Whether rows that were asked for newest first begin with a real date, not a blank or a stand-in such as 9999-12-31. */
+export function beginsNewest(rows: Row[], column: string): boolean {
+  const first = rows[0] && drawnTime(cell(rows[0], column));
+  return first !== undefined && first <= Date.now() + yearMs;
 }
 
 /** An amount some files keep as text, such as "38,086". A leading zero makes it a code. It is put in its place, never drawn. */
@@ -236,33 +262,89 @@ export function holdsNumbers(rows: Row[], column: string): boolean {
   );
 }
 
-/** The columns a table opens with: what names a row, then dates, amounts, other words, codes and at last what is mostly blank. */
-export function openingColumns(rows: Row[], columns: RowColumn[], limit?: number): string[] {
+/** Names of columns that hold what was decided or found, such as how someone voted. */
+const outcomeName =
+  /(^|[_\s.-])(vote|votes?[_\s]cast|position|result|outcome|status|decision|disposition|verdict|answer|finding)$/i;
+/** Names that lead a computer back to a file and tell a reader nothing. */
+const traceName =
+  /(^|[_\s.-])(sha\d*|hash|digest|fingerprint|checksum|etag|uuid|guid|locator|locator[_\s]json)$/i;
+/** Addresses, fingerprints and made identifiers, whatever their column is called. */
+const codeValue =
+  /^(https?:\/\/\S+|[\da-f]{16,}|[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}|(?=\S*\d)(?=\S*[-_:/])\S{8,})$/i;
+
+type Weight = 'when' | 'outcome' | 'amount' | 'words' | 'order' | 'long' | 'code' | 'trace';
+/** What a column is to a reader. The rows know it better than the catalog, which often calls everything text. */
+function weightOf(rows: Row[], column: RowColumn, names: Set<string>): Weight {
+  const name = plainName(column.name);
+  const plain = name.toLowerCase();
+  if (traceName.test(name)) return 'trace';
+  if (isDated(rows, column)) return handled.test(name) ? 'trace' : 'when';
+  /* A number beside its own name, such as "Agency" and "Agency name", stands for that name. */
+  if (codeWord.test(plain) || names.has(`${plain} name`) || names.has(`${plain}_name`))
+    return 'code';
+  const values = rows.flatMap((row) => {
+    const value = cell(row, column.name);
+    return blankWords(value) === undefined ? [value] : [];
+  });
+  if (holdsNumbers(rows, column.name)) {
+    if (/(^|[_\s.-])(year|yr)$/i.test(name)) return 'when';
+    const numbers = values.flatMap((value) => drawnNumber(value) ?? []);
+    if (isClock(name, numbers)) return 'trace';
+    return notMeasured.test(name) ? 'order' : 'amount';
+  }
+  const texts = values.filter(textual);
+  const most = (test: (text: string) => boolean) =>
+    texts.length > 0 && texts.filter(test).length >= texts.length * 0.8;
+  if (most((text) => codeValue.test(text) || /^\d+$/.test(text))) return 'code';
+  if (values.some(isGroup)) return 'long';
+  if (texts.reduce((sum, text) => sum + text.length, 0) > texts.length * 220) return 'long';
+  return outcomeName.test(name) ? 'outcome' : 'words';
+}
+
+/** With more amounts than this, a few words that place the row, such as its state, go before them. */
+const manyAmounts = 8;
+
+/**
+ * The columns a table opens with: what names a row, when it happened, what came of it, amounts, other words,
+ * positions in a list, long text, codes, and at last what only a computer needs and what is mostly blank.
+ * Inside each group the publisher's order stays.
+ */
+export function openingColumns(rows: Row[], columns: RowColumn[], limit = few): string[] {
   const filled = columns.filter(
     (column) => share(rows, (row) => blankWords(cell(row, column.name)) === undefined) > 0.2,
   );
-  const name = nameColumn(rows, filled);
-  /* The guide sorts by type. The rows know it better than the catalog, which often calls everything text. */
-  const typeOf = (column: RowColumn) => {
-    if (column === name) return 'string';
-    if (share(rows, (row) => drawnTime(cell(row, column.name)) !== undefined) >= 0.8) return 'date';
-    const numbers = rows.flatMap((row) => drawnNumber(cell(row, column.name)) ?? []);
-    if (holdsNumbers(rows, column.name) && !isClock(plainName(column.name), numbers))
-      return 'number';
-    return 'text';
-  };
-  const typed = filled.map((column) => ({ name: column.name, type: typeOf(column) }));
-  let first = typed.length ? openWith(typed, [], limit) : [];
-  /* The guide never opens with a code. Where a code is all that names a row, it goes in as a title, so every screen calls the row the same. */
-  if (name && first[0] !== name.name) {
-    const title = '\u0000 title';
-    const asTitle = typed.map((column) =>
-      column.name === name.name ? { ...column, name: title } : column,
-    );
-    first = openWith(asTitle, [], limit).map((item) => (item === title ? name.name : item));
-  }
-  const blank = columns.filter((column) => !filled.includes(column)).map((column) => column.name);
-  return [...first, ...blank].slice(0, limit ?? few);
+  /* The same column names the row here as everywhere else, even where it is a code. */
+  const name = nameColumn(rows, filled) ?? filled[0];
+  const names = new Set(columns.map((column) => plainName(column.name).toLowerCase()));
+  const weights = new Map(filled.map((column) => [column, weightOf(rows, column, names)]));
+  const of = (weight: Weight) =>
+    filled.filter((column) => column !== name && weights.get(column) === weight);
+  const amounts = of('amount');
+  const words = of('words');
+  const placed =
+    amounts.length > manyAmounts
+      ? words.filter((column) => tally(rows, column.name).length > 1).slice(0, 2)
+      : [];
+  const start = [...(name ? [name] : []), ...of('when'), ...of('outcome'), ...placed];
+  /* When the amounts are years and don't all fit, the newest do. */
+  const room = Math.max(limit - start.length, 0);
+  const years = amounts.filter((column) => /^(?:19|20)\d\d$/.test(column.name)).length;
+  const kept =
+    amounts.length > room && years > amounts.length / 2
+      ? amounts.slice(amounts.length - room)
+      : amounts;
+  return [
+    ...start,
+    ...kept,
+    ...words.filter((column) => !placed.includes(column)),
+    ...of('order'),
+    ...of('long'),
+    ...of('code'),
+    ...of('trace'),
+    ...columns.filter((column) => !filled.includes(column)),
+  ]
+    .slice(0, limit)
+    .map((column) => column.name);
 }
 
 /** Whether the catalog lists both a date and something that could be counted. The rows still have the last word. */
@@ -437,6 +519,23 @@ export function pictureWorth(picture: Picture): number {
   return picture.kind === 'kinds' && picture.tallies.length > 2 ? 1 : 0;
 }
 
+/** The few columns a page's front shows: a name, a date, what came of it, a kind and an amount, then the ones the table opens with. */
+function frontColumns(rows: Row[], columns: RowColumn[], room = 6): string[] {
+  const opening = openingColumns(rows, columns, columns.length);
+  const outcome = columns.find((column) => outcomeName.test(plainName(column.name)));
+  const filled = columns.filter(
+    (column) => share(rows, (row) => blankWords(cell(row, column.name)) === undefined) > 0.2,
+  );
+  const chosen = [
+    nameColumn(rows, filled),
+    dateColumn(rows, filled) ?? newestColumn(filled, rows),
+    outcome && filled.includes(outcome) && !holdsNumbers(rows, outcome.name) ? outcome : undefined,
+    kindColumn(rows, filled),
+    amountColumn(rows, filled),
+  ].flatMap((column) => (column ? [column.name] : []));
+  return [...new Set([...chosen, ...opening])].slice(0, room);
+}
+
 /** A few columns worth showing first: a name, a date, an amount and a kind, then whatever comes next. */
 export function firstColumns(rows: Row[], columns: RowColumn[], room = 6): string[] {
   const filled = columns.filter(
@@ -460,6 +559,10 @@ export type Front = {
   rows: Row[];
   total?: number;
   end: End;
+  /** The date these rows are sorted by, newest first. Left out when they are in the source's own order. */
+  newest?: RowColumn;
+  /** The rows are in the order the publisher's file keeps them. */
+  filed?: boolean;
   /** Columns whose values are too large to show here. */
   large?: string[];
 };
@@ -515,8 +618,11 @@ export function frontOf(
   end: End,
   total?: number,
   every = false,
+  newest?: RowColumn,
 ): Front {
-  const picture = pictureOf(rows, columns);
+  /* The first rows of a file are in no order that means anything, so a picture of them would mislead. */
+  const picture: Picture =
+    end === 'whole' || newest || every ? pictureOf(rows, columns) : { kind: 'rows' };
   const name = nameColumn(rows, columns)?.name;
   const drawn =
     picture.kind === 'time'
@@ -528,7 +634,7 @@ export function frontOf(
           : [];
   /* A yes and a no read as one fact, so they sit side by side. */
   const pair = 'against' in picture && picture.against ? picture : undefined;
-  const first = firstColumns(rows, columns).flatMap((item) =>
+  const first = frontColumns(rows, columns).flatMap((item) =>
     item === pair?.amount.name ? [item, pair.against!.name] : [item],
   );
   const wanted = [
@@ -541,6 +647,7 @@ export function frontOf(
   return {
     picture,
     end,
+    ...(newest ? { newest } : {}),
     ...(name ? { name } : {}),
     ...(total === undefined ? {} : { total }),
     columns: wanted.flatMap((item) => columns.find((column) => column.name === item) ?? []),
@@ -679,23 +786,30 @@ function dateBins(rows: Row[], column: RowColumn): Filter | undefined {
   };
 }
 
-/** Rows as comma-separated text, every value exactly as the publisher wrote it. A missing value is left empty. */
-export function csvOf(rows: Row[], columns: RowColumn[]): string {
-  const quoted = (text: string) =>
-    /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
-  const said = (value: unknown) =>
-    value === undefined || value === null || typeof value === 'string'
-      ? (value ?? '')
-      : typeof value === 'boolean'
-        ? String(value)
-        : valueText(value);
-  return [
-    columns.map((column) => quoted(column.name)),
-    ...rows.map((row) => columns.map((column) => quoted(said(cell(row, column.name))))),
-  ]
-    .map((line) => line.join(','))
-    .join('\r\n');
+/** One value as comma-separated text holds it. A missing value is left empty, and an empty list is not. */
+function csvText(value: unknown): string {
+  if (value === undefined || value === null) return '';
+  if (typeof value === 'string') return value;
+  if (typeof value === 'boolean') return String(value);
+  if (isNonFinite(value)) return value.value;
+  return isGroup(value) ? formatExactValue(written(value)) : valueText(value);
 }
+export const csvLine = (values: unknown[]): string =>
+  values
+    .map((value) => {
+      const text = csvText(value);
+      return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+    })
+    .join(',');
+/** Excel reads accents only when a file starts with this mark. */
+export const sheetMark = '\uFEFF';
+
+/** Rows as comma-separated text, every value exactly as the publisher wrote it. */
+export const csvOf = (rows: Row[], columns: RowColumn[]): string =>
+  [
+    csvLine(columns.map((column) => column.name)),
+    ...rows.map((row) => csvLine(columns.map((column) => cell(row, column.name)))),
+  ].join('\r\n');
 
 /** Up to four columns that split the loaded rows usefully. Every filter is also a small chart. */
 export function filtersOf(rows: Row[], columns: RowColumn[], room = 4): Filter[] {

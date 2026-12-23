@@ -1,0 +1,15 @@
+---
+/* A question in someone's own words. Works before any script arrives, and without one. */
+import { longestQuestion } from '../../lib/screens/asked';
+import type { Place } from '../../lib/screens/links';
+interface Props { /** The table or catalog the question is about. */ place?: Partial<Place> | undefined; label: string; start?: string | undefined }
+const { place = {}, label, start } = Astro.props;
+---
+<form action="/ask" class="ask-form">
+  {Object.entries(place).map(([name, value]) => value && <input type="hidden" name={name} value={value} />)}
+  <label for="ask-words">{label}</label>
+  <div class="find-form">
+    <span class="field"><input id="ask-words" name="ask" type="text" value={start} maxlength={longestQuestion} required autocomplete="off" /></span>
+    <button type="submit" class="main">See how to answer it</button>
+  </div>
+</form>

@@ -56,17 +56,6 @@ export function safeLink(value: string): string | undefined {
     return undefined;
   }
 }
-export function downloadJson(name: string, data: unknown) {
-  const bytes = JSON.stringify(data, null, 2);
-  if (new TextEncoder().encode(bytes).length > 1024 * 1024)
-    throw new Error('This page is too large to download here. The download limit is 1 MiB.');
-  const url = URL.createObjectURL(new Blob([bytes], { type: 'application/json' }));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
 export function jsonInput(value: string, kind = 'string'): ExactValue {
   if (kind === 'string') return value;
   if (kind === 'number' || kind === 'integer') {

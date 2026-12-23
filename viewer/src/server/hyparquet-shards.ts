@@ -1723,6 +1723,10 @@ function cachedShardFooter(shard: RemoteParquetShardInput): CachedParquetFooter 
     : getCachedParquetFooter(url, shard.etag ? normalizeEtag(shard.etag) : latest?.etag ?? '', byteSize);
 }
 
+// A sorted read of up to this many files finds its page from the sort columns alone, then reads the
+// other columns of that page only. Each file stays open for the second step, so there is a limit.
+const KEYS_FIRST_FILES = 8;
+
 // With the file being read, this makes the six connections a Worker may have open. More would queue.
 const FILES_AHEAD = 5;
 // Hold at most this much of each footer ahead of its turn. A larger one is finished in its turn.
@@ -2006,6 +2010,10 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
   const unfilteredSliceMode = filters.length === 0 && sort.length === 0 && !options.pointLookup;
   const windowBudget = new ParquetWindowBudget(telemetry);
   const sortTopK = offset + options.limit + 1;
+  const keysFirst = sortedMode && !filters.length && !options.pointLookup && options.shards.length <= KEYS_FIRST_FILES;
+  type OpenFile = Pick<CachedParquetFooter, 'metadata' | 'rawSchemaTree'> & ReturnType<typeof shardColumns> &
+    { session: RangeReaderSession; tailBuf: Uint8Array | undefined };
+  const openFiles = new Map<number, OpenFile>();
 
   const trimSortedCandidates = () => {
     if (sortedMode && matched.length > sortTopK) {
@@ -2017,6 +2025,48 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
   const { maxReq, maxBytes } = readBudget(options);
   const ahead = new FilesAhead(options);
   let activeSession: RangeReaderSession | undefined;
+
+  /** Fill in every asked column for the rows that made the page, one row group at a time. */
+  const fillPage = async (page: MatchedShardRow[]) => {
+    for (const [shardIdx, { session, tailBuf, metadata, rawSchemaTree, colByName, partitionMap, projCols }] of openFiles) {
+      const wanted = page.filter((item) => item.shardIdx === shardIdx).sort((a, b) => a.rowIdx - b.rowIdx);
+      if (!wanted.length) continue;
+      // The first step already counted this file. Its turn starts again with what is left of the whole budget.
+      telemetry.rangeRequests -= session.rangeRequests;
+      telemetry.bytesFetched -= session.bytesFetched;
+      activeSession = session;
+      session.begin(maxReq - telemetry.rangeRequests, maxBytes - telemetry.bytesFetched);
+      const bytesLeft = () => maxBytes - telemetry.bytesFetched - session.bytesFetched;
+      const physicalCols = projCols.filter((c) => colByName.has(c));
+      let groupStart = 0;
+      for (const rg of metadata.row_groups) {
+        const first = groupStart;
+        groupStart += Number(rg.num_rows);
+        const items = wanted.filter(({ rowIdx }) => rowIdx >= first && rowIdx < groupStart);
+        if (!items.length) continue;
+        const start = items[0]!.rowIdx - first;
+        const end = items.at(-1)!.rowIdx - first + 1;
+        if (physicalCols.length)
+          await prefetchRowGroupSpans(session, rg, physicalCols, bytesLeft(), session.fileSize, 256 * 1024, 8 * 1024 * 1024);
+        const found = physicalCols.length
+          ? await readParquetWindow(
+              (from, length) => readWindowRange(session, tailBuf, from, length),
+              rg, rawSchemaTree, physicalCols, start, end, EXACT_PARQUET_PARSERS, windowBudget, bytesLeft,
+              end - start === items.length ? undefined : new Set(items.map(({ rowIdx }) => rowIdx - first)),
+            )
+          : [];
+        items.forEach((item, at) => {
+          for (const col of projCols) {
+            const node = colByName.get(col);
+            item.projected[col] = toExactAndComparable(node ? found[at]![col] : partitionMap.get(col), node).exact;
+          }
+        });
+      }
+      telemetry.rangeRequests += session.rangeRequests;
+      telemetry.bytesFetched += session.bytesFetched;
+      activeSession = undefined;
+    }
+  };
 
   try {
     for (let shardIdx = 0; shardIdx < options.shards.length; shardIdx++) {
@@ -2059,7 +2109,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
       }
 
       const neededCols = [
-        ...new Set([...projCols, ...filters.map((f) => f.column), ...sort.map((s) => s.column)]),
+        ...new Set([...(keysFirst ? [] : projCols), ...filters.map((f) => f.column), ...sort.map((s) => s.column)]),
       ];
       const physicalNeededCols = neededCols.filter((c) => colByName.has(c));
       const physicalFilterCols = [...new Set(filters.map((f) => f.column))].filter((c) => colByName.has(c));
@@ -2442,8 +2492,10 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
           }
 
           const projected: ExactObject = {};
-          for (const pCol of projCols) {
-            projected[pCol] = decodeCol(pCol).exact;
+          if (!keysFirst) {
+            for (const pCol of projCols) {
+              projected[pCol] = decodeCol(pCol).exact;
+            }
           }
           const sortComps = sort.map((s) => decodeCol(s.column).comp);
           matched.push({ shardIdx, rowIdx: physicalRowIdx, projected, sortComps });
@@ -2458,7 +2510,15 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
       telemetry.rangeRequests += session.rangeRequests;
       telemetry.bytesFetched += session.bytesFetched;
       activeSession = undefined;
+      if (keysFirst) {
+        session.clearDataSpans(cachedFooter.footerStart);
+        openFiles.set(shardIdx, { session, tailBuf, metadata, rawSchemaTree, colByName, partitionMap, projCols });
+      }
       if (stopAfterPage) break;
+    }
+    if (keysFirst) {
+      matched.sort((a, b) => compareMatchedRows(sort, a, b));
+      await fillPage(matched.slice(offset, offset + options.limit));
     }
     if (options.signal?.aborted)
       fail('read_interrupted', 'Remote read aborted by caller.', 408);

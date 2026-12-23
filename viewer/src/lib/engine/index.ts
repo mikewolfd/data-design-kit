@@ -3,15 +3,20 @@ import type { AsyncDuckDB, AsyncDuckDBConnection } from '@duckdb/duckdb-wasm';
 import type { ExactObject, ExactValue } from '../../domain/types';
 import engineUrl from 'virtual:duckdb-engine';
 import workerUrl from '@duckdb/duckdb-wasm/dist/duckdb-browser-base.worker.js?url';
+import { csvLine, sheetMark } from '../screens/rows';
 import {
   answerSql,
   fileList,
   inner,
   lockSql,
   objectFrom,
+  sheetName,
+  sheetSql,
+  sheetValue,
   tableSql,
   valueFrom,
   type OpenTable,
+  type Typed,
 } from './sql';
 
 /** The question was stopped before it had an answer. */
@@ -29,7 +34,7 @@ export type Work = {
   signal: AbortSignal;
   onRead: (bytes: number) => void;
 };
-export type Worked = { rows: ExactObject[]; columns: string[]; more: boolean };
+export type Worked = { rows: ExactObject[]; columns: string[]; types: string[]; more: boolean };
 export const mostTime = 60_000;
 
 /** Unpacked here, because the host takes no file as large as the engine is when it's open. */
@@ -102,7 +107,12 @@ async function askOne(connection: AsyncDuckDBConnection, sql: string) {
   }
 }
 
-async function answerFrom(db: AsyncDuckDB, work: Work): Promise<Worked> {
+/** Opens the tables, locks everything else, and hands over the question's columns. */
+async function withTables<T>(
+  db: AsyncDuckDB,
+  work: Work,
+  use: (connection: AsyncDuckDBConnection, columns: Typed[]) => Promise<T>,
+): Promise<T> {
   /* A new database each time, so nothing one question set up is there for the next. Files are read in parts. */
   await db.open({
     filesystem: {
@@ -123,7 +133,17 @@ async function answerFrom(db: AsyncDuckDB, work: Work): Promise<Worked> {
       );
     }
     for (const step of lockSql(work.tables)) await connection.query(step);
-    const columns = names(await askOne(connection, `DESCRIBE SELECT * FROM ${inner(work.sql)}`));
+    return await use(
+      connection,
+      names(await askOne(connection, `DESCRIBE SELECT * FROM ${inner(work.sql)}`)),
+    );
+  } finally {
+    await connection.close().catch(() => {});
+  }
+}
+
+const answerFrom = (db: AsyncDuckDB, work: Work): Promise<Worked> =>
+  withTables(db, work, async (connection, columns) => {
     const result = await askOne(connection, answerSql(work.sql, columns, work.limit));
     const read = columns.map(({ type }, at) => ({ type, values: result.getChildAt(at) }));
     const rows = Array.from({ length: Math.min(result.numRows, work.limit) }, (_, at) => {
@@ -134,14 +154,20 @@ async function answerFrom(db: AsyncDuckDB, work: Work): Promise<Worked> {
         ]),
       );
     });
-    return { rows, columns: columns.map(({ name }) => name), more: result.numRows > work.limit };
-  } finally {
-    await connection.close().catch(() => {});
-  }
-}
+    return {
+      rows,
+      columns: columns.map(({ name }) => name),
+      types: columns.map(({ type }) => type),
+      more: result.numRows > work.limit,
+    };
+  });
 
-/** One question at a time. A question that is stopped takes its engine with it, because nothing else can interrupt it. */
-export async function workOut(work: Work): Promise<Worked> {
+/** Runs one piece of work, and ends the engine with it when it's stopped, because nothing else can interrupt it. */
+async function watched<T>(
+  work: Work,
+  longest: number,
+  run: (db: AsyncDuckDB) => Promise<T>,
+): Promise<T> {
   engine ??= startEngine();
   engine.catch(() => (engine = undefined));
   const { db, reads, end } = await engine;
@@ -157,18 +183,83 @@ export async function workOut(work: Work): Promise<Worked> {
     };
     leave = () => stop(work.signal.reason);
     work.signal.addEventListener('abort', leave, { once: true });
-    clock = setTimeout(() => stop(new Stopped('time')), mostTime);
+    clock = setTimeout(() => stop(new Stopped('time')), longest);
     reads.onmessage = ({ data }) => {
       read += Number(data) || 0;
       work.onRead(read);
       if (read > work.most) stop(new Stopped('size'));
     };
   });
+  /* Work that ends first leaves this promise with no one to hear it. */
+  stopped.catch(() => {});
   try {
-    return await Promise.race([answerFrom(db, work), stopped]);
+    return await Promise.race([run(db), stopped]);
   } finally {
     clearTimeout(clock);
     reads.onmessage = null;
     work.signal.removeEventListener('abort', leave);
+  }
+}
+
+/** One question at a time. */
+export const workOut = (work: Work): Promise<Worked> =>
+  watched(work, mostTime, (db) => answerFrom(db, work));
+
+/** `why` is set when there are more rows than these: too many for one sheet, or stopped on the way. */
+export type Sheet = { file: Blob; rows: number; why?: 'rows' | 'size' | 'time' };
+export const mostSheetTime = 600_000;
+/** More text than this is too much to keep in a browser. */
+const mostText = 500_000_000;
+
+/** Writes every row of an answer as CSV, a few thousand at a time, so none of it waits in the engine's memory. */
+export async function makeSheet(work: Work & { onRows: (rows: number) => void }): Promise<Sheet> {
+  const parts: Blob[] = [];
+  let lines: string[] = [];
+  let waiting = 0;
+  let written = 0;
+  let rows = 0;
+  const add = (line: string) => {
+    lines.push(line, '\r\n');
+    waiting += line.length;
+    if (waiting < 4_000_000) return;
+    parts.push(new Blob(lines));
+    written += waiting;
+    lines = [];
+    waiting = 0;
+  };
+  const sheet = (why?: Sheet['why']): Sheet => ({
+    file: new Blob([...parts, ...lines], { type: 'text/csv;charset=utf-8' }),
+    rows,
+    ...(why ? { why } : {}),
+  });
+  /* The engine is ended in the middle of a row's work, so what arrives after that isn't written. */
+  let over = false;
+  try {
+    return await watched(work, mostSheetTime, (db) =>
+      withTables(db, work, async (connection, columns) => {
+        const sql = sheetSql(work.sql, columns, work.limit);
+        /* Rows can only be sent as they're read without a prepared statement. Preparing it first still refuses a second one. */
+        await (await connection.prepare(sql)).close();
+        lines = [sheetMark];
+        add(csvLine(columns.map(sheetName)));
+        for await (const batch of await connection.send(sql, true)) {
+          if (over) break;
+          const values = columns.map(({ type }, at) => ({ type, from: batch.getChildAt(at) }));
+          for (let at = 0; at < batch.numRows; at += 1) {
+            if (rows === work.limit) return sheet('rows');
+            add(csvLine(values.map(({ type, from }) => sheetValue(from?.get(at), type))));
+            rows += 1;
+          }
+          work.onRows(rows);
+          if (written + waiting > mostText) return sheet('size');
+        }
+        return sheet();
+      }),
+    );
+  } catch (error) {
+    if (error instanceof Stopped && rows) return sheet(error.why);
+    throw error;
+  } finally {
+    over = true;
   }
 }

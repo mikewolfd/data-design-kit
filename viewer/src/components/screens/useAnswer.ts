@@ -4,6 +4,7 @@ import { request, RequestError } from '../../lib/client';
 import { columnWords } from '../../lib/screens/names';
 import type { Row, RowColumn } from '../../lib/screens/rows';
 import type { OpenTable } from '../../lib/engine/sql';
+import type { SheetSource } from './SheetDownload';
 
 export type Asking =
   | { url: '/api/query'; body: QueryRequest }
@@ -19,7 +20,15 @@ export type Answered =
   | { state: 'looking'; read?: number }
   /** Stopped before it had an answer, because it read too much or took too long. */
   | { state: 'stopped'; why: 'size' | 'time'; more: boolean }
-  | { state: 'found'; rows: Row[]; columns: RowColumn[]; more: boolean | undefined; total?: number }
+  | {
+      state: 'found';
+      rows: Row[];
+      columns: RowColumn[];
+      more: boolean | undefined;
+      total?: number;
+      /** How to get every row, and what kind each column is, for an answer worked out here. */
+      sheet?: { source: SheetSource; types: Record<string, string> };
+    }
   /** `known` is false when the question may still have an answer that never arrived. */
   | { state: 'failed'; known: boolean; says: string };
 
@@ -57,7 +66,7 @@ export function useAnswer() {
         request<{ tables: OpenTable[] }>('/api/files', signal, asking.body),
         asking.sql(),
       ]);
-      const { rows, columns, more } = await workOut({
+      const { rows, columns, types, more } = await workOut({
         tables,
         sql,
         limit: asking.body.limit ?? 100,
@@ -74,6 +83,10 @@ export function useAnswer() {
         columns: columns.map((name) => ({ name, label: columnWords(name), type: '' })),
         more,
         ...(more ? {} : { total: rows.length }),
+        sheet: {
+          source: { body: asking.body, sql: asking.sql },
+          types: Object.fromEntries(columns.map((name, at) => [name, types[at]!])),
+        },
       });
     } catch (error) {
       if (signal.aborted) return;

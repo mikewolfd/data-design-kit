@@ -9,7 +9,14 @@ import { publisherMetadata } from '../../features/publisher-metadata';
 import { datasetLayer } from '../../lib/dataset-layer';
 import { madeBy } from '../../../style-guide/src/data/made';
 import { search } from '../../../style-guide/src/data/search';
+import { rowPages } from '../../lib/screens/assistant';
+import { datasetView } from '../../lib/screens/dataset-view';
+import { rowHref, whereOf } from '../../lib/screens/follow';
+import { screenHref } from '../../lib/screens/links';
 import { plainTitle } from '../../lib/screens/names';
+import { factsText } from '../../lib/screens/facts';
+import type { Row } from '../../lib/screens/rows';
+import { answerPages } from '../../server/answer-page';
 import { buildCatalogProductIndex, isWithheldDataset } from '../../lib/dataset-products';
 import { buildCatalogSeriesIndex } from '../../lib/dataset-series';
 import { createNoEvalJsonSchemaValidator } from '../../lib/json-schema';
@@ -71,7 +78,7 @@ export const MCP_TOOLS = [
   {
     name: 'catalog_read',
     description:
-      'Read or compound-key point-lookup rows from a disclosed dataset (by dataset alias or datasetId; auto-resolves active version & Parquet representation when omitted) with column projection, typed filters, deterministic sort, and bound continuation cursor. Outcome "incomplete" with rows means the read stopped before every file was checked: more rows may match.',
+      'Read or compound-key point-lookup rows from a disclosed dataset (by dataset alias or datasetId; auto-resolves active version & Parquet representation when omitted) with column projection, typed filters, deterministic sort, and bound continuation cursor. Outcome "incomplete" with rows means the read stopped before every file was checked: more rows may match. rowPages gives, for the first 20 rows in order, the page that shows that row to a person: link to it when you tell someone about the row.',
     inputSchema: {
       type: 'object' as const,
       required: ['catalogId'],
@@ -97,7 +104,7 @@ export const MCP_TOOLS = [
   {
     name: 'catalog_query',
     description:
-      'Execute a pinned prepared catalog recipe (by recipeId or short name, auto-resolving input bindings when omitted) or bounded read-only SELECT/WITH SQL query over bound dataset aliases or versions.',
+      'Execute a pinned prepared catalog recipe (by recipeId or short name, auto-resolving input bindings when omitted) or bounded read-only SELECT/WITH SQL query over bound dataset aliases or versions. After SQL, pagesForPeople leads to where a person can run and check it.',
     inputSchema: {
       type: 'object' as const,
       required: ['catalogId'],
@@ -758,7 +765,7 @@ export const MCP_SEARCH_TOOLS = [
   {
     name: 'catalog_search',
     description:
-      'Execute BM25 / exact-phrase / identifier / hybrid / cross-catalog RRF full-text search via SereneDB (spicyengine), returning ranked snippets and disclosed compound-key record locators. Make one request per question. Pass the named collection IDs together when the question specifies sources. Leave collections unset for broad or ambiguous questions. Return separate lists only when requested. The first page defaults to five hits.',
+      'Execute BM25 / exact-phrase / identifier / hybrid / cross-catalog RRF full-text search via SereneDB (spicyengine), returning ranked snippets and disclosed compound-key record locators. pageForPeople on a hit shows that row to a person: link to it in your answer. Make one request per question. Pass the named collection IDs together when the question specifies sources. Leave collections unset for broad or ambiguous questions. Return separate lists only when requested. The first page defaults to five hits.',
     inputSchema: {
       type: 'object' as const,
       properties: {
@@ -849,6 +856,53 @@ function activeToolsForDeps(deps: Pick<McpDeps, 'searchEngine'>) {
     : MCP_TOOLS;
 }
 
+/** Rows past this many get no address, so that addresses never outweigh the rows. */
+const rowPagesGiven = 20;
+const plainJson = (value: unknown) =>
+  (value && typeof (value as { toJSON?: unknown }).toJSON === 'function'
+    ? (value as { toJSON: () => unknown }).toJSON()
+    : value) as Record<string, unknown>;
+
+/** Adds the page that shows each row to a person, so an assistant links to it and not to the table's first page. */
+function withRowPages(
+  result: unknown,
+  snapshot: CatalogSnapshot | undefined,
+  req: { datasetId: string },
+  args: Record<string, unknown>,
+  origin: string | undefined,
+): unknown {
+  const read = plainJson(result);
+  const dataset = snapshot && findDatasetByAliasOrId(snapshot, req.datasetId);
+  if (!origin || !dataset || !Array.isArray(read?.rows) || !read.rows.length) return result;
+  const view = datasetView(
+    snapshot,
+    dataset,
+    {
+      catalog: snapshot.id,
+      dataset: dataset.alias,
+      ...(typeof args.versionId === 'string' ? { version: args.versionId } : {}),
+      ...(typeof args.representationId === 'string' ? { resource: args.representationId } : {}),
+    },
+    origin,
+  );
+  const pages = rowPages(origin, view, (read.rows as Row[]).slice(0, rowPagesGiven));
+  return pages.some(Boolean) ? { ...read, rowPages: pages } : result;
+}
+
+/** Adds to each search hit the page that shows its row to a person. */
+function withHitPages(result: unknown, origin: string | undefined): unknown {
+  const found = plainJson(result);
+  if (!origin || !Array.isArray(found?.results)) return result;
+  const results = (found.results as { locator?: { catalogId?: string; dataset?: string; primaryKey?: Row } }[]).map((hit) => {
+    const { catalogId, dataset, primaryKey } = hit?.locator ?? {};
+    const where = primaryKey && whereOf(primaryKey, Object.keys(primaryKey));
+    return catalogId && dataset && where
+      ? { ...hit, pageForPeople: `${origin}${rowHref({ catalog: catalogId, dataset }, where)}` }
+      : hit;
+  });
+  return { ...found, results };
+}
+
 export function createCatalogMcpServer(deps: McpDeps): Server {
   const server = new Server(
     { name: 'ddk-catalog-mcp', version: '0.1.0' },
@@ -859,6 +913,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
   );
 
   const activeTools = activeToolsForDeps(deps);
+  const origin = deps.requestUrl ? new URL(deps.requestUrl).origin : undefined;
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: activeTools.map((tool) => ({ ...tool })),
@@ -992,6 +1047,9 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               ...(products.length > 0 ? { products } : {}),
               ...(series ? { series } : {}),
               ...(description ? { description } : {}),
+              /* The same facts, in the same words, as the pages and /api/ai. A blank one says so. */
+              ...(singleDataset ? { tableFacts: factsText(datasetView(snapshot, d, { catalog: snapshot.id, dataset: d.alias }, 'https://ddk.invalid').facts) } : {}),
+              ...(singleDataset && origin ? { pageForPeople: `${origin}${screenHref('dataset', { catalog: snapshot.id, dataset: d.alias })}` } : {}),
               ...(singleDataset && intro.usage ? { usage: intro.usage } : {}),
               ...(limitations ? { limitations } : {}),
               ...(singleDataset && intro.rowMeaning ? { rowMeaning: intro.rowMeaning } : {}),
@@ -1074,11 +1132,18 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         }
       } else if (toolName === 'catalog_read') {
         const readReq = await resolveReadArguments(args, deps);
-        toolOutput = await deps.access.read(readReq);
+        const read = await deps.access.read(readReq);
+        const { snapshot } = origin ? await resolveCatalogSnapshot(deps, readReq.catalogId) : {};
+        toolOutput = withRowPages(read, snapshot, readReq, args, origin);
       } else if (toolName === 'catalog_query') {
         const resolved = await resolveQueryArguments(args, deps);
         if (resolved.mode === 'sql') {
-          toolOutput = await deps.access.sql(resolved.req);
+          const answer = await deps.access.sql(resolved.req);
+          const { snapshot } = origin ? await resolveCatalogSnapshot(deps, resolved.req.catalogId) : {};
+          toolOutput =
+            origin && snapshot
+              ? { ...plainJson(answer), pagesForPeople: answerPages(origin, snapshot, resolved.req.sql, resolved.req.bindings).pages }
+              : answer;
         } else {
           toolOutput = await deps.access.query(resolved.req);
         }
@@ -1353,6 +1418,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         throw rpcError(ErrorCode.MethodNotFound, `Unknown MCP tool: ${String(toolName)}`);
       }
 
+      if (toolName === 'catalog_search') toolOutput = withHitPages(toolOutput, origin);
       const structured =
         toolOutput && typeof (toolOutput as any).toJSON === 'function'
           ? ((toolOutput as any).toJSON() as Record<string, unknown>)

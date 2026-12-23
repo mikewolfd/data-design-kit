@@ -68,11 +68,12 @@ export function SideScroll({ label, children }: { label: string; children: React
             {seen.of}
           </p>
           <span>
+            {/* An arrow with nowhere left to go is only marked so. Disabling it would drop the keyboard. */}
             <button
               type="button"
               className="step"
               aria-label="Earlier columns"
-              disabled={seen.from <= 2}
+              aria-disabled={seen.from <= 2}
               onClick={() => step(-1)}
             >
               <Arrow to="left" />
@@ -81,7 +82,7 @@ export function SideScroll({ label, children }: { label: string; children: React
               type="button"
               className="step"
               aria-label="Later columns"
-              disabled={seen.to >= seen.of}
+              aria-disabled={seen.to >= seen.of}
               onClick={() => step(1)}
             >
               <Arrow to="right" />

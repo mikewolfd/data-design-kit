@@ -23,6 +23,7 @@ import { firstSentence } from '../../src/lib/screens/names';
 import { csvOf, type Row } from '../../src/lib/screens/rows';
 import { waysToUse } from '../../src/lib/screens/use';
 import type { CatalogSnapshot } from '../../src/domain/types';
+import { firstPart, sheetFile, sheetOf, wholeWords } from '../../src/lib/screens/sheet';
 
 const row = (value: Record<string, unknown>) => value as Row;
 const blank = (name: string, type: Blank['type'] = 'string'): Blank => ({
@@ -191,6 +192,45 @@ test('a downloaded answer keeps exact values and awkward text', () => {
   );
 });
 
+test('a download is named after its table and filter, and says when rows are missing', () => {
+  assert.equal(sheetFile('member-votes'), 'member-votes.csv');
+  assert.equal(
+    sheetFile('member-votes', { filter: ['State is Ohio', 'Vote is Yes'] }),
+    'member-votes_state-is-ohio-vote-is-yes.csv',
+  );
+  assert.equal(
+    sheetFile('How many rows?', { filter: ['Québec'], part: firstPart(1000) }),
+    'how-many-rows_québec_first-1000-rows.csv',
+  );
+  /* However long the rest is, the name still says that rows are missing. */
+  const long = sheetFile('a'.repeat(300), { filter: ['b'.repeat(300)], part: firstPart(100) });
+  assert.ok(long.length < 200 && long.endsWith('_first-100-rows.csv'));
+  assert.deepEqual(wholeWords('10,599,639 rows'), {
+    says: 'the first 1,000,000 rows',
+    first: true,
+  });
+  assert.deepEqual(wholeWords('10,599 rows'), { says: 'all 10,599 rows' });
+  assert.deepEqual(wholeWords(undefined), { says: 'every row' });
+});
+
+test('rows saved from the page have dates a spreadsheet can read', async () => {
+  const columns = ['day', 'at', 'list'].map((name) => ({ name, label: name, type: '' }));
+  const at = '2025-01-02T03:04:05Z';
+  const rows = [row({ day: { type: 'date', days: { $number: '14792' } }, at, list: [] })];
+  /* Reading a blob as text drops the mark that lets Excel read accents, so the bytes are checked. */
+  const bytes = new Uint8Array(await sheetOf(rows, columns).arrayBuffer());
+  assert.deepEqual([...bytes.slice(0, 3)], [0xef, 0xbb, 0xbf]);
+  /* Text the publisher wrote stays as it is. A time the engine wrote is made plain. */
+  assert.equal(
+    await sheetOf(rows, columns).text(),
+    'day,at,list\r\n2010-07-02,2025-01-02T03:04:05Z,[]\r\n',
+  );
+  assert.equal(
+    await sheetOf(rows, columns, { at: 'TIMESTAMP WITH TIME ZONE' }).text(),
+    'day,at (UTC),list\r\n2010-07-02,2025-01-02 03:04:05,[]\r\n',
+  );
+});
+
 test('the text people copy carries the publisher’s cautions, and code only comes with a file', () => {
   const view = {
     title: 'Votes',
@@ -198,14 +238,30 @@ test('the text people copy carries the publisher’s cautions, and code only com
     row: 'One vote.',
     columns: [{ name: 'yea', label: 'Yea', type: 'integer', says: 'Votes for.' }],
     before: [{ says: 'Speaker elections have no count.' }],
-    covers: ['Sampled, and still growing.'],
+    facts: {
+      source: {
+        name: 'Where it came from',
+        stated: false,
+        short: 'Original source not named',
+        lines: [],
+      },
+      updated: { name: 'Last updated', stated: false, short: 'Last update not stated', lines: [] },
+      covers: {
+        name: 'What it covers',
+        stated: true,
+        lines: [{ title: 'Sampled, and still growing.' }],
+      },
+      leavesOut: { name: 'What it leaves out', stated: true, lines: [{ title: 'Voice votes' }] },
+      terms: { name: 'Terms of use', stated: false, lines: [] },
+      note: [],
+      makers: [],
+    },
     made: { origin: 'publisher' },
-    leavesOut: ['Voice votes'],
     noRows: 'The rows are not shared.',
     place: { catalog: 'senate', dataset: 'votes' },
     downloads: [{ url: 'https://x.test/v.parquet', says: 'Parquet file, 2 MB' }],
     citation: 'Senate office. Votes.',
-    citationIsOurs: true,
+    citationNote: 'Ours.',
   } as unknown as DatasetView;
   const ways = waysToUse(view, 'https://site.test/dataset');
   assert.deepEqual(

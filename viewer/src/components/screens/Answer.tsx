@@ -3,7 +3,6 @@ import { mostWords } from '../../lib/screens/ask';
 import { apart, count } from '../../lib/screens/names';
 import {
   cell,
-  csvOf,
   drawnNumber,
   firstColumns,
   nameColumn,
@@ -12,8 +11,10 @@ import {
   type RowColumn,
 } from '../../lib/screens/rows';
 import { SideScroll } from '../../../style-guide/src/components/SideScroll';
+import { firstPart, saveFile, sheetFile, sheetOf } from '../../lib/screens/sheet';
 import { Values } from './OpenRow';
 import { RowsTable } from './RowsTable';
+import { SheetDownload, type SheetSource } from './SheetDownload';
 
 type Props = {
   rows: Row[];
@@ -28,7 +29,10 @@ type Props = {
   /** Rows sorted by one column are told by where that column starts. */
   end?: { column: string; way: string } | undefined;
   none: string;
+  /** The question, and what was filled in, for the name of a download. */
   file: string;
+  filter: string[];
+  sheet?: { source: SheetSource; types: Record<string, string> } | undefined;
 };
 const page = 20;
 const room = 8;
@@ -44,6 +48,8 @@ export function Answer({
   end,
   none,
   file,
+  filter,
+  sheet,
 }: Props) {
   const [shown, setShown] = useState(page);
   const [all, setAll] = useState(false);
@@ -73,15 +79,11 @@ export function Answer({
   const top = bars ? Math.max(1, ...rows.map((row) => drawnNumber(cell(row, bars)) ?? 0)) : 1;
   const names = nameColumn(rows, columns);
   const opened = open === undefined ? undefined : rows[open];
-  const save = () => {
-    const link = document.createElement('a');
-    link.href = URL.createObjectURL(
-      new Blob([csvOf(rows, columns)], { type: 'text/csv;charset=utf-8' }),
+  const save = () =>
+    saveFile(
+      sheetFile(file, { filter, ...(more === false ? {} : { part: firstPart(rows.length) }) }),
+      sheetOf(rows, columns, sheet?.types),
     );
-    link.download = `${file}.csv`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-  };
   const leading = columns[0];
   return (
     <>
@@ -172,9 +174,17 @@ export function Answer({
           </button>
         )}
         <button type="button" className="link strong" onClick={save}>
-          Download {rows.length === 1 ? 'this row' : `these ${rows.length} rows`}
+          Download {rows.length === 1 ? 'this row' : `these ${rows.length} rows`} (CSV)
         </button>
       </div>
+      {more && sheet && (
+        <SheetDownload
+          source={sheet.source}
+          says="every row of this answer"
+          name={file}
+          filter={filter}
+        />
+      )}
     </>
   );
 }

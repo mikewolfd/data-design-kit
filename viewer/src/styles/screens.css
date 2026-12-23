@@ -157,6 +157,20 @@ h1.name {
   gap: 4px 32px;
   align-items: center;
 }
+/* A download that has something to say takes the whole line. */
+.sheet {
+  margin-top: 12px;
+}
+.sheet:focus {
+  outline: none;
+}
+.sheet > * + * {
+  margin-top: 12px;
+}
+.use-list .sheet {
+  margin-top: 0;
+  max-width: 34rem;
+}
 .use-list .citation,
 .use-list .cite {
   grid-column: 1/-1;
@@ -428,4 +442,28 @@ h4.lesser {
   .table.rows td.brief {
     white-space: nowrap;
   }
+}
+
+/* The facts every table is judged by. */
+.table-facts {
+  gap: 14px 32px;
+}
+.table-facts dd > p + p {
+  margin-top: 4px;
+}
+@media (max-width: 820px) {
+  .table-facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .table-facts dd {
+    margin-bottom: 14px;
+  }
+}
+
+/* A question in the reader's own words */
+.ask-form label {
+  display: block;
+  margin-bottom: 8px;
+  font-weight: 600;
 }

@@ -61,6 +61,28 @@ ddk mcp out/catalog --audience public
 ddk publish-external descriptor.json --output out/catalog --destination destination.json --dry-run
 ```
 
+### Review what readers will see
+
+Publishing also reviews the catalog and warns about what could mislead a reader. The command puts the warnings in the `catalog.review` check of its report. Python callers find them in `review` on the publication plan and in the `ddk.review` log, which goes to standard error unless they set it up. They never change the decision, the exit code or the published files. `ddk review` runs the same review on compiled catalogs, except for the comparison with the data, and compares titles across the ones you name:
+
+```text
+ddk review spicy=out/spicy-gov regs=out/spicy-regs
+```
+
+| Code (`CATALOG-REVIEW-…`) | What it found |
+| --- | --- |
+| `COLUMN-UNREADABLE` | A listed column that SQL on the site can't read, because it holds groups of values |
+| `COLUMN-UNTYPED` | A listed column with no type that DDK knows, which SQL on the site may leave out |
+| `NOTES-CONFLICT` | Two notes on one table give different start or "current through" values |
+| `NOTES-OUTDATED` | A note says "current through" one value, and a release column holds another on every row. This reads Parquet footers, never rows, and needs the schema check to be on |
+| `TITLE-SHARED` | Several tables with one title |
+| `TITLE-JARGON`, `TITLE-MISSING` | A title that describes storage or is over 70 characters, or no title |
+| `COUNT-UNEXPLAINED` | A count column whose note only repeats its name |
+| `COUNT-REPLACED` | A count column or saved question that covers a table with replaced rows, such as those marked by `superseded_by`, without saying whether they are counted |
+| `INCOMPLETE` | The review itself failed, so nothing was checked |
+
+A federation refresh logs `TITLE-SHARED` for the whole federation. The review recognizes patterns in names and notes, so no warning is not proof that a catalog is clear.
+
 Give `--expected-prior-release-id` when publishing, so a concurrent release is refused instead of overwritten. The [federation guide](federation.md) covers `ddk federation` and `ddk indexed-read`.
 
 ## Connect DocSpec

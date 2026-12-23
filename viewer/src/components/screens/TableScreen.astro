@@ -3,6 +3,7 @@ import Screen from '../../layouts/Screen.astro';
 import { datasetPrompt } from '../../lib/screens/assistant';
 import { openWith } from '../../../style-guide/src/data/opening';
 import { screenHref } from '../../lib/screens/links';
+import { rowsTitle } from '../../lib/screens/titles';
 import { wholeFile } from '../../lib/screens/use';
 import type { DatasetPage } from '../../server/page';
 import DatasetBar from './DatasetBar.astro';
@@ -11,21 +12,22 @@ import Notices from './Notices.astro';
 import { TableExplorer } from './TableExplorer';
 interface Props { page: DatasetPage }
 const { page } = Astro.props;
-const { view, snapshot } = page;
+const { view } = page;
 const known = view.columns.map(({ name, label, type }) => ({ name, label, type }));
 const back = screenHref('dataset', view.place);
 /* Without rows only the catalog can say which columns are dates and amounts. */
 const plainType = (type: string) => /date|time/i.test(type) ? 'date' : /int|num|dec|double|float|real/i.test(type) ? 'number' : /char|text|string/i.test(type) ? 'string' : 'other';
 const start = openWith(known.map(({ name, type }) => ({ name, type: plainType(type) })), [], 12);
 ---
-<Screen prompt={datasetPrompt(view, Astro.url.origin)} title={`Rows of ${view.title}`} says={`Browse, filter and download rows of ${view.title}.`}>
+<Screen prompt={datasetPrompt(view, Astro.url.origin)} title={rowsTitle(view.title)} says={`Browse, filter and download rows of ${view.title}.`}>
   <DatasetBar page={page} here="Rows" />
   <Notices view={view} screen="table" />
   <div class="wrap last" style="padding-top:clamp(20px,3vw,44px)">
     <h1 class="long" style="margin:4px 0">{view.read ? 'Browse the rows' : known.length ? `Choose from ${known.length} columns` : 'No rows to browse'}</h1>
+    <p class="quiet read" style="margin-bottom:12px">{view.facts.source.short}. {view.facts.updated.short}. <a href={`${back}#covers`}>What it covers and leaves out</a></p>
     {view.read && view.example && <p class="quiet" style="margin-bottom:20px">{view.example}</p>}
     {view.read
-      ? <TableExplorer client:load read={view.read} known={known} title={view.title} catalogTitle={snapshot.title} file={wholeFile(view)} {...(view.rows ? { total: view.rows } : {})} structured={view.structured} follows={view.follows} example={Boolean(view.example)} keys={view.keys} place={{ ...view.place, dataset: view.place.dataset! }} />
+      ? <TableExplorer client:load read={view.read} known={known} title={view.title} file={wholeFile(view)} {...(view.rows ? { total: view.rows } : {})} opens={view.opens} structured={view.structured} sortable={view.sortable} follows={view.follows} example={Boolean(view.example)} keys={view.keys} place={{ ...view.place, dataset: view.place.dataset! }} />
       : known.length
         ? <div style="margin-top:28px"><EmptyTable client:load columns={known} start={start} why={view.noRows} /></div>
         : <><p class="lead" style="margin:16px 0 24px">{view.noRows} It does not list the columns either.</p><p><a class="main" href={back}>See what is known about it</a></p></>}

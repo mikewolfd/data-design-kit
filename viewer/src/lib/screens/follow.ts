@@ -66,6 +66,20 @@ export function trailHref(trail: Stop[]): string {
   return rest.length ? `${base}&${then}` : base;
 }
 
+/** The page that opens one row of a table and shows every value in it. */
+export const rowHref = (place: Place, where: Row): string =>
+  screenHref('table', place, { row: exactStringify(where, 0) });
+
+const parsed = (text: string): unknown => {
+  try {
+    return parseRequest(text);
+  } catch {
+    return undefined;
+  }
+};
+/** The values that name the row in a table's address. A row can also be asked for by its position. */
+export const rowAsked = (text: string | null): Row | undefined => rowIn(parsed(text ?? ''));
+
 function rowIn(value: unknown): Row | undefined {
   if (!isObject(value)) return undefined;
   const entries = exactObjectEntries(value);
@@ -76,13 +90,6 @@ function rowIn(value: unknown): Row | undefined {
 
 /** What an address asks for. A trail with one unreadable stop ends just before it. */
 export function trailIn(query: URLSearchParams): Stop[] {
-  const parsed = (text: string): unknown => {
-    try {
-      return parseRequest(text);
-    } catch {
-      return undefined;
-    }
-  };
   const stopAt = (named: unknown[], where: unknown): Stop | undefined => {
     const row = rowIn(where);
     const [catalog, dataset] = named;

@@ -13,6 +13,7 @@ from ddk.catalog_access import CatalogError
 from ddk.cli import main
 from ddk.federation import _graph, _release, build_federation, is_federation_asset_key
 import ddk.federation_refresh as federation_refresh
+from ddk import catalog_review
 from ddk.federation_refresh import (
     load_published_profile,
     refresh_federation as _refresh_federation,
@@ -336,6 +337,19 @@ def test_refresh_resolves_actual_pins_runs_both_directions_then_skips_unchanged(
         return fetch(url)
     again = refresh_federation(profile, tmp_path / "again", fetch=no_data, storage=store)
     assert again["status"] == "unchanged" and again["records"] is None
+
+
+def test_refresh_finishes_when_the_title_check_fails(federation, tmp_path, monkeypatch, caplog):
+    profile, store, fetch = _published(federation)
+    profile["title"] = "Updated title"
+
+    def broken(titles):
+        raise RuntimeError("broken title check")
+    monkeypatch.setattr(catalog_review, "shared_titles", broken)
+    published = refresh_federation(profile, tmp_path / "new", fetch=fetch, storage=store)
+    assert published["status"] == "published"
+    assert json.loads(fetch(URL))["release_id"] == published["release"]
+    assert "broken title check" in caplog.text
 
 
 def test_refresh_keeps_predecessor_if_member_moves_during_immutable_readback(federation, tmp_path):
