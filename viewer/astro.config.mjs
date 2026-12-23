@@ -1,4 +1,6 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { gzipSync } from 'node:zlib';
+import { createRequire } from 'node:module';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,6 +37,31 @@ const cloudflareNoEvalMcpValidatorPlugin = {
       return mcpValidatorWorkerdPath;
     }
     return null;
+  },
+};
+
+/* Cloudflare takes no asset over 25 MiB and the engine is 34 MB, so it ships packed and the browser opens it. */
+const engineModule = 'virtual:duckdb-engine';
+const packedEngine = () =>
+  gzipSync(readFileSync(createRequire(import.meta.url).resolve('@duckdb/duckdb-wasm/dist/duckdb-base.wasm')));
+let serving = false;
+const duckdbEngine = {
+  name: 'ddk-duckdb-engine',
+  config: (_, { command }) => void (serving = command === 'serve'),
+  resolveId: (source) => (source === engineModule ? `\0${engineModule}` : null),
+  load(id, options) {
+    if (id !== `\0${engineModule}`) return null;
+    /* The server only ever names the page that uses it. */
+    if (options?.ssr) return 'export default "";';
+    if (serving) return 'export default "/@duckdb-engine";';
+    const file = this.emitFile({ type: 'asset', name: 'duckdb-engine.bin', source: packedEngine() });
+    return `export default import.meta.ROLLUP_FILE_URL_${file};`;
+  },
+  configureServer(server) {
+    server.middlewares.use('/@duckdb-engine', (_, response) => {
+      response.setHeader('Content-Type', 'application/octet-stream');
+      response.end(packedEngine());
+    });
   },
 };
 
@@ -98,9 +125,9 @@ export default defineConfig({
         prerenderEnvironment: 'node',
       }),
   vite: isNodeTarget
-    ? {}
+    ? { plugins: [duckdbEngine] }
     : {
-        plugins: [cloudflareNoEvalMcpValidatorPlugin],
+        plugins: [duckdbEngine, cloudflareNoEvalMcpValidatorPlugin],
         resolve: {
           alias: [
             { find: 'hysnappy', replacement: hysnappyWorkerdPath },

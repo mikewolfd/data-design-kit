@@ -1152,6 +1152,72 @@ test('a value in a link that can’t fit is named, not called missing', async ({
   await expect(answer).not.toContainText('Fill in what is missing');
 });
 
+/** The example catalog's rows are inside it, so the page is told that they're in files a browser can open. */
+const allowHere = async (page: Page, engine: string) => {
+  await page.route('**/ask?**', async (route) => {
+    const response = await route.fetch();
+    const path = '&quot;path&quot;:[0,&quot;recipes/observations-minimum.sql&quot;]';
+    const body = (await response.text())
+      .replace('&quot;inBrowser&quot;:[0,false]', '&quot;inBrowser&quot;:[0,true]')
+      .replace(path, `${path},&quot;here&quot;:[0,true]`);
+    await route.fulfill({ response, body });
+  });
+  await page.route('**/api/files', (route) =>
+    route.fulfill({
+      json: { tables: [{ name: 'records', urls: ['https://a.example/a.parquet'] }] },
+    }),
+  );
+  /* The real engine fetches a part of itself from its maker's site, which a test shouldn't depend on. */
+  await page.route('**/_astro/engine.*.js', (route) =>
+    route.fulfill({
+      contentType: 'text/javascript',
+      body: `export class Stopped extends Error { constructor(why) { super(why); this.why = why; } }
+        export async function workOut(work) { ${engine} }`,
+    }),
+  );
+};
+
+test('a question the server can’t run waits for the reader, then runs in their browser', async ({
+  page,
+}) => {
+  const sent: string[] = [];
+  page.on('request', (request) => sent.push(new URL(request.url()).pathname));
+  await allowHere(page, 'return { rows: [{ id: work.sql }], columns: ["id"], more: false };');
+  await page.goto(`/ask?${observations}&with.minimum_concentration=0.5`);
+  const answer = page.getByRole('region', { name: 'Answer', exact: true });
+  await expect(answer).toContainText('Your browser can work this out');
+  await expect(answer).toContainText('The first answer downloads about 13 MB');
+  expect(sent.filter((path) => /engine|api\/files/.test(path))).toEqual([]);
+  await page.getByRole('button', { name: 'Show the answer' }).click();
+  /* The reader's number is in the SQL that ran. */
+  await expect(answer).toContainText('0.5');
+  await expect(answer).toContainText('1 row');
+  await expect(page.getByText('In your browser, from the publisher’s files')).toBeVisible();
+  expect(sent).not.toContain('/api/query');
+  expect(sent).not.toContain('/api/sql');
+  /* Their own SQL runs in the same place. */
+  await page.getByRole('button', { name: 'Change the SQL' }).click();
+  await page.getByRole('textbox', { name: 'Your SQL' }).fill('SELECT 42 AS mine');
+  await page.getByRole('button', { name: 'Run it' }).click();
+  await expect(answer).toContainText('SELECT 42 AS mine');
+  expect(sent).not.toContain('/api/sql');
+  const { violations } = await new AxeBuilder({ page }).withTags(rules).analyze();
+  expect(violations.map((item) => item.id)).toEqual([]);
+});
+
+test('a question that reads a lot asks before it goes on, and says when to give up', async ({
+  page,
+}) => {
+  await allowHere(page, 'work.onRead(48e6); throw new Stopped("size");');
+  await page.goto(`/ask?${observations}&with.minimum_concentration=0.5`);
+  const answer = page.getByRole('region', { name: 'Answer', exact: true });
+  await page.getByRole('button', { name: 'Show the answer' }).click();
+  await expect(answer).toContainText('This needs more than 50 MB of the publisher’s files');
+  await answer.getByRole('button', { name: 'Go on' }).click();
+  await expect(answer).toContainText('more than 300 MB, which is too much for a browser');
+  await expect(answer.getByRole('button', { name: 'Go on' })).toHaveCount(0);
+});
+
 test('one dataset’s connections open on things it carries itself', async ({ page }) => {
   await page.goto(`/connections?${observations}`);
   await expect(page.getByRole('heading', { name: 'What ties the data together' })).toHaveCount(0);

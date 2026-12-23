@@ -732,6 +732,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         read: true,
         structuredRead: true,
         query: false,
+        inBrowser: true,
         search: searchEnabled,
         rowAction: true,
         rowActionKinds: ['inspect_row', 'follow_relationship'],

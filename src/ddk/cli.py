@@ -337,11 +337,24 @@ def _execute(args):
     return report
 
 
+_BROWSER_ACCESS = {
+    "other-sites-refused": "other sites' pages can't read this file. "
+                           "Set your server to send Access-Control-Allow-Origin: * for GET and HEAD requests",
+    "parts-refused": "your server doesn't let browsers read part of this file. "
+                     "Set it to answer range requests with status 206, for both GET and HEAD",
+    "unknown": "couldn't tell whether other sites' pages can read this file. Try again later",
+}
+
+
 def _render_human(report, severities):
     print("DDK " + report["decision"])
     if draft := report.get("metadata", {}).get("describe"):
         for name, columns in draft["tables"].items():
             print(f"  {name}: {columns} columns")
+        for name, access in draft["browserAccess"].items():
+            if access != "allowed":
+                print(f"  {name}: {_BROWSER_ACCESS[access]}. Until that works, people can open its rows, "
+                      "but can't run questions on it in their browser")
         print(f"  Wrote {draft['output']}. Replace each text that starts with FILL IN:")
         for item in draft["fillIn"]:
             print(f"  {item['pointer'].rsplit('/', 1)[-1]}: {item['text']}")
@@ -414,7 +427,7 @@ def _run_mcp_cli(args) -> int:
 
 def _describe(args):
     from .catalog_access import CatalogError
-    from .external_draft import draft_descriptor, unfinished
+    from .external_draft import browser_access, draft_descriptor, unfinished
 
     output = Path(args.output)
     if output.exists():
@@ -422,6 +435,8 @@ def _describe(args):
     builder = ReportBuilder("urn:ddk:command:describe", required_groups=("catalog.publication",))
     try:
         draft = draft_descriptor(args.url, allow_insecure_http=args.allow_insecure_http)
+        browsers = {table["table_name"]: browser_access(table["url"], allow_insecure_http=args.allow_insecure_http)
+                    for table in draft["tables"]}
     except CatalogError as exc:
         builder.add("DDK-PUBLICATION-001", "catalog.publication", "describe", "failed",
                     diagnostics=[diagnostic(exc.code, str(exc))])
@@ -431,6 +446,7 @@ def _describe(args):
     builder.metadata["describe"] = {
         "output": str(output),
         "tables": {table["table_name"]: len(table["contract"]["schema"][0]["properties"]) for table in draft["tables"]},
+        "browserAccess": browsers,
         "fillIn": [{"pointer": pointer, "text": text} for pointer, text in unfinished(draft)],
     }
     return builder.build()
