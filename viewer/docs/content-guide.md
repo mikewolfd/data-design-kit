@@ -1,45 +1,205 @@
-# Catalog content guide
+# DDK content guide
 
-Write descriptions in the maintained standard metadata, then regenerate the catalog. The portal uses those artifacts; publisher proposals in the evidence archive's `outputs/` are review material and must never become a runtime metadata source. Captured application catalogs remain immutable evidence.
+How to write about data so that anyone can follow it and a reporter can rely on it. Use it for dataset descriptions, page text, buttons, warnings and anything that introduces DDK.
 
-Answer four questions for each dataset: What is it about? What does one record represent? What can a visitor do here? What should they know before using it? Publishers own the first two answers and the data limits. The portal derives actions from the current reader/query capabilities, recorded versions and file availability.
+The [style guide](style-guide.md) covers how pages look. The [data standard](../../docs/standards/data.md) covers what a catalog must record.
 
-| Content        | Publisher responsibility                                                                                     | Portal responsibility                                                                     |
-| -------------- | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
-| Human title    | Name the subject; distinguish meaningful variants. Keep the identifier separate.                             | Display supplied titles and exact identifiers; use a clear missing-title fallback.        |
-| Purpose        | Explain the useful information in one sentence.                                                              | Lead with the introduction and keep technical notes available.                            |
-| Record meaning | State the grain: one person, occurrence, document edition, event, aggregate or other precisely defined unit. | Preserve repeated occurrences and nested positions.                                       |
-| Fields         | Define meaning, units, identifier scope, value codes and relevant limits.                                    | Preserve original names/types, exact values and missing/null/empty distinctions.          |
-| Coverage       | State time, geography and population scope; name the expected population if known.                           | Keep observed and expected counts separate; preserve unknown.                             |
-| Check names    | Explain the tested condition, expected outcome and examined scope; retain rule/evaluator identities.         | Show the named result without turning a pass into a general endorsement.                  |
-| Source capture | Explain the recorded retrieval or observation using supplied source facts.                                   | Preserve its exact identity and outcome; distinguish a capture from source-wide coverage. |
-| Query          | Name the question or actual action, inputs and result grain.                                                 | Expose supported actions and explicit version/release choices.                            |
+## Write once, for two readers
 
-Use the existing dataset `title`, `rowMeaning`, maintained definition `description`, field `description` and `businessName`, query `title`/`notes`, and supported publisher-source metadata. Verify each publisher's native schema before adding a field. The captured `datasetDefinitions` view shows generated content; it is not permission to edit a capture or introduce an unsupported metadata field. Original schemas and technical documentation retain schema rationale and constraints.
+Someone new to the subject asks: **What is this, and does it matter to me?**
 
-For a human title, prefer “Document details” to a sentence explaining storage and joins. Retain the exact dataset identity in technical details. For repeated titles, explain the collection or variant's purpose from maintained publisher facts; names such as `current`, `curated`, role codes and revision numbers alone do not establish which is canonical or suitable for the visitor.
+A data journalist asks: **What can I say from this, and how could it make me wrong?**
 
-Write record meaning independently from purpose. “Find meeting materials” explains a use; “One aspect of one meeting: recording, transcript, documents, witnesses or captions” explains a record. Describe repeated observations as observations rather than deduplicated people unless the source establishes that equivalence.
+Don't write a simple version and an expert version. Put the plain sentence first and the fact that makes it checkable right after it.
 
-Describe amounts without guessing. “Integer minor currency units” does not identify a currency, decimal scale, gross/net treatment or whether a value includes tax. Supply those facts from the authoritative amount definition. Never turn a field named `amount_cents` into dollars without evidence. Dates need their supplied calendar/timezone meaning; regions need their supplied geographic definitions. Where a fact is missing, record a publisher question rather than a fabricated description.
+> **Roll-call votes in the U.S. House and Senate, with the count and the result.**
+> One row is one vote. The Senate passed H.R. 11270 by 88 to 9 on December 18, 2026.
 
-Keep coverage limits visible with the introduction. A minimum and maximum observed date describe the included records; they do not prove complete coverage between those dates. “Unknown” and “not stated” do not mean absent. A missing expected population total cannot become a 100% coverage claim. A complete saved-file read describes that file, not every upstream record.
+The first line needs no background. The second says what to count and gives a figure to check against the original record.
 
-State the subject of each result. Passed/failed apply to the named check. `not_run` means the check was not run; `unknown` means the outcome is not established. Required/optional and applicable/not applicable are separate facts. A file fingerprint match confirms the file's identity; it does not validate every claim in its contents. Acceptance by the publishing system is a separate recorded decision.
+Simple words are not the same as vague ones. "Some votes may be missing" is simple and useless. "208 of the Senate's 340 votes in 2026 are missing from this sample" is just as easy to read, and a reporter can act on it.
 
-Use “publisher” for responsibility for published metadata, “source” for where information came from, and “this portal” for interface capabilities. Expand unfamiliar acronyms on first use. Put exact names such as `source_record`, `same_release`, SHA-256 and native identifiers in technical details while preserving them unchanged. Define SQL as Structured Query Language when it first appears.
+## Describe a dataset in six answers
 
-Label synthetic examples in titles or introductions, and label AI authorship when the publisher confirms it. “Model” alone does not establish artificial intelligence authorship. Preserve generation/review provenance when supplied. A documented calculation and a query that reads an already saved result need different titles; neither title should imply quality checks rerun unless they do.
+Answer them in this order. If you don't know one, say so and name who would. The examples use the Senate vote sample in the style guide.
 
-Before delivering a regenerated catalog, compare the new artifact with its source and retained baseline. Check that identities, nesting, numeric values, disclosure limits, unknown states and publisher selections survived unchanged. Confirm every description against source evidence and every proposed field against the native schema. Run the viewer's required validation for the integrated change. Finally, test the wording with representative visitors; editorial review alone does not establish usability improvement.
+| Answer | What to write | Example |
+| --- | --- | --- |
+| **1. What is it?** | The subject, in words people would search for. Leave out how the file was made. | House and Senate roll-call votes |
+| **2. What is one row?** | One thing you could point to. Say when the same thing can appear twice. | One vote held in one chamber |
+| **3. What does it cover?** | Dates, places and who is included. Then say whether that is all of them. | Senate votes 209 to 340 of 2026, with none skipped |
+| **4. What can't it tell you?** | The question people will bring that it can't answer, and where to go instead. | How each member voted. That is in Member vote positions |
+| **5. What could catch you out?** | The mistake, then how to avoid it. | Elections for Speaker have no yes or no count. Leave them out before you add up votes |
+| **6. Who do you credit?** | Who recorded the facts, then who prepared this copy. | House Clerk and U.S. Senate, prepared by Spicy Regs |
 
+Answer 3 matters most to a reporter. With a complete list you can write "88 senators". With an incomplete one you can only write "at least 88". If you don't know which it is, write "We don't know whether this list is complete."
 
-## Publisher guides and prepared views
+The first and last dates don't settle it. "2010 to 2026" can still have a hole in 2017.
 
-Additional guidance uses the versioned `urn:ddk:publisher:discovery` extension in the publisher's project metadata, copied through the standard DDK assembly and disclosure route. The viewer validates its exact dataset definitions, versions, resource and recipe targets. It refuses unsupported or malformed guidance visibly while preserving the base catalog. See [the profile](publisher-extension.md) for the supported shape and bounds.
+### Before and after
 
-On the public pages a guide appears on `/ask`, under the answer to a question about the data it leads to, and in the list of every question. When it links to a recipe, its question opens that answer.
+The "before" text is from the Spicy Regs catalog. Its publisher needs to confirm the new wording before using it.
 
-Every maintained guide should name an author, review date, evidence and a `reviewTrigger`. Review it when a referenced definition, relationship, version, resource, or access capability changes. Regenerate the publisher artifacts and verify every destination after review. A valid link does not establish that guidance still answers a visitor's question; participant evidence is a separate acceptance step.
+| | Lobbying disclosure filings |
+| --- | --- |
+| **Before** | One row per federal lobbying-disclosure filing, ingested from the U.S. Senate Lobbying Disclosure Act (LDA) REST API (`lda.gov`, formerly `lda.senate.gov`) by `build_lobbying_filings`. Registrants file quarterly reports naming the clients they lobby for, the money involved, the issues raised, and the government entities… |
+| **After** | What lobbyists reported to the Senate: their clients, the money involved, the issues, and the parts of government they lobbied. One row is one filing. |
+| **Why** | The subject was hidden behind the software. "Reported" tells a reporter whose claim it is. |
 
-Prepared value-count views declare a question and one disclosed scalar field in publisher metadata. No page draws them since the old viewer was removed. A tool that does counts the actual returned page and preserves exact values, missing and null distinctions, exclusions, version identity and filter context. These counts do not establish source completeness, a time range for the returned records, or statistical representativeness. The synthetic Watershed example demonstrates this capability; it is not a chart of real environmental conditions.
+| | Public comments |
+| --- | --- |
+| **Before** | …missing text or file URLs do not prove the publisher received no attachment. |
+| **After** | A comment with no attachment listed here may still have had one. Check the original before you say it didn't. |
+| **Why** | The warning now names the mistake and the way to avoid it. |
+
+## Use the verb the source has earned
+
+One wrong verb can turn a claim into a fact.
+
+| Write | When |
+| --- | --- |
+| **recorded**, **counted** | An official body kept the record or did the count |
+| **reported**, **said** | People or companies described themselves, as in a filing |
+| **estimated** | Someone worked it out from a sample |
+| **matched** | We or the publisher linked two records. Say how |
+| **estimated or written by a model** | The catalog says a model made some or all of the values. Say "AI" only if the publisher does, and say whether a person checked them |
+
+Two things happening together don't show that one caused the other. Write "Companies that commented also lobbied", not "Comments led to lobbying".
+
+### Say who made the values
+
+Put one of these sentences near the title, chosen from what the catalog records as the dataset's `origin`. No page shows this yet, and the design for it is not agreed.
+
+| The catalog says | Write |
+| --- | --- |
+| `publisher` | The original source's own values |
+| `third_party` | Values from another organization, not the original source |
+| `rule` | Worked out from other data by fixed rules |
+| `human` | Written or reviewed by a person |
+| `model` | Some or all values come from a computer model, not the original source |
+| The older `derived` | Worked out from other data. How isn't stated |
+| Nothing | The publisher hasn't said who made these values |
+
+If the dataset's `role` is `evidence`, add "This shows how other data was collected or matched." Don't show level names such as "original", "source" or "answers". A download log can sit in the "original" level, and a reader would take the word to mean the source document.
+
+## Give the number, then its limit
+
+- **Say what you counted.** "14 of the newest 132 votes", not "14 results".
+- **Put a number on doubt.** "4 of 132 votes have names attached" beats "coverage is limited". If there is no number, say that.
+- **Say what a blank means.** Zero, none, not recorded and not applicable are four different answers. "Blank on 68 rows. A vote on a nomination has no bill."
+- **Name the unit.** Include the currency, the time zone and whether dollars are adjusted for inflation. If the publisher doesn't say, neither do we.
+- **Use percentage points for a change between percentages.** From 40% to 50% is up 10 points, or up 25%.
+- **Round in sentences, never in tables.** Write "about 31,000 votes" in a sentence and show 30,738 in the table.
+- **Use figures and full dates.** "4 columns", "December 18, 2026".
+
+## Choose the everyday word
+
+| Write | Not | Because |
+| --- | --- | --- |
+| row | record, observation, occurrence, entity | One name for one thing |
+| what one row is | grain, row meaning | People can answer it |
+| dataset | table, asset, resource | Use "table" only for the grid on the page |
+| publisher | owner, provider | Whoever put the catalog out |
+| original source | upstream, provenance | Whoever first recorded the fact |
+| connects to, by bill | joins, carries, relationship | It says what is shared |
+| version | snapshot, release, edition | Unless the publisher's own series is called editions |
+| description, column list | metadata, schema | It says what you will see |
+| this site | portal, viewer, platform | It is a website |
+| not stated | none, N/A, unknown | Silence is not a no |
+
+Keep a specialist term when readers will meet it elsewhere, and explain it where it first appears. "Cloture motion, a vote to end debate." "Docket, the folder an agency opens for a new rule or other action." Exact column names, ID numbers and file fingerprints stay on the page, one step below the plain words.
+
+## Write for the page
+
+- **Headings say what you will find.** "What it leaves out", not "Limitations".
+- **Buttons say what will happen.** "Download 132 rows", not "Export".
+- **Say it once.** If a caution sits beside the number, don't repeat it at the bottom.
+- **Warn only when it could change what someone does or writes.** Too many warnings hide the one that matters.
+- **Say "we" for what this site did,** such as "We couldn't finish looking". Name the publisher for what they did.
+- **Don't say "nobody" or "never" unless you checked everybody.** Write "No publisher here lists a link", not "Nobody has linked this".
+- **Be calm.** No jokes, hype or blame, and no apology in place of an answer.
+
+When something goes wrong, say what happened, what it means for the reader's question, and what to do next.
+
+| What happened | Write |
+| --- | --- |
+| We looked everywhere and found none | No dataset matches "bridge inspections". We checked all 246. Try fewer words. |
+| A publisher didn't answer | We couldn't finish looking. Spicy Regs didn't answer, so its datasets weren't checked. Try Spicy Regs again. |
+| It can't be done here | This publisher doesn't share the rows. Ask them for a copy. |
+
+Never let the second look like the first. A reporter could print "there is no record of it" when all that happened was a slow server. The [list of states](../style-guide/src/data/states.ts) covers the rest.
+
+## Fix what we say now
+
+These lines are in the viewer or the style guide's sample pages today. Each new line is a proposal and has not been put in the product.
+
+| Where | Now | Better | What was wrong |
+| --- | --- | --- | --- |
+| Home | Find public data and see what's in it | Find public data and know what you're using | It didn't say why to use this site |
+| Home, below it | See what a dataset holds, who made it and what it connects to before you download anything. | See what each dataset covers, what it leaves out and who to credit, before you use a number from it. | It described features, not what the reader gets |
+| Search, no match | We read the title, row meaning and column names of all 246 datasets. | We checked the title, row description and column names of all 246 datasets. | "Row meaning" is our own term |
+| Dataset, coverage | 30,738 votes: the House from 1990, and the Senate, up to 2026. | 30,738 votes up to 2026. House votes start in 1990. The Senate's start date isn't stated here. | It hid a gap that a "first since" claim depends on |
+| Dataset, unknowns | Not known: Reuse terms. No resource licence or reuse terms are supplied with this example. | Reuse terms aren't stated. Ask the publisher before you republish. | It said one thing twice and gave no next step |
+| Dataset, links | Where it sits. Shares something with. And from there. | What it connects to. Directly. Through another dataset. | You had to know the diagram to read its labels |
+| Rows, count | Showing the newest 132 Senate votes. 30,606 other rows are not counted here. | These counts cover the newest 132 of 30,738 votes. | The reader had to do the sum |
+| Connections | 2 datasets carry a program code | 2 datasets include a program code | Datasets don't carry things |
+| Connections, none | Nobody has written down a link from this data to any other. That does not mean none exists. | No publisher here lists a link to this dataset. There may be links they haven't listed. | We can't speak for everybody |
+| Changes | Four columns left, two arrived | 4 columns removed, 2 added | "Four columns left" can mean four remain |
+| Sources, inputs | Used to build this dataset | Listed as an input to the group of datasets this one belongs to. It may not have been used for this one. | The catalog often lists inputs for the whole group. Keep the old line only when a build record names this dataset |
+| Sources, checks | Its one check has no clear result. | One check is listed, but its result isn't known. | It sounded like a verdict on the data |
+
+## Introduce DDK
+
+**In one line:** DDK shows what a public dataset covers, what it leaves out and where it came from.
+
+**In a paragraph:** Public data is easy to download and easy to misread. DDK puts what the publisher knows beside the rows: what one row is, what is missing, who recorded it and what it connects to. Where the publisher hasn't said, DDK tells you. Read it in plain words, then follow it back to the source.
+
+**For a newsroom:** Before you publish a number, see what it counts, what could make it wrong and who to credit.
+
+Promise only what a reader can see on the page. Don't write "trusted", "verified", "complete" or "the largest". Say what was checked and by whom. DDK shows a publisher's data and doesn't vouch for every fact in it. Lead with a real question that the data can answer, not a list of features.
+
+## Test it before it ships
+
+Give the page to someone who doesn't know the subject. After two minutes, ask them:
+
+1. What is this about?
+2. What is one row?
+3. What is missing?
+
+Give it to someone who works with data. Ask them to write one sentence they would publish, with a credit line. Then check that sentence against the original source.
+
+If either person gets it wrong, change the words. Don't explain it to them.
+
+## For people who maintain a catalog
+
+Fix the wording where the publisher keeps it, then regenerate the catalog. Never edit a captured copy, and never patch a description in the viewer.
+
+| Answer | Where it goes |
+| --- | --- |
+| What it is | Dataset `title` and `description` |
+| What one row is | `rowMeaning` |
+| What a column holds | Column `businessName` and `description`, with units and codes |
+| What it covers and leaves out | `coverage` in the [publisher extension](publisher-extension.md) |
+| What could catch you out | `cautions` in the publisher extension |
+| Who to credit, and the terms | `publishers`, `citation` and `terms` in the publisher extension |
+| What you don't know | `unknowns` in the publisher extension |
+| A question people ask | Query `title` and `notes`, or a publisher guide |
+
+- **Don't guess a fact to finish a sentence.** `amount_cents` doesn't tell you the currency, or whether tax is included. `current` in a name doesn't mean a dataset is the one to use. Ask the publisher.
+- **Don't count people when you have appearances.** Ten rows for witnesses may be one witness ten times.
+- **Keep check results exact.** Passed and failed apply only to the check named. `not_run` means it wasn't run. `unknown` means the result isn't known. A matching fingerprint shows that two files are identical, not that the facts in them are true.
+- **Label made-up data and AI-made data** in the title or the first sentence. A column called "model" is not proof of AI.
+- **Date every publisher guide.** Name its author, its evidence and what should trigger a review.
+- **Before you publish,** compare the new catalog with the last one. IDs, exact values, blanks and access limits should not have changed because you edited the words.
+
+Rules D6 to D11, D29 and D30 in the [data standard](../../docs/standards/data.md) set the matching requirements.
+
+## Why these rules
+
+- **Reporters word claims by completeness.** Interviews with 36 data journalists found that they make absolute claims when a dataset is a "closed universe" and add words like "at least" when it is open. They also described missing documentation and method changes nobody wrote down. [Dirty Data in the Newsroom](https://arxiv.org/pdf/2507.07238)
+- **People look for scope and origin.** In a study of 69 students' search diaries, what the data covered, its format and where it came from were the most common things they mentioned. Its suggested template opens with one sentence describing the dataset. [Koesten and others](https://arxiv.org/pdf/1810.12423)
+- **Numbers about doubt cost little trust.** Across five experiments with 5,780 people, putting a number on uncertainty lowered trust only slightly. Vague words lowered it more. [Van der Bles and others](https://pmc.ncbi.nlm.nih.gov/articles/PMC7149229)
+- **Experts like plain words too.** The UK's Office for National Statistics [says so in its guidance](https://service-manual.ons.gov.uk/content/writing-for-users/plain-language). [Nielsen Norman Group](https://www.nngroup.com/articles/plain-language-experts/) heard the same from specialists in science, technology and medicine, but doesn't say how many it spoke to.
+- **Blanks, zeros and units cause real errors.** The [Quartz guide to bad data](https://gijn.org/stories/the-quartz-guide-to-bad-data), written for reporters, sends them back to the source for all three.
+
+The six answers, the verb table and the rewrites are our own judgment, built on that work and on a review of our nine pages. No newcomer or journalist has tested them on DDK yet.

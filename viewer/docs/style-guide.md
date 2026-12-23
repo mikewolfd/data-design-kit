@@ -2,6 +2,8 @@
 
 The guide is a small Astro and React app in `style-guide/`. It holds the tokens, components, states, voice rules and publisher theming, and it proves them on nine working screens: home, search, dataset, table, ask, follow, connections, changes and sources. `whole.html` shows how they fit together and where each tool of the old viewer went. `states.html` lists the ways a page can end and the words for each one, and `parts.html` holds the smaller parts. The guide does not change the running viewer. The nine-screen design was agreed on December 22, 2026, and the viewer now has all nine screens.
 
+The [content guide](content-guide.md) owns the wording rules. Follow it where a sample here says something different.
+
 ```sh
 cd viewer
 npm run guide:dev     # http://127.0.0.1:4330
