@@ -87,6 +87,13 @@ def _parser():
     mcp_cmd.add_argument("--format", choices=("json", "human"), default="json")
     mcp_cmd.add_argument("--severity", choices=("error", "warning", "info"), action="append")
 
+    describe = commands.add_parser("describe", help="Draft a publish-external descriptor from public Parquet files")
+    describe.add_argument("url", nargs="+", help="Public https address of a Parquet file")
+    describe.add_argument("-o", "--output", required=True, help="New JSON file for the draft")
+    describe.add_argument("--allow-insecure-http", action="store_true")
+    describe.add_argument("--format", choices=("json", "human"), default="human")
+    describe.set_defaults(severity=())
+
     ext_cmd = commands.add_parser(
         "publish-external",
         help="Assemble and optionally CAS-publish a DDK release bundle over external immutable Parquet objects",
@@ -332,6 +339,12 @@ def _execute(args):
 
 def _render_human(report, severities):
     print("DDK " + report["decision"])
+    if draft := report.get("metadata", {}).get("describe"):
+        for name, columns in draft["tables"].items():
+            print(f"  {name}: {columns} columns")
+        print(f"  Wrote {draft['output']}. Replace each text that starts with FILL IN:")
+        for item in draft["fillIn"]:
+            print(f"  {item['pointer'].rsplit('/', 1)[-1]}: {item['text']}")
     for item in report["checks"]:
         visible = [record for record in item["diagnostics"]
                    if not severities or record["severity"] in severities]
@@ -399,11 +412,36 @@ def _run_mcp_cli(args) -> int:
     return 0
 
 
+def _describe(args):
+    from .catalog_access import CatalogError
+    from .external_draft import draft_descriptor, unfinished
+
+    output = Path(args.output)
+    if output.exists():
+        raise UsageError(f"{output} already exists and may hold your own words. Choose a new file name")
+    builder = ReportBuilder("urn:ddk:command:describe", required_groups=("catalog.publication",))
+    try:
+        draft = draft_descriptor(args.url, allow_insecure_http=args.allow_insecure_http)
+    except CatalogError as exc:
+        builder.add("DDK-PUBLICATION-001", "catalog.publication", "describe", "failed",
+                    diagnostics=[diagnostic(exc.code, str(exc))])
+        return builder.build()
+    write_json_atomic(output, draft, for_editing=True)
+    builder.add("DDK-PUBLICATION-001", "catalog.publication", "describe", "passed")
+    builder.metadata["describe"] = {
+        "output": str(output),
+        "tables": {table["table_name"]: len(table["contract"]["schema"][0]["properties"]) for table in draft["tables"]},
+        "fillIn": [{"pointer": pointer, "text": text} for pointer, text in unfinished(draft)],
+    }
+    return builder.build()
+
+
 def _run_publish_external_cli(args):
     import os
     from urllib.parse import urlsplit
 
     from .catalog_access import CatalogError
+    from .external_draft import unfinished
     from .platform import CloudflareR2StorageAdapter, LocalFilesystemStorageAdapter
     from .publication import (
         RemoteDestination,
@@ -420,6 +458,9 @@ def _run_publish_external_cli(args):
         desc_doc = read_json(desc_path).value
         if not isinstance(desc_doc, dict):
             raise UsageError("External generation descriptor must be a JSON object")
+        if missing := list(unfinished(desc_doc)):
+            raise CatalogError("CATALOG-DESCRIPTOR-UNFINISHED", f"{desc_path.name} still needs your words: "
+                               + "; ".join(f"{pointer.rsplit('/', 1)[-1]}: {text}" for pointer, text in missing))
 
         dest_cfg = {}
         if args.destination:
@@ -722,6 +763,8 @@ def main(argv: list[str] | None = None) -> int:
             builder.add("DDK-CATALOG-015", "catalog.federation", "federation", "passed")
             builder.metadata["federation"] = {"output": args.output, **metadata}
             report = builder.build()
+        elif args.command == "describe":
+            report = _describe(args)
         elif args.command == "publish-external":
             report = _run_publish_external_cli(args)
         else:

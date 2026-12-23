@@ -23,6 +23,16 @@ Fixes faults found by opening every tab of all 560 live datasets. Node and Chrom
 | Live catalogs, local build | Find and Connections both say 29 for Congressional bills. Home and Ask both say 22 questions. Both precinct Changes pages run from 2024 to 2026 |
 | Cloudflare build | `not_run` |
 
+## December 23, 2026 row search for assistants
+
+`GET /api/ai?q=` now also searches inside the rows of every catalog. Before, it read only titles, row descriptions and column names. Node 22 on Linux.
+
+| Check | Result |
+| --- | --- |
+| `tests/unit/assistant.test.ts`, with a stand-in search service | 9 passed |
+| The search it calls, `GET /api/search?catalogIds=all`, on the live test copy, five questions | All answered, in 0.2 to 17 seconds. “pfizer” found rows in 20 datasets of 4 catalogs |
+| The new text on live data, and with ChatGPT, Gemini, Copilot or claude.ai | `not_run`: this change is not deployed |
+
 ## December 23, 2026 Explore with AI
 
 Adds the "Explore with AI" button, the plain-text pages at `GET /api/ai`, and two MCP transport fixes: a notification now gets 202, and a request to listen for events gets 405. Node 22 and Chromium on Linux.

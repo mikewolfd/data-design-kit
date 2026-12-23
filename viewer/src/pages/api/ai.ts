@@ -1,9 +1,11 @@
 import type { APIRoute } from 'astro';
+import { madeShort } from '../../../style-guide/src/data/made';
 import { search } from '../../../style-guide/src/data/search';
 import type { ReadRequest, ReadResult } from '../../domain/types';
 import {
   catalogText,
   datasetText,
+  rowHitsOnPage,
   searchText,
   startText,
   type Asked,
@@ -16,6 +18,7 @@ import { columnWords } from '../../lib/screens/names';
 import { columnsIn, endOf, isRefused, openRows } from '../../lib/screens/read';
 import type { Row } from '../../lib/screens/rows';
 import { resolveRequestContainer } from '../../server/container';
+import { rowsMentioning } from '../../server/cross-catalog';
 import { withApi } from '../../server/http';
 import { datasetPage } from '../../server/page';
 import type { CatalogServicePort } from '../../server/ports';
@@ -129,7 +132,7 @@ async function lookUp(
 }
 
 /** The site as plain text, for assistants that can open a link but not run a page's scripts or call an API. */
-export const GET: APIRoute = ({ url, locals }) =>
+export const GET: APIRoute = ({ url, request, locals }) =>
   withApi(async () => {
     const get = (name: string) => url.searchParams.get(name)?.trim() || undefined;
     const catalog = get('catalog');
@@ -195,7 +198,25 @@ export const GET: APIRoute = ({ url, locals }) =>
       (entry) => !catalog || entry.id.startsWith(`${catalog}/`),
     );
     const found = search(entries, query).map((match) => match.entry as Entry);
+    const rows = await rowsMentioning(
+      container.catalogService,
+      container.searchEngine,
+      { query, limit: rowHitsOnPage, ...(catalog ? { catalog } : {}) },
+      request.signal,
+    );
     return plain(
-      searchText(url.origin, query, found, { looked: entries.length, silent: atlas.silent }),
+      searchText(url.origin, query, found, {
+        looked: entries.length,
+        silent: atlas.silent,
+        rows,
+        titles: new Map([
+          ...atlas.catalogs.map(({ id, title }) => [id, title] as const),
+          /* A row found by search says as much about who made it as its dataset does in a list. */
+          ...entries.map((entry) => {
+            const made = madeShort(entry);
+            return [entry.id, made ? `${entry.title} (${made})` : entry.title] as const;
+          }),
+        ]),
+      }),
     );
   });

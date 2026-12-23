@@ -2,9 +2,18 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import type { APIRoute } from 'astro';
-import { datasetText, rowsText, sitePrompt, type RowsRead } from '../../src/lib/screens/assistant';
+import {
+  datasetText,
+  rowsText,
+  searchText,
+  sitePrompt,
+  type RowsRead,
+} from '../../src/lib/screens/assistant';
 import type { DatasetView } from '../../src/lib/screens/dataset-view';
 import { GET as textGet } from '../../src/pages/api/ai';
+import { rowsMentioning } from '../../src/server/cross-catalog';
+import type { CatalogServicePort, SearchEnginePort } from '../../src/server/ports';
+import { fail } from '../../src/server/shared';
 import { GET as mcpGet, POST as mcpPost } from '../../src/pages/api/mcp';
 import { resolveRequestContainer, setTestPlatformContainer } from '../../src/server/container';
 
@@ -123,7 +132,7 @@ test('a request it cannot answer is refused with a code', async () => {
   }
 });
 
-test('search reads titles and columns and says that rows were not searched', async () => {
+test('without a row search, a search says that rows were not searched', async () => {
   const { text } = await open('?q=station');
   assert.match(text, /Synthetic station register/);
   assert.match(text, /The rows themselves were not searched/);
@@ -186,4 +195,87 @@ test('the MCP address follows the handshake that connecting assistants expect', 
   const listening = await call(mcpGet, '/api/mcp', { headers: { accept: 'text/event-stream' } });
   assert.equal(listening.status, 405);
   assert.equal((await call(mcpGet, '/api/mcp')).status, 200);
+});
+
+const names = new Map([
+  ['money', 'Money'],
+  ['money/gifts', 'Gifts to candidates'],
+  ['quiet', 'Quiet catalog'],
+]);
+const engineThat = (searchAll: SearchEnginePort['searchAll'], on = true) =>
+  ({ isConfigured: () => on, searchAll }) as SearchEnginePort;
+const service = {
+  list: async () => ({
+    catalogs: [{ id: 'money' }, { id: 'quiet', capabilities: { search: false } }],
+  }),
+  snapshot: async (id: string) => ({ id }),
+} as unknown as CatalogServicePort;
+const searched = async (engine: SearchEnginePort, catalog?: string) =>
+  searchText(site, 'acme', [], {
+    looked: 9,
+    silent: [],
+    rows: await rowsMentioning(service, engine, {
+      query: 'acme',
+      limit: 2,
+      ...(catalog ? { catalog } : {}),
+    }),
+    titles: names,
+  });
+
+test('a search finds rows in every catalog, with a way to open each one', async () => {
+  let asked: unknown;
+  const text = await searched(
+    engineThat(async (request, { snapshots }) => {
+      asked = [request.query, request.limit, snapshots.map(({ id }) => id)];
+      return {
+        hasMore: true,
+        results: [
+          {
+            title: 'ACME PAC',
+            publication_date: '2026-01-02T00:00:00Z',
+            source_url: 'https://publisher.example/1',
+            snippet: { text: 'Donor:\nACME PAC' },
+            locator: { catalogId: 'money', dataset: 'gifts', primaryKey: { gift_id: 'a b' } },
+          },
+          {
+            title: 'Acme',
+            source_url: 'javascript:alert(1)',
+            snippet: { text: 'withheld words', redacted: true },
+            locator: { catalogId: 'money', dataset: 'gifts', primaryKey: { file: 'x', line: 2 } },
+          },
+        ],
+      };
+    }),
+  );
+  assert.deepEqual(asked, ['acme', 2, ['money']]);
+  assert.match(text, /no dataset is about it, but rows mention it/);
+  assert.match(text, /the best 2, and there are more/);
+  assert.match(
+    text,
+    /- ACME PAC \(2026-01-02\), in Gifts to candidates\n {2}Says: Donor: ACME PAC/,
+  );
+  assert.ok(
+    text.includes(`Row: ${site}/api/ai?catalog=money&dataset=gifts&column=gift_id&value=a+b`),
+  );
+  assert.match(text, /Source: https:\/\/publisher\.example\/1/);
+  assert.match(text, /Row key: file=x, line=2/);
+  assert.doesNotMatch(text, /withheld words|javascript:/);
+  assert.match(text, /Not all rows were searched in: Quiet catalog\./);
+});
+
+test('no rows, no row search and a failed row search are three different answers', async () => {
+  const none = await searched(engineThat(async () => ({ results: [], hasMore: false })));
+  assert.match(none, /nothing found/);
+  assert.match(none, /were searched too, and none matches/);
+  const off = await searched(engineThat(undefined, false));
+  assert.match(off, /The rows themselves were not searched/);
+  const broken = await searched(
+    engineThat(async () => {
+      throw new Error('down');
+    }),
+  );
+  assert.match(broken, /did not answer, so a row may still mention this/);
+  const unindexed = engineThat(async () => fail('search_not_indexed', 'Not indexed.'));
+  assert.match(await searched(unindexed, 'quiet'), /The rows themselves were not searched/);
+  for (const text of [off, broken]) assert.doesNotMatch(text, /none matches/);
 });
