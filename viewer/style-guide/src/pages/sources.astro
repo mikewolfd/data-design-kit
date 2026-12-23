@@ -3,6 +3,7 @@ import Page from '../layouts/Page.astro';
 import VotesNav from '../components/VotesNav.astro';
 import Exact from '../components/Exact.astro';
 import { Strand } from '../components/Strand';
+import { product } from '../data/brand';
 import { heard } from '../data/senate';
 import { votes } from '../data/votes';
 import { find, spicy } from '../data/catalogs';
@@ -24,7 +25,7 @@ const parts = [
       <Strand label="How the data got here" nodes={[
         { kind: 'Who counted', title: 'House Clerk and U.S. Senate', says: 'One file for each roll call' },
         { tie: 'copied by', here: true, kind: 'Who publishes', title: data.publisher, says: 'One row for each roll call' },
-        { tie: 'shown by', kind: 'Where you are', title: 'Data Design Kit', says: 'Shows the rows and changes nothing' },
+        { tie: 'shown by', kind: 'Where you are', title: product.name, says: 'Shows the rows and changes nothing' },
       ]} />
     </div>
   </section>

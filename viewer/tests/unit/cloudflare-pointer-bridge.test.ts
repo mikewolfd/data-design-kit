@@ -1851,7 +1851,7 @@ test('workerd Snappy shim and throwing Astro v7 locals.runtime.env getter work s
     assert.deepEqual(catalogs, { catalogs: [], unavailable: [] });
 
     const theme = await configuredViewerTheme(throwingLocals);
-    assert.equal(theme.brand.name, 'Data catalog');
+    assert.equal(theme.brand.name, 'DDK Data Warehouse');
   } finally {
     if (prevPlatform === undefined) delete process.env.DDK_PLATFORM;
     else process.env.DDK_PLATFORM = prevPlatform;

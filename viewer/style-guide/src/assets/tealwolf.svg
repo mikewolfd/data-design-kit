@@ -1,0 +1,114 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<svg
+   xmlns:dc="http://purl.org/dc/elements/1.1/"
+   xmlns:cc="http://creativecommons.org/ns#"
+   xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+   xmlns:svg="http://www.w3.org/2000/svg"
+   xmlns="http://www.w3.org/2000/svg"
+   id="svg84"
+   xml:space="preserve"
+   viewBox="140 300 760 200"
+   y="0px"
+   x="0px"
+   version="1.1">
+<defs id="defs88">
+  <!-- TEAL gradient (for T, E, A, L) -->
+  <linearGradient id="tealGradient" x1="0%" y1="0%" x2="100%" y2="100%">
+    <stop offset="0%" style="stop-color:#0D9488;stop-opacity:1" />
+    <stop offset="100%" style="stop-color:#0891B2;stop-opacity:1" />
+  </linearGradient>
+  
+  <!-- WOLF gradient (for W, O, L, F) - using primary site gradient -->
+  <linearGradient id="wolfGradient" x1="0%" y1="0%" x2="100%" y2="100%">
+    <stop offset="0%" style="stop-color:#EA590C;stop-opacity:1" />
+    <stop offset="100%" style="stop-color:#A855F7;stop-opacity:1" />
+  </linearGradient>
+  
+  <!-- Wolf icon gradients -->
+  <linearGradient id="wolfIconGradient" x1="0%" y1="0%" x2="100%" y2="100%">
+    <stop offset="0%" style="stop-color:#6B7280;stop-opacity:1" />
+    <stop offset="100%" style="stop-color:#6B7280;stop-opacity:1" />
+  </linearGradient>
+  
+  <radialGradient id="wolfIconHighlight" cx="40%" cy="30%" r="60%">
+    <stop offset="0%" style="stop-color:#6B7280;stop-opacity:0.8" />
+    <stop offset="100%" style="stop-color:#6B7280;stop-opacity:1" />
+  </radialGradient>
+</defs>
+
+<!-- Wolf icon with gradient -->
+<path
+   id="path4"
+   fill="url(#tealGradient)"
+   d="m154.63524 394.74794l39.10297-21.60385 1.72831-19.44346 23.33216-13.82646-1.08019-33.26993 18.79535 14.69062s-2.8085-15.55477 0-22.25196c42.99166 33.91804 87.27955 73.02101 87.27955 73.02101l-30.8935-2.88937 44.50393 34.64702-39.31901-5.617 13.39439 23.11612-20.95573-3.45662s-32.83785 29.1652-46.0162 46.66431c-21.17177-28.085-24.62839-46.88035-24.62839-46.88035l-24.33992 5.75176c-8.58157 2.02791-17.67755-0.09675-24.30836-5.90952-5.90809-5.17921-12.54462-12.71679-16.59534-22.74233z" />
+
+<!-- Teal decorative elements (the missing "box" elements) -->
+<polygon
+   id="polygon14"
+   fill="url(#tealGradient)"
+   points="327.57405 380.3073 323.06192 379.88532 319.75295 379.57582 319.75295 380.12463 327.57405 386.21348" />
+<path
+   id="path16"
+   fill="url(#tealGradient)"
+   d="m269.67101 315.72146h50.08194v5.28875h-43.68653c3.20061 2.65672 6.3326 5.27101 9.3732 7.82105h34.31333v5.28875h-28.02765c3.21722 2.71563 6.30354 5.33382 9.22348 7.82105h18.80417v5.28875h-12.61403c3.34811 2.86912 6.39673 5.49534 9.08648 7.82105h3.52755v3.05588c3.62111 3.14278 6.30527 5.49126 7.82111 6.82124v-57.02754h-67.4561c3.21967 2.61914 6.41064 5.23247 9.55306 7.82105z" />
+<path
+   id="path18"
+   fill="url(#tealGradient)"
+   d="m319.75295 409.23533v10.69568l6.86553 11.84862-6.86553-1.1325v30.48893h-62.2189c-2.46943 2.76826-4.69259 5.41341-6.52331 7.82105h76.56332v-58.6045l-7.82111-1.11728z" />
+<polygon
+   id="polygon20"
+   fill="url(#tealGradient)"
+   points="174.33841 374.88748 174.33841 315.72146 210.15486 315.72146 209.90092 307.90042 166.51736 307.90042 166.51736 379.20849" />
+<path
+   id="path22"
+   fill="url(#tealGradient)"
+   d="m232.41322 461.13607h-58.07481v-32.3688c-2.80715-1.29576-5.43864-2.96562-7.82105-4.98063v45.17047h71.49542c-2.02077-2.69022-3.87528-5.2945-5.59956-7.82105z" />
+
+<!-- T letter with teal gradient -->
+<path
+   id="path32"
+   fill="url(#tealGradient)"
+   d="m410.97289 339.47406h-19.76685v54.40593h-14.96147v-54.40593h-19.76775v-12.96667h54.49607v12.96667z" />
+
+<!-- E letter with teal gradient -->
+<path
+   id="path34"
+   fill="url(#tealGradient)"
+   d="m466.47042 393.88h-46.33478v-67.3726h46.33478v12.96667h-31.37421v14.41793h26.11452v12.96577h-26.11452v14.05466h31.37421v12.96757z" />
+
+<!-- A letter with teal gradient -->
+<path
+   id="path36"
+   fill="url(#tealGradient)"
+   d="m530.67189 393.97014l-20.03907-35.9984-19.94893 35.9984h-17.95323l28.9251-52.13801 8.52366-15.2337 8.88602 16.14051 28.47169 51.23119h-16.86524z" />
+
+<!-- L letter with teal gradient -->
+<path
+   id="path38"
+   fill="url(#tealGradient)"
+   d="m603.39702 393.88h-47.51471v-67.3726h14.96147v54.40503h32.55324v12.96757z" />
+
+<!-- W letter with wolf gradient -->
+<path
+   id="path40"
+   fill="url(#wolfGradient)"
+   d="m645.92698 375.83483l-5.80323-13.23799-5.80323 13.23799-7.97921 18.04517-29.74267-67.3726h15.95842l13.78424 31.19212 13.78244-31.19212 13.78244 31.19212 13.78244-31.19212h15.95842l-29.74086 67.3726-7.97921-18.04517z" />
+
+<!-- O letter with wolf gradient -->
+<path
+   id="path42"
+   fill="url(#wolfGradient)"
+   d="m754.92454 360.14862c0 19.31344-15.59606 34.91041-34.81936 34.91041-19.31344 0-34.9095-15.59696-34.9095-34.91041 0-19.2233 15.59606-34.81936 34.9095-34.81936 8.97616 0 17.13746 3.35412 23.39499 8.97616l2.44821 2.44821c5.62114 6.25663 8.97616 14.41793 8.97616 23.39499zm-14.96148 0c0-10.88173-8.97616-19.76775-19.85789-19.76775-10.97187 0-19.85789 8.88602-19.85789 19.76775 0 10.97097 8.88602 19.85789 19.85789 19.85789 10.88173 0 19.85789-8.88692 19.85789-19.85789z" />
+
+<!-- L letter with wolf gradient -->
+<path
+   id="path44"
+   fill="url(#wolfGradient)"
+   d="m813.77709 393.88h-47.51471v-67.3726h14.96147v54.40503h32.55324v12.96757z" />
+
+<!-- F letter with wolf gradient -->
+<path
+   id="path46"
+   fill="url(#wolfGradient)"
+   d="m837.99236 353.89199h26.11362v12.96577h-26.11362v27.02224h-14.96147v-67.3726h46.33388v12.96667h-31.3724v14.41793z" />
+</svg> 

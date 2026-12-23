@@ -11,7 +11,7 @@ npm run guide:build   # static files in work/style-guide
 npm run guide:test    # accessibility, reflow and behaviour, against the build
 ```
 
-A site starts from one of four themes: Grove (the default), Plum, Harbor or Newsprint. The first in `palettes.ts` is the default. The guide ships all four and adds a switch in the footer; a real site ships one. Add `?theme=harbor` to any page to open it in that theme, and `mode=light` or `mode=dark` to set its appearance. Without a choice, pages follow the device.
+A site starts from one of four themes: Grove (the default), Plum, Harbor or Newsprint. The first in `palettes.ts` is the default. The guide ships all four and adds a switch in the footer; a real site ships one. Add `?theme=harbor` to any page to open it in that theme, and `mode=light` or `mode=dark` to set its appearance. Without a choice, pages are light, even on a device set to dark. “Match my device” follows the device.
 
 Set `CHROMIUM_PATH` to test with a browser that is already installed.
 
@@ -19,6 +19,9 @@ Set `CHROMIUM_PATH` to test with a browser that is already installed.
 
 | Part | File |
 | --- | --- |
+| The product's name and its maker | `src/data/brand.ts` |
+| Logo | `src/assets/octopus.svg`, and `public/favicon.svg` in the viewer, which has thicker arms to stay clear when small |
+| Who makes it, at the foot of each page | `src/components/MadeBy.astro`, `src/assets/tealwolf.svg` |
 | Themes: every color, in light and dark | `src/data/palettes.ts` |
 | Type, space, line and motion tokens | `src/styles/tokens.css` |
 | Layout and component styles | `src/styles/base.css` |
