@@ -1,6 +1,7 @@
 """DDK command-line composition root; optional engines load only on invocation."""
 
 import argparse
+import logging
 import re
 from pathlib import Path
 from typing import NoReturn
@@ -12,6 +13,9 @@ from .documents import CodedError, DocumentError, ResourceLimit, json_dumps, rea
 from .impact import impact_projects
 from .locks import write_json_atomic
 from .results import ReportBuilder, diagnostic, exit_code
+
+
+_IN_REPORT = logging.NullHandler()
 
 
 class UsageError(ValueError):
@@ -86,6 +90,11 @@ def _parser():
     mcp_cmd.add_argument("--jsonl", action="store_true", help="Serve raw newline-delimited JSON-RPC 2.0 on stdin/stdout")
     mcp_cmd.add_argument("--format", choices=("json", "human"), default="json")
     mcp_cmd.add_argument("--severity", choices=("error", "warning", "info"), action="append")
+
+    review = commands.add_parser("review", help="List what could mislead a reader in compiled catalogs, as warnings")
+    review.add_argument("catalog", nargs="+", metavar="ALIAS=DIR", help="A compiled catalog's directory and a short name for it")
+    review.add_argument("--format", choices=("json", "human"), default="human")
+    review.set_defaults(severity=(), output=None)
 
     describe = commands.add_parser("describe", help="Draft a publish-external descriptor from public Parquet files")
     describe.add_argument("url", nargs="+", help="Public https address of a Parquet file")
@@ -210,13 +219,17 @@ def _native(args, folder):
 
 
 def _peer_catalogs(args):
+    return _named_directories(getattr(args, "peer_catalog", ()), "--peer-catalog")
+
+
+def _named_directories(arguments, option):
     peers = {}
-    for argument in getattr(args, "peer_catalog", ()):
+    for argument in arguments:
         alias, separator, directory = argument.partition("=")
         if not separator or not re.fullmatch(r"[a-z][a-z0-9-]*", alias) or not directory:
-            raise UsageError("--peer-catalog requires ALIAS=DIR")
+            raise UsageError(f"{option} requires ALIAS=DIR")
         if alias in peers:
-            raise UsageError(f"Duplicate --peer-catalog binding for {alias!r}")
+            raise UsageError(f"Duplicate {option} binding for {alias!r}")
         peers[alias] = directory
     return peers
 
@@ -425,6 +438,28 @@ def _run_mcp_cli(args) -> int:
     return 0
 
 
+def _add_review(builder, subject, findings):
+    """Report a review as an optional check, so its warnings never change the decision."""
+    builder.add("DDK-PUBLICATION-002", "catalog.review", subject, "failed" if findings else "passed",
+                required=False, diagnostics=findings)
+
+
+def _review(args):
+    from .catalog_delivery import load_catalog_artifacts
+    from .catalog_review import review_catalog, saved_sql, shared_titles, table_titles
+
+    builder = ReportBuilder("urn:ddk:command:review", required_groups=("catalog.review",))
+    titles = []
+    for name, directory in _named_directories(args.catalog, "review").items():
+        loaded = load_catalog_artifacts(directory)
+        _add_review(builder, name, review_catalog(loaded.catalog, recipes=saved_sql(loaded.catalog, loaded.artifacts)))
+        # One table for each title: the catalog's own check has already named the titles it repeats.
+        titles += {title.casefold(): (table, title) for table, title in table_titles(loaded.catalog, name)}.values()
+    if len(args.catalog) > 1:
+        _add_review(builder, "shared-titles", shared_titles(titles))
+    return builder.build()
+
+
 def _describe(args):
     from .catalog_access import CatalogError
     from .external_draft import browser_access, draft_descriptor, unfinished
@@ -468,6 +503,8 @@ def _run_publish_external_cli(args):
         publish_and_verify_remote_publication,
     )
 
+    # The report carries the review, so keep the same warnings off standard error.
+    logging.getLogger("ddk.review").addHandler(_IN_REPORT)
     builder = ReportBuilder("urn:ddk:command:publish-external", required_groups=("catalog.publication",))
     try:
         desc_path = Path(args.descriptor).resolve()
@@ -617,6 +654,7 @@ def _run_publish_external_cli(args):
             }
 
         builder.add("DDK-PUBLICATION-001", "catalog.publication", "publish-external", "passed")
+        _add_review(builder, "publish-external", bundle.plan.review)
         builder.metadata["publish_external"] = {
             **summary_action,
             "release_id": bundle.release_id,
@@ -781,6 +819,8 @@ def main(argv: list[str] | None = None) -> int:
             report = builder.build()
         elif args.command == "describe":
             report = _describe(args)
+        elif args.command == "review":
+            report = _review(args)
         elif args.command == "publish-external":
             report = _run_publish_external_cli(args)
         else:

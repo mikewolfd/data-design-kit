@@ -12,6 +12,7 @@ from urllib.parse import urljoin, urlsplit
 from urllib.request import Request, build_opener
 
 from .catalog_delivery import OUTPUT_SET
+from .catalog_review import log_findings, shared_titles
 from .documents import CodedError, DocumentError, ResourceLimit, parse_json, read_json
 from .federation import _bytes, _https, _require, build_federation, write_federation
 from .federation_publish import _key, _publish_files, _verify
@@ -551,6 +552,8 @@ def _refresh(
             "status": "unchanged" if unchanged else "checked",
         }
         recheck()
+        log_findings(shared_titles((f"{node['catalogId']}/{node['alias']}", node["datasetTitle"])
+                                   for node in graph["nodes"]), base)
         write_federation({**files, "resolved.json": _bytes(pinned), "checks.json": _bytes(receipt)}, output)
         if storage is not None and not unchanged:
             _publish_files(base, files, storage=storage, expected_pointer=expected,

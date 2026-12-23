@@ -48,6 +48,7 @@ from .catalog_access import (
 from .catalog_delivery import CatalogArtifacts, FrozenCatalogRelease, export_frozen_catalog_release
 from .catalog_descriptions import LAYERS
 from .catalog_managed_jobs import managed_job_publication_inputs
+from .catalog_review import release_values, review_before_publishing, shared_values
 from .documents import CodedError, json_dumps, parse_json, read_json
 from .locks import verify_remote_release_lock_pin, write_json_atomic
 
@@ -881,6 +882,7 @@ class RemotePublicationPlan:
     manifest_blake3: str
     remote_keys: tuple[str, ...]
     external_member_keys: tuple[str, ...] = ()
+    review: tuple[Mapping[str, Any], ...] = ()
 
 
 def _normalize_catalog_release(catalog_release):
@@ -989,8 +991,12 @@ def build_remote_publication_plan(
     member_paths: Mapping[str, Path | str] | None = None,
     schema_check_order: bool = True,
     schema_check_nullability: bool = False,
+    constants: Mapping[str, Mapping[str, str]] | None = None,
 ) -> RemotePublicationPlan:
-    """Assemble and validate one deterministic `docspec remote-publication` publish plan."""
+    """Assemble and validate one deterministic `docspec remote-publication` publish plan.
+
+    The plan's `review` lists what could mislead a reader. Its warnings never stop a publication.
+    """
     if not (isinstance(job_inputs, Mapping) and "completed_outputs" in job_inputs
             and "accepted_qualification" in job_inputs and "candidate" in job_inputs):
         job_inputs = managed_job_publication_inputs(
@@ -1405,6 +1411,8 @@ def build_remote_publication_plan(
         manifest_blake3=manifest_b3,
         remote_keys=tuple(all_remote_keys),
         external_member_keys=tuple(external_member_keys),
+        review=review_before_publishing(
+            frozen_catalog.catalog, {item.name: item.bytes for item in frozen_catalog.artifacts}, constants),
     )
 
 
@@ -3013,6 +3021,7 @@ def verify_parquet_schema_parity(
     allow_subset_tables: bool = False,
     partition_keys: Sequence[str] = (),
     partition_keys_by_table: Mapping[str, Sequence[str]] | None = None,
+    observe_release_values: bool = False,
 ) -> dict[str, Any]:
     """Verify Parquet schema parity against ODCS v3.2.0 or declared batch Arrow schemas.
 
@@ -3061,6 +3070,7 @@ def verify_parquet_schema_parity(
 
     observed_size: int | None = expected_size
     observed_footer_sha: str | None = None
+    footer: Any | None = None
 
     if isinstance(parquet_source, pa.Schema):
         arrow_schema = parquet_source
@@ -3082,7 +3092,8 @@ def verify_parquet_schema_parity(
                 f"Parquet footer SHA-256 {observed_footer_sha} disagrees with expected {expected_footer_sha256} for {target_name!r}",
             )
         reader.seek(0)
-        arrow_schema = pq.ParquetFile(reader).schema_arrow
+        opened = pq.ParquetFile(reader)
+        arrow_schema, footer = opened.schema_arrow, opened.metadata
     elif isinstance(parquet_source, str) and parquet_source.startswith(("http://", "https://")):
         reader = _HttpRangeParquetFile(
             parquet_source,
@@ -3106,7 +3117,8 @@ def verify_parquet_schema_parity(
                 f"Parquet footer SHA-256 {observed_footer_sha} disagrees with expected {expected_footer_sha256} for {target_name!r}",
             )
         reader.seek(0)
-        arrow_schema = pq.ParquetFile(reader).schema_arrow
+        opened = pq.ParquetFile(reader)
+        arrow_schema, footer = opened.schema_arrow, opened.metadata
     elif isinstance(parquet_source, (Path, str)):
         local_path = Path(parquet_source)
         observed_size = local_path.stat().st_size
@@ -3132,6 +3144,8 @@ def verify_parquet_schema_parity(
         else:
             observed_footer_sha = compute_parquet_footer_sha256(local_path, observed_size)
             arrow_schema = pq.read_schema(local_path)
+        if observe_release_values:
+            footer = pq.read_metadata(local_path)
     else:
         raise CatalogError("CATALOG-SCHEMA-PARITY", f"Unsupported parquet_source type: {type(parquet_source).__name__}")
 
@@ -3181,6 +3195,7 @@ def verify_parquet_schema_parity(
         "obligations": list(interpreted.obligations),
         **({"byte_size": observed_size} if observed_size is not None else {}),
         **({"footer_sha256": observed_footer_sha} if observed_footer_sha is not None else {}),
+        **({"release_values": release_values(footer)} if observe_release_values and footer is not None else {}),
     }
     if interpreted.status != "passed" and raise_on_error:
         detail = "; ".join(interpreted.reasons) if interpreted.reasons else f"status={interpreted.status}"
@@ -4846,6 +4861,7 @@ def build_external_generation_bundle(
                 normalize_arrow_encodings=t.normalize_arrow_encodings,
                 check_column_order=t.check_column_order,
                 partition_keys=t.partition_keys,
+                observe_release_values=True,
             )
             return {"remote_key": m.remote_key, **parity}
 
@@ -4854,6 +4870,9 @@ def build_external_generation_bundle(
             _verify_bundle_member_parity,
             max_workers=parity_workers,
         )
+    values_by_alias: dict[str, list[Mapping[str, str]]] = {}
+    for task, parity in zip(parity_tasks, parity_reports, strict=True):
+        values_by_alias.setdefault(alias_by_table[task[0].table_name], []).append(parity.pop("release_values", {}))
 
     promoted_relationships = _extract_odcs_foreign_key_relationships(
         resolved_tables,
@@ -5897,6 +5916,7 @@ def build_external_generation_bundle(
         release_id=seed_hex,
         compact_pointer=compact_pointer,
         federation_url=federation_url,
+        constants={alias: shared_values(files) for alias, files in values_by_alias.items()},
     )
 
     if bundle_dir is not None:
