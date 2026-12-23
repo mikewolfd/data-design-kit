@@ -11,7 +11,8 @@ export const opening = {
   headline: 'Open any table and see how it connects',
   lead: 'Every table in the warehouse is here. See what a row means, filter the rows, ask a question, and follow it into the tables it connects to.',
   /** Used in place of `lead` when the publishers are named right below it. */
-  leadNamed: 'Every table from these publishers is here. Filter the rows, ask a question, and follow a table into the ones it connects to.',
+  leadNamed:
+    'Every table from these publishers is here. Filter the rows, ask a question, and follow a table into the ones it connects to.',
   example: 'A table, a subject or a column',
 };
 /** What the Explore with AI button does, in the words beside it. */
