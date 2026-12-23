@@ -107,9 +107,7 @@ export function compactCatalog(
       [item.id, item.alias],
     ]),
   );
-  const titles = new Map(
-    catalog.datasets.map((item) => [item.alias, plainTitle(snapshot, item)]),
-  );
+  const titles = new Map(catalog.datasets.map((item) => [item.alias, plainTitle(snapshot, item)]));
   const joins: StatedJoin[] = [];
   const outside: OutsideJoin[] = [];
   const claimed = new Set(federated.map((link) => link.id));
