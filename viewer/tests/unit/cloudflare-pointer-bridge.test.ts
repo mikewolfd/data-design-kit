@@ -1162,6 +1162,15 @@ test('a lookup across many files reads the likely file first and never calls an 
       for (const claim of ['total', 'hasMore', 'nextCursor']) assert.ok(!(claim in some), claim);
       assert.ok(some.readEvidence.details.shardsRead < members.length);
     }
+    // When the files left fit in the time, all of them are read.
+    process.env.DDK_EDGE_READ_DEADLINE_MS = '6000';
+    slow.ms = 180;
+    const started = Date.now();
+    const all = await read(byAgency);
+    assert.ok(Date.now() - started > 2000, 'the look goes on past a third of the time');
+    assert.deepEqual([all.outcome, all.total, all.rows.length], ['complete', 3, 3]);
+    process.env.DDK_EDGE_READ_DEADLINE_MS = '1500';
+    slow.ms = 150;
     // Nothing found in an unfinished look is not "no match", and a followed link needs every file.
     for (const [body, options] of [[byId('ACF-2007-0125-9999')], [byId(wanted), { link: ['any'] }]] as const) {
       const none = await read(body, options);

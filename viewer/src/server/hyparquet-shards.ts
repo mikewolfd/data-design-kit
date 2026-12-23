@@ -1943,9 +1943,10 @@ export function shardColumns(
   return { colByName, partitionMap, projCols };
 }
 
-// Shares of a find-first read's time, for looking on once rows are in hand.
-const LOOK_ON_TIME = 1 / 3;
+// Shares of a find-first read's time once rows are in hand: when it must answer, and how long it looks through
+// the less likely files before it judges whether they fit.
 const FOUND_TIME = 4 / 5;
+const LOOK_ON_TIME = 1 / 3;
 
 /**
  * Whether a file's partition labels suggest that it holds matches. This only decides which file is
@@ -1984,6 +1985,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
   let likelyFiles = 0;
   let reordered = false;
   let lookUntil = Infinity;
+  let lookingOnSince = Infinity;
   const lookTime = options.deadline - Date.now();
   if (findFirst) {
     const likely = options.shards.map((shard) => likelyFile(shard, filters));
@@ -2018,9 +2020,14 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
 
   try {
     for (let shardIdx = 0; shardIdx < options.shards.length; shardIdx++) {
+      if (findFirst && shardIdx === likelyFiles) lookingOnSince = Date.now();
       if (findFirst && matched.length) {
-        if (shardIdx === likelyFiles) lookUntil = Math.min(lookUntil, Date.now() + lookTime * LOOK_ON_TIME);
-        if (Date.now() >= lookUntil)
+        const now = Date.now();
+        const lookedOn = now - lookingOnSince;
+        // At the pace so far, the files left would not be done in time.
+        const tooMany = lookedOn >= lookTime * LOOK_ON_TIME &&
+          now + (lookedOn / (shardIdx - likelyFiles)) * (options.shards.length - shardIdx) > lookUntil;
+        if (now >= lookUntil || tooMany)
           fail('read_interrupted', `Looked in ${shardIdx} of ${options.shards.length} files.`, 408);
       }
       const shard = options.shards[shardIdx]!;
