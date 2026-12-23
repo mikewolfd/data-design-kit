@@ -15,10 +15,19 @@ export const evidence = 'This shows how other data was collected or matched';
 type Facts = Pick<Dataset, 'origin' | 'role'>;
 
 /** What to say, and whether it could change someone's decision. A word we don't know is never passed off as one we do. */
-export function madeBy({ origin, role }: Facts): { says: string; also?: string; warn: boolean; stated: boolean } {
+export function madeBy({ origin, role }: Facts): {
+  says: string;
+  also?: string;
+  warn: boolean;
+  stated: boolean;
+} {
   const known = origin === undefined ? undefined : sentences[origin];
   return {
-    says: known ?? (origin ? `The publisher describes who made these values with a word this site doesn’t know: “${origin}”` : unstated),
+    says:
+      known ??
+      (origin
+        ? `The publisher describes who made these values with a word this site doesn’t know: “${origin}”`
+        : unstated),
     ...(role === 'evidence' ? { also: evidence } : {}),
     warn: origin === 'model',
     stated: known !== undefined,
@@ -27,4 +36,8 @@ export function madeBy({ origin, role }: Facts): { says: string; also?: string; 
 
 /** Two words for a list or a map, and only for the kinds that a reader could mistake for something else. */
 export const madeShort = ({ origin, role }: Facts) =>
-  origin === 'model' ? 'uses a computer model' : role === 'evidence' ? 'shows how data was collected or matched' : undefined;
+  origin === 'model'
+    ? 'uses a computer model'
+    : role === 'evidence'
+      ? 'shows how data was collected or matched'
+      : undefined;
