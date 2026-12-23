@@ -27,6 +27,7 @@ import { isWithheldDataset } from '../dataset-products';
 import { codesOf } from './codes';
 import { fillsOf, gapsOf, gapWarning, type Fills, type Gap } from './gaps';
 import { screenHref, type Place } from './links';
+import { filesOf } from './open-files';
 
 export type Asked = {
   catalog: string;
@@ -446,7 +447,12 @@ export function datasetView(
     ],
     ...(dated ? { updated: `${dated[0]} ${dayWords(dated[1]!)}` } : {}),
     downloads,
-    canQuery: Boolean(canRead && (snapshot.capabilities.sql || snapshot.capabilities.query)),
+    canQuery: Boolean(
+      canRead &&
+      (snapshot.capabilities.sql ||
+        snapshot.capabilities.query ||
+        (snapshot.capabilities.inBrowser && resource && filesOf(snapshot, resource.id))),
+    ),
     canSearchText: snapshot.capabilities.search === true,
     link: exactLink.href,
     citation: given

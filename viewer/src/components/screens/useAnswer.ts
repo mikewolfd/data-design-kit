@@ -3,12 +3,22 @@ import type { QueryRequest, QueryResult, SqlRequest } from '../../domain/types';
 import { request, RequestError } from '../../lib/client';
 import { columnWords } from '../../lib/screens/names';
 import type { Row, RowColumn } from '../../lib/screens/rows';
+import type { OpenTable } from '../../lib/engine/sql';
 
 export type Asking =
-  { url: '/api/query'; body: QueryRequest } | { url: '/api/sql'; body: SqlRequest };
+  | { url: '/api/query'; body: QueryRequest }
+  | { url: '/api/sql'; body: SqlRequest }
+  /** Worked out in this browser. The SQL of a publisher's question still has to be fetched. */
+  | { url: 'here'; body: Omit<SqlRequest, 'sql'>; sql: () => Promise<string>; most?: number };
+
+/** What a question may download before the reader is asked, and after they say go on. */
+export const firstMost = 50_000_000;
+export const lastMost = 300_000_000;
 export type Answered =
   | { state: 'waiting' }
-  | { state: 'looking' }
+  | { state: 'looking'; read?: number }
+  /** Stopped before it had an answer, because it read too much or took too long. */
+  | { state: 'stopped'; why: 'size' | 'time'; more: boolean }
   | { state: 'found'; rows: Row[]; columns: RowColumn[]; more: boolean | undefined; total?: number }
   /** `known` is false when the question may still have an answer that never arrived. */
   | { state: 'failed'; known: boolean; says: string };
@@ -38,11 +48,59 @@ export function useAnswer() {
     turn.current?.abort();
     setAnswer({ state: 'waiting' });
   };
-  const ask = async ({ url, body }: Asking) => {
+  const askHere = async (asking: Asking & { url: 'here' }, signal: AbortSignal) => {
+    const most = asking.most ?? firstMost;
+    /* The engine is large, so it's fetched only by someone who asks it something. */
+    const { Stopped, workOut } = await import('../../lib/engine');
+    try {
+      const [{ tables }, sql] = await Promise.all([
+        request<{ tables: OpenTable[] }>('/api/files', signal, asking.body),
+        asking.sql(),
+      ]);
+      const { rows, columns, more } = await workOut({
+        tables,
+        sql,
+        limit: asking.body.limit ?? 100,
+        most,
+        signal,
+        onRead: (read) => {
+          if (!signal.aborted) setAnswer({ state: 'looking', read });
+        },
+      });
+      if (signal.aborted) return;
+      setAnswer({
+        state: 'found',
+        rows,
+        columns: columns.map((name) => ({ name, label: columnWords(name), type: '' })),
+        more,
+        ...(more ? {} : { total: rows.length }),
+      });
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error instanceof Stopped)
+        setAnswer({
+          state: 'stopped',
+          why: error.why,
+          more: error.why === 'size' && most < lastMost,
+        });
+      else
+        setAnswer({
+          state: 'failed',
+          known:
+            /^(Error: )?(Parser|Binder|Catalog|Conversion|Permission|Invalid Input|Out of Range|Not implemented) Error/i.test(
+              String(error),
+            ),
+          says: error instanceof RequestError ? error.technicalMessage : String(error),
+        });
+    }
+  };
+  const ask = async (asking: Asking) => {
     turn.current?.abort();
     const abort = new AbortController();
     turn.current = abort;
     setAnswer({ state: 'looking' });
+    if (asking.url === 'here') return askHere(asking, abort.signal);
+    const { url, body } = asking;
     try {
       const result = await fitting(url, body, abort.signal);
       if (abort.signal.aborted) return;

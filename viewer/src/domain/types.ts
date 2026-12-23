@@ -471,6 +471,8 @@ export type CatalogSnapshot = CatalogSummary & {
     structuredRead?: boolean;
     query: boolean;
     sql?: boolean;
+    /** The reader's browser may work answers out from the publisher's files, where this server can't. */
+    inBrowser?: boolean;
     evidence?: boolean;
     search?: boolean;
     rowAction?: boolean;
