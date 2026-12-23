@@ -164,6 +164,12 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
     history.pushState(null, '', at.size ? `?${at}` : location.pathname);
   };
 
+  /* Words typed but not yet searched go along with the publisher. */
+  const pick = (id: string) => {
+    const typed = document.querySelector<HTMLInputElement>('#find')?.value.trim() ?? query;
+    go(typed, id);
+  };
+
   const asked = shelves.filter((shelf) => !only || shelf.id === only);
   const answers = asked.flatMap((shelf) => {
     const answer = found[shelf.id];
@@ -209,6 +215,18 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
   const behind = records.length === offered.length ? [] : records;
   const main = offered.filter((match) => !behind.includes(match));
   const older = matches.filter((match) => (match.entry as Entry).kept);
+  /* What each publisher would show if it were picked now. */
+  const counts = useMemo(
+    () =>
+      new Map(
+        Object.entries(found).flatMap(([id, answer]) => {
+          if (answer === 'failed') return [];
+          const here = answer.entries.filter((entry) => !rowsOnly || entry.rows);
+          return [[id, query ? search(here, query).length : here.length] as const];
+        }),
+      ),
+    [found, query, rowsOnly],
+  );
   const looking = looks.some((look) => look.state === 'looking');
   const missing = asked.filter((shelf) => found[shelf.id] === 'failed');
   const names = missing.map((shelf) => shelf.title).join(' and ');
@@ -220,7 +238,8 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
           .map((word) => ({ word, n: search(entries, word).length }))
           .filter((item) => item.n > 0);
   const whose = only ? shelves.find((shelf) => shelf.id === only)?.title : undefined;
-  const said = query ? ` for “${query}”` : whose ? ` from ${whose}` : '';
+  const from = whose ? ` from ${whose}` : '';
+  const said = `${query ? ` for “${query}”` : ''}${from}`;
   const some = answers.some((answer) => answer.entries.some((entry) => entry.rows));
   const none = answers.some((answer) => answer.entries.some((entry) => !entry.rows));
   const answered = asked.filter((shelf) => found[shelf.id] && found[shelf.id] !== 'failed');
@@ -261,7 +280,28 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
           Find data
         </button>
       </form>
-      <Looked looks={looks} />
+      {shelves.length > 1 && (
+        <div
+          className="tags"
+          role="group"
+          aria-label="Whose tables to show"
+          style={{ marginTop: 16 }}
+        >
+          {[{ id: '', title: 'All publishers' }, ...shelves].map((shelf) => (
+            <button
+              key={shelf.id}
+              type="button"
+              className="tag"
+              aria-pressed={only === shelf.id}
+              onClick={() => pick(shelf.id)}
+            >
+              {shelf.title}
+              {counts.has(shelf.id) && <span className="quiet">{counts.get(shelf.id)}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+      <Looked looks={looks} brief={shelves.length > 1} />
       <div role="status" style={{ marginTop: 24 }}>
         <h1 className="long">
           {looking && !matches.length ? (
@@ -278,14 +318,17 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
             <>No dataset{said || ' here'} has rows you can open</>
           ) : hits > 0 ? (
             <>
-              No dataset is about “{query}”, but {hits === 1 ? 'a row mentions' : 'rows mention'} it
+              No dataset{from} is about “{query}”, but{' '}
+              {hits === 1 ? 'a row mentions' : 'rows mention'} it
             </>
           ) : query && inRows('looking') ? (
             <>Looking{said}</>
           ) : query && inRows('failed') ? (
             <>We couldn’t finish looking{said}</>
           ) : (
-            <>No dataset {query ? `matches “${query}”` : 'is listed here yet'}</>
+            <>
+              No dataset{from} {query ? `matches “${query}”` : 'is listed here yet'}
+            </>
           )}
         </h1>
       </div>
@@ -299,11 +342,6 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
             />
             <span>Only datasets with rows you can open here</span>
           </label>
-        )}
-        {whose && shelves.length > 1 && (
-          <button type="button" className="link" onClick={() => go(query, '')}>
-            Look in every catalog, not only {whose}
-          </button>
         )}
       </div>
 

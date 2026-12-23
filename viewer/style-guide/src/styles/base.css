@@ -53,6 +53,12 @@ code{font:inherit;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .pick{display:block;width:100%;min-height:52px;border:2px solid var(--edge);border-radius:var(--radius);background:var(--ground);padding:0 12px}
 .tick{display:inline-flex;gap:10px;align-items:center;min-height:var(--touch)}
 .tick input{width:22px;height:22px;accent-color:var(--ink);margin:0}
+/* Names that filter. The only tags on the site: each one is a control, never a decoration. */
+.tags{display:flex;flex-wrap:wrap;gap:8px}
+.tag{display:inline-flex;align-items:center;gap:8px;min-height:var(--touch);padding:0 14px;border:1px solid var(--edge);border-radius:var(--pill);background:none;text-decoration:none;font-size:var(--size-note);font-weight:500;line-height:1.2}
+.tag:hover{text-decoration:underline;text-decoration-thickness:1px;border-color:currentColor}
+.tag[aria-pressed=true]{background:var(--picked);border-color:var(--mark);box-shadow:inset 0 0 0 1px var(--mark);font-weight:600}
+.tag .quiet{font-variant-numeric:tabular-nums}.tag[aria-pressed=true] .quiet{color:inherit}
 
 /* Site header and footer */
 .top{display:flex;align-items:center;justify-content:space-between;gap:var(--s5);min-height:72px}

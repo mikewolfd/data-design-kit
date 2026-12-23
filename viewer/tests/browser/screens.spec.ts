@@ -97,6 +97,31 @@ test('search starts from home, and Back returns to the last search', async ({ pa
   await expect(h1(page)).toHaveText('Watershed observations');
 });
 
+test('publisher tags take the typed words along, and filter the search in place', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await page.getByRole('searchbox', { name: 'Find data' }).fill('watershed');
+  await page
+    .getByRole('list', { name: 'See one publisher’s tables' })
+    .getByRole('link', { name: 'Public-service grants' })
+    .click();
+  await expect(page).toHaveURL(/\/find\?catalog=grants&q=watershed/);
+  await expect(h1(page)).toHaveText('No dataset from Public-service grants matches “watershed”');
+  const tags = page.getByRole('group', { name: 'Whose tables to show' });
+  await expect(tags.getByRole('button', { name: /^Public-service grants/ })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await tags.getByRole('button', { name: /^Watershed observatory [1-9]/ }).click();
+  await expect(page).toHaveURL(/catalog=watershed/);
+  await expect(h1(page)).toContainText('for “watershed” from Watershed observatory');
+  await tags.getByRole('button', { name: 'All publishers' }).click();
+  await expect(page).not.toHaveURL(/catalog=/);
+  await page.goBack();
+  await expect(h1(page)).toContainText('from Watershed observatory');
+});
+
 test('the chart, its words and the rows under it follow one choice', async ({ page }) => {
   await page.goto(`/dataset?${observations}`);
   const chart = page.getByRole('slider', { name: 'Choose a row, least to most' });
