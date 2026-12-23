@@ -62,7 +62,7 @@ One wrong verb can turn a claim into a fact.
 | **reported**, **said** | People or companies described themselves, as in a filing |
 | **estimated** | Someone worked it out from a sample |
 | **matched** | We or the publisher linked two records. Say how |
-| **estimated or written by a model** | The catalog says a model made the values. Say "AI" only if the publisher does, and say whether a person checked them |
+| **estimated or written by a model** | The catalog says a model made some or all of the values. Say "AI" only if the publisher does, and say whether a person checked them |
 
 Two things happening together don't show that one caused the other. Write "Companies that commented also lobbied", not "Comments led to lobbying".
 
@@ -76,7 +76,7 @@ Put one of these sentences near the title, chosen from what the catalog records 
 | `third_party` | Values from another organization, not the original source |
 | `rule` | Worked out from other data by fixed rules |
 | `human` | Written or reviewed by a person |
-| `model` | Estimated or written by a computer model, not stated by the original source |
+| `model` | Some or all values come from a computer model, not the original source |
 | The older `derived` | Worked out from other data. How isn't stated |
 | Nothing | The publisher hasn't said who made these values |
 
