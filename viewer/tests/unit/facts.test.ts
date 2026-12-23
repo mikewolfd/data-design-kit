@@ -134,12 +134,13 @@ test('a stated fact reads the same in the prompt, the plain text, copied code an
   for (const said of [
     'Harbor Office (named as a publisher). https://harbor.example/',
     'Data updated March 9, 2026.',
-    'How often: Weekly.',
     'The north quay.',
     'Boats under five meters.',
     'Harbor open terms (for the data). https://harbor.example/terms',
   ])
     for (const text of texts) assert.ok(text.includes(said), said);
+  /* Publishers can work this out from a table's name, so it is not passed on as something they said. */
+  for (const text of texts) assert.doesNotMatch(text, /Weekly/);
   assert.match(
     view.citation,
     /^Harbor Office\. .* Data updated March 9, 2026\. .*From Corner Shop\./,
@@ -162,6 +163,22 @@ test('the day a catalog listed a copy is never told as the day the data was upda
   assert.equal(updated.stated, false);
   assert.equal(updated.short, 'Last update not stated. The catalog listed it on December 21, 2026');
   assert.doesNotMatch(open(snapshot).citation, /December 21/);
+});
+
+test('the day files were published is never told as the day the data was updated', () => {
+  const view = open(
+    shop((catalog) => {
+      const version = catalog.versions.find((item) => /daily-revenue/.test(item.dataset))!;
+      version.dates = { publishedAt: '2026-12-22T03:00:00Z' };
+    }),
+  );
+  const { updated } = view.facts;
+  assert.equal(updated.stated, false);
+  assert.equal(
+    updated.short,
+    'Last update not stated. These files were published on December 22, 2026',
+  );
+  assert.doesNotMatch(view.citation, /December 22/);
 });
 
 test('the steps a publisher writes down between its datasets are used on every page', () => {
