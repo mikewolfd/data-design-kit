@@ -226,6 +226,39 @@ test('a match the title does not show says where it was', () => {
   assert.equal(why('treasury'), undefined);
 });
 
+test('a word that means the same finds the table, below tables that use the word itself', () => {
+  const entry = (title: string, more = {}) => ({ id: `p/${title}`, title, publisher: 'P', columns: [], joins: 0, ...more });
+  const list = [entry('Members of Congress', { joins: 20 }), entry('Members of the board'), entry('Districts', { row: 'One legislative district.' }), entry('Bills and what became of them', { columns: ['legislator'] })];
+  const titles = (query: string) => search(list, query).map((match) => match.entry.title);
+  assert.deepEqual(titles('legislators'), ['Districts', 'Members of Congress', 'Bills and what became of them']);
+  assert.equal(search(list, 'lawmakers')[0]?.why, 'Uses a word with the same meaning');
+  assert.deepEqual(search([entry('House spending')], 'house expenses').map((match) => match.entry.title), ['House spending']);
+  assert.deepEqual(search([entry('Contributions by state'), entry('Donations by state')], 'donations').map((match) => match.entry.title), ['Donations by state', 'Contributions by state']);
+});
+
+test('a word that only means the same never passes the typed words in a title, name or row, and says what it is', () => {
+  const entry = (id: string, title: string, row = '', joins = 0) => ({ id: `p/${id}`, title, row, publisher: 'P', columns: [], joins });
+  const typed = entry('payments', 'Payments', 'One of the house expenses.');
+  const meant = entry('house-spending', 'House spending', '', 20);
+  const found = search([meant, typed], 'house expenses');
+  assert.deepEqual(found.map((match) => match.entry), [typed, meant]);
+  assert.equal(found[0]?.why, undefined);
+  assert.equal(found[1]?.why, 'Uses a word with the same meaning');
+  const mixed = search([entry('house-costs', 'Spending by office')], 'house expenses')[0];
+  assert.equal(mixed?.why, 'Uses a word with the same meaning');
+});
+
+test('only a listed word counts as meaning the same, not another form of it', () => {
+  const titles = ['Members of Congress', 'Legislative districts', 'Federal spending', 'Lawful residents'];
+  const found = (query: string) => search(titles.map((title) => ({ id: `p/${title}`, title, publisher: 'P', columns: [], joins: 0 })), query).map((match) => match.entry.title);
+  assert.deepEqual(found('legislation'), ['Legislative districts']);
+  assert.deepEqual(found('legislative'), ['Legislative districts']);
+  assert.deepEqual(found('lawmakers'), ['Members of Congress']);
+  assert.deepEqual(found('expensive'), []);
+  assert.deepEqual(found('expenses'), ['Federal spending']);
+  assert.deepEqual(found('statutes'), []);
+});
+
 test('forms of one word match, and words that only look alike do not', () => {
   for (const [one, other] of [['congressional', 'congress'], ['vote', 'voting'], ['voter', 'voted'], ['legislator', 'legislation'], ['regulation', 'regulatory'], ['nominee', 'nomination'], ['lobbyist', 'lobbying'], ['compared', 'comparison']] as const) {
     assert.ok(sameFamily(one, other), `${one} and ${other}`);
