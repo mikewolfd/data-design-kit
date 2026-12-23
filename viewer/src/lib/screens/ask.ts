@@ -196,7 +196,7 @@ export function questionsOf(snapshot: CatalogSnapshot, alias?: string): Question
           ? { run }
           : {
               why: !capabilities.query
-                ? 'This site can’t read the rows it needs, so copy it and run it on your own copy.'
+                ? 'This site can’t run it, so copy it and run it on your own copy.'
                 : !able
                   ? 'The publisher has not connected this question to its rows here. You can still copy it.'
                   : 'This site can’t put together the exact copies it needs. You can still copy it.',

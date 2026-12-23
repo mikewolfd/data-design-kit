@@ -75,8 +75,9 @@ export async function request<T>(
   signal?: AbortSignal,
   body?: unknown,
   extraHeaders?: Record<string, string>,
+  patience = 15_000,
 ): Promise<T> {
-  const timeout = AbortSignal.timeout(15_000);
+  const timeout = AbortSignal.timeout(patience);
   const headers: Record<string, string> = {
     ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
     ...(extraHeaders ?? {}),

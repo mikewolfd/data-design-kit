@@ -41,11 +41,13 @@ const many = 60;
 /** The most columns one question may name. */
 const most = 256;
 const pageTooLarge = /^(result_budget|column_budget|browser_budget)$/;
+/** One answer was too large to send, so fewer rows or columns may fit. */
+export const isPageTooLarge = (error: unknown): boolean => pageTooLarge.test(codeOf(error));
 const codeOf = (error: unknown) =>
   error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
-/** Asking again will not help, because it is the size of the values that stops them. */
+/** Asking again will not help, because it is the size of the values, or of the file, that stops them. */
 export const isTooLarge = (error: unknown): boolean =>
-  pageTooLarge.test(codeOf(error)) || codeOf(error) === 'file_budget';
+  pageTooLarge.test(codeOf(error)) || /^(file_budget|remote_budget)$/.test(codeOf(error));
 /** The reader turned the question down, so it looked at nothing and asking again will not help. */
 export const isRefused = (error: unknown): boolean =>
   /^(refused|native_scope_refused|disclosure_refused|disclosure_withheld|invalid_filter|invalid_parameters|unknown_column)$/.test(
@@ -70,7 +72,9 @@ export async function readRows(
         result.error?.message ?? result.reason ?? 'The rows were not returned.',
       );
     } catch (error) {
-      if (!isTooLarge(error) || limit === least) throw error;
+      /* A search that read all it may would only read the same again for a smaller page. */
+      const spent = codeOf(error) === 'remote_budget' && request.filters !== undefined;
+      if (!isTooLarge(error) || spent || limit === least) throw error;
     }
   }
   throw new RowsError('no_rows', 'The rows were not returned.');
@@ -122,7 +126,8 @@ async function sortBySize(
           await readRows(ask, { ...request, columns: names }, least);
           for (const name of names) fits.add(name);
         } catch (error) {
-          if (!isTooLarge(error)) throw error;
+          /* A read that ran out says nothing about the size of any one column. */
+          if (!isTooLarge(error) || codeOf(error) === 'remote_budget') throw error;
           if (names.length === 1) large.push(names[0]!);
           else queue.push(...halves(names));
         }

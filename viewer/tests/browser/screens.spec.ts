@@ -189,12 +189,11 @@ test('a row opens with every exact value, and 500 columns stay out of the way un
   await expect(page.getByRole('button', { name: 'Record 1 about something' })).toBeFocused();
 });
 
-test('a lookup in a very wide table keeps the columns the page opened with', async ({ page }) => {
-  /* The page is told that the example table has 82 more columns than it does. */
-  const extra = Array.from({ length: 80 }, (_, at) => `part_${at}_code`);
+/** Tells the page that the example table has these text columns too, so it opens with only some of them. */
+async function alsoLists(page: Page, names: string[]) {
   await page.route('**/table?**', async (route) => {
     const response = await route.fetch();
-    const more = [...extra, 'title', 'paid'].map(
+    const more = names.map(
       (name) =>
         `[0,{"name":[0,"${name}"],"label":[0,"${name === 'title' ? 'Title' : name}"],"type":[0,"string"]}],`,
     );
@@ -204,6 +203,52 @@ test('a lookup in a very wide table keeps the columns the page opened with', asy
     );
     await route.fulfill({ response, body });
   });
+}
+
+test('a column whose read runs out can be chosen again, and is not called too large', async ({
+  page,
+}) => {
+  const names = ['title', ...Array.from({ length: 80 }, (_, at) => `part_${at}_code`)];
+  await alsoLists(page, names);
+  let wanted: string | undefined;
+  let code: string | undefined = 'remote_budget';
+  await answers(page, (body) => {
+    const columns: string[] = body.columns ?? names;
+    if (code && wanted && columns.includes(wanted))
+      return {
+        status: 'unknown',
+        columns: [],
+        rows: [],
+        returned: 0,
+        error: { code, message: '' },
+      };
+    const rows = Array.from({ length: body.limit }, (_, at) =>
+      Object.fromEntries(columns.map((name) => [name, `${name} ${at}`])),
+    );
+    return { columns, rows, returned: rows.length, continuation: 'more', hasMore: true };
+  });
+  const headings = page.getByRole('columnheader');
+  await page.goto(`/table?${observations}`);
+  await expect(headings.first()).toHaveText('Title');
+  const before = await headings.allTextContents();
+  wanted = names.slice(1).find((name) => !before.includes(name))!;
+  await page.getByRole('button', { name: 'Choose columns' }).click();
+  await page.getByRole('searchbox', { name: 'Find a column' }).fill(wanted);
+  const box = page.getByRole('checkbox', { name: wanted });
+  await box.click();
+  await expect(page.getByText(`${wanted} didn’t open.`)).toBeVisible();
+  await expect(page.getByText('too large to show here')).toHaveCount(0);
+  await expect(box).not.toBeChecked();
+  /* The same choice works once the reader answers. */
+  code = undefined;
+  await box.click();
+  await expect(headings).toHaveCount(before.length + 1);
+  await expect(headings.nth(1)).toContainText(wanted);
+});
+
+test('a lookup in a very wide table keeps the columns the page opened with', async ({ page }) => {
+  const extra = Array.from({ length: 80 }, (_, at) => `part_${at}_code`);
+  await alsoLists(page, [...extra, 'title', 'paid']);
   const asked: Record<string, any>[] = [];
   await answers(page, (body) => {
     asked.push(body);
@@ -704,6 +749,12 @@ test('no match, not finished and not possible are three different answers', asyn
   await expect(page.getByText('Capital letters and spaces count')).toBeVisible();
   await look({ rows: [], returned: 0, continuation: 'unknown' });
   await expect(page.getByText('We couldn’t finish looking through the table')).toBeVisible();
+  await expect(none).toHaveCount(0);
+  /* A lookup that read all it may would only read the same again. */
+  await look({ status: 'unknown', rows: [], returned: 0, error: { code: 'remote_budget' } });
+  await expect(page.getByText('We couldn’t finish looking')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Go back to the first rows' })).toBeVisible();
   await expect(none).toHaveCount(0);
   for (const refusal of [
     { reason: 'No filters here.' },

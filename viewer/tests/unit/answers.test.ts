@@ -114,7 +114,7 @@ test('a question this site cannot run says so and is still listed', () => {
   const [question, ...rest] = questionsOf(snapshot, 'bills');
   assert.equal(rest.length, 0);
   assert.equal(question!.run, undefined);
-  assert.match(question!.why!, /can’t read the rows/);
+  assert.match(question!.why!, /can’t run it/);
   assert.equal(question!.blanks[0]!.start, '119-hr-1');
   assert.deepEqual(questionsOf(snapshot, 'other'), []);
 });

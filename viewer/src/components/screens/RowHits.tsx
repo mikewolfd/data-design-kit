@@ -16,11 +16,29 @@ export type Hit = {
   snippet?: { text?: string; spans?: Span[]; highlights?: Span[]; redacted?: boolean };
   locator?: { catalogId: string; dataset: string; primaryKey?: Row };
 };
-type Found = { results?: Hit[]; hasMore?: boolean };
+type Found = {
+  results?: Hit[];
+  hasMore?: boolean;
+  /** Parts of the catalog the search did not get an answer from. */
+  skippedCatalogs?: { reason?: string }[];
+};
 export type Inside = Record<string, Found | 'looking' | 'failed'>;
 
 const most = 20;
 const few = 5;
+/** A search over a large catalog's rows can take over 15 seconds. The search service itself stops at 25. */
+const patience = 30_000;
+const reasonsOf = (found: Found): string[] =>
+  /* One source inside a catalog is named before its reason, as in “members:no_searchable_text”. */
+  (found.skippedCatalogs ?? []).map(({ reason = '' }) => reason.slice(reason.lastIndexOf(':') + 1));
+/** Reasons that may be gone a moment later. Every other one gives the same answer each time. */
+const passing = /timeout|unavailable|busy|error|failed|interrupted/;
+/** Part of the search did not answer this time, so asking again may help. */
+export const isLate = (found: Found): boolean =>
+  reasonsOf(found).some((reason) => passing.test(reason));
+/** Part of the catalog can't be searched at all, however often someone asks. */
+export const hasClosedRows = (found: Found): boolean =>
+  reasonsOf(found).some((reason) => !passing.test(reason));
 
 /** The words around a match, with the match itself marked. Text the publisher withholds never gets here. */
 function Around({ snippet }: { snippet: NonNullable<Hit['snippet']> }) {
@@ -71,6 +89,9 @@ export function useRowHits(shelves: Shelf[], query: string) {
         found = await request<Found>(
           `/api/search?${new URLSearchParams({ catalogId: id, q: query, limit: String(most) })}`,
           signal,
+          undefined,
+          undefined,
+          patience,
         );
         if (!Array.isArray(found.results)) found = 'failed';
       } catch {
@@ -160,14 +181,24 @@ export function RowHits({ shelves, inside, query, titles, unread, onLook }: Prop
   const failed = shelves.filter((shelf) => inside[shelf.id] === 'failed');
   const looking = shelves.filter((shelf) => inside[shelf.id] === 'looking');
   const read = shelves.filter((shelf) => typeof inside[shelf.id] === 'object');
-  const empty = read.filter((shelf) => !(inside[shelf.id] as Found).results?.length);
+  const late = read.filter((shelf) => isLate(inside[shelf.id] as Found));
+  const closed = read.filter(
+    (shelf) => !late.includes(shelf) && hasClosedRows(inside[shelf.id] as Found),
+  );
+  const empty = read.filter(
+    (shelf) => !(inside[shelf.id] as Found).results?.length && !late.includes(shelf),
+  );
+  const [emptyWhole, emptyRest] = [
+    empty.filter((shelf) => !closed.includes(shelf)),
+    empty.filter((shelf) => closed.includes(shelf)),
+  ];
   const groups = read.flatMap((shelf) => {
     const { results = [], hasMore } = inside[shelf.id] as Found;
     return [...Map.groupBy(results, (hit) => hit.locator?.dataset ?? '')].map(
       ([dataset, hits]) => ({
         key: `${shelf.id}/${dataset}`,
         hits,
-        more: Boolean(hasMore),
+        more: Boolean(hasMore) || late.includes(shelf),
         title:
           titles.get(`${shelf.id}/${dataset}`) ?? (dataset ? columnWords(dataset) : shelf.title),
         href: dataset
@@ -193,9 +224,35 @@ export function RowHits({ shelves, inside, query, titles, unread, onLook }: Prop
         {looking.length > 0 && (
           <p>Looking inside the rows of {and(looking.map(({ title }) => title))}</p>
         )}
-        {empty.length > 0 && (
+        {emptyWhole.length > 0 && (
           <p>
-            The rows of {and(empty.map(({ title }) => title))} were searched too, and none matches.
+            The rows of {and(emptyWhole.map(({ title }) => title))} were searched too, and none
+            matches.
+          </p>
+        )}
+        {emptyRest.length > 0 && (
+          <p>
+            None of the rows that can be searched in {and(emptyRest.map(({ title }) => title))}{' '}
+            matches.
+          </p>
+        )}
+        {closed.length > 0 && (
+          <p>
+            Some rows of {and(closed.map(({ title }) => title))} can’t be searched here, so one of
+            them may still mention this.
+          </p>
+        )}
+        {late.length > 0 && (
+          <p>
+            Only some of the rows of {and(late.map(({ title }) => title))} were searched, because
+            part of the search did not answer. Other rows there may mention this.{' '}
+            <button
+              type="button"
+              className="link strong"
+              onClick={() => late.forEach(({ id }) => onLook(id))}
+            >
+              Search again
+            </button>
           </p>
         )}
         {failed.length > 0 && (

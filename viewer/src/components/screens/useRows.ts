@@ -5,6 +5,7 @@ import {
   columnsIn,
   endOf,
   isRefused,
+  isPageTooLarge,
   isTooLarge,
   openRows,
   reopenRows,
@@ -130,7 +131,8 @@ export function useRows(read: ReadRequest, table: Table) {
         return true;
       } catch (error) {
         if (signal.aborted) return true;
-        const large = isTooLarge(error) && names.length === 1 ? names : [];
+        /* Only an answer too large to send is about the values. After anything else the column can be chosen again. */
+        const large = isPageTooLarge(error) && names.length === 1 ? names : [];
         setState({ busy: false, loaded: { ...onto, large: [...onto.large, ...large] } });
         return false;
       }
