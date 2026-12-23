@@ -35,6 +35,7 @@ The generic startup-pinned `DocSpecCatalogOwner` (`src/server/docspec-owner.ts` 
 | `GET /api/catalogs` | Configured catalog choices and scoped unavailable-source diagnostics |
 | `GET /api/catalogs/:id` | One exact admitted snapshot with definitions, report, lock and explicit reader capabilities |
 | `GET /api/catalogs/spicyregs/reference?datasetId=urn:ddk:dataset:agency-stats` | Up to ten disclosed records from a reviewed live Civic Tech DC table in the selected public release |
+| `GET /api/names` | For one dataset, each stated link from a column to another table's key: the exact table to read, the columns that name its rows, and whether it is small enough to look names up. It returns no names itself |
 | `POST /api/read` | Bounded page for exact catalog/dataset/version/representation and optional release/filter/cursor |
 | `POST /api/query` | Explicit recipe, exact execution inputs, parameter values and optional complete release |
 | `POST /api/files` | The public addresses, disclosed columns and sizes of the files behind exact bindings, for [answers worked out in a browser](#answers-worked-out-in-the-readers-browser) |

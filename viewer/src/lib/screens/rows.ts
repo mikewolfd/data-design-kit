@@ -18,6 +18,7 @@ import {
   timestampTick,
 } from '../../domain/temporal';
 import type { ExactObject } from '../../domain/types';
+import type { Linked } from './named';
 import { codeWord, few } from '../../../style-guide/src/data/opening';
 import { columnWords } from '../../../style-guide/src/data/words';
 import { isHash } from './hashes';
@@ -625,10 +626,15 @@ export function pictureWorth(picture: Picture): number {
   return picture.kind === 'kinds' && picture.tallies.length > 2 ? 1 : 0;
 }
 
-/** The few columns a page's front shows: a name, a date, what came of it, a kind and an amount, then the ones the table opens with. */
 const groupName = /(^|[_\s.-])(organi[sz]ation|agency|employer|affiliation|company|institution)$/i;
 const aboutSource = /(^|[_\s.-])source([_\s.-]|$)/i;
-function frontColumns(rows: Row[], columns: RowColumn[], room = 6): string[] {
+/** The few columns a page's front shows: a name, a date, what came of it, a kind and an amount, then the ones the table opens with. */
+function frontColumns(
+  rows: Row[],
+  columns: RowColumn[],
+  linked: string[] = [],
+  room = 6,
+): string[] {
   const opening = openingColumns(rows, columns, columns.length);
   const filled = columns.filter(
     (column) => share(rows, (row) => blankWords(cell(row, column.name)) === undefined) > 0.2,
@@ -648,7 +654,8 @@ function frontColumns(rows: Row[], columns: RowColumn[], room = 6): string[] {
     ),
     amountColumn(rows, filled),
   ].flatMap((column) => (column ? [column.name] : []));
-  return [...new Set([...chosen, ...opening])].slice(0, room);
+  const leads = linked.filter((name) => filled.some((column) => column.name === name));
+  return [...new Set([...chosen.slice(0, 1), ...leads, ...chosen, ...opening])].slice(0, room);
 }
 
 /** A few columns worth showing first: a name, a date, an amount and a kind, then whatever comes next. */
@@ -741,11 +748,11 @@ export function frontOf(
   total?: number,
   every = false,
   newest?: RowColumn,
-  keep: readonly string[] = [],
+  linked?: Linked,
 ): Front {
   const { shown: columns, hidden } = every
     ? { shown: given, hidden: [] }
-    : withoutHashes(rows, given, keep);
+    : withoutHashes(rows, given, linked?.show);
   /* The first rows of a file are in no order that means anything, so a picture of them would mislead. */
   const picture: Picture =
     end === 'whole' || newest || every ? pictureOf(rows, columns) : { kind: 'rows' };
@@ -760,13 +767,12 @@ export function frontOf(
           : [];
   /* A yes and a no read as one fact, so they sit side by side. */
   const pair = 'against' in picture && picture.against ? picture : undefined;
-  const first = frontColumns(rows, columns).flatMap((item) =>
+  const first = frontColumns(rows, columns, linked?.show).flatMap((item) =>
     item === pair?.amount.name ? [item, pair.against!.name] : [item],
   );
   const wanted = [
     ...new Set([
       ...first,
-      ...keep.filter((item) => columns.some((column) => column.name === item)),
       ...drawn.flatMap((column) => (column ? [column.name] : [])),
       ...(every ? columns.map((column) => column.name) : []),
     ]),
@@ -780,7 +786,11 @@ export function frontOf(
     ...(total === undefined ? {} : { total }),
     columns: wanted.flatMap((item) => columns.find((column) => column.name === item) ?? []),
     rows: rows.map((row) =>
-      Object.fromEntries(wanted.map((item) => [item, clipped(cell(row, item))])),
+      Object.fromEntries(
+        [...wanted, ...(linked?.carry ?? [])]
+          .filter((item) => cell(row, item) !== undefined)
+          .map((item) => [item, clipped(cell(row, item))]),
+      ),
     ) as Row[],
   };
 }

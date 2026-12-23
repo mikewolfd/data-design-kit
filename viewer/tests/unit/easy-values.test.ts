@@ -102,7 +102,10 @@ test('columns of long codes are left out, named, and kept when asked for or when
   const front = frontOf(rows, columns, 'whole');
   assert.deepEqual(front.codes, ['record_id', 'parents']);
   assert.ok(!('record_id' in front.rows[0]!));
-  const kept = frontOf(rows, columns, 'whole', undefined, false, undefined, ['record_id']);
+  const kept = frontOf(rows, columns, 'whole', undefined, false, undefined, {
+    show: ['record_id'],
+    carry: [],
+  });
   assert.ok(names(kept.columns).includes('record_id'));
   /* A chart by kind never counts codes. */
   const same = rows.map((row, at) => ({ ...row, batch: sha(at % 3) })) as Row[];

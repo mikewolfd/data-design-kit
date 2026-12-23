@@ -45,7 +45,6 @@
   "src/server/read-binding.ts",
   "src/server/read-disclosure.ts",
   "src/server/read-trace.ts",
-  "src/server/record-links.ts",
   "src/server/registry.ts",
   "src/server/row-action-read.ts",
   "src/server/selected-federation.ts",

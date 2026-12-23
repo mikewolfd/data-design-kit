@@ -12,6 +12,7 @@ import {
   type Front,
   type Mark,
   type Picture,
+  type Row,
   type Told,
 } from '../../lib/screens/rows';
 import { Arrow } from '../../../style-guide/src/components/Marks';
@@ -25,6 +26,8 @@ type Props = {
   tall?: string;
   /** How to tell these rows, when they were asked for newest first. */
   told?: Told;
+  /** The name of the thing a row's own ID stands for, once it is known. */
+  called?: (row: Row, column: string) => string | undefined;
 };
 
 const wide = 0.84;
@@ -58,7 +61,7 @@ export const lookedAt = (front: Front) =>
       : `All ${count(front.rows.length, 'row')}`;
 
 /** Every row at once. One count rises from the line. A yes and a no share it, so the split never depends on color. */
-export function RowsChart({ front, picture, at, onPick, tall, told }: Props) {
+export function RowsChart({ front, picture, at, onPick, tall, told, called }: Props) {
   const [said, setSaid] = useState('');
   const { marks, amount, against } = picture;
   const amountText = useMemo(() => easyTexts(front.rows, amount.name), [front.rows, amount.name]);
@@ -89,7 +92,8 @@ export function RowsChart({ front, picture, at, onPick, tall, told }: Props) {
   const nameOf = (item: Mark) => {
     const own = front.rows[item.row]!;
     if (told) return toldTitle(own, told) ?? `Row ${item.row + 1}`;
-    return front.name ? shownText(cell(own, front.name)) : `Row ${item.row + 1}`;
+    if (!front.name) return `Row ${item.row + 1}`;
+    return called?.(own, front.name) ?? easyTexts(front.rows, front.name)(cell(own, front.name));
   };
   const words = (item: Mark) => {
     const own = front.rows[item.row]!;
