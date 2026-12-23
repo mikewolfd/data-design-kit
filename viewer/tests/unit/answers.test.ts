@@ -198,6 +198,7 @@ test('the text people copy carries the publisher’s cautions, and code only com
     row: 'One vote.',
     columns: [{ name: 'yea', label: 'Yea', type: 'integer', says: 'Votes for.' }],
     before: [{ says: 'Speaker elections have no count.' }],
+    made: { origin: 'publisher' },
     leavesOut: ['Voice votes'],
     downloads: [{ url: 'https://x.test/v.parquet', says: 'Parquet file, 2 MB' }],
     citation: 'Senate office. Votes.',

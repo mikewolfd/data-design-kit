@@ -1,6 +1,8 @@
 ---
 import Screen from '../../layouts/Screen.astro';
 import Exact from '../../../style-guide/src/components/Exact.astro';
+import Made from '../../../style-guide/src/components/Made.astro';
+import { madeShort } from '../../../style-guide/src/data/made';
 import { Strand, type Node } from '../../../style-guide/src/components/Strand';
 import { sourcesView, type CheckLine } from '../../lib/screens/dataset-view';
 import { datasetHref } from '../../lib/screens/links';
@@ -17,13 +19,16 @@ const { page } = Astro.props;
 const { view, container, snapshot, dataset } = page;
 const said = sourcesView(snapshot, dataset, view);
 const own = await compactById(container, snapshot.id);
-const titles = new Map(own.entries.map((entry) => [entry.id, entry.title]));
+const entries = new Map(own.entries.map((entry) => [entry.id, entry]));
 const made = own.builtFrom.find(([to]) => to === view.key)?.[1] ?? [];
+const listed = own.groupInputs.find(([to]) => to === view.key)?.[1] ?? [];
+
+const beside = (id: string) => { const says = madeShort(entries.get(id)!); return says ? `, ${says}` : ''; };
 
 /* Who made it, who lists it here, and this site. A stop is only drawn when the catalog names it. */
 const makers = said.publishers.slice(0, 2).map((item) => item.title);
 const others = said.publishers.length - makers.length;
-const inputs = made.length ? { kind: 'Built from', title: made.length === 1 ? titles.get(made[0]!)! : count(made.length, 'dataset'), says: made.length > 1 ? 'Listed below' : 'Also in this catalog' }
+const inputs = made.length ? { kind: 'Built from', title: made.length === 1 ? entries.get(made[0]!)!.title : count(made.length, 'dataset'), says: made.length > 1 ? 'Listed below' : 'Also in this catalog' }
   : said.sources.length ? { kind: 'Taken from', title: said.sources.length === 1 ? said.sources[0]!.title : count(said.sources.length, 'source'), says: said.sources.length > 1 ? 'Listed below' : said.sources[0]!.says ?? '' } : undefined;
 const nodes: Node[] = [
   ...(inputs ? [inputs] : []),
@@ -60,6 +65,7 @@ const groups = [...Map.groupBy([...said.checks].sort((a, b) => order.indexOf(a.s
   <section class="wrap" style="padding-top:clamp(20px,3vw,44px)">
     <h1 style="margin:4px 0 16px;max-width:18ch">Where this data came from</h1>
     <p class="lead" style="max-width:48ch">{makers.length ? `Published by ${makers.join(' and ')}${others > 0 ? ` and ${others} more` : ''}. ` : `The catalog names no publisher other than ${view.publisher}. `}{said.checks.length ? `${verdict}.` : 'No check reports have been released for it.'}</p>
+    <div class="read" style="margin-top:12px"><Made data={view.made} /></div>
     {view.example && <p class="note" style="margin-top:12px"><b>{view.example}</b></p>}
     <div style="margin-top:clamp(28px,4vw,56px)"><Strand label="How the data got here" nodes={nodes} /></div>
   </section>
@@ -67,15 +73,24 @@ const groups = [...Map.groupBy([...said.checks].sort((a, b) => order.indexOf(a.s
   {(made.length > 0 || said.sources.length > 0 || said.publishers.length > 0) && <section class="wrap section">
     <div class="head"><h2>Every source named</h2></div>
     <ul class="rules begin">
-      {made.map((id) => <li><b><a href={datasetHref(id)}>{titles.get(id)}</a></b><br /><span class="quiet">Used to build this dataset</span></li>)}
+      {made.map((id) => <li><b><a href={datasetHref(id)}>{entries.get(id)!.title}</a></b><br /><span class="quiet">Used to build this dataset{beside(id)}</span></li>)}
       {said.sources.map((item) => <li><b>{item.title}</b>{item.says && <><br /><span class="quiet">{item.says}</span></>}</li>)}
       {said.publishers.map((item) => <li><b>{item.url ? <a href={item.url}>{item.title}</a> : item.title}</b><br /><span class="quiet">{item.says ?? 'Named as a publisher'}</span></li>)}
     </ul>
   </section>}
 
+  {listed.length > 0 && <section class="wrap section">
+    <div class="head"><h2>What its group lists as sources</h2><p class="quiet">Any of them may not have been used for this one</p></div>
+    <p class="read">{said.groups.map((group) => `It belongs to a group of ${count(group.size, 'dataset')}${group.name ? `, ${group.name}` : ''}. The publisher lists ${count(group.inputs, 'input')} for the group.`).join(' ')} Nothing says which of them this dataset used.</p>
+    {[listed.slice(0, 20), listed.slice(20)].filter((part) => part.length).map((part, at) => {
+      const items = <Fragment>{part.map((id) => <li><b><a href={datasetHref(id)}>{entries.get(id)!.title}</a></b>{madeShort(entries.get(id)!) && <span class="quiet">{beside(id)}</span>}</li>)}</Fragment>;
+      return at ? <details class="more"><summary>{count(part.length, 'more source')}</summary><ul class="rules begin">{items}</ul></details> : <ul class="rules begin" style="margin-top:16px">{items}</ul>;
+    })}
+  </section>}
+
   <section class="wrap section" id="checks">
     <div class="head"><h2>Has anyone checked it?</h2></div>
-    {said.built && <p class="read" style="margin-bottom:12px">It was last built on {said.built.on}, and the build {said.built.ended ? 'finished' : 'did not finish'}.{!said.built.inputs && ' The record doesn’t say everything it read.'}</p>}
+    {said.built && <p class="read" style="margin-bottom:12px">It was last built on {said.built.on}, and the build {said.built.ended ? 'finished' : 'did not finish'}.{said.built.inputs === 'partial' ? ' It read only some of its inputs, so rows that are normally here may be missing.' : said.built.inputs !== 'complete' && ' The record doesn’t say everything it read.'}</p>}
     {said.checks.length ? <>
       <p class="read"><b>{verdict}.</b> {passed > 0 && left && `${left.charAt(0).toUpperCase()}${left.slice(1)}. `}These checks look at how the file was built. They do not show that every fact in it is true.</p>
       <ul class="rules begin" style="margin-top:16px">

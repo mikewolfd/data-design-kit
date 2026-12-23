@@ -470,13 +470,6 @@
   },
   {
     "file": "src/components/screens/SourcesScreen.astro",
-    "now": "… Used to build this dataset",
-    "better": "Listed as an input to the group of datasets this one belongs to. It may not have been used for this one.",
-    "why": "Catalogs often list inputs for the whole group.",
-    "misleads": true
-  },
-  {
-    "file": "src/components/screens/SourcesScreen.astro",
     "now": "The catalog names no publisher other than ….",
     "better": "Prepared by …. The catalog doesn’t name the original source.",
     "why": "It makes the catalog sound like the original source.",

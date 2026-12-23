@@ -21,7 +21,8 @@ export function madeBy({ origin, role }: Facts): {
   warn: boolean;
   stated: boolean;
 } {
-  const known = origin === undefined ? undefined : sentences[origin];
+  const known =
+    origin !== undefined && Object.hasOwn(sentences, origin) ? sentences[origin] : undefined;
   return {
     says:
       known ??

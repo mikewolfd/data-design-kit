@@ -1,32 +1,31 @@
 ---
-/* The first picture on the site. Real rows when a catalog has them, else a map of the best connected data. */
+/* The first picture on the site: real rows from a dataset fit to lead. When none is, the page opens on its questions, with no picture. */
 import type { Atlas } from '../../lib/screens/compact';
 import { datasetHref, placeOf, screenHref } from '../../lib/screens/links';
 import { datasetView, findDataset } from '../../lib/screens/dataset-view';
 import { frontInTime, openCatalog } from '../../server/screens';
-import Map from './Map.astro';
 import { RowsFront } from './RowsFront';
 interface Props { atlas: Atlas }
 const { atlas } = Astro.props;
 const example = new Set(atlas.catalogs.filter((catalog) => catalog.example).map((catalog) => catalog.id));
-const all = [...atlas.entries.values()].sort((a, b) => Number(a.kept) - Number(b.kept) || b.joins - a.joins || a.title.localeCompare(b.title));
-/* Real records come before made-up ones. Among those, the best connected dataset leads. */
-const readable = all.filter((entry) => entry.rows).sort((a, b) => Number(example.has(placeOf(a.id).catalog)) - Number(example.has(placeOf(b.id).catalog)));
+/* Every rule for leading that the catalog can answer is behind `leads`. Among those, the best connected comes first. */
+const fit = [...atlas.entries.values()].filter((entry) => entry.leads && !entry.kept).sort((a, b) => b.joins - a.joins || a.title.localeCompare(b.title));
 const isReal = (id: string) => !example.has(placeOf(id).catalog);
-const joined = all.find((entry) => entry.joins > 0 && isReal(entry.id));
 let shown;
-const wanted = readable.filter((entry) => isReal(entry.id)).slice(0, 2);
-/* Made-up rows are only worth this space when there is no real data to show instead. */
-for (const entry of wanted.length ? wanted : joined ? [] : readable.slice(0, 2)) {
+/* Made-up rows are only worth this space on a site with no real data. */
+const real = [...atlas.entries.keys()].some(isReal);
+for (const entry of fit.filter((entry) => !real || isReal(entry.id)).slice(0, 4)) {
   const place = placeOf(entry.id);
   const opened = await openCatalog(Astro.locals, place.catalog);
   if ('status' in opened) continue;
   const dataset = findDataset(opened.snapshot, place.dataset);
   const view = dataset && datasetView(opened.snapshot, dataset, place, Astro.url.origin);
-  const front = view?.read && (await frontInTime(opened.container, view.read, { known: view.columns, structured: view.structured }));
-  if (!view || !front?.rows.length) continue;
-  shown ??= { view, front, id: entry.id };
-  if (front.picture.kind !== 'rows') { shown = { view, front, id: entry.id }; break; }
+  if (!view?.read || view.empty) continue;
+  const front = await frontInTime(opened.container, view.read, { known: view.columns, structured: view.structured });
+  /* The rows have the last word on whether there is an amount to draw. */
+  if (!front?.rows.length || !['time', 'ranked'].includes(front.picture.kind)) continue;
+  shown = { view, front, id: entry.id };
+  break;
 }
 const known = shown?.view.columns.map(({ name, label, type }) => ({ name, label, type })) ?? [];
 ---
@@ -34,11 +33,5 @@ const known = shown?.view.columns.map(({ name, label, type }) => ({ name, label,
   <section class="wrap picture" aria-label="Rows from one dataset here">
     <RowsFront client:load read={shown.view.read!} known={known} structured={shown.view.structured} front={shown.front} tableHref={screenHref('table', shown.view.place)} from={{ title: shown.view.title, href: datasetHref(shown.id) }} tall="clamp(220px,23vw,330px)" />
     {shown.view.example && <p class="note" style="margin-top:8px">{shown.view.example}</p>}
-  </section>
-)}
-{!shown && joined && (
-  <section class="wrap picture" aria-label="How one dataset connects">
-    <div class="picture-says"><p>One dataset, and the <b class="yes">data it leads to</b>.</p><a class="link" href={`/connections?${new URLSearchParams(placeOf(joined.id))}`}>See every connection</a></div>
-    <Map atlas={atlas} id={joined.id} />
   </section>
 )}
