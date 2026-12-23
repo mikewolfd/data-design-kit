@@ -211,7 +211,14 @@ test('a search finds rows in every catalog, with a way to open each one', async 
 test('no rows, no row search and a failed row search are three different answers', async () => {
   const none = await searched(engineThat(async () => ({ results: [], hasMore: false })));
   assert.match(none, /nothing found/);
-  assert.match(none, /were searched too, and none matches/);
+  assert.match(none, /not everything was searched/);
+  assert.match(none, /No row matches in the catalogs that were fully searched/);
+  assert.match(none, /Not all rows were searched in: Quiet catalog\./);
+  const whole = await searched(
+    engineThat(async () => ({ results: [] })),
+    'money',
+  );
+  assert.match(whole, /The rows were searched too, and none matches/);
   const off = await searched(engineThat(undefined, false));
   assert.match(off, /The rows themselves were not searched/);
   const broken = await searched(
@@ -223,4 +230,36 @@ test('no rows, no row search and a failed row search are three different answers
   const unindexed = engineThat(async () => fail('search_not_indexed', 'Not indexed.'));
   assert.match(await searched(unindexed, 'quiet'), /The rows themselves were not searched/);
   for (const text of [off, broken]) assert.doesNotMatch(text, /none matches/);
+});
+
+test('a catalog that never answers is named, and the rows of the others are still given', async (t) => {
+  t.mock.method(AbortSignal, 'timeout', () => {
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(new DOMException('late', 'TimeoutError')), 20);
+    return stop.signal;
+  });
+  const hit = (catalogId: string, title: string) => ({
+    title,
+    locator: { catalogId, dataset: 'd', primaryKey: { id: title } },
+  });
+  const several = {
+    list: async () => ({ catalogs: ['money', 'votes', 'slow', 'down'].map((id) => ({ id })) }),
+    snapshot: async (id: string) => ({ id }),
+  } as unknown as CatalogServicePort;
+  const engine = engineThat(async (_, { snapshots }) => {
+    const id = snapshots[0]?.id ?? '';
+    if (id === 'slow') return new Promise(() => {});
+    if (id === 'down') throw new Error('down');
+    return { results: [hit(id, `${id} 1`), hit(id, `${id} 2`)] };
+  });
+  const found = await rowsMentioning(several, engine, { query: 'acme', limit: 3 });
+  assert.ok(found.outcome === 'looked');
+  assert.deepEqual(
+    found.hits.map(({ title }) => title),
+    ['money 1', 'votes 1', 'money 2'],
+  );
+  assert.equal(found.more, true);
+  assert.deepEqual(found.unread, ['slow', 'down']);
+  const only = await rowsMentioning(several, engine, { query: 'acme', limit: 3, catalog: 'slow' });
+  assert.deepEqual(only, { outcome: 'failed' });
 });
