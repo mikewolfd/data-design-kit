@@ -36,8 +36,8 @@ const measured = (hub: string, columns: string[]) => [...new Set(atlas.joins.fil
           <h3>Same {thing}</h3>
           <p class="web-hub">
             {mine
-              ? <>This dataset keeps the list. {count(others.length, 'other dataset')} {others.length === 1 ? 'points' : 'point'} to it.</>
-              : <><a href={datasetHref(hub.id)}><b>{hub.title}</b></a> keeps the list{from(hub)}.{others.length > 0 && ` ${count(others.length, 'more dataset')} ${others.length === 1 ? 'uses' : 'use'} it.`}</>}
+              ? <>This dataset is the main list. {count(others.length, 'other dataset')} {others.length === 1 ? 'points' : 'point'} to it.</>
+              : <><a href={datasetHref(hub.id)}><b>{hub.title}</b></a> is the main list{from(hub)}.{others.length > 0 && ` ${count(others.length, 'more dataset')} ${others.length === 1 ? 'uses' : 'use'} it.`}</>}
           </p>
           {others.length > 0 && <ul class="web-list">{others.slice(0, first).map((other) => <li><a href={datasetHref(other.id)}>{other.title}</a><span class="quiet small">{from(other)}</span></li>)}</ul>}
           {others.length > first && <details class="more"><summary>Show {others.length - first} more</summary><ul class="web-list">{others.slice(first).map((other) => <li><a href={datasetHref(other.id)}>{other.title}</a><span class="quiet small">{from(other)}</span></li>)}</ul></details>}

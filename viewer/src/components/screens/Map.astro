@@ -25,8 +25,8 @@ const farItems: MapEntry[] = [
 const { columns, lines, rows } = drawMap([
   { kind: 'from', head: 'Built from', items: sources },
   { kind: 'here', head: 'This dataset', items: [{ title: here.title, says: `published by ${here.publisher}` }] },
-  { kind: 'near', head: 'Shares something with', items: nearItems },
-  { kind: 'far', head: 'And from there', items: farItems },
+  { kind: 'near', head: 'Connects directly to', items: nearItems },
+  { kind: 'far', head: 'Through another dataset', items: farItems },
 ]);
 ---
 <div>

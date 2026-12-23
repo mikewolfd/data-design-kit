@@ -32,7 +32,7 @@ test('a search with a part that did not answer says so, with rows and without', 
 test('a whole search is not called partial', () => {
   const none = said({ results: [] });
   assert.match(none, /The rows of Alpha were searched too, and none matches/);
-  assert.doesNotMatch(none, /Only some|can’t be searched|Search again/);
+  assert.doesNotMatch(none, /Only some|can’t be searched|Try again/);
 });
 
 for (const reason of [
@@ -47,7 +47,7 @@ for (const reason of [
     for (const results of [[hit], []]) {
       const page = said({ results, skippedCatalogs: [{ reason }] });
       assert.match(page, /Some rows of Alpha can’t be searched here/);
-      assert.doesNotMatch(page, /did not answer|Search again|were searched too/);
+      assert.doesNotMatch(page, /did not answer|Try again|were searched too/);
       if (!results.length) assert.match(page, /None of the rows that can be searched in Alpha/);
     }
   });
@@ -58,5 +58,5 @@ test('a part that did not answer still offers another try beside one that never 
     skippedCatalogs: [{ reason: 'members:no_searchable_text' }, { reason: 'votes:branch_timeout' }],
   });
   assert.match(page, /did not answer/);
-  assert.match(page, /Search again/);
+  assert.match(page, /Try again/);
 });

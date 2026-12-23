@@ -198,6 +198,7 @@ test('the text people copy carries the publisher’s cautions, and code only com
     row: 'One vote.',
     columns: [{ name: 'yea', label: 'Yea', type: 'integer', says: 'Votes for.' }],
     before: [{ says: 'Speaker elections have no count.' }],
+    covers: ['Sampled, and still growing.'],
     leavesOut: ['Voice votes'],
     downloads: [{ url: 'https://x.test/v.parquet', says: 'Parquet file, 2 MB' }],
     citation: 'Senate office. Votes.',
@@ -209,6 +210,7 @@ test('the text people copy carries the publisher’s cautions, and code only com
     ['Python', 'R', 'SQL', 'AI assistant', 'Citation'],
   );
   for (const way of ways.slice(0, 4)) assert.match(way.text, /Speaker elections have no count\./);
+  for (const way of ways.slice(0, 4)) assert.match(way.text, /Sampled, and still growing\./);
   assert.match(ways[3]!.text, /- yea \(whole number\): Votes for\./);
   const without = waysToUse({ ...view, downloads: [], columns: [] }, 'https://site.test');
   assert.deepEqual(

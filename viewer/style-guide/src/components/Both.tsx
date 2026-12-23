@@ -54,7 +54,7 @@ export function Both({ things, names, joins, links, start }: Props) {
   return (
     <div className="both">
       <fieldset>
-        <legend>Each row must mention</legend>
+        <legend>Find datasets that include</legend>
         {things.map((thing) => {
           const on = picked.includes(key(thing));
           const left = on ? found.length : has([...chosen, thing]).length;
@@ -86,10 +86,10 @@ export function Both({ things, names, joins, links, start }: Props) {
           ) : found.length ? (
             <>
               <b className="yes">{count(found.length, 'dataset')}</b>{' '}
-              {found.length === 1 ? 'carries' : 'carry'} {said}
+              {found.length === 1 ? 'includes' : 'include'} {said}
             </>
           ) : (
-            <>No dataset is stated to carry {said}</>
+            <>No publisher lists a dataset with {said}</>
           )}
         </p>
         {found.length > 0 && (
@@ -115,7 +115,7 @@ export function Both({ things, names, joins, links, start }: Props) {
                 .
               </>
             ) : (
-              'No publisher has stated a way to bring them together either. That means nobody has written one down.'
+              'No publisher here lists a way to connect them either. There may be one they haven’t listed.'
             )}
           </p>
         )}

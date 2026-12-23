@@ -21,13 +21,13 @@ const moved = columns ? columns.gone.length + columns.arrived.length + columns.r
 
 /* What changed, in the fewest words that are still exact. */
 const parts = columns ? [
-  columns.gone.length && `${lower(number(columns.gone.length))} ${columns.gone.length === 1 ? 'column' : 'columns'} left`,
-  columns.arrived.length && `${lower(number(columns.arrived.length))} ${columns.gone.length ? '' : columns.arrived.length === 1 ? 'column ' : 'columns '}arrived`,
-  columns.retyped.length && `${lower(number(columns.retyped.length))} ${columns.gone.length || columns.arrived.length ? '' : columns.retyped.length === 1 ? 'column ' : 'columns '}changed kind`,
+  columns.gone.length && `${lower(number(columns.gone.length))} ${columns.gone.length === 1 ? 'column' : 'columns'} removed`,
+  columns.arrived.length && `${lower(number(columns.arrived.length))} ${columns.gone.length ? '' : columns.arrived.length === 1 ? 'column ' : 'columns '}added`,
+  columns.retyped.length && `${lower(number(columns.retyped.length))} ${columns.gone.length || columns.arrived.length ? '' : columns.retyped.length === 1 ? 'column ' : 'columns '}changed type`,
 ].filter((part): part is string => Boolean(part)) : [];
 const said = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0];
 const differ = facts?.filter((fact) => fact.before !== fact.now).length ?? 0;
-const heading = columns ? (said ? said.charAt(0).toUpperCase() + said.slice(1).replace(/ +/g, ' ') : 'The columns are the same') : facts?.length ? (differ ? 'What the publisher recorded about each version' : 'Nothing recorded differs between these versions') : 'The two can’t be compared here';
+const heading = columns ? (said ? said.charAt(0).toUpperCase() + said.slice(1).replace(/ +/g, ' ') : 'The columns are the same, but rows may differ') : facts?.length ? (differ ? 'What the publisher recorded about each version' : 'Nothing recorded differs between these versions') : 'The two can’t be compared here';
 
 /* Rows on each side, kept short enough to read. The rest open on request. */
 const room = 24;
@@ -46,7 +46,7 @@ const once = [...Map.groupBy(uses, ({ id }) => id)].map(([id, links]) => ({ id, 
   .map((item) => ({ ...item, broken: item.by.filter((name) => !same.has(name.split('.')[0]!)) }))
   .sort((a, b) => b.broken.length - a.broken.length || a.title.localeCompare(b.title));
 const asks = columns ? questionsOf(snapshot, view.place.dataset).length : 0;
-const unknown = ['Whether any rows changed. Nothing here compares rows', ...(chosen === 'report' ? ['When the layout changed. The report gives no date'] : []), ...(!columns ? ['Whether the columns changed. The catalog keeps one list of columns for every version'] : []), 'Who else uses this data outside this catalog'];
+const unknown = ['Which rows changed. This page doesn’t compare the rows themselves', ...(chosen === 'report' ? ['When the columns changed. The report gives no date'] : []), ...(!columns ? ['Whether the columns changed. The catalog keeps one list of columns for every version'] : []), 'Who else uses this data outside this catalog'];
 ---
 <Screen title={`What changed in ${view.title}`} says={`What the publisher recorded as different in ${view.title}, and whether work written for the earlier one still runs.`}>
   <DatasetBar page={page} here="Changes" />
@@ -54,7 +54,7 @@ const unknown = ['Whether any rows changed. Nothing here compares rows', ...(cho
   <section class="wrap" style="padding-top:clamp(20px,3vw,44px)">
     <h1 class={columns ? undefined : 'long'} style="max-width:20ch">{heading}</h1>
     <p class="lead" style="margin-top:16px;max-width:54ch">{columns
-      ? <>{moved > 0 && `${number(columns.same.length)} stayed the same. `}This compares the columns of two layouts: {lower(before)} and {lower(now)}.</>
+      ? <>{moved > 0 && `${number(columns.same.length)} stayed the same. `}This compares the columns of two versions: {lower(before)} and {lower(now)}.</>
       : facts?.length ? <>The catalog lists the same columns for every version, so this compares only what it says about each one.</> : <>At least one of them lists no columns.</>}</p>
     {view.example && <p class="note" style="margin-top:12px"><b>{view.example}</b></p>}
     {choices.length > 1 && <form action="/changes" class="versions" style="margin-top:24px">
@@ -85,7 +85,7 @@ const unknown = ['Whether any rows changed. Nothing here compares rows', ...(cho
   </section>}
   <section class={columns ? 'wrap section last two' : 'wrap section last'}>
     {columns && <div><h2 class="lesser">What else uses it</h2>
-      {once.length ? <><ul class="rules begin">{once.slice(0, 8).map((item) => <li><b><a href={datasetHref(item.id)}>{item.title}</a></b><br />{item.broken.length ? `Its link uses ${item.broken.map(columnWords).join(' and ')}, which changed.` : `Its link still works. ${item.by.map(columnWords).join(' and ')} did not change.`}</li>)}</ul>
+      {once.length ? <><ul class="rules begin">{once.slice(0, 8).map((item) => <li><b><a href={datasetHref(item.id)}>{item.title}</a></b><br />{item.broken.length ? `It connects by ${item.broken.map(columnWords).join(' and ')}, which changed. Matching rows may no longer be found.` : `Its link still works. ${item.by.map(columnWords).join(' and ')} did not change.`}</li>)}</ul>
         {once.length > 8 && <p class="quiet" style="margin-top:12px"><a href={screenHref('connections', view.place)}>See all {once.length}</a></p>}</>
       : <p class="read">No other dataset in this catalog has a stated link to it.</p>}
       {asks > 0 && <p class="quiet" style="margin-top:12px"><a href={screenHref('ask', view.place)}>{count(asks, 'question')}</a> written by the publisher {asks === 1 ? 'reads' : 'read'} it.</p>}

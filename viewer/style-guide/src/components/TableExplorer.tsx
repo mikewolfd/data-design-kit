@@ -105,7 +105,7 @@ export function TableExplorer({ votes, total }: { votes: Vote[]; total: number }
         <ListFilter name="Kind of vote" values={byCount('kind')} picked={picks.kind} onPick={(key) => pick('kind', key)} />
         <ListFilter name="Result" values={byCount('result')} picked={picks.result} onPick={(key) => pick('result', key)} />
       </div>
-      <button type="button" className="link strong phone" aria-expanded={more} onClick={() => setMore(!more)}>{more ? "Fewer filters" : "Filter by date, kind or result"}</button>
+      <button type="button" className="link strong phone" aria-expanded={more} onClick={() => setMore(!more)}>{more ? "Hide filters" : "Filter by date, kind or result"}</button>
       <FindLine
         fields={fields}
         field={look.field.key}

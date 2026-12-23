@@ -129,28 +129,37 @@ When something goes wrong, say what happened, what it means for the reader's que
 
 Never let the second look like the first. A reporter could print "there is no record of it" when all that happened was a slow server. The [list of states](../style-guide/src/data/states.ts) covers the rest.
 
-## Fix what we say now
+## Lines we fixed
 
-These are examples. The [content inventory](content-inventory.md) lists every line on the nine pages and says which should change. Each new line is a proposal and has not been put in the product.
+An audit on December 23, 2026 found 90 lines to change on the nine pages, and 23 that could mislead. These are the ones to learn from.
 
-When you change words on a page, run `npx tsx scripts/content-inventory.ts` in `viewer/` to update the inventory. A test fails if you forget. To propose a rewrite, add it to [content-review.json](content-review.json).
-
-| Where | Now | Better | What was wrong |
+| Where | Before | After | What was wrong |
 | --- | --- | --- | --- |
 | Home | Find public data and see what's in it | Find public data and know what you're using | It didn't say why to use this site |
-| Home, below it | See what a dataset holds, who made it and what it connects to before you download anything. | See what each dataset covers, what it leaves out and who to credit, before you use a number from it. | It described features, not what the reader gets |
-| Search, no match | We read the title, row meaning and column names of all 246 datasets. | We checked the title, row description and column names of all 246 datasets. | "Row meaning" is our own term |
 | Dataset, coverage | 30,738 votes: the House from 1990, and the Senate, up to 2026. | 30,738 votes up to 2026. House votes start in 1990. The Senate's start date isn't stated here. | It hid a gap that a "first since" claim depends on |
-| Dataset, unknowns | Not known: Reuse terms. No resource licence or reuse terms are supplied with this example. | Reuse terms aren't stated. Ask the publisher before you republish. | It said one thing twice and gave no next step |
-| Dataset, links | Where it sits. Shares something with. And from there. | What it connects to. Directly. Through another dataset. | You had to know the diagram to read its labels |
-| Rows, count | Showing the newest 132 Senate votes. 30,606 other rows are not counted here. | These counts cover the newest 132 of 30,738 votes. | The reader had to do the sum |
+| Dataset, date | Updated December 1, 2026 | Published December 1, 2026 | Three different dates shared one label |
+| Rows, count | The whole table has 30,738 rows. The rest are not counted here. | These counts cover only the rows opened here. The whole table has 30,738. | The reader had to work out what the counts covered |
 | Connections | 2 datasets carry a program code | 2 datasets include a program code | Datasets don't carry things |
 | Connections, none | Nobody has written down a link from this data to any other. That does not mean none exists. | No publisher here lists a link to this dataset. There may be links they haven't listed. | We can't speak for everybody |
-| Changes | Four columns left, two arrived | 4 columns removed, 2 added | "Four columns left" can mean four remain |
-| Sources, inputs | Used to build this dataset | Listed as an input to the group of datasets this one belongs to. It may not have been used for this one. | The catalog often lists inputs for the whole group. Keep the old line only when a build record names this dataset |
-| Sources, checks | Its one check has no clear result. | One check is listed, but its result isn't known. | It sounded like a verdict on the data |
+| Changes | Four columns left, two arrived | Four columns removed, two added | "Four columns left" can mean four remain |
+| Sources, inputs | Used to build this dataset | Listed as an input to the group of datasets this one belongs to. It may not have been used for this one. | The catalog often lists inputs for the whole group |
+| Sources, checks | Its one check has no clear result | One check is listed, but it wasn't run | A check that never ran read like one that did |
+| Catalog won't open | The data itself is with its publisher and has not changed. | This tells you nothing about the data itself, so try again before you draw a conclusion. | We can't know that |
+
+### Why they went wrong
+
+1. **The code mixed different facts before anyone wrote a sentence.** Two check results, or three dates, became one value, and no wording could tell them apart. Keep them apart in the code and write a sentence for each.
+2. **The site spoke about the data when it only knew about its own reading.** Say what this site checked, not what must be true.
+3. **Words from the code reached the page.** Layout, carry, join and row meaning are names for programmers.
+4. **The same line lived in the viewer and in the style guide.** Both copies had to be found. Change both.
+
+### Keep it fixed
+
+The [content inventory](content-inventory.md) lists every line on the pages. When you change words, run `npx tsx scripts/content-inventory.ts` in `viewer/` to update it. A test fails if you forget, or if a retired phrase comes back to the viewer or the style guide's screens. To propose a rewrite, add it to [content-review.json](content-review.json).
 
 ## Introduce DDK
+
+The site is the **DDK Data Dashboard**, by TealWolf Consulting. Use the full name once, then "DDK" or "this site".
 
 **In one line:** DDK shows what a public dataset covers, what it leaves out and where it came from.
 

@@ -100,7 +100,7 @@ test('the chart, its words and the rows under it follow one choice', async ({ pa
   await expect(chart).not.toHaveAttribute('aria-valuetext', before!);
   await expect(page.locator('tr[aria-current]')).toHaveCount(1);
   await expect(page.getByText('Example data. These rows are made up')).toBeVisible();
-  await page.getByRole('link', { name: 'Browse the rows' }).click();
+  await page.locator('.front-side').getByRole('link', { name: 'Browse the rows' }).click();
   await expect(page).toHaveURL(/\/table\?/);
 });
 
@@ -465,7 +465,9 @@ test('a reader’s light or dark choice holds on every screen', async ({ page })
 
 test('unchecked is never called passed', async ({ page }) => {
   await page.goto(`/sources?${observations}`);
-  await expect(page.locator('#checks')).toContainText('Its one check has no clear result');
+  await expect(page.locator('#checks')).toContainText(
+    'One check is listed, but its result isn’t known',
+  );
   await expect(page.locator('#checks')).toContainText('Result not known');
 });
 
@@ -695,7 +697,7 @@ test('each catalog’s rows are searched once, however late the other catalogs o
 
 test('versions that list the same columns are not said to be the same', async ({ page }) => {
   await page.goto(`/changes?${observations}`);
-  await expect(page.getByText('Whether any rows changed')).toBeVisible();
+  await expect(page.getByText('Which rows changed')).toBeVisible();
   await expect(page.getByText('Whether the columns changed')).toBeVisible();
 });
 
@@ -919,12 +921,12 @@ test('a table taken out stays out, and one from another release says so', async 
   await page.getByRole('button', { name: /^Add .*station/i }).click();
   await page.getByRole('button', { name: 'Add a table' }).click();
   await page.getByRole('button', { name: 'Add River gauges' }).click();
-  await page.getByRole('button', { name: /^Take out .*station/i }).click();
-  await expect(page.getByText('under the same release')).toHaveCount(0);
+  await page.getByRole('button', { name: /^Remove .*station/i }).click();
+  await expect(page.getByText('may come from different versions')).toHaveCount(0);
   open();
-  await expect(page.getByRole('button', { name: 'Take out River gauges' })).toBeVisible();
-  await expect(page.getByRole('button', { name: /^Take out/ })).toHaveCount(1);
-  await expect(page.getByText('under the same release')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Remove River gauges' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Remove/ })).toHaveCount(1);
+  await expect(page.getByText('may come from different versions')).toBeVisible();
 });
 
 test('a reader’s SQL can use another table, and an old answer says it is old', async ({ page }) => {
@@ -957,7 +959,7 @@ test('a reader’s SQL can use another table, and an old answer says it is old',
   await expect(page.getByRole('searchbox', { name: 'Find a table in this catalog' })).toHaveCount(
     0,
   );
-  await expect(page.getByText('under the same release')).toHaveCount(0);
+  await expect(page.getByText('may come from different versions')).toHaveCount(0);
   await expect(answer).not.toContainText('You have changed the SQL');
   await page.getByRole('textbox', { name: 'Your SQL' }).fill('SELECT name FROM stations');
   await expect(answer).toContainText('You have changed the SQL since this answer');
@@ -969,7 +971,7 @@ test('a reader’s SQL can use another table, and an old answer says it is old',
   await expect(page).toHaveURL(/table=stations/);
   await page.reload();
   await expect(answer).toContainText('This link came with its own SQL');
-  await expect(page.getByRole('button', { name: /^Take out/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Remove/ })).toBeVisible();
   expect(asked).toHaveLength(1);
 });
 

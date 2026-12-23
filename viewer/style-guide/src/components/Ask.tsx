@@ -307,7 +307,7 @@ export function Ask() {
                   setRefused(false);
                 }}
               >
-                Put it back
+                Undo my changes
               </button>
             </>
           )}

@@ -23,12 +23,12 @@ const data = find('spicy-regs/current-roll-call-votes');
   </div>
   <VoteDataset client:load votes={votes} start={23} rows="30,738">
     <section class="wrap section three" aria-label="Is it right for your work?">
-      <div><h2>What it covers</h2><p>30,738 votes: the House from 1990, and the Senate, up to 2026. Each has {data.columns.length} columns, including the count, the result and the bill.</p></div>
+      <div><h2>What it covers</h2><p>30,738 votes up to 2026. House votes start in 1990. The Senate’s start date isn’t stated here. Each has {data.columns.length} columns, including the count, the result and the bill.</p></div>
       <div><h2>What it leaves out</h2><p>How each member voted is in another dataset. <a href="follow.html?vote=317">Follow a vote to its senators</a>. The Senate’s files do not state totals by party.</p></div>
       <div><h2>Before you count</h2><p>Elections for Speaker have no yes or no count. Leave them out, or use the column that holds each candidate’s total.</p></div>
     </section>
     <section class="wrap section">
-      <div class="head"><h2>Where it sits</h2><a class="link" href="connections.html">See every connection</a></div>
+      <div class="head"><h2>What it connects to</h2><a class="link" href="connections.html">See every connection</a></div>
       <Map id={data.id} name="Roll-call votes" from={['Clerk of the House', 'U.S. Senate', 'Congress.gov']} />
     </section>
   </VoteDataset>

@@ -131,7 +131,7 @@ export function sayRows(rows: Row[], columns: RowColumn[], matched: string[]): S
         ? own
           ? short(cell(row, lead.name), 140)
           : `${lead.label}: ${short(cell(row, lead.name), 100)}`
-        : 'A row with no short values',
+        : 'A row with only long text',
       says: filled
         .filter((column) => column !== lead)
         .slice(0, 3)

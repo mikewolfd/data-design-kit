@@ -278,7 +278,7 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
         <div className="outcome" style={{ borderTop: 0, paddingTop: 12, paddingBottom: 24 }}>
           <p>
             {names} did not answer, so {missing.length === 1 ? 'its datasets' : 'their datasets'}{' '}
-            went unread. {main.length + older.length === 0 && 'What you want may be there.'}
+            weren’t checked. {main.length + older.length === 0 && 'What you want may be there.'}
           </p>
           <div className="actions">
             <button
@@ -296,7 +296,7 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
       {!looking && missing.length === 0 && matches.length === 0 && query && (
         <div className="outcome" style={{ borderTop: 0, paddingTop: 12 }}>
           <p>
-            We read the title, row meaning and column names of{' '}
+            We checked the title, row description and column names of{' '}
             {total === 1 ? 'the one dataset' : `all ${total} datasets`}.{' '}
             {near.length > 0
               ? 'Fewer words find more:'
@@ -326,10 +326,8 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
           <List key={`old|${query}|${only}|${rowsOnly}`} matches={older} query={query} />
         ) : (
           <details className="more" style={{ marginTop: 24 }}>
-            <summary>{count(older.length, 'supporting or earlier dataset')}</summary>
-            <p className="quiet read">
-              The publisher keeps these in the catalog without offering them as finished data.
-            </p>
+            <summary>{count(older.length, 'earlier or supporting dataset')}</summary>
+            <p className="quiet read">The publisher lists these, but not as its main data.</p>
             <List key={`old|${query}|${only}|${rowsOnly}`} matches={older} query={query} />
           </details>
         ))}

@@ -124,13 +124,13 @@ export function SearchScreen({ places, start, links, rows, fixed = false }: Prop
 
       {!looking && missing.length > 0 && (
         <div className="outcome" style={{ borderTop: 0, paddingTop: 12, paddingBottom: 24 }}>
-          <p>{names} did not answer, so {count(missing.reduce((sum, look) => sum + (look.datasets ?? 0), 0), 'dataset')} went unread. {matches.length === 0 && 'What you want may be there.'}</p>
+          <p>{names} did not answer, so {count(missing.reduce((sum, look) => sum + (look.datasets ?? 0), 0), 'dataset')} weren’t checked. {matches.length === 0 && 'What you want may be there.'}</p>
           <div className="actions"><button type="button" className="main" onClick={retry}>Try {names} again</button></div>
         </div>
       )}
       {!looking && missing.length === 0 && matches.length === 0 && query && !inside.length && (
         <div className="outcome" style={{ borderTop: 0, paddingTop: 12 }}>
-          <p>We read the title, row meaning and column names of all {total} datasets. {near.length > 0 ? 'Fewer words find more:' : 'Try a broader word, or start from something the data would mention, such as a bill or an agency.'}</p>
+          <p>We checked the title, row description and column names of all {total} datasets. {near.length > 0 ? 'Fewer words find more:' : 'Try a broader word, or start from something the data would mention, such as a bill or an agency.'}</p>
           {near.length > 0 && <div className="actions">{near.map((item) => <button key={item.word} type="button" className="link strong" onClick={() => setQuery(item.word)}>{item.word} ({item.n})</button>)}</div>}
         </div>
       )}

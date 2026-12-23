@@ -21,4 +21,4 @@ if (trouble && 'status' in trouble) Astro.response.status = trouble.status;
 {trouble && 'status' in trouble && <Trouble title={trouble.title} says={trouble.says} again={trouble.again} />}
 {page && !('status' in page) && <AskScreen page={page} />}
 {alone && !('status' in alone) && <AskAll opened={[alone]} />}
-{every && <AskAll opened={every.opened} silent={every.silent} />}
+{every && <AskAll opened={every.opened} silent={every.silent} unlisted={every.unlisted} />}

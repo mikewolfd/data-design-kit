@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   changes,
@@ -35,9 +35,30 @@ test('the inventory reads whole sentences, choices and spoken labels, and leaves
   const sources = textsIn('src/components/screens/SourcesScreen.astro');
   assert.ok(sources.includes('Has anyone checked it?'));
   assert.ok(textsIn('style-guide/src/components/Looked.tsx').includes('Where we looked'));
-  assert.ok(textsIn('style-guide/src/components/Both.tsx').includes('carry'));
+  assert.ok(textsIn('style-guide/src/components/Both.tsx').includes('include'));
   assert.equal(
     sources.some((text) => /class=|var\(--/.test(text)),
     false,
   );
+});
+
+/** Phrases the December 2026 audit removed, because they mislead or only make sense in the code. */
+const retired =
+  /\bnobody\b|\bcarr(y|ies)\b|row meaning|\bonward\b|straight to|\blayouts?\b|\bthe reader\b|its reader|take out|(look|search) again|data itself is|clear result|went unread|not known: /i;
+
+test('no page brings back a phrase the content audit retired', () => {
+  /* These three talk about the design, not to someone looking for data. */
+  const about = new Set(['index.astro', 'whole.astro', 'states.astro']);
+  const samples = ['pages', 'components'].flatMap((folder) =>
+    readdirSync(new URL(`../../style-guide/src/${folder}/`, import.meta.url))
+      .filter((name) => /\.(astro|tsx)$/.test(name) && !about.has(name))
+      .map((name) => `style-guide/src/${folder}/${name}`),
+  );
+  const files = new Set([...[...pagesWith().values()].flat(), ...samples]);
+  const back = [...files].flatMap((file) =>
+    textsIn(file)
+      .filter((text) => retired.test(text) && !text.startsWith('retained '))
+      .map((text) => `${file}: ${text}`),
+  );
+  assert.deepEqual(back, [], 'See “Lines we fixed” in docs/content-guide.md for what to write.');
 });

@@ -2,6 +2,14 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 23, 2026 wording fixes
+
+Applies the content audit's findings to the viewer and the style guide. Node 22 and Chromium on Linux, with the bundled catalogs.
+
+- **Behavior:** check results keep "not run" apart from "result not known". The dataset page names which date it shows. Copied code and AI text include the coverage note. A new citation credits the publishers the catalog names.
+- **Tests:** a new test covers how check results are worded. Another fails when a retired phrase returns to a page or a style guide sample.
+- **Not covered:** live catalogs, phones, a screen reader, and real readers.
+
 ## December 23, 2026 content inventory
 
 `viewer/scripts/content-inventory.ts` lists the text of the nine pages from their source. Node 22 and Chromium on Linux.

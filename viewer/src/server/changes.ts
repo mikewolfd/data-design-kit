@@ -60,7 +60,7 @@ export async function choicesOf({ container, snapshot, view }: Page) {
         Number(b.key === view.editions[at - 1]?.key) - Number(a.key === view.editions[at - 1]?.key),
     );
   const choices: Comparison[] = [
-    ...(reported ? [{ id: 'report', label: 'The layout the publisher compared it with' }] : []),
+    ...(reported ? [{ id: 'report', label: 'The version the publisher compared it with' }] : []),
     ...editions.map(({ key, label }) => ({ id: `edition:${key}`, label: `Edition ${label}` })),
     ...view.versions
       .filter((version) => version.id !== view.version)
@@ -83,7 +83,7 @@ export async function comparedWith(
     return {
       ...shared,
       columns: reported!,
-      before: 'The publisher’s earlier layout',
+      before: 'The publisher’s earlier version',
       now: 'The current one',
     };
   if (chosen.id.startsWith('edition:')) {

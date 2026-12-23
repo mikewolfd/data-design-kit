@@ -35,8 +35,16 @@ const columnsInWords = 150;
 
 export function waysToUse(view: DatasetView, link: string): Way[] {
   const cautions = view.before.map((item) => item.says);
+  const covers = (mark: string) =>
+    view.covers.length
+      ? `${[
+          wrapped('What it covers:', mark),
+          ...view.covers.slice(0, 5).map((text) => wrapped(`- ${text}`, mark)),
+        ].join('\n')}\n`
+      : '';
   const notes = (mark: string) =>
-    cautions.length
+    covers(mark) +
+    (cautions.length
       ? `${[
           wrapped('Before you use it, from the publisher:', mark),
           ...cautions.slice(0, 5).map((text) => wrapped(`- ${text}`, mark)),
@@ -44,7 +52,7 @@ export function waysToUse(view: DatasetView, link: string): Way[] {
             ? [wrapped(`- ${count(cautions.length - 5, 'more note')} at ${link}`, mark)]
             : []),
         ].join('\n')}\n`
-      : '';
+      : '');
   const file = view.downloads.length === 1 ? view.downloads[0] : undefined;
   const format = file && formatOf(file.says);
   const names = starters(view.columns);
@@ -94,6 +102,9 @@ export function waysToUse(view: DatasetView, link: string): Way[] {
             ...(cautions.length
               ? [`Before you count:\n${cautions.map((text) => `- ${text}`).join('\n')}`]
               : []),
+            ...(view.covers.length
+              ? [`What it covers:\n${view.covers.map((text) => `- ${text}`).join('\n')}`]
+              : []),
             ...(view.leavesOut.length
               ? [`What it leaves out:\n${view.leavesOut.map((text) => `- ${text}`).join('\n')}`]
               : []),
@@ -110,7 +121,9 @@ export function waysToUse(view: DatasetView, link: string): Way[] {
       name: 'Citation',
       prose: true,
       says: view.citationIsOurs
-        ? 'The publisher gave no citation, so this one is built from the catalog and links to exactly what you see.'
+        ? view.citesCatalogOnly
+          ? 'The publisher gave no citation. This one names the catalog, so add the original source if you know it.'
+          : 'The publisher gave no citation, so this one uses the names the catalog lists.'
         : 'In the publisher’s own words.',
       text: view.citation,
     },

@@ -73,8 +73,8 @@ export function RowsFront({
       <div className="waiting">
         {failed === 'large' ? (
           <p role="alert">
-            <b>These rows are too large to show here.</b> The data itself is fine. The original file
-            has all of it.
+            <b>These rows are too large to show on this page.</b> Open the publisher’s file to read
+            them.
           </p>
         ) : failed ? (
           <div role="alert">

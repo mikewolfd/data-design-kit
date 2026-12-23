@@ -13,8 +13,8 @@ const silent = atlas.silent.map(({ title }) => title).join(' and ');
 <section class={lead ? 'wrap picture' : 'wrap section'}>
   {linked + made > 0 ? <>
     {lead
-      ? <div class="picture-says"><h2 class="lead" style="font-family:var(--sans);letter-spacing:0;max-width:none">{linked > 0 ? <>Joins straight to <b class="yes">{linked} other {linked === 1 ? 'dataset' : 'datasets'}</b></> : <>Built from <b class="yes">{made} {made === 1 ? 'dataset' : 'datasets'}</b></>}</h2><a class="link" href={screenHref('connections', place)}>See every connection</a></div>
-      : <div class="head"><h2>Where it sits</h2><a class="link" href={screenHref('connections', place)}>See every connection</a></div>}
+      ? <div class="picture-says"><h2 class="lead" style="font-family:var(--sans);letter-spacing:0;max-width:none">{linked > 0 ? <>Connects directly to <b class="yes">{linked} other {linked === 1 ? 'dataset' : 'datasets'}</b></> : <>Built from <b class="yes">{made} {made === 1 ? 'dataset' : 'datasets'}</b></>}</h2><a class="link" href={screenHref('connections', place)}>See every connection</a></div>
+      : <div class="head"><h2>What it connects to</h2><a class="link" href={screenHref('connections', place)}>See every connection</a></div>}
     <Map atlas={atlas} id={id} />
   </> : <>
     <div class="head"><h2>What it connects to</h2></div>

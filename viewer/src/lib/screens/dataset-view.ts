@@ -94,6 +94,8 @@ export type DatasetView = PlainTitle & {
   link: string;
   citation: string;
   citationIsOurs: boolean;
+  /** No publisher is named, so our citation can credit only the catalog. */
+  citesCatalogOnly: boolean;
   original?: string;
 };
 
@@ -147,7 +149,7 @@ function rowTotal(
 
 const unavailableRows: Record<string, string> = {
   no_versions: 'This catalog describes the data but lists no copy of it to open.',
-  not_connected: 'This site describes the data but is not connected to its rows.',
+  not_connected: 'This site has a description of this data, but can’t open its rows.',
   withheld: 'The publisher keeps the location of these rows private.',
   unavailable: 'The catalog says this version can no longer be opened.',
   unknown: 'The catalog does not say whether this version can be opened.',
@@ -230,8 +232,8 @@ export function datasetView(
     ...metadata.flatMap((item) => (item.coverage?.exclusions ? [item.coverage.exclusions] : [])),
     ...(intro.coverageNote ? [intro.coverageNote] : []),
     ...metadata.flatMap((item) =>
-      (item.unknowns ?? []).map(
-        ({ fact, reason }) => `Not known: ${fact}${reason ? `. ${reason}` : ''}`,
+      (item.unknowns ?? []).map(({ fact, reason }) =>
+        reason ? `${fact}: ${reason}` : `${fact}: not stated`,
       ),
     ),
   ];
@@ -246,11 +248,18 @@ export function datasetView(
     ...(context?.constraints ?? []).map(({ constraint }) => ({ says: constraint })),
   ];
 
-  const updated =
-    version?.dates?.sourceUpdatedAt ??
-    metadata.flatMap((item) => item.dates ?? []).find((date) => date.kind === 'dataUpdated')
-      ?.value ??
-    version?.dates?.publishedAt;
+  /* Three dates that mean different things, so the page names the one it shows. */
+  const dated = (
+    [
+      ['Source updated', version?.dates?.sourceUpdatedAt],
+      [
+        'Data updated',
+        metadata.flatMap((item) => item.dates ?? []).find((date) => date.kind === 'dataUpdated')
+          ?.value,
+      ],
+      ['Published', version?.dates?.publishedAt],
+    ] as const
+  ).find(([, on]) => on);
   const downloads = listed.flatMap((item): Download[] => {
     const url = item.location && safeLink(item.location);
     if (
@@ -278,6 +287,9 @@ export function datasetView(
     .map((item) => item.citation)
     .filter((item) => item !== undefined)
     .at(-1);
+  const makers = [
+    ...new Set(metadata.flatMap((item) => (item.publishers ?? []).map(({ name }) => name))),
+  ];
   const exactLink = new URL('/dataset', origin);
   for (const [key, value] of Object.entries({
     catalog: snapshot.id,
@@ -362,15 +374,16 @@ export function datasetView(
         ...(item.more ? { more: unticked(item.more) } : {}),
       })),
     ],
-    ...(updated ? { updated: dayWords(updated) } : {}),
+    ...(dated ? { updated: `${dated[0]} ${dayWords(dated[1]!)}` } : {}),
     downloads,
     canQuery: Boolean(canRead && (snapshot.capabilities.sql || snapshot.capabilities.query)),
     canSearchText: snapshot.capabilities.search === true,
     link: exactLink.href,
     citation: given
       ? given.text
-      : `${snapshot.title}. ${names.title}.${version ? ` Version ${version.id}.` : ''} ${exactLink.href}`,
+      : `${makers.length ? makers.join(', ') : snapshot.title}. ${names.title}.${version ? ` Version ${version.id}.` : ''}${makers.length ? ` From ${snapshot.title}.` : ''} ${exactLink.href}`,
     citationIsOurs: !given,
+    citesCatalogOnly: !given && !makers.length,
     ...(dataset.contract?.canonicalUrls?.map(safeLink).find(Boolean)
       ? { original: dataset.contract.canonicalUrls.map(safeLink).find(Boolean)! }
       : {}),

@@ -19,10 +19,10 @@ const a = (name: string) => `${/^[aeiou]/.test(name) ? 'an' : 'a'} ${name}`;
 <HomeFront atlas={atlas} />
 {(asks.length > 0 || pair) && (
   <section class="wrap section">
-    <div class="head"><h2>Questions this data can answer</h2><p class="quiet">Open one, then change it</p></div>
+    <div class="head"><h2>Questions this data can answer</h2><p class="quiet">Pick one and fill in your own words</p></div>
     <ul class="rules begin asks">
       {asks.map((ask) => <li><a href={screenHref('ask', placeOf(ask.key), { q: ask.id })}>{ask.title}</a><span class="quiet">{ask.reads}</span></li>)}
-      {pair && <li><a href={`/connections?${new URLSearchParams(pair.map((thing) => ['mentions', `${thing.name}|${thing.hub}`]))}#both`}>Which data covers both {a(pair[0]!.name)} and {a(pair[1]!.name)}?</a><span class="quiet">Compares every dataset here</span></li>}
+      {pair && <li><a href={`/connections?${new URLSearchParams(pair.map((thing) => ['mentions', `${thing.name}|${thing.hub}`]))}#both`}>Which datasets mention both {a(pair[0]!.name)} and {a(pair[1]!.name)}?</a><span class="quiet">Uses the links publishers have listed</span></li>}
     </ul>
     {askCount > asks.length && <p style="margin-top:12px"><a class="link strong" href="/ask">See all {askCount} questions</a></p>}
   </section>

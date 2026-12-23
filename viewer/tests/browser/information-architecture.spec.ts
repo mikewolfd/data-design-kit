@@ -80,7 +80,7 @@ test('I14: links between pages keep the version a reader arrived with', async ({
   // The second of four. The page opens on the first, and the last two have no rows to browse.
   const chosen = await versions.locator('option').nth(1).getAttribute('value');
   await versions.selectOption(chosen!);
-  await page.getByRole('button', { name: 'Show this one' }).click();
+  await page.getByRole('button', { name: /^Show this/ }).click();
   await expect(page).toHaveURL((url) => url.searchParams.get('version') === chosen);
 
   for (const [name, screen] of [
@@ -115,7 +115,7 @@ test('I17 and I23: every dataset drawn as connected is a link in a labelled list
   await page.goto(`/dataset?${observations}`);
   const drawing = page.locator('.map');
   await expect(drawing.locator('svg')).toHaveAttribute('aria-hidden', 'true');
-  const drawn = drawing.getByRole('list', { name: 'Shares something with' }).getByRole('link');
+  const drawn = drawing.getByRole('list', { name: 'Connects directly to' }).getByRole('link');
   const names = await drawn.evaluateAll((links) =>
     links.map((link) => new URL((link as HTMLAnchorElement).href).searchParams.get('dataset')),
   );
@@ -137,7 +137,7 @@ test('I19: a connection is a sentence, then its columns, then how many rows matc
   await expect(connection.getByRole('heading')).toHaveText('Same station code');
   await connection.getByText('Columns to match').click();
   await expect(connection).toContainText(
-    /Synthetic station register.*keeps the list.*station_code.*How many rows match has not been measured/s,
+    /Synthetic station register.*is the main list.*station_code.*How many rows match has not been measured/s,
   );
 });
 
@@ -152,7 +152,7 @@ test('I24: a dataset with no stated connection never says that nothing connects'
   );
   await page.goto('/connections?catalog=hard-cases&dataset=penguins');
   await expect(main(page)).toContainText('No stated links yet');
-  await expect(main(page)).toContainText('That does not mean none exists.');
+  await expect(main(page)).toContainText('There may be links they haven’t listed.');
 });
 
 test('I26: search finds a dataset by its title, its row, its publisher and its columns', async ({
