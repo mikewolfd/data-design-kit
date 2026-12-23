@@ -99,3 +99,22 @@ export const homeLeads: Lead[] = [
     labels: { effective_from: 'Start date', majority_party: 'Party in control' },
   },
 ];
+
+/** Questions the front page offers to hand to an assistant. Each was tried on the live row search, which found rows for it. */
+export const homeQuestions: { ask: string; from: string; needs: string[] }[] = [
+  {
+    ask: 'What have Congress and federal agencies done about PFAS in drinking water?',
+    from: 'Bills, rules and research reports',
+    needs: ['spicygov', 'congressional-tech'],
+  },
+  {
+    ask: 'What do court cases, regulations and research reports here say about insulin?',
+    from: 'Court opinions, federal regulations and research reports',
+    needs: ['spicygov'],
+  },
+  {
+    ask: 'Why are mail ballots rejected, and what has the Postal Service changed?',
+    from: 'Election data, rules and research reports',
+    needs: ['eavs-clc', 'spicygov'],
+  },
+];

@@ -135,7 +135,8 @@ An audit on December 23, 2026 found 90 lines to change on the nine pages, and 23
 
 | Where | Before | After | What was wrong |
 | --- | --- | --- | --- |
-| Home | Find public data and see what's in it | Find public data and know what you're using | It didn't say why to use this site |
+| Home | Find public data and know what you're using | Explore public data in one place, with your own AI | It could describe any data portal. It left out what is different here: many publishers together, open to any assistant |
+| Home, questions | Organization cross-registry identifier crosswalk | Why are mail ballots rejected, and what has the Postal Service changed? | It wasn't a question, and this site couldn't run it. Offer only what a visitor can do from the page |
 | Dataset, coverage | 30,738 votes: the House from 1990, and the Senate, up to 2026. | 30,738 votes up to 2026. House votes start in 1990. The Senate's start date isn't stated here. | It hid a gap that a "first since" claim depends on |
 | Dataset, date | Updated December 1, 2026 | Published December 1, 2026 | Three different dates shared one label |
 | Rows, count | The whole table has 30,738 rows. The rest are not counted here. | These counts cover only the rows opened here. The whole table has 30,738. | The reader had to work out what the counts covered |
@@ -161,7 +162,9 @@ The [content inventory](content-inventory.md) lists every line on the pages. Whe
 
 The site is the **DDK Data Warehouse**, by TealWolf Consulting. Use the full name once, then "DDK" or "this site". "Warehouse" can suggest that DDK holds copies, so say early that the data stays with its publishers.
 
-**In one line:** DDK shows what a public dataset covers, what it leaves out and where it came from.
+**First, say what is different:** public data from many publishers in one place, left where it is, and open to your own AI assistant. The front page opens with this.
+
+**Then why to rely on it:** DDK shows what a public dataset covers, what it leaves out and where it came from.
 
 **In a paragraph:** Public data is easy to download and easy to misread. DDK puts what the publisher knows beside the rows: what one row is, what is missing, who recorded it and what it connects to. Where the publisher hasn't said, DDK tells you. Read it in plain words, then follow it back to the source.
 

@@ -37,6 +37,7 @@ code{font:inherit;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 /* Actions: one solid button per screen, everything else is a link */
 .main{display:inline-flex;align-items:center;justify-content:center;background:var(--mark);color:var(--ground);border:0;border-radius:var(--pill);min-height:50px;padding:0 26px;font-weight:600;text-decoration:none}
 .main:hover{text-decoration:underline;text-decoration-thickness:2px}
+.main.second{background:none;color:var(--ink);box-shadow:inset 0 0 0 2px var(--mark)}
 .plane .main{background:var(--on-plane);color:var(--plane)}
 .link{display:inline-flex;align-items:center;background:none;border:0;padding:0 2px;min-height:var(--touch);text-align:left;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:4px;font-weight:500}
 .picture-says .link,.head .link{margin-inline:-2px}
@@ -78,6 +79,7 @@ h3.begin{border-bottom:var(--line-begin);padding-bottom:10px}
 .front{display:grid;grid-template-columns:minmax(0,7fr) minmax(0,4fr);gap:24px 72px;align-items:end;padding-top:clamp(12px,2.6vw,36px)}
 .front.even{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
 .front-side{display:grid;gap:16px}
+.front-ai{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px}.front-ai p{flex:1 1 11rem}
 .hero{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr)}
 .picture{padding-top:clamp(28px,3.4vw,48px)}
 .picture-says{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:6px 32px;border-top:var(--line-begin);padding-top:14px;margin-bottom:18px}
@@ -352,7 +354,7 @@ mark{background:var(--picked);color:inherit;padding:0 .1em}
 textarea.code{resize:vertical;outline-offset:3px;border-bottom:2px solid var(--ink)}
 .code.prose{white-space:pre-wrap;font:400 1rem/1.5 var(--sans);max-height:420px}
 .asks li{display:grid;grid-template-columns:minmax(0,8fr) minmax(0,4fr);gap:4px 40px;align-items:baseline;padding:16px 0}
-.asks a{font-family:var(--serif);font-weight:500;font-size:var(--size-record);line-height:1.2;letter-spacing:-.015em}
+.asks a,.asks button{font-family:var(--serif);font-weight:500;font-size:var(--size-record);line-height:1.2;letter-spacing:-.015em}
 .use{display:grid;grid-template-columns:200px minmax(0,1fr);gap:24px 48px;border-top:var(--line-begin);padding-top:20px}
 .use-ways{display:flex;flex-direction:column}
 .use-ways button{background:none;border:0;border-left:3px solid var(--divide);text-align:left;min-height:48px;padding:0 16px}
