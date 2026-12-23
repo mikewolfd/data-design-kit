@@ -65,7 +65,10 @@ export async function readRows(
       const result = await ask({ ...request, limit });
       /* Several rows matched where one was expected, and none was sent. That is not the same as no match. */
       if (result.outcome === 'ambiguous')
-        throw new RowsError('ambiguous', result.reason ?? 'The answer was unclear.');
+        throw new RowsError(
+          'ambiguous',
+          result.reason ?? 'More than one row came back where one was expected.',
+        );
       if (result.status === 'ok' && Array.isArray(result.rows)) return { result, limit };
       throw new RowsError(
         result.error?.code ?? (result.status === 'refused' ? 'refused' : 'no_rows'),

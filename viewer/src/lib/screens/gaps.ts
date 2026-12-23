@@ -18,7 +18,7 @@ export type Gap = {
 type Reason = [says: string, matters: boolean];
 const reasons: Record<string, Reason> = {
   valid_empty: ['Checked, and there really is nothing there. Nothing is missing.', false],
-  not_selected: ['Not part of this catalog. Nobody has collected it for it.', false],
+  not_selected: ['Not collected for this catalog.', false],
   not_requested: ['It was never asked for.', false],
   failed_acquisition: ['Fetching it failed.', true],
   incomplete_acquisition: ['Only part of it was fetched.', true],
@@ -54,7 +54,7 @@ function amountOf(gap: Record<string, unknown>): string | undefined {
   const should = whole(gap.expectedCount);
   if (here === undefined) return undefined;
   if (gap.isDenominatorUnknown === true)
-    return `${said(here)} ${units} here. Nobody knows how many there should be.`;
+    return `${said(here)} ${units} here. The publisher says the full number isn’t known.`;
   return should === undefined
     ? `${said(here)} ${units} here. How many there should be is not stated.`
     : `${said(here)} of ${said(should)} ${units} are here.`;
@@ -161,7 +161,7 @@ export type Fills = {
 const blanks: [string, string][] = [
   ['nullValueCount', 'have no value'],
   ['emptyTextCount', 'hold empty text'],
-  ['unreadContentCount', 'hold something nobody has read'],
+  ['unreadContentCount', 'hold content that hasn’t been read yet'],
   ['missingFieldCount', 'don’t have this column'],
   ['unplaceableDateCount', 'hold a date that can’t be read'],
 ];

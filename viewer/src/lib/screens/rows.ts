@@ -138,6 +138,16 @@ const dayShort = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeZon
 /** Dates are easier to read as words. The open row keeps the exact value. */
 export function shownText(value: unknown): string {
   const text = momentText(value) ?? value;
+  /* A moment written out in full, as most publishers send it. One in another time zone stays exact. */
+  const full =
+    typeof value === 'string' &&
+    /^(\d{4}-\d{2}-\d{2})T(\d\d:\d\d)(?::(\d\d)(?:\.\d+)?)?(Z|[+-]00:?00)?$/.exec(value);
+  const day = full ? drawnTime(full[1]) : undefined;
+  if (full && day !== undefined && drawnTime(value) !== undefined) {
+    const [, , minutes, seconds = '00', zone] = full;
+    const clock = seconds === '00' ? minutes : `${minutes}:${seconds}`;
+    return `${dayShort.format(day)}${clock === '00:00' ? '' : `, ${clock}${zone ? ' UTC' : ''}`}`;
+  }
   const said = typeof text === 'string' && /^(\d{4}-\d{2}-\d{2})(?: (\S+))?$/.exec(text);
   const time = said ? drawnTime(said[1]) : undefined;
   if (!said || time === undefined || (said[2] && text === value)) return cellText(value);
@@ -253,6 +263,22 @@ export function openingColumns(rows: Row[], columns: RowColumn[], limit?: number
   }
   const blank = columns.filter((column) => !filled.includes(column)).map((column) => column.name);
   return [...first, ...blank].slice(0, limit ?? few);
+}
+
+/** Whether the catalog lists both a date and something that could be counted. The rows still have the last word. */
+export function mayHoldAmountsOverTime(columns: RowColumn[]): boolean {
+  const dated = (column: RowColumn) =>
+    /^(date|timestamp)/i.test(column.type) ||
+    /(^|[_\s.-])(date|day|month|year|at|on)$/i.test(plainName(column.name));
+  return (
+    columns.some(dated) &&
+    columns.some(
+      (column) =>
+        /^(integer|number|decimal|float|double)/i.test(column.type) &&
+        !dated(column) &&
+        !notMeasured.test(plainName(column.name)),
+    )
+  );
 }
 
 export function amountColumn(rows: Row[], columns: RowColumn[]): RowColumn | undefined {
@@ -398,6 +424,13 @@ export function pictureOf(rows: Row[], columns: RowColumn[]): Picture {
   }
   const column = kindColumn(rows, columns);
   return column ? { kind: 'kinds', column, tallies: tally(rows, column.name) } : { kind: 'rows' };
+}
+
+/** How well a picture opens the site. Amounts say most. A count of two kinds, such as yes and no, says next to nothing. */
+export function pictureWorth(picture: Picture): number {
+  if (picture.kind === 'time') return 3;
+  if (picture.kind === 'ranked') return 2;
+  return picture.kind === 'kinds' && picture.tallies.length > 2 ? 1 : 0;
 }
 
 /** A few columns worth showing first: a name, a date, an amount and a kind, then whatever comes next. */

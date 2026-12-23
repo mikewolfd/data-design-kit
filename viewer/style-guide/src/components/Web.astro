@@ -29,8 +29,8 @@ const sources = (groupInputs.get(here.id) ?? []).map((id) => ({ source: find(id)
           <h3>Same {thing}</h3>
           <p class="web-hub">
             {mine
-              ? <>This dataset keeps the list. {count(others.length, 'other dataset')} {others.length === 1 ? 'points' : 'point'} to it.</>
-              : <>{links[hub.id] ? <a href={links[hub.id]}><b>{hub.title}</b></a> : <b>{hub.title}</b>} keeps the list{hub.publisher !== here.publisher && `, from ${hub.publisher}`}.{others.length > 0 && ` ${count(others.length, 'more dataset')} ${others.length === 1 ? 'uses' : 'use'} it.`}</>}
+              ? <>This dataset is the main list. {count(others.length, 'other dataset')} {others.length === 1 ? 'points' : 'point'} to it.</>
+              : <>{links[hub.id] ? <a href={links[hub.id]}><b>{hub.title}</b></a> : <b>{hub.title}</b>} is the main list{hub.publisher !== here.publisher && `, from ${hub.publisher}`}.{others.length > 0 && ` ${count(others.length, 'more dataset')} ${others.length === 1 ? 'uses' : 'use'} it.`}</>}
           </p>
           {others.length > 0 && (
             <ul class="web-list">

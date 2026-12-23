@@ -61,7 +61,7 @@ test('a total nobody knows is never made up, and exact counts keep every digit',
     gapsOf(holding({ sourceGaps: [gap(more)] }), dataset, version).own[0]!.amount;
   assert.equal(
     amount({ isDenominatorUnknown: true, expectedCount: null, observedCount: 0 }),
-    '0 votes here. Nobody knows how many there should be.',
+    '0 votes here. The publisher says the full number isn’t known.',
   );
   assert.equal(
     amount({ expectedCount: null }),

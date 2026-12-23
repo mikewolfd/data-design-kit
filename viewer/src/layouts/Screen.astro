@@ -4,15 +4,18 @@ import '../../style-guide/src/styles/tokens.css';
 import '../../style-guide/src/styles/base.css';
 import '../../style-guide/src/styles/additions.css';
 import '../styles/screens.css';
+import ExploreAi from '../../style-guide/src/components/ExploreAi.astro';
 import logo from '../../style-guide/src/assets/octopus.svg';
 import MadeBy from '../../style-guide/src/components/MadeBy.astro';
 import ModePick from '../../style-guide/src/components/ModePick.astro';
 import { paletteCss } from '../../style-guide/src/data/palettes';
+import { sitePrompt, type Prompt } from '../lib/screens/assistant';
 import { hasLogo, paletteOf } from '../lib/theme';
 import { configuredViewerTheme } from '../server/theme';
-interface Props { title: string; says: string; here?: 'find' | 'connections'; /** Search engines should skip pages that only report trouble. */ hidden?: boolean }
+interface Props { title: string; says: string; /** What this page tells an AI assistant. Without it, the button is about the whole site. */ prompt?: Prompt; here?: 'find' | 'connections'; /** Search engines should skip pages that only report trouble. */ hidden?: boolean }
 const { title, says, here, hidden } = Astro.props;
 const theme = await configuredViewerTheme(Astro.locals);
+const prompt = Astro.props.prompt ?? sitePrompt(Astro.url.origin, theme.brand.name);
 const palette = paletteOf(theme);
 const short = says.length > 200 ? `${says.slice(0, says.lastIndexOf(' ', 200))}â€¦` : says;
 ---
@@ -36,13 +39,15 @@ const short = says.length > 200 ? `${says.slice(0, says.lastIndexOf(' ', 200))}â
   <body>
     <a class="skip" href="#content">Skip to content</a>
     <header class="wrap top">
-      <a class="brand" href="/">{hasLogo(theme) && <img src={logo.src} width="34" height="34" alt="" />}{theme.brand.name}</a>
+      <div class="named"><a class="brand" href="/">{hasLogo(theme) && <img src={logo.src} width="34" height="34" alt="" />}{theme.brand.name}</a><p>{theme.brand.tagline}</p></div>
       <nav aria-label="Main">
         <a href="/find" aria-current={here === 'find' ? 'page' : undefined}>Find data</a>
         <a href="/connections" aria-current={here === 'connections' ? 'page' : undefined}>Connections</a>
+        <button type="button" class="link" data-explore-ai>Explore with AI</button>
       </nav>
     </header>
     <main id="content"><slot /></main>
+    <ExploreAi {...prompt} origin={Astro.url.origin} connect={`${Astro.url.origin}/api/mcp`} />
     <footer class="wrap foot">
       <span>Data stays with its publishers. This site shows it.</span>
       <MadeBy />

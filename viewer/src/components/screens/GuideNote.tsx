@@ -39,7 +39,7 @@ export function GuideNote({
       </p>
       {(guide.covers.length > 0 || guide.basis.length > 0 || guide.again) && (
         <details className="more">
-          <summary>What this covers and rests on</summary>
+          <summary>What this covers and what it’s based on</summary>
           {guide.covers.map((line) => (
             <p key={line} className="read">
               {line}

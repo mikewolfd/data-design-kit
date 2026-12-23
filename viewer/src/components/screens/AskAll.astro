@@ -7,8 +7,8 @@ import { placeOf, screenHref } from '../../lib/screens/links';
 import { count } from '../../lib/screens/names';
 import { GuideNote } from './GuideNote';
 import type { Opened } from '../../server/screens';
-interface Props { opened: Opened[]; silent?: string[] }
-const { opened, silent = [] } = Astro.props;
+interface Props { opened: Opened[]; silent?: string[]; unlisted?: boolean | undefined }
+const { opened, silent = [], unlisted } = Astro.props;
 const lists = opened.map(({ snapshot }) => ({ snapshot, questions: questionsOf(snapshot), guides: guidesOf(snapshot) })).filter(({ questions, guides }) => questions.length || guides.length);
 const total = lists.reduce((sum, { questions }) => sum + questions.length, 0);
 const explained = lists.reduce((sum, { guides }) => sum + guides.length, 0);
@@ -19,9 +19,10 @@ const idle = lists.every(({ questions }) => questions.every((question) => !quest
 ---
 <Screen title={one ? `Questions for ${one.title}` : 'Questions this data can answer'} says="Questions publishers wrote to go with their data. Open one, change it and read the answer.">
   <section class="wrap" style="padding-top:clamp(20px,3vw,44px)">
-    <h1 class="long">{total ? `${count(total + explained, 'question')}, written by ${one ? 'the publisher' : 'the publishers'}`  : explained ? `${count(explained, 'question')} ${one ? 'the publisher' : 'publishers'} explained in words` : silent.length ? 'We couldn’t finish looking for questions' : 'No publisher here has written a question yet'}</h1>
+    <h1 class="long">{total ? `${count(total + explained, 'question')}, written by ${one ? 'the publisher' : 'the publishers'}`  : explained ? `${count(explained, 'question')} ${one ? 'the publisher' : 'publishers'} explained in words` : silent.length || unlisted ? 'We couldn’t finish looking for questions' : 'No publisher here has written a question yet'}</h1>
     <p class="lead" style="margin-top:12px;max-width:54ch">{!total && explained ? 'Each one says where to start and which data to open. None comes with ready-made SQL.' : !total ? 'Search for the data you want instead, and browse its rows.' : idle ? `${one ? one.title : 'Each publisher'} wrote these to go with its data. This site can’t run them, so copy a question and run it on your own copy.` : stuck ? 'Open one to read its answer. Where this site can’t run it, you can copy it and run it on your own copy.' : 'Open one to read its answer, then change it.'}</p>
     {!total && !explained && <p style="margin-top:20px"><a class="main" href="/find">Find data</a></p>}
+    {unlisted && <p class="read" style="margin-top:12px">We couldn’t open the list of catalogs, so questions may be missing. <a href={Astro.url.pathname + Astro.url.search}>Try again</a></p>}
     {silent.length > 0 && <p class="read" style="margin-top:12px">{silent.join(' and ')} did not answer, so {silent.length === 1 ? 'its' : 'their'} questions may be missing. <a href={Astro.url.pathname + Astro.url.search}>Try again</a></p>}
   </section>
   {lists.map(({ snapshot, questions, guides }, index) => (

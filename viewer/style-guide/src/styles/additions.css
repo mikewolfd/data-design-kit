@@ -726,6 +726,56 @@
   text-align: left;
 }
 
+/* Explore with AI: the prompt a reader has just copied */
+.top nav button {
+  padding: 0;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.explore-ai {
+  width: min(44rem, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: clamp(20px, 4vw, 36px);
+  overflow: auto;
+  border: 0;
+  border-top: var(--line-begin);
+  background: var(--ground);
+  color: var(--ink);
+}
+.explore-ai::backdrop {
+  background: color-mix(in srgb, var(--ink) 55%, transparent);
+}
+.explore-head {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--s5);
+  align-items: baseline;
+}
+.explore-local {
+  margin-top: 8px;
+}
+.explore-ai .code {
+  margin-block: 16px;
+  max-height: 34vh;
+  overflow-wrap: anywhere;
+}
+.explore-ai .code code {
+  overflow-wrap: anywhere;
+}
+.explore-ai .more {
+  margin-top: 20px;
+}
+.explore-address {
+  margin-block: 8px;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 360px) {
+  .top nav button {
+    font-size: 0.9375rem;
+  }
+}
+
 /* Who made the values */
 .caution.made {
   padding: var(--s3) 0;

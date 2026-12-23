@@ -79,7 +79,7 @@ export function ColumnFinder({ columns, partial }: { columns: Column[]; partial:
         </label>
         {partial && (
           <p className="note" style={{ marginTop: 12 }}>
-            This is the publisher’s public list of columns. It can hold some back.
+            The publisher may have columns it doesn’t list here.
           </p>
         )}
         {groups.length > 1 && (

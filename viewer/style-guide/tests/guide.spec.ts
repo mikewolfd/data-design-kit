@@ -88,7 +88,7 @@ test('the chart, its words and the table move together', async ({ page }) => {
 });
 
 test('a dataset without rows leads with the best picture its metadata allows', async ({ page }) => {
-  for (const [name, words] of [['bills', /Joins straight to \d+ other datasets/], ['generators', /Joins straight to/], ['wide', 'What the 700 column names begin with'], ['plain', 'What one row holds'], ['undescribed', 'The publisher has not listed the columns']] as const) {
+  for (const [name, words] of [['bills', /Connects directly to \d+ other datasets/], ['generators', /Connects directly to/], ['wide', 'What the 700 column names begin with'], ['plain', 'What one row holds'], ['undescribed', 'The publisher has not listed the columns']] as const) {
     await page.goto(`/dataset-${name}.html`);
     await expect(page.locator('.picture')).toContainText(words);
     await expect(page.locator('.plot')).toHaveCount(0);

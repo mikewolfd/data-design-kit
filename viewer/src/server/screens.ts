@@ -125,7 +125,7 @@ export async function openCatalog(locals: unknown, id: string): Promise<Opened |
     return {
       status: 503,
       title: 'We couldn’t open this catalog',
-      says: 'It may be a short problem. The data itself is with its publisher and has not changed.',
+      says: 'It may be a short problem. This tells you nothing about the data itself, so try again before you draw a conclusion.',
       again: true,
     };
   }
@@ -135,7 +135,7 @@ export async function openCatalog(locals: unknown, id: string): Promise<Opened |
 export async function openAll(
   locals: unknown,
   budgetMs = 9000,
-): Promise<{ opened: Opened[]; silent: string[] }> {
+): Promise<{ opened: Opened[]; silent: string[]; unlisted?: true }> {
   let container: ViewerPlatformContainer;
   let listed: Listing;
   try {
@@ -143,7 +143,7 @@ export async function openAll(
     listed = await listing(container);
   } catch (error) {
     console.error('screen: catalogs could not be listed', error);
-    return { opened: [], silent: ['The list of catalogs'] };
+    return { opened: [], silent: [], unlisted: true };
   }
   const ends = Date.now() + budgetMs;
   const opened: Opened[] = [];

@@ -253,6 +253,15 @@ form.blank-pick {
 .ask-line input:focus-visible {
   outline-offset: 0;
 }
+/* A shade at the foot of the list while more of it is out of sight. It scrolls away at the end. */
+@media (min-width: 821px) {
+  .pane-list {
+    background:
+      linear-gradient(var(--ground), var(--ground)) bottom / 100% 28px no-repeat local,
+      linear-gradient(transparent, color-mix(in srgb, var(--ink) 28%, transparent)) bottom / 100%
+        28px no-repeat scroll;
+  }
+}
 .pane-list :is(.pane-says, .pane-none) button {
   display: inline;
   width: auto;

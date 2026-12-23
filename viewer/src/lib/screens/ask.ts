@@ -198,8 +198,8 @@ export function questionsOf(snapshot: CatalogSnapshot, alias?: string): Question
               why: !capabilities.query
                 ? 'This site can’t run it, so copy it and run it on your own copy.'
                 : !able
-                  ? 'The publisher has not connected this question to its rows here. You can still copy it.'
-                  : 'This site can’t put together the exact copies it needs. You can still copy it.',
+                  ? 'This question can’t run here, because the publisher hasn’t linked it to rows. You can copy it and run it yourself.'
+                  : 'This site can’t open the exact versions this question needs. You can copy it and run it yourself.',
             }),
         ...(workflow?.emptyMessage ? { none: workflow.emptyMessage } : {}),
       },

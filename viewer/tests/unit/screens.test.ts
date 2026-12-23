@@ -4,7 +4,11 @@ import { test } from 'node:test';
 import type { ReadResult } from '../../src/domain/types';
 import {
   atlasOf,
+  linkCounts,
+  linkEndsOf,
   fromElsewhere,
+  openers,
+  plainPair,
   sharedThings,
   type CompactCatalog,
   type Entry,
@@ -21,6 +25,7 @@ import {
   filtersOf,
   frontOf,
   pictureOf,
+  pictureWorth,
   valueText,
   type Row,
   type RowColumn,
@@ -306,6 +311,7 @@ const entry = (id: string): Entry => ({
   joins: 0,
   rows: false,
   kept: false,
+  leads: false,
 });
 const catalog = (
   id: string,
@@ -323,6 +329,7 @@ const catalog = (
   joins: [],
   outside: [],
   builtFrom: [],
+  groupInputs: [],
   ...more,
 });
 
@@ -342,6 +349,21 @@ test('links between catalogs appear only once both have answered', () => {
   const both = atlasOf([one, catalog('two', ['laws'])]);
   assert.equal(both.joins[0]!.to, 'two/laws');
   assert.equal(both.entries.get('two/laws')!.joins, 1);
+  /* Find counts from the ends alone, and has to say the same as Connections. */
+  const ends = (item: CompactCatalog) => ({
+    id: item.id,
+    entries: item.entries,
+    ...linkEndsOf(item),
+  });
+  const two = catalog('two', ['laws']);
+  assert.equal(linkCounts([ends(one)]).size, 0);
+  assert.deepEqual(
+    [...linkCounts([ends(one), ends(two)])],
+    [
+      ['one/bills', 1],
+      ['two/laws', 1],
+    ],
+  );
   assert.deepEqual(
     sharedThings(both).map(({ name, datasets }) => [name, datasets.length]),
     [['bill', 2]],
@@ -361,4 +383,49 @@ test('the site serves the same fonts the style guide was drawn with', () => {
         readFileSync(new URL(`../../style-guide/public/fonts/${name}`, import.meta.url)),
       ),
     );
+});
+
+test('the home page opens on records with amounts, not on a list of codes', () => {
+  const link = (from: string, to: string) => ({
+    from: `one/${from}`,
+    to: `one/${to}`,
+    fromColumns: ['id'],
+    toColumns: ['id'],
+    thing: 'state',
+  });
+  const atlas = atlasOf([
+    catalog('one', ['states', 'grants', 'awards', 'agencies'], {
+      entries: ['states', 'grants', 'awards', 'agencies'].map((name) => ({
+        ...entry(`one/${name}`),
+        rows: true,
+      })),
+      joins: [link('grants', 'states'), link('awards', 'states'), link('awards', 'agencies')],
+    }),
+  ]);
+  assert.deepEqual(
+    openers(atlas)
+      .slice(0, 2)
+      .map(({ id }) => id),
+    ['one/awards', 'one/grants'],
+  );
+  const yesNo = pictureOf(
+    many((at) => ({ name: `State ${at}`, is_territory: at % 5 ? 'No' : 'Yes' })),
+    ['name', 'is_territory'].map(column),
+  );
+  const amounts = pictureOf(
+    many((at) => ({ name: `Lake ${at}`, area: number((at * 7) % 20) })),
+    ['name', 'area'].map(column),
+  );
+  assert.equal(pictureWorth(yesNo), 0);
+  assert.ok(pictureWorth(amounts) > pictureWorth(yesNo));
+});
+
+test('the question on the home page uses things a newcomer knows, or is left out', () => {
+  const thing = (name: string, ...datasets: string[]) => ({ name, whose: '', hub: name, datasets });
+  const inHouse = [thing('recipient state code', 'a', 'b'), thing('source identifier', 'a', 'b')];
+  assert.equal(plainPair(inHouse), undefined);
+  assert.deepEqual(
+    plainPair([...inHouse, thing('bill', 'a'), thing('committee', 'a')])?.map(({ name }) => name),
+    ['bill', 'committee'],
+  );
 });

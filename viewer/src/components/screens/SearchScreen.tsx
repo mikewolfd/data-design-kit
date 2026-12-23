@@ -1,14 +1,15 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Looked, type Look } from '../../../style-guide/src/components/Looked';
-import { search, words, type Match } from '../../../style-guide/src/data/search';
-import type { Entry } from '../../lib/screens/compact';
+import { named, search, words, type Match } from '../../../style-guide/src/data/search';
+import { madeBy } from '../../../style-guide/src/data/made';
+import { linkCounts, type Entry, type LinkEnds } from '../../lib/screens/compact';
 import { datasetHref } from '../../lib/screens/links';
 import { count } from '../../lib/screens/names';
 import { hitsIn, RowHits, useRowHits } from './RowHits';
 
 export type Shelf = { id: string; title: string };
 type Props = { shelves: Shelf[]; start: string; only?: string | undefined };
-type Answer = { entries: Entry[]; searchable: boolean };
+type Answer = { entries: Entry[]; searchable: boolean; ends?: LinkEnds };
 const page = 10;
 
 function Marked({ text, query }: { text: string; query: string }) {
@@ -37,6 +38,7 @@ function sharedStart(title: string, others: string[]): number {
 
 function Found({ match, query, others }: { match: Match; query: string; others: string[] }) {
   const entry = match.entry as Entry;
+  const made = madeBy(entry);
   const at = sharedStart(entry.title, others);
   const title = at ? (
     <>
@@ -62,8 +64,26 @@ function Found({ match, query, others }: { match: Match; query: string; others: 
             <span className="quiet">The publisher has not described this data.</span>
           )}
         </p>
+        {made.warn && (
+          <p className="made-warn">
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              aria-hidden="true"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.4"
+            >
+              <path d="M12 3 2.5 20.5h19zM12 9.5v5M12 17v1.6" />
+            </svg>
+            <b>{made.says}</b>
+          </p>
+        )}
       </div>
       <div className="why quiet">
+        {made.stated && !made.warn && <p>{made.says}</p>}
+        {made.also && <p>{made.also}</p>}
         <p>From {entry.publisher}</p>
         <p>
           {entry.columns.length ? count(entry.columns.length, 'column') : 'Columns not listed'}
@@ -163,8 +183,21 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
         ? { publisher: shelf.title, state: 'failed' }
         : { publisher: shelf.title, state: 'done', datasets: answer.entries.length };
   });
+  /* Counted over every catalog, even when only one is searched, so this agrees with the Connections page. */
+  const linked = useMemo(
+    () =>
+      linkCounts(
+        Object.entries(found).flatMap(([id, answer]) =>
+          answer !== 'failed' && answer.ends
+            ? [{ id, entries: answer.entries, ...answer.ends }]
+            : [],
+        ),
+      ),
+    [found],
+  );
   const entries = answers
     .flatMap((answer) => answer.entries)
+    .map((entry) => ({ ...entry, joins: linked.get(entry.id) ?? entry.joins }))
     .filter((entry) => !rowsOnly || entry.rows);
   const inOrder = (list: Entry[]): Match[] =>
     [...list]
@@ -174,7 +207,13 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
       )
       .map((entry) => ({ entry, score: 0 }));
   const matches = query ? search(entries, query) : inOrder(entries);
-  const main = matches.filter((match) => !(match.entry as Entry).kept);
+  const offered = matches.filter((match) => !(match.entry as Entry).kept);
+  /* Records of how other data was collected or matched wait below the rest, unless one was asked for by name. */
+  const records = offered.filter(
+    ({ entry }) => entry.role === 'evidence' && !(query && named(entry, query)),
+  );
+  const behind = records.length === offered.length ? [] : records;
+  const main = offered.filter((match) => !behind.includes(match));
   const older = matches.filter((match) => (match.entry as Entry).kept);
   const looking = looks.some((look) => look.state === 'looking');
   const missing = asked.filter((shelf) => found[shelf.id] === 'failed');
@@ -278,7 +317,7 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
         <div className="outcome" style={{ borderTop: 0, paddingTop: 12, paddingBottom: 24 }}>
           <p>
             {names} did not answer, so {missing.length === 1 ? 'its datasets' : 'their datasets'}{' '}
-            went unread. {main.length + older.length === 0 && 'What you want may be there.'}
+            weren’t checked. {main.length + older.length === 0 && 'What you want may be there.'}
           </p>
           <div className="actions">
             <button
@@ -296,7 +335,7 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
       {!looking && missing.length === 0 && matches.length === 0 && query && (
         <div className="outcome" style={{ borderTop: 0, paddingTop: 12 }}>
           <p>
-            We read the title, row meaning and column names of{' '}
+            We checked the title, row description and column names of{' '}
             {total === 1 ? 'the one dataset' : `all ${total} datasets`}.{' '}
             {near.length > 0
               ? 'Fewer words find more:'
@@ -321,15 +360,22 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
       {main.length > 0 && (
         <List key={`${query}|${only}|${rowsOnly}`} matches={main} query={query} />
       )}
+      {behind.length > 0 && (
+        <details className="more behind">
+          <summary>
+            {behind.length} of the {matches.length} {behind.length === 1 ? 'shows' : 'show'} how
+            other data was collected or matched
+          </summary>
+          <List key={`behind|${query}|${only}|${rowsOnly}`} matches={behind} query={query} />
+        </details>
+      )}
       {older.length > 0 &&
         (main.length === 0 ? (
           <List key={`old|${query}|${only}|${rowsOnly}`} matches={older} query={query} />
         ) : (
           <details className="more" style={{ marginTop: 24 }}>
-            <summary>{count(older.length, 'supporting or earlier dataset')}</summary>
-            <p className="quiet read">
-              The publisher keeps these in the catalog without offering them as finished data.
-            </p>
+            <summary>{count(older.length, 'earlier or supporting dataset')}</summary>
+            <p className="quiet read">The publisher lists these, but not as its main data.</p>
             <List key={`old|${query}|${only}|${rowsOnly}`} matches={older} query={query} />
           </details>
         ))}

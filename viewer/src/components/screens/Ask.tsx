@@ -480,7 +480,7 @@ export function Ask({
               )}
               {!question.run && free && (
                 <button type="submit" className="link strong">
-                  Write these into the SQL
+                  Add these values to the SQL
                 </button>
               )}
             </form>
@@ -532,7 +532,7 @@ export function Ask({
                   <pre className="code prose">{answer.says}</pre>
                 ) : (
                   <details className="more">
-                    <summary>What the reader reported</summary>
+                    <summary>The exact error</summary>
                     <p className="quiet">{answer.says}</p>
                   </details>
                 ))}
@@ -629,7 +629,11 @@ export function Ask({
       ))}
       <section className="section">
         <div className="head">
-          <h2>How this {question && !question.run ? 'can be' : 'was'} worked out</h2>
+          <h2>
+            How this{' '}
+            {question && !question.run ? 'can be' : answer.state === 'found' ? 'was' : 'will be'}{' '}
+            worked out
+          </h2>
         </div>
         <dl className="facts" style={{ marginBottom: 24 }}>
           <dt>Reads</dt>
@@ -719,7 +723,7 @@ export function Ask({
                   Run it
                 </button>
                 <button type="button" className="link strong" onClick={back}>
-                  Put it back
+                  Undo my changes
                 </button>
               </>
             ) : (

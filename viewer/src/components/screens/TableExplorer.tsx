@@ -3,6 +3,8 @@ import type { CSSProperties } from 'react';
 import { SideScroll } from '../../../style-guide/src/components/SideScroll';
 import type { ExactValue, ReadRequest, ReadResult } from '../../domain/types';
 import { downloadJson } from '../../lib/display';
+import type { WholeFile } from '../../lib/screens/use';
+import { FullFile } from './FullFile';
 import {
   sampleOf,
   typedColumns,
@@ -37,6 +39,8 @@ type Props = {
   known: Label[];
   title: string;
   catalogTitle: string;
+  /** Where all of the data can be had, for rows too large to open here. */
+  file?: WholeFile | undefined;
   /** Rows the publisher says the whole table has, when it says. */
   total?: string | undefined;
   structured: boolean;
@@ -140,6 +144,7 @@ export function TableExplorer({
   known,
   title,
   catalogTitle,
+  file,
   total,
   structured,
   keys,
@@ -369,12 +374,17 @@ export function TableExplorer({
         <p>
           {whole
             ? failed === 'refused'
-              ? `Its reader turned the question down, so no rows were looked at. Rows where ${whole.says} may still be there.`
+              ? `This site can’t search this table that way, so no rows were checked. Rows where ${whole.says} may still be there.`
               : `Rows where ${whole.says} may still be there. This site could not get a clear answer.`
             : failed === 'large'
-              ? 'The data itself is fine, but even a few rows are more than this page can open. The original file has all of it.'
+              ? 'Even a few of these rows are more than this page can open.'
               : 'The data may still be fine. This site could not read it just now.'}
         </p>
+        {!whole && failed === 'large' && (
+          <p>
+            <FullFile file={file} />
+          </p>
+        )}
         <div className="actions">
           {failed === 'other' && (
             <button type="button" className="main" onClick={() => void load(whole?.read ?? read)}>
@@ -509,7 +519,7 @@ export function TableExplorer({
   const download = () => {
     try {
       downloadJson(`${read.datasetId.replace(/[^\w.-]+/g, '-').slice(-60)}-rows.json`, {
-        note: 'Only the rows shown on this page, not the full dataset. Numbers are kept as exact text under $number.',
+        note: 'Only the rows shown on this page, not the full dataset. Large or exact numbers are stored as text, labelled $number.',
         ...(some || leftOut
           ? { columns: `${columns.length} of the ${known.length} columns the catalog lists` }
           : {}),
@@ -563,7 +573,7 @@ export function TableExplorer({
               onClick={() => setMore(!more)}
             >
               {more
-                ? 'Fewer filters'
+                ? 'Hide filters'
                 : `${filters.length - 1} more ${filters.length === 2 ? 'filter' : 'filters'}`}
             </button>
           )}
@@ -611,9 +621,9 @@ export function TableExplorer({
                 : loaded.end === 'unknown'
                   ? `The source did not say whether there are more ${whole ? 'matches' : 'rows'}.${total && !whole ? ` The publisher says the whole table has ${total}.` : ''}`
                   : whole
-                    ? `The whole table was asked. More matches have not been opened yet${filters.length ? ', and the charts count only the ones that have' : ''}.`
+                    ? `We searched the whole table. More matches haven’t been opened yet${filters.length ? ', and the charts count only the ones that have' : ''}.`
                     : total
-                      ? `The whole table has ${total} ${total === '1' ? 'row' : 'rows'}. The rest are not counted here.`
+                      ? `These counts cover only the rows opened here. The whole table has ${total}.`
                       : 'The table has more rows, not counted here.'}
             </p>
           )}
@@ -685,7 +695,7 @@ export function TableExplorer({
               columns={shownColumns}
               {...(at >= 0 ? { open: at } : {})}
               onOpen={(index) => show(found[index]!)}
-              caption="Rows that match the filters above"
+              caption={filtered || whole ? 'Rows that match your filters' : 'Rows of this table'}
             />
           </SideScroll>
         ) : (

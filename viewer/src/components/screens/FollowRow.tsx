@@ -93,7 +93,7 @@ export function FollowRow({ row, title, catalog, sha256, binding, onward }: Prop
   const first = found?.page?.records[0];
   return (
     <div className="follow">
-      <h3>Find this row in other datasets</h3>
+      <h3>Find matching rows in other datasets</h3>
       <ul className="web-list" style={{ marginTop: 12 }}>
         {(all ? open : open.slice(0, room)).map((link) => (
           <li key={keyOf(link)}>

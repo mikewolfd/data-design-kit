@@ -3,7 +3,10 @@ import type { CatalogSnapshot, FieldPath } from '../../domain/types';
 import { isWithheldDataset } from '../dataset-products';
 import { datasetIntroduction, datasetRecordAccess } from '../content';
 import { columnsOf, firstSentence, plainTitle, thingOf } from './names';
+import { mayHoldAmountsOverTime } from './rows';
+import { madeBy, madeShort } from '../../../style-guide/src/data/made';
 import { questionsOf } from './ask';
+import { guidesOf } from './guides';
 import { keyOf } from './links';
 
 export type Entry = {
@@ -17,10 +20,18 @@ export type Entry = {
   rows: boolean;
   /** Kept in the catalog without being part of any product, such as an earlier layout. */
   kept: boolean;
+  /** Who made the values and what the dataset is for, in the catalog's own words. */
+  origin?: string;
+  role?: string;
+  /** The catalog's facts allow it on the front page. Its rows still have to open. */
+  leads: boolean;
 };
 /** Says who publishes a linked dataset, when that is not the publisher the reader is already with. */
 export const fromElsewhere = (here: Entry, other: Entry): string =>
   other.publisher === here.publisher ? '' : `from ${other.publisher}`;
+/** What a list says after a linked dataset's name: another publisher, and the two kinds a reader could mistake. */
+export const besideName = (here: Entry, other: Entry): string =>
+  [fromElsewhere(here, other), madeShort(other)].filter(Boolean).join(', ');
 export type StatedJoin = {
   from: string;
   to: string;
@@ -45,9 +56,13 @@ export type CompactCatalog = {
   entries: Entry[];
   joins: StatedJoin[];
   outside: OutsideJoin[];
+  /** What a build record says each dataset was made from. */
   builtFrom: [string, string[]][];
+  /** What the groups a dataset belongs to list as inputs, for datasets that no build record names. */
+  groupInputs: [string, string[]][];
   /** A few of the publisher's own questions, the ones that open with an answer first. */
   asks: { id: string; title: string; key: string; reads: string }[];
+  /** Every question the Ask page lists, with the ones explained in words. */
   askCount: number;
 };
 
@@ -130,25 +145,35 @@ export function compactCatalog(
         dataset: link.target.dataset,
       });
   }
-  const builtFrom = new Map<string, Set<string>>();
-  const built = (output: string, inputs: string[]) => {
+  type Inputs = Map<string, Set<string>>;
+  const add = (lists: Inputs, output: string, inputs: string[]) => {
     const to = aliases.get(output);
     if (!to) return;
-    const list = builtFrom.get(to) ?? new Set<string>();
+    const list = lists.get(to) ?? new Set<string>();
     for (const input of inputs) {
       const from = aliases.get(input);
       if (from && from !== to) list.add(from);
     }
-    if (list.size) builtFrom.set(to, list);
+    if (list.size) lists.set(to, list);
   };
+  const builtFrom: Inputs = new Map();
+  for (const production of catalog.productions)
+    for (const output of production.outputs) add(builtFrom, output, production.inputs);
+  /* A product lists what goes in and what comes out, and never which input made which output. */
+  const groupInputs: Inputs = new Map();
   for (const product of catalog.products) {
     const inputs = product.ports
       .filter((port) => port.direction === 'input')
       .map((port) => port.dataset);
-    for (const port of product.ports) if (port.direction === 'output') built(port.dataset, inputs);
+    for (const port of product.ports)
+      if (port.direction === 'output' && !builtFrom.has(aliases.get(port.dataset) ?? ''))
+        add(groupInputs, port.dataset, inputs);
   }
-  for (const production of catalog.productions)
-    for (const output of production.outputs) built(output, production.inputs);
+  const listed = (lists: Inputs): [string, string[]][] =>
+    [...lists].map(([to, from]) => [
+      keyOf(snapshot.id, to),
+      [...from].map((alias) => keyOf(snapshot.id, alias)),
+    ]);
   const asks = questionsOf(snapshot);
   return {
     id: snapshot.id,
@@ -159,22 +184,32 @@ export function compactCatalog(
     entries: datasets.map((dataset) => {
       const intro = datasetIntroduction(snapshot, dataset);
       const row = firstSentence(intro.rowMeaning ?? '') || firstSentence(intro.purpose ?? '');
+      const columns = columnsOf(snapshot.definitions?.[dataset.alias]?.properties);
+      const rows = datasetRecordAccess(snapshot, dataset).state === 'available';
+      const made = madeBy(dataset);
       return {
         id: keyOf(snapshot.id, dataset.alias),
         publisher: snapshot.title,
         title: titles.get(dataset.alias)!,
         ...(row ? { row } : {}),
-        columns: columnsOf(snapshot.definitions?.[dataset.alias]?.properties).map(
-          (column) => column.name,
-        ),
+        columns: columns.map((column) => column.name),
         joins: 0,
-        rows: datasetRecordAccess(snapshot, dataset).state === 'available',
+        rows,
+        ...(dataset.origin ? { origin: dataset.origin } : {}),
+        ...(dataset.role ? { role: dataset.role } : {}),
+        leads:
+          rows &&
+          Boolean(intro.rowMeaning?.trim()) &&
+          made.stated &&
+          !made.warn &&
+          !made.also &&
+          mayHoldAmountsOverTime(columns),
         kept: offered.size > 0 && !offered.has(dataset.alias),
       };
     }),
     joins,
     outside,
-    askCount: asks.length,
+    askCount: asks.length + guidesOf(snapshot).length,
     asks: [...asks]
       .sort((a, b) => Number(Boolean(b.run)) - Number(Boolean(a.run)))
       .flatMap(({ id, title, inputs }) => {
@@ -184,10 +219,8 @@ export function compactCatalog(
           : [];
       })
       .slice(0, 3),
-    builtFrom: [...builtFrom].map(([to, from]) => [
-      keyOf(snapshot.id, to),
-      [...from].map((alias) => keyOf(snapshot.id, alias)),
-    ]),
+    builtFrom: listed(builtFrom),
+    groupInputs: listed(groupInputs),
   };
 }
 
@@ -201,7 +234,73 @@ export type Atlas = {
   entries: Map<string, Entry>;
   joins: StatedJoin[];
   builtFrom: Map<string, string[]>;
+  groupInputs: Map<string, string[]>;
 };
+
+/** Which dataset a link into another catalog lands on, if that catalog is here and lists it. */
+function landsOn(
+  catalogs: { id: string; catalogId: string }[],
+  has: (key: string) => boolean,
+  link: Pick<OutsideJoin, 'catalogId' | 'registration' | 'dataset'>,
+): string | undefined {
+  const home = catalogs.find(
+    (item) =>
+      (link.registration ? item.id === link.registration : true) &&
+      item.catalogId === link.catalogId,
+  );
+  const to = home && keyOf(home.id, link.dataset);
+  return to && has(to) ? to : undefined;
+}
+
+/** The datasets each one is linked to, whichever side stated the link. */
+function neighbours(links: Iterable<readonly [string, string]>): Map<string, Set<string>> {
+  const near = new Map<string, Set<string>>();
+  for (const [from, to] of links)
+    for (const [one, other] of [
+      [from, to],
+      [to, from],
+    ] as const)
+      near.set(one, (near.get(one) ?? new Set()).add(other));
+  return near;
+}
+
+/** Only the ends of a catalog's links, which is all a count of them needs. */
+export type LinkEnds = {
+  catalogId: string;
+  links: [string, string][];
+  outside: Pick<OutsideJoin, 'from' | 'catalogId' | 'registration' | 'dataset'>[];
+};
+export const linkEndsOf = ({ catalogId, joins, outside }: CompactCatalog): LinkEnds => ({
+  catalogId,
+  links: [...new Map(joins.map(({ from, to }) => [`${from} ${to}`, [from, to]])).values()] as [
+    string,
+    string,
+  ][],
+  outside: outside.map(({ from, catalogId, registration, dataset }) => ({
+    from,
+    ...(catalogId ? { catalogId } : {}),
+    ...(registration ? { registration } : {}),
+    dataset,
+  })),
+});
+
+/** How many datasets each one connects to, across every catalog that has answered so far. */
+export function linkCounts(
+  catalogs: (LinkEnds & { id: string; entries: { id: string }[] })[],
+): Map<string, number> {
+  const known = new Set(catalogs.flatMap(({ entries }) => entries.map(({ id }) => id)));
+  const has = (key: string) => known.has(key);
+  const near = neighbours(
+    catalogs.flatMap(({ links, outside }) => [
+      ...links,
+      ...outside.flatMap((link): [string, string][] => {
+        const to = landsOn(catalogs, has, link);
+        return to && has(link.from) ? [[link.from, to]] : [];
+      }),
+    ]),
+  );
+  return new Map([...near].map(([id, others]) => [id, others.size]));
+}
 
 export function atlasOf(catalogs: CompactCatalog[], silent: Silent[] = []): Atlas {
   const entries = new Map<string, Entry>(
@@ -212,14 +311,7 @@ export function atlasOf(catalogs: CompactCatalog[], silent: Silent[] = []): Atla
   const joins = catalogs.flatMap((catalog) => catalog.joins);
   for (const catalog of catalogs)
     for (const link of catalog.outside) {
-      const home = catalogs.find(
-        (item) =>
-          (link.registration ? item.id === link.registration : true) &&
-          item.catalogId === link.catalogId,
-      );
-      const to =
-        home &&
-        (entries.has(keyOf(home.id, link.dataset)) ? keyOf(home.id, link.dataset) : undefined);
+      const to = landsOn(catalogs, (key) => entries.has(key), link);
       if (!to || !entries.has(link.from)) continue;
       const {
         catalogId: _catalogId,
@@ -233,13 +325,7 @@ export function atlasOf(catalogs: CompactCatalog[], silent: Silent[] = []): Atla
         thing: thingOf(link.fromColumns, link.toColumns, entries.get(to)!.title),
       });
     }
-  const near = new Map<string, Set<string>>();
-  for (const { from, to } of joins)
-    for (const [one, other] of [
-      [from, to],
-      [to, from],
-    ] as const)
-      near.set(one, (near.get(one) ?? new Set()).add(other));
+  const near = neighbours(joins.map(({ from, to }) => [from, to] as const));
   for (const entry of entries.values()) entry.joins = near.get(entry.id)?.size ?? 0;
   return {
     catalogs,
@@ -247,6 +333,7 @@ export function atlasOf(catalogs: CompactCatalog[], silent: Silent[] = []): Atla
     entries,
     joins,
     builtFrom: new Map(catalogs.flatMap((catalog) => catalog.builtFrom)),
+    groupInputs: new Map(catalogs.flatMap((catalog) => catalog.groupInputs)),
   };
 }
 
@@ -285,4 +372,34 @@ export function sharedThings(atlas: Atlas): Thing[] {
       datasets: [...ids].filter((id) => atlas.entries.has(id)),
     }))
     .sort((a, b) => b.datasets.length - a.datasets.length || a.name.localeCompare(b.name));
+}
+
+/** Names that mean something only inside a catalog, such as “recipient state code” or “source identifier”. */
+const inside =
+  /\b(codes?|identifiers?|ids?|keys?|numbers?|names?|values?|uuid|sources?|records?)\b/i;
+
+/** Two everyday things that some dataset mentions together, for a question a newcomer can read. */
+export function plainPair(things: Thing[]): [Thing, Thing] | undefined {
+  const plain = things.filter(({ name }) => !inside.test(name));
+  for (const [at, one] of plain.entries())
+    for (const other of plain.slice(at + 1))
+      if (one.name !== other.name && one.datasets.some((id) => other.datasets.includes(id)))
+        return [one, other];
+  return undefined;
+}
+
+/** Datasets to open the site with, best first. One that points to other lists holds events or records. One that is only pointed at is often a list of codes. */
+export function openers(atlas: Atlas): Entry[] {
+  const uses = new Map<string, Set<string>>();
+  for (const { from, to } of atlas.joins) uses.set(from, (uses.get(from) ?? new Set()).add(to));
+  const pointsTo = ({ id }: Entry) => uses.get(id)?.size ?? 0;
+  return [...atlas.entries.values()]
+    .filter((entry) => entry.rows)
+    .sort(
+      (a, b) =>
+        Number(a.kept) - Number(b.kept) ||
+        pointsTo(b) - pointsTo(a) ||
+        b.joins - a.joins ||
+        a.title.localeCompare(b.title),
+    );
 }
