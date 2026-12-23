@@ -54,6 +54,7 @@ The example metadata is illustrative and does not show that a real run happened.
 | `ddk review` | List what could mislead a reader in compiled catalogs, as warnings |
 | `ddk federation` | Build or refresh the index that links several catalogs |
 | `ddk indexed-read` | Look up records by key in large public Parquet tables |
+| `ddk quality-counters` | Run the quality checks written in ODCS contracts over local Parquet files |
 | `ddk managed` | Observe an external file, or run a managed DocSpec operation |
 
 The [operator guide](docs/operator-guide.md) has options, exit codes and native runtime setup.
