@@ -376,7 +376,9 @@ def _show_rows(report: dict[str, Any], declaration: Mapping[str, Any], done: Map
         binding = declaration["qualityQueries"].get(query["name"].removeprefix("rows_"))
         if not query["name"].startswith("rows_") or binding is None or not query["data"]:
             continue
-        lines = sorted(", ".join(f"{name} {value}" for name, value in row.items() if value is not None) for row in query["data"])
+        # DocSpec versions return a row's columns in different orders.
+        lines = sorted(", ".join(f"{name} {value}" for name, value in sorted(row.items()) if value is not None)
+                       for row in query["data"])
         builder.add(REQUIREMENT, GROUP, f"{binding['dataset']}/{binding['rules'][0]}", "failed", required=True,
                     evidence="executed", diagnostics=[diagnostic("CATALOG-RUN-ROWS", line, path="job.json") for line in lines],
                     evidence_records=[done["evidence"]])
