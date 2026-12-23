@@ -2,6 +2,15 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 23, 2026 row search that doesn't wait for a slow catalog
+
+`GET /api/ai?q=` asks each catalog by itself and stops after 10 seconds. It gives the rows that arrived and names each catalog that was not fully searched. Before, one slow catalog emptied the whole answer after 20 seconds. Node 22 on Linux.
+
+| Check | Result |
+| --- | --- |
+| `tests/unit/assistant.test.ts`, with stand-in catalogs that never answer or fail | 10 passed |
+| Live catalogs, and how the search server copes with one request for each catalog | `not_run` |
+
 ## December 23, 2026 wording fixes
 
 Applies the content audit's findings to the viewer and the style guide. Node 22 and Chromium on Linux, with the bundled catalogs.

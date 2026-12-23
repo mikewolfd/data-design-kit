@@ -110,13 +110,31 @@ export async function loadCrossCatalogSnapshots(
   return { snapshots, explicitCatalogIds: true, preSkipped: [] };
 }
 
-/**
- * A search over every catalog has taken 17 seconds, and Claude's web fetch gave up on a page that took 16.
- * Ending sooner still gives the assistant the datasets found, and says that the rows did not answer.
- */
-const patienceMs = 12_000;
+/** Assistants give up on a slow page and learn nothing, so the rows get this long and no longer. */
+const patienceMs = 10_000;
 
-/** Rows that mention the words, in every catalog or in one. A search that failed is never told as an empty one. */
+/** Settles with the signal, for work that doesn't watch it itself. */
+function until<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((done, failed) => {
+    const stop = () => failed(signal.reason);
+    if (signal.aborted) stop();
+    signal.addEventListener('abort', stop, { once: true });
+    work.then(done, failed).finally(() => signal.removeEventListener('abort', stop));
+  });
+}
+
+/** The best row of each catalog, then the second of each. Scores from separate searches can't be compared. */
+function inTurn(lists: RowHit[][]): RowHit[] {
+  const longest = Math.max(0, ...lists.map((list) => list.length));
+  return Array.from({ length: longest }, (_, place) =>
+    lists.flatMap((list) => list.slice(place, place + 1)),
+  ).flat();
+}
+
+/**
+ * Rows that mention the words, in every catalog or in one. Each catalog is asked by itself, so a slow one is named
+ * as not searched and the others still answer. A search that failed is never told as an empty one.
+ */
 export async function rowsMentioning(
   service: CatalogServicePort,
   engine: SearchEnginePort,
@@ -124,31 +142,55 @@ export async function rowsMentioning(
   asker?: AbortSignal,
 ): Promise<RowsFound> {
   if (!engine.isConfigured() || !engine.searchAll) return { outcome: 'closed' };
+  const searchAll = engine.searchAll.bind(engine);
   const late = AbortSignal.timeout(patienceMs);
   const signal = asker ? AbortSignal.any([asker, late]) : late;
+  const notIndexed = (error: unknown) =>
+    isHttpErrorLike(error) && error.code === 'search_not_indexed';
   try {
-    const { snapshots, explicitCatalogIds, preSkipped } = await loadCrossCatalogSnapshots(
-      service,
-      catalog ? [catalog] : 'all',
+    const { snapshots, explicitCatalogIds, preSkipped } = await until(
+      loadCrossCatalogSnapshots(service, catalog ? [catalog] : 'all', signal),
       signal,
     );
-    const found = (await engine.searchAll(
-      { catalogIds: catalog ? [catalog] : 'all', query, limit, page: 1 },
-      { snapshots, explicitCatalogIds, signal },
-    )) as { results?: RowHit[]; hasMore?: boolean; skippedCatalogs?: { catalogId?: string }[] };
-    if (!Array.isArray(found.results)) return { outcome: 'failed' };
-    const unread = [...preSkipped, ...(found.skippedCatalogs ?? [])].flatMap(
-      ({ catalogId }) => catalogId ?? [],
+    const answers = await Promise.allSettled(
+      snapshots.map(async (snapshot) => {
+        const found = (await until(
+          searchAll(
+            { catalogIds: [snapshot.id], query, limit, page: 1 },
+            { snapshots: [snapshot], explicitCatalogIds, signal },
+          ),
+          signal,
+        )) as { results?: RowHit[]; hasMore?: boolean; skippedCatalogs?: { catalogId?: string }[] };
+        if (!Array.isArray(found.results)) throw new Error('The search gave no list of rows.');
+        return { ...found, results: found.results };
+      }),
     );
+    asker?.throwIfAborted();
+    const found = answers.flatMap((answer) =>
+      answer.status === 'fulfilled' ? [answer.value] : [],
+    );
+    if (!found.length) {
+      const closed = answers.every(
+        (answer) => answer.status === 'rejected' && notIndexed(answer.reason),
+      );
+      return { outcome: closed ? 'closed' : 'failed' };
+    }
+    const hits = inTurn(found.map(({ results }) => results));
+    const unread = [
+      ...preSkipped.map(({ catalogId }) => catalogId),
+      ...snapshots.flatMap(({ id }, place) => (answers[place]?.status === 'rejected' ? [id] : [])),
+      ...found.flatMap(({ skippedCatalogs = [] }) =>
+        skippedCatalogs.flatMap(({ catalogId }) => catalogId ?? []),
+      ),
+    ];
     return {
       outcome: 'looked',
-      hits: found.results.slice(0, limit),
-      more: found.hasMore === true || found.results.length > limit,
+      hits: hits.slice(0, limit),
+      more: hits.length > limit || found.some(({ hasMore }) => hasMore === true),
       unread: [...new Set(unread)],
     };
   } catch (error) {
     asker?.throwIfAborted();
-    const closed = isHttpErrorLike(error) && error.code === 'search_not_indexed';
-    return closed ? { outcome: 'closed' } : { outcome: 'failed' };
+    return { outcome: notIndexed(error) ? 'closed' : 'failed' };
   }
 }
