@@ -1,25 +1,42 @@
 ---
-/* Every question publishers wrote, grouped by the data each one reads. */
+/* A question in someone's own words, and every question publishers wrote, grouped by the data each one reads. */
 import Screen from '../../layouts/Screen.astro';
+import { likeQuestions, likeTables } from '../../lib/screens/asked';
 import { questionsOf, rowWords, shelvesOf } from '../../lib/screens/ask';
 import { guidesOf } from '../../lib/screens/guides';
 import { placeOf, screenHref } from '../../lib/screens/links';
 import { count } from '../../lib/screens/names';
+import { compactById } from '../../server/screens';
+import AskForm from './AskForm.astro';
+import AskFound from './AskFound.astro';
 import { GuideNote } from './GuideNote';
 import type { Opened } from '../../server/screens';
-interface Props { opened: Opened[]; silent?: string[]; unlisted?: boolean | undefined }
-const { opened, silent = [], unlisted } = Astro.props;
+interface Props { opened: Opened[]; silent?: string[]; unlisted?: boolean | undefined; /** The question someone typed. */ typed?: string }
+const { opened, silent = [], unlisted, typed } = Astro.props;
 const lists = opened.map(({ snapshot }) => ({ snapshot, questions: questionsOf(snapshot), guides: guidesOf(snapshot) })).filter(({ questions, guides }) => questions.length || guides.length);
 const total = lists.reduce((sum, { questions }) => sum + questions.length, 0);
 const explained = lists.reduce((sum, { guides }) => sum + guides.length, 0);
 const one = opened.length === 1 ? opened[0]!.snapshot : undefined;
+const questions = typed ? likeQuestions(typed, lists.flatMap((list) => list.questions)) : [];
+const entries = typed ? (await Promise.all(opened.map(({ container, snapshot }) => compactById(container, snapshot.id)))).flatMap((catalog) => catalog.entries) : [];
+const place = one && { catalog: one.id };
+const everything = `/ask${one ? `?${new URLSearchParams({ catalog: one.id })}` : ''}`;
 const lower = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
 const stuck = lists.some(({ questions }) => questions.some((question) => !question.run));
 const idle = lists.every(({ questions }) => questions.every((question) => !question.run));
 ---
-<Screen title={one ? `Questions for ${one.title}` : 'Questions this data can answer'} says="Questions publishers wrote to go with their data. Open one, change it and read the answer.">
+<Screen title={typed ? `${typed}: ask` : one ? `Ask ${one.title} a question` : 'Ask a question'} says="Type a question, or open one that a publisher wrote to go with its data, change it and read the answer.">
   <section class="wrap" style="padding-top:clamp(20px,3vw,44px)">
-    <h1 class="long">{total ? `${count(total + explained, 'question')}, written by ${one ? 'the publisher' : 'the publishers'}`  : explained ? `${count(explained, 'question')} ${one ? 'the publisher' : 'publishers'} explained in words` : silent.length || unlisted ? 'We couldn’t finish looking for questions' : 'No publisher here has written a question yet'}</h1>
+    <h1 class="long">{one ? `Ask ${one.title} a question` : 'Ask a question'}</h1>
+    <div style="margin-top:20px;max-width:58rem"><AskForm place={place} label="Your question, in your own words" start={typed} /></div>
+  </section>
+  {typed && <div class="wrap last">
+    <AskFound typed={typed} questions={questions} tables={likeTables(typed, entries)} silent={unlisted ? ['The list of catalogs'] : silent} />
+    {total + explained > 0 && <p style="margin-top:32px"><a class="link strong" href={everything}>See {total + explained === 1 ? 'the question' : `all ${count(total + explained, 'question')}`} the {one ? 'publisher' : 'publishers'} wrote</a></p>}
+  </div>}
+  {!typed && <>
+  <section class="wrap" style="padding-top:var(--section)">
+    <h2>{total ? `${count(total + explained, 'question')}, written by ${one ? 'the publisher' : 'the publishers'}`  : explained ? `${count(explained, 'question')} ${one ? 'the publisher' : 'publishers'} explained in words` : silent.length || unlisted ? 'We couldn’t finish looking for questions' : 'No publisher here has written a question yet'}</h2>
     <p class="lead" style="margin-top:12px;max-width:54ch">{!total && explained ? 'Each one says where to start and which data to open. None comes with ready-made SQL.' : !total ? 'Search for the data you want instead, and browse its rows.' : idle ? `${one ? one.title : 'Each publisher'} wrote these to go with its data. This site can’t run them, so copy a question and run it on your own copy.` : stuck ? 'Open one to read its answer. Where this site can’t run it, you can copy it and run it on your own copy.' : 'Open one to read its answer, then change it.'}</p>
     {!total && !explained && <p style="margin-top:20px"><a class="main" href="/find">Find data</a></p>}
     {unlisted && <p class="read" style="margin-top:12px">We couldn’t open the list of catalogs, so questions may be missing. <a href={Astro.url.pathname + Astro.url.search}>Try again</a></p>}
@@ -30,7 +47,7 @@ const idle = lists.every(({ questions }) => questions.every((question) => !quest
       {!one && <div class="head"><h2>{snapshot.title}</h2><p class="quiet">{count(questions.length + guides.length, 'question')}</p></div>}
       {shelvesOf(questions).map((shelf, at) => (
         <div style={at ? 'margin-top:40px' : undefined}>
-          {one ? <h2 class="lesser">{shelf.title}</h2> : <h3 style="margin-bottom:8px">{shelf.title}</h3>}
+          <h3 style="margin-bottom:8px">{shelf.title}</h3>
           <ul class="rules begin">
             {shelf.questions.map((question) => {
               const about = question.inputs.find((input) => input.key);
@@ -42,9 +59,10 @@ const idle = lists.every(({ questions }) => questions.every((question) => !quest
         </div>
       ))}
       {guides.length > 0 && <div style={questions.length ? 'margin-top:40px' : undefined}>
-        {questions.length > 0 && (one ? <h2 class="lesser">Explained in words</h2> : <h3 style="margin-bottom:8px">Explained in words</h3>)}
-        {guides.map((guide) => <GuideNote guide={guide} level={one && !questions.length ? 2 : questions.length && !one ? 4 : 3} />)}
+        {questions.length > 0 && <h3 style="margin-bottom:8px">Explained in words</h3>}
+        {guides.map((guide) => <GuideNote guide={guide} level={questions.length ? 4 : 3} />)}
       </div>}
     </section>
   ))}
+  </>}
 </Screen>

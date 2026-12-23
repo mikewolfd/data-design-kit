@@ -22,6 +22,7 @@ import type { Row } from '../../lib/screens/rows';
 import { resolveRequestContainer } from '../../server/container';
 import { rowsMentioning, until } from '../../server/cross-catalog';
 import { withApi } from '../../server/http';
+import { answerPages } from '../../server/answer-page';
 import { datasetPage } from '../../server/page';
 import type { CatalogServicePort } from '../../server/ports';
 import { inferSqlDatasetBindings } from '../../server/read-binding';
@@ -125,7 +126,12 @@ async function lookUp(
 }
 
 /** Runs SQL over the datasets of one catalog that it names. */
-async function workOut(service: CatalogServicePort, catalogId: string, sql: string) {
+async function workOut(
+  service: CatalogServicePort,
+  origin: string,
+  catalogId: string,
+  sql: string,
+) {
   const snapshot = await service.snapshot(catalogId);
   const bindings = inferSqlDatasetBindings(snapshot, sql);
   if (!Object.keys(bindings).length)
@@ -143,7 +149,8 @@ async function workOut(service: CatalogServicePort, catalogId: string, sql: stri
   })) as QueryResult;
   if (result.status !== 'ok') fail('not_open', result.reason ?? 'This can’t be worked out.', 422);
   const { rows, columns, hasMore } = result;
-  return { sql, rows, columns, more: hasMore === true };
+  const pages = answerPages(origin, snapshot, sql, bindings);
+  return { sql, rows, columns, more: hasMore === true, ...pages };
 }
 
 /** The site as plain text, for assistants that can open a link but not run a page's scripts or call an API. */
@@ -157,7 +164,7 @@ export const GET: APIRoute = ({ url, request, locals }) =>
     if (sql) {
       if (!catalog) fail('invalid_request', 'Add catalog to say which catalog the SQL reads.');
       boundedText(sql, 'sql');
-      const worked = await workOut(container.catalogService, catalog, sql);
+      const worked = await workOut(container.catalogService, url.origin, catalog, sql);
       return plain(workedText(url.origin, catalog, worked));
     }
     if (catalog && get('dataset')) {

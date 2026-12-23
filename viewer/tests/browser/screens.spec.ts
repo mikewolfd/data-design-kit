@@ -15,6 +15,8 @@ const pages = [
   ['sources', `/sources?${observations}`],
   ['every question', '/ask'],
   ['one question', `/ask?${observations}&with.minimum_concentration=0.5`],
+  ['a typed question', '/ask?ask=Which+stations+have+observations'],
+  ['a typed question about one dataset', `/ask?${observations}&ask=highest+concentration`],
   ['versions compared', `/changes?${observations}`],
   [
     'a followed row',
@@ -678,6 +680,41 @@ test('a question is answered first, and its SQL and link stay with it', async ({
   await expect(page.getByRole('region', { name: 'Answer', exact: true })).toContainText(
     /\d+ rows?/,
   );
+});
+
+test('a typed question leads to ready ones, tables and a prompt that ends with it', async ({
+  page,
+}) => {
+  const typed = 'Which observations have a high concentration?';
+  await page.goto('/ask');
+  await page.getByRole('textbox', { name: /Your question/ }).fill(typed);
+  await page.getByRole('button', { name: 'See how to answer it' }).click();
+  await expect(page.getByRole('textbox', { name: /Your question/ })).toHaveValue(typed);
+  await expect(page.getByRole('main')).toContainText('Tables that share your words');
+  await page.getByRole('button', { name: 'Copy a prompt with this question' }).click();
+  const prompt = page.getByRole('dialog', { name: 'Explore with AI' });
+  await expect(prompt.getByLabel('Prompt to copy')).toContainText(`My question: ${typed}`);
+  await prompt.getByRole('button', { name: 'Close' }).click();
+  await page.getByRole('link', { name: 'Find measurements at or above a concentration' }).click();
+  await expect(h1(page)).toHaveText('Find measurements at or above a concentration');
+  await page.goto('/ask?ask=zebra+crossings');
+  await expect(page.getByRole('main')).toContainText('The rows weren’t searched');
+});
+
+test('a link that names a row by its key opens that row, and says when it is gone', async ({
+  page,
+}) => {
+  const link = (id: string) => `/table?${observations}&row=${encodeURIComponent(`{"id":${id}}`)}`;
+  await page.goto(link('9007199254741001'));
+  const row = page.getByRole('region', { name: 'ALDER' });
+  await expect(row).toContainText('9007199254741001');
+  await expect(row).toContainText('1.100000000000000001');
+  await page.goto(link('5'));
+  await expect(page.getByRole('main')).toContainText('No row in the whole table matches');
+  await expect(page.getByRole('main')).toContainText('since the link was made');
+  await page.getByRole('button', { name: 'Clear filters' }).first().click();
+  await expect(page.getByRole('main')).toContainText('14 rows, which is the whole table');
+  await expect(page).not.toHaveURL(/row=/);
 });
 
 test('a question that got no answer is never shown as one with no rows', async ({ page }) => {

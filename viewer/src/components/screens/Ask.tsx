@@ -6,6 +6,7 @@ import { sizeWords } from '../../lib/screens/names';
 import {
   countName,
   filledSql,
+  plainIds,
   plainSql,
   valueOf,
   type Blank,
@@ -53,14 +54,6 @@ const plainNames: Record<PlainId, string> = {
   most: 'Which rows have the highest or lowest value?',
   mention: 'Which rows mention a word?',
 };
-const plainIds = (plain: Plain | undefined): PlainId[] =>
-  plain
-    ? [
-        ...(plain.counts.length ? (['count'] as const) : []),
-        ...(plain.amounts.length ? (['most'] as const) : []),
-        ...(plain.texts.length ? (['mention'] as const) : []),
-      ]
-    : [];
 /** The question a page opens on: the one its address names, or else the first that can be answered. */
 export function openingQuestion(
   questions: Question[],
