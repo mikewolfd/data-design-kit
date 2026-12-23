@@ -763,7 +763,10 @@ def evaluate_job_spec(
     out_of_catalog_inputs: Iterable[str] = (),
     out_of_catalog_outputs: Iterable[str] = (),
 ) -> dict[str, Any]:
-    """Verify a whole DocSpec JobSpec via prepare-job + 0-row job execution against ODCS schemas."""
+    """Verify a whole DocSpec JobSpec via prepare-job + 0-row job execution against ODCS schemas.
+
+    A job that declares catalog functions is planned only: a check never runs project programs.
+    """
     try:
         import pyarrow as pa
     except ImportError as exc:
@@ -823,6 +826,11 @@ def evaluate_job_spec(
         "inputs": job_inputs,
         "outputs": rewritten_outputs,
     }
+    if raw_job.get("functions"):
+        # DocSpec resolves function folders from its working directory; the JobSpec's own folder is stable.
+        gate_job["functions"] = [
+            {**row, "path": str(job_spec_doc.path.parent / row["path"])} for row in raw_job["functions"]
+        ]
     spec_path = gate_dir / "gate-job.json"
     spec_bytes = (json_dumps(gate_job, sort_keys=True) + "\n").encode("utf-8")
     spec_path.write_bytes(spec_bytes)
@@ -868,6 +876,9 @@ def evaluate_job_spec(
                 "evidence": tuple(evidence),
             }
         diags.extend(compare_output_to_odcs(out_cols, output_schemas[name]))
+
+    if raw_job.get("functions"):
+        return {"status": "failed" if diags else "passed", "diagnostics": diags, "evidence": tuple(evidence)}
 
     exec_resp = adapter.execute(gate_job, spec_path=spec_path)
     if exec_resp.get("evidence"):

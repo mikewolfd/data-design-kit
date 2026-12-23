@@ -72,10 +72,10 @@ def _odcs_contract(
 
 def test_ddk_s0qv_and_erdu_external_descriptor_extensions_carried_and_validated(tmp_path: Path):
     """ddk-s0qv + ddk-erdu: descriptor search:source-map & catalog:lookup-keys flow into top-level catalog.ddk.json extensions."""
-    # catalog.schema.json pin (updated with ss-qojk endpointDiscriminator.all support).
+    # catalog.schema.json pin (updated with job function steps and run functions).
     schema_path = Path(__file__).resolve().parents[1] / "schemas" / "0.1" / "catalog.schema.json"
     assert hashlib.sha256(schema_path.read_bytes()).hexdigest() == (
-        "c44fafbd62b0e0d880c181c0b0b6a1fad719e475272eba9be5b6447a0bd69af7"
+        "8b5323995ad244fa9d932ab19ca287abdbd188c13c17418381971220b494e1b2"
     )
 
     data_dir = tmp_path / "data"

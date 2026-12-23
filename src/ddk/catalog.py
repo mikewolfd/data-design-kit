@@ -1348,6 +1348,10 @@ class Assembly:
                 "CATALOG-JOB-SPEC-MISMATCH",
                 f"DocSpec JobSpec id {spec['id']!r} differs from job artifact id {artifact.identity!r}.",
             )
+        functions = spec.get("functions", [])
+        if not isinstance(functions, list) or any(
+                not isinstance(row, dict) or not isinstance(row.get("path"), str) for row in functions):
+            raise CatalogError("CATALOG-JOB-SPEC-MISMATCH", "DocSpec JobSpec 'functions' must be a list of objects with a path.")
         for section in ("inputs", "steps", "outputs", "queries"):
             items = spec.get(section, [])
             if not isinstance(items, list) or any(not isinstance(row, dict) or not isinstance(row.get("name"), str) for row in items):
@@ -1356,8 +1360,11 @@ class Assembly:
             if len(names) != len(set(names)):
                 raise CatalogError("CATALOG-JOB-SPEC-MISMATCH", f"DocSpec JobSpec {section!r} repeats an entry name.")
         for step in spec.get("steps", ()):
-            if not isinstance(step.get("sql"), str):
-                raise CatalogError("CATALOG-JOB-SPEC-MISMATCH", f"DocSpec JobSpec step {step['name']!r} lacks a SQL string.")
+            call = step.get("function")
+            named = isinstance(call, dict) and isinstance(call.get("name"), str) and call["name"]
+            if named and "sql" in step or not named and ("function" in step or not isinstance(step.get("sql"), str)):
+                raise CatalogError("CATALOG-JOB-SPEC-MISMATCH",
+                                   f"DocSpec JobSpec step {step['name']!r} needs either a SQL string or a named function.")
         spec_inputs = {item["name"] for item in spec.get("inputs", ())}
         out_of_cat_in = set(artifact.value.get("outOfCatalogInputs", ()))
         if set(in_map) & out_of_cat_in or set(in_map) | out_of_cat_in != spec_inputs:
@@ -1378,9 +1385,13 @@ class Assembly:
                 raise CatalogError("CATALOG-JOB-STEP-MISMATCH", f"Job {artifact.alias!r} step {step_name!r} is absent from JobSpec.")
             if recipe_id not in self.queries:
                 raise CatalogError("CATALOG-JOB-STEP-MISMATCH", f"Job {artifact.alias!r} step {step_name!r} names undeclared recipe {recipe_id!r}.")
+            if "function" in spec_steps_by_name[step_name]:
+                raise CatalogError("CATALOG-JOB-STEP-MISMATCH", f"Job {artifact.alias!r} step {step_name!r} runs a function, not recipe SQL.")
             if spec_steps_by_name[step_name]["sql"].encode("utf-8") != self.queries[recipe_id][1]:
                 raise CatalogError("CATALOG-JOB-STEP-MISMATCH", f"Job {artifact.alias!r} step {step_name!r} SQL bytes differ from recipe {recipe_id!r}.")
         steps_list = [
+            {"id": step["name"], "kind": "function", "function": step["function"]["name"]}
+            if "function" in step else
             {
                 "id": step["name"],
                 "kind": "sql" if step.get("materialize") else "view",

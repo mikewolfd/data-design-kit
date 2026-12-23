@@ -1684,6 +1684,62 @@
             "scope"
           ],
           "additionalProperties": false
+        },
+        "functions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "$ref": "common.schema.json#/$defs/name"
+              },
+              "version": {
+                "$ref": "common.schema.json#/$defs/name"
+              },
+              "kind": {
+                "enum": [
+                  "table",
+                  "scalar"
+                ]
+              },
+              "sha256": {
+                "$ref": "common.schema.json#/$defs/digest"
+              },
+              "repeatable": {
+                "type": "boolean"
+              },
+              "steps": {
+                "type": "array",
+                "items": {
+                  "$ref": "common.schema.json#/$defs/name"
+                },
+                "uniqueItems": true
+              },
+              "outputs": {
+                "type": "array",
+                "items": {
+                  "$ref": "common.schema.json#/$defs/name"
+                },
+                "uniqueItems": true
+              },
+              "queries": {
+                "type": "array",
+                "items": {
+                  "$ref": "common.schema.json#/$defs/name"
+                },
+                "uniqueItems": true
+              }
+            },
+            "required": [
+              "name",
+              "version",
+              "kind",
+              "sha256",
+              "repeatable"
+            ],
+            "additionalProperties": false
+          }
         }
       },
       "required": [
@@ -1945,12 +2001,16 @@
                 "enum": [
                   "sql",
                   "view",
+                  "function",
                   "export",
                   "report"
                 ]
               },
               "sqlSha256": {
                 "$ref": "common.schema.json#/$defs/digest"
+              },
+              "function": {
+                "$ref": "common.schema.json#/$defs/name"
               }
             },
             "required": [

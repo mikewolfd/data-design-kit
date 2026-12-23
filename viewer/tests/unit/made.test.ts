@@ -141,3 +141,17 @@ test('what the catalog says about a copy is said before it is used', () => {
   }).view;
   assert.ok(says(live).includes('These rows can change without a new version.'));
 });
+
+test('the sources page names the function versions that made a dataset', () => {
+  const { snapshot, dataset, view } = shopWith({}, (it) => {
+    for (const run of it.catalog.runs)
+      run.functions = [
+        { name: 'share', version: '2', kind: 'scalar', sha256: 'b'.repeat(64), repeatable: true },
+      ];
+  });
+  const said = sourcesView(snapshot, dataset, view);
+  assert.deepEqual(said.built?.functions, ['share 2']);
+  assert.ok(
+    said.exact.some(({ name, value }) => name === 'Function share 2' && value === 'b'.repeat(64)),
+  );
+});

@@ -242,3 +242,24 @@
 **Consequence.** External lakes can be registered into DDK catalogs with zero raw data copy and zero full-table transfer. Stale catalog entries fail safely on `upstream_mutated` (HTTP 412). ADR-015 remains fully intact; DDK generates catalog definitions and metadata while DocSpec handles query execution and physical inspection.
 
 **Requirement links:** [DDK-CATALOG-005](specification.md#DDK-CATALOG-005), [DDK-CATALOG-012](specification.md#DDK-CATALOG-012), [DDK-ADAPTER-011](specification.md#DDK-ADAPTER-011), [DDK-SAFE-003](specification.md#DDK-SAFE-003).
+
+## ADR-017 — Record catalog functions; let DocSpec run them
+
+**Status:** accepted December 23, 2026; amends ADR-015.
+
+**Problem.** Some transformations do not fit in SQL: code that already exists in Python, a Rust program, a source that must be fetched. Others are SQL, but the same expression repeats across steps and jobs. ADR-015 allows only SQL files as job steps, so this work runs outside the job and DDK cannot say which code made a table.
+
+**Decision.** DocSpec has a catalog of functions, and DDK records which ones a run used.
+
+1. **One entry format.** A function is a folder with a `function.json`: name, version, typed columns, tests, and either a program (any language) or SQL. Each one can be written and tested alone with `docspec test-functions`.
+2. **Two uses.** A table function is a job step. A scalar function is called inside SQL. SQL functions become part of the calling query.
+3. **DocSpec owns execution.** It copies the listed files, fingerprints the copy, runs that copy, and checks the returned columns.
+4. **DDK owns the record.** A job production shows its function steps. A run shows each function's name, version and fingerprint ([DDK-CATALOG-012](specification.md#DDK-CATALOG-012)). DDK never runs a function, so `catalog.jobs` plans jobs that declare functions instead of running them.
+
+**Alternatives:** keep SQL only; add pandas or another DataFrame library to DocSpec; let DDK run Python itself.
+
+**Reason.** A program boundary that passes Parquet and Arrow accepts pandas, Polars, Rust or a scraper without tying DocSpec to one of them. Keeping execution in DocSpec leaves ADR-015's ownership line where it was.
+
+**Consequence.** Function programs run with the permissions of the person who runs the job. They are not sandboxed, and `repeatable` is the author's statement. Retained managed jobs refuse functions until their inputs can be sealed with the job.
+
+**Requirement links:** [DDK-CATALOG-012](specification.md#DDK-CATALOG-012), [DDK-CONF-005](specification.md#DDK-CONF-005).

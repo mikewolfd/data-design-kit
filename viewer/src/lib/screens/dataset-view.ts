@@ -469,7 +469,7 @@ export type SourcesView = {
   /** What the version's checks were run against, in the publisher's words. */
   checkedScope?: string;
   /** The last recorded build that made this version. */
-  built?: { on: string; ended: boolean; inputs: string };
+  built?: { on: string; ended: boolean; inputs: string; functions: string[] };
   /** The groups that list this dataset as something they offer, and what they list as inputs. */
   groups: { name?: string; size: number; inputs: number }[];
   gaps: { own: Gap[]; others: Gap[] };
@@ -535,6 +535,10 @@ export function sourcesView(
     ['Data fingerprint', fingerprint(version)],
     ['Catalog', snapshot.catalog.id],
     ['Catalog fingerprint', snapshot.identity.catalogSha256],
+    ...(run?.functions ?? []).map(({ name, version: is, sha256 }): [string, string] => [
+      `Function ${name} ${is}`,
+      sha256,
+    ]),
   ];
   return {
     sources: snapshot.catalog.sources
@@ -587,6 +591,7 @@ export function sourcesView(
             on: dayWords(typeof run.endedAt === 'string' ? run.endedAt : run.observedAt),
             ended: run.outcome === 'succeeded',
             inputs: run.inputCoverage.status,
+            functions: (run.functions ?? []).map(({ name, version: is }) => `${name} ${is}`),
           },
         }
       : {}),
