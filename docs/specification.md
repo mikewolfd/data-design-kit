@@ -1003,7 +1003,8 @@ The `ddk-record-graph-v1` index covers uniquely bound, disclosed scalar equality
 
 - A property's `transformLogic` is its SQL. The raw rows are named `raw`. A property without it uses the project's `run.columns` entry for its `logicalType`, where `{column}` is the raw column with the same name in lowercase. With no entry, that column is cast to the declared type.
 - `build.where` filters the rows, and `build.group: true` groups by every column that is not an aggregate.
-- `build.join` names joins from the project's `run.joins` and fills in each one's `{parameters}`. A join has a `table` that this project also builds and an `on` condition. It is a `LEFT JOIN` under the join's name.
+- `build.values` names SQL values worked out once for each raw row, such as a weight that several columns use. They become columns of `raw`.
+- `build.join` names joins from the project's `run.joins` and fills in each one's `{parameters}`. A join has a `table` that this project also builds and an `on` condition. It is a `LEFT JOIN` whose rows take the join's name, or its `as` name, so that a join by code and a join by name can feed the same shared column definitions.
 - `build.sql` is a path to a SQL file that replaces all of the above, and `build.from` lists the tables it reads.
 
 A run builds each table after the tables it reads. An unknown setting, join, parameter or table, a cycle, a type with no exact cast, or a contract rule that DDK cannot lower to SQL MUST stop the run before DocSpec starts.
