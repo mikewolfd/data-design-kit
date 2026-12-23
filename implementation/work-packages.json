@@ -376,6 +376,7 @@
       ],
       "requirements": [
         "DDK-CATALOG-012",
+        "DDK-CATALOG-016",
         "DDK-POLICY-009"
       ],
       "planSection": "WP-15 \u2014 Layered data-map extensions",

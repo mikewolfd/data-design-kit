@@ -126,15 +126,17 @@ def run_bounded(
     new_process_group: bool = True,
     cancel_event: threading.Event | None = None,
     stdin: IO[bytes] | None = None,
+    cwd: Path | str | None = None,
 ) -> dict[str, Any]:
     """Bound process time and capture, with optional caller cancellation.
 
     ``stdin`` is an open file that the process reads. Without it, the process shares the caller's.
+    ``cwd`` is the folder it starts in.
     """
     if not math.isfinite(timeout) or timeout <= 0 or type(limit) is not int or limit <= 0:
         raise ValueError("Native timeout and capture limit must be positive")
     captures, truncated = [bytearray(), bytearray()], [False, False]
-    proc = subprocess.Popen(arguments, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+    proc = subprocess.Popen(arguments, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=cwd,
                             start_new_session=new_process_group)
     selector = None
     timed_out, drain_incomplete, stopped, cancelled = False, False, False, False
