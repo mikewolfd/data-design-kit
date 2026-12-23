@@ -384,3 +384,13 @@ export async function readFront(ask: Ask, request: ReadRequest, table: Table): P
     ...(large.length ? { large: large.map((name) => labels.get(name) ?? name) } : {}),
   };
 }
+
+/** The words for columns of long made codes, or nothing when there are none. */
+export function codeWords(labels: string[]): string | undefined {
+  if (!labels.length) return undefined;
+  const said =
+    labels.length === 1
+      ? `“${labels[0]}” is`
+      : `${labels.length} columns, such as “${labels[0]}”, are`;
+  return `${said} hidden because ${labels.length === 1 ? 'it holds' : 'they hold'} only long codes made for computers.`;
+}

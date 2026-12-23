@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
+import { easyTexts } from '../../lib/screens/easy';
 import { count } from '../../lib/screens/names';
 import {
   cell,
@@ -8,7 +9,6 @@ import {
   toldOf,
   toldTitle,
   towering,
-  valueText,
   type Front,
   type Mark,
   type Picture,
@@ -64,6 +64,11 @@ export const lookedAt = (front: Front) =>
 export function RowsChart({ front, picture, at, onPick, tall, told, called }: Props) {
   const [said, setSaid] = useState('');
   const { marks, amount, against } = picture;
+  const amountText = useMemo(() => easyTexts(front.rows, amount.name), [front.rows, amount.name]);
+  const againstText = useMemo(
+    () => easyTexts(front.rows, against?.name ?? ''),
+    [front.rows, against?.name],
+  );
   const last = marks.length - 1;
   const giants = towering(marks);
   const mark = marks[at]!;
@@ -88,11 +93,11 @@ export function RowsChart({ front, picture, at, onPick, tall, told, called }: Pr
     const own = front.rows[item.row]!;
     if (told) return toldTitle(own, told) ?? `Row ${item.row + 1}`;
     if (!front.name) return `Row ${item.row + 1}`;
-    return called?.(own, front.name) ?? shownText(cell(own, front.name));
+    return called?.(own, front.name) ?? easyTexts(front.rows, front.name)(cell(own, front.name));
   };
   const words = (item: Mark) => {
     const own = front.rows[item.row]!;
-    return `${nameOf(item)}: ${amount.label} ${valueText(cell(own, amount.name))}${against ? `, ${against.label} ${valueText(cell(own, against.name))}` : ''}${picture.kind === 'time' ? `, ${shownText(cell(own, picture.date.name))}` : ''}`;
+    return `${nameOf(item)}: ${amount.label} ${amountText(cell(own, amount.name))}${against ? `, ${against.label} ${againstText(cell(own, against.name))}` : ''}${picture.kind === 'time' ? `, ${shownText(cell(own, picture.date.name))}` : ''}`;
   };
   const step = (by: number) => {
     /* The arrow at either end stays in place, so the keyboard does too. */
@@ -111,7 +116,7 @@ export function RowsChart({ front, picture, at, onPick, tall, told, called }: Pr
     picture.kind === 'time' && shownText(cell(row, picture.date.name)),
     ...(told
       ? toldOf(row, told)
-      : [extra && `${extra.label}: ${shownText(cell(row, extra.name))}`]),
+      : [extra && `${extra.label}: ${easyTexts(front.rows, extra.name)(cell(row, extra.name))}`]),
   ]
     .filter(Boolean)
     .join('. ');
@@ -184,11 +189,11 @@ export function RowsChart({ front, picture, at, onPick, tall, told, called }: Pr
           <p className="small">{small}</p>
         </div>
         <p className="tally">
-          <b>{valueText(cell(row, amount.name))}</b> <span>{lower(amount.label)}</span>
+          <b>{amountText(cell(row, amount.name))}</b> <span>{lower(amount.label)}</span>
           {against && (
             <>
               {' '}
-              <b>{valueText(cell(row, against.name))}</b> <span>{lower(against.label)}</span>
+              <b>{againstText(cell(row, against.name))}</b> <span>{lower(against.label)}</span>
             </>
           )}
         </p>

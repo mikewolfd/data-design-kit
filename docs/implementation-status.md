@@ -20,6 +20,7 @@ Changes since dev7 have CI, focused tests and the live checks recorded in their 
 | Offline checks | Validates documents, references, policies, locks and dataset compatibility. Imports no engine and reads no production rows | Unsupported reasoning returns `unknown` |
 | Layered projects | Aggregator projects, shared imports loaded once, layer order, view sources, dataset origin and a pinned status vocabulary | Comparing nested fields for compatibility was not built |
 | Catalog | Resolves products, datasets, versions, relationships, recipes and check evidence. Writes output atomically | `ddk catalog` writes a lock but does not verify an earlier one |
+| Runs from contracts | `ddk run` writes one DocSpec job from the SQL, joins and rules in the contracts, starts it and catalogs the result | Builds whole tables. No schedule, publishing or optional sources |
 | Recipe and job checks | Prepares recipe SQL and jobs in DocSpec over zero-row inputs | Needs `--docspec`; otherwise `not_run` |
 | Exports | DCAT 3, OpenLineage, a JSON-LD or Turtle knowledge graph, and RML mappings | Public OpenLineage export is `not_run`. RML does not map arrays of arrays, arrays inside array items, external targets or `project_rule` links |
 | Impact | Lists definitions, consumers and checks affected by a change | Covers only the consumers it loads |

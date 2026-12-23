@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { exactObjectEntries, exactObjectField } from '../../domain/exact';
 import type { ExactObject } from '../../domain/types';
 import { apart, columnWords } from '../../lib/screens/names';
-import { blankWords, bytesIn, cellText, isGroup, shownText } from '../../lib/screens/rows';
+import { blankWords, bytesIn, cellText, groupIn, isGroup, shownText } from '../../lib/screens/rows';
 
 /** Lists show a few before someone asks for the rest, then a page at a time so a huge one can't stall the browser. */
 const few = 5;
@@ -135,7 +135,9 @@ function Group({ value, depth }: { value: ExactObject; depth: number }) {
 }
 
 /** A value that holds other values, read as words and small tables instead of code. */
-export function Nested({ value, depth = 0 }: { value: unknown; depth?: number }) {
+export function Nested({ value: given, depth = 0 }: { value: unknown; depth?: number }) {
+  /* JSON kept as text inside a group is read like the rest of it. */
+  const value = useMemo(() => groupIn(given) ?? given, [given]);
   const [open, setOpen] = useState(depth < deepest);
   if (!isGroup(value) || blankWords(value)) return <Plain value={value} />;
   if (isObject(value) && !exactObjectEntries(value).length)
