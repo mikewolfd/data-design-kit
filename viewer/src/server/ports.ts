@@ -25,6 +25,17 @@ export interface CloudflareServiceFetcherLike {
   fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
 }
 
+/** Cloudflare Workers AI, as far as it is used here. */
+export interface CloudflareAiLike {
+  run(model: string, input: { text: string[]; pooling: 'cls' }): Promise<{ data?: unknown }>;
+}
+
+/** Turns texts into lists of numbers that lie close together when the texts mean much the same. */
+export interface MeaningPort {
+  /** `keep` says the texts will be asked for again, so their numbers are worth storing. */
+  vectors(texts: string[], keep: boolean): Promise<number[][]>;
+}
+
 export interface CloudflareWorkerEnv {
   DDK_PLATFORM?: string;
   DDK_SEARCH_HOST?: string;
@@ -37,6 +48,9 @@ export interface CloudflareWorkerEnv {
   SERENEDB?: CloudflareServiceFetcherLike;
   /** The small server that runs SQL for assistants (query-server/). Without it, this site refuses SQL. */
   QUERY_SERVER?: CloudflareServiceFetcherLike;
+  /** Finds tables by meaning when no table has the words. Without it or DDK_MEANING_URL, this site only looks for words. */
+  AI?: CloudflareAiLike;
+  DDK_MEANING_URL?: string;
   DDK_SERENEDB_URL?: string;
   SERENEDB_URL?: string;
   DDK_SERENEDB_TOKEN?: string;
@@ -176,4 +190,6 @@ export interface ViewerPlatformContainer {
   readonly searchHost: SearchHostPort;
   readonly catalogService: CatalogServicePort;
   readonly searchEngine: SearchEnginePort;
+  /** Absent when the site was given no model. */
+  readonly meaning?: MeaningPort;
 }

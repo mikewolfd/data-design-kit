@@ -2,6 +2,22 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 24, 2026 closest tables when Find has no match
+
+When no table has every typed word, Find offers those with at least two of them, or the closest in meaning when the site is given a model. Node 22 and Chrome on macOS, with the 560 public entries of December 24 and `bge-small-en-v1.5` served on the same computer.
+
+| Check | Result |
+| --- | --- |
+| 27 searches that Find has no match for, out of 38 written for this check by one person before the code, each with the tables that would answer it | Some of the words: a right table in the first three for 11, and something shown for 14. Meaning: 20, and something shown for 26 |
+| 25 searches on subjects the catalogs don't cover, such as "zebra crossings" | Some of the words: nothing shown for any. Meaning: something unrelated can still show, such as scorecard tables for "basketball scores" |
+| The rule of two words and the cutoff for meaning | Chosen with the 27 and 25 searches above, so expect a little less on new ones |
+| 108 older searches used to tune Find | 107 have a match, so this changes nothing for them |
+| `viewer/tests/unit/closest.test.ts` | 7 passed |
+| Whole viewer unit suite, against the same suite without this change | The same tests fail, because this computer has no DocSpec program. The content inventory also failed until it was regenerated |
+| `screens.spec.ts` in Chrome | 97 passed |
+| `npm run build` and `npm run build:node` | Both built, 0 type errors |
+| Cloudflare's own copy of the model | `not_run`: it needs an account and counts toward its use. Its answers were imitated in tests |
+
 ## December 24, 2026 contract rules on wrong data
 
 Rules that passed on wrong data, or failed on right data, found by an outside review of `ddk run` and the SQL runner. Python 3.12 on Linux, DuckDB 2.0.1 and a DocSpec build without Substrait.

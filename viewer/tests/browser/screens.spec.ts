@@ -1031,6 +1031,63 @@ test('a state leads to tables that can be narrowed to it, and a subject no table
   await expect(page.getByRole('link', { name: /roll-call votes/ })).toHaveCount(0);
 });
 
+test('a search that finds nothing offers the closest datasets, and says that is all they are', async ({
+  page,
+}) => {
+  const table = (name: string, title: string) => ({
+    id: `watershed/${name}`,
+    publisher: 'Any',
+    title,
+    columns: [],
+    joins: 0,
+  });
+  const entries = [
+    table('trips', 'Travel paid for judges'),
+    table('schools', 'Schools attended'),
+    table('votes', 'Roll-call votes'),
+  ];
+  await page.route('**/api/catalogs/*/entries', (route) =>
+    route.fulfill({
+      json: {
+        publisher: 'Any',
+        searchable: false,
+        entries: route.request().url().includes('/watershed/') ? entries : [],
+      },
+    }),
+  );
+  let answer: { status?: number; json?: unknown } = { json: { available: false, tables: [] } };
+  const asked: (string | null)[] = [];
+  await page.route('**/api/closest?**', (route) => {
+    asked.push(new URL(route.request().url()).searchParams.get('q'));
+    return route.fulfill(answer);
+  });
+  const closest = page.locator('section', {
+    has: page.getByRole('heading', { name: 'The closest datasets' }),
+  });
+  await page.goto('/find?q=overseas+travel+of+judges');
+  await expect(h1(page)).toHaveText('No dataset matches “overseas travel of judges”');
+  await expect(closest.getByText('These have some of them.')).toBeVisible();
+  await expect(closest.getByRole('listitem')).toHaveText([/Travel paid for judges/]);
+
+  answer = { json: { available: true, tables: ['watershed/schools', 'watershed/trips'] } };
+  await page.reload();
+  await expect(closest.getByText('closest in meaning, so check')).toBeVisible();
+  await expect(closest.getByRole('listitem')).toHaveText([/Schools/, /Travel/]);
+  await expect(h1(page)).toHaveText('No dataset matches “overseas travel of judges”');
+
+  /* A model that doesn't answer costs the reader nothing but its own suggestions. */
+  answer = { status: 503, json: { error: { code: 'meaning_unavailable', message: '' } } };
+  await page.reload();
+  await expect(closest.getByRole('listitem')).toHaveText([/Travel paid for judges/]);
+
+  /* A search that finds something never asks. */
+  asked.length = 0;
+  await page.goto('/find?q=votes');
+  await expect(h1(page)).toHaveText('1 dataset for “votes”');
+  await expect(closest).toHaveCount(0);
+  expect(asked).toEqual([]);
+});
+
 test('sources a whole group shares are never said to have built one dataset', async ({ page }) => {
   await page.goto('/sources?catalog=hard-cases&dataset=core-eia860-scd-generators');
   await expect(

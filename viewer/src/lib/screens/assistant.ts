@@ -1,4 +1,5 @@
 /** Words for someone's own AI assistant: the prompt a reader copies, and the plain text it can open. */
+import type { Closest } from './closest';
 import { linkingUse } from '../linking';
 import { countedText, countNotes, explains, type Counted } from './counts';
 import { factsText } from './facts';
@@ -281,6 +282,7 @@ export function searchText(
     rows,
     titles,
     elsewhere = [],
+    close,
   }: {
     looked: number;
     silent: { title: string }[];
@@ -289,6 +291,8 @@ export function searchText(
     titles: Map<string, string>;
     /** Tables that take in every subject, for when none is about this one. */
     elsewhere?: Lookout[];
+    /** The nearest tables, for when none has every word. */
+    close?: Closest;
   },
 ): string {
   const found = matches.flatMap(({ entry, within }) => (within ? [] : [entry as Entry]));
@@ -312,6 +316,13 @@ export function searchText(
       : inState.length
         ? []
         : ['For a dataset to match, every word has to. Fewer words find more.']),
+    ...(!matches.length && close?.matches.length
+      ? [
+          `The closest datasets. ${close.by === 'meaning' ? 'They look close in meaning, but may not be about this' : 'They have some of the words'}, so check what each one holds:\n${close.matches
+            .map(({ entry }) => oneLine(entry as Entry, origin))
+            .join('\n')}`,
+        ]
+      : []),
     ...(inState.length
       ? [
           `${count(inState.length, 'dataset')} with a column for the state${inState.length > statesOnPage ? `, the first ${statesOnPage} here` : ''}. None was checked for rows of ${[...new Set(inState.map(({ state }) => state.name))].join(' or ')}. A second address looks for them, where the catalog says how the column writes a state:\n${inState

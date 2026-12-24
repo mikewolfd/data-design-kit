@@ -13,6 +13,7 @@ import {
   type Asked,
   type RowsRead,
 } from '../../lib/screens/assistant';
+import { closest } from '../../lib/screens/closest';
 import { countedIn } from '../../lib/screens/counts';
 import type { DatasetView } from '../../lib/screens/dataset-view';
 import {
@@ -31,11 +32,12 @@ import { resolveRequestContainer } from '../../server/container';
 import { rowsMentioning, until } from '../../server/cross-catalog';
 import { withApi } from '../../server/http';
 import { answerPages, tablesOf } from '../../server/answer-page';
+import { closeInMeaning } from '../../server/meaning';
 import { datasetPage } from '../../server/page';
 import type { CatalogServicePort } from '../../server/ports';
 import { inferSqlDatasetBindings } from '../../server/read-binding';
 import { compactById, loadAtlas } from '../../server/screens';
-import { boundedText, fail } from '../../server/shared';
+import { boundedText, fail, LIMITS } from '../../server/shared';
 import { configuredViewerTheme } from '../../server/theme';
 
 /** Few enough to read in a chat, whatever the table holds. */
@@ -272,18 +274,26 @@ export const GET: APIRoute = ({ url, request, locals }) =>
       (entry) => !catalog || entry.id.startsWith(`${catalog}/`),
     );
     const found = search(entries, query);
-    const rows = await rowsMentioning(
-      container.catalogService,
-      container.searchEngine,
-      { query, limit: rowHitsOnPage, ...(catalog ? { catalog } : {}) },
-      request.signal,
-    );
+    const { meaning } = container;
+    const [rows, meant] = await Promise.all([
+      rowsMentioning(
+        container.catalogService,
+        container.searchEngine,
+        { query, limit: rowHitsOnPage, ...(catalog ? { catalog } : {}) },
+        request.signal,
+      ),
+      /* The words still say something when the model doesn't answer. */
+      meaning && !found.length && query.length <= LIMITS.meaningQuery
+        ? closeInMeaning(meaning, entries, query).catch(() => [])
+        : [],
+    ]);
     return plain(
       searchText(url.origin, query, found, {
         looked: entries.length,
         silent: atlas.silent,
         rows,
         elsewhere: lookouts(query, entries),
+        ...(found.length ? {} : { close: closest(entries, query, meant) }),
         titles: new Map([
           ...atlas.catalogs.map(({ id, title }) => [id, title] as const),
           /* A row found by search says as much about who made it as its dataset does in a list. */

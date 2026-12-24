@@ -13,6 +13,7 @@ import type {
   SearchHostPort,
   ViewerPlatformContainer,
 } from './ports';
+import { createMeaningFromEnv } from './meaning';
 import { getCloudflareWorkerEnv, loadNodeCatalogService } from './runtime-target';
 import { SereneDbSearchClient } from './serenedb-search';
 
@@ -113,6 +114,8 @@ export function createPlatformContainer(
   const searchEngine =
     options.searchEngine ?? createSereneDbSearchFromEnv(env, options.fetchImpl);
 
+  const meaning = createMeaningFromEnv(env, options.fetchImpl);
+
   if (provider === 'node-local') {
     if (!options.catalogService) {
       throw new Error(
@@ -126,6 +129,7 @@ export function createPlatformContainer(
       searchHost,
       catalogService: options.catalogService,
       searchEngine,
+      ...(meaning ? { meaning } : {}),
     };
   }
 
@@ -164,6 +168,7 @@ export function createPlatformContainer(
     searchHost,
     catalogService,
     searchEngine,
+    ...(meaning ? { meaning } : {}),
   };
 }
 
@@ -181,6 +186,7 @@ function cloudflareCacheKey(env: CloudflareWorkerEnv): string {
     typeof env.DDK_SERENEDB_URL === 'string' ? env.DDK_SERENEDB_URL : (typeof env.SERENEDB_URL === 'string' ? env.SERENEDB_URL : ''),
     typeof env.DDK_VIEWER_AUDIENCE === 'string' ? env.DDK_VIEWER_AUDIENCE : '',
     env.QUERY_SERVER ? 'query-server' : '',
+    env.AI ? 'ai' : (env.DDK_MEANING_URL ?? ''),
     typeof env.DO_DROPLET_ID === 'string' ? env.DO_DROPLET_ID : '',
     typeof env.DO_DROPLET_TAG === 'string' ? env.DO_DROPLET_TAG : '',
   ].join('|');
@@ -268,12 +274,14 @@ export async function resolveRequestContainer(locals?: unknown): Promise<ViewerP
     const searchHost = createSearchHostFromEnv(mergedEnv, 'local');
     const searchEngine = createSereneDbSearchFromEnv(mergedEnv);
     const catalogService = await loadNodeCatalogService(searchEngine);
+    const meaning = createMeaningFromEnv(mergedEnv);
     return {
       provider: 'node-local',
       searchHostProvider: searchHost.provider,
       searchHost,
       catalogService,
       searchEngine,
+      ...(meaning ? { meaning } : {}),
     };
   })();
 
