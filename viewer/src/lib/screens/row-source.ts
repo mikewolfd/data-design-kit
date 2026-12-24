@@ -7,6 +7,8 @@ export type RowSource = {
   place: Place & { dataset: string };
   title: string;
   publisher: string;
+  /** What one row is. */
+  row?: string;
   known: Label[];
   /** The columns that name one row, when the publisher states them. */
   keys: string[];

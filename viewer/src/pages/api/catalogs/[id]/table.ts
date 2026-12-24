@@ -1,3 +1,4 @@
+import { labelOf } from '../../../../lib/screens/counts';
 import type { APIRoute } from 'astro';
 import { datasetView, findDataset, type Asked } from '../../../../lib/screens/dataset-view';
 import { resolveRequestContainer } from '../../../../server/container';
@@ -33,7 +34,8 @@ export const GET: APIRoute = ({ params, url, locals, request }) =>
       place: { ...view.place, dataset: dataset.alias },
       title: view.title,
       publisher: view.publisher,
-      known: view.columns.map(({ name, label, type }) => ({ name, label, type })),
+      known: view.columns.map(labelOf),
+      ...(view.row ? { row: view.row } : {}),
       keys: view.keys,
       structured: view.structured,
       follows: view.follows,

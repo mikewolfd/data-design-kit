@@ -22,6 +22,7 @@ import { visit } from '../../lib/screens/place';
 import { askTitle, linkedSql, ownSql } from '../../lib/screens/titles';
 import { mostTables, tableName, type Near, type SqlTable } from '../../lib/screens/tables';
 import { Answer } from './Answer';
+import { countedIn, shownCounts, type Counted } from '../../lib/screens/counts';
 import { GuideNote } from './GuideNote';
 import { sourceOf } from './rowSources';
 import { SqlTables } from './SqlTables';
@@ -43,6 +44,8 @@ type Props = {
   /** The SQL in the address the page was opened with. */
   linked?: string;
   labels: Record<string, string>;
+  /** What a row is and what the counts count, for each table a question reads. */
+  counted: Record<string, Counted>;
   /** What the publisher wrote about answering questions with this data. */
   guides: Guide[];
   /** Tables the publisher says join to the one this page is about. */
@@ -117,6 +120,7 @@ export function Ask({
   assistant,
   linked,
   labels,
+  counted,
   guides,
   near,
   about,
@@ -288,6 +292,11 @@ export function Ask({
           alias,
           title: source.title,
           binding: { datasetId, versionId, representationId, ...(releaseId ? { releaseId } : {}) },
+          counted: {
+            title: source.title,
+            ...(source.row ? { row: source.row } : {}),
+            counts: shownCounts(source.known)[0]!.counts,
+          },
         });
       }
       return tables;
@@ -410,6 +419,11 @@ export function Ask({
     : plain
       ? [{ name: plain.table, key: about, title: plain.title }]
       : [];
+  /** Every table the SQL on screen may read, under the name it has there. */
+  const readable = [
+    ...baseTables.flatMap(({ key, name }) => (counted[key] ? [{ ...counted[key], as: name }] : [])),
+    ...added.map((table) => ({ ...table.counted, as: table.name })),
+  ];
   /** The SQL has moved on since the answer above it was worked out. */
   const behind =
     draft !== undefined && answer.state !== 'waiting' && draft !== (ran ? ranSql : sql);
@@ -522,8 +536,8 @@ export function Ask({
         <>
           <h1 className="ask-line">{linkedSql}</h1>
           <p className="lead" style={{ marginTop: 12, maxWidth: '58ch' }}>
-            The publisher of {dataset} didn’t write it. An AI assistant may have, so check the SQL
-            below.
+            Anyone can make a link like this, and the publisher of {dataset} didn’t write it. Check
+            the SQL below before you rely on the answer.
           </p>
         </>
       ) : question ? (
@@ -740,6 +754,10 @@ export function Ask({
               file={question?.title ?? `${plain?.table} ${at}`}
               filter={ran ? ['my own SQL'] : Object.values(pick).filter(Boolean)}
               sheet={answer.sheet}
+              counted={countedIn(readable, {
+                sql: ran ? ranSql : sql,
+                columns: answer.columns.map(({ name }) => name),
+              })}
             />
           )}
           <div className="actions" style={{ marginTop: 16 }}>

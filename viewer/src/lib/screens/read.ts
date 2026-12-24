@@ -18,7 +18,8 @@ import {
 } from './rows';
 
 export type Ask = (request: ReadRequest) => Promise<ReadResult>;
-export type Label = { name: string; label: string; type: string };
+/** `counts` is set for a column that counts something: the publisher's note on what, or nothing if there is none. */
+export type Label = { name: string; label: string; type: string; counts?: string };
 /** What the catalog says about a table before it is opened. */
 export type Table = {
   known: Label[];
@@ -431,12 +432,17 @@ export async function readWhole(
 }
 
 /** The columns a page of rows really has, with the catalog's names where it lists them. */
-export function columnsIn(result: ReadResult, known: Label[]): RowColumn[] {
+export function columnsIn(result: Pick<ReadResult, 'columns'>, known: Label[]): RowColumn[] {
   const said = new Map(known.map((column) => [column.name, column]));
   return apart(
     result.columns.map((name) => {
       const column = said.get(name);
-      return { name, label: column?.label ?? columnWords(name), type: column?.type ?? '' };
+      return {
+        name,
+        label: column?.label ?? columnWords(name),
+        type: column?.type ?? '',
+        ...(column?.counts === undefined ? {} : { counts: column.counts }),
+      };
     }),
   );
 }

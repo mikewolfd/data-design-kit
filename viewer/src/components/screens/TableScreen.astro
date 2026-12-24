@@ -1,4 +1,5 @@
 ---
+import { labelOf } from '../../lib/screens/counts';
 import Screen from '../../layouts/Screen.astro';
 import { datasetPrompt } from '../../lib/screens/assistant';
 import { openWith } from '../../../style-guide/src/data/opening';
@@ -13,7 +14,7 @@ import { TableExplorer } from './TableExplorer';
 interface Props { page: DatasetPage }
 const { page } = Astro.props;
 const { view } = page;
-const known = view.columns.map(({ name, label, type }) => ({ name, label, type }));
+const known = view.columns.map(labelOf);
 const back = screenHref('dataset', view.place);
 /* Without rows only the catalog can say which columns are dates and amounts. */
 const plainType = (type: string) => /date|time/i.test(type) ? 'date' : /int|num|dec|double|float|real/i.test(type) ? 'number' : /char|text|string/i.test(type) ? 'string' : 'other';

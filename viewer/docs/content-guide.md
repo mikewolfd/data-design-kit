@@ -198,6 +198,7 @@ Fix the wording where the publisher keeps it, then regenerate the catalog. Never
 | What it is | Dataset `title` and `description` |
 | What one row is | `rowMeaning` |
 | What a column holds | Column `businessName` and `description`, with units and codes |
+| What a count counts | The first sentence of the column's `description`. The site shows it beside the number, in answers and in the text for AI assistants. Say what is counted and what a reader could mistake it for: "Comment records posted on Regulations.gov, not comments received." |
 | What it covers and leaves out | `coverage` in the [publisher extension](publisher-extension.md) |
 | What could catch you out | `cautions` in the publisher extension |
 | Where it came from | `publishers` in the publisher extension, or the version's `sources`. Name the original source, not only yourself |

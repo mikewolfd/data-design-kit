@@ -1,4 +1,5 @@
 ---
+import { labelOf } from '../../lib/screens/counts';
 import Screen from '../../layouts/Screen.astro';
 import Made from '../../../style-guide/src/components/Made.astro';
 import { datasetPrompt } from '../../lib/screens/assistant';
@@ -25,7 +26,7 @@ interface Props { page: DatasetPage }
 const { page } = Astro.props;
 const { view, container, snapshot } = page;
 const { columns, place } = view;
-const known = columns.map(({ name, label, type }) => ({ name, label, type }));
+const known = columns.map(labelOf);
 /* The names are an extra, so a link that can't be worked out never keeps the page from opening. */
 const leadsOn = view.read && (await linkedColumns(container.catalogService, snapshot, page.dataset.id).catch(() => undefined));
 const front = view.read && (await frontInTime(container, view.read, { known, structured: view.structured, sortable: view.sortable, ...(leadsOn ? { linked: leadsOn } : {}) }));

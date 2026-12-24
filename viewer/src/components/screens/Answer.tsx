@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { mostWords } from '../../lib/screens/ask';
+import type { Counted } from '../../lib/screens/counts';
 import { easyTexts } from '../../lib/screens/easy';
 import { apart, count } from '../../lib/screens/names';
 import {
@@ -14,6 +15,7 @@ import {
 import { SideScroll } from '../../../style-guide/src/components/SideScroll';
 import { firstPart, saveFile, sheetFile, sheetOf } from '../../lib/screens/sheet';
 import { Values } from './OpenRow';
+import { CountNotes } from './CountNotes';
 import { RowsTable } from './RowsTable';
 import { SheetDownload, type SheetSource } from './SheetDownload';
 
@@ -34,6 +36,8 @@ type Props = {
   file: string;
   filter: string[];
   sheet?: { source: SheetSource; types: Record<string, string> } | undefined;
+  /** What the numbers of this answer count. */
+  counted?: Counted[];
 };
 const page = 20;
 const room = 8;
@@ -51,6 +55,7 @@ export function Answer({
   file,
   filter,
   sheet,
+  counted = [],
 }: Props) {
   const [shown, setShown] = useState(page);
   const [all, setAll] = useState(false);
@@ -111,6 +116,7 @@ export function Answer({
             : 'The source did not say whether there are more.'}
         </p>
       )}
+      <CountNotes tables={counted} />
       {opened && (
         <section className="opened-row" aria-labelledby="answer-row">
           <h2 id="answer-row">
