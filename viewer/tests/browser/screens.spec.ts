@@ -212,6 +212,30 @@ test('filters say how many rows were looked at, and the whole table can be asked
   await expect(page.getByText('Showing the first 100 rows')).toBeVisible();
 });
 
+test('a phone folds the filters, and still names the ones in use', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const asked: Record<string, any>[] = [];
+  await largeTable(page, asked);
+  await page.goto(`/table?${observations}`);
+  const state = page.getByRole('group', { name: 'Filter by State' });
+  const fold = page.getByRole('button', { name: 'Filter the rows' });
+  const find = page.getByRole('form', { name: 'Look up one value' });
+  await expect(fold).toHaveAttribute('aria-expanded', 'false');
+  await expect(state).toBeHidden();
+  await expect(find).toBeHidden();
+  await fold.click();
+  await state.getByRole('button', { name: /Open/ }).click();
+  await page.getByRole('button', { name: 'Hide filters' }).click();
+  await expect(state).toBeHidden();
+  await expect(page.getByText('Only where State is Open')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Clear filters' })).toBeVisible();
+  /* A link that looks up a value says so above the rows, with the filters still folded. */
+  await page.goto(`/table?${observations}&find=state&is=Open`);
+  await expect(page.getByText('Where State is exactly “Open”')).toBeVisible();
+  await expect(find).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Clear filters' })).toBeVisible();
+});
+
 test('a table opens newest first, says so, and can go back to the order of its file', async ({
   page,
 }) => {

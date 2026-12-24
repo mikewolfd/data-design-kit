@@ -99,14 +99,15 @@ export function TableExplorer({ votes, total }: { votes: Vote[]; total: number }
 
   return (
     <>
-      <div className={more ? "filters" : "filters fewer"}>
+      {/* A phone folds the filters so the rows come first. A choice already made is named above the rows. */}
+      <button type="button" className="main second phone" style={{ marginBottom: 20 }} aria-expanded={more} onClick={() => setMore(!more)}>{more ? "Hide filters" : "Filter the rows"}</button>
+      <div className={more ? "filters" : "filters folded"}>
         <BarFilter name="Yes votes" values={yes} picked={picks.yes === undefined ? undefined : String(picks.yes)} onPick={(key) => pick('yes', Number(key))} low="0" high="100" />
         <BarFilter name="Date" values={months} picked={picks.month} onPick={(key) => pick('month', key)} low="July 2026" high="December 2026" />
         <ListFilter name="Kind of vote" values={byCount('kind')} picked={picks.kind} onPick={(key) => pick('kind', key)} />
         <ListFilter name="Result" values={byCount('result')} picked={picks.result} onPick={(key) => pick('result', key)} />
       </div>
-      <button type="button" className="link strong phone" aria-expanded={more} onClick={() => setMore(!more)}>{more ? "Hide filters" : "Filter by date, kind or result"}</button>
-      <FindLine
+      <div className={more || asked?.answer.state === 'none' || asked?.answer.state === 'wrong' ? undefined : 'folded'}><FindLine
         fields={fields}
         field={look.field.key}
         text={look.text}
@@ -117,10 +118,11 @@ export function TableExplorer({ votes, total }: { votes: Vote[]; total: number }
           if (asked?.answer.state === 'wrong') setAsked(null);
         }}
         onFind={() => find(look.field, look.text)}
-      />
+      /></div>
       <div className="status">
         <div role="status">
           <p>{answer ? (found.length ? <><b>{count(found.length, 'vote')}</b> where {asked!.field.label.toLowerCase()} is exactly “{String(found[0]?.[asked!.field.key])}”</> : <>Not in the newest {votes.length}</>) : filtered ? <><b>{count(found.length, 'vote')}</b> in the newest {votes.length} from the Senate</> : <>Showing the <b>newest {votes.length}</b> Senate votes</>}</p>
+          {filtered && !more && <p className="phone">Only where {[picks.yes !== undefined && `yes votes are ${picks.yes * 10} to ${picks.yes === 9 ? 100 : picks.yes * 10 + 9}`, picks.month && `the month is ${picks.month}`, picks.kind && `the kind of vote is ${picks.kind}`, picks.result && `the result is ${picks.result}`].filter(Boolean).join(' and ')}</p>}
           <p className="quiet small" style={{ fontSize: 'var(--size-small)' }}>{(total - votes.length).toLocaleString('en-US')} other rows {answer ? 'were not looked at' : 'are not counted here'}.</p>
         </div>
         {answer && <button type="button" className="link strong" onClick={() => setAsked(null)}>Show every row</button>}

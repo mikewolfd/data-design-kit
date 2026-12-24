@@ -338,6 +338,7 @@ Every line of text the public pages can show, taken from the source. Do not edit
 
 | Text | Verdict |
 | --- | --- |
+| (max-width: 820px) | Keep |
 | Filter by … | Keep |
 | Show fewer | Keep |
 | Show … more | Keep |
@@ -379,9 +380,7 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | Choose a bar to narrow the rows, or a row to read all of it. | Keep |
 | Choose a row to read all of it. | Keep |
 | Hide filters | Keep |
-| … more … | Keep |
-| filter | Keep |
-| filters | Keep |
+| Filter the rows | Keep |
 | The value in your link was not looked up, so these are the first rows. … | Keep |
 | This catalog can’t look up one value across the whole table. The charts filter only the rows opened here. | Keep |
 | Where …: | Keep |
@@ -389,6 +388,7 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | nothing found | Keep |
 | nothing found yet | Keep |
 | Showing the … | Keep |
+| Only where … | Keep |
 | Sorting by … | Keep |
 | Sorted by ….… | Keep |
 | That covers every match, not only the ones opened. | Keep |
